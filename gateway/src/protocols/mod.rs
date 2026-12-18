@@ -1,0 +1,428 @@
+// gateway/src/protocols/mod.rs
+//! Native protocol adapters (spec 3.1): Anthropic Messages (/v1/messages) and
+//! OpenAI Responses (/v1/responses), translated onto the OpenAI
+//! chat-completions backend and run through the shared proxy pipeline in
+//! proxy.rs. Both adapters speak their own wire format outward and OpenAI
+//! inward; the translation is pure and unit-tested, the pipeline is shared.
+
+pub mod anthropic;
+pub mod responses;
+
+use std::time::Instant;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use bytes::{Bytes, BytesMut};
+use futures_util::{stream, Stream};
+use http_body_util::BodyExt;
+use serde_json::Value;
+
+use crate::error::GatewayError;
+use crate::proxy;
+use crate::scheduler::Dispatch;
+use crate::state::AppState;
+use crate::usage::UsageRecord;
+
+/// The backend path every translated request is forwarded to. The backends
+/// are OpenAI-compatible chat-completions servers.
+const CHAT_PATH: &str = "/v1/chat/completions";
+
+/// One SSE data line pulled from a backend stream.
+pub(crate) enum SseLine {
+    /// A "data:" payload with the prefix and whitespace removed.
+    Data(Vec<u8>),
+    /// The "[DONE]" sentinel: the backend stream is over.
+    Done,
+}
+
+/// Pull the next complete SSE data line out of `buf`, skipping event:, id:,
+/// retry:, comment, and blank lines. Returns None when the buffer holds no
+/// complete line yet.
+pub(crate) fn next_sse_data_line(buf: &mut BytesMut) -> Option<SseLine> {
+    loop {
+        let pos = buf.iter().position(|&byte| byte == b'\n')?;
+        let line = buf.split_to(pos + 1).freeze();
+        let trimmed = line.trim_ascii();
+        let Some(payload) = trimmed.strip_prefix(b"data:") else {
+            continue;
+        };
+        let payload = payload.trim_ascii();
+        if payload.is_empty() {
+            continue;
+        }
+        if payload == b"[DONE]" {
+            return Some(SseLine::Done);
+        }
+        return Some(SseLine::Data(payload.to_vec()));
+    }
+}
+
+/// One SSE event frame: "event: <name>\n" (when named) plus
+/// "data: <json>\n\n".
+pub(crate) fn sse_event(name: Option<&str>, value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(name) = name {
+        out.extend_from_slice(format!("event: {name}\n").as_bytes());
+    }
+    out.extend_from_slice(b"data: ");
+    out.extend_from_slice(
+        serde_json::to_vec(value)
+            .unwrap_or_else(|_| b"{}".to_vec())
+            .as_slice(),
+    );
+    out.extend_from_slice(b"\n\n");
+    out
+}
+
+/// Translate one OpenAI chat-completions SSE chunk into the adapter's native
+/// events, appended to `out`.
+pub(crate) trait ChunkTranslator: Send {
+    fn translate_chunk(&mut self, chunk: &Value, out: &mut Vec<u8>);
+
+    /// The backend sent "[DONE]" (or the stream ended early): close any open
+    /// blocks and emit the adapter's terminal events.
+    fn translate_done(&mut self, out: &mut Vec<u8>);
+
+    /// Copy token counts out of a chunk into the usage record when present.
+    fn absorb_usage(&mut self, chunk: &Value, record: &mut UsageRecord) {
+        proxy::take_usage(chunk, record);
+    }
+}
+
+/// An adapter's two reply translations: `buffered` turns a whole JSON reply
+/// into the native shape, `streaming` translates SSE chunks as they arrive.
+pub(crate) struct ReplyTranslator {
+    pub buffered: fn(&Value, &str) -> Value,
+    pub streaming: Box<dyn ChunkTranslator>,
+}
+
+/// The shared pipeline for a translated chat-completions request: resolve the
+/// model, take the slot, POST to the backend, and translate the reply back.
+/// `requested_model` is what the client asked for (reported in the translated
+/// response); `endpoint` is recorded in the usage row; `stream` selects the
+/// SSE translation path driven by `translator`.
+pub(crate) async fn run_translated_chat(
+    state: &AppState,
+    headers: &HeaderMap,
+    mut chat_body: Value,
+    requested_model: &str,
+    endpoint: &str,
+    stream: bool,
+    mut translator: ReplyTranslator,
+) -> Response {
+    let model = match proxy::resolve_model_and_rewrite(state, &mut chat_body) {
+        Ok(model) => model,
+        Err(err) => return err.into_response(),
+    };
+    // Secret guard runs before the slot is acquired and the translated body is
+    // forwarded, so blocked or redacted bodies never reach a backend.
+    let secrets_redacted = match proxy::apply_secret_guard(state, &mut chat_body) {
+        Ok(count) => count,
+        Err(resp) => return resp,
+    };
+    let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
+
+    let (dispatch, _guard, inference_started) =
+        match proxy::acquire_dispatch(state, &model, &mut record).await {
+            Ok(triple) => triple,
+            Err(resp) => return resp,
+        };
+
+    // A hook runtime may serve the model under a different name; rewrite the
+    // "model" field so the backend sees the name it knows (spec 3.1).
+    if let Some(api_model) = dispatch.api_model.as_deref() {
+        if api_model != model {
+            if let Some(obj) = chat_body.as_object_mut() {
+                obj.insert("model".to_string(), Value::String(api_model.to_string()));
+            }
+        }
+    }
+    let raw = Bytes::from(serde_json::to_vec(&chat_body).unwrap_or_default());
+
+    let resp = match proxy::send_backend_post(
+        state,
+        proxy::BackendRoute {
+            dispatch: &dispatch,
+            path: CHAT_PATH,
+        },
+        raw,
+        headers,
+        stream,
+        &mut record,
+        inference_started,
+    )
+    .await
+    {
+        Ok(resp) => resp,
+        Err(resp) => return resp,
+    };
+    let status = resp.status();
+    let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    // Translated replies have different byte lengths than the upstream OpenAI
+    // response; drop upstream Content-Length so hyper frames the new body cleanly.
+    resp_headers.remove(axum::http::header::CONTENT_LENGTH);
+    if secrets_redacted > 0 {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Secrets-Redacted",
+            HeaderValue::from(secrets_redacted),
+        );
+    }
+
+    if stream {
+        resp_headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        let _ = resp_headers.insert(
+            axum::http::header::CONNECTION,
+            HeaderValue::from_static("close"),
+        );
+        let mut source = Box::pin(resp.into_body().into_data_stream());
+        let mut finalizer = proxy::StreamFinalizer::new(
+            state,
+            dispatch.slot_name.clone(),
+            record,
+            inference_started,
+        );
+        let mut buf = BytesMut::new();
+        let mut finished = false;
+        let out = stream::poll_fn(move |cx| loop {
+            if finished {
+                finalizer.finalize();
+                return std::task::Poll::Ready(None);
+            }
+            match source.as_mut().poll_next(cx) {
+                std::task::Poll::Ready(Some(Ok(chunk))) => {
+                    buf.extend_from_slice(&chunk);
+                    let mut events = Vec::new();
+                    let mut saw_done = false;
+                    while let Some(line) = next_sse_data_line(&mut buf) {
+                        match line {
+                            SseLine::Done => saw_done = true,
+                            SseLine::Data(payload) => {
+                                if let Ok(obj) = serde_json::from_slice::<Value>(&payload) {
+                                    translator
+                                        .streaming
+                                        .absorb_usage(&obj, &mut finalizer.record);
+                                    translator.streaming.translate_chunk(&obj, &mut events);
+                                }
+                            }
+                        }
+                    }
+                    if saw_done {
+                        translator.streaming.translate_done(&mut events);
+                        finalizer.finalize();
+                        finished = true;
+                    }
+                    if !events.is_empty() {
+                        return std::task::Poll::Ready(Some(Ok(Bytes::from(events))));
+                    }
+                }
+                std::task::Poll::Ready(Some(Err(err))) => {
+                    finalizer.finalize();
+                    return std::task::Poll::Ready(Some(Err(err)));
+                }
+                std::task::Poll::Ready(None) => {
+                    // The backend ended without a "[DONE]" sentinel: still
+                    // close the adapter's stream cleanly and flush usage first.
+                    let mut events = Vec::new();
+                    translator.streaming.translate_done(&mut events);
+                    finalizer.finalize();
+                    finished = true;
+                    if events.is_empty() {
+                        return std::task::Poll::Ready(None);
+                    }
+                    return std::task::Poll::Ready(Some(Ok(Bytes::from(events))));
+                }
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        });
+        let mut resp = match Response::builder()
+            .status(status)
+            .body(Body::from_stream(out))
+        {
+            Ok(resp) => resp,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        *resp.headers_mut() = resp_headers;
+        return resp;
+    }
+
+    // Non-stream: buffer the whole reply, translate it, log usage before the
+    // client sees it, release the slot, then send the bytes (spec 3.1).
+    let payload = match resp.into_body().collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => {
+            return backend_unreachable(state, &mut record, &dispatch, inference_started).await
+        }
+    };
+    let openai_json: Value = match serde_json::from_slice(&payload) {
+        Ok(value) => value,
+        Err(_) => {
+            return backend_unreachable(state, &mut record, &dispatch, inference_started).await
+        }
+    };
+    proxy::take_usage(&openai_json, &mut record);
+    record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+    state.usage.append(record).await;
+    state.scheduler.release(&dispatch.slot_name);
+
+    let translated = (translator.buffered)(&openai_json, requested_model);
+    let body_bytes = serde_json::to_vec(&translated).unwrap_or_default();
+    resp_headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let mut resp = match Response::builder()
+        .status(status)
+        .body(Body::from(body_bytes))
+    {
+        Ok(resp) => resp,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    *resp.headers_mut() = resp_headers;
+    resp
+}
+
+/// The backend reply could not be collected or parsed: record a 502, release
+/// the slot, and answer with the backend_error body (spec 3.1).
+async fn backend_unreachable(
+    state: &AppState,
+    record: &mut UsageRecord,
+    dispatch: &Dispatch,
+    started: Instant,
+) -> Response {
+    record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
+    record.outcome = Some("backend_error".to_string());
+    record.latency_ms = Some(started.elapsed().as_millis() as i64);
+    state.usage.append(record.clone()).await;
+    state.scheduler.release(&dispatch.slot_name);
+    GatewayError::backend_error(format!(
+        "backend at {} could not be reached",
+        dispatch.base_url
+    ))
+    .into_response()
+}
+
+/// The requested model of a protocol request: a present, non-empty string or
+/// None. Shared validation for both adapters.
+pub(crate) fn requested_model(req: &Value) -> Option<&str> {
+    req.get("model")
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+}
+
+/// A short unique id with the given prefix (no new crates: clock nanos plus a
+/// counter). Used for message and response ids in translated replies.
+pub(crate) fn make_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{prefix}_{nanos:x}{:04x}",
+        COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
+    )
+}
+
+/// The "user" reporting agent of a protocol request: metadata.user_id (Anthropic)
+/// or user (Responses), else None.
+pub(crate) fn body_user(req: &Value) -> Option<String> {
+    if let Some(user) = req
+        .get("metadata")
+        .and_then(|meta| meta.get("user_id"))
+        .and_then(Value::as_str)
+    {
+        if !user.is_empty() {
+            return Some(user.to_string());
+        }
+    }
+    if let Some(user) = req.get("user").and_then(Value::as_str) {
+        if !user.is_empty() {
+            return Some(user.to_string());
+        }
+    }
+    None
+}
+
+/// Test-only: drive a translator with fake OpenAI SSE chunks and collect the
+/// events it emits (each emitted SSE data payload parsed back into a Value).
+#[cfg(test)]
+pub(crate) fn collect_stream_events<T: ChunkTranslator>(
+    mut translator: T,
+    chunks: &[&str],
+) -> Vec<Value> {
+    let mut buf = BytesMut::new();
+    let mut out = Vec::new();
+    for chunk in chunks {
+        buf.extend_from_slice(chunk.as_bytes());
+        buf.extend_from_slice(b"\n");
+        while let Some(SseLine::Data(payload)) = next_sse_data_line(&mut buf) {
+            let obj: Value = serde_json::from_slice(&payload).unwrap();
+            translator.translate_chunk(&obj, &mut out);
+        }
+    }
+    translator.translate_done(&mut out);
+    let mut parsed = BytesMut::from(out.as_slice());
+    let mut events = Vec::new();
+    while let Some(SseLine::Data(payload)) = next_sse_data_line(&mut parsed) {
+        events.push(serde_json::from_slice(&payload).unwrap());
+    }
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn splits_sse_lines_and_skips_non_data() {
+        let mut buf = BytesMut::new();
+        assert!(next_sse_data_line(&mut buf).is_none());
+        buf.extend_from_slice(b"event: ping\r\ndata: {\"a\":1}\r\n\r\n");
+        assert!(
+            matches!(next_sse_data_line(&mut buf), Some(SseLine::Data(p)) if p == b"{\"a\":1}".to_vec())
+        );
+        assert!(next_sse_data_line(&mut buf).is_none());
+        buf.extend_from_slice(b"data: [DONE]\n");
+        assert!(matches!(next_sse_data_line(&mut buf), Some(SseLine::Done)));
+        buf.extend_from_slice(b": keepalive\ndata:\ndata: tail");
+        // The last line has no newline yet, so it is incomplete: None.
+        assert!(next_sse_data_line(&mut buf).is_none());
+        buf.extend_from_slice(b"\n");
+        assert!(
+            matches!(next_sse_data_line(&mut buf), Some(SseLine::Data(p)) if p == b"tail".to_vec())
+        );
+    }
+
+    #[test]
+    fn formats_sse_events() {
+        let named = sse_event(Some("message_start"), &json!({"type": "message_start"}));
+        assert_eq!(
+            String::from_utf8_lossy(&named),
+            "event: message_start\ndata: {\"type\":\"message_start\"}\n\n"
+        );
+        let plain = sse_event(None, &json!({"type": "x"}));
+        assert_eq!(
+            String::from_utf8_lossy(&plain),
+            "data: {\"type\":\"x\"}\n\n"
+        );
+    }
+
+    #[test]
+    fn validates_model_and_user() {
+        assert_eq!(requested_model(&json!({"model": "m"})), Some("m"));
+        assert_eq!(requested_model(&json!({"model": ""})), None);
+        assert_eq!(requested_model(&json!({})), None);
+        assert_eq!(
+            body_user(&json!({"metadata": {"user_id": "u1"}})).as_deref(),
+            Some("u1")
+        );
+        assert_eq!(body_user(&json!({"user": "u2"})).as_deref(), Some("u2"));
+        assert_eq!(body_user(&json!({})), None);
+    }
+}

@@ -1,0 +1,9 @@
+LocAIlity
+Copyright 2026 FlyingMongoose
+
+License split:
+- AGPL-3.0-or-later: the code, meaning gateway/ (except gateway/README.md),
+  src/, bin/, scripts/, tests/, and .github/. The full license text is in LICENSE.
+- Apache-2.0: the rules and documentation, meaning rules/, docs/, profiles/,
+  README.md, INSTALL.md, and gateway/README.md. The full license text is in
+  LICENSE-APACHE.

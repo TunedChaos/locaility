@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Bump the LocAIlity version and keep every copy in sync.
+
+  scripts/bump-version            bump the patch number (0.1.1 -> 0.1.2)
+  scripts/bump-version minor      bump minor (0.1.2 -> 0.2.0)
+  scripts/bump-version major      bump major (0.2.0 -> 1.0.0)
+  scripts/bump-version --set X.Y.Z
+  scripts/bump-version --sync     rewrite the copies from VERSION without bumping
+  scripts/bump-version --check    exit 1 if the copies disagree with VERSION
+
+VERSION in the repository root is the source of truth. The copies are
+gateway/Cargo.toml, the locaility-gateway entry in gateway/Cargo.lock, and
+VERSION in src/locaility/gateway.py. Run this before each push to main, then
+commit the result; CI runs scripts/check-version.
+"""
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def path(*parts):
+    return os.path.join(ROOT, *parts)
+
+
+def read(p):
+    with open(p, encoding="utf-8") as f:
+        return f.read()
+
+
+def write(p, text):
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def current():
+    return read(path("VERSION")).strip()
+
+
+def synced_copies(ver):
+    """Return [(file, new_text, changed)] for each copy."""
+    out = []
+    p = path("gateway", "Cargo.toml")
+    text = read(p)
+    new = re.sub(r'(?m)^version = "[^"]+"', 'version = "%s"' % ver, text, count=1)
+    out.append((p, new, new != text))
+    p = path("gateway", "Cargo.lock")
+    text = read(p)
+    new = re.sub(r'(name = "locaility-gateway"\nversion = ")[^"]+(")', r"\g<1>%s\g<2>" % ver, text, count=1)
+    out.append((p, new, new != text))
+    p = path("src", "locaility", "gateway.py")
+    text = read(p)
+    new = re.sub(r'(?m)^VERSION = "[^"]+"', 'VERSION = "%s"' % ver, text, count=1)
+    out.append((p, new, new != text))
+    return out
+
+
+def parse_or_die(ver):
+    if not VERSION_RE.match(ver):
+        print("bump-version: VERSION is not X.Y.Z: %r" % ver, file=sys.stderr)
+        sys.exit(2)
+    return tuple(int(x) for x in ver.split("."))
+
+
+def main(argv):
+    if not os.path.isfile(path("VERSION")):
+        print("bump-version: VERSION file missing", file=sys.stderr)
+        return 2
+    ver = current()
+    if "--check" in argv:
+        bad = [p for p, _, changed in synced_copies(ver) if changed]
+        if not VERSION_RE.match(ver):
+            print("VERSION is not X.Y.Z: %r" % ver)
+            return 1
+        if bad:
+            print("out of sync with VERSION %s: %s" % (ver, ", ".join(os.path.relpath(p, ROOT) for p in bad)))
+            return 1
+        print("version %s, all copies in sync" % ver)
+        return 0
+    if "--set" in argv:
+        ver = argv[argv.index("--set") + 1]
+        if not VERSION_RE.match(ver):
+            print("bump-version: --set needs X.Y.Z", file=sys.stderr)
+            return 2
+    elif "--sync" not in argv:
+        parts = parse_or_die(ver)
+        kind = argv[0] if argv else "patch"
+        if kind == "major":
+            parts = (parts[0] + 1, 0, 0)
+        elif kind == "minor":
+            parts = (parts[0], parts[1] + 1, 0)
+        elif kind == "patch":
+            parts = (parts[0], parts[1], parts[2] + 1)
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+        ver = ".".join(str(x) for x in parts)
+    write(path("VERSION"), ver + "\n")
+    for p, new, changed in synced_copies(ver):
+        if changed:
+            write(p, new)
+    print(ver)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

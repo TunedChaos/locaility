@@ -1,0 +1,224 @@
+{
+  "version": 1,
+  "project_targets": {
+    "md": "AGENTS.md",
+    "cursor": ".cursor/rules/local-first.mdc"
+  },
+  "platforms": [
+    {
+      "id": "agents-md",
+      "name": "AGENTS.md standard (generic)",
+      "target": "~/.config/locaility/AGENTS.md",
+      "format": "md",
+      "detect": [],
+      "notes": "Always available. Point any AGENTS.md-aware tool here, or copy the block into a project AGENTS.md."
+    },
+    {
+      "id": "grok",
+      "name": "Grok Build",
+      "target": "~/.grok/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.grok"
+      ]
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI",
+      "target": "~/.codex/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.codex"
+      ]
+    },
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "target": "~/.claude/CLAUDE.md",
+      "format": "md",
+      "detect": [
+        "~/.claude"
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "target": "~/.gemini/GEMINI.md",
+      "format": "md",
+      "detect": [
+        "~/.gemini"
+      ]
+    },
+    {
+      "id": "qwen",
+      "name": "Qwen Code",
+      "target": "~/.qwen/QWEN.md",
+      "format": "md",
+      "detect": [
+        "~/.qwen"
+      ]
+    },
+    {
+      "id": "opencode",
+      "name": "opencode",
+      "target": "~/.config/opencode/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.config/opencode"
+      ]
+    },
+    {
+      "id": "kilo",
+      "name": "Kilo Code",
+      "target": "~/.config/kilo/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.config/kilo",
+        "~/.kilocode"
+      ]
+    },
+    {
+      "id": "zed",
+      "name": "Zed",
+      "target": "~/.config/zed/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.config/zed"
+      ],
+      "notes": "Verify your Zed version loads a global AGENTS.md."
+    },
+    {
+      "id": "goose",
+      "name": "Goose",
+      "target": "~/.config/goose/.goosehints",
+      "format": "md",
+      "detect": [
+        "~/.config/goose"
+      ]
+    },
+    {
+      "id": "copilot",
+      "name": "GitHub Copilot CLI",
+      "target": "~/.copilot/copilot-instructions.md",
+      "format": "md",
+      "detect": [
+        "~/.copilot"
+      ]
+    },
+    {
+      "id": "windsurf",
+      "name": "Windsurf",
+      "target": "~/.codeium/windsurf/memories/global_rules.md",
+      "format": "md",
+      "detect": [
+        "~/.codeium/windsurf"
+      ]
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "target": "~/Documents/Cline/Rules/local-first.md",
+      "format": "md",
+      "detect": [
+        "~/Documents/Cline",
+        "~/.clinerules"
+      ]
+    },
+    {
+      "id": "roo",
+      "name": "Roo Code",
+      "target": "~/.roo/rules/local-first.md",
+      "format": "md",
+      "detect": [
+        "~/.roo"
+      ]
+    },
+    {
+      "id": "continue",
+      "name": "Continue",
+      "target": "~/.continue/rules/local-first.md",
+      "format": "md",
+      "detect": [
+        "~/.continue"
+      ]
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro",
+      "target": "~/.kiro/steering/local-first.md",
+      "format": "md",
+      "detect": [
+        "~/.kiro"
+      ]
+    },
+    {
+      "id": "junie",
+      "name": "Junie",
+      "target": "~/.junie/guidelines.md",
+      "format": "md",
+      "detect": [
+        "~/.junie"
+      ],
+      "notes": "Verify the global guidelines path for your Junie version."
+    },
+    {
+      "id": "factory",
+      "name": "Factory Droid",
+      "target": "~/.factory/rules/local-first.md",
+      "format": "md",
+      "detect": [
+        "~/.factory"
+      ]
+    },
+    {
+      "id": "trae",
+      "name": "Trae",
+      "target": "~/.config/Trae/User/user_rules.md",
+      "format": "md",
+      "detect": [
+        "~/.config/Trae"
+      ],
+      "notes": "Linux path; verify on macOS and Windows."
+    },
+    {
+      "id": "deepagents",
+      "name": "Deep Agents",
+      "target": "~/.deepagents/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.deepagents"
+      ],
+      "notes": "Verify the global path for your version."
+    },
+    {
+      "id": "crush",
+      "name": "Crush",
+      "target": "~/.config/crush/CRUSH.md",
+      "format": "md",
+      "detect": [
+        "~/.config/crush"
+      ],
+      "notes": "Verify global rules support for your version."
+    },
+    {
+      "id": "aider",
+      "name": "Aider",
+      "target": "~/.config/locaility/local-first.md",
+      "format": "md",
+      "detect": [
+        "~/.aider.conf.yml"
+      ],
+      "notes": "Aider reads extra files listed under read: in ~/.aider.conf.yml. The installer writes the rules file and prints the line to add; it never edits the YAML."
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "target": null,
+      "format": "mdc",
+      "detect": [
+        "~/.cursor"
+      ],
+      "notes": "Cursor global rules live in app settings, not a file. Use locaility rules install --project DIR --platform cursor to write DIR/.cursor/rules/local-first.mdc, or paste rules/local-first.md into Settings > Rules."
+    }
+  ]
+}

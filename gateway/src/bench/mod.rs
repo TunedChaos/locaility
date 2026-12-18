@@ -1,0 +1,387 @@
+// gateway/src/bench/mod.rs
+//! Built-in hardware challenger benchmarks (`locaility bench`). Runs the
+//! same deterministic suite against two configured models through the
+//! running gateway, scores each with a strict verifier, records the run in
+//! the benchmarks table, and applies the strict win rule: the challenger
+//! only takes a role when its pass rate is strictly higher, or equal with
+//! at least 10 percent higher throughput. With --promote a winning
+//! challenger is written into config.json and the gateway is reloaded.
+
+mod promote;
+mod report;
+mod store;
+mod stream;
+mod suites;
+mod verify;
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use crate::bench::promote::{promote_role, stats_note};
+use crate::bench::report::{aggregate, render_human, render_json, stats_json, Report};
+use crate::bench::store::{insert_run, open as open_store, BenchRow};
+use crate::bench::stream::{run_case, CaseResult};
+use crate::bench::suites::{load_suites, BenchCase};
+use crate::bench::verify::challenger_wins;
+use crate::cli_kit::take_opt_val;
+use crate::cli_use;
+use crate::clock;
+use crate::config::Config;
+use crate::http_client;
+use crate::state::build_backend_client;
+
+const USAGE: &str =
+    "locaility bench: benchmark a challenger model against the incumbent for one role.
+
+  locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
+
+  --role ROLE      bench role: triage, code, writing, or reasoning
+  --suite PATH     use a custom suite file instead of rules/bench_suites.json
+  --promote        when the challenger wins, move the role to it in config.json
+  --json           print the full result as JSON
+
+Each case is streamed at temperature 0 through the local gateway. The
+challenger wins only on a strictly higher pass rate, or an equal pass rate
+with at least 10 percent higher tok/s. Every run is recorded in the
+benchmarks table of <state-dir>/locaility.db.";
+
+/// Parsed command line for one bench invocation.
+struct Opts {
+    incumbent: String,
+    challenger: String,
+    role: String,
+    suite: Option<PathBuf>,
+    promote: bool,
+    json_out: bool,
+}
+
+/// Parse `bench` arguments. Two positional model names, one --role, and
+/// optional --suite/--promote/--json. Usage errors are plain strings.
+fn parse_args(argv: &[String]) -> Result<Opts, String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut role: Option<String> = None;
+    let mut suite: Option<PathBuf> = None;
+    let mut promote = false;
+    let mut json_out = false;
+    let mut i = 0;
+    while i < argv.len() {
+        let (k, inline) = argv[i]
+            .split_once('=')
+            .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
+        match k {
+            "--role" => role = Some(take_opt_val(argv, &mut i, inline, k)?),
+            "--suite" => {
+                let v = take_opt_val(argv, &mut i, inline, k)?;
+                if v.trim().is_empty() {
+                    return Err("--suite needs a non-empty path".to_string());
+                }
+                suite = Some(PathBuf::from(v));
+            }
+            "--promote" => promote = true,
+            "--json" => json_out = true,
+            other if other.starts_with('-') => return Err(format!("unknown option {other}")),
+            _ => positional.push(argv[i].clone()),
+        }
+        i += 1;
+    }
+    if positional.len() != 2 {
+        return Err(format!(
+            "bench needs exactly two model names (incumbent challenger), got {}",
+            positional.len()
+        ));
+    }
+    let role = role
+        .filter(|r| !r.trim().is_empty())
+        .ok_or_else(|| "--role is required".to_string())?;
+    Ok(Opts {
+        incumbent: positional[0].clone(),
+        challenger: positional[1].clone(),
+        role,
+        suite,
+        promote,
+        json_out,
+    })
+}
+
+/// Entry point from `locaility bench ...`. Returns the process exit code.
+pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
+    if argv.is_empty()
+        || argv
+            .iter()
+            .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("{USAGE}");
+        return 0;
+    }
+    let opts = match parse_args(&argv) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("locaility: {e}\n\n{USAGE}");
+            return 2;
+        }
+    };
+    let cfg_path = state_dir.join("config.json");
+    let cfg = match Config::load(&cfg_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("locaility: cannot load {}: {e}", cfg_path.display());
+            return 1;
+        }
+    };
+    for name in [&opts.incumbent, &opts.challenger] {
+        if !cfg.models.contains_key(name) {
+            eprintln!("locaility: model '{name}' is not in {}", cfg_path.display());
+            return 2;
+        }
+    }
+    let suites = match load_suites(&state_dir, opts.suite.as_deref()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("locaility: {e}");
+            return 2;
+        }
+    };
+    let cases = match suites.cases_for(&opts.role) {
+        Ok(c) => c.clone(),
+        Err(e) => {
+            eprintln!("locaility: {e}");
+            return 2;
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("locaility: runtime error: {e}");
+            return 1;
+        }
+    };
+    rt.block_on(run_bench(&opts, &state_dir, &cfg, cases))
+}
+
+/// Run every case for the incumbent, then for the challenger (so each model
+/// loads once), score, store, optionally promote, and print the result.
+async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<BenchCase>) -> i32 {
+    let gateway = cli_use::gateway_url(cfg);
+    if !cli_use::gateway_is_up(cfg).await {
+        eprintln!("locaility: gateway is not reachable at {gateway}; start it with: llm-use up");
+        return 1;
+    }
+    let client = build_backend_client();
+    let quiet = opts.json_out;
+
+    let mut inc_results = Vec::with_capacity(cases.len());
+    for (n, case) in cases.iter().enumerate() {
+        let res = run_case(&client, &gateway, &opts.incumbent, case).await;
+        if !quiet {
+            println!(
+                "  {}/{} {} {}: {}",
+                n + 1,
+                cases.len(),
+                opts.incumbent,
+                res.case_id,
+                if res.passed { "pass" } else { "fail" }
+            );
+        }
+        inc_results.push(res);
+    }
+    let mut ch_results = Vec::with_capacity(cases.len());
+    for (n, case) in cases.iter().enumerate() {
+        let res = run_case(&client, &gateway, &opts.challenger, case).await;
+        if !quiet {
+            println!(
+                "  {}/{} {} {}: {}",
+                n + 1,
+                cases.len(),
+                opts.challenger,
+                res.case_id,
+                if res.passed { "pass" } else { "fail" }
+            );
+        }
+        ch_results.push(res);
+    }
+
+    let inc_stats = aggregate(&inc_results);
+    let ch_stats = aggregate(&ch_results);
+    let challenger_won = challenger_wins(
+        inc_stats.pass_rate,
+        ch_stats.pass_rate,
+        inc_stats.tok_s,
+        ch_stats.tok_s,
+    );
+    let winner = if challenger_won {
+        "challenger"
+    } else {
+        "incumbent"
+    };
+
+    // Record the run before any promotion so the table always has history.
+    let details = json!({
+        "gateway": gateway,
+        "incumbent_stats": stats_json(&inc_stats),
+        "challenger_stats": stats_json(&ch_stats),
+        "cases": {
+            "incumbent": inc_results.iter().map(CaseResult::to_json).collect::<Vec<_>>(),
+            "challenger": ch_results.iter().map(CaseResult::to_json).collect::<Vec<_>>(),
+        },
+    });
+    let row = BenchRow {
+        ts: clock::utc_now_iso(),
+        role: opts.role.clone(),
+        incumbent: opts.incumbent.clone(),
+        challenger: opts.challenger.clone(),
+        incumbent_pass_rate: inc_stats.pass_rate,
+        challenger_pass_rate: ch_stats.pass_rate,
+        incumbent_tok_s: inc_stats.tok_s,
+        challenger_tok_s: ch_stats.tok_s,
+        incumbent_ttft_ms: inc_stats.avg_ttft_ms,
+        challenger_ttft_ms: ch_stats.avg_ttft_ms,
+        winner: winner.to_string(),
+        promoted: false,
+        details,
+    };
+    match open_store(state_dir).and_then(|conn| insert_run(&conn, &row)) {
+        Ok(id) => {
+            if !quiet {
+                println!("recorded benchmark run #{id}");
+            }
+        }
+        Err(e) => eprintln!("locaility: warning: cannot record run: {e}"),
+    }
+
+    let mut promoted = false;
+    if opts.promote {
+        if challenger_won {
+            let note = stats_note(
+                inc_stats.pass_rate,
+                ch_stats.pass_rate,
+                inc_stats.tok_s,
+                ch_stats.tok_s,
+            );
+            match promote_role(
+                state_dir,
+                &opts.role,
+                &opts.incumbent,
+                &opts.challenger,
+                &note,
+            ) {
+                Ok(res) => {
+                    promoted = true;
+                    if let Some(backup) = &res.backup {
+                        if !quiet {
+                            println!("backed up config to {}", backup.display());
+                        }
+                    }
+                    match &res.harness_synced {
+                        Some(id) if !quiet => println!("re-synced harness {id}"),
+                        _ => {}
+                    }
+                    if let Some(err) = &res.harness_error {
+                        eprintln!("locaility: warning: harness sync: {err}");
+                    }
+                    reload_gateway(&gateway, cfg).await;
+                }
+                Err(e) => eprintln!("locaility: promote failed: {e}"),
+            }
+        } else {
+            eprintln!("locaility: --promote ignored: the incumbent keeps the role");
+        }
+    }
+
+    let report = Report {
+        role: &opts.role,
+        incumbent: &opts.incumbent,
+        challenger: &opts.challenger,
+        winner,
+        promoted,
+        inc_stats,
+        ch_stats,
+        inc_results: &inc_results,
+        ch_results: &ch_results,
+    };
+    if opts.json_out {
+        println!("{}", render_json(&report));
+    } else {
+        println!("{}", render_human(&report));
+    }
+    0
+}
+
+/// Best-effort gateway reload after promotion so the new roles take effect
+/// without restarting the service.
+async fn reload_gateway(gateway: &str, cfg: &Config) {
+    let url = format!("{}/admin/reload", gateway.trim_end_matches('/'));
+    match http_client::post_json(&url, &cli_use::admin_headers(cfg), &json!({}), 5.0).await {
+        Ok((status, _)) if (200..300).contains(&status) => {}
+        Ok((status, _)) => {
+            eprintln!("locaility: warning: /admin/reload returned HTTP {status}")
+        }
+        Err(e) => eprintln!("locaility: warning: /admin/reload failed: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parse_args_full_command() {
+        let o = parse_args(&args(&[
+            "qwen4",
+            "qwen3-coder",
+            "--role",
+            "code",
+            "--promote",
+            "--json",
+        ]))
+        .unwrap();
+        assert_eq!(o.incumbent, "qwen4");
+        assert_eq!(o.challenger, "qwen3-coder");
+        assert_eq!(o.role, "code");
+        assert!(o.promote);
+        assert!(o.json_out);
+        assert!(o.suite.is_none());
+    }
+
+    #[test]
+    fn parse_args_inline_and_suite() {
+        let o = parse_args(&args(&["a", "b", "--role=triage", "--suite=/tmp/s.json"])).unwrap();
+        assert_eq!(o.role, "triage");
+        assert_eq!(o.suite.unwrap(), PathBuf::from("/tmp/s.json"));
+        assert!(!o.promote);
+        assert!(!o.json_out);
+    }
+
+    #[test]
+    fn parse_args_rejects_bad_shapes() {
+        assert!(parse_args(&args(&["only-one", "--role", "code"])).is_err());
+        assert!(parse_args(&args(&["a", "b", "c", "--role", "code"])).is_err());
+        assert!(parse_args(&args(&["a", "b"])).is_err());
+        assert!(parse_args(&args(&["a", "b", "--role", "  "])).is_err());
+        assert!(parse_args(&args(&["a", "b", "--role"])).is_err());
+        assert!(parse_args(&args(&["a", "b", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn help_exits_zero_without_touching_config() {
+        let dir = std::env::temp_dir().join("locaility-bench-help-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(cmd_bench(vec![], dir.clone()), 0);
+        assert_eq!(cmd_bench(args(&["--help"]), dir.clone()), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_documents_the_win_rule() {
+        assert!(USAGE.contains("strictly higher pass rate"));
+        assert!(USAGE.contains("10 percent"));
+    }
+}

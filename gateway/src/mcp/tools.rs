@@ -1,0 +1,476 @@
+// gateway/src/mcp/tools.rs
+//! The eight core runtime MCP tools: status, list, pick, run, ask, unload, skip, usage.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use crate::cli_ask::{ask_single, SingleAskParams};
+use crate::cli_run::{default_log_path, default_token_env, execute_run, fire_callbacks, RunOpts};
+use crate::cli_usage::cmd_skip;
+use crate::cli_use::{admin_headers, collect_slot_snapshots, gateway_is_up, gateway_url};
+use crate::config::Config;
+use crate::http_client;
+use crate::runtime::{self, NativeRuntime};
+use crate::selector::{self, PickRequest, Tier};
+use crate::usage::UsageDb;
+
+pub(super) fn definitions() -> Value {
+    json!([
+        {
+            "name": "locaility_status",
+            "description": "Inspect runtime, gateway URL, loaded model slots, and active request queue.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "locaility_list",
+            "description": "List configured local models, tier, download state, and where each is currently loaded.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "locaility_pick",
+            "description": "Pick the best configured local model for a step/task considering tier (small/medium/large) and swap cost.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Task or workload hint (e.g. triage, log, summarize, writing, code, reasoning)."},
+                    "tier": {"type": "string", "enum": ["small", "medium", "large"]},
+                    "allow_swap": {"type": "boolean", "description": "Allow evicting a larger warm model in an occupied slot (default false)."}
+                }
+            }
+        },
+        {
+            "name": "locaility_run",
+            "description": "Unload loaded local models (unless keep_loaded=true), run a resource-intensive command (build, test, container, media, data, or compute job) niced, capture combined output to a log file, fire optional webhooks/hooks, and return structured completion status without polling.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Executable and arguments to run."},
+                    "log_path": {"type": "string", "description": "Optional log path (default <state-dir>/logs/last-run.log)."},
+                    "keep_loaded": {"type": "boolean", "description": "Keep local models warm instead of unloading first (default false)."},
+                    "nice": {"type": "integer", "description": "Unix nice level (default 10; 0 disables nice)."},
+                    "tail": {"type": "integer", "description": "Tail lines included in completion result (default 40)."},
+                    "errors_only": {"type": "boolean", "description": "On failure, include sliced error lines (error_slice) instead of relying on the raw tail."},
+                    "notify_url": {"type": "string", "description": "Optional webhook URL POSTed on completion."},
+                    "notify_token_env": {"type": "string", "description": "Env var holding bearer token for notify_url."},
+                    "on_done": {"type": "string", "description": "Optional shell command run on completion."}
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": "locaility_ask",
+            "description": "Send a prompt (and optional files) to a configured local model and return only the cleaned answer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "Configured model name, 'auto', or 'auto:<task>'."},
+                    "prompt": {"type": "string"},
+                    "system": {"type": "string"},
+                    "files": {"type": "array", "items": {"type": "string"}},
+                    "max_tokens": {"type": "integer"},
+                    "temp": {"type": "number"},
+                    "json_mode": {"type": "boolean"},
+                    "tag": {"type": "string"},
+                    "task": {"type": "string"},
+                    "tier": {"type": "string", "enum": ["small", "medium", "large"]},
+                    "allow_swap": {"type": "boolean"},
+                    "down": {"type": "boolean", "description": "Unload models and stop backends after answering."}
+                },
+                "required": ["model", "prompt"]
+            }
+        },
+        {
+            "name": "locaility_unload",
+            "description": "Unload one local model or all models (and optionally stop local backends while keeping the gateway running).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string"},
+                    "all": {"type": "boolean"},
+                    "down": {"type": "boolean"}
+                }
+            }
+        },
+        {
+            "name": "locaility_skip",
+            "description": "Record a non-local model skip in the SQLite usage database.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent": {"type": "string"},
+                    "reason": {"type": "string", "enum": ["trivial", "live-call", "voice", "current-facts", "model-unavailable", "other"]},
+                    "tag": {"type": "string"}
+                },
+                "required": ["agent", "reason"]
+            }
+        },
+        {
+            "name": "locaility_usage",
+            "description": "Return local vs skipped usage report from locaility.db.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"days": {"type": "integer", "description": "Lookback days (default 7)."}}
+            }
+        }
+    ])
+}
+pub(super) fn tool_ok(text: String) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": false})
+}
+
+pub(super) fn tool_err(text: String) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": true})
+}
+
+async fn call_status(state_dir: &Path) -> Value {
+    let cfg = match Config::load(&state_dir.join("config.json")) {
+        Ok(c) => c,
+        Err(e) => return tool_err(e),
+    };
+    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
+    let up = rt.running() && rt.healthy().await;
+    let gw = gateway_is_up(&cfg).await;
+    if gw {
+        let slots = http_client::get_json(
+            &format!("{}/admin/slots", gateway_url(&cfg)),
+            &admin_headers(&cfg),
+            10.0,
+        )
+        .await
+        .map(|(_, v)| v.get("slots").cloned().unwrap_or(json!([])))
+        .unwrap_or(json!([]));
+        let queue = http_client::get_json(
+            &format!("{}/admin/queue", gateway_url(&cfg)),
+            &admin_headers(&cfg),
+            10.0,
+        )
+        .await
+        .map(|(_, v)| v)
+        .unwrap_or(json!({}));
+        return tool_ok(
+            json!({
+                "runtime": cfg.runtime,
+                "runtime_up": up,
+                "gateway_url": format!("{}/v1", gateway_url(&cfg)),
+                "slots": slots,
+                "queue": queue,
+            })
+            .to_string(),
+        );
+    }
+    let held = if up {
+        rt.assignments().await
+    } else {
+        BTreeMap::new()
+    };
+    let slots: Vec<Value> = runtime::slots_or_default(&cfg)
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "role": s.role,
+                "memory_gib": s.memory_gib,
+                "max_concurrency": s.max_concurrency,
+                "model": held.get(&s.name).cloned(),
+            })
+        })
+        .collect();
+    tool_ok(
+        json!({
+            "runtime": cfg.runtime,
+            "runtime_up": up,
+            "gateway_url": Value::Null,
+            "endpoint": format!("{}/v1", rt.base_url()),
+            "slots": slots,
+        })
+        .to_string(),
+    )
+}
+
+async fn call_list(state_dir: &Path) -> Value {
+    let cfg = match Config::load(&state_dir.join("config.json")) {
+        Ok(c) => c,
+        Err(e) => return tool_err(e),
+    };
+    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
+    let gw = gateway_is_up(&cfg).await;
+    let mut loaded: BTreeMap<String, String> = BTreeMap::new();
+    if gw {
+        if let Ok((200..=299, body)) = http_client::get_json(
+            &format!("{}/admin/slots", gateway_url(&cfg)),
+            &admin_headers(&cfg),
+            10.0,
+        )
+        .await
+        {
+            if let Some(arr) = body.get("slots").and_then(Value::as_array) {
+                for s in arr {
+                    if let (Some(m), Some(sn)) = (
+                        s.get("model").and_then(Value::as_str),
+                        s.get("name").and_then(Value::as_str),
+                    ) {
+                        loaded.insert(m.to_string(), sn.to_string());
+                    }
+                }
+            }
+        }
+    } else if rt.running() {
+        for (s, m) in rt.assignments().await {
+            loaded.insert(m, s);
+        }
+    }
+    let models: Vec<Value> = cfg
+        .models
+        .iter()
+        .map(|(name, m)| {
+            json!({
+                "name": name,
+                "tier": selector::infer_tier(name, m).as_str(),
+                "loaded_slot": loaded.get(name).cloned(),
+                "downloaded": runtime::is_downloaded(m),
+                "memory_gib": m.memory_gib,
+                "context": m.context,
+                "roles": m.roles,
+                "tags": m.tags,
+            })
+        })
+        .collect();
+    tool_ok(json!({"models": models}).to_string())
+}
+
+async fn call_pick(args: &Value, state_dir: &Path) -> Value {
+    let cfg = match Config::load(&state_dir.join("config.json")) {
+        Ok(c) => c,
+        Err(e) => return tool_err(e),
+    };
+    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
+    let gw = gateway_is_up(&cfg).await;
+    let snaps = collect_slot_snapshots(&cfg, &rt, gw).await;
+    let tier = match args.get("tier").and_then(Value::as_str) {
+        Some(raw) => match Tier::parse(raw) {
+            Some(t) => Some(t),
+            None => return tool_err(format!("invalid tier '{raw}'")),
+        },
+        None => None,
+    };
+    let req = PickRequest {
+        task: args.get("task").and_then(Value::as_str).map(str::to_string),
+        tier,
+        allow_swap: args
+            .get("allow_swap")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        require_downloaded: true,
+    };
+    match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
+        Ok(pick) => tool_ok(serde_json::to_string(&pick).unwrap_or_default()),
+        Err(e) => tool_err(e),
+    }
+}
+
+async fn call_run(
+    args: &Value,
+    state_dir: &Path,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
+) -> Value {
+    let cmd: Vec<String> = args
+        .get("command")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if cmd.is_empty() {
+        return tool_err("command must be a non-empty string array".to_string());
+    }
+    let opts = RunOpts {
+        log_path: args
+            .get("log_path")
+            .and_then(Value::as_str)
+            .map(runtime::expand_home)
+            .unwrap_or_else(|| default_log_path(state_dir)),
+        keep_loaded: args
+            .get("keep_loaded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        nice: args.get("nice").and_then(Value::as_i64).unwrap_or(10) as i32,
+        tail: args.get("tail").and_then(Value::as_u64).unwrap_or(40) as usize,
+        json: true,
+        errors_only: args
+            .get("errors_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        notify_url: args
+            .get("notify_url")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        notify_token_env: args
+            .get("notify_token_env")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(default_token_env),
+        notify_include_tail: args
+            .get("notify_include_tail")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        on_done: args
+            .get("on_done")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        cmd,
+    };
+    match execute_run(&opts, state_dir, progress_tx).await {
+        Ok(res) => {
+            fire_callbacks(&opts, &res).await;
+            let text = serde_json::to_string(&res).unwrap_or_default();
+            json!({"content": [{"type": "text", "text": text}], "isError": res.exit_code != 0})
+        }
+        Err((_, msg)) => tool_err(msg),
+    }
+}
+
+async fn call_unload(args: &Value, state_dir: &Path) -> Value {
+    let cfg = match Config::load(&state_dir.join("config.json")) {
+        Ok(c) => c,
+        Err(e) => return tool_err(e),
+    };
+    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
+    let model = args.get("model").and_then(Value::as_str);
+    let stop_backends = args.get("down").and_then(Value::as_bool).unwrap_or(false);
+    let gw = gateway_is_up(&cfg).await;
+    if gw {
+        let body = if stop_backends || model.is_none() {
+            json!({"all": true})
+        } else {
+            json!({"model": model})
+        };
+        let _ = http_client::post_json(
+            &format!("{}/admin/unload", gateway_url(&cfg)),
+            &admin_headers(&cfg),
+            &body,
+            1800.0,
+        )
+        .await;
+    } else {
+        for (s, m) in rt.assignments().await {
+            if stop_backends || model.is_none() || model == Some(m.as_str()) {
+                let _ = rt.unload_slot(Some(&m), &s).await;
+            }
+        }
+    }
+    if stop_backends {
+        rt.down();
+    }
+    tool_ok(
+        json!({"unloaded": model.unwrap_or("all"), "backends_stopped": stop_backends}).to_string(),
+    )
+}
+
+/// Dispatch one of the eight core tools. Returns None when `name` belongs to another
+/// module (the finder tools), so the caller can try those before giving up.
+pub(super) async fn call(
+    name: &str,
+    args: &Value,
+    state_dir: &Path,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
+) -> Option<Value> {
+    let res = match name {
+        "locaility_status" => call_status(state_dir).await,
+        "locaility_list" => call_list(state_dir).await,
+        "locaility_pick" => call_pick(args, state_dir).await,
+        "locaility_run" => call_run(args, state_dir, progress_tx).await,
+        "locaility_ask" => {
+            let model = args.get("model").and_then(Value::as_str).unwrap_or("");
+            let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
+            if model.is_empty() || prompt.trim().is_empty() {
+                return Some(tool_err("model and prompt are required".to_string()));
+            }
+            let params = SingleAskParams {
+                model: model.to_string(),
+                prompt: prompt.to_string(),
+                system: args
+                    .get("system")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                files: args
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                max_tokens: args.get("max_tokens").and_then(Value::as_u64),
+                temp: args.get("temp").and_then(Value::as_f64),
+                json_mode: args
+                    .get("json_mode")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                tag: args.get("tag").and_then(Value::as_str).map(str::to_string),
+                task: args.get("task").and_then(Value::as_str).map(str::to_string),
+                tier: args
+                    .get("tier")
+                    .and_then(Value::as_str)
+                    .and_then(Tier::parse),
+                allow_swap: args
+                    .get("allow_swap")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                down: args.get("down").and_then(Value::as_bool).unwrap_or(false),
+            };
+            match ask_single(state_dir, params).await {
+                Ok(ans) => tool_ok(ans),
+                Err(e) => tool_err(e),
+            }
+        }
+        "locaility_unload" => call_unload(args, state_dir).await,
+        "locaility_skip" => {
+            let db = match UsageDb::new(state_dir) {
+                Ok(d) => d,
+                Err(e) => return Some(tool_err(e)),
+            };
+            let agent = args
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("other");
+            let mut argv = vec![
+                "--agent".into(),
+                agent.into(),
+                "--reason".into(),
+                reason.into(),
+            ];
+            if let Some(t) = args.get("tag").and_then(Value::as_str) {
+                argv.push("--tag".into());
+                argv.push(t.into());
+            }
+            cmd_skip(&argv, &db);
+            tool_ok(json!({"recorded": true, "agent": agent, "reason": reason}).to_string())
+        }
+        "locaility_usage" => {
+            let db = match UsageDb::new(state_dir) {
+                Ok(d) => d,
+                Err(e) => return Some(tool_err(e)),
+            };
+            let days = args.get("days").and_then(Value::as_i64).unwrap_or(7);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let report = db.report(Some((now - days * 86_400) as f64), "model").await;
+            tool_ok(report.to_string())
+        }
+        _ => return None,
+    };
+    Some(res)
+}

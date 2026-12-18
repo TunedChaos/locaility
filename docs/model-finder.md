@@ -1,0 +1,75 @@
+# Model finder (llm-find)
+
+`llm-find` answers "do I have a local model for this workload, and if not, which one fits this machine?" It is read-only unless you pass `--download`.
+
+## Commands
+
+```sh
+llm-find status                         # memory budget, slots, disk, quiet hours, download lock
+llm-find installed                      # configured models and tools, downloaded or not
+llm-find caps                           # capability catalog and what covers each capability
+llm-find need "transcribe meetings"     # resolve a workload, list Hugging Face candidates that fit
+llm-find need code --explain            # same, with score parts and memory estimates
+llm-find get org/repo --capability code # dry run: files, size, estimate, fitting slot, guards
+llm-find get org/repo --capability code --download --agent NAME
+llm-find get org/repo --capability code --download --schedule   # queue for quiet hours
+llm-find pending                        # queued downloads
+llm-find run-pending                    # run the oldest queued download if inside quiet hours
+llm-find remove NAME [--yes]            # only entries llm-find added
+```
+
+## How fit is decided
+
+Memory is estimated from the model, not from the download size:
+
+- parameters come from Hugging Face metadata (`gguf.total` or `safetensors.total`), else from the repo name (7B, 8x7B);
+- bits per weight come from the quant (for example Q4_K_M is about 4.85, Q8_0 about 8.5, BF16 16);
+- the KV cache at the model's context and the runtime overhead are added, using the same formulas as the capacity planner (src/locaility/planner.py);
+- for mixture-of-experts models (names like 30B-A3B, or `num_experts` and `num_experts_per_tok` in the config), all weights still count toward the total, and the finder also computes how much memory the slot needs when the expert weights are offloaded to system RAM. Such a model can be marked "offload" when that part fits a slot and the rest fits free RAM;
+- if parameters are unknown, the file size is used instead (shown as method "file-size").
+
+The estimate is compared with your configured slots (`locaility plan` / `locaility install`). With no slots configured, the finder uses one slot sized to the hardware memory budget. `--max-gb X` replaces every slot budget with X.
+
+For GGUF repos, the finder picks the most preferred quant (Q4_K_M first) whose estimate fits a slot, else the largest quant that fits, else an offload fit, else the smallest quant flagged too big.
+
+## How candidates are ranked
+
+score = 0.40 fit + 0.30 capability + 0.20 recency + 0.10 popularity
+
+- fit: 1.0 fits a slot whose role matches the capability, 0.8 fits another slot, 0.4 only with expert offload, 0.3 size unknown, 0 does not fit;
+- capability: 1.0 when the pipeline tag matches and the name or tags contain a catalog keyword, 0.7 pipeline match only, 0.3 otherwise;
+- recency: 1.0 if updated within 90 days, falling to 0 at two years, 0.3 if unknown;
+- popularity: log-scaled downloads (80 percent) and likes (20 percent).
+
+Fitting candidates are always listed before ones that do not fit. Popularity is only a tiebreaker; replace an installed model only after a challenger wins a benchmark on your hardware (see rules/local-first.md).
+
+## Guards
+
+Exit codes: 3 repo missing or gated, 4 another download running (one download at a time, under a lock in the state directory), 5 not enough disk (size plus `finder.disk_margin_gib`, default 30; when a `resources` section exists and this key is not set, the larger of 30 and the disk reserve, see resources.md), 6 estimate fits no slot, 7 large download outside quiet hours, 8 name taken, 9 verification failed. Downloads run through the `hf` CLI with `nice` and `ionice` where available, and every file is size-checked in the Hugging Face cache before anything is registered.
+
+## Quiet hours and scheduling
+
+Downloads of `finder.large_download_gib` (default 5) or more only run inside `finder.quiet_hours` (default 02:00-08:00, in the machine's local time; windows may wrap midnight) unless you pass `--now`. `--schedule` queues such a download in the `downloads` table of the kit database instead (it still refuses models that do not fit memory or disk). Run the queue from cron or a timer:
+
+```
+*/30 * * * * /path/to/kit/bin/llm-find run-pending
+```
+
+Config, all optional:
+
+```json
+"finder": {"quiet_hours": "02:00-08:00", "large_download_gib": 5, "disk_margin_gib": 30}
+```
+
+## Registration
+
+- Text models (GGUF) are added to `models` in the kit config with `added_by: llm-find`, an estimated `memory_gib`, their capability as role, and `pin` when `--slot` is given. The config is backed up once per run.
+- Other model kinds (speech, image, audio tools) get a virtual environment under the state directory's `tools/` folder (uv when available, else `python -m venv`) and an entry under `tools`. Install recipes (Python version, packages, run template) are data in `rules/capabilities.json` under `recipes`; `--pip` and `--run` override them.
+- If the gateway is running, the finder calls `POST /admin/reload`, so the new model is usable without a restart. With llama.cpp, the router picks up a new model the next time no other model is loaded (the kit restarts the router with the new presets automatically at that point).
+
+## Known gaps (TODO)
+
+- The model registry and capabilities live in the config file for now; the Rust gateway moves them to the `models` and `model_capabilities` tables (docs/gateway-spec.md, section 7).
+- Completed downloads are also logged to `downloads.jsonl` in the state directory; this will fold into the database.
+- MoE active-parameter detection relies on the repo name or config fields; repos that publish neither are treated as dense (a safe overestimate for offload).
+- Hugging Face search is keyword and pipeline based; benchmark results are not used for ranking yet.

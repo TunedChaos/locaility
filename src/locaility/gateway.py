@@ -1,0 +1,1446 @@
+# src/locaility/gateway.py
+"""Reference prototype of the locaility gateway.
+
+This is a thin, single-file reference implementation of the gateway
+specification in docs/gateway-spec.md. It is intentionally small and
+readable; the production gateway is planned as a Rust single binary in
+gateway/. Both implementations must pass the same black-box suite in
+tests/test_gateway_http.py.
+
+Storage follows the spec split: the queue, in-flight counts, and slot
+assignments live only in memory; finished request records go to SQLite
+(src/locaility/usage_db.py, same pragmas as the planned Rust gateway).
+
+Run with:  python3 -m locaility.gateway --config config.json [--state-dir DIR]
+"""
+
+import argparse
+import collections
+import datetime
+import http.client
+import json
+import os
+import re
+import signal
+import socketserver
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    from . import protocols, secrets, selector
+except ImportError:
+    import protocols, secrets, selector  # type: ignore
+
+VERSION = "0.5.6"
+
+PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
+
+GATEWAY_DEFAULTS = {
+    "host": "127.0.0.1",
+    "port": 18765,
+    "queue_timeout_s": 600,
+    "max_queue": 64,
+    "load_timeout_s": 600,
+    "admin_token_env": "LOCAILITY_ADMIN_TOKEN",
+    "forward_auth": False,
+    "secret_guard": "redact",
+    "idle_timeout_s": 900,
+    "idle_check_interval_s": 30,
+}
+
+
+# ---------------------------------------------------------------------------
+# Errors (spec 3.1)
+# ---------------------------------------------------------------------------
+
+
+class GatewayError(Exception):
+    """Base class for errors the gateway itself produces."""
+
+    status = 500
+    code = "internal_error"
+    retry_after = None
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+    def body(self):
+        return {"error": {"message": self.message, "type": "gateway", "code": self.code}}
+
+
+class QueueFull(GatewayError):
+    status = 429
+    code = "queue_full"
+    retry_after = 1
+
+
+class QueueTimeout(GatewayError):
+    status = 503
+    code = "queue_timeout"
+    retry_after = 1
+
+
+class LoadFailed(GatewayError):
+    status = 502
+    code = "backend_error"
+
+
+class UnknownModel(GatewayError):
+    status = 404
+    code = "model_not_found"
+
+
+class TooLarge(GatewayError):
+    status = 413
+    code = "model_too_large"
+
+
+# ---------------------------------------------------------------------------
+# Config (spec 4)
+# ---------------------------------------------------------------------------
+
+
+def load_gateway_config(path):
+    """Load the kit config and fill in gateway block defaults."""
+    with open(path, "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    gateway = dict(GATEWAY_DEFAULTS)
+    gateway.update(cfg.get("gateway") or {})
+    cfg["gateway"] = gateway
+    cfg.setdefault("runtime", "static")
+    cfg.setdefault("slots", [])
+    cfg.setdefault("models", {})
+    if isinstance(cfg["models"], list):  # list form: [{"name": ..., ...}]
+        cfg["models"] = {m["name"]: m for m in cfg["models"] if isinstance(m, dict) and m.get("name")}
+    return cfg
+
+
+def default_state_dir():
+    """State directory: locaility.paths.state_dir() when available, else XDG."""
+    try:
+        from locaility import paths
+
+        return str(paths.state_dir())
+    except Exception:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.join(
+            os.path.expanduser("~"), ".local", "share"
+        )
+        return os.path.join(base, "locaility")
+
+
+def default_config_path():
+    """Config path: locaility.paths.config_path() when available."""
+    try:
+        from locaility import paths
+
+        return str(paths.config_path())
+    except Exception:
+        return os.path.join(default_state_dir(), "config.json")
+
+
+# ---------------------------------------------------------------------------
+# Controllers (spec 2)
+# ---------------------------------------------------------------------------
+
+
+class StaticController:
+    """For runtime "static": models already run elsewhere, each has a url."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    def load(self, model_name, slot):
+        model = self.cfg["models"].get(model_name) or {}
+        if model.get("fail_load"):
+            raise RuntimeError("simulated load failure for model %r" % model_name)
+        delay_ms = model.get("load_delay_ms", 0)
+        if delay_ms:
+            time.sleep(delay_ms / 1000.0)
+        return model["url"]
+
+    def unload(self, model_name, slot):
+        return None
+
+    def reset(self):
+        return None
+
+    def api_model(self, model_name):
+        return model_name
+
+
+class RuntimeController:
+    """Drives local backends (via locaility.runtime) or remote locaility-node slots."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self._runtime = None
+        self._remote_api_models = {}
+
+    def runtime(self):
+        if self._runtime is None:
+            from locaility import paths, runtime
+
+            rt_cfg = json.loads(json.dumps(self.cfg))  # private copy; models become a list
+            self._runtime = runtime.get_runtime(paths.normalize_config(rt_cfg))
+        return self._runtime
+
+    def reset(self):
+        self._runtime = None  # rebuilt from the new config on next use
+
+    def _remote_client(self, slot_name):
+        from locaility import nodes
+
+        node_name = nodes.slot_node(self.cfg, slot_name)
+        if node_name == "local":
+            return None
+        node_map = nodes.normalize_nodes(self.cfg)
+        if node_name not in node_map:
+            raise RuntimeError("slot %r references unknown node %r" % (slot_name, node_name))
+        return nodes.NodeClient(node_map[node_name])
+
+    def load(self, model_name, slot):
+        client = self._remote_client(slot)
+        if client is not None:
+            from locaility import nodes
+
+            res = client.load(
+                model_name,
+                slot,
+                model_spec=nodes.model_spec_for(self.cfg, model_name),
+                slot_spec_data=nodes.slot_spec(self.cfg, slot),
+            )
+            if res.get("api_model"):
+                self._remote_api_models[model_name] = res["api_model"]
+            return res["url"]
+        return self.runtime().load_slot(model_name, slot)
+
+    def unload(self, model_name, slot):
+        client = self._remote_client(slot)
+        if client is not None:
+            client.unload(model_name, slot)
+            return
+        self.runtime().unload_slot(model_name, slot)
+
+    def api_model(self, model_name):
+        if model_name in self._remote_api_models:
+            return self._remote_api_models[model_name]
+        return self.runtime().api_model(model_name)
+
+
+def make_controller(cfg):
+    if cfg.get("runtime") == "static":
+        return StaticController(cfg)
+    return RuntimeController(cfg)
+
+
+# ---------------------------------------------------------------------------
+# Usage log (spec 6)
+# ---------------------------------------------------------------------------
+
+
+def utc_now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+class UsageLog:
+    """Finished request records in the kit SQLite database (spec 6 and 7)."""
+
+    def __init__(self, state_dir):
+        from locaility import protocols, secrets, usage_db
+
+        self._db = usage_db
+        self._conn = usage_db.connect(state_dir)
+        try:
+            from locaility import history
+            history.migrate(self._conn)
+            self._history_sampler = history.Sampler(self)
+            self._history_sampler.start()
+        except Exception:
+            pass  # history is optional; the gateway still serves requests
+
+    def append(self, record):
+        self._db.record(record, conn=self._conn)
+
+    def report(self, since_epoch, group_by):
+        since = None
+        if since_epoch is not None:
+            since = datetime.datetime.fromtimestamp(since_epoch, datetime.timezone.utc)
+        return self._db.report(since=since, group_by=group_by, conn=self._conn)
+
+
+def parse_since(value):
+    """since is ISO 8601 or epoch seconds; returns epoch float or None."""
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    text = str(value).replace("Z", "+00:00")
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+def _day_key(ts):
+    try:
+        return str(ts)[:10]
+    except (TypeError, ValueError):
+        return "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Scheduler (spec 5)
+# ---------------------------------------------------------------------------
+
+
+class Ticket:
+    """One queued request waiting for a slot."""
+
+    __slots__ = ("model", "arrival", "error")
+
+    def __init__(self, model):
+        self.model = model
+        self.arrival = time.monotonic()
+        self.error = None
+
+
+class Scheduler:
+    """Slot states and per-model FIFO queues guarded by one Condition."""
+
+    def __init__(self, cfg, controller, usage):
+        self.cfg = cfg
+        self.controller = controller
+        self.usage = usage
+        self.cond = threading.Condition()
+        self.slots = collections.OrderedDict()
+        for slot_cfg in cfg.get("slots", []):
+            self.slots[slot_cfg["name"]] = {
+                "name": slot_cfg["name"],
+                "role": slot_cfg.get("role", "general"),
+                "node": slot_cfg.get("node") or "local",
+                "gpus": list(slot_cfg.get("gpus") or []),
+                "memory_gib": float(slot_cfg.get("memory_gib", 0)),
+                "max_concurrency": int(slot_cfg.get("max_concurrency", 1)),
+                "model": None,
+                "state": "empty",
+                "in_flight": 0,
+                "last_used": None,
+                "base_url": None,
+            }
+        self.queues = {}  # model -> deque of Ticket
+        self.model_in_flight = {}  # model -> int
+        self._admin_lock = threading.Lock()
+
+    # -- helpers; caller holds self.cond ----------------------------------
+
+    def _model_mem(self, model):
+        return float((self.cfg["models"].get(model) or {}).get("memory_gib", 0))
+
+    def _allowed_by_pin(self, slot, model):
+        pin = (self.cfg["models"].get(model) or {}).get("pin")
+        if not pin:
+            return True
+        pins = [pin] if isinstance(pin, str) else [str(p) for p in pin if p]
+        if not pins:
+            return True
+        return slot["name"] in pins or ("node:" + slot.get("node", "local")) in pins
+
+    def _max_replicas(self, model):
+        raw = (self.cfg["models"].get(model) or {}).get("max_replicas", 1)
+        try:
+            return max(1, int(raw or 1))
+        except (TypeError, ValueError):
+            return 1
+
+    def _fits(self, slot, model):
+        return slot["memory_gib"] >= self._model_mem(model) and self._allowed_by_pin(slot, model)
+
+    def _ready_slots(self, model):
+        return [
+            slot for slot in self.slots.values()
+            if slot["model"] == model and slot["state"] == "ready"
+        ]
+
+    def _loading_slots(self, model):
+        return [
+            slot for slot in self.slots.values()
+            if slot["model"] == model and slot["state"] == "loading"
+        ]
+
+    def _ready_slot(self, model):
+        slots = self._ready_slots(model)
+        return slots[0] if slots else None
+
+    def _loading_slot(self, model):
+        slots = self._loading_slots(model)
+        return slots[0] if slots else None
+
+    def _evictable(self, slot):
+        # A slot is evictable when it has no in-flight work and its model
+        # has no waiting requests (spec 5.3).
+        return slot["in_flight"] == 0 and not self.queues.get(slot["model"])
+
+    def _pick_slot(self, model):
+        """Smallest empty fitting slot, else least-recently-used evictable."""
+        fits = [slot for slot in self.slots.values() if self._fits(slot, model)]
+        empty = [slot for slot in fits if slot["state"] == "empty"]
+        if empty:
+            return min(empty, key=lambda slot: slot["memory_gib"])
+        candidates = [
+            slot
+            for slot in fits
+            if slot["state"] == "ready" and self._evictable(slot)
+        ]
+        if not candidates:
+            return None
+        return min(
+            candidates,
+            key=lambda slot: (slot["last_used"] is None, slot["last_used"] or 0.0),
+        )
+
+    def _waiting_for_placement(self, model):
+        if not self.queues.get(model):
+            return False
+        if self._ready_slot(model) is not None:
+            return False
+        return self._loading_slot(model) is None
+
+    def _deferred_by(self, head_ticket, slot):
+        """Fairness (spec 5.4): defer when another model's head ticket
+        arrived earlier and could also use this very slot."""
+        for other, queue in self.queues.items():
+            if other == head_ticket.model or not queue:
+                continue
+            head = queue[0]
+            if (
+                head.arrival < head_ticket.arrival
+                and self._fits(slot, other)
+                and self._waiting_for_placement(other)
+            ):
+                return True
+        return False
+
+    def _discard(self, ticket):
+        queue = self.queues.get(ticket.model)
+        if queue is not None:
+            try:
+                queue.remove(ticket)
+            except ValueError:
+                pass
+
+    def _fail_model_waiters(self, model, error):
+        queue = self.queues.get(model)
+        if not queue:
+            return
+        while queue:
+            queue.popleft().error = error
+
+    def _try_dispatch(self, ticket, queue):
+        """Return (slot_name, base_url, queue_ms) or None. Caller holds lock."""
+        model = ticket.model
+        ready_free = [
+            slot for slot in self.slots.values()
+            if (
+                slot["model"] == model
+                and slot["state"] == "ready"
+                and slot["in_flight"] < slot["max_concurrency"]
+            )
+        ]
+        if not ready_free:
+            return None
+        slot = min(ready_free, key=lambda s: s["in_flight"])
+        slot["in_flight"] += 1
+        self.model_in_flight[model] = self.model_in_flight.get(model, 0) + 1
+        slot["last_used"] = time.time()
+        if queue and queue[0] is ticket:
+            queue.popleft()
+        queue_ms = int((time.monotonic() - ticket.arrival) * 1000)
+        return (slot["name"], slot["base_url"], queue_ms)
+
+    def _try_place(self, head_ticket):
+        """Start a load for the head ticket's model if a slot is available.
+        Caller holds the lock."""
+        model = head_ticket.model
+        ready = self._ready_slots(model)
+        loading = self._loading_slots(model)
+        if not ready:
+            if loading:
+                return False  # a load for this model is already running
+            slot = self._pick_slot(model)
+        else:
+            # Opt-in scale-out: only expand into an empty slot when all ready
+            # replicas are saturated and total replicas < max_replicas.
+            if len(ready) + len(loading) >= self._max_replicas(model):
+                return False
+            if any(s["in_flight"] < s["max_concurrency"] for s in ready):
+                return False
+            empty = [
+                s for s in self.slots.values()
+                if s["state"] == "empty" and self._fits(s, model)
+            ]
+            if not empty:
+                return False
+            slot = min(empty, key=lambda s: s["memory_gib"])
+        if slot is None:
+            return False
+        if self._deferred_by(head_ticket, slot):
+            return False
+        self._do_load(slot, model)
+        return True
+
+    # -- loads and unloads run with the lock released ---------------------
+
+    def _do_load(self, slot, model):
+        """Load model into slot; controller runs outside the lock. Any model
+        previously held by the slot is unloaded first (a swap, spec 5.5)."""
+        previous = slot["model"]
+        slot["state"] = "loading"
+        slot["model"] = model
+        self.cond.notify_all()
+        self.cond.release()
+        error = None
+        base_url = None
+        try:
+            if previous is not None and previous != model:
+                try:
+                    self.controller.unload(previous, slot["name"])
+                except Exception:
+                    pass  # best effort; the load below still runs
+            base_url = self.controller.load(model, slot["name"])
+        except Exception as exc:  # any controller failure becomes 502
+            error = exc
+        self.cond.acquire()
+        if error is None:
+            slot["state"] = "ready"
+            slot["base_url"] = base_url
+        else:
+            # spec 5.6: state error, then empty; waiters get 502.
+            slot["state"] = "error"
+            slot["model"] = None
+            slot["base_url"] = None
+            self._fail_model_waiters(
+                model,
+                LoadFailed("backend failed to load model %r: %s" % (model, error)),
+            )
+            slot["state"] = "empty"
+        self.cond.notify_all()
+
+    def _do_unload(self, slot):
+        """Unload whatever slot holds; controller runs outside the lock."""
+        model = slot["model"]
+        slot["state"] = "unloading"
+        self.cond.notify_all()
+        self.cond.release()
+        try:
+            self.controller.unload(model, slot["name"])
+        except Exception:
+            pass  # best effort; the slot is reset either way
+        self.cond.acquire()
+        slot["model"] = None
+        slot["base_url"] = None
+        slot["state"] = "empty"
+        self.cond.notify_all()
+
+    # -- public API ---------------------------------------------------------
+
+    def acquire(self, model, timeout):
+        """Queue for model; returns (slot_name, base_url, queue_ms)."""
+        if model not in self.cfg["models"]:
+            raise UnknownModel("unknown model %r" % model)
+        mem = self._model_mem(model)
+        if not any(self._fits(slot, model) for slot in self.slots.values()):
+            raise TooLarge(
+                "model %r needs %.1f GiB; no matching slot fits" % (model, mem)
+            )
+        max_queue = int(self.cfg["gateway"]["max_queue"])
+        ticket = Ticket(model)
+        with self.cond:
+            queue = self.queues.setdefault(model, collections.deque())
+            if len(queue) >= max_queue:
+                raise QueueFull(
+                    "queue for model %r holds %d requests (max %d)"
+                    % (model, len(queue), max_queue)
+                )
+            queue.append(ticket)
+            deadline = time.monotonic() + float(timeout)
+            try:
+                while True:
+                    if ticket.error is not None:
+                        raise ticket.error
+                    if queue and queue[0] is ticket:
+                        dispatched = self._try_dispatch(ticket, queue)
+                        if dispatched is not None:
+                            return dispatched
+                        self._try_place(ticket)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self._discard(ticket)
+                        raise QueueTimeout(
+                            "waited %.1fs for model %r" % (timeout, model)
+                        )
+                    self.cond.wait(min(remaining, 0.25))
+            finally:
+                self._discard(ticket)
+
+    def release(self, slot_name):
+        """Finish one request that acquire() handed to slot_name."""
+        with self.cond:
+            slot = self.slots.get(slot_name)
+            if slot is None:
+                return
+            slot["in_flight"] = max(0, slot["in_flight"] - 1)
+            model = slot["model"]
+            if model is not None:
+                self.model_in_flight[model] = max(
+                    0, self.model_in_flight.get(model, 0) - 1
+                )
+            slot["last_used"] = time.time()
+            self.cond.notify_all()
+
+    def queued_count(self, model):
+        with self.cond:
+            return len(self.queues.get(model, ()))
+
+    def total_queued(self):
+        with self.cond:
+            return sum(len(queue) for queue in self.queues.values())
+
+    # -- admin operations (spec 3.3) ----------------------------------------
+
+    ADMIN_WAIT_S = 120.0
+
+    def _slot_entry(self, slot):
+        last_used = slot["last_used"]
+        entry = {
+            "name": slot["name"],
+            "role": slot["role"],
+            "node": slot.get("node", "local"),
+            "memory_gib": slot["memory_gib"],
+            "max_concurrency": slot["max_concurrency"],
+            "model": slot["model"],
+            "state": slot["state"],
+            "in_flight": slot["in_flight"],
+            "last_used": (
+                datetime.datetime.fromtimestamp(last_used, datetime.timezone.utc).isoformat(timespec="seconds")
+                if last_used
+                else None
+            ),
+        }
+        if slot.get("gpus"):
+            entry["gpus"] = list(slot["gpus"])
+        return entry
+
+    def _slot_idle(self, slot):
+        return (
+            slot["state"] not in ("loading", "unloading")
+            and slot["in_flight"] == 0
+            and not self.queues.get(slot["model"])
+        )
+
+    def _wait_slot_idle(self, slot, deadline):
+        while not self._slot_idle(slot):
+            if time.monotonic() >= deadline:
+                return False
+            self.cond.wait(0.1)
+        return True
+
+    def admin_load(self, model, slot_name=None):
+        """Load a model now, waiting until the target slot is idle."""
+        with self._admin_lock:
+            if model not in self.cfg["models"]:
+                raise UnknownModel("unknown model %r" % model)
+            deadline = time.monotonic() + self.ADMIN_WAIT_S
+            with self.cond:
+                ready = self._ready_slot(model)
+                if ready is not None:
+                    return self._slot_entry(ready)
+                if slot_name is not None:
+                    slot = self.slots.get(slot_name)
+                    if slot is None:
+                        raise UnknownModel("unknown slot %r" % slot_name)
+                    if not self._fits(slot, model):
+                        raise TooLarge(
+                            "slot %r is too small for model %r" % (slot_name, model)
+                        )
+                else:
+                    slot = self._pick_slot(model)
+                    if slot is None:
+                        fitting = [s for s in self.slots.values() if self._fits(s, model)]
+                        if not fitting:
+                            raise TooLarge(
+                                "model %r needs %.1f GiB; no slot is large enough"
+                                % (model, self._model_mem(model))
+                            )
+                        slot = min(fitting, key=lambda s: s["memory_gib"])
+                if not self._wait_slot_idle(slot, deadline):
+                    raise LoadFailed(
+                        "slot %r stayed busy; admin load of %r gave up" % (slot["name"], model)
+                    )
+                self._do_load(slot, model)
+                if slot["state"] != "ready":
+                    raise LoadFailed("admin load of model %r failed" % model)
+                return self._slot_entry(slot)
+
+    def admin_unload(self, model=None, slot_name=None, all_slots=False):
+        """Unload once the target slots are idle; queued work stays queued."""
+        with self._admin_lock:
+            deadline = time.monotonic() + self.ADMIN_WAIT_S
+            with self.cond:
+                if all_slots:
+                    targets = [s for s in self.slots.values() if s["model"] is not None]
+                elif slot_name is not None:
+                    slot = self.slots.get(slot_name)
+                    if slot is None:
+                        raise UnknownModel("unknown slot %r" % slot_name)
+                    targets = [slot]
+                elif model is not None:
+                    if model not in self.cfg["models"]:
+                        raise UnknownModel("unknown model %r" % model)
+                    targets = [
+                        s for s in self.slots.values() if s["model"] == model
+                    ]
+                else:
+                    raise InvalidRequest("need model, slot, or all")
+                entries = []
+                for slot in targets:
+                    if slot["model"] is None:
+                        entries.append(self._slot_entry(slot))
+                        continue
+                    if not self._wait_slot_idle(slot, deadline):
+                        raise LoadFailed(
+                            "slot %r stayed busy; admin unload gave up" % slot["name"]
+                        )
+                    self._do_unload(slot)
+                    entries.append(self._slot_entry(slot))
+                return entries
+
+    # -- snapshots ------------------------------------------------------------
+
+    def snapshot_slots(self):
+        with self.cond:
+            return [self._slot_entry(slot) for slot in self.slots.values()]
+
+    def snapshot_queue(self):
+        now = time.monotonic()
+        with self.cond:
+            models = {}
+            for model in self.cfg["models"]:
+                queue = self.queues.get(model)
+                models[model] = {
+                    "waiting": len(queue) if queue else 0,
+                    "in_flight": self.model_in_flight.get(model, 0),
+                    "oldest_wait_ms": int((now - queue[0].arrival) * 1000) if queue else 0,
+                }
+            return {"models": models}
+
+    def reap_idle(self, timeout_s):
+        """Unload ready slots that have been idle for at least timeout_s seconds."""
+        if not timeout_s or timeout_s <= 0:
+            return []
+        now = time.monotonic()
+        victims = []
+        with self.cond:
+            for slot in self.slots:
+                if (slot["state"] == "ready" and slot["in_flight"] == 0
+                        and slot["model"] and (now - slot["last_used"]) >= timeout_s):
+                    victims.append(slot["name"])
+        reaped = []
+        for name in victims:
+            try:
+                self.admin_unload(slot_name=name)
+                reaped.append(name)
+            except Exception:
+                pass
+        return reaped
+
+    def model_location(self, model):
+        """(loaded, slot_name) for GET /v1/models."""
+        with self.cond:
+            slot = self._ready_slot(model)
+            if slot is None:
+                return (False, None)
+            return (True, slot["name"])
+
+
+# ---------------------------------------------------------------------------
+# HTTP handler (spec 3)
+# ---------------------------------------------------------------------------
+
+FORWARD_TIMEOUT_S = 3600.0
+_USAGE_CHUNK_RE = re.compile(rb'"usage"\s*:')
+_HOP_BY_HOP = ("connection", "transfer-encoding", "keep-alive", "proxy-connection",
+               "upgrade", "te", "trailer")
+
+
+class InvalidRequest(GatewayError):
+    status = 400
+    code = "invalid_request"
+
+
+class SecretDetected(GatewayError):
+    status = 400
+    code = "secret_detected"
+
+
+def _dashboard_page():
+    """The dashboard page. When the kit checkout is present, serve the same page
+    as the Rust gateway (live WebSocket with polling fallback, history graphs).
+    The Python backup has no WebSocket endpoint, so that page falls back to
+    polling every 2 seconds. Without the kit source, serve the small built-in page."""
+    try:
+        from locaility import paths
+        src = str(paths.kit_path("gateway", "src", "dashboard.rs"))
+        with open(src, encoding="utf-8") as f:
+            text = f.read()
+        start = text.index('r##"') + 4
+        end = text.index('"##;', start)
+        return text[start:end]
+    except Exception:
+        pass
+    return _DASHBOARD_HTML
+
+
+_DASHBOARD_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>LocAIlity Dashboard</title>
+<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}
+pre{background:#1c1c1c;padding:1rem;border-radius:6px;overflow:auto}</style></head>
+<body><h1>LocAIlity Gateway Dashboard</h1>
+<pre id="out">Loading...</pre>
+<script>
+async function tick(){
+  try{
+    const [h,s,q,u]=await Promise.all(["/health","/admin/slots","/admin/queue","/admin/usage"].map(p=>fetch(p).then(r=>r.json())));
+    document.getElementById("out").textContent=JSON.stringify({health:h,slots:s,queue:q,usage:u},null,2);
+  }catch(e){document.getElementById("out").textContent=String(e);}
+}
+tick(); setInterval(tick, 2000);
+</script></body></html>"""
+
+
+class GatewayHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "locaility-gateway/" + VERSION
+
+    # cfg, scheduler and usage live on the server object.
+
+    def log_message(self, fmt, *args):
+        pass  # keep test output clean
+
+    # -- response helpers ---------------------------------------------------
+
+    def _send_json(self, status, obj, extra_headers=None):
+        payload = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, str(value))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _send_error(self, exc):
+        headers = {}
+        if exc.retry_after is not None:
+            headers["Retry-After"] = exc.retry_after
+        self._send_json(exc.status, exc.body(), headers)
+
+    def _read_json(self):
+        """Read and parse a JSON object body; returns (raw_bytes, obj)."""
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        if not raw:
+            raise InvalidRequest("empty request body")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise InvalidRequest("request body is not valid JSON")
+        if not isinstance(body, dict):
+            raise InvalidRequest("request body is not a JSON object")
+        return raw, body
+
+    def _admin_authorized(self):
+        token_env = self.server.cfg["gateway"]["admin_token_env"]
+        expected = os.environ.get(token_env)
+        if not expected:
+            return True  # open on localhost only; the gateway binds to loopback
+        auth = self.headers.get("Authorization") or ""
+        if auth.startswith("Bearer ") and auth[len("Bearer "):].strip() == expected:
+            return True
+        self._send_json(
+            401,
+            {"error": {"message": "valid admin token required",
+                       "type": "authentication_error", "code": "unauthorized"}},
+        )
+        return False
+
+    # -- routing --------------------------------------------------------------
+
+    def do_GET(self):
+        split = urllib.parse.urlsplit(self.path)
+        path, query = split.path, urllib.parse.parse_qs(split.query)
+        try:
+            if path == "/health":
+                self._send_json(200, {
+                    "status": "ok",
+                    "version": VERSION,
+                    "slots": len(self.server.scheduler.slots),
+                    "queued": self.server.scheduler.total_queued(),
+                })
+            elif path == "/dashboard":
+                payload = _dashboard_page().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            elif path == "/v1/models":
+                self._models()
+            elif path == "/admin/slots":
+                if self._admin_authorized():
+                    self._send_json(200, {"slots": self.server.scheduler.snapshot_slots()})
+            elif path == "/admin/queue":
+                if self._admin_authorized():
+                    self._send_json(200, self.server.scheduler.snapshot_queue())
+            elif path == "/admin/usage":
+                if self._admin_authorized():
+                    self._usage(query)
+            elif path == "/admin/history":
+                if self._admin_authorized():
+                    from locaility import history
+                    gw = self.server.cfg.get("gateway", {})
+                    rates = (gw.get("cloud_input_usd_per_1m", 3.0), gw.get("cloud_output_usd_per_1m", 15.0))
+                    payload = history.build(self.server.usage._conn, (query.get("range") or ["1h"])[0], rates)
+                    if payload is None:
+                        self._send_json(400, {"error": {"message": "range must be one of 1m, 5m, 15m, 30m, 1h, 24h, 7d, 30d",
+                                                        "type": "invalid_request_error"}})
+                    else:
+                        self._send_json(200, payload)
+            else:
+                self._send_json(404, {"error": {"message": "not found: %s" % path,
+                                                "type": "invalid_request_error",
+                                                "code": "not_found"}})
+        except GatewayError as exc:
+            self._send_error(exc)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            if path in PROXY_PATHS:
+                self._proxy(path)
+            elif path == "/v1/messages":
+                self._proxy_protocol("anthropic")
+            elif path == "/v1/responses":
+                self._proxy_protocol("responses")
+            elif path == "/admin/load":
+                if self._admin_authorized():
+                    self._admin_load()
+            elif path == "/admin/unload":
+                if self._admin_authorized():
+                    self._admin_unload()
+            elif path == "/admin/usage/skip":
+                if self._admin_authorized():
+                    self._usage_skip()
+            elif path == "/admin/reload":
+                if self._admin_authorized():
+                    self._send_json(200, self.server.reload())
+            else:
+                self._send_json(404, {"error": {"message": "not found: %s" % path,
+                                                "type": "invalid_request_error",
+                                                "code": "not_found"}})
+        except GatewayError as exc:
+            self._send_error(exc)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    # -- OpenAI-compatible endpoints ------------------------------------------
+
+    def _models(self):
+        data = []
+        for name in self.server.cfg["models"]:
+            loaded, slot = self.server.scheduler.model_location(name)
+            data.append({"id": name, "object": "model", "owned_by": "local",
+                         "loaded": loaded, "slot": slot})
+        self._send_json(200, {"object": "list", "data": data})
+
+    def _proxy(self, path):
+        raw, body = self._read_json()
+        mode = self.server.cfg["gateway"].get("secret_guard", "redact")
+        body, redacted_count, blocked_kinds = secrets.guard_body(body, mode)
+        if blocked_kinds:
+            raise SecretDetected("request blocked: detected %s" % ", ".join(blocked_kinds))
+        if redacted_count > 0:
+            raw = json.dumps(body).encode("utf-8")
+        model = body.get("model")
+        if not isinstance(model, str) or not model:
+            raise InvalidRequest('request body has no "model"')
+        auto_parsed = selector.parse_auto_target(model)
+        if auto_parsed is not None:
+            inline_task, inline_tier = auto_parsed
+            try:
+                pick = selector.select_model(
+                    self.server.cfg,
+                    self.server.scheduler.snapshot_slots(),
+                    task=inline_task,
+                    tier=inline_tier,
+                    allow_swap=False,
+                    require_downloaded=False,
+                )
+            except ValueError as exc:
+                raise UnknownModel(str(exc)) from None
+            model = pick["model"]
+            body = dict(body, model=model)
+            raw = json.dumps(body).encode("utf-8")
+        agent = self.headers.get("X-LOCAILITY-Agent") or body.get("user") or "unknown"
+        tag = self.headers.get("X-LOCAILITY-Tag")
+        stream = bool(body.get("stream"))
+        started = time.monotonic()
+        record = {
+            "ts": utc_now_iso(),
+            "kind": "local",
+            "agent": agent,
+            "tag": tag,
+            "model": model,
+            "slot": None,
+            "endpoint": path,
+            "status": None,
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "queue_ms": None,
+            "latency_ms": None,
+            "stream": stream,
+        }
+        try:
+            slot_name, base_url, queue_ms = self.server.scheduler.acquire(
+                model, float(self.server.cfg["gateway"]["queue_timeout_s"])
+            )
+        except GatewayError as exc:
+            record["status"] = exc.status
+            record["outcome"] = exc.code
+            record["latency_ms"] = int((time.monotonic() - started) * 1000)
+            self.server.usage.append(record)
+            raise
+        inference_started = time.monotonic()
+        record["slot"] = slot_name
+        record["queue_ms"] = queue_ms
+        try:
+            self._forward(raw, body, path, base_url, stream, record, inference_started, redacted_count)
+        except OSError:
+            record["status"] = 502
+            record["outcome"] = "backend_error"
+            record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
+            self.server.usage.append(record)
+            raise LoadFailed(
+                "backend at %s could not be reached" % base_url
+            ) from None
+        finally:
+            self.server.scheduler.release(slot_name)
+
+    def _forward(self, raw, body, path, base_url, stream, record, started, redacted_count=0):
+        api_model = self.server.scheduler.controller.api_model(body["model"])
+        if api_model != body["model"]:  # e.g. MLX serves a model under its repo id
+            raw = json.dumps(dict(body, model=api_model)).encode("utf-8")
+        parsed = urllib.parse.urlsplit(base_url)
+        conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" \
+            else http.client.HTTPConnection
+        conn = conn_cls(parsed.hostname, parsed.port, timeout=FORWARD_TIMEOUT_S)
+        headers = {
+            "Content-Type": self.headers.get("Content-Type", "application/json"),
+            "Accept": "text/event-stream" if stream else "*/*",
+            "Content-Length": str(len(raw)),
+        }
+        if self.server.cfg["gateway"]["forward_auth"]:
+            auth = self.headers.get("Authorization")
+            if auth:
+                headers["Authorization"] = auth
+        conn.request("POST", path, body=raw, headers=headers)
+        resp = conn.getresponse()
+        try:
+            record["status"] = resp.status
+            record["outcome"] = "ok" if resp.status < 400 else "backend_error"
+            self.send_response(resp.status)
+            for name, value in resp.getheaders():
+                if name.lower() not in _HOP_BY_HOP:
+                    self.send_header(name, value)
+            self.send_header("X-LOCAILITY-Model", record["model"])
+            self.send_header("X-LOCAILITY-Slot", record["slot"])
+            self.send_header("X-LOCAILITY-Queue-Ms", str(record["queue_ms"]))
+            if redacted_count > 0:
+                self.send_header("X-LOCAILITY-Secrets-Redacted", str(redacted_count))
+            if stream:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            if stream:
+                self._stream_response(resp, record)
+                self._finish_usage(record, started)
+            else:
+                payload = resp.read()
+                self._absorb_usage(payload, record)
+                # Log before the client sees the reply: it may query
+                # /admin/usage the moment the response lands.
+                self._finish_usage(record, started)
+                self.wfile.write(payload)
+                self.wfile.flush()
+            return resp.status
+        finally:
+            conn.close()
+
+    def _proxy_protocol(self, proto):
+        _, body = self._read_json()
+        mode = self.server.cfg["gateway"].get("secret_guard", "redact")
+        body, redacted_count, blocked_kinds = secrets.guard_body(body, mode)
+        if blocked_kinds:
+            raise SecretDetected("request blocked: detected %s" % ", ".join(blocked_kinds))
+        model = body.get("model")
+        if not isinstance(model, str) or not model:
+            raise InvalidRequest('request body has no "model"')
+        auto_parsed = selector.parse_auto_target(model)
+        if auto_parsed is not None:
+            inline_task, inline_tier = auto_parsed
+            try:
+                pick = selector.select_model(
+                    self.server.cfg,
+                    self.server.scheduler.snapshot_slots(),
+                    task=inline_task,
+                    tier=inline_tier,
+                    allow_swap=False,
+                    require_downloaded=False,
+                )
+            except ValueError as exc:
+                raise UnknownModel(str(exc)) from None
+            model = pick["model"]
+            body = dict(body, model=model)
+        agent = self.headers.get("X-LOCAILITY-Agent") or body.get("user") or "unknown"
+        tag = self.headers.get("X-LOCAILITY-Tag")
+        stream = bool(body.get("stream"))
+        openai_body = (
+            protocols.anthropic_to_openai(body)
+            if proto == "anthropic"
+            else protocols.responses_to_openai(body)
+        )
+        endpoint = "/v1/messages" if proto == "anthropic" else "/v1/responses"
+        started = time.monotonic()
+        record = {
+            "ts": utc_now_iso(),
+            "kind": "local",
+            "agent": agent,
+            "tag": tag,
+            "model": model,
+            "slot": None,
+            "endpoint": endpoint,
+            "status": None,
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "queue_ms": None,
+            "latency_ms": None,
+            "stream": stream,
+        }
+        try:
+            slot_name, base_url, queue_ms = self.server.scheduler.acquire(
+                model, float(self.server.cfg["gateway"]["queue_timeout_s"])
+            )
+        except GatewayError as exc:
+            record["status"] = exc.status
+            record["outcome"] = exc.code
+            record["latency_ms"] = int((time.monotonic() - started) * 1000)
+            self.server.usage.append(record)
+            raise
+        inference_started = time.monotonic()
+        record["slot"] = slot_name
+        record["queue_ms"] = queue_ms
+        try:
+            api_model = self.server.scheduler.controller.api_model(model)
+            fwd_body = dict(openai_body, model=api_model)
+            raw = json.dumps(fwd_body).encode("utf-8")
+            parsed = urllib.parse.urlsplit(base_url)
+            conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(parsed.hostname, parsed.port, timeout=FORWARD_TIMEOUT_S)
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream" if stream else "*/*",
+                "Content-Length": str(len(raw)),
+            }
+            if self.server.cfg["gateway"]["forward_auth"]:
+                auth = self.headers.get("Authorization")
+                if auth:
+                    headers["Authorization"] = auth
+            conn.request("POST", "/v1/chat/completions", body=raw, headers=headers)
+            resp = conn.getresponse()
+            try:
+                record["status"] = resp.status
+                record["outcome"] = "ok" if resp.status < 400 else "backend_error"
+                if resp.status >= 400:
+                    payload = resp.read()
+                    self._finish_usage(record, inference_started)
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                if stream:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-LOCAILITY-Model", model)
+                    self.send_header("X-LOCAILITY-Slot", slot_name)
+                    self.send_header("X-LOCAILITY-Queue-Ms", str(queue_ms))
+                    if redacted_count > 0:
+                        self.send_header("X-LOCAILITY-Secrets-Redacted", str(redacted_count))
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                    self.end_headers()
+                    def _lines():
+                        buf = b""
+                        while True:
+                            chunk = resp.read1(65536)
+                            if not chunk:
+                                break
+                            buf += chunk
+                            while b"\n" in buf:
+                                line, buf = buf.split(b"\n", 1)
+                                yield line
+                        if buf:
+                            yield buf
+                    gen = (
+                        protocols.iter_anthropic_sse(_lines(), model, record)
+                        if proto == "anthropic"
+                        else protocols.iter_responses_sse(_lines(), model, record)
+                    )
+                    for frame in gen:
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                    self._finish_usage(record, inference_started)
+                else:
+                    payload = resp.read()
+                    self._absorb_usage(payload, record)
+                    parsed_resp = json.loads(payload.decode("utf-8"))
+                    translated = (
+                        protocols.openai_to_anthropic(parsed_resp, model)
+                        if proto == "anthropic"
+                        else protocols.openai_to_responses(parsed_resp, model)
+                    )
+                    out_bytes = json.dumps(translated).encode("utf-8")
+                    self._finish_usage(record, inference_started)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out_bytes)))
+                    self.send_header("X-LOCAILITY-Model", model)
+                    self.send_header("X-LOCAILITY-Slot", slot_name)
+                    self.send_header("X-LOCAILITY-Queue-Ms", str(queue_ms))
+                    if redacted_count > 0:
+                        self.send_header("X-LOCAILITY-Secrets-Redacted", str(redacted_count))
+                    self.end_headers()
+                    self.wfile.write(out_bytes)
+                    self.wfile.flush()
+            finally:
+                conn.close()
+        except OSError:
+            record["status"] = 502
+            record["outcome"] = "backend_error"
+            record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
+            self.server.usage.append(record)
+            raise LoadFailed("backend at %s could not be reached" % base_url) from None
+        finally:
+            self.server.scheduler.release(slot_name)
+
+    def _finish_usage(self, record, started):
+        record["latency_ms"] = int((time.monotonic() - started) * 1000)
+        self.server.usage.append(record)
+
+    def _stream_response(self, resp, record):
+        """Pass SSE bytes through as they arrive, watching for usage chunks."""
+        buf = b""
+        while True:
+            chunk = resp.read1(65536)
+            if not chunk:
+                break
+            try:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+                return  # client went away; backend connection closes in finally
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                self._scan_usage_line(line, record)
+
+    def _scan_usage_line(self, line, record):
+        line = line.strip()
+        if not line.startswith(b"data:"):
+            return
+        payload = line[len(b"data:"):].strip()
+        if not payload or payload == b"[DONE]":
+            return
+        try:
+            obj = json.loads(payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return
+        usage = obj.get("usage") if isinstance(obj, dict) else None
+        if isinstance(usage, dict):
+            record["prompt_tokens"] = usage.get("prompt_tokens")
+            record["completion_tokens"] = usage.get("completion_tokens")
+
+    def _absorb_usage(self, payload, record):
+        if not _USAGE_CHUNK_RE.search(payload):
+            return
+        try:
+            obj = json.loads(payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return
+        usage = obj.get("usage") if isinstance(obj, dict) else None
+        if isinstance(usage, dict):
+            record["prompt_tokens"] = usage.get("prompt_tokens")
+            record["completion_tokens"] = usage.get("completion_tokens")
+
+    # -- admin endpoints ------------------------------------------------------
+
+    def _admin_load(self):
+        _, body = self._read_json()
+        model = body.get("model")
+        if not isinstance(model, str) or not model:
+            raise InvalidRequest('body has no "model"')
+        entry = self.server.scheduler.admin_load(model, body.get("slot"))
+        self._send_json(200, entry)
+
+    def _admin_unload(self):
+        _, body = self._read_json()
+        entries = self.server.scheduler.admin_unload(
+            model=body.get("model"),
+            slot_name=body.get("slot"),
+            all_slots=bool(body.get("all")),
+        )
+        self._send_json(200, {"slots": entries})
+
+    def _usage(self, query):
+        since = parse_since(query.get("since", [None])[0])
+        group_by = query.get("group_by", ["model"])[0]
+        self._send_json(200, self.server.usage.report(since, group_by))
+
+    def _usage_skip(self):
+        _, body = self._read_json()
+        reason = body.get("reason")
+        if not isinstance(reason, str) or not reason:
+            raise InvalidRequest('body has no "reason"')
+        record = {
+            "ts": utc_now_iso(),
+            "kind": "skip",
+            "agent": body.get("agent") or "unknown",
+            "tag": body.get("tag"),
+            "model": body.get("model"),
+            "reason": reason,
+        }
+        self.server.usage.append(record)
+        self._send_json(201, {"recorded": record})
+
+
+# ---------------------------------------------------------------------------
+# Server and entry point
+# ---------------------------------------------------------------------------
+
+
+class GatewayServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def server_bind(self):
+        # Skip HTTPServer's socket.getfqdn() lookup, which can stall for many seconds
+        # on machines without working reverse DNS (seen on macOS CI runners).
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def __init__(self, addr, cfg, scheduler, usage):
+        super().__init__(addr, GatewayHandler)
+        self.cfg = cfg
+        self.scheduler = scheduler
+        self.usage = usage
+        self.config_path = None
+
+    def reload(self):
+        """Re-read the config file and apply model changes without a restart (spec 3.3).
+
+        New and changed models take effect at once. Removed models stop accepting requests;
+        if one is loaded it stays in its slot until it is evicted or unloaded. Slot and port
+        changes need a restart and are reported, not applied."""
+        if not self.config_path:
+            raise InvalidRequest("gateway was started without a config file")
+        new = load_gateway_config(self.config_path)
+        sched = self.scheduler
+        with sched.cond:
+            old_models = dict(self.cfg["models"])
+            self.cfg["models"].clear()
+            self.cfg["models"].update(new["models"])
+            for gkey in ("secret_guard", "idle_timeout_s", "idle_check_interval_s"):
+                if gkey in new.get("gateway", {}):
+                    self.cfg["gateway"][gkey] = new["gateway"][gkey]
+            for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout"):
+                if key in new:
+                    self.cfg[key] = new[key]
+            sched.controller.reset()
+            sched.cond.notify_all()
+        old_slots = [(s["name"], float(s.get("memory_gib") or 0)) for s in self.cfg.get("slots", [])]
+        new_slots = [(s["name"], float(s.get("memory_gib") or 0)) for s in new.get("slots", [])]
+        return {
+            "added": sorted(set(new["models"]) - set(old_models)),
+            "removed": sorted(set(old_models) - set(new["models"])),
+            "changed": sorted(k for k in new["models"] if k in old_models and new["models"][k] != old_models[k]),
+            "restart_needed": old_slots != new_slots or new["gateway"].get("port") != self.cfg["gateway"].get("port"),
+        }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="locaility.gateway", description="locaility gateway reference prototype"
+    )
+    parser.add_argument("--config", default=None,
+                        help="path to config.json (default: locaility.paths.config_path())")
+    parser.add_argument("--state-dir", default=None,
+                        help="directory for the usage database locaility.db (default: $LOCAILITY_STATE or locaility.paths.state_dir())")
+    parser.add_argument("--host", default=None, help="override gateway host")
+    parser.add_argument("--port", type=int, default=None, help="override gateway port")
+    args = parser.parse_args(argv)
+
+    config_path = args.config or default_config_path()
+    cfg = load_gateway_config(config_path)
+    state_dir = args.state_dir or os.environ.get("LOCAILITY_STATE") or default_state_dir()
+    host = args.host or cfg["gateway"]["host"]
+    port = args.port if args.port is not None else int(cfg["gateway"]["port"])
+
+    controller = make_controller(cfg)
+    usage = UsageLog(state_dir)
+    try:
+        from locaility import history
+        sampler = getattr(usage, "_history_sampler", None)
+    except Exception:
+        sampler = None
+    scheduler = Scheduler(cfg, controller, usage)
+    if sampler is not None:
+        sampler.scheduler = scheduler
+    server = GatewayServer((host, port), cfg, scheduler, usage)
+    server.config_path = config_path
+
+    def shutdown(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+
+    print("locaility gateway listening on http://%s:%d" % (host, port), flush=True)
+    try:
+        server.serve_forever(poll_interval=0.2)
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

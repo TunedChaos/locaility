@@ -1,0 +1,735 @@
+// gateway/src/scheduler.rs
+//! Slot states and per-model FIFO queues (spec 5), a port of the Python
+//! Scheduler in src/locaility/gateway.py. Admin load/unload and idle
+//! auto-unload live in sched_admin.rs.
+//!
+//! One std::sync::Mutex guards every mutable field; a tokio Notify wakes
+//! waiters and every waiter also polls every 250 ms (mirroring the
+//! reference's condition wait), so a missed notification can never wedge a
+//! request. The mutex is never held across an await: loads and unloads run
+//! in spawned tasks.
+//!
+//! Placement (spec 5.3): a ready slot with free capacity; else the smallest
+//! empty slot that fits; else the least-recently-used evictable slot that
+//! fits (evictable: in_flight 0 and its model has no waiters). Fairness
+//! (spec 5.4): a load is deferred when another model's head ticket arrived
+//! earlier, fits this very slot, and is waiting for placement. One load per
+//! slot; a swap unloads the previous model first (spec 5.5). Load failure
+//! empties the slot and fails every waiter of that model with 502 (spec
+//! 5.6).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+use tokio::sync::Notify;
+
+use crate::clock;
+use crate::config::{Config, ModelSpec};
+use crate::controller::Controller;
+use crate::error::GatewayError;
+
+/// Admin operations wait this long for a slot to go idle (ADMIN_WAIT_S).
+pub(crate) const ADMIN_WAIT_S: Duration = Duration::from_secs(120);
+
+/// How often a waiter re-checks state, mirroring the reference's 0.25 s
+/// condition wait.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How often the admin idle wait re-checks (the reference waits 0.1 s).
+pub(crate) const ADMIN_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn epoch_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SlotState {
+    Empty,
+    Loading,
+    Ready,
+    Unloading,
+    Error,
+}
+
+impl SlotState {
+    fn as_str(self) -> &'static str {
+        match self {
+            SlotState::Empty => "empty",
+            SlotState::Loading => "loading",
+            SlotState::Ready => "ready",
+            SlotState::Unloading => "unloading",
+            SlotState::Error => "error",
+        }
+    }
+}
+
+pub(crate) struct Slot {
+    pub(crate) name: String,
+    pub(crate) role: String,
+    pub(crate) node: String,
+    pub(crate) gpus: Vec<Value>,
+    pub(crate) memory_gib: f64,
+    pub(crate) max_concurrency: usize,
+    pub(crate) model: Option<String>,
+    pub(crate) api_model: Option<String>,
+    pub(crate) state: SlotState,
+    pub(crate) in_flight: usize,
+    pub(crate) last_used: Option<f64>,
+    /// When the slot became Ready; the idle clock before any use.
+    pub(crate) loaded_at: Option<f64>,
+    pub(crate) base_url: Option<String>,
+}
+
+impl Slot {
+    /// Seconds this slot has been idle, or None when it is not idle: only a
+    /// Ready slot with no in-flight work counts. The clock is the last use,
+    /// or the load time when the slot was never used.
+    pub(crate) fn idle_for_s(&self, now: f64) -> Option<u64> {
+        if self.state != SlotState::Ready || self.in_flight != 0 {
+            return None;
+        }
+        self.last_used
+            .or(self.loaded_at)
+            .map(|t| (now - t).max(0.0) as u64)
+    }
+
+    /// The JSON shape of GET /admin/slots entries.
+    pub(crate) fn entry(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("name".into(), json!(self.name));
+        obj.insert("role".into(), json!(self.role));
+        obj.insert("node".into(), json!(self.node));
+        obj.insert("memory_gib".into(), json!(self.memory_gib));
+        obj.insert("max_concurrency".into(), json!(self.max_concurrency));
+        obj.insert("model".into(), json!(self.model));
+        obj.insert("state".into(), json!(self.state.as_str()));
+        obj.insert("in_flight".into(), json!(self.in_flight));
+        obj.insert(
+            "last_used".into(),
+            json!(self.last_used.map(|t| clock::epoch_to_utc_iso(t as i64))),
+        );
+        obj.insert("idle_for_s".into(), json!(self.idle_for_s(epoch_now())));
+        if !self.gpus.is_empty() {
+            obj.insert("gpus".into(), json!(self.gpus));
+        }
+        Value::Object(obj)
+    }
+}
+
+/// One queued request waiting for a slot. The id lets the waiter find its
+/// own ticket inside the deque (the reference compares object identity).
+#[derive(Clone)]
+pub(crate) struct Ticket {
+    pub(crate) id: u64,
+    pub(crate) arrival: Instant,
+    pub(crate) error: Option<GatewayError>,
+}
+
+pub(crate) struct State {
+    pub(crate) slots: Vec<Slot>,
+    pub(crate) queues: BTreeMap<String, VecDeque<Ticket>>,
+    pub(crate) model_in_flight: HashMap<String, usize>,
+}
+
+pub(crate) struct Inner {
+    pub(crate) state: Mutex<State>,
+    pub(crate) notify: Notify,
+    pub(crate) controller: Controller,
+    pub(crate) cfg: Arc<RwLock<Config>>,
+    /// Serializes admin load/unload operations (the reference _admin_lock).
+    pub(crate) admin_lock: tokio::sync::Mutex<()>,
+}
+
+/// What a successful acquire hands back to the proxy.
+pub struct Dispatch {
+    pub slot_name: String,
+    pub base_url: String,
+    pub queue_ms: i64,
+    pub api_model: Option<String>,
+}
+
+pub struct Scheduler {
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl Clone for Scheduler {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+// -- helpers; the caller holds the state mutex -----------------------------
+
+fn model_mem(cfg: &Config, model: &str) -> f64 {
+    cfg.models.get(model).map_or(0.0, |m| m.memory_gib)
+}
+
+fn allowed_by_pin(slot: &Slot, spec: Option<&ModelSpec>) -> bool {
+    let Some(pin) = spec.and_then(|m| m.pin.as_ref()) else {
+        return true;
+    };
+    let pins: Vec<&str> = match pin {
+        Value::String(s) if !s.is_empty() => vec![s.as_str()],
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => return true,
+    };
+    if pins.is_empty() {
+        return true;
+    }
+    let node_pin = format!("node:{}", slot.node);
+    pins.iter()
+        .any(|&p| p == slot.name || p == node_pin.as_str())
+}
+
+fn fits(slot: &Slot, mem: f64) -> bool {
+    slot.memory_gib >= mem
+}
+
+pub(crate) fn fits_model(cfg: &Config, slot: &Slot, model: &str) -> bool {
+    fits(slot, model_mem(cfg, model)) && allowed_by_pin(slot, cfg.models.get(model))
+}
+
+pub(crate) fn ready_slot(st: &State, model: &str) -> Option<usize> {
+    st.slots
+        .iter()
+        .position(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Ready)
+}
+
+fn ready_slots(st: &State, model: &str) -> Vec<usize> {
+    st.slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.model.as_deref() == Some(model) && s.state == SlotState::Ready)
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+fn loading_slot(st: &State, model: &str) -> Option<usize> {
+    st.slots
+        .iter()
+        .position(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Loading)
+}
+
+fn loading_count(st: &State, model: &str) -> usize {
+    st.slots
+        .iter()
+        .filter(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Loading)
+        .count()
+}
+
+pub(crate) fn slot_by_name(st: &State, name: &str) -> Option<usize> {
+    st.slots.iter().position(|s| s.name == name)
+}
+
+/// A slot is evictable when it has no in-flight work and its model has no
+/// waiting requests (spec 5.3).
+pub(crate) fn evictable(st: &State, slot: &Slot) -> bool {
+    if slot.in_flight != 0 {
+        return false;
+    }
+    match slot.model.as_deref() {
+        Some(model) => !st.queues.get(model).is_some_and(|queue| !queue.is_empty()),
+        None => true,
+    }
+}
+
+/// Smallest empty fitting slot, else the least-recently-used evictable ready
+/// slot that fits.
+pub(crate) fn pick_slot(cfg: &Config, st: &State, model: &str) -> Option<usize> {
+    let fits_idx: Vec<usize> = st
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| fits_model(cfg, slot, model))
+        .map(|(idx, _)| idx)
+        .collect();
+    let empty: Vec<usize> = fits_idx
+        .iter()
+        .copied()
+        .filter(|&idx| st.slots[idx].state == SlotState::Empty)
+        .collect();
+    if let Some(idx) = empty
+        .into_iter()
+        .min_by(|&a, &b| st.slots[a].memory_gib.total_cmp(&st.slots[b].memory_gib))
+    {
+        return Some(idx);
+    }
+    let candidates: Vec<usize> = fits_idx
+        .iter()
+        .copied()
+        .filter(|&idx| st.slots[idx].state == SlotState::Ready && evictable(st, &st.slots[idx]))
+        .collect();
+    candidates.into_iter().min_by(|&a, &b| {
+        // Python sorts on (last_used is None, last_used or 0.0).
+        let key = |idx: usize| {
+            let slot = &st.slots[idx];
+            (slot.last_used.is_none(), slot.last_used.unwrap_or(0.0))
+        };
+        let (a_none, a_used) = key(a);
+        let (b_none, b_used) = key(b);
+        a_none.cmp(&b_none).then_with(|| a_used.total_cmp(&b_used))
+    })
+}
+
+/// True when the model has waiters but neither a ready nor a loading slot.
+fn waiting_for_placement(st: &State, model: &str) -> bool {
+    if !st.queues.get(model).is_some_and(|queue| !queue.is_empty()) {
+        return false;
+    }
+    if ready_slot(st, model).is_some() {
+        return false;
+    }
+    loading_slot(st, model).is_none()
+}
+
+/// Fairness (spec 5.4): defer when another model's head ticket arrived
+/// earlier and could also use this very slot.
+fn deferred_by(
+    cfg: &Config,
+    st: &State,
+    head_model: &str,
+    head_arrival: Instant,
+    slot_idx: usize,
+) -> bool {
+    let slot = &st.slots[slot_idx];
+    st.queues.iter().any(|(other, queue)| {
+        if other == head_model || queue.is_empty() {
+            return false;
+        }
+        let head = &queue[0];
+        head.arrival < head_arrival
+            && fits_model(cfg, slot, other)
+            && waiting_for_placement(st, other)
+    })
+}
+
+/// Hand a ready slot with free capacity (picking the least-in-flight replica)
+/// to the head ticket. Returns the dispatch details or None.
+fn try_dispatch(st: &mut State, model: &str, ticket_id: u64, arrival: Instant) -> Option<Dispatch> {
+    let idx = st
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| {
+            slot.model.as_deref() == Some(model)
+                && slot.state == SlotState::Ready
+                && slot.in_flight < slot.max_concurrency
+        })
+        .min_by_key(|(_, slot)| slot.in_flight)
+        .map(|(idx, _)| idx)?;
+    {
+        let slot = &mut st.slots[idx];
+        slot.in_flight += 1;
+        slot.last_used = Some(epoch_now());
+    }
+    *st.model_in_flight.entry(model.to_string()).or_insert(0) += 1;
+    if let Some(queue) = st.queues.get_mut(model) {
+        if queue.front().is_some_and(|ticket| ticket.id == ticket_id) {
+            queue.pop_front();
+        }
+    }
+    let slot = &st.slots[idx];
+    Some(Dispatch {
+        slot_name: slot.name.clone(),
+        base_url: slot.base_url.clone().unwrap_or_default(),
+        queue_ms: arrival.elapsed().as_millis() as i64,
+        api_model: slot.api_model.clone(),
+    })
+}
+
+/// What a placement decision needs in order to start a load outside the lock.
+struct StartLoad {
+    slot_idx: usize,
+    slot_name: String,
+    previous: Option<String>,
+    spec: ModelSpec,
+}
+
+/// Start a load for the head ticket's model when a slot is available. Returns
+/// the load to spawn; the caller spawns it after releasing the mutex.
+fn try_place(
+    cfg: &Config,
+    st: &mut State,
+    model: &str,
+    head_arrival: Instant,
+) -> Option<StartLoad> {
+    let spec = cfg.models.get(model)?.clone();
+    let ready = ready_slots(st, model);
+    let loading = loading_count(st, model);
+    let slot_idx = if ready.is_empty() {
+        if loading > 0 {
+            return None;
+        }
+        pick_slot(cfg, st, model)?
+    } else {
+        let max_replicas = spec.max_replicas.max(1);
+        if ready.len() + loading >= max_replicas {
+            return None;
+        }
+        if ready
+            .iter()
+            .any(|&idx| st.slots[idx].in_flight < st.slots[idx].max_concurrency)
+        {
+            return None;
+        }
+        st.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state == SlotState::Empty && fits_model(cfg, s, model))
+            .min_by(|(_, a), (_, b)| a.memory_gib.total_cmp(&b.memory_gib))
+            .map(|(idx, _)| idx)?
+    };
+    if deferred_by(cfg, st, model, head_arrival, slot_idx) {
+        return None;
+    }
+    let previous = st.slots[slot_idx].model.clone();
+    let slot = &mut st.slots[slot_idx];
+    slot.state = SlotState::Loading;
+    slot.model = Some(model.to_string());
+    slot.api_model = None;
+    slot.base_url = None;
+    Some(StartLoad {
+        slot_idx,
+        slot_name: slot.name.clone(),
+        previous,
+        spec,
+    })
+}
+
+// -- loads and unloads run with the lock released ---------------------------
+
+/// Spawn the load task for a placement decision; the controller runs
+/// outside the state lock inside run_load.
+fn begin_load(inner: &Arc<Inner>, start: StartLoad, model: &str) {
+    tokio::spawn(crate::sched_admin::run_load(
+        Arc::clone(inner),
+        start.slot_idx,
+        model.to_string(),
+        start.spec,
+        start.previous,
+        start.slot_name,
+    ));
+}
+
+/// Alias used by the protocol adapters (spec 3.1): the value acquire() hands
+/// back that removes the queue ticket when dropped.
+pub type SlotGuard = TicketGuard;
+
+/// Removes a ticket from its queue when the acquire future completes or is
+/// dropped (client disconnect, spec 5.8). Mirrors the reference's
+/// `finally: self._discard(ticket)`.
+pub struct TicketGuard {
+    inner: Arc<Inner>,
+    model: String,
+    ticket_id: u64,
+}
+
+impl Drop for TicketGuard {
+    fn drop(&mut self) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(queue) = st.queues.get_mut(&self.model) {
+            queue.retain(|ticket| ticket.id != self.ticket_id);
+            if queue.is_empty() {
+                st.queues.remove(&self.model);
+            }
+        }
+    }
+}
+
+impl Scheduler {
+    pub fn new(config: Arc<RwLock<Config>>, controller: Controller) -> Self {
+        let slots = {
+            let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+            cfg.slots
+                .iter()
+                .map(|slot| Slot {
+                    name: slot.name.clone(),
+                    role: slot.role.clone(),
+                    node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
+                    gpus: slot.gpus.clone(),
+                    memory_gib: slot.memory_gib,
+                    max_concurrency: slot.max_concurrency,
+                    model: None,
+                    api_model: None,
+                    state: SlotState::Empty,
+                    in_flight: 0,
+                    last_used: None,
+                    loaded_at: None,
+                    base_url: None,
+                })
+                .collect()
+        };
+        Self {
+            inner: Arc::new(Inner {
+                state: Mutex::new(State {
+                    slots,
+                    queues: BTreeMap::new(),
+                    model_in_flight: HashMap::new(),
+                }),
+                notify: Notify::new(),
+                controller,
+                cfg: config,
+                admin_lock: tokio::sync::Mutex::new(()),
+            }),
+        }
+    }
+
+    /// Acquire a slot for one request (spec 5.2): queue for the model in
+    /// FIFO order, wait for placement, then dispatch. Raises the same errors
+    /// as the reference: unknown model (404), too large (413), queue full
+    /// (429), queue timeout (503), and load failure (502, stamped onto the
+    /// ticket by the failing load). The returned guard removes the ticket
+    /// when dropped, including on client disconnect (spec 5.8).
+    pub async fn acquire(&self, model: &str) -> Result<(Dispatch, TicketGuard), GatewayError> {
+        let (timeout, max_queue) = {
+            let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+            if !cfg.models.contains_key(model) {
+                return Err(GatewayError::unknown_model(format!(
+                    "unknown model '{}'",
+                    model
+                )));
+            }
+            let mem = cfg.model_mem(model);
+            let spec = cfg.models.get(model);
+            if !cfg.slots.iter().any(|slot| {
+                slot.memory_gib >= mem && {
+                    let tmp = Slot {
+                        name: slot.name.clone(),
+                        role: slot.role.clone(),
+                        node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
+                        gpus: slot.gpus.clone(),
+                        memory_gib: slot.memory_gib,
+                        max_concurrency: slot.max_concurrency,
+                        model: None,
+                        api_model: None,
+                        state: SlotState::Empty,
+                        in_flight: 0,
+                        last_used: None,
+                        loaded_at: None,
+                        base_url: None,
+                    };
+                    allowed_by_pin(&tmp, spec)
+                }
+            }) {
+                return Err(GatewayError::too_large(format!(
+                    "model '{}' needs {:.1} GiB; no matching slot fits",
+                    model, mem
+                )));
+            }
+            (cfg.gateway.queue_timeout_s, cfg.gateway.max_queue)
+        };
+        let ticket_id = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+        let arrival = Instant::now();
+        let deadline = {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let queue = st.queues.entry(model.to_string()).or_default();
+            if queue.len() >= max_queue {
+                return Err(GatewayError::queue_full(format!(
+                    "queue for model '{}' holds {} requests (max {})",
+                    model,
+                    queue.len(),
+                    max_queue
+                )));
+            }
+            queue.push_back(Ticket {
+                id: ticket_id,
+                arrival,
+                error: None,
+            });
+            tokio::time::Instant::now() + std::time::Duration::from_secs_f64(timeout)
+        };
+        // From here on the guard removes the ticket on every exit path,
+        // including errors and a dropped future (client disconnect).
+        let guard = TicketGuard {
+            inner: Arc::clone(&self.inner),
+            model: model.to_string(),
+            ticket_id,
+        };
+        self.inner.notify.notify_waiters();
+
+        loop {
+            // One pass over the shared state under the lock, then wait
+            // outside it.
+            enum Outcome {
+                Dispatched(Dispatch),
+                Failed(GatewayError),
+                Retry(Option<Box<StartLoad>>),
+            }
+            let outcome = {
+                let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(queue) = st.queues.get(model) else {
+                    // Only possible if an admin sweep removed the queue.
+                    return Err(GatewayError::backend_error(format!(
+                        "model '{}' is no longer available",
+                        model
+                    )));
+                };
+                let Some(pos) = queue.iter().position(|t| t.id == ticket_id) else {
+                    return Err(GatewayError::backend_error(format!(
+                        "model '{}' is no longer available",
+                        model
+                    )));
+                };
+                if let Some(error) = queue[pos].error.clone() {
+                    Outcome::Failed(error)
+                } else if pos == 0 {
+                    // Only the head ticket dispatches and places, matching
+                    // the reference's `queue[0] is ticket` gate.
+                    let head_arrival = queue[0].arrival;
+                    match try_dispatch(&mut st, model, ticket_id, head_arrival) {
+                        Some(dispatch) => Outcome::Dispatched(dispatch),
+                        None => Outcome::Retry(
+                            try_place(&cfg, &mut st, model, head_arrival).map(Box::new),
+                        ),
+                    }
+                } else {
+                    Outcome::Retry(None)
+                }
+            };
+            match outcome {
+                Outcome::Failed(error) => return Err(error),
+                Outcome::Dispatched(dispatch) => {
+                    return Ok((dispatch, guard));
+                }
+                Outcome::Retry(start) => {
+                    if let Some(start) = start {
+                        let model_name = model.to_string();
+                        begin_load(&self.inner, *start, &model_name);
+                    }
+                    // Check the deadline before waiting (spec 5.2), then
+                    // wait up to the poll interval or until woken.
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        return Err(GatewayError::queue_timeout(format!(
+                            "waited {:.1}s for model '{}'",
+                            timeout, model
+                        )));
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    tokio::select! {
+                        _ = self.inner.notify.notified() => {}
+                        _ = tokio::time::sleep(remaining.min(POLL_INTERVAL)) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn mark_empty(&self, idx: usize) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.slots[idx].state = SlotState::Empty;
+        st.slots[idx].model = None;
+        st.slots[idx].loaded_at = None;
+    }
+
+    /// Wake every waiter so it re-checks placement (used after a reload).
+    pub fn wake(&self) {
+        self.inner.notify.notify_waiters();
+    }
+
+    /// Finish one request that acquire() handed to slot_name (spec 5.2).
+    pub fn release(&self, slot_name: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(idx) = slot_by_name(&st, slot_name) else {
+            return;
+        };
+        let model = st.slots[idx].model.clone();
+        {
+            let slot = &mut st.slots[idx];
+            slot.in_flight = slot.in_flight.saturating_sub(1);
+            slot.last_used = Some(epoch_now());
+        }
+        if let Some(model) = model {
+            let count = st.model_in_flight.entry(model).or_insert(0);
+            *count = count.saturating_sub(1);
+        }
+        drop(st);
+        self.inner.notify.notify_waiters();
+    }
+
+    // -- snapshots (spec 3.3) ----------------------------------------------
+
+    /// Number of requests queued for one model.
+    pub fn queued_count(&self, model: &str) -> usize {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.queues.get(model).map_or(0, VecDeque::len)
+    }
+
+    /// Total queued requests across all models (used by GET /health).
+    pub fn total_queued(&self) -> usize {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.queues.values().map(VecDeque::len).sum()
+    }
+
+    /// The JSON entries for every configured slot.
+    pub fn snapshot_slots(&self) -> Vec<Value> {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.slots.iter().map(Slot::entry).collect()
+    }
+
+    /// Lightweight slot snapshots for swap-aware model selection.
+    pub fn slot_snapshots(&self) -> Vec<crate::selector::SlotSnapshot> {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.slots
+            .iter()
+            .map(|s| crate::selector::SlotSnapshot {
+                name: s.name.clone(),
+                memory_gib: s.memory_gib,
+                model: s.model.clone(),
+                ready: s.state == SlotState::Ready,
+            })
+            .collect()
+    }
+
+    /// Per-model queue depths for every model in the config, including the
+    /// in-flight count and the wait of the oldest ticket (GET /admin/queue).
+    pub fn snapshot_queue(&self) -> Value {
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut models = serde_json::Map::new();
+        for model in cfg.models.keys() {
+            let queue = st.queues.get(model);
+            let oldest_wait_ms = match queue {
+                Some(queue) if !queue.is_empty() => queue[0].arrival.elapsed().as_millis() as i64,
+                _ => 0,
+            };
+            models.insert(
+                model.clone(),
+                json!({
+                    "waiting": queue.map_or(0, VecDeque::len),
+                    "in_flight": st.model_in_flight.get(model).copied().unwrap_or(0),
+                    "oldest_wait_ms": oldest_wait_ms,
+                }),
+            );
+        }
+        json!({ "models": models })
+    }
+
+    /// (loaded, slot_name) for one model, used by GET /v1/models.
+    pub fn model_location(&self, model: &str) -> (bool, Option<String>) {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        match ready_slot(&st, model) {
+            Some(idx) => (true, Some(st.slots[idx].name.clone())),
+            None => (false, None),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "scheduler_tests.rs"]
+mod tests;

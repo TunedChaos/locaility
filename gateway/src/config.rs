@@ -1,0 +1,589 @@
+// gateway/src/config.rs
+//! Load the kit config (spec 4). The file is JSON, or TOML when the path ends
+//! in ".toml". "models" may be a map {name: {...}} or a list of {name, ...}.
+//! Unknown fields are ignored; gateway block defaults mirror GATEWAY_DEFAULTS
+//! in the Python reference.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// One remote worker node entry in "nodes" (docs/distributed.md).
+#[derive(Debug, Clone, Deserialize)]
+pub struct NodeConfig {
+    pub url: String,
+    #[serde(default = "default_node_token_env")]
+    pub token_env: String,
+    #[serde(default = "default_node_timeout")]
+    pub timeout_s: f64,
+}
+
+fn default_node_token_env() -> String {
+    "LOCAILITY_NODE_TOKEN".to_string()
+}
+
+fn default_node_timeout() -> f64 {
+    900.0
+}
+
+/// Top-level config with defaults applied.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub runtime: String,
+    pub host: String,
+    pub backend_port: u16,
+    pub gateway: GatewayConfig,
+    pub slots: Vec<SlotConfig>,
+    /// Models keyed by name. A BTreeMap keeps /v1/models deterministic.
+    pub models: BTreeMap<String, ModelSpec>,
+    pub defaults: BTreeMap<String, Value>,
+    pub server_bin: Option<String>,
+    pub server_args: Vec<String>,
+    pub python: Option<String>,
+    pub nice: Option<i32>,
+    pub threads: Option<usize>,
+    pub load_timeout: Option<f64>,
+    pub start_timeout: Option<f64>,
+    pub busy_timeout: Option<u64>,
+    pub no_gpu_pinning: bool,
+    pub gpus: Vec<Value>,
+    pub rpc_workers: Vec<String>,
+    pub tensor_split: Option<Value>,
+    pub default_model: Option<String>,
+    pub nodes: BTreeMap<String, NodeConfig>,
+    /// Path the config was read from, kept for /admin/reload.
+    pub source_path: Option<std::path::PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            runtime: default_runtime(),
+            host: default_host(),
+            backend_port: default_backend_port(),
+            gateway: GatewayConfig::default(),
+            slots: Vec::new(),
+            models: BTreeMap::new(),
+            defaults: BTreeMap::new(),
+            server_bin: None,
+            server_args: Vec::new(),
+            python: None,
+            nice: None,
+            threads: None,
+            load_timeout: None,
+            start_timeout: None,
+            busy_timeout: None,
+            no_gpu_pinning: false,
+            gpus: Vec::new(),
+            rpc_workers: Vec::new(),
+            tensor_split: None,
+            default_model: None,
+            nodes: BTreeMap::new(),
+            source_path: None,
+        }
+    }
+}
+
+fn default_host() -> String {
+    "127.0.0.1".to_string()
+}
+
+/// The "gateway" block (spec 4). All fields have defaults.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct GatewayConfig {
+    pub host: String,
+    pub port: u16,
+    pub queue_timeout_s: f64,
+    pub max_queue: usize,
+    pub load_timeout_s: f64,
+    pub admin_token_env: String,
+    pub forward_auth: bool,
+    /// Idle auto-unload timeout in seconds; 0 disables.
+    pub idle_timeout_s: u64,
+    /// How often the idle reaper checks slots.
+    pub idle_check_interval_s: u64,
+    /// Secret guard mode for request bodies: "redact", "block", or "off".
+    #[serde(default = "default_secret_guard")]
+    pub secret_guard: String,
+    /// Cloud input price per 1M tokens, used for ROI estimates.
+    #[serde(default = "default_cloud_input_usd")]
+    pub cloud_input_usd_per_1m: f64,
+    /// Cloud output price per 1M tokens, used for ROI estimates.
+    #[serde(default = "default_cloud_output_usd")]
+    pub cloud_output_usd_per_1m: f64,
+}
+
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 18765,
+            queue_timeout_s: 600.0,
+            max_queue: 64,
+            load_timeout_s: 900.0,
+            admin_token_env: "LOCAILITY_ADMIN_TOKEN".to_string(),
+            forward_auth: false,
+            idle_timeout_s: 900,
+            idle_check_interval_s: 30,
+            secret_guard: default_secret_guard(),
+            cloud_input_usd_per_1m: default_cloud_input_usd(),
+            cloud_output_usd_per_1m: default_cloud_output_usd(),
+        }
+    }
+}
+
+fn default_secret_guard() -> String {
+    "redact".to_string()
+}
+
+fn default_cloud_input_usd() -> f64 {
+    3.0
+}
+
+fn default_cloud_output_usd() -> f64 {
+    15.0
+}
+
+/// One entry in "slots" (spec 4).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SlotConfig {
+    pub name: String,
+    #[serde(default = "default_role")]
+    pub role: String,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub gpus: Vec<Value>,
+    #[serde(default)]
+    pub memory_gib: f64,
+    #[serde(default = "default_max_concurrency")]
+    pub max_concurrency: usize,
+    #[serde(default = "default_tensor_parallel")]
+    pub tensor_parallel_size: usize,
+    #[serde(default = "default_pipeline_parallel")]
+    pub pipeline_parallel_size: usize,
+    #[serde(default)]
+    pub distributed_executor_backend: Option<String>,
+    #[serde(default)]
+    pub distributed: Option<Value>,
+}
+
+impl Default for SlotConfig {
+    fn default() -> Self {
+        Self {
+            name: "slot1".to_string(),
+            role: default_role(),
+            node: None,
+            gpus: Vec::new(),
+            memory_gib: 0.0,
+            max_concurrency: default_max_concurrency(),
+            tensor_parallel_size: default_tensor_parallel(),
+            pipeline_parallel_size: default_pipeline_parallel(),
+            distributed_executor_backend: None,
+            distributed: None,
+        }
+    }
+}
+
+fn default_role() -> String {
+    "general".to_string()
+}
+
+fn default_max_concurrency() -> usize {
+    1
+}
+
+fn default_tensor_parallel() -> usize {
+    1
+}
+
+fn default_pipeline_parallel() -> usize {
+    1
+}
+
+fn default_max_replicas() -> usize {
+    1
+}
+
+/// One entry in "models". Extra fields are ignored. `raw` keeps the full
+/// on-disk value so /admin/reload can detect changes via whole-value diff.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelSpec {
+    /// Model repo id or local GGUF/model path.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Backend base URL for the "static" runtime.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Backend-reported model name; replaces "model" in the forwarded body.
+    #[serde(default)]
+    pub api_model: Option<String>,
+    /// Estimated total memory; a model only fits a slot at least this large.
+    #[serde(default)]
+    pub memory_gib: f64,
+    #[serde(default)]
+    pub size_gib: Option<f64>,
+    #[serde(default)]
+    pub context: Option<usize>,
+    #[serde(default)]
+    pub preset: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub params_b: Option<f64>,
+    #[serde(default)]
+    pub pick: Option<String>,
+    #[serde(default)]
+    pub tensor_parallel_size: Option<usize>,
+    #[serde(default)]
+    pub pipeline_parallel_size: Option<usize>,
+    #[serde(default)]
+    pub distributed_executor_backend: Option<String>,
+    #[serde(default)]
+    pub distributed: Option<Value>,
+    /// Simulated load time for the "static" runtime.
+    #[serde(default)]
+    pub load_delay_ms: Option<u64>,
+    /// Force a load failure for the "static" runtime (test hook).
+    #[serde(default)]
+    pub fail_load: bool,
+    /// Optional slot pin (string or array of slot/"node:<name>" strings).
+    #[serde(default)]
+    pub pin: Option<Value>,
+    /// Maximum concurrent loaded replicas for this model (default 1).
+    #[serde(default = "default_max_replicas")]
+    pub max_replicas: usize,
+    /// The complete raw entry, kept for change detection on reload.
+    #[serde(skip)]
+    pub raw: Value,
+}
+
+impl Default for ModelSpec {
+    fn default() -> Self {
+        Self {
+            source: None,
+            url: None,
+            api_model: None,
+            memory_gib: 0.0,
+            size_gib: None,
+            context: None,
+            preset: BTreeMap::new(),
+            args: Vec::new(),
+            roles: Vec::new(),
+            tags: Vec::new(),
+            capabilities: Vec::new(),
+            tier: None,
+            params_b: None,
+            pick: None,
+            tensor_parallel_size: None,
+            pipeline_parallel_size: None,
+            distributed_executor_backend: None,
+            distributed: None,
+            load_delay_ms: None,
+            fail_load: false,
+            pin: None,
+            max_replicas: default_max_replicas(),
+            raw: Value::Null,
+        }
+    }
+}
+
+/// Raw on-disk shape before normalization.
+#[derive(Debug, Deserialize)]
+struct RawConfig {
+    #[serde(default = "default_runtime")]
+    runtime: String,
+    #[serde(default = "default_host")]
+    host: String,
+    #[serde(default = "default_backend_port")]
+    backend_port: u16,
+    #[serde(default)]
+    gateway: Option<GatewayConfig>,
+    #[serde(default)]
+    slots: Option<Vec<SlotConfig>>,
+    #[serde(default)]
+    models: Option<Value>,
+    #[serde(default)]
+    defaults: BTreeMap<String, Value>,
+    #[serde(default)]
+    server_bin: Option<String>,
+    #[serde(default)]
+    server_args: Vec<String>,
+    #[serde(default)]
+    python: Option<String>,
+    #[serde(default)]
+    nice: Option<i32>,
+    #[serde(default)]
+    threads: Option<usize>,
+    #[serde(default)]
+    load_timeout: Option<f64>,
+    #[serde(default)]
+    start_timeout: Option<f64>,
+    #[serde(default)]
+    busy_timeout: Option<u64>,
+    #[serde(default)]
+    no_gpu_pinning: bool,
+    #[serde(default)]
+    gpus: Vec<Value>,
+    #[serde(default)]
+    rpc_workers: Vec<String>,
+    #[serde(default)]
+    tensor_split: Option<Value>,
+    #[serde(default)]
+    default_model: Option<String>,
+    #[serde(default)]
+    nodes: BTreeMap<String, NodeConfig>,
+}
+
+fn default_runtime() -> String {
+    "static".to_string()
+}
+
+fn default_backend_port() -> u16 {
+    18766
+}
+
+impl Config {
+    /// Load and normalize the config at `path`.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+        let value: Value = if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+            toml::from_str(&text)
+                .map_err(|e| format!("cannot parse TOML {}: {}", path.display(), e))?
+        } else {
+            serde_json::from_str(&text)
+                .map_err(|e| format!("cannot parse JSON {}: {}", path.display(), e))?
+        };
+        let raw: RawConfig = serde_value_from(&value)
+            .map_err(|e| format!("invalid config {}: {}", path.display(), e))?;
+        Ok(Self::from_raw(raw, Some(path.to_path_buf())))
+    }
+
+    fn from_raw(raw: RawConfig, source_path: Option<std::path::PathBuf>) -> Self {
+        let gateway = raw.gateway.unwrap_or_default();
+        let slots = raw.slots.unwrap_or_default();
+        let models = normalize_models(raw.models.as_ref());
+        Self {
+            runtime: raw.runtime,
+            host: raw.host,
+            backend_port: raw.backend_port,
+            gateway,
+            slots,
+            models,
+            defaults: raw.defaults,
+            server_bin: raw.server_bin,
+            server_args: raw.server_args,
+            python: raw.python,
+            nice: raw.nice,
+            threads: raw.threads,
+            load_timeout: raw.load_timeout,
+            start_timeout: raw.start_timeout,
+            busy_timeout: raw.busy_timeout,
+            no_gpu_pinning: raw.no_gpu_pinning,
+            gpus: raw.gpus,
+            rpc_workers: raw.rpc_workers,
+            tensor_split: raw.tensor_split,
+            default_model: raw.default_model,
+            nodes: raw.nodes,
+            source_path,
+        }
+    }
+
+    /// Memory estimate for a model; 0 when unknown.
+    pub fn model_mem(&self, model: &str) -> f64 {
+        self.models.get(model).map_or(0.0, |m| m.memory_gib)
+    }
+}
+
+/// "models" may be a map {name: {...}} or a list of {name, ...}; normalize to a
+/// map. Entries without a usable name are dropped, matching the reference.
+fn normalize_models(models: Option<&Value>) -> BTreeMap<String, ModelSpec> {
+    let mut out = BTreeMap::new();
+    let Some(value) = models else { return out };
+    match value {
+        Value::Object(map) => {
+            for (name, spec) in map {
+                if let Ok(mut model) = serde_value_from::<ModelSpec>(spec) {
+                    model.raw = spec.clone();
+                    out.insert(name.clone(), model);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let Some(name) = obj.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Ok(mut model) = serde_value_from::<ModelSpec>(item) {
+                    model.raw = item.clone();
+                    out.insert(name.to_string(), model);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Convert a serde_json::Value into T via an intermediate serde round-trip.
+fn serde_value_from<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_json_with_defaults() {
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-json");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "gateway": {"port": 1234},
+                "slots": [{"name": "s1", "memory_gib": 10}],
+                "models": {"alpha": {"memory_gib": 8, "url": "http://x"}}
+            }"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.runtime, "static");
+        assert_eq!(cfg.gateway.port, 1234);
+        assert_eq!(cfg.gateway.host, "127.0.0.1");
+        assert_eq!(cfg.gateway.max_queue, 64);
+        assert!(!cfg.gateway.forward_auth);
+        assert_eq!(cfg.slots.len(), 1);
+        assert_eq!(cfg.slots[0].role, "general");
+        assert_eq!(cfg.slots[0].max_concurrency, 1);
+        assert_eq!(cfg.models.len(), 1);
+        assert_eq!(cfg.models["alpha"].url.as_deref(), Some("http://x"));
+    }
+
+    #[test]
+    fn parses_toml_and_list_models() {
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-toml");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            r#"
+runtime = "static"
+[gateway]
+port = 4321
+forward_auth = true
+
+[[slots]]
+name = "s1"
+memory_gib = 10.0
+
+[[models]]
+name = "alpha"
+memory_gib = 8.0
+url = "http://y"
+"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.gateway.port, 4321);
+        assert!(cfg.gateway.forward_auth);
+        assert_eq!(cfg.models.len(), 1);
+        assert_eq!(cfg.models["alpha"].url.as_deref(), Some("http://y"));
+    }
+
+    #[test]
+    fn ignores_unknown_fields() {
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-unknown");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"totally_unknown": 1, "models": {"a": {"memory_gib": 1, "context": 99}}}"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.models.len(), 1);
+    }
+
+    #[test]
+    fn parses_secret_guard_and_cloud_rates() {
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-secrets");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "gateway": {
+                    "secret_guard": "block",
+                    "cloud_input_usd_per_1m": 2.5,
+                    "cloud_output_usd_per_1m": 10.0
+                }
+            }"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.gateway.secret_guard, "block");
+        assert_eq!(cfg.gateway.cloud_input_usd_per_1m, 2.5);
+        assert_eq!(cfg.gateway.cloud_output_usd_per_1m, 10.0);
+    }
+
+    #[test]
+    fn secret_guard_and_rates_default_when_absent() {
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-secrets-default");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, r#"{"gateway": {"port": 1}}"#).unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.gateway.secret_guard, "redact");
+        assert_eq!(cfg.gateway.cloud_input_usd_per_1m, 3.0);
+        assert_eq!(cfg.gateway.cloud_output_usd_per_1m, 15.0);
+    }
+
+    #[test]
+    fn parses_distributed_slot_and_model_fields() {
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-dist");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "slots": [
+                    {"name": "s1", "node": "worker-a", "gpus": [0, 1], "memory_gib": 136, "max_concurrency": 4, "tensor_parallel_size": 2, "pipeline_parallel_size": 1}
+                ],
+                "models": {
+                    "m1": {"memory_gib": 80, "pin": ["s1", "node:worker-a"], "max_replicas": 2}
+                }
+            }"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.slots[0].node.as_deref(), Some("worker-a"));
+        assert_eq!(cfg.slots[0].gpus, vec![Value::from(0), Value::from(1)]);
+        assert_eq!(cfg.slots[0].pipeline_parallel_size, 1);
+        assert_eq!(cfg.models["m1"].max_replicas, 2);
+        assert!(cfg.models["m1"].pin.is_some());
+    }
+}

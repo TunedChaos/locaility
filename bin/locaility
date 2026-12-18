@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# bin/locaility
+"""Launcher for locaility.cli. Works from a checkout or through a symlink in your
+PATH. Subcommands with Rust implementations try locaility-gateway first; doctor
+and setup fall back to Python when no Rust binary is built, while harness,
+service, and bench require the Rust binary."""
+import os
+import shutil
+import sys
+
+KIT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(KIT, "src"))
+
+EXT = ".exe" if sys.platform == "win32" else ""
+RUST_PREFERRED = ("doctor", "setup")
+RUST_ONLY = ("harness", "service", "bench")
+
+
+def rust_binary():
+    candidates = [
+        os.path.join(KIT, "gateway", "target", "release", "locaility-gateway" + EXT),
+        os.path.join(KIT, "gateway", "target", "debug", "locaility-gateway" + EXT),
+        shutil.which("locaility-gateway"),
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv and argv[0] in RUST_PREFERRED:
+        if not os.environ.get("LOCAILITY_FORCE_PYTHON"):
+            binary = rust_binary()
+            if binary:
+                os.execv(binary, [os.path.basename(binary)] + argv)
+        if argv[0] == "doctor":
+            from locaility.doctor import main as doc_main  # noqa: E402
+            return doc_main(argv[1:])
+        if argv[0] == "setup":
+            from locaility.setup_cmd import main as setup_main  # noqa: E402
+            return setup_main(argv[1:])
+    if argv and argv[0] in RUST_ONLY:
+        binary = rust_binary()
+        if not binary:
+            sys.stderr.write("locaility: %r requires the Rust binary; build it with bin/locaility install\n" % argv[0])
+            return 1
+        os.execv(binary, [os.path.basename(binary)] + argv)
+    from locaility.cli import main as cli_main  # noqa: E402
+
+    return cli_main(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

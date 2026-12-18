@@ -1,0 +1,286 @@
+# Gateway specification
+
+Status: version 0.3. The production gateway is the Rust single binary (tokio and axum, rusqlite with bundled SQLite in WAL mode) in gateway/, which implements this spec in full. The Python gateway in src/locaility/gateway.py is a reference prototype kept as an explicit backup (`--gateway python`). Both must pass the same black-box test suite in tests/test_gateway_http.py.
+
+### Distribution
+
+The project ships source only, never compiled binaries. `locaility install` builds gateway/ on the user's machine (`cargo build --release --locked` under nice with capped jobs), checks the binary's `/health`, and installs it into the launcher directory (on Windows via symlink, NTFS hardlink, or `.cmd` shim); the minimum Rust version comes from `rust-version` in gateway/Cargo.toml. Rust is the enforced default: the installer asks before installing Rust with rustup at user level, and fails rather than silently downgrading. The Python prototype runs only when the user explicitly selects it during install (`--gateway python` / `--no-build`, or choice 2 at the prompt). `llm-use` and `llm-ask` run whichever implementation the config selects (`gateway.impl`, with `gateway.binary` for the Rust one). For runtimes other than static, the Rust gateway loads and unloads models through a small hook, python3 -m locaility.runtime_hook load|unload --config PATH --model NAME --slot SLOT, which prints one JSON line {"url": ..., "api_model": ...}; LOCAILITY_RUNTIME_HOOK overrides the command. This keeps backend process management in one place (src/locaility/runtime.py).
+
+## 1. Why this exists
+
+Agents on one machine all want "the local model". Without coordination, two agents can load two large models at once and exhaust VRAM, or one agent can swap out the model another agent is in the middle of using. The gateway is the one local endpoint every agent points at. It:
+
+- exposes a single OpenAI-compatible base URL for all configured models,
+- keeps loaded models within the configured slot budget (see section 5),
+- queues requests per model in FIFO order and caps concurrency per slot,
+- swaps models only when a slot is idle, so in-flight work is never cut off,
+- logs every local request (and agent-reported non-local work) for the local versus non-local usage report.
+
+### Prior art
+
+- llama-swap (Go, MIT): a proxy that hot-swaps llama.cpp and other OpenAI-compatible servers on demand. It supports groups of models that run together, a TTL for unloading, queues requests that conflict with an in-progress swap, has per-model and global concurrency caps (requests over a cap are rejected at admission), and records request metrics in its web UI. It is the closest prior art and a good choice if you only need swapping.
+- LiteLLM proxy (Python): an API gateway in front of many providers. For local backends it forwards to an already running server; it offers per-deployment max_parallel_requests (full slots return 429 rather than waiting) and keeps spend logs in a database, PostgreSQL in the standard persistent setup. It does not start, stop, or swap local model processes.
+
+What this gateway adds for the kit: slot budgets that come from the install-time capacity planner, a true wait queue (FIFO per model, with a timeout) instead of rejecting at the cap, swap decisions that never evict a model that still has queued or in-flight work, local versus non-local usage accounting that matches the kit's rules (including "skip" records for work the agent chose to send to a cloud model), and a single local file database with no server to run. If you already use llama-swap or LiteLLM, you can point the kit's agents at them instead; the gateway is optional.
+
+## 2. Terms
+
+- Model: an entry in config "models", addressed by its name in the request "model" field.
+- Slot: a unit of capacity from config "slots" (memory budget, concurrency cap, tensor parallel size). A slot holds at most one model at a time.
+- Backend: the runtime process that actually serves a model (llama-server router, vLLM, SGLang, MLX, or a static URL).
+- Controller: the part of the gateway that loads and unloads models on backends.
+
+## 3. HTTP API
+
+All bodies are JSON unless noted. The gateway binds to 127.0.0.1 by default. Errors use the OpenAI shape: {"error": {"message": str, "type": str, "code": str}}.
+
+### 3.1 OpenAI-compatible (proxied)
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | /v1/chat/completions | Queued and proxied. "stream": true is passed through as server-sent events without buffering. |
+| POST | /v1/completions | Same as above. |
+| POST | /v1/embeddings | Same as above. |
+| GET | /v1/models | Lists configured models (not only loaded ones): {"object": "list", "data": [{"id", "object": "model", "owned_by": "local", "loaded": bool, "slot": str or null}]}. |
+
+### 3.1b Anthropic and Responses APIs
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | /v1/messages | Anthropic Messages API shape, translated to the same queued backend call. Harnesses can point ANTHROPIC_BASE_URL at the gateway base URL. Streaming and non-streaming; usage is recorded like any other proxied request. |
+| POST | /v1/responses | OpenAI Responses API shape, same queue and usage path. |
+
+Secret guard: before a request is queued or proxied, the gateway scans the body for secret-looking material (API keys, tokens, private key blocks). gateway.secret_guard controls the mode: "redact" (default, replaces detections and records the count), "block" (400 secret_detected, naming the detected kinds only, never the secret bytes), or "off".
+
+Request headers the gateway reads (all optional):
+
+- X-LOCAILITY-Agent: agent name for usage logging. Falls back to the body "user" field, then "unknown".
+- X-LOCAILITY-Tag: free-form task tag for usage logging (for example "draft" or "review").
+- Authorization: ignored by default and never forwarded unless config gateway.forward_auth is true.
+
+Response headers the gateway adds: X-LOCAILITY-Slot (slot that served the request) and X-LOCAILITY-Queue-Ms (time spent queued).
+
+Status codes the gateway itself produces:
+
+| Code | code field | When |
+|---|---|---|
+| 400 | invalid_request | Body is not JSON or has no "model". |
+| 404 | model_not_found | "model" is not in config. |
+| 413 | model_too_large | The model's memory_gib does not fit any slot. |
+| 429 | queue_full | The model's queue already holds gateway.max_queue requests. Includes Retry-After. |
+| 502 | backend_error | The backend failed to load or could not be reached. |
+| 503 | queue_timeout | The request waited longer than gateway.queue_timeout_s. Includes Retry-After. |
+
+Backend status codes and bodies are otherwise passed through unchanged.
+
+### 3.2 Health
+
+GET /health returns 200 {"status": "ok", "version": str, "slots": int, "queued": int}.
+
+### 3.3 Admin
+
+Admin endpoints live under /admin. If the environment variable named by gateway.admin_token_env is set, admin requests must send Authorization: Bearer <token>; otherwise they are open on localhost only.
+
+| Method | Path | Body or query | Result |
+|---|---|---|---|
+| GET | /admin/slots | | {"slots": [{"name", "role", "memory_gib", "max_concurrency", "model", "state", "in_flight", "last_used"}]}. state is one of empty, loading, ready, unloading, error. |
+| GET | /admin/queue | | {"models": {name: {"waiting": int, "in_flight": int, "oldest_wait_ms": int}}} |
+| POST | /admin/load | {"model", "slot"?} | Loads now (waits for the slot to be idle, does not cut in-flight work). 200 with the slot entry. |
+| POST | /admin/unload | {"model"} or {"slot"} or {"all": true} | Unloads once idle. Queued requests for that model stay queued and will trigger a reload. |
+| GET | /admin/usage | since (ISO 8601 or epoch seconds), group_by (model, agent, tag, day) | {"local_requests", "skipped", "local_ratio", "groups": [{"key", "requests", "prompt_tokens", "completion_tokens", "avg_queue_ms", "avg_latency_ms"}]} |
+| POST | /admin/usage/skip | {"agent", "tag", "reason", "model"?} | Records a non-local "skip" (work sent to a cloud model on purpose). 201. |
+| POST | /admin/reload | | Re-reads the config file and applies model changes without a restart: {"added", "removed", "changed", "restart_needed"}. New models are usable at once; a removed model stops accepting requests and stays loaded until evicted or unloaded. Slot and port changes are reported in restart_needed, not applied. llm-find calls this after it registers a model. |
+
+llm-use and llm-ask talk to these endpoints when the gateway is running, so they see the same state agents see.
+
+### 3.4 Dashboard
+
+GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, and usage ROI. The page receives live updates over the /dashboard/ws WebSocket and falls back to polling /health, /admin/slots, /admin/queue, and /admin/usage every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model.
+
+## 4. Config
+
+Static, user-edited settings live in a config file. The kit keeps its config as JSON (config.json in the state directory), because Python 3.9 has no TOML parser in its standard library. locaility install writes that JSON file. The Rust gateway accepts the same JSON config and TOML as well. Dynamic state (usage history, model registry, download state) never goes in the config file; it goes in the database (section 7). The keys, shown as JSON:
+
+```json
+{
+  "runtime": "llamacpp",
+  "host": "127.0.0.1",
+  "backend_port": 18766,
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 18765,
+    "queue_timeout_s": 600,
+    "max_queue": 64,
+    "load_timeout_s": 600,
+    "admin_token_env": "LOCAILITY_ADMIN_TOKEN",
+    "forward_auth": false,
+    "idle_timeout_s": 900,
+    "idle_check_interval_s": 30,
+    "secret_guard": "redact",
+    "cloud_input_usd_per_1m": 3.0,
+    "cloud_output_usd_per_1m": 15.0
+  },
+  "slots": [
+    {"name": "slot1", "role": "general", "memory_gib": 20.0, "max_concurrency": 1, "tensor_parallel_size": 1}
+  ],
+  "models": {
+    "example-general": {"source": "org/repo-GGUF:Q4_K_M", "memory_gib": 18.0, "context": 32768, "roles": ["general"]}
+  }
+}
+```
+
+- runtime: llamacpp, vllm, sglang, mlx, or static. static means each model has a "url" and the controller does not start processes; it is used by the test suite and for servers you manage yourself. A static model may set "load_delay_ms" to simulate swap time.
+- slots: written by the capacity planner (locaility install or locaility plan). memory_gib is the budget for the model plus its KV cache. max_concurrency is the number of requests the gateway lets through to that slot at once. Optional distributed fields: `node` (node key from `nodes`, default `"local"`), `gpus` (explicit GPU indices or UUIDs pinned to that slot), and `pipeline_parallel_size` (default 1).
+- nodes: optional map `{name: {"url": "http://host:18770", "token_env": "LOCAILITY_NODE_TOKEN", "timeout_s": 900}}` for remote `locaility-node` workers.
+- models.*.memory_gib: estimated total memory for the model at its context. A model only goes into a slot with memory_gib at least this large.
+- models.*.pin: optional slot name string or list of slot names (or `"node:<name>"` entries); the model only ever loads in matching slots.
+- models.*.max_replicas: optional integer (default 1). When > 1 and all ready slots for the model are saturated (`in_flight >= max_concurrency`), the scheduler may load an extra replica into an empty fitting slot (without evicting other warm models).
+- gateway.idle_timeout_s: idle auto-unload timeout in seconds (default 900; 0 disables). idle_check_interval_s: how often the reaper checks slots (default 30).
+- gateway.secret_guard: "redact" (default), "block", or "off" (see section 3.1b).
+- gateway.cloud_input_usd_per_1m / gateway.cloud_output_usd_per_1m: cloud prices used for the ROI estimate on /dashboard (defaults 3.0 / 15.0 USD per 1M tokens). The ROI figure is what the same token volume would cost through a cloud model, from the usage table's token counts.
+
+## 5. Queue and swap semantics
+
+These rules are normative. Both implementations must follow them.
+
+1. Admission. Unknown model: 404. Model fits no slot: 413. Queue for that model at max_queue: 429. Otherwise the request joins the tail of that model's FIFO queue with its arrival time.
+2. Dispatch. A model is dispatchable when it is ready in a slot and the slot has in_flight below max_concurrency. When multiple ready slots have free capacity for the model, the scheduler picks the slot with the lowest in_flight count (ties broken by slot order). Requests leave a model's queue strictly in arrival order.
+3. Placement. When the head of a model's queue cannot dispatch because the model is not loaded (or because `max_replicas > 1`, all ready replicas are saturated, and an empty fitting slot exists), the scheduler picks a slot: first an empty slot that fits (smallest that fits), else (only when no replica is loaded yet) an evictable slot that fits. A slot is evictable when it has in_flight 0 and its model has no waiting requests. Among evictable slots, the least recently used goes first.
+4. Fairness across models. When several models are waiting for slots, the one whose head request arrived first is placed first. A model is never evicted while it has waiting or in-flight requests, so a swap only happens when the current model has gone idle. This prevents thrashing between two busy models: each drains its queue before giving up the slot.
+5. Swap. Swap means unload the old model (state unloading), then load the new one (state loading). Only one load runs per slot at a time; requests for a model that is already loading wait for that load rather than starting another. With the llamacpp runtime, slots share one router process and load or unload through its API; with vllm, sglang, and mlx, each slot runs its own server process on its own port (backend_port plus slot index).
+6. Load failure. The slot goes to state error and then empty; every request waiting for that model gets 502; the next request for it tries again.
+7. Timeouts. A request still queued after queue_timeout_s gets 503 and is removed. Time spent proxying is not limited by the gateway; clients set their own timeouts.
+8. Client disconnect. A queued request whose client disconnects is removed from the queue. A disconnect during proxying closes the backend connection and frees the concurrency slot.
+9. Memory only. The active queue (waiting tickets, in-flight counts, slot assignments) lives only in memory: VecDeque per model behind the scheduler lock, tokio channels to wake waiters in the Rust gateway. It is never written to disk. Clients hold an open HTTP connection for the whole request and retry on failure, so replaying queued jobs after a crash would duplicate work. On start the gateway assumes every slot is empty, asks each backend what it has loaded, and adopts what it finds.
+10. Idle unload. Optional gateway.idle_timeout_s (default 900 seconds; 0 disables): a ready slot with no traffic for that long is unloaded, checked every gateway.idle_check_interval_s. The evictable rule above protects in-flight work and queued requests, so the reaper only frees slots nothing is using. llm-use down unloads everything and stops backends.
+
+## 6. Usage logging
+
+Every proxied request writes one usage row when it finishes (not when it is queued): ts (UTC ISO 8601), kind ("local"), agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens (from the backend's "usage" object, or the final stream chunk when present, else null), queue_ms, latency_ms, stream. Requests that end without reaching a backend (queue_full, queue_timeout, backend_error, disconnected) are recorded too, with their outcome, so queue history is visible. POST /admin/usage/skip writes a row with kind "skip" and a reason. The local ratio is local requests that reached a backend divided by those plus skips.
+
+Prompt and response text is never stored.
+
+## 7. Storage
+
+### 7.1 What is persisted and what is not
+
+| Data | Where | Why |
+|---|---|---|
+| Static settings (ports, slots, models the user configured, timeouts) | JSON config file (the Rust gateway also accepts TOML), user-edited | Rarely changes, human-owned. |
+| Active queue, in-flight counts, slot assignments | Memory only | See section 5, rule 9. |
+| Finished request records (usage and queue history) | SQLite table usage | Needed for usage reports. |
+| Model registry and capabilities | SQLite tables models and model_capabilities | The model finder asks multi-attribute questions such as "smallest installed model with vision that fits in 8 GiB". |
+| Download state | SQLite table downloads | Survives restarts so a half-finished download is not forgotten or started twice. |
+
+### 7.2 Engine and settings
+
+Rust gateway: rusqlite with the bundled SQLite build (no system library needed). Python prototype: the standard library sqlite3 module with the same settings. Every connection runs:
+
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA cache_size = -2000;   -- about 2 MB page cache, hard cap
+PRAGMA mmap_size = 0;        -- plain read and write calls, no memory-mapped database pages
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+```
+
+mmap stays off on purpose: llama.cpp memory-maps GGUF weight files, and a database that also maps its pages into the page cache competes with them. Writes are batched or done off the request path so a slow disk never delays proxying.
+
+Considered alternative: redb (pure Rust key-value store) with postcard serialization, which has a similarly small footprint and no C dependency. SQL won because the two main readers are filters and aggregates: the model finder filters by capability, memory fit, and installed state, and the usage report groups by model, agent, tag, and day. Both are one SQL query each and would be hand-written scans over a key-value store.
+
+### 7.3 Draft schema
+
+```sql
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+
+CREATE TABLE usage (                -- one row per finished request or skip
+  id                INTEGER PRIMARY KEY,
+  ts                TEXT    NOT NULL,              -- UTC ISO 8601, when it finished
+  kind              TEXT    NOT NULL CHECK (kind IN ('local', 'skip')),
+  agent             TEXT    NOT NULL DEFAULT 'unknown',
+  tag               TEXT,
+  model             TEXT,
+  slot              TEXT,
+  endpoint          TEXT,
+  status            INTEGER,                       -- HTTP status returned to the client
+  outcome           TEXT,                          -- ok, backend_error, queue_timeout, queue_full, disconnected
+  prompt_tokens     INTEGER,
+  completion_tokens INTEGER,
+  queue_ms          INTEGER,
+  latency_ms        INTEGER,
+  stream            INTEGER NOT NULL DEFAULT 0,
+  reason            TEXT                           -- skip rows only
+);
+CREATE INDEX usage_ts    ON usage (ts);
+CREATE INDEX usage_model ON usage (model, ts);
+CREATE INDEX usage_agent ON usage (agent, ts);
+
+CREATE TABLE models (               -- registry: configured, installed, or known candidates
+  name          TEXT PRIMARY KEY,
+  source        TEXT NOT NULL,                   -- repo id or local path
+  runtime       TEXT NOT NULL,                   -- llamacpp, vllm, sglang, mlx
+  params_b      REAL,
+  quant         TEXT,
+  size_gib      REAL,                            -- on disk
+  memory_gib    REAL,                            -- estimated total at the default context
+  context       INTEGER,
+  installed     INTEGER NOT NULL DEFAULT 0,
+  updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE model_capabilities (   -- many per model: code, general, vision, speech, embeddings, tools
+  model       TEXT NOT NULL REFERENCES models (name) ON DELETE CASCADE,
+  capability  TEXT NOT NULL,
+  score       REAL,                              -- optional benchmark result on this hardware
+  PRIMARY KEY (model, capability)
+);
+CREATE INDEX model_capabilities_cap ON model_capabilities (capability);
+
+CREATE TABLE downloads (
+  id           INTEGER PRIMARY KEY,
+  model        TEXT NOT NULL,
+  source       TEXT NOT NULL,
+  state        TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'failed', 'cancelled')),
+  bytes_total  INTEGER,
+  bytes_done   INTEGER,
+  started_at   TEXT,
+  finished_at  TEXT,
+  error        TEXT
+);
+```
+
+Example finder query: smallest installed model with vision that fits an 8 GiB slot.
+
+```sql
+SELECT m.name FROM models m JOIN model_capabilities c ON c.model = m.name
+WHERE c.capability = 'vision' AND m.installed = 1 AND m.memory_gib <= 8
+ORDER BY m.memory_gib LIMIT 1;
+```
+
+Retention: usage rows are kept; a user command can prune by age. The database stays small (a usage row is well under 200 bytes, so a million requests is roughly 150 MB at most, and typical home use is a few MB per year).
+
+The Rust gateway imports an existing usage.jsonl (written by older llm-ask versions) once on first start.
+
+### 7.4 Memory footprint
+
+- Target for the Rust gateway: under about 10 MB resident memory at idle and under light load, including the 2 MB SQLite cache.
+- The gateway never opens, reads, or maps model weight files; only the backends touch them.
+- Request and response bodies are streamed through, not buffered, except for scanning the final usage chunk.
+- The queue holds only small ticket structs; bodies of waiting requests stay in the client connection until dispatch where the framework allows it.
+- The database stays small (see 7.3), and with mmap off it adds nothing to the page cache beyond normal file reads.
+
+## 8. Conformance tests
+
+tests/test_gateway_http.py is black-box. It starts a fake OpenAI-compatible backend (tests/fake_backend.py), writes a config that uses runtime "static" pointing at it, then starts the gateway under test:
+
+- LOCAILITY_GATEWAY_CMD unset: runs the Python prototype (python3 -m locaility.gateway --config <file>).
+- LOCAILITY_GATEWAY_CMD set: runs that command, with {config} replaced by the config path (for example "target/release/locaility-gateway --config {config}").
+- LOCAILITY_GATEWAY_URL: base URL to test (default taken from the config, http://127.0.0.1:<port>).
+
+Storage is not part of the black-box contract; the suite checks usage only through GET /admin/usage. The suite covers health, config reload, /v1/models, 404 and 400 errors, proxying with usage passthrough, streaming passthrough, FIFO order under a concurrency cap of one, swap only after the slot is idle, 429 on a full queue, 503 on queue timeout, usage records and skip records, and admin slots, queue, load, and unload.
+
+## 9. Open questions
+
+- Whether priority lanes (for example interactive before batch) are worth adding on top of FIFO.
+- Whether to manage a separate embeddings server outside the slot budget.

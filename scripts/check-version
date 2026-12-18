@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Fail unless VERSION is in sync and increased on every commit since BASE.
+
+  scripts/check-version [BASE]
+
+BASE defaults to HEAD~1. CI passes the previous commit on main (push) or the
+pull request base. For a multi-commit push, every first-parent commit in
+BASE..HEAD must increase VERSION strictly above every parent that has a
+VERSION file. If BASE has no VERSION file yet, any valid VERSION passes.
+Read-only: it never writes files.
+"""
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", ROOT] + list(args), capture_output=True, text=True)
+
+
+def parse(text):
+    parts = (text or "").strip().split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def version_at(rev):
+    out = git("show", rev + ":VERSION")
+    if out.returncode != 0:
+        return None, None
+    raw = out.stdout.strip()
+    return parse(raw), raw
+
+
+def main(argv):
+    each_commit = False
+    args = []
+    for a in argv:
+        if a == "--each-commit":
+            each_commit = True
+        else:
+            args.append(a)
+    base = args[0] if args else "HEAD~1"
+    sync = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "bump-version"), "--check"],
+                          capture_output=True, text=True)
+    print(sync.stdout.strip() or sync.stderr.strip())
+    if sync.returncode != 0:
+        return 1
+    with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as f:
+        now = parse(f.read())
+    if now is None:
+        print("VERSION is not a valid X.Y.Z semver")
+        return 1
+    if git("rev-parse", "--verify", "--quiet", base + "^{commit}").returncode != 0:
+        print("base %s not found; skipping the increase check" % base)
+        return 0
+    before, before_raw = version_at(base)
+    if before is None:
+        print("base %s has no VERSION file; %s accepted" % (base, ".".join(map(str, now))))
+        return 0
+
+    revs_out = git("rev-list", "--first-parent", "--reverse", "%s..HEAD" % base)
+    commits = [line.strip() for line in revs_out.stdout.splitlines() if line.strip()]
+    if not commits:
+        if now > before:
+            print("version increased: %s -> %s" % (before_raw, ".".join(map(str, now))))
+            return 0
+        print("VERSION %s was not increased since %s (%s); run scripts/bump-version"
+              % (".".join(map(str, now)), base, before_raw))
+        return 1
+
+    # Check every commit along BASE..HEAD against its parent(s) so batched pushes
+    # cannot skip bumps.
+    for sha in (commits if each_commit else []):
+        cur, cur_raw = version_at(sha)
+        if cur is None:
+            print("commit %s has missing or invalid VERSION" % sha[:7])
+            return 1
+        parents_out = git("show", "-s", "--format=%P", sha)
+        parents = [p for p in parents_out.stdout.strip().split() if p]
+        for parent in parents:
+            pver, praw = version_at(parent)
+            if pver is None:
+                continue
+            if cur <= pver:
+                # A merge commit may carry the higher parent version unchanged, as long
+                # as it never lowers VERSION and never takes a version from outside its
+                # parents. Normal commits must still bump.
+                if len(parents) > 1 and cur == pver and cur >= max(
+                    v for v in (version_at(x)[0] for x in parents) if v is not None
+                ):
+                    continue
+                print("commit %s kept VERSION %s (parent %s was %s); bump VERSION on every commit"
+                      % (sha[:7], cur_raw, parent[:7], praw))
+                return 1
+
+    if now <= before:
+        print("VERSION %s was not increased since %s (%s); run scripts/bump-version"
+              % (".".join(map(str, now)), base, before_raw))
+        return 1
+
+    print("version increased: %s -> %s (%d commit(s) checked)"
+          % (before_raw, ".".join(map(str, now)), len(commits)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

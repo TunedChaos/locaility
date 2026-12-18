@@ -1,0 +1,139 @@
+// gateway/src/error.rs
+//! Errors the gateway itself produces (spec 3.1). The OpenAI error shape is
+//! {"error": {"message": str, "type": str, "code": str}}; gateway errors use
+//! type "gateway". Two non-gateway errors (not_found, unauthorized) are built
+//! directly here.
+
+use axum::body::Body;
+use axum::http::header::RETRY_AFTER;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::{json, Value};
+
+/// A gateway-produced error with its HTTP status, machine code, optional
+/// Retry-After, and human message.
+#[derive(Debug, Clone)]
+pub struct GatewayError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub retry_after: Option<u32>,
+    pub message: String,
+}
+
+impl GatewayError {
+    pub fn queue_full(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "queue_full",
+            retry_after: Some(1),
+            message: message.into(),
+        }
+    }
+
+    pub fn queue_timeout(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "queue_timeout",
+            retry_after: Some(1),
+            message: message.into(),
+        }
+    }
+
+    pub fn backend_error(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "backend_error",
+            retry_after: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn unknown_model(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "model_not_found",
+            retry_after: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn too_large(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "model_too_large",
+            retry_after: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_request",
+            retry_after: None,
+            message: message.into(),
+        }
+    }
+
+    /// The OpenAI-shaped error body for this error.
+    pub fn body(&self) -> Value {
+        json!({ "error": { "message": self.message, "type": "gateway", "code": self.code } })
+    }
+}
+
+impl std::fmt::Display for GatewayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.message, self.code)
+    }
+}
+
+impl std::error::Error for GatewayError {}
+
+impl IntoResponse for GatewayError {
+    fn into_response(self) -> Response {
+        let mut builder = Response::builder()
+            .status(self.status)
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        if let Some(seconds) = self.retry_after {
+            builder = builder.header(RETRY_AFTER, seconds);
+        }
+        let payload = serde_json::to_vec(&self.body()).unwrap_or_else(|_| b"{}".to_vec());
+        builder
+            .body(Body::from(payload))
+            .unwrap_or_else(|_| Response::new(Body::empty()))
+    }
+}
+
+/// 404 for unknown paths: {"error":{"message":"not found: <path>","type":"invalid_request_error","code":"not_found"}}
+pub fn not_found_response(path: &str) -> Response {
+    let body = json!({
+        "error": {
+            "message": format!("not found: {}", path),
+            "type": "invalid_request_error",
+            "code": "not_found",
+        }
+    });
+    json_response(StatusCode::NOT_FOUND, &body)
+}
+
+/// 401 for a missing or wrong admin token.
+pub fn unauthorized_response() -> Response {
+    let body = json!({
+        "error": {
+            "message": "valid admin token required",
+            "type": "authentication_error",
+            "code": "unauthorized",
+        }
+    });
+    json_response(StatusCode::UNAUTHORIZED, &body)
+}
+
+/// A JSON response with the given status and value.
+pub fn json_response(status: StatusCode, value: &Value) -> Response {
+    let payload = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(status)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}

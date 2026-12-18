@@ -1,0 +1,37 @@
+# Dashboard
+
+GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue and usage, plus history graphs.
+
+## Live updates
+
+The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of health, slots, queue and usage when the page connects and again whenever that snapshot changes (checked once per second), plus a heartbeat every 15 seconds. The page reconnects with backoff (1 s doubling to 30 s) and polls the REST endpoints every 2 seconds while the socket is down. It closes the socket and stops polling while the tab is hidden, and reconnects when the tab is visible again.
+
+When an admin token is configured (gateway.admin_token_env, default LOCAILITY_ADMIN_TOKEN), the browser sends the saved token as its first message, a JSON object with a token field, within 5 seconds. A request that already carries a valid Authorization: Bearer header is accepted directly. The token is never put in the URL. The gateway binds to loopback by default, the same as the rest of the dashboard.
+
+The Python backup gateway serves the same page when the kit checkout is present, but it has no WebSocket endpoint (a stdlib HTTP server has no WebSocket support), so the page falls back to polling every 2 seconds there. /dashboard/ws is Rust only.
+
+## History graphs
+
+GET /admin/history?range=RANGE returns downsampled series for one range. Ranges: 1m, 5m, 15m, 30m, 1h, 24h, 7d, 30d. An unknown range returns 400. The same admin auth as the other /admin endpoints applies. Each series has at most 240 points.
+
+| Graph | Source |
+| --- | --- |
+| Local vs cloud share | usage rows per bucket: local requests and cloud skips, requests and tokens |
+| Effort | effort_events table: tasks, average rounds, clean first pass rate, average tokens and wall time |
+| Model performance | usage rows per model: requests, tokens per second, time to first token when recorded |
+| Queue and load | resource_samples: queue depth, RAM used, VRAM used, CPU, with the RAM ceiling (total minus the configured reserve) drawn as a dashed line |
+| Savings | local tokens served instead of a cloud model, and an estimated cost from the configured cloud prices |
+
+The gateway samples queue depth, RAM, VRAM and CPU every 10 seconds into resource_samples and keeps 31 days.
+
+The range picker is a segmented button group. Switching redraws immediately from cached data and then refreshes. The small ranges menu chooses which ranges are shown; the choice and the selected range are saved in localStorage. Redraws are batched with requestAnimationFrame, and nothing runs while the tab is hidden. When a range has fewer than two data points, the chart says "not enough data yet".
+
+Effort and time to first token are only shown when data exists. Nothing records task rounds or first-token latency yet, so the effort graph shows "not enough data yet" until a client records effort_events, and the first-token column shows "-" until usage.ttft_ms is filled.
+
+## Database migration
+
+On start, the gateway applies an additive migration from schema version 1 to 2: nullable columns ttft_ms, rounds, task_id and clean_first_pass on usage, plus the resource_samples and effort_events tables. Nothing is dropped or rewritten, and existing rows are kept. Both the Rust gateway and the Python backup apply it.
+
+## Local distributed test
+
+scripts/distributed-local-test.sh starts a coordinator gateway on 127.0.0.1:18981 and two locaility-node workers on 127.0.0.1:18982 (GPU) and 127.0.0.1:18984 (CPU only), loads one small chat GGUF on both, and checks that both slots serve requests through the coordinator. Set LOCAILITY_DIST_TEST_MODEL to the GGUF path. Without it the script exits 77 (skipped). It never downloads anything and does not touch the installed gateway on 18765. It is not run in CI.

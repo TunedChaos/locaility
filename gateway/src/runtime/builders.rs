@@ -1,0 +1,413 @@
+// gateway/src/runtime/builders.rs
+//! Pure path, INI, argv, and GPU environment builders for native runtimes.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::config::{Config, ModelSpec, SlotConfig};
+
+pub fn expand_home(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return PathBuf::from(home).join(rest);
+        }
+    } else if raw == "~" {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return PathBuf::from(home);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+pub fn hf_hub_dir() -> PathBuf {
+    if let Some(v) = std::env::var_os("HF_HUB_CACHE").filter(|s| !s.is_empty()) {
+        return PathBuf::from(v);
+    }
+    let base = std::env::var_os("HF_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| expand_home("~/.cache/huggingface"));
+    let hub = base.join("hub");
+    // expand_home keeps the forward slashes of "~/.cache/huggingface"; use native
+    // separators on Windows so the printed path matches the Python backup.
+    #[cfg(windows)]
+    let hub = PathBuf::from(
+        hub.to_string_lossy()
+            .replace('/', std::path::MAIN_SEPARATOR_STR),
+    );
+    hub
+}
+
+pub fn is_downloaded(model: &ModelSpec) -> bool {
+    let Some(src) = model.source.as_deref() else {
+        return false;
+    };
+    if !src.is_empty() && expand_home(src).exists() {
+        return true;
+    }
+    let repo = src.split(':').next().unwrap_or("");
+    if !repo.contains('/') {
+        return false;
+    }
+    hf_hub_dir()
+        .join(format!("models--{}", repo.replace('/', "--")))
+        .is_dir()
+}
+
+fn fmt_ini_value(val: &Value) -> String {
+    match val {
+        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn value_as_list(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(fmt_ini_value)
+            .collect::<Vec<_>>()
+            .join(","),
+        other => fmt_ini_value(other),
+    }
+}
+
+pub fn slots_or_default(cfg: &Config) -> Vec<SlotConfig> {
+    if cfg.slots.is_empty() {
+        vec![SlotConfig::default()]
+    } else {
+        cfg.slots.clone()
+    }
+}
+
+pub fn render_models_ini(cfg: &Config) -> String {
+    let slots = slots_or_default(cfg);
+    let max_conc = slots
+        .iter()
+        .map(|s| s.max_concurrency.max(1))
+        .max()
+        .unwrap_or(1);
+    let mut lines = vec![
+        "version = 1".to_string(),
+        String::new(),
+        "[*]".to_string(),
+        "load-on-startup = false".to_string(),
+    ];
+    let mut defaults = cfg.defaults.clone();
+    defaults
+        .entry("parallel".to_string())
+        .or_insert_with(|| Value::from(max_conc));
+    for (k, v) in &defaults {
+        lines.push(format!("{k} = {}", fmt_ini_value(v)));
+    }
+    for (name, m) in &cfg.models {
+        let src = m.source.as_deref().unwrap_or("");
+        let expanded = expand_home(src);
+        let is_local = src.ends_with(".gguf") || expanded.exists();
+        let src_str = if is_local && expanded.exists() {
+            expanded.to_string_lossy().to_string()
+        } else {
+            src.to_string()
+        };
+        lines.push(String::new());
+        lines.push(format!("[{name}]"));
+        lines.push(format!(
+            "{} = {src_str}",
+            if is_local { "model" } else { "hf-repo" }
+        ));
+        if let Some(ctx) = m.context {
+            lines.push(format!("ctx-size = {ctx}"));
+        }
+        for (k, v) in &m.preset {
+            lines.push(format!("{k} = {}", fmt_ini_value(v)));
+        }
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+pub fn llamacpp_argv(cfg: &Config, ini_path: &Path) -> Vec<String> {
+    let bin = cfg.server_bin.as_deref().unwrap_or("llama-server");
+    let slots = slots_or_default(cfg);
+    let mut argv = vec![
+        bin.to_string(),
+        "--models-preset".to_string(),
+        ini_path.to_string_lossy().to_string(),
+        "--models-max".to_string(),
+        slots.len().to_string(),
+        "--host".to_string(),
+        cfg.host.clone(),
+        "--port".to_string(),
+        cfg.backend_port.to_string(),
+    ];
+    if !cfg.rpc_workers.is_empty() {
+        argv.push("--rpc".to_string());
+        argv.push(cfg.rpc_workers.join(","));
+    }
+    if let Some(split) = &cfg.tensor_split {
+        argv.push("--tensor-split".to_string());
+        argv.push(value_as_list(split));
+    }
+    argv.extend(cfg.server_args.iter().cloned());
+    argv
+}
+
+pub fn llamacpp_gpu_env(cfg: &Config) -> Vec<(String, String)> {
+    if cfg.no_gpu_pinning {
+        return Vec::new();
+    }
+    let gpus = if !cfg.gpus.is_empty() {
+        &cfg.gpus
+    } else if cfg.slots.len() == 1 && !cfg.slots[0].gpus.is_empty() {
+        &cfg.slots[0].gpus
+    } else {
+        return Vec::new();
+    };
+    let ids = gpus.iter().map(fmt_ini_value).collect::<Vec<_>>().join(",");
+    vec![
+        ("CUDA_VISIBLE_DEVICES".to_string(), ids.clone()),
+        ("HIP_VISIBLE_DEVICES".to_string(), ids.clone()),
+        ("ROCR_VISIBLE_DEVICES".to_string(), ids.clone()),
+        ("GGML_VK_VISIBLE_DEVICES".to_string(), ids),
+    ]
+}
+
+pub fn slot_gpu_env(cfg: &Config, slot_idx: usize, slot: &SlotConfig) -> Vec<(String, String)> {
+    if cfg.no_gpu_pinning {
+        return Vec::new();
+    }
+    let ids = if !slot.gpus.is_empty() {
+        slot.gpus
+            .iter()
+            .map(fmt_ini_value)
+            .collect::<Vec<_>>()
+            .join(",")
+    } else if cfg.slots.len() >= 2 {
+        let count = (slot.tensor_parallel_size.max(1) * slot.pipeline_parallel_size.max(1)).max(1);
+        (0..count)
+            .map(|k| (slot_idx * count + k).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    } else {
+        return Vec::new();
+    };
+    vec![
+        ("CUDA_VISIBLE_DEVICES".to_string(), ids.clone()),
+        ("HIP_VISIBLE_DEVICES".to_string(), ids.clone()),
+        ("ROCR_VISIBLE_DEVICES".to_string(), ids),
+    ]
+}
+
+pub fn vllm_argv(
+    cfg: &Config,
+    name: &str,
+    m: &ModelSpec,
+    port: u16,
+    s: &SlotConfig,
+) -> Vec<String> {
+    let tp = m
+        .tensor_parallel_size
+        .unwrap_or(s.tensor_parallel_size)
+        .max(1);
+    let pp = m
+        .pipeline_parallel_size
+        .unwrap_or(s.pipeline_parallel_size)
+        .max(1);
+    let mut a = vec![
+        cfg.server_bin.as_deref().unwrap_or("vllm").to_string(),
+        "serve".to_string(),
+        m.source.clone().unwrap_or_default(),
+        "--host".to_string(),
+        cfg.host.clone(),
+        "--port".to_string(),
+        port.to_string(),
+        "--served-model-name".to_string(),
+        name.to_string(),
+        "--tensor-parallel-size".to_string(),
+        tp.to_string(),
+        "--max-num-seqs".to_string(),
+        s.max_concurrency.max(1).to_string(),
+    ];
+    if pp > 1 {
+        a.push("--pipeline-parallel-size".to_string());
+        a.push(pp.to_string());
+    }
+    if let Some(b) = m
+        .distributed_executor_backend
+        .as_deref()
+        .or(s.distributed_executor_backend.as_deref())
+    {
+        a.push("--distributed-executor-backend".to_string());
+        a.push(b.to_string());
+    }
+    if let Some(ctx) = m.context {
+        a.push("--max-model-len".to_string());
+        a.push(ctx.to_string());
+    }
+    a.extend(m.args.iter().cloned());
+    a.extend(cfg.server_args.iter().cloned());
+    a
+}
+
+pub fn sglang_argv(
+    cfg: &Config,
+    name: &str,
+    m: &ModelSpec,
+    port: u16,
+    s: &SlotConfig,
+) -> Vec<String> {
+    let tp = m
+        .tensor_parallel_size
+        .unwrap_or(s.tensor_parallel_size)
+        .max(1);
+    let pp = m
+        .pipeline_parallel_size
+        .unwrap_or(s.pipeline_parallel_size)
+        .max(1);
+    let mut a = vec![
+        cfg.python.as_deref().unwrap_or("python3").to_string(),
+        "-m".to_string(),
+        "sglang.launch_server".to_string(),
+        "--model-path".to_string(),
+        m.source.clone().unwrap_or_default(),
+        "--host".to_string(),
+        cfg.host.clone(),
+        "--port".to_string(),
+        port.to_string(),
+        "--served-model-name".to_string(),
+        name.to_string(),
+        "--tp-size".to_string(),
+        tp.to_string(),
+        "--max-running-requests".to_string(),
+        s.max_concurrency.max(1).to_string(),
+    ];
+    if pp > 1 {
+        a.push("--pp-size".to_string());
+        a.push(pp.to_string());
+    }
+    if let Some(Value::Object(dist)) = m.distributed.as_ref().or(s.distributed.as_ref()) {
+        if let Some(n) = dist.get("nnodes").and_then(Value::as_u64) {
+            a.push("--nnodes".to_string());
+            a.push(n.to_string());
+        }
+        if let Some(r) = dist.get("node_rank").and_then(Value::as_u64) {
+            a.push("--node-rank".to_string());
+            a.push(r.to_string());
+        }
+        if let Some(addr) = dist.get("dist_init_addr").and_then(Value::as_str) {
+            a.push("--dist-init-addr".to_string());
+            a.push(addr.to_string());
+        }
+    }
+    if let Some(ctx) = m.context {
+        a.push("--context-length".to_string());
+        a.push(ctx.to_string());
+    }
+    a.extend(m.args.iter().cloned());
+    a.extend(cfg.server_args.iter().cloned());
+    a
+}
+
+pub fn mlx_argv(cfg: &Config, m: &ModelSpec, port: u16) -> Vec<String> {
+    let mut a = vec![
+        cfg.server_bin
+            .as_deref()
+            .unwrap_or("mlx_lm.server")
+            .to_string(),
+        "--model".to_string(),
+        m.source.clone().unwrap_or_default(),
+        "--host".to_string(),
+        cfg.host.clone(),
+        "--port".to_string(),
+        port.to_string(),
+    ];
+    a.extend(m.args.iter().cloned());
+    a.extend(cfg.server_args.iter().cloned());
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn renders_models_ini_with_defaults_and_presets() {
+        let mut cfg = Config::default();
+        cfg.defaults
+            .insert("flash-attn".into(), Value::String("on".into()));
+        cfg.models.insert(
+            "qwen4".into(),
+            ModelSpec {
+                source: Some("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS".into()),
+                context: Some(131072),
+                preset: [("no-mmproj".into(), Value::Bool(true))]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        let ini = render_models_ini(&cfg);
+        assert!(ini.contains("version = 1"));
+        assert!(ini.contains("flash-attn = on"));
+        assert!(ini.contains("parallel = 1"));
+        assert!(ini.contains("[qwen4]"));
+        assert!(ini.contains("hf-repo = unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"));
+        assert!(ini.contains("ctx-size = 131072"));
+        assert!(ini.contains("no-mmproj = true"));
+    }
+
+    #[test]
+    fn builds_llamacpp_rpc_tensor_split_and_gpu_env() {
+        let cfg = Config {
+            gpus: vec![Value::from(1)],
+            rpc_workers: vec!["198.51.100.20:50052".into()],
+            tensor_split: Some(Value::String("1,1".into())),
+            ..Default::default()
+        };
+        let argv = llamacpp_argv(&cfg, Path::new("/tmp/models.ini"));
+        assert!(argv.contains(&"--rpc".to_string()));
+        assert!(argv.contains(&"198.51.100.20:50052".to_string()));
+        assert!(argv.contains(&"--tensor-split".to_string()));
+        assert!(argv.contains(&"1,1".to_string()));
+        let env = llamacpp_gpu_env(&cfg);
+        assert!(env.contains(&("GGML_VK_VISIBLE_DEVICES".into(), "1".into())));
+    }
+
+    #[test]
+    fn builds_vllm_and_sglang_distributed_argv_and_gpu_env() {
+        let mut cfg = Config::default();
+        let slot = SlotConfig {
+            name: "slot1".into(),
+            gpus: vec![Value::from(2), Value::from(3)],
+            max_concurrency: 8,
+            tensor_parallel_size: 2,
+            pipeline_parallel_size: 2,
+            distributed_executor_backend: Some("ray".into()),
+            distributed: Some(
+                json!({"nnodes": 2, "node_rank": 0, "dist_init_addr": "198.51.100.10:5000"}),
+            ),
+            ..Default::default()
+        };
+        cfg.slots.push(slot.clone());
+        let m = ModelSpec {
+            source: Some("org/big".into()),
+            context: Some(32768),
+            ..Default::default()
+        };
+        let env = slot_gpu_env(&cfg, 0, &slot);
+        assert!(env.contains(&("CUDA_VISIBLE_DEVICES".into(), "2,3".into())));
+        assert!(env.contains(&("ROCR_VISIBLE_DEVICES".into(), "2,3".into())));
+        let va = vllm_argv(&cfg, "big", &m, 18766, &slot);
+        assert!(va.contains(&"--pipeline-parallel-size".to_string()));
+        assert!(va.contains(&"ray".to_string()));
+        let sa = sglang_argv(&cfg, "big", &m, 18766, &slot);
+        assert!(sa.contains(&"--pp-size".to_string()));
+        assert!(sa.contains(&"--nnodes".to_string()));
+        assert!(sa.contains(&"--dist-init-addr".to_string()));
+    }
+}

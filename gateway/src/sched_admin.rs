@@ -1,0 +1,406 @@
+// gateway/src/sched_admin.rs
+//! Admin and reaper slot operations (spec 3.3): admin load/unload and idle
+//! auto-unload, split out of scheduler.rs to keep both files small.
+//!
+//! Admin operations serialize on the scheduler's admin lock, wait for the
+//! target slot to go idle (ADMIN_WAIT_S), then run the load or unload outside
+//! the state lock. The idle reaper uses the same lock and the same evictable
+//! rule (no in-flight work, no waiters for the model), so it never cuts off
+//! active work.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, MutexGuard};
+
+use serde_json::Value;
+
+use crate::config::ModelSpec;
+use crate::error::GatewayError;
+use crate::scheduler::{
+    epoch_now, evictable, fits_model, pick_slot, ready_slot, slot_by_name, Inner, Scheduler,
+    SlotState, State, ADMIN_POLL_INTERVAL, ADMIN_WAIT_S,
+};
+
+/// Load a model now, waiting until the target slot is idle. Serialized by
+/// the admin lock so two admin loads cannot race (the reference's
+/// `_admin_lock`).
+impl Scheduler {
+    pub async fn admin_load(
+        &self,
+        model: &str,
+        slot_name: Option<&str>,
+    ) -> Result<Value, GatewayError> {
+        let _guard = self.inner.admin_lock.lock().await;
+        if !{
+            let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+            cfg.models.contains_key(model)
+        } {
+            return Err(GatewayError::unknown_model(format!(
+                "unknown model '{}'",
+                model
+            )));
+        }
+        let deadline = tokio::time::Instant::now() + ADMIN_WAIT_S;
+        let entry = {
+            let idx = {
+                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(idx) = ready_slot(&st, model) {
+                    return Ok(st.slots[idx].entry());
+                }
+                match slot_name {
+                    Some(name) => {
+                        let idx = slot_by_name(&st, name).ok_or_else(|| {
+                            GatewayError::unknown_model(format!("unknown slot '{}'", name))
+                        })?;
+                        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+                        if !fits_model(&cfg, &st.slots[idx], model) {
+                            return Err(GatewayError::too_large(format!(
+                                "slot '{}' cannot fit or is not pinned for model '{}'",
+                                name, model
+                            )));
+                        }
+                        idx
+                    }
+                    None => self.pick_slot_for_admin(&st, model)?,
+                }
+            };
+            // Wait for the slot to go idle before touching it. The state lock
+            // is released across the wait: wait_idle re-locks on each poll.
+            let slot_label = {
+                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.slots[idx].name.clone()
+            };
+            if !wait_idle(&self.inner, idx, deadline).await {
+                return Err(GatewayError::backend_error(format!(
+                    "slot '{}' stayed busy; admin load of '{}' gave up",
+                    slot_label, model
+                )));
+            }
+            let spec = {
+                let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+                cfg.models.get(model).expect("checked above").clone()
+            };
+            let (previous, slot_name) = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let slot = &mut st.slots[idx];
+                let previous = slot.model.clone();
+                slot.state = SlotState::Loading;
+                slot.model = Some(model.to_string());
+                slot.api_model = None;
+                slot.base_url = None;
+                (previous, slot.name.clone())
+            };
+            let handle = tokio::spawn(run_load(
+                Arc::clone(&self.inner),
+                idx,
+                model.to_string(),
+                spec,
+                previous,
+                slot_name,
+            ));
+            match handle.await {
+                Ok(()) => {}
+                Err(_) => self.mark_empty(idx),
+            }
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.slots[idx].state != SlotState::Ready {
+                return Err(GatewayError::backend_error(format!(
+                    "admin load of model '{}' failed",
+                    model
+                )));
+            }
+            st.slots[idx].entry()
+        };
+        Ok(entry)
+    }
+
+    /// Slot choice for an admin load: the normal placement choice first,
+    /// else the smallest fitting slot even when it is not evictable (the
+    /// reference then waits for that slot to go idle). TooLarge when no
+    /// slot fits at all.
+    fn pick_slot_for_admin(
+        &self,
+        st: &MutexGuard<'_, State>,
+        model: &str,
+    ) -> Result<usize, GatewayError> {
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let mem = cfg.model_mem(model);
+        if let Some(idx) = pick_slot(&cfg, st, model) {
+            return Ok(idx);
+        }
+        let fitting: Vec<usize> = st
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| fits_model(&cfg, slot, model))
+            .map(|(idx, _)| idx)
+            .collect();
+        if fitting.is_empty() {
+            return Err(GatewayError::too_large(format!(
+                "model '{}' needs {:.1} GiB; no matching slot fits",
+                model, mem
+            )));
+        }
+        Ok(fitting
+            .into_iter()
+            .min_by(|&a, &b| st.slots[a].memory_gib.total_cmp(&st.slots[b].memory_gib))
+            .unwrap())
+    }
+
+    /// Unload once the target slots are idle; queued work stays queued.
+    /// `all` unloads every loaded slot; `slot_name` one slot; otherwise the
+    /// model's slots.
+    pub async fn admin_unload(
+        &self,
+        model: Option<&str>,
+        slot_name: Option<&str>,
+        all: bool,
+    ) -> Result<Vec<Value>, GatewayError> {
+        let _guard = self.inner.admin_lock.lock().await;
+        let deadline = tokio::time::Instant::now() + ADMIN_WAIT_S;
+        let mut entries = Vec::new();
+        // Collect the target slot indices under the lock first.
+        let targets: Vec<usize> = {
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if all {
+                st.slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, slot)| slot.model.is_some())
+                    .map(|(idx, _)| idx)
+                    .collect()
+            } else if let Some(name) = slot_name {
+                vec![slot_by_name(&st, name).ok_or_else(|| {
+                    GatewayError::unknown_model(format!("unknown slot '{}'", name))
+                })?]
+            } else if let Some(model) = model {
+                if !{
+                    let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+                    cfg.models.contains_key(model)
+                } {
+                    return Err(GatewayError::unknown_model(format!(
+                        "unknown model '{}'",
+                        model
+                    )));
+                }
+                st.slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, slot)| slot.model.as_deref() == Some(model))
+                    .map(|(idx, _)| idx)
+                    .collect()
+            } else {
+                return Err(GatewayError::invalid_request("need model, slot, or all"));
+            }
+        };
+        for idx in targets {
+            // Entries for slots that hold nothing are returned as-is.
+            {
+                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.slots[idx].model.is_none() {
+                    entries.push(st.slots[idx].entry());
+                    continue;
+                }
+            }
+            if !wait_idle(&self.inner, idx, deadline).await {
+                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                return Err(GatewayError::backend_error(format!(
+                    "slot '{}' stayed busy; admin unload gave up",
+                    st.slots[idx].name
+                )));
+            }
+            let (model_name, slot_name) = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let model_name = st.slots[idx].model.clone();
+                let slot = &mut st.slots[idx];
+                slot.state = SlotState::Unloading;
+                (model_name, slot.name.clone())
+            };
+            let handle = tokio::spawn(run_unload(
+                Arc::clone(&self.inner),
+                idx,
+                model_name,
+                slot_name,
+            ));
+            let _ = handle.await;
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            entries.push(st.slots[idx].entry());
+        }
+        Ok(entries)
+    }
+
+    /// Unload Ready slots idle for at least `idle_timeout_s` seconds (0
+    /// disables). Returns the names of the slots unloaded. Serialized with
+    /// admin load/unload, and each slot is re-verified under the lock before
+    /// it is marked Unloading, so in-flight work and queued requests are
+    /// never cut off.
+    pub async fn unload_idle_slots(&self, idle_timeout_s: u64) -> Vec<String> {
+        if idle_timeout_s == 0 {
+            return Vec::new();
+        }
+        let _guard = self.inner.admin_lock.lock().await;
+        let targets: Vec<usize> = {
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let now = epoch_now();
+            st.slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| {
+                    slot.state == SlotState::Ready
+                        && evictable(&st, slot)
+                        && slot
+                            .idle_for_s(now)
+                            .is_some_and(|idle| idle >= idle_timeout_s)
+                })
+                .map(|(idx, _)| idx)
+                .collect()
+        };
+        let mut unloaded = Vec::new();
+        for idx in targets {
+            // Re-verify under the lock: state may have changed while this
+            // task waited for the admin lock.
+            let (model_name, slot_name) = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let idle_ok = {
+                    let slot = &st.slots[idx];
+                    slot.state == SlotState::Ready
+                        && evictable(&st, slot)
+                        && slot
+                            .idle_for_s(epoch_now())
+                            .is_some_and(|idle| idle >= idle_timeout_s)
+                };
+                if !idle_ok {
+                    continue;
+                }
+                let slot = &mut st.slots[idx];
+                slot.state = SlotState::Unloading;
+                (slot.model.clone(), slot.name.clone())
+            };
+            let handle = tokio::spawn(run_unload(
+                Arc::clone(&self.inner),
+                idx,
+                model_name,
+                slot_name.clone(),
+            ));
+            let _ = handle.await;
+            unloaded.push(slot_name);
+        }
+        unloaded
+    }
+}
+
+/// Load model into slot; the controller runs outside the lock. Any model
+/// previously held by the slot is unloaded first (a swap, spec 5.5).
+pub(crate) async fn run_load(
+    inner: Arc<Inner>,
+    slot_idx: usize,
+    model: String,
+    spec: ModelSpec,
+    previous: Option<String>,
+    slot_name: String,
+) {
+    let mut error = None;
+    let mut outcome = None;
+    if let Some(prev) = previous.as_deref() {
+        if prev != model {
+            inner.controller.unload(prev, &slot_name).await;
+        }
+    }
+    match inner.controller.load(&model, &spec, &slot_name).await {
+        Ok(loaded) => outcome = Some(loaded),
+        Err(e) => error = Some(e),
+    }
+    {
+        let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        match (error, outcome) {
+            (None, Some(loaded)) => {
+                let slot = &mut st.slots[slot_idx];
+                slot.state = SlotState::Ready;
+                slot.base_url = Some(loaded.base_url);
+                slot.api_model = loaded.api_model;
+                slot.loaded_at = Some(epoch_now());
+            }
+            (err, _) => {
+                // spec 5.6: state error, then empty; waiters get 502.
+                {
+                    let slot = &mut st.slots[slot_idx];
+                    slot.state = SlotState::Error;
+                    slot.model = None;
+                    slot.base_url = None;
+                    slot.api_model = None;
+                    slot.loaded_at = None;
+                }
+                fail_model_waiters(
+                    &mut st,
+                    &model,
+                    GatewayError::backend_error(format!(
+                        "backend failed to load model '{}': {}",
+                        model,
+                        err.unwrap_or_else(|| "unknown error".to_string())
+                    )),
+                );
+                st.slots[slot_idx].state = SlotState::Empty;
+            }
+        }
+    }
+    inner.notify.notify_waiters();
+}
+
+/// Unload whatever the slot holds; the controller runs outside the lock.
+pub(crate) async fn run_unload(
+    inner: Arc<Inner>,
+    slot_idx: usize,
+    model: Option<String>,
+    slot_name: String,
+) {
+    if let Some(model) = model.as_deref() {
+        inner.controller.unload(model, &slot_name).await;
+    }
+    {
+        let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = &mut st.slots[slot_idx];
+        slot.model = None;
+        slot.base_url = None;
+        slot.api_model = None;
+        slot.state = SlotState::Empty;
+        slot.loaded_at = None;
+    }
+    inner.notify.notify_waiters();
+}
+
+/// Stamp every queued ticket of `model` with the load error. The tickets stay
+/// in the queue; each waiter finds its own ticket, sees the error, and raises
+/// it. Its drop guard then removes it (spec 5.6).
+fn fail_model_waiters(st: &mut State, model: &str, error: GatewayError) {
+    if let Some(queue) = st.queues.get_mut(model) {
+        for ticket in queue.iter_mut() {
+            ticket.error = Some(error.clone());
+        }
+    }
+}
+
+/// Wait until slot `idx` is idle: not loading or unloading, no in-flight
+/// work, and no queue for its model. Returns false on timeout.
+async fn wait_idle(inner: &Arc<Inner>, idx: usize, deadline: tokio::time::Instant) -> bool {
+    loop {
+        let idle = {
+            let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = &st.slots[idx];
+            let state_ok = slot.state != SlotState::Loading && slot.state != SlotState::Unloading;
+            let queue_empty = match slot.model.as_deref() {
+                Some(model) => st.queues.get(model).is_none_or(VecDeque::is_empty),
+                None => true,
+            };
+            state_ok && slot.in_flight == 0 && queue_empty
+        };
+        if idle {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::select! {
+            _ = inner.notify.notified() => {}
+            _ = tokio::time::sleep(ADMIN_POLL_INTERVAL) => {}
+        }
+    }
+}

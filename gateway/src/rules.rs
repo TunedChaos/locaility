@@ -1,0 +1,316 @@
+// gateway/src/rules.rs
+//! Render, apply, check, and remove the managed LocAIlity rules block.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::clock;
+use crate::kit;
+
+pub const BEGIN: &str = "<!-- BEGIN locaility rules (managed block: edit rules/local-first.md in the kit and re-run the installer) -->";
+pub const END: &str = "<!-- END locaility rules -->";
+pub const MDC_FRONT_MATTER: &str =
+    "---\ndescription: Local-first AI rules\nalwaysApply: true\n---\n\n";
+
+pub const DEFAULT_LEVEL: &str = "iterate";
+pub const DEFAULT_MAX_ROUNDS: usize = 5;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TargetResult {
+    pub path: String,
+    pub action: String,
+    pub backup: Option<String>,
+}
+
+pub fn normalize_level(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "single" => Ok("single"),
+        "2" | "iterate" => Ok("iterate"),
+        "3" | "local-only" => Ok("local-only"),
+        _ => Err(format!(
+            "invalid iteration level: {raw} (expected one of: single, iterate, local-only, or 1, 2, 3)"
+        )),
+    }
+}
+
+fn parse_level_begin(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix("<!--")?.strip_suffix("-->")?.trim();
+    inner.strip_prefix("level:").map(str::trim)
+}
+
+fn is_level_end(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed
+        .strip_prefix("<!--")
+        .and_then(|s| s.strip_suffix("-->"))
+        .is_some_and(|inner| inner.trim() == "/level")
+}
+
+fn collapse_blank_runs(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut run = 0usize;
+    for line in text.split('\n') {
+        if !line.trim().is_empty() {
+            run = 0;
+            out.push(line);
+        } else {
+            run += 1;
+            if run <= 1 {
+                out.push(line);
+            }
+        }
+    }
+    out.join("\n")
+}
+
+/// Keep only the chosen iteration level variant and substitute placeholders.
+pub fn render_level(text: &str, level: &str, max_rounds: usize) -> Result<String, String> {
+    if max_rounds < 1 {
+        return Err(format!("max_rounds must be >= 1, got {max_rounds}"));
+    }
+    let level = normalize_level(level)?;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut found = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(variant_raw) = parse_level_begin(lines[i]) else {
+            out.push(lines[i]);
+            i += 1;
+            continue;
+        };
+        found = true;
+        let variant = normalize_level(variant_raw)?;
+        i += 1;
+        let mut inner = Vec::new();
+        while i < lines.len() && !is_level_end(lines[i]) {
+            inner.push(lines[i]);
+            i += 1;
+        }
+        if i < lines.len() {
+            i += 1;
+        }
+        if variant == level {
+            out.extend(inner);
+        }
+    }
+    if !found {
+        return Ok(text.to_string());
+    }
+    let joined = out
+        .join("\n")
+        .replace("{max_rounds}", &max_rounds.to_string())
+        .replace("{level}", level);
+    Ok(collapse_blank_runs(&joined))
+}
+
+pub fn render_block(rules_text: &str) -> String {
+    format!("{BEGIN}\n{}\n{END}\n", rules_text.trim())
+}
+
+fn find_block(text: &str) -> Result<Option<(usize, usize)>, String> {
+    let n_begin = text.matches(BEGIN).count();
+    let n_end = text.matches(END).count();
+    if n_begin == 0 && n_end == 0 {
+        return Ok(None);
+    }
+    if n_begin != 1 || n_end != 1 {
+        return Err(format!(
+            "expected exactly one BEGIN and one END marker, found {n_begin} BEGIN and {n_end} END"
+        ));
+    }
+    let begin = text.find(BEGIN).unwrap();
+    let end = text.find(END).unwrap();
+    if end < begin {
+        return Err("END marker appears before the BEGIN marker".to_string());
+    }
+    Ok(Some((begin, end)))
+}
+
+fn stop_after_end(text: &str, end: usize) -> usize {
+    let mut stop = end + END.len();
+    if text.as_bytes().get(stop) == Some(&b'\n') {
+        stop += 1;
+    }
+    stop
+}
+
+pub fn apply_block(existing: Option<&str>, rules_text: &str, fmt: &str) -> Result<String, String> {
+    let block = render_block(rules_text);
+    let Some(cur) = existing.filter(|s| !s.trim().is_empty()) else {
+        return Ok(if fmt == "mdc" {
+            format!("{MDC_FRONT_MATTER}{block}")
+        } else {
+            block
+        });
+    };
+    match find_block(cur)? {
+        None => Ok(format!("{}\n\n{block}", cur.trim_end())),
+        Some((begin, end)) => Ok(format!(
+            "{}{block}{}",
+            &cur[..begin],
+            &cur[stop_after_end(cur, end)..]
+        )),
+    }
+}
+
+fn only_front_matter(text: &str) -> bool {
+    let s = text.trim();
+    if s.is_empty() || s == MDC_FRONT_MATTER.trim() {
+        return true;
+    }
+    if let Some(rest) = s.strip_prefix("---") {
+        if let Some(close) = rest.find("---") {
+            return close + 6 == s.len();
+        }
+    }
+    false
+}
+
+pub fn remove_block(existing: Option<&str>) -> Result<String, String> {
+    let Some(cur) = existing.filter(|s| !s.trim().is_empty()) else {
+        return Ok(String::new());
+    };
+    let Some((begin, end)) = find_block(cur)? else {
+        return Ok(cur.to_string());
+    };
+    let prefix = if cur[..begin].ends_with("\n\n") {
+        &cur[..begin - 1]
+    } else {
+        &cur[..begin]
+    };
+    let result = format!("{prefix}{}", &cur[stop_after_end(cur, end)..]);
+    if only_front_matter(&result) {
+        Ok(String::new())
+    } else {
+        Ok(result)
+    }
+}
+
+fn real_target_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub fn write_target(
+    path: &Path,
+    rules_text: &str,
+    fmt: &str,
+    dry_run: bool,
+) -> Result<TargetResult, String> {
+    let real = real_target_path(path);
+    let existing = if real.is_file() {
+        Some(
+            fs::read_to_string(&real)
+                .map_err(|e| format!("cannot read {}: {e}", real.display()))?,
+        )
+    } else {
+        None
+    };
+    let new_content = apply_block(existing.as_deref(), rules_text, fmt)?;
+    if existing.as_deref() == Some(new_content.as_str()) {
+        return Ok(TargetResult {
+            path: real.display().to_string(),
+            action: "unchanged".to_string(),
+            backup: None,
+        });
+    }
+    let action = if existing.is_some() {
+        "update"
+    } else {
+        "create"
+    }
+    .to_string();
+    if dry_run {
+        return Ok(TargetResult {
+            path: real.display().to_string(),
+            action,
+            backup: None,
+        });
+    }
+    let mut backup = None;
+    if existing.is_some() {
+        let bak = kit::backup_file(&real, None, &clock::utc_compact_stamp())?;
+        backup = Some(bak.display().to_string());
+    }
+    let mode_src = if existing.is_some() {
+        Some(real.as_path())
+    } else {
+        None
+    };
+    kit::atomic_write(&real, new_content.as_bytes(), mode_src)?;
+    Ok(TargetResult {
+        path: real.display().to_string(),
+        action,
+        backup,
+    })
+}
+
+pub fn remove_target(path: &Path, dry_run: bool) -> Result<TargetResult, String> {
+    let real = real_target_path(path);
+    if !real.is_file() {
+        return Ok(TargetResult {
+            path: real.display().to_string(),
+            action: "unchanged".to_string(),
+            backup: None,
+        });
+    }
+    let existing =
+        fs::read_to_string(&real).map_err(|e| format!("cannot read {}: {e}", real.display()))?;
+    let new_content = remove_block(Some(&existing))?;
+    if new_content == existing {
+        return Ok(TargetResult {
+            path: real.display().to_string(),
+            action: "unchanged".to_string(),
+            backup: None,
+        });
+    }
+    if dry_run {
+        return Ok(TargetResult {
+            path: real.display().to_string(),
+            action: "remove".to_string(),
+            backup: None,
+        });
+    }
+    let bak = kit::backup_file(&real, None, &clock::utc_compact_stamp())?;
+    if new_content.trim().is_empty() {
+        fs::remove_file(&real).map_err(|e| format!("cannot remove {}: {e}", real.display()))?;
+    } else {
+        kit::atomic_write(&real, new_content.as_bytes(), Some(&real))?;
+    }
+    Ok(TargetResult {
+        path: real.display().to_string(),
+        action: "remove".to_string(),
+        backup: Some(bak.display().to_string()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_level_and_applies_and_removes_idempotently() {
+        let tpl = "Header\n<!-- level:single -->\nSingle {level}\n<!-- /level -->\n<!-- level:iterate -->\nIter {max_rounds}\n<!-- /level -->\nFooter\n";
+        let rendered = render_level(tpl, "2", 7).unwrap();
+        assert!(rendered.contains("Iter 7"));
+        assert!(!rendered.contains("Single"));
+
+        let applied = apply_block(Some("User header"), &rendered, "md").unwrap();
+        assert!(applied.starts_with("User header\n\n<!-- BEGIN"));
+        let again = apply_block(Some(&applied), &rendered, "md").unwrap();
+        assert_eq!(applied, again);
+
+        let removed = remove_block(Some(&applied)).unwrap();
+        assert_eq!(removed.trim(), "User header");
+    }
+
+    #[test]
+    fn mdc_front_matter_is_preserved_and_cleaned() {
+        let content = apply_block(None, "Rules", "mdc").unwrap();
+        assert!(content.starts_with(MDC_FRONT_MATTER));
+        assert_eq!(remove_block(Some(&content)).unwrap(), "");
+    }
+}

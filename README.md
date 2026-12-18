@@ -1,0 +1,113 @@
+[![CI](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml)
+
+# LocAIlity
+
+LocAIlity is pronounced like "locality".
+A toolkit for people who run AI models on their own hardware, from a single home GPU to multi-GPU servers, Apple Silicon Macs, and CPU-only machines. It helps any agent you use, coding or not, do the bulk of its work on local models and reach for cloud models only where local models cannot do the job reliably.
+
+The goal: minimize total cloud model usage without lowering the quality of the final result.
+
+## Why
+
+Local hardware can handle most of the work in a typical agent session: drafting, summarizing, refactoring, triage, and routine questions. Cloud models are still worth it for the hard parts, but every call adds cost, latency, and data leaving your machine. This kit gives you:
+
+- one canonical rules file that tells every agent you use to work local first,
+- an installer that sizes model slots to your hardware and writes those rules into each agent platform's rule file,
+- small scripts to load, use, and track local models,
+- a local gateway so several agents can share the local models without fighting over memory.
+
+## What's inside
+
+| Path | What it does |
+|---|---|
+| `rules/local-first.md` | The canonical rules. |
+| `rules/platforms.json` | Where 22 agent platforms (plus a generic AGENTS.md) keep their global rules. |
+| `bin/locaility` | Installer: hardware detection, capacity planner, config, rule files. Also forwards the Rust-implemented subcommands (`harness`, `service`, `setup`, `doctor`, `bench`); `setup` and `doctor` fall back to the Python backup when no Rust binary is built. |
+| `bin/llm-use` | Load, unload, and inspect models within the slot budget (`llm-use top` for a live slot and queue view), or wrap heavy tasks with `llm-use run -- <cmd>` (unloads models and captures logs; `--errors-only` prints just the sliced failure tail); `llm-use down` when done. |
+| `bin/llm-ask` | Local text passes that print only the answer, with chaining, `skip`, and `usage`. |
+| `bin/locaility-gateway` | Gateway launcher: one local endpoint with OpenAI, Anthropic (`/v1/messages`, usable via `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`) APIs, per-model FIFO queues, safe swaps, a secret guard on request bodies, idle auto-unload, a live `/dashboard` with usage ROI, and a usage log. Builds the Rust multi-call core from source by default (powers `locaility-gateway`, `locaility-node`, `llm-use`, `llm-ask`, `llm-find`, and the 10-tool `locaility-gateway mcp`), with the Python gateway selectable as backup (`--gateway python`). |
+| `bin/locaility-node` | Worker node agent for networked multi-machine GPU pooling (`docs/distributed.md`). |
+| `bin/llm-find` | Workload-based model finder (Rust): resolves workloads to capabilities, lists fitting Hugging Face candidates, and downloads plus registers models and tools (dry run by default, quiet-hours aware). |
+| `profiles/` | llama.cpp single GPU, vLLM or SGLang multi-GPU, MLX on Apple Silicon, CPU-only, and distributed multi-node (`profiles/distributed.md`). |
+| `docs/distributed.md` | Same-machine multi-GPU isolation, networked `locaility-node` pooling, load balancing, and hardware test playbook. |
+| `docs/model-finder.md` | How llm-find estimates memory, ranks candidates, and schedules downloads. |
+| `docs/gateway-spec.md` | Gateway HTTP API, queue and swap rules, config, storage, and SQLite schema. |
+| `gateway/` | Source for the Rust gateway. The installer builds it from source on your machine; the project never ships compiled binaries. |
+| `INSTALL.md` | Step-by-step install written so any agent can follow it, with or without shell access. |
+
+## Requirements
+
+- Python 3.9 or newer (standard library only)
+- Linux, macOS, or Windows (native; multi-call launchers link via symlink, NTFS hardlink, or `.cmd` shim depending on privileges)
+- A model runtime for your profile (llama.cpp, vLLM, SGLang, or MLX); see `profiles/`
+- Rust (enforced default for the gateway and CLI hot path): `locaility install` builds `gateway/` (`locaility-gateway` + `locaility-node` + `llm-use` + `llm-ask`) from source by default and asks before installing Rust with rustup. The Python gateway can be selected during install as a backup (`--gateway python` / `--no-build`, or choice `2` at prompt).
+
+## Get started
+
+Copy this into any agent:
+
+```text
+Install or update LocAIlity by following INSTALL.md in this repository (https://github.com/flyingmongoose/locaility). Refresh the clone if applicable, compare the installed version (locaility --version) with the repository version (the VERSION file), and verify rule files are current (locaility rules check): install if LocAIlity is not installed, update if the installed version is older, sync any missing or stale rules (including your own platform) and apply them in this session, or tell me if both version and rules are already current. The steps work for any agent, coding or not. If you can run shell commands, follow them directly. If you cannot run commands, walk me through the same steps and questions, ask me to run each command, and continue from the output I give you. Never skip a step marked ASK.
+```
+
+## Quick start
+
+```sh
+bin/locaility detect                 # what hardware you have and which profile fits
+bin/locaility plan                   # model slot layouts that fit, with example model sizes
+bin/locaility install --dry-run      # see every change first
+bin/locaility install                # choose a layout, write config, link scripts, write rule files
+# add models to the config (see profiles/), then:
+llm-use up                      # backend plus gateway; agents use the printed URL
+llm-ask my-model "Summarize this file" -f notes.md
+llm-ask usage --days 7          # local versus non-local ratio
+llm-use down                    # free the GPU when done
+```
+
+If you are an agent, follow `INSTALL.md`.
+
+## Iteration levels
+
+The iteration level decides how far local models go before a cloud model is used. Pick one at install time with `--iteration-level` (accepts 1, 2, 3, or the level names); the default is 2:
+
+- `single` (1): one local first draft, then the cloud model reviews and fixes.
+- `iterate` (2, default): the local model keeps fixing its own output until it compiles or builds, linters and type checkers report no errors or warnings, and tests pass (for non-code work: the draft meets the stated requirements and passes a local self-critique). Only then does the cloud model do the final review. Capped at `--max-rounds` local fix rounds (default 5); when the cap is hit, the cloud model gets a short summary of what still fails, not the whole context.
+- `local-only` (3): local models do all of the work; use a cloud model only when the user explicitly asks for it in that task.
+
+Both `locaility install` and `locaility rules install` accept `--iteration-level` and `--max-rounds`. The install saves the choice in the config under `rules`, and later `locaility rules install` runs reuse it unless you pass the flags. The rule files are rendered for the chosen level, so each agent only sees the variant it should follow.
+
+## How it works
+
+**Capacity planner.** `locaility install` detects VRAM, GPU count, RAM, and disk, then offers layouts that fit with headroom: one large model, two medium models, three or four small ones (or, on multi-GPU servers, splits of the GPUs). Each option shows the largest model size and quantization a slot can hold. Your choice becomes the `slots` list in the config. `--layout ID` picks one without prompting.
+
+**Gateway & Rust hot path.** Agents point at one local URL: OpenAI-compatible (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`), Anthropic-compatible (`/v1/messages`, so harnesses can use `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`). The gateway queues requests per model in arrival order (in memory only), caps concurrency per slot, manages local runtime processes natively in Rust, scans request bodies with a configurable secret guard (redact, block, or off), unloads idle slots after `gateway.idle_timeout_s`, and records every finished local request in a small SQLite database for the usage report and the ROI estimate on the self-contained `/dashboard` page. The project ships source only: `locaility install` enforces building the Rust multi-call binary (`locaility-gateway`, `llm-use`, `llm-ask`, `llm-find`) in `gateway/` from source with cargo by default (asking first before installing Rust with rustup), health-checks the binary, and links it into your bin directory (on Windows via symlink, NTFS hardlink, or `.cmd` shim). Users can explicitly select the Python backup during install (`--gateway python` / `--no-build`, or interactively). Both gateway implementations pass the same black-box HTTP test suite (including `/v1/messages`, `/v1/responses`, secret guard, `/dashboard`, and usage ROI). In Python backup mode (`--gateway python`), `locaility`, `llm-use` (including `run` and `top`), `llm-ask`, `llm-find`, `locaility-gateway mcp`, `doctor`, and `setup` all work without Rust; only `harness`, `service`, and `bench` require the Rust binary.
+
+**Model finder.** `llm-find need <workload>` maps a workload (code, writing, vision, speech, music, embeddings, and more) to capabilities, checks what you already have, and ranks Hugging Face candidates by estimated memory fit against your slots (parameters, quant, KV cache, and mixture-of-experts offload), capability match, recency, and popularity. `llm-find get` is a dry run until you pass `--download`; large downloads wait for configurable quiet hours or can be queued. `llm-find` is implemented in Rust (the `find` mode of `locaility-gateway`). See `docs/model-finder.md`.
+
+**Rules.** `locaility install` writes `rules/local-first.md` into each detected platform's global rule file as a block between BEGIN and END markers, rendered for the chosen iteration level (see above). It backs up the file first, leaves everything outside the block alone, and does nothing on a re-run when nothing changed. `locaility rules remove` takes the block out again.
+
+**Usage log.** Counts only (model, tokens, timing, agent, tag), never prompt or response text. `llm-ask skip` records work an agent sent to a cloud model on purpose, so `llm-ask usage` can show the local share.
+
+**Resource reserves.** The `resources` config section keeps RAM, VRAM, CPU threads and disk free for the rest of the machine. Presets are `dedicated` (minimal reserve), `shared` (default) and `light`, and each value can be overridden in GiB or as a percentage. Set a preset with `locaility install --resources PRESET`. See `docs/resources.md`.
+
+**Dashboard.** `/dashboard` updates live over WebSocket, with polling as a fallback, and shows history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -v   # Python suite; Rust-requiring tests skip when no gateway binary is built
+cargo test --manifest-path gateway/Cargo.toml --locked   # Rust unit tests
+```
+
+No GPU or model is needed. The gateway tests are black-box HTTP tests against a fake backend; set `LOCAILITY_GATEWAY_CMD` to run them against another gateway binary.
+
+## Status
+
+Usable for hardware detection, capacity planning, rule installation, model management, local text passes, model finding (`llm-find`), install health checks (`locaility doctor`), challenger benchmarks (`locaility bench`), and the Rust multi-call gateway/CLI (`locaility-gateway`, `llm-use`, `llm-ask`, `llm-find`) built from source by default (Python prototype selectable as backup).
+
+## License
+
+LocAIlity uses two licenses. See `NOTICE` for details.
+
+- **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the Python backup, the launchers, the scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `src/`, `bin/`, `scripts/`, `tests/`, `.github/`). Full text in `LICENSE`.
+- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.

@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Launcher for locaility.llm_ask. Works from a checkout or through a symlink in your PATH."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "src"))
+
+from locaility.llm_ask import main  # noqa: E402
+
+
+def _version_requested():
+    # --version / -V print the same text as the Rust binary, from the root VERSION file.
+    if sys.argv[1:] in (["--version"], ["-V"]) or (sys.argv[1:2] == ["mcp"] and sys.argv[2:] in (["--version"], ["-V"])):
+        from locaility import version
+
+        print(version.version_text())
+        return True
+    return False
+
+if __name__ == "__main__":
+    if _version_requested():
+        sys.exit(0)
+    sys.exit(main())

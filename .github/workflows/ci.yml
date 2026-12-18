@@ -1,0 +1,129 @@
+# .github/workflows/ci.yml
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHONUTF8: "1"
+
+jobs:
+
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - name: VERSION increased since the previous commit
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 scripts/check-version "$PR_BASE"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            python3 scripts/check-version --each-commit "$BEFORE"
+          else
+            python3 scripts/check-version HEAD~1
+          fi
+  python:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.x"]
+        include:
+          # Python 3.9 is not published for the newest Ubuntu image, so use the
+          # last LTS image that still has it.
+          - os: ubuntu-22.04
+            python: "3.9"
+          - os: macos-latest
+            python: "3.9"
+          - os: windows-latest
+            python: "3.9"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        shell: bash
+        run: python -m unittest discover -s tests -v
+
+  rust:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: gateway
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - name: cargo fmt
+        shell: bash
+        run: cargo fmt --check
+      - name: cargo clippy
+        shell: bash
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo build
+        shell: bash
+        run: cargo build --release --locked
+      - name: cargo test
+        shell: bash
+        run: cargo test --locked
+      - name: Binary smoke check
+        shell: bash
+        working-directory: .
+        run: |
+          EXT=""; if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          GW="gateway/target/release/locaility-gateway${EXT}"
+          "$GW" --version
+          STATE=$(mktemp -d)
+          # doctor exits 1 when a check fails (expected on a fresh CI machine);
+          # what matters here is that the binary runs and prints valid JSON.
+          LOCAILITY_STATE="$STATE" "$GW" doctor --json > doctor.json || true
+          python -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8'))" doctor.json
+      - name: Gateway HTTP black-box suite
+        shell: bash
+        working-directory: .
+        run: |
+          EXT=""; if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          export LOCAILITY_GATEWAY_CMD="gateway/target/release/locaility-gateway${EXT} --config {config} --state-dir {state}"
+          python -m unittest tests.test_gateway_http -v
+      - name: Rust vs Python CLI parity suite
+        shell: bash
+        working-directory: .
+        run: |
+          EXT=""; if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          export LOCAILITY_RUST_BIN="gateway/target/release/locaility-gateway${EXT}"
+          python -m unittest tests.test_rust_parity -v

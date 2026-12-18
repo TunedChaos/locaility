@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# bin/llm-find
+"""Launcher for llm-find. Uses the Rust locaility-gateway binary when built,
+and falls back to the Python backup implementation (locaility.llm_find)."""
+import os
+import shutil
+import sys
+
+KIT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+EXT = ".exe" if sys.platform == "win32" else ""
+
+
+def rust_binary():
+    """Release build first, then debug, then a locaility-gateway on PATH."""
+    candidates = [
+        os.path.join(KIT, "gateway", "target", "release", "locaility-gateway" + EXT),
+        os.path.join(KIT, "gateway", "target", "debug", "locaility-gateway" + EXT),
+        shutil.which("locaility-gateway"),
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def main():
+    if sys.argv[1:] in (["--version"], ["-V"]):
+        sys.path.insert(0, os.path.join(KIT, "src"))
+        from locaility import version  # noqa: E402
+
+        print(version.version_text())
+        return 0
+    if not os.environ.get("LOCAILITY_FORCE_PYTHON"):
+        binary = rust_binary()
+        if binary:
+            os.execv(binary, [os.path.basename(binary), "find"] + sys.argv[1:])
+    sys.path.insert(0, os.path.join(KIT, "src"))
+    from locaility.llm_find import main as py_main  # noqa: E402
+
+    return py_main(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

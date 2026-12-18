@@ -1,0 +1,647 @@
+// gateway/src/proxy.rs
+//! The OpenAI-compatible proxy endpoints (spec 3.1): /v1/chat/completions,
+//! /v1/completions, /v1/embeddings. A request is parsed, the scheduler finds
+//! (and if needed loads) a slot, the body is forwarded to the backend, and the
+//! reply is passed back with usage absorbed into the log.
+//!
+//! Streaming replies are passed through chunk by chunk while a line scanner
+//! watches for the final "usage" chunk. Usage is written to the log only after
+//! the whole exchange finishes: for streams that is when the last chunk has
+//! been handed to the client, which happens inside the stream wrapper because
+//! the handler has already returned by then.
+//!
+//! The pipeline stages (body parsing, model resolution, usage record, slot
+//! acquisition, backend POST, response headers, stream finalization) are also
+//! exposed as pub(crate) helpers so the native protocol adapters in
+//! protocols/ can reuse them unchanged.
+
+use std::task::{Context, Poll};
+use std::time::Instant;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::header::{ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use bytes::{Bytes, BytesMut};
+use futures_util::{stream, Stream};
+use http_body_util::{BodyExt, Full};
+use serde_json::Value;
+
+use crate::clock;
+use crate::error::GatewayError;
+use crate::state::AppState;
+use crate::usage::{UsageDb, UsageRecord};
+
+/// Response headers that must not be copied from the backend (spec 3.1).
+const HOP_BY_HOP: [&str; 7] = [
+    "connection",
+    "transfer-encoding",
+    "keep-alive",
+    "proxy-connection",
+    "upgrade",
+    "te",
+    "trailer",
+];
+
+/// Handle one proxied request. `uri` supplies the request path (without the
+/// query) that is both recorded and forwarded.
+pub async fn proxy(
+    State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path().to_string();
+    let (mut raw, mut body_json) = match parse_json_body(&body) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+    // Secret guard runs before any slot is acquired or the body is forwarded,
+    // so blocked or redacted request bodies never reach a backend (Phase D).
+    let secrets_redacted = match apply_secret_guard(&state, &mut body_json) {
+        Ok(count) => count,
+        Err(resp) => return resp,
+    };
+    // Remember the client's model string: raw is only re-serialized when
+    // auto-target resolution actually rewrites it (identical bytes otherwise).
+    let requested_model = body_json
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let model = match resolve_model_and_rewrite(&state, &mut body_json) {
+        Ok(model) => model,
+        Err(err) => return err.into_response(),
+    };
+    if requested_model.as_deref() != Some(model.as_str()) || secrets_redacted > 0 {
+        raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
+    }
+    let stream = json_truthy(body_json.get("stream"));
+    let mut record = init_usage_record(&headers, &body_json, &model, &path, stream);
+
+    let (dispatch, _guard, inference_started) =
+        match acquire_dispatch(&state, &model, &mut record).await {
+            Ok(triple) => triple,
+            Err(resp) => return resp,
+        };
+
+    // A hook runtime may serve the model under a different name; rewrite the
+    // "model" field so the backend sees the name it knows (spec 3.1).
+    if let Some(api_model) = dispatch.api_model.as_deref() {
+        if api_model != model {
+            if let Some(obj) = body_json.as_object_mut() {
+                obj.insert("model".to_string(), Value::String(api_model.to_string()));
+            }
+            raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
+        }
+    }
+
+    let resp = match send_backend_post(
+        &state,
+        BackendRoute {
+            dispatch: &dispatch,
+            path: &path,
+        },
+        raw,
+        &headers,
+        stream,
+        &mut record,
+        inference_started,
+    )
+    .await
+    {
+        Ok(resp) => resp,
+        Err(resp) => return resp,
+    };
+    let status = resp.status();
+    let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    if secrets_redacted > 0 {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Secrets-Redacted",
+            HeaderValue::from(secrets_redacted),
+        );
+    }
+
+    if stream {
+        // Streaming: pass the bytes through as they arrive while a line
+        // scanner watches for the usage chunk. Finalization and the slot
+        // release happen inside the wrapper when the stream ends or is
+        // dropped, because the handler returns before the body is consumed.
+        let _ = resp_headers.insert(CONNECTION, HeaderValue::from_static("close"));
+        let mut source = Box::pin(resp.into_body().into_data_stream());
+        let mut finalizer = StreamFinalizer::new(
+            &state,
+            dispatch.slot_name.clone(),
+            record,
+            inference_started,
+        );
+        let mut buf = BytesMut::new();
+        let out =
+            stream::poll_fn(
+                move |cx: &mut Context<'_>| match source.as_mut().poll_next(cx) {
+                    Poll::Ready(Some(Ok(chunk))) => {
+                        buf.extend_from_slice(&chunk);
+                        while let Some(pos) = buf.iter().position(|&byte| byte == b'\n') {
+                            let line = buf.split_to(pos + 1);
+                            scan_usage_line(&line, &mut finalizer.record);
+                        }
+                        Poll::Ready(Some(Ok(chunk)))
+                    }
+                    Poll::Ready(Some(Err(err))) => {
+                        finalizer.finalize();
+                        Poll::Ready(Some(Err(err)))
+                    }
+                    Poll::Ready(None) => {
+                        finalizer.finalize();
+                        Poll::Ready(None)
+                    }
+                    Poll::Pending => Poll::Pending,
+                },
+            );
+        let mut resp = match Response::builder()
+            .status(status)
+            .body(Body::from_stream(out))
+        {
+            Ok(resp) => resp,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        *resp.headers_mut() = resp_headers;
+        return resp;
+    }
+
+    // Non-stream: buffer the whole reply, absorb its usage, log it before the
+    // client sees it (it may query /admin/usage the moment the reply lands),
+    // then release the slot and send the bytes (spec 3.1).
+    let payload = match resp.into_body().collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => {
+            return backend_unreachable(&state, &mut record, &dispatch, inference_started).await;
+        }
+    };
+    absorb_usage(&payload, &mut record);
+    record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+    state.usage.append(record).await;
+    state.scheduler.release(&dispatch.slot_name);
+    let mut resp = match Response::builder().status(status).body(Body::from(payload)) {
+        Ok(resp) => resp,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    *resp.headers_mut() = resp_headers;
+    resp
+}
+
+/// Parse the request body exactly like the reference `_read_json`: empty, then
+/// valid JSON, then a JSON object. Returns the raw bytes and the parsed object.
+pub(crate) fn parse_json_body(body: &Bytes) -> Result<(Bytes, Value), GatewayError> {
+    if body.is_empty() {
+        return Err(GatewayError::invalid_request("empty request body"));
+    }
+    let value: Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(_) => {
+            return Err(GatewayError::invalid_request(
+                "request body is not valid JSON",
+            ))
+        }
+    };
+    if !value.is_object() {
+        return Err(GatewayError::invalid_request(
+            "request body is not a JSON object",
+        ));
+    }
+    Ok((body.clone(), value))
+}
+
+/// The reporting agent: the X-LOCAILITY-Agent header, else the body "user"
+/// string, else "unknown" (spec 3.1).
+fn extract_agent(headers: &HeaderMap, body: &Value) -> String {
+    if let Some(agent) = header_str(headers, "X-LOCAILITY-Agent") {
+        return agent;
+    }
+    if let Some(user) = body.get("user").and_then(Value::as_str) {
+        if !user.is_empty() {
+            return user.to_string();
+        }
+    }
+    "unknown".to_string()
+}
+
+/// First value of a header as a UTF-8 string, or None when absent/empty.
+fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// JSON truthiness, matching Python's `bool(body.get("stream"))`.
+pub(crate) fn json_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+    }
+}
+
+/// Rebuild the forwarding URL from the backend base URL: scheme and authority
+/// come from the base URL, the path is the original request path (spec 3.1).
+fn backend_url(base_url: &str, path: &str) -> Option<String> {
+    let uri: Uri = base_url.parse().ok()?;
+    let scheme = uri.scheme()?;
+    let authority = uri.authority()?;
+    Some(format!("{}://{}{}", scheme, authority, path))
+}
+
+/// Build the POST to send to the backend. Only Content-Type, Accept and (when
+/// the gateway is told to) Authorization travel; the body length is derived
+/// from the buffered request body.
+fn build_forward_request(
+    url: &str,
+    raw: &Bytes,
+    client_headers: &HeaderMap,
+    stream: bool,
+    forward_auth: bool,
+) -> Result<Request<Full<Bytes>>, ()> {
+    let uri: Uri = url.parse().map_err(|_| ())?;
+    let mut builder = Request::builder().method(Method::POST).uri(uri);
+    let content_type = client_headers
+        .get(CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+    let accept = if stream {
+        HeaderValue::from_static("text/event-stream")
+    } else {
+        HeaderValue::from_static("*/*")
+    };
+    {
+        let headers = builder.headers_mut().ok_or(())?;
+        headers.insert(CONTENT_TYPE, content_type);
+        headers.insert(ACCEPT, accept);
+        if forward_auth {
+            if let Some(auth) = client_headers.get(AUTHORIZATION) {
+                headers.insert(AUTHORIZATION, auth.clone());
+            }
+        }
+    }
+    builder.body(Full::from(raw.clone())).map_err(|_| ())
+}
+
+/// Resolve the request's model, expanding `auto[:task]` through the selector,
+/// and write the resolved name back into `body_json["model"]`. Returns the
+/// resolved model name; the caller re-serializes the body when it changed.
+pub(crate) fn resolve_model_and_rewrite(
+    state: &AppState,
+    body_json: &mut Value,
+) -> Result<String, GatewayError> {
+    let mut model = match body_json.get("model").and_then(Value::as_str) {
+        Some(m) if !m.is_empty() => m.to_string(),
+        _ => {
+            return Err(GatewayError::invalid_request(
+                "request body has no \"model\"",
+            ))
+        }
+    };
+    if let Some((task, tier)) = crate::selector::parse_auto_target(&model) {
+        let pick = {
+            let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+            let slots = state.scheduler.slot_snapshots();
+            let req = crate::selector::PickRequest {
+                task,
+                tier,
+                allow_swap: false,
+                require_downloaded: false,
+            };
+            crate::selector::select_model(&cfg, &slots, &|_| true, &req)
+        };
+        match pick {
+            Ok(picked) => {
+                model = picked.model;
+                if let Some(obj) = body_json.as_object_mut() {
+                    obj.insert("model".to_string(), Value::String(model.clone()));
+                }
+            }
+            Err(msg) => return Err(GatewayError::unknown_model(msg)),
+        }
+    }
+    Ok(model)
+}
+
+/// Apply the configured secret guard to a parsed request body. Ok(count) is
+/// the number of tokens redacted (0 for "off" or a clean body); Err carries
+/// the 400 response for "block"-mode detections. The error names the detected
+/// kinds only, never the secret bytes (Phase D).
+pub(crate) fn apply_secret_guard(
+    state: &AppState,
+    body_json: &mut Value,
+) -> Result<usize, Response> {
+    let mode = {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        cfg.gateway.secret_guard.clone()
+    };
+    match crate::secrets::scan_and_apply(body_json, &mode) {
+        Ok(count) => Ok(count),
+        Err(kinds) => {
+            let body = serde_json::json!({
+                "error": {
+                    "message": format!(
+                        "request body contains secret material ({}) and was not forwarded",
+                        kinds.join(", ")
+                    ),
+                    "type": "invalid_request_error",
+                    "code": "secret_detected",
+                }
+            });
+            Err(crate::error::json_response(StatusCode::BAD_REQUEST, &body))
+        }
+    }
+}
+
+/// The usage record every endpoint starts from: timestamp, agent, tag, model,
+/// endpoint path, and stream flag (spec 3.1).
+pub(crate) fn init_usage_record(
+    headers: &HeaderMap,
+    body_json: &Value,
+    model: &str,
+    endpoint: &str,
+    stream: bool,
+) -> UsageRecord {
+    let agent = extract_agent(headers, body_json);
+    let tag = header_str(headers, "X-LOCAILITY-Tag");
+    UsageRecord {
+        ts: Some(clock::utc_now_iso()),
+        kind: "local".to_string(),
+        agent: Some(agent),
+        tag,
+        model: Some(model.to_string()),
+        endpoint: Some(endpoint.to_string()),
+        stream,
+        ..UsageRecord::default()
+    }
+}
+
+/// Acquire a slot for `model` (spec 5.2). On failure the record is finalized
+/// and appended to the usage log and the error response is returned, so every
+/// caller (proxy and protocol adapters) behaves identically. On success the
+/// record gains its slot and queue_ms and the inference clock starts.
+pub(crate) async fn acquire_dispatch(
+    state: &AppState,
+    model: &str,
+    record: &mut UsageRecord,
+) -> Result<
+    (
+        crate::scheduler::Dispatch,
+        crate::scheduler::SlotGuard,
+        Instant,
+    ),
+    Response,
+> {
+    let acquire_started = Instant::now();
+    let (dispatch, guard) = match state.scheduler.acquire(model).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            record.status = Some(err.status.as_u16() as i64);
+            record.outcome = Some(err.code.to_string());
+            record.latency_ms = Some(acquire_started.elapsed().as_millis() as i64);
+            state.usage.append(record.clone()).await;
+            return Err(err.into_response());
+        }
+    };
+    // Measure inference execution latency separately from queue + cold load wait (queue_ms).
+    let inference_started = Instant::now();
+    record.slot = Some(dispatch.slot_name.clone());
+    record.queue_ms = Some(dispatch.queue_ms);
+    Ok((dispatch, guard, inference_started))
+}
+
+/// Build the POST to `backend_url(&dispatch.base_url, backend_path)` from the
+/// buffered request bytes and send it. Errors map to the backend_error path
+/// (502, slot released, usage appended). On success the record's status and
+/// outcome are set and the backend response is returned.
+/// Where a forwarded POST goes: the slot dispatch (base URL) plus the request
+/// path appended to it.
+pub(crate) struct BackendRoute<'a> {
+    pub dispatch: &'a crate::scheduler::Dispatch,
+    pub path: &'a str,
+}
+
+pub(crate) async fn send_backend_post(
+    state: &AppState,
+    route: BackendRoute<'_>,
+    raw: Bytes,
+    headers: &HeaderMap,
+    stream: bool,
+    record: &mut UsageRecord,
+    started: Instant,
+) -> Result<hyper::Response<hyper::body::Incoming>, Response> {
+    let forward_url = match backend_url(&route.dispatch.base_url, route.path) {
+        Some(url) => url,
+        None => return Err(backend_unreachable(state, record, route.dispatch, started).await),
+    };
+    let forward_auth = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .gateway
+        .forward_auth;
+    let req = match build_forward_request(&forward_url, &raw, headers, stream, forward_auth) {
+        Ok(req) => req,
+        Err(_) => return Err(backend_unreachable(state, record, route.dispatch, started).await),
+    };
+    let resp = match state.client.request(req).await {
+        Ok(resp) => resp,
+        Err(_) => return Err(backend_unreachable(state, record, route.dispatch, started).await),
+    };
+    let status = resp.status();
+    record.status = Some(status.as_u16() as i64);
+    record.outcome = Some(
+        if status.as_u16() < 400 {
+            "ok"
+        } else {
+            "backend_error"
+        }
+        .to_string(),
+    );
+    Ok(resp)
+}
+
+/// Response headers for a proxied reply: the backend's headers minus the
+/// hop-by-hop ones, plus the X-LOCAILITY-Model, X-LOCAILITY-Slot, and
+/// X-LOCAILITY-Queue-Ms diagnostics (spec 3.1).
+pub(crate) fn build_locaility_headers(
+    backend_headers: Option<&HeaderMap>,
+    model: &str,
+    dispatch: &crate::scheduler::Dispatch,
+) -> HeaderMap {
+    let mut resp_headers = HeaderMap::new();
+    if let Some(backend_headers) = backend_headers {
+        for (name, value) in backend_headers {
+            if HOP_BY_HOP.contains(&name.as_str()) {
+                continue;
+            }
+            if let Ok(v) = HeaderValue::from_bytes(value.as_bytes()) {
+                resp_headers.append(name.clone(), v);
+            }
+        }
+    }
+    let _ = resp_headers.insert(
+        "X-LOCAILITY-Model",
+        HeaderValue::from_str(model).unwrap_or(HeaderValue::from_static("")),
+    );
+    let _ = resp_headers.insert(
+        "X-LOCAILITY-Slot",
+        HeaderValue::from_str(&dispatch.slot_name).unwrap_or(HeaderValue::from_static("")),
+    );
+    let _ = resp_headers.insert("X-LOCAILITY-Queue-Ms", HeaderValue::from(dispatch.queue_ms));
+    resp_headers
+}
+
+/// The backend could not be reached or replied in an unusable way: record a
+/// 502, release the slot, and answer with the reference's backend_error body.
+async fn backend_unreachable(
+    state: &AppState,
+    record: &mut UsageRecord,
+    dispatch: &crate::scheduler::Dispatch,
+    started: Instant,
+) -> Response {
+    record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
+    record.outcome = Some("backend_error".to_string());
+    record.latency_ms = Some(started.elapsed().as_millis() as i64);
+    state.usage.append(record.clone()).await;
+    state.scheduler.release(&dispatch.slot_name);
+    GatewayError::backend_error(format!(
+        "backend at {} could not be reached",
+        dispatch.base_url
+    ))
+    .into_response()
+}
+
+/// Writes the usage row and releases the slot exactly once, when a streamed
+/// reply ends, fails, or is dropped because the client went away (spec 5.8).
+pub(crate) struct StreamFinalizer {
+    usage: std::sync::Arc<UsageDb>,
+    scheduler: crate::scheduler::Scheduler,
+    slot_name: String,
+    /// Mutable while the stream runs: the translating stream wrapper copies
+    /// prompt/completion token counts into it as chunks pass through.
+    pub(crate) record: UsageRecord,
+    started: Instant,
+    finalized: bool,
+}
+
+impl StreamFinalizer {
+    pub(crate) fn new(
+        state: &AppState,
+        slot_name: String,
+        record: UsageRecord,
+        started: Instant,
+    ) -> Self {
+        Self {
+            usage: std::sync::Arc::clone(&state.usage),
+            scheduler: state.scheduler.clone(),
+            slot_name,
+            record,
+            started,
+            finalized: false,
+        }
+    }
+
+    pub(crate) fn finalize(&mut self) {
+        if self.finalized {
+            return;
+        }
+        self.finalized = true;
+        self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
+        self.usage.append_sync(&self.record);
+        self.scheduler.release(&self.slot_name);
+    }
+}
+
+impl Drop for StreamFinalizer {
+    fn drop(&mut self) {
+        self.finalize();
+    }
+}
+
+/// Copy prompt and completion token counts from a parsed "usage" object.
+pub(crate) fn take_usage(obj: &Value, record: &mut UsageRecord) {
+    if let Some(usage) = obj.get("usage").and_then(Value::as_object) {
+        record.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_i64);
+        record.completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64);
+    }
+}
+
+/// Look at one SSE line; a "data:" JSON payload with "usage" fills the record.
+fn scan_usage_line(line: &[u8], record: &mut UsageRecord) {
+    let line = line.trim_ascii();
+    let Some(payload) = line.strip_prefix(b"data:") else {
+        return;
+    };
+    let payload = payload.trim_ascii();
+    if payload.is_empty() || payload == b"[DONE]" {
+        return;
+    }
+    if let Ok(obj) = serde_json::from_slice::<Value>(payload) {
+        take_usage(&obj, record);
+    }
+}
+
+/// Absorb the "usage" object of a buffered (non-stream) reply.
+pub(crate) fn absorb_usage(payload: &[u8], record: &mut UsageRecord) {
+    if !payload.windows(7).any(|w| w == b"\"usage\"") {
+        return;
+    }
+    if let Ok(obj) = serde_json::from_slice::<Value>(payload) {
+        take_usage(&obj, record);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_sse_usage_line() {
+        let mut rec = UsageRecord::default();
+        scan_usage_line(b"data: [DONE]\n", &mut rec);
+        assert_eq!(rec.prompt_tokens, None);
+        scan_usage_line(
+            b"data: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":5}}\n",
+            &mut rec,
+        );
+        assert_eq!(rec.prompt_tokens, Some(3));
+        assert_eq!(rec.completion_tokens, Some(5));
+    }
+
+    #[test]
+    fn absorbs_buffered_usage() {
+        let mut rec = UsageRecord::default();
+        absorb_usage(
+            br#"{"usage": {"prompt_tokens": 7, "completion_tokens": 1}}"#,
+            &mut rec,
+        );
+        assert_eq!(rec.prompt_tokens, Some(7));
+        assert_eq!(rec.completion_tokens, Some(1));
+    }
+
+    #[test]
+    fn agent_falls_back_to_user_then_unknown() {
+        let headers = HeaderMap::new();
+        assert_eq!(
+            extract_agent(&headers, &serde_json::json!({"user": "bob"})),
+            "bob"
+        );
+        assert_eq!(extract_agent(&headers, &serde_json::json!({})), "unknown");
+    }
+
+    #[test]
+    fn backend_url_keeps_authority() {
+        assert_eq!(
+            backend_url("http://127.0.0.1:9000/v1", "/v1/chat/completions").as_deref(),
+            Some("http://127.0.0.1:9000/v1/chat/completions")
+        );
+    }
+}

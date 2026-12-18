@@ -1,0 +1,751 @@
+// gateway/src/usage.rs
+//! Finished request and skip records in SQLite (spec 6 and 7). Same schema,
+//! pragmas, and report shape as src/locaility/usage_db.py. The active queue is
+//! never stored. An older usage.jsonl in the state directory is imported once,
+//! then renamed to usage.jsonl.imported.
+//!
+//! The Connection lives behind a std::sync::Mutex and every query runs on
+//! tokio::task::spawn_blocking so a slow disk never blocks the runtime.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+
+use crate::clock;
+
+/// journal_mode is set with pragma_update_and_check so the effective value is
+/// read back and verified, exactly as the task requires.
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS usage (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('local', 'skip')),
+  agent TEXT NOT NULL DEFAULT 'unknown',
+  tag TEXT, model TEXT, slot TEXT, endpoint TEXT,
+  status INTEGER, outcome TEXT,
+  prompt_tokens INTEGER, completion_tokens INTEGER,
+  queue_ms INTEGER, latency_ms INTEGER,
+  stream INTEGER NOT NULL DEFAULT 0,
+  reason TEXT
+);
+CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
+CREATE INDEX IF NOT EXISTS usage_model ON usage (model, ts);
+CREATE INDEX IF NOT EXISTS usage_agent ON usage (agent, ts);
+";
+
+#[cfg(test)]
+pub(crate) const SCHEMA_FOR_TESTS: &str = SCHEMA;
+
+const COLUMNS: &str = "ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, queue_ms, latency_ms, stream, reason";
+
+/// group_by name -> SQL key expression (mirrors usage_db.GROUPS).
+fn group_expr(group_by: &str) -> &'static str {
+    match group_by {
+        "agent" => "agent",
+        "tag" => "COALESCE(tag, '(none)')",
+        "day" => "substr(ts, 1, 10)",
+        _ => "model",
+    }
+}
+
+/// One finished request or skip record. Missing fields are stored as SQL NULL,
+/// except agent (empty becomes "unknown") and stream (stored as 0/1).
+#[derive(Debug, Clone)]
+pub struct UsageRecord {
+    pub ts: Option<String>,
+    pub kind: String,
+    pub agent: Option<String>,
+    pub tag: Option<String>,
+    pub model: Option<String>,
+    pub slot: Option<String>,
+    pub endpoint: Option<String>,
+    pub status: Option<i64>,
+    pub outcome: Option<String>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub queue_ms: Option<i64>,
+    pub latency_ms: Option<i64>,
+    pub stream: bool,
+    pub reason: Option<String>,
+}
+
+impl Default for UsageRecord {
+    fn default() -> Self {
+        Self {
+            ts: None,
+            kind: "local".to_string(),
+            agent: None,
+            tag: None,
+            model: None,
+            slot: None,
+            endpoint: None,
+            status: None,
+            outcome: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            queue_ms: None,
+            latency_ms: None,
+            stream: false,
+            reason: None,
+        }
+    }
+}
+
+/// SQLite-backed usage log. Cheap to clone (an Arc inside).
+#[derive(Clone)]
+pub struct UsageDb {
+    pub(crate) conn: Arc<Mutex<Connection>>,
+}
+
+impl UsageDb {
+    /// Open (or create) <state_dir>/locaility.db, apply pragmas and schema, and
+    /// import a legacy usage.jsonl once.
+    pub fn new(state_dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(state_dir)
+            .map_err(|e| format!("cannot create state dir {}: {}", state_dir.display(), e))?;
+        let path = state_dir.join("locaility.db");
+        let conn = Connection::open(&path)
+            .map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
+        {
+            // journal_mode: set it and read the effective value back.
+            let mode: String = conn
+                .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get(0))
+                .map_err(|e| format!("pragma journal_mode failed: {}", e))?;
+            if !mode.eq_ignore_ascii_case("wal") {
+                return Err(format!("journal_mode is {} after requesting wal", mode));
+            }
+            conn.execute_batch(
+                "PRAGMA synchronous = NORMAL;
+                 PRAGMA cache_size = -2000;
+                 PRAGMA mmap_size = 0;
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA busy_timeout = 5000;",
+            )
+            .map_err(|e| format!("pragma batch failed: {}", e))?;
+            conn.execute_batch(SCHEMA)
+                .map_err(|e| format!("schema failed: {}", e))?;
+            let version: i64 = conn
+                .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            if version == 0 {
+                conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        import_jsonl(&conn, state_dir);
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Insert one record on a blocking thread. Returns false on failure
+    /// (never panics), matching the reference which swallows storage errors.
+    pub async fn append(&self, record: UsageRecord) -> bool {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+            insert_record(&conn, &record)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Synchronous insert for paths that cannot await (a streaming response
+    /// body that is dropped mid-flight). Errors are swallowed, like `append`.
+    pub fn append_sync(&self, record: &UsageRecord) -> bool {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        insert_record(&conn, record)
+    }
+
+    /// The GET /admin/usage report in the usage_db.report shape. since_epoch is
+    /// epoch seconds (UTC) or None; group_by is one of model, agent, tag, day.
+    /// ROI rates come from the gateway config defaults.
+    pub async fn report(&self, since_epoch: Option<f64>, group_by: &str) -> Value {
+        let gw = crate::config::GatewayConfig::default();
+        self.report_with_rates(
+            since_epoch,
+            group_by,
+            gw.cloud_input_usd_per_1m,
+            gw.cloud_output_usd_per_1m,
+        )
+        .await
+    }
+
+    /// Same as `report` but with explicit cloud rates (USD per 1M tokens),
+    /// used by GET /admin/usage so the config can override the defaults.
+    pub async fn report_with_rates(
+        &self,
+        since_epoch: Option<f64>,
+        group_by: &str,
+        in_rate: f64,
+        out_rate: f64,
+    ) -> Value {
+        let conn = self.conn.clone();
+        let key = group_expr(group_by).to_string();
+        let since = since_epoch.map(|epoch| clock::epoch_to_utc_iso(epoch as i64));
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+            build_report(&conn, &key, since.as_deref(), in_rate, out_rate)
+        })
+        .await
+        .unwrap_or_else(|_| empty_report(0, 0))
+    }
+
+    /// Read usage rows since `since_epoch` (UTC) for `llm-ask usage`.
+    pub fn raw_rows_since(&self, since_epoch: Option<i64>) -> Vec<UsageRecord> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let since = since_epoch.map(clock::epoch_to_utc_iso);
+        let (sql, args): (String, Vec<String>) = match &since {
+            Some(s) => (
+                format!("SELECT {COLUMNS} FROM usage WHERE ts >= ? ORDER BY ts"),
+                vec![s.clone()],
+            ),
+            None => (format!("SELECT {COLUMNS} FROM usage ORDER BY ts"), vec![]),
+        };
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        stmt.query_map(rusqlite::params_from_iter(args.iter()), |row| {
+            let stream_i: i64 = row.get(13)?;
+            Ok(UsageRecord {
+                ts: row.get(0)?,
+                kind: row.get(1)?,
+                agent: row.get(2)?,
+                tag: row.get(3)?,
+                model: row.get(4)?,
+                slot: row.get(5)?,
+                endpoint: row.get(6)?,
+                status: row.get(7)?,
+                outcome: row.get(8)?,
+                prompt_tokens: row.get(9)?,
+                completion_tokens: row.get(10)?,
+                queue_ms: row.get(11)?,
+                latency_ms: row.get(12)?,
+                stream: stream_i != 0,
+                reason: row.get(14)?,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+}
+
+fn insert_record(conn: &Connection, record: &UsageRecord) -> bool {
+    let ts = record.ts.clone().unwrap_or_else(clock::utc_now_iso);
+    let kind = if record.kind == "skip" {
+        "skip"
+    } else {
+        "local"
+    };
+    let agent = match record.agent.as_deref() {
+        Some(a) if !a.is_empty() => a.to_string(),
+        _ => "unknown".to_string(),
+    };
+    let placeholders = vec!["?"; 15].join(", ");
+    let sql = format!("INSERT INTO usage ({}) VALUES ({})", COLUMNS, placeholders);
+    conn.execute(
+        &sql,
+        params![
+            ts,
+            kind,
+            agent,
+            record.tag.as_deref(),
+            record.model.as_deref(),
+            record.slot.as_deref(),
+            record.endpoint.as_deref(),
+            record.status,
+            record.outcome.as_deref(),
+            record.prompt_tokens,
+            record.completion_tokens,
+            record.queue_ms,
+            record.latency_ms,
+            record.stream as i64,
+            record.reason.as_deref(),
+        ],
+    )
+    .is_ok()
+}
+
+/// Token/latency totals over ok local rows, feeding the ROI estimates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoiTotals {
+    pub ok: i64,
+    pub prompt: i64,
+    pub completion: i64,
+    pub latency_ms: i64,
+    pub warm: i64,
+}
+
+/// Additive ROI fields shared by GET /admin/usage and `llm-ask usage`.
+/// Rates are USD per 1M tokens. avg_tok_s is 0 without latency data;
+/// warm_hit_pct counts ok local rows whose queue_ms is under 500 (or NULL).
+pub fn roi_fields(t: &RoiTotals, in_rate: f64, out_rate: f64) -> Value {
+    let avg_tok_s = if t.latency_ms > 0 {
+        t.completion as f64 / (t.latency_ms as f64 / 1000.0)
+    } else {
+        0.0
+    };
+    let warm_hit_pct = if t.ok > 0 {
+        100.0 * t.warm as f64 / t.ok as f64
+    } else {
+        0.0
+    };
+    let saved =
+        (t.prompt as f64 / 1_000_000.0) * in_rate + (t.completion as f64 / 1_000_000.0) * out_rate;
+    json!({
+        "prompt_tokens": t.prompt,
+        "completion_tokens": t.completion,
+        "avg_tok_s": round2(avg_tok_s),
+        "warm_hit_pct": round1(warm_hit_pct),
+        "est_cloud_saved_usd": round4(saved),
+    })
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
+}
+
+fn build_report(
+    conn: &Connection,
+    key: &str,
+    since: Option<&str>,
+    in_rate: f64,
+    out_rate: f64,
+) -> Value {
+    let (where_sql, args): (&str, Vec<String>) = match since {
+        Some(s) => (" AND ts >= ?", vec![s.to_string()]),
+        None => ("", vec![]),
+    };
+    let local_sql = format!(
+        "SELECT COUNT(*) FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){}",
+        where_sql
+    );
+    let skipped_sql = format!(
+        "SELECT COUNT(*) FROM usage WHERE kind = 'skip'{}",
+        where_sql
+    );
+    let group_sql = format!(
+        "SELECT {}, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), AVG(queue_ms), AVG(latency_ms) \
+         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){} GROUP BY 1 ORDER BY 1",
+        key, where_sql
+    );
+
+    let local: i64 = conn
+        .query_row(&local_sql, rusqlite::params_from_iter(args.iter()), |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    let skipped: i64 = conn
+        .query_row(&skipped_sql, rusqlite::params_from_iter(args.iter()), |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+
+    let groups = match conn.prepare(&group_sql) {
+        Ok(mut stmt) => stmt
+            .query_map(rusqlite::params_from_iter(args.iter()), |row| {
+                let key_val: Option<String> = row.get(0)?;
+                let requests: i64 = row.get(1)?;
+                let prompt: Option<i64> = row.get(2)?;
+                let completion: Option<i64> = row.get(3)?;
+                let avg_queue: Option<f64> = row.get(4)?;
+                let avg_latency: Option<f64> = row.get(5)?;
+                Ok((
+                    key_val,
+                    requests,
+                    prompt,
+                    completion,
+                    avg_queue,
+                    avg_latency,
+                ))
+            })
+            .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    let groups: Vec<Value> = groups
+        .into_iter()
+        .map(
+            |(key_val, requests, prompt, completion, avg_queue, avg_latency)| {
+                json!({
+                    "key": key_val.map_or(Value::Null, Value::String),
+                    "requests": requests,
+                    "prompt_tokens": prompt.unwrap_or(0),
+                    "completion_tokens": completion.unwrap_or(0),
+                    "avg_queue_ms": python_round(avg_queue.unwrap_or(0.0)),
+                    "avg_latency_ms": python_round(avg_latency.unwrap_or(0.0)),
+                })
+            },
+        )
+        .collect();
+
+    let roi_sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), \
+         COALESCE(SUM(latency_ms), 0), \
+         COALESCE(SUM(CASE WHEN queue_ms < 500 THEN 1 ELSE 0 END), 0) \
+         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){}",
+        where_sql
+    );
+    let roi = conn
+        .query_row(&roi_sql, rusqlite::params_from_iter(args.iter()), |row| {
+            Ok(RoiTotals {
+                ok: row.get(0)?,
+                prompt: row.get(1)?,
+                completion: row.get(2)?,
+                latency_ms: row.get(3)?,
+                warm: row.get(4)?,
+            })
+        })
+        .unwrap_or_default();
+
+    let total = local + skipped;
+    let mut report = json!({
+        "local_requests": local,
+        "skipped": skipped,
+        "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
+        "groups": groups,
+    });
+    merge_roi(&mut report, &roi, in_rate, out_rate);
+    report
+}
+
+/// Copy the ROI fields into an existing report object (additive only).
+fn merge_roi(report: &mut Value, roi: &RoiTotals, in_rate: f64, out_rate: f64) {
+    let fields = roi_fields(roi, in_rate, out_rate);
+    if let (Some(dst), Some(src)) = (report.as_object_mut(), fields.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn empty_report(local: i64, skipped: i64) -> Value {
+    let total = local + skipped;
+    let mut report = json!({
+        "local_requests": local,
+        "skipped": skipped,
+        "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
+        "groups": [],
+    });
+    merge_roi(&mut report, &RoiTotals::default(), 0.0, 0.0);
+    report
+}
+
+/// Python's round(): ties round to the nearest even integer, not away from
+/// zero like f64::round. AVG values are non-negative here.
+fn python_round(value: f64) -> i64 {
+    let frac = value.fract();
+    if (frac - 0.5).abs() < f64::EPSILON {
+        let floor = value.floor();
+        if (floor / 2.0).fract().abs() < f64::EPSILON {
+            floor as i64
+        } else {
+            (floor + 1.0) as i64
+        }
+    } else {
+        value.round() as i64
+    }
+}
+
+/// Import a legacy usage.jsonl once, then rename it to usage.jsonl.imported.
+/// Lines that cannot be parsed (or lack a usable ts) are skipped.
+fn import_jsonl(conn: &Connection, state_dir: &Path) {
+    let src = state_dir.join("usage.jsonl");
+    if !src.exists() {
+        return;
+    }
+    let text = match std::fs::read_to_string(&src) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let mut rows: Vec<UsageRecord> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(obj) = value.as_object() else {
+            continue;
+        };
+        let mut record = UsageRecord::default();
+        // ts is required and must parse; Python skips the line otherwise.
+        let ts_raw = obj.get("ts").and_then(Value::as_str);
+        record.ts = ts_raw.and_then(clock::normalize_ts);
+        if record.ts.is_none() {
+            continue;
+        }
+        record.kind = match obj.get("kind").and_then(Value::as_str) {
+            Some(k) => k.to_string(),
+            None => {
+                if obj.get("local").and_then(Value::as_bool) == Some(false) {
+                    "skip".to_string()
+                } else {
+                    "local".to_string()
+                }
+            }
+        };
+        record.agent = obj.get("agent").and_then(Value::as_str).map(str::to_string);
+        record.tag = obj.get("tag").and_then(Value::as_str).map(str::to_string);
+        record.model = obj.get("model").and_then(Value::as_str).map(str::to_string);
+        record.reason = obj
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        record.latency_ms = obj.get("latency_ms").and_then(Value::as_i64);
+        if record.latency_ms.is_none() {
+            if let Some(seconds) = obj.get("seconds").and_then(Value::as_f64) {
+                record.latency_ms = Some((seconds * 1000.0) as i64);
+            }
+        }
+        rows.push(record);
+    }
+    let placeholders = vec!["?"; 15].join(", ");
+    let sql = format!("INSERT INTO usage ({}) VALUES ({})", COLUMNS, placeholders);
+    for record in &rows {
+        let ts = record.ts.clone().unwrap_or_default();
+        let kind = if record.kind == "skip" {
+            "skip"
+        } else {
+            "local"
+        };
+        let agent = match record.agent.as_deref() {
+            Some(a) if !a.is_empty() => a.to_string(),
+            _ => "unknown".to_string(),
+        };
+        let _ = conn.execute(
+            &sql,
+            params![
+                ts,
+                kind,
+                agent,
+                record.tag.as_deref(),
+                record.model.as_deref(),
+                record.slot.as_deref(),
+                record.endpoint.as_deref(),
+                record.status,
+                record.outcome.as_deref(),
+                record.prompt_tokens,
+                record.completion_tokens,
+                record.queue_ms,
+                record.latency_ms,
+                record.stream as i64,
+                record.reason.as_deref(),
+            ],
+        );
+    }
+    // os.replace semantics: overwrite any existing target.
+    let _ = std::fs::rename(&src, state_dir.join("usage.jsonl.imported"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_state(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("locaility-gateway-usage-{}", name));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn report_groups_by_model_and_agent() {
+        let state = temp_state("groups");
+        let db = UsageDb::new(&state).unwrap();
+        db.append(UsageRecord {
+            kind: "local".into(),
+            agent: Some("tester".into()),
+            model: Some("alpha".into()),
+            outcome: Some("ok".into()),
+            prompt_tokens: Some(10),
+            completion_tokens: Some(3),
+            queue_ms: Some(100),
+            latency_ms: Some(200),
+            ..Default::default()
+        })
+        .await;
+        db.append(UsageRecord {
+            kind: "local".into(),
+            agent: Some("other".into()),
+            model: Some("alpha".into()),
+            outcome: Some("ok".into()),
+            prompt_tokens: Some(4),
+            completion_tokens: Some(1),
+            queue_ms: Some(300),
+            latency_ms: Some(400),
+            ..Default::default()
+        })
+        .await;
+        db.append(UsageRecord {
+            kind: "skip".into(),
+            agent: Some("tester".into()),
+            reason: Some("cloud".into()),
+            ..Default::default()
+        })
+        .await;
+
+        let report = db.report(None, "model").await;
+        assert_eq!(report["local_requests"], 2);
+        assert_eq!(report["skipped"], 1);
+        assert!((report["local_ratio"].as_f64().unwrap() - 2.0 / 3.0).abs() < 1e-9);
+        let groups = report["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["key"], "alpha");
+        assert_eq!(groups[0]["requests"], 2);
+        assert_eq!(groups[0]["prompt_tokens"], 14);
+        assert_eq!(groups[0]["completion_tokens"], 4);
+        assert_eq!(groups[0]["avg_queue_ms"], 200);
+        assert_eq!(groups[0]["avg_latency_ms"], 300);
+
+        let report = db.report(None, "agent").await;
+        let groups = report["groups"].as_array().unwrap();
+        let keys: Vec<&str> = groups.iter().map(|g| g["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, vec!["other", "tester"]);
+
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn failed_outcomes_are_not_local_requests() {
+        let state = temp_state("failed");
+        let db = UsageDb::new(&state).unwrap();
+        db.append(UsageRecord {
+            kind: "local".into(),
+            model: Some("alpha".into()),
+            outcome: Some("backend_error".into()),
+            status: Some(502),
+            ..Default::default()
+        })
+        .await;
+        let report = db.report(None, "model").await;
+        assert_eq!(report["local_requests"], 0);
+        assert_eq!(report["groups"].as_array().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn imports_legacy_jsonl_once() {
+        let state = temp_state("jsonl");
+        std::fs::write(
+            state.join("usage.jsonl"),
+            "{\"ts\": \"2026-01-02T03:04:05Z\", \"agent\": \"old\", \"model\": \"alpha\", \"seconds\": 1.5}\n\
+             not json\n",
+        )
+        .unwrap();
+        let db = UsageDb::new(&state).unwrap();
+        let report = db.report(None, "model").await;
+        assert_eq!(report["local_requests"], 1);
+        assert_eq!(report["groups"].as_array().unwrap()[0]["prompt_tokens"], 0);
+        assert!(!state.join("usage.jsonl").exists());
+        assert!(state.join("usage.jsonl.imported").exists());
+        // A second open must not import again.
+        let db2 = UsageDb::new(&state).unwrap();
+        let report = db2.report(None, "model").await;
+        assert_eq!(report["local_requests"], 1);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn roi_fields_aggregate_over_ok_local_rows() {
+        let state = temp_state("roi");
+        let db = UsageDb::new(&state).unwrap();
+        // Two ok local rows: 1000 prompt + 500 completion tokens, 2000ms total
+        // latency, one warm (queue 100) and one cold (queue 900).
+        db.append(UsageRecord {
+            kind: "local".into(),
+            model: Some("alpha".into()),
+            outcome: Some("ok".into()),
+            prompt_tokens: Some(600),
+            completion_tokens: Some(300),
+            queue_ms: Some(100),
+            latency_ms: Some(1000),
+            ..Default::default()
+        })
+        .await;
+        db.append(UsageRecord {
+            kind: "local".into(),
+            model: Some("alpha".into()),
+            outcome: None,
+            prompt_tokens: Some(400),
+            completion_tokens: Some(200),
+            queue_ms: Some(900),
+            latency_ms: Some(1000),
+            ..Default::default()
+        })
+        .await;
+        // A failed local row and a skip must not affect ROI.
+        db.append(UsageRecord {
+            kind: "local".into(),
+            outcome: Some("backend_error".into()),
+            prompt_tokens: Some(9999),
+            completion_tokens: Some(9999),
+            latency_ms: Some(5000),
+            ..Default::default()
+        })
+        .await;
+        db.append(UsageRecord {
+            kind: "skip".into(),
+            reason: Some("trivial".into()),
+            ..Default::default()
+        })
+        .await;
+
+        let report = db.report_with_rates(None, "model", 3.0, 15.0).await;
+        assert_eq!(report["prompt_tokens"], 1000);
+        assert_eq!(report["completion_tokens"], 500);
+        // 500 completion / 2.0s = 250 tok/s.
+        assert!((report["avg_tok_s"].as_f64().unwrap() - 250.0).abs() < 1e-9);
+        // 1 of 2 ok rows had queue_ms < 500.
+        assert!((report["warm_hit_pct"].as_f64().unwrap() - 50.0).abs() < 1e-9);
+        // (1000/1e6)*3 + (500/1e6)*15 = 0.003 + 0.0075 = 0.0105
+        assert!((report["est_cloud_saved_usd"].as_f64().unwrap() - 0.0105).abs() < 1e-9);
+        // Existing keys unchanged.
+        assert_eq!(report["local_requests"], 2);
+        assert_eq!(report["skipped"], 1);
+
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn roi_zeroes_without_latency_and_empty_db() {
+        let state = temp_state("roi-empty");
+        let db = UsageDb::new(&state).unwrap();
+        let report = db.report(None, "model").await;
+        assert_eq!(report["prompt_tokens"], 0);
+        assert_eq!(report["avg_tok_s"].as_f64().unwrap(), 0.0);
+        assert_eq!(report["warm_hit_pct"].as_f64().unwrap(), 0.0);
+        assert_eq!(report["est_cloud_saved_usd"].as_f64().unwrap(), 0.0);
+        assert_eq!(report["groups"].as_array().unwrap().len(), 0);
+
+        // Ok local rows with no latency data yield avg_tok_s 0 but still cost.
+        db.append(UsageRecord {
+            kind: "local".into(),
+            prompt_tokens: Some(1_000_000),
+            completion_tokens: Some(1_000_000),
+            ..Default::default()
+        })
+        .await;
+        let report = db.report(None, "model").await;
+        assert_eq!(report["avg_tok_s"].as_f64().unwrap(), 0.0);
+        // (1e6/1e6)*3 + (1e6/1e6)*15 = 18
+        assert!((report["est_cloud_saved_usd"].as_f64().unwrap() - 18.0).abs() < 1e-9);
+        // queue_ms NULL is not a warm hit.
+        assert_eq!(report["warm_hit_pct"].as_f64().unwrap(), 0.0);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}

@@ -1,0 +1,148 @@
+"""User-configurable resource reserves (parity with gateway/src/resources.rs).
+
+The ``resources`` config section keeps RAM, VRAM, CPU threads and disk free for
+the rest of the system. Each reserve is a number of GiB (or a thread count), a
+percentage string such as "15%", or an object {"fraction": 0.15, "min_gib": 2}.
+Presets: dedicated (minimal reserve), shared (default, the historical values),
+and light (leaves more for other work). Explicit keys override the preset.
+"""
+import json
+import os
+
+from locaility import paths
+
+PRESETS = {
+    "dedicated": {"fraction": 0.05, "min_gib": 0.5, "disk_fraction": 0.02, "disk_min_gib": 5.0, "cpu": 0},
+    "shared": {"fraction": 0.15, "min_gib": 2.0, "disk_fraction": 0.10, "disk_min_gib": 20.0, "cpu": 0},
+    "light": {"fraction": 0.30, "min_gib": 4.0, "disk_fraction": 0.20, "disk_min_gib": 40.0, "cpu": 2},
+}
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _parse(v, base_fraction, base_min):
+    if _num(v):
+        return (0.0, float(v)) if v >= 0 else None
+    if isinstance(v, str):
+        t = v.strip()
+        try:
+            if t.endswith("%"):
+                p = float(t[:-1].strip())
+                return (p / 100.0, 0.0) if 0.0 <= p <= 100.0 else None
+            for suffix in ("gib", "gb", "g"):
+                if t.lower().endswith(suffix):
+                    t = t[: -len(suffix)].strip()
+                    break
+            g = float(t)
+            return (0.0, g) if g >= 0 else None
+        except ValueError:
+            return None
+    if isinstance(v, dict):
+        f, m = base_fraction, base_min
+        if _num(v.get("fraction")):
+            f = min(1.0, max(0.0, float(v["fraction"])))
+        if _num(v.get("min_gib")):
+            m = max(0.0, float(v["min_gib"]))
+        return (f, m)
+    return None
+
+
+def from_config(cfg):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    res = cfg.get("resources")
+    res = res if isinstance(res, dict) else None
+    name = (res or {}).get("preset", "shared")
+    if name not in PRESETS:
+        name = "shared"
+    p = PRESETS[name]
+    out = {
+        "preset": name,
+        "ram": (p["fraction"], p["min_gib"]),
+        "vram": (p["fraction"], p["min_gib"]),
+        "disk": (p["disk_fraction"], p["disk_min_gib"]),
+        "cpu_threads": p["cpu"],
+    }
+    if res is None:
+        return out
+    for key, slot in (("reserved_ram", "ram"), ("reserved_vram", "vram"), ("reserved_disk", "disk")):
+        if key in res:
+            parsed = _parse(res[key], out[slot][0], out[slot][1])
+            if parsed is not None:
+                out[slot] = parsed
+    c = res.get("reserved_cpu_threads")
+    if isinstance(c, int) and not isinstance(c, bool) and c >= 0:
+        out["cpu_threads"] = c
+    return out
+
+
+def load():
+    try:
+        with open(os.path.join(paths.state_dir(), "config.json"), encoding="utf-8") as f:
+            return from_config(json.load(f))
+    except (OSError, ValueError):
+        return from_config({})
+
+
+def reserve_gib(reserve, total_gib):
+    fraction, min_gib = reserve
+    return max(total_gib * fraction, min_gib)
+
+
+def _meminfo_gib(key):
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith(key):
+                    return float(line.split()[1]) / 1024.0 / 1024.0
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def check_load(need_gib):
+    """Return None when a load may proceed, else a refusal reason (parity with Rust)."""
+    if os.environ.get("LOCAILITY_SKIP_RESERVE_CHECK") is not None:
+        return None
+    from locaility import hardware
+    r = load()
+    need = float(need_gib or 0.0)
+    avail = _meminfo_gib("MemAvailable:")
+    if avail is not None:
+        total = _meminfo_gib("MemTotal:") or avail
+        reserve = reserve_gib(r["ram"], total)
+        if avail - need < reserve:
+            return ("resource reserve: loading needs about %.1f GiB RAM, %.1f GiB free, reserve %.1f GiB"
+                    " (resources preset %s)" % (need, avail, reserve, r["preset"]))
+    try:
+        info = hardware.detect()
+    except Exception:
+        return None
+    profile = info.get("profile") or "cpu"
+    if profile != "cpu":
+        accel = [g for g in info.get("gpus") or [] if g.get("vendor") in ("nvidia", "amd")]
+        total = sum((g.get("vram_total_mib") or 0) / 1024.0 for g in accel)
+        free = sum((g.get("vram_free_mib") or 0) / 1024.0 for g in accel)
+        if total > 0.0:
+            reserve = reserve_gib(r["vram"], total)
+            if free - need < reserve:
+                return ("resource reserve: loading needs about %.1f GiB VRAM, %.1f GiB free, reserve %.1f GiB"
+                        " (resources preset %s)" % (need, free, reserve, r["preset"]))
+    return None
+
+
+def thread_limit(cpus, reserved):
+    """Threads llama-server may use once reserved threads are kept free, or None."""
+    if not reserved or not cpus:
+        return None
+    return max(1, int(cpus) - int(reserved))
+
+
+def threads_set(args):
+    """True when the user already set llama-server threads in server_args."""
+    for a in args or []:
+        a = str(a)
+        if a in ("-t", "--threads", "-tb", "--threads-batch") or a.startswith(("--threads=", "--threads-batch=")):
+            return True
+    return False

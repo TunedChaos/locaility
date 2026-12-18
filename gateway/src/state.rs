@@ -1,0 +1,60 @@
+// gateway/src/state.rs
+//! The shared handler state (spec 3.2). One cloneable struct carries the
+//! live config, the scheduler, the controller handle, the usage database,
+//! the startup config path, and the reusable backend HTTP client.
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use bytes::Bytes;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+
+use crate::config::Config;
+use crate::controller::Controller;
+use crate::scheduler::Scheduler;
+use crate::usage::UsageDb;
+
+/// The type of the shared backend HTTP client. Request bodies are fully
+/// buffered; response bodies arrive as `hyper::body::Incoming`.
+pub type BackendClient = Client<HttpConnector, http_body_util::Full<Bytes>>;
+
+/// Build the reusable backend client (spec 3.4).
+pub fn build_backend_client() -> BackendClient {
+    Client::builder(TokioExecutor::new()).build_http()
+}
+
+/// Everything a handler needs. Cheap to clone: every field is an Arc or a
+/// Clone wrapper.
+#[derive(Clone)]
+pub struct AppState {
+    /// Live config. /admin/reload swaps `models` in place under the lock.
+    pub config: Arc<RwLock<Config>>,
+    pub scheduler: Scheduler,
+    /// Kept for /admin/reload, which must tell the runtime to forget.
+    pub controller: Controller,
+    pub usage: Arc<UsageDb>,
+    /// The path the gateway was started with, if any (needed by reload).
+    pub config_path: Option<PathBuf>,
+    pub client: BackendClient,
+}
+
+impl AppState {
+    pub fn new(
+        config: Arc<RwLock<Config>>,
+        scheduler: Scheduler,
+        controller: Controller,
+        usage: Arc<UsageDb>,
+        config_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            config,
+            scheduler,
+            controller,
+            usage,
+            config_path,
+            client: build_backend_client(),
+        }
+    }
+}

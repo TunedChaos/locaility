@@ -1,0 +1,93 @@
+{
+  "_comment": "Built-in challenger benchmark suites for locaility bench. Each role holds deterministic compact cases, run at temperature 0. Verifier types: json_keys (strip code fences, parse a JSON object, check top-level keys), exact (trimmed compare; case_sensitive defaults to true), contains_all (substring checks, case-insensitive unless case_sensitive is true; optional not_contains and max_words), max_words (non-empty word count at or below the limit; optional not_contains). Replace an installed model for a role only after a challenger wins here on this hardware.",
+  "roles": {
+    "triage": [
+      {
+        "id": "triage-json-ticket",
+        "prompt": "Classify this support ticket as exactly one category: bug, billing, or question. Reply with only a JSON object with the keys \"category\" and \"confidence\". Ticket: The printer shows a light but never prints anything.",
+        "verifier": { "type": "json_keys", "keys": ["category", "confidence"] }
+      },
+      {
+        "id": "triage-json-intent",
+        "prompt": "Extract the intent from this request. Reply with only a JSON object with the keys \"intent\" and \"entities\". Request: Please book a meeting with Sam tomorrow at 3pm.",
+        "verifier": { "type": "json_keys", "keys": ["intent", "entities"] }
+      },
+      {
+        "id": "triage-json-log",
+        "prompt": "Decide how to treat this log line. Reply with only a JSON object with the keys \"level\" and \"page\". Log line: WARN disk usage at 81 percent on /var",
+        "verifier": { "type": "json_keys", "keys": ["level", "page"] }
+      },
+      {
+        "id": "triage-json-sentiment",
+        "prompt": "Classify the sentiment of this review. Reply with only a JSON object with the keys \"sentiment\" and \"reason\". Review: The delivery was late but the support team fixed it fast.",
+        "verifier": { "type": "json_keys", "keys": ["sentiment", "reason"] }
+      }
+    ],
+    "code": [
+      {
+        "id": "code-python-sum",
+        "prompt": "Write one Python expression that returns the sum of a list named nums. Reply with only the expression, nothing else.",
+        "verifier": { "type": "exact", "expected": "sum(nums)", "case_sensitive": true }
+      },
+      {
+        "id": "code-rust-keyword",
+        "prompt": "In Rust, which keyword declares an immutable variable binding? Reply with only the keyword.",
+        "verifier": { "type": "exact", "expected": "let", "case_sensitive": true }
+      },
+      {
+        "id": "code-json-sort",
+        "prompt": "Sort the list [3, 1, 2]. Reply with only a JSON object with the key \"sorted\" whose value is the sorted list.",
+        "verifier": { "type": "json_keys", "keys": ["sorted"] }
+      },
+      {
+        "id": "code-bash-count",
+        "prompt": "Write one bash command that counts the files in the current directory. Reply with only the command.",
+        "verifier": { "type": "contains_all", "contains": ["|", "wc"], "case_sensitive": false }
+      }
+    ],
+    "writing": [
+      {
+        "id": "writing-welcome",
+        "prompt": "Write one welcoming sentence for a new teammate. Use at most 12 words.",
+        "verifier": { "type": "max_words", "max_words": 12 }
+      },
+      {
+        "id": "writing-subject",
+        "prompt": "Write a one-line email subject announcing a Friday demo. Use at most 10 words.",
+        "verifier": { "type": "max_words", "max_words": 10 }
+      },
+      {
+        "id": "writing-polite",
+        "prompt": "Rewrite this as a polite one-line reply using at most 20 words: this is broken fix it now",
+        "verifier": { "type": "max_words", "max_words": 20, "not_contains": ["fix it now"] }
+      },
+      {
+        "id": "writing-haiku",
+        "prompt": "Write a haiku about a passing build. Reply with only the three lines.",
+        "verifier": { "type": "max_words", "max_words": 20 }
+      }
+    ],
+    "reasoning": [
+      {
+        "id": "reason-bat-ball",
+        "prompt": "A bat and a ball cost 1.10 in total. The bat costs 1.00 more than the ball. How many cents does the ball cost? Reply with only the number.",
+        "verifier": { "type": "exact", "expected": "5", "case_sensitive": true }
+      },
+      {
+        "id": "reason-syllogism",
+        "prompt": "All rooks are blots. Some blots are jots. Does it follow that some rooks are jots? Reply with only yes or no.",
+        "verifier": { "type": "exact", "expected": "no", "case_sensitive": false }
+      },
+      {
+        "id": "reason-mod",
+        "prompt": "What is 17 modulo 5? Reply with only the number.",
+        "verifier": { "type": "exact", "expected": "2", "case_sensitive": true }
+      },
+      {
+        "id": "reason-weight",
+        "prompt": "Which weighs more: one kilogram of feathers or one kilogram of steel? Reply with only one of: feathers, steel, equal.",
+        "verifier": { "type": "exact", "expected": "equal", "case_sensitive": false }
+      }
+    ]
+  }
+}

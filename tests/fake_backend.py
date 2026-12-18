@@ -1,0 +1,265 @@
+# tests/fake_backend.py
+"""A fake OpenAI-compatible backend for the gateway black-box tests.
+
+Runs a small ThreadingHTTPServer on 127.0.0.1 that answers the three
+proxied endpoints with deterministic replies. Every chat-completions
+call is recorded in `.calls` as (time.time(), model, last-message
+content) so tests can assert ordering and timing.
+
+Runnable standalone:  python3 tests/fake_backend.py --port 8123
+"""
+
+import argparse
+import json
+import re
+import threading
+import time
+import socketserver
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class _QuietServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Avoid the slow getfqdn() lookup in HTTPServer.server_bind (macOS CI).
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+_SLEEP_RE = re.compile(r"sleep:(\d+)")
+
+_CHUNK_FIELDS = ("id", "object", "model", "choices")
+
+
+def _usage(prompt_tokens, completion_tokens):
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+
+
+class FakeBackend:
+    """Test double for an OpenAI-compatible model server."""
+
+    def __init__(self):
+        self.calls = []
+        self._lock = threading.Lock()
+        self._server = None
+        self._thread = None
+        self.port = None
+        self.url = None
+
+    def record(self, ts, model, content):
+        with self._lock:
+            self.calls.append((ts, model, content))
+
+    def snapshot_calls(self):
+        with self._lock:
+            return list(self.calls)
+
+    def clear_calls(self):
+        with self._lock:
+            self.calls.clear()
+
+    def start(self, port=0):
+        server = _QuietServer(("127.0.0.1", port), _Handler)
+        server.daemon_threads = True
+        server.backend = self
+        self._server = server
+        self.port = server.server_address[1]
+        self.url = "http://127.0.0.1:%d" % self.port
+        self._thread = threading.Thread(
+            target=server.serve_forever, name="fake-backend", daemon=True
+        )
+        self._thread.start()
+        return self
+
+    def stop(self):
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None
+
+
+class _Handler(BaseHTTPRequestHandler):
+    # HTTP/1.0: the connection closes after every response, which keeps
+    # the fake simple and matches "close connection after response".
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt, *args):
+        pass  # keep test output clean
+
+    def do_POST(self):
+        backend = self.server.backend
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, UnicodeDecodeError):
+            body = {}
+        model = body.get("model") or "fake"
+
+        if self.path == "/v1/chat/completions":
+            self._chat(backend, body, model)
+        elif self.path == "/v1/completions":
+            self._completions(backend, body, model)
+        elif self.path == "/v1/embeddings":
+            self._embeddings(body, model)
+        else:
+            self._send_json(
+                404,
+                {
+                    "error": {
+                        "message": "unknown path %s" % self.path,
+                        "type": "invalid_request_error",
+                        "code": "not_found",
+                    }
+                },
+            )
+
+    def _last_content(self, body):
+        messages = body.get("messages") or []
+        if messages and isinstance(messages[-1], dict):
+            content = messages[-1].get("content")
+            if isinstance(content, str):
+                return content
+        return ""
+
+    def _maybe_sleep(self, content):
+        match = _SLEEP_RE.search(content or "")
+        if match:
+            time.sleep(int(match.group(1)) / 1000.0)
+
+    def _chat(self, backend, body, model):
+        content = self._last_content(body)
+        self._maybe_sleep(content)
+        backend.record(time.time(), model, content)
+        if body.get("stream"):
+            self._chat_stream(model, content)
+        else:
+            self._chat_plain(model, content)
+
+    def _chat_plain(self, model, content):
+        prompt_tokens = len(content.split())
+        self._send_json(
+            200,
+            {
+                "id": "fake",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "echo: " + content},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": _usage(prompt_tokens, 3),
+            },
+        )
+
+    def _chat_stream(self, model, content):
+        prompt_tokens = len(content.split())
+        pieces = ["echo: ", content[:3], content[3:6], content[6:]]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            for i, piece in enumerate(pieces):
+                chunk = {
+                    "id": "fake",
+                    "object": "chat.completion.chunk",
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": piece},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+                if i == len(pieces) - 1:
+                    chunk["choices"][0]["finish_reason"] = "stop"
+                    chunk["usage"] = _usage(prompt_tokens, 3)
+                self._sse_event(chunk)
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _sse_event(self, obj):
+        self.wfile.write(b"data: " + json.dumps(obj).encode("utf-8") + b"\n\n")
+        self.wfile.flush()
+
+    def _completions(self, backend, body, model):
+        prompt = body.get("prompt")
+        if isinstance(prompt, list):
+            prompt = " ".join(str(p) for p in prompt)
+        prompt = prompt or ""
+        backend.record(time.time(), model, prompt)
+        prompt_tokens = len(prompt.split())
+        self._send_json(
+            200,
+            {
+                "id": "fake",
+                "object": "text_completion",
+                "model": model,
+                "choices": [
+                    {"index": 0, "text": "echo: " + prompt, "finish_reason": "stop"}
+                ],
+                "usage": _usage(prompt_tokens, 3),
+            },
+        )
+
+    def _embeddings(self, body, model):
+        inp = body.get("input")
+        if isinstance(inp, str):
+            texts = [inp]
+        elif isinstance(inp, list):
+            texts = [str(t) for t in inp]
+        else:
+            texts = []
+        prompt_tokens = sum(len(t.split()) for t in texts) or 1
+        self._send_json(
+            200,
+            {
+                "object": "list",
+                "model": model,
+                "data": [
+                    {"object": "embedding", "index": i, "embedding": [0.0, 0.1, 0.2]}
+                    for i in range(len(texts))
+                ],
+                "usage": _usage(prompt_tokens, 0),
+            },
+        )
+
+    def _send_json(self, status, obj):
+        payload = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="fake OpenAI-compatible backend")
+    parser.add_argument("--port", type=int, default=0)
+    args = parser.parse_args(argv)
+    backend = FakeBackend().start(args.port)
+    print("fake backend listening on %s" % backend.url, flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        backend.stop()
+
+
+if __name__ == "__main__":
+    main()

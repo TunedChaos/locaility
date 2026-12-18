@@ -1,0 +1,419 @@
+// gateway/src/main.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! locaility-gateway: one local OpenAI-compatible endpoint that coordinates
+//! model slots, per-model queues, swaps, and usage logging.
+//! See docs/gateway-spec.md for the normative behavior.
+
+mod admin;
+mod bench;
+mod cli_ask;
+mod cli_install;
+mod cli_kit;
+mod cli_run;
+mod cli_top;
+mod cli_usage;
+mod cli_use;
+mod clock;
+mod config;
+mod controller;
+mod dashboard;
+mod dashboard_ws;
+mod doctor;
+mod error;
+mod error_slice;
+mod finder;
+mod hardware;
+mod harness;
+mod history;
+mod http_client;
+mod kit;
+mod mcp;
+mod node;
+mod planner;
+mod protocols;
+mod proxy;
+mod reaper;
+mod resources;
+mod rules;
+mod runtime;
+mod sched_admin;
+mod scheduler;
+mod secrets;
+mod selector;
+mod service;
+mod setup;
+mod state;
+mod usage;
+mod version;
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use axum::routing::{get, post};
+use axum::Router;
+
+const USAGE: &str = "usage: locaility-gateway [--config PATH] [--state-dir DIR] [--host HOST] [--port PORT]
+
+Options:
+  --config PATH     config file, JSON or TOML (default: <state-dir>/config.json)
+  --state-dir DIR   state directory for locaility.db (default: $LOCAILITY_STATE or ~/.local/state/locaility)
+  --host HOST       override gateway.host
+  --port PORT       override gateway.port
+  --help            show this help";
+
+struct Args {
+    config: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+    host: Option<String>,
+    port: Option<u16>,
+}
+
+fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut args = Args {
+        config: None,
+        state_dir: None,
+        host: None,
+        port: None,
+    };
+    while let Some(arg) = it.next() {
+        let (key, inline) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k.to_string(), Some(v.to_string())),
+            _ => (arg.clone(), None),
+        };
+        if key == "--help" || key == "-h" {
+            return Err(String::new());
+        }
+        let mut value = || {
+            inline
+                .clone()
+                .or_else(|| it.next())
+                .ok_or_else(|| format!("{key} needs a value"))
+        };
+        match key.as_str() {
+            "--config" => args.config = Some(PathBuf::from(value()?)),
+            "--state-dir" => args.state_dir = Some(PathBuf::from(value()?)),
+            "--host" => args.host = Some(value()?),
+            "--port" => {
+                args.port = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--port must be a number".to_string())?,
+                )
+            }
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    Ok(args)
+}
+
+fn default_state_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("LOCAILITY_STATE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("locaility");
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .unwrap_or_default();
+    PathBuf::from(home)
+        .join(".local")
+        .join("state")
+        .join("locaility")
+}
+
+pub fn router(state: state::AppState) -> Router {
+    Router::new()
+        .route("/health", get(admin::health))
+        .route("/dashboard", get(dashboard::handle))
+        .route("/dashboard/ws", get(dashboard_ws::handle))
+        .route("/v1/models", get(admin::models))
+        .route("/v1/chat/completions", post(proxy::proxy))
+        .route("/v1/completions", post(proxy::proxy))
+        .route("/v1/embeddings", post(proxy::proxy))
+        .route("/v1/messages", post(protocols::anthropic::handle))
+        .route("/v1/responses", post(protocols::responses::handle))
+        .route("/admin/slots", get(admin::slots))
+        .route("/admin/queue", get(admin::queue))
+        .route("/admin/usage", get(admin::usage))
+        .route("/admin/history", get(history::handle))
+        .route("/admin/usage/skip", post(admin::usage_skip))
+        .route("/admin/load", post(admin::load))
+        .route("/admin/unload", post(admin::unload))
+        .route("/admin/reload", post(admin::reload))
+        .fallback(|uri: axum::http::Uri| async move { error::not_found_response(uri.path()) })
+        .with_state(state)
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(_) => return std::future::pending().await,
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Multi-call dispatch by executable basename (argv[0]) or explicit
+/// subcommand (`locaility`/`kit`, `node`, `use`, `ask`, `find`, `mcp`, `gateway`). Returns `(mode, skip_first_arg)`.
+fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
+    let base = std::path::Path::new(argv0)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(argv0)
+        .strip_suffix(".exe")
+        .unwrap_or_else(|| {
+            std::path::Path::new(argv0)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(argv0)
+        });
+    match base {
+        "locaility" => return ("kit", false),
+        "locaility-node" => return ("node", false),
+        "llm-use" => return ("use", false),
+        "llm-ask" => return ("ask", false),
+        "llm-find" => return ("find", false),
+        "locaility-mcp" => return ("mcp", false),
+        _ => {}
+    }
+    match first_arg {
+        Some("kit" | "locaility") => ("kit", true),
+        Some(
+            "detect" | "plan" | "rules" | "install" | "update" | "version" | "--version"
+            | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench",
+        ) => ("kit", false),
+        Some("node") => ("node", true),
+        Some("find") => ("find", true),
+        Some("use") => ("use", true),
+        Some("ask") => ("ask", true),
+        Some("mcp") => ("mcp", true),
+        Some("gateway") => ("gateway", true),
+        _ => ("gateway", false),
+    }
+}
+
+fn gateway_worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(2, 4))
+        .unwrap_or(2)
+}
+
+fn main() {
+    let mut raw_args = std::env::args();
+    let argv0 = raw_args.next().unwrap_or_default();
+    let rest: Vec<String> = raw_args.collect();
+    let (mode, drop_first) = dispatch_mode(&argv0, rest.first().map(String::as_str));
+    // Every entry point answers --version / -V with the same text.
+    if rest.len() == 1 && matches!(rest[0].as_str(), "--version" | "-V") {
+        let _ = mode;
+        println!("{}", version::version_text(&default_state_dir()));
+        return;
+    }
+    if mode == "mcp" && rest.iter().any(|a| a == "--version" || a == "-V") {
+        println!("{}", version::version_text(&default_state_dir()));
+        return;
+    }
+    let args_vec: Vec<String> = if drop_first {
+        rest.into_iter().skip(1).collect()
+    } else {
+        rest
+    };
+
+    if mode == "kit" {
+        std::process::exit(cli_kit::run(args_vec, default_state_dir()));
+    }
+
+    let rt = if matches!(mode, "gateway" | "node") {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(gateway_worker_threads())
+            .enable_all()
+            .build()
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    };
+    let rt = match rt {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("locaility-gateway: runtime error: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    match mode {
+        "node" => std::process::exit(rt.block_on(node::run(args_vec, default_state_dir()))),
+        "find" => std::process::exit(rt.block_on(finder::run(args_vec, default_state_dir()))),
+        "use" => std::process::exit(rt.block_on(cli_use::run(args_vec, default_state_dir()))),
+        "ask" => std::process::exit(rt.block_on(cli_ask::run(args_vec, default_state_dir()))),
+        "mcp" => std::process::exit(rt.block_on(mcp::run(args_vec, default_state_dir()))),
+        _ => rt.block_on(run_gateway(args_vec)),
+    }
+}
+
+async fn run_gateway(args_vec: Vec<String>) {
+    let args = match parse_args(args_vec.into_iter()) {
+        Ok(a) => a,
+        Err(msg) if msg.is_empty() => {
+            println!("{USAGE}");
+            return;
+        }
+        Err(msg) => {
+            eprintln!("locaility-gateway: {msg}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
+    let config_path = args.config.unwrap_or_else(|| state_dir.join("config.json"));
+    let cfg = match config::Config::load(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let usage = match usage::UsageDb::new(&state_dir) {
+        Ok(u) => Arc::new(u),
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let host = args.host.unwrap_or_else(|| cfg.gateway.host.clone());
+    let port = args.port.unwrap_or(cfg.gateway.port);
+    let cfg = Arc::new(RwLock::new(cfg));
+    let controller =
+        controller::Controller::from_config(cfg.clone(), Some(&config_path), state_dir);
+    let scheduler = scheduler::Scheduler::new(cfg.clone(), controller.clone());
+    let app_state = state::AppState::new(
+        cfg.clone(),
+        scheduler.clone(),
+        controller,
+        usage,
+        Some(config_path),
+    );
+    let reaper = reaper::spawn(cfg, scheduler);
+    let migration = {
+        let conn = app_state.usage.conn_handle();
+        let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+        history::migrate(&conn)
+    };
+    if let Err(e) = migration {
+        eprintln!("locaility-gateway: history migration: {e}");
+    }
+    history::spawn_sampler(app_state.clone());
+
+    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("locaility-gateway: cannot bind {host}:{port}: {e}");
+            std::process::exit(1);
+        }
+    };
+    eprintln!("locaility-gateway listening on http://{host}:{port}");
+    if let Err(e) = axum::serve(listener, router(app_state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+    {
+        eprintln!("locaility-gateway: server error: {e}");
+        std::process::exit(1);
+    }
+    reaper.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Result<Args, String> {
+        parse_args(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn parses_flags() {
+        let a = args(&["--config", "c.toml", "--state-dir=/tmp/s", "--port", "9"]).unwrap();
+        assert_eq!(a.config.unwrap(), PathBuf::from("c.toml"));
+        assert_eq!(a.state_dir.unwrap(), PathBuf::from("/tmp/s"));
+        assert_eq!(a.port, Some(9));
+        assert!(a.host.is_none());
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(args(&["--port", "x"]).is_err());
+        assert!(args(&["--bogus"]).is_err());
+        assert!(args(&["--config"]).is_err());
+        assert_eq!(args(&["--help"]).err().unwrap(), "");
+    }
+
+    #[test]
+    fn dispatches_multicall_argv0_and_subcommands() {
+        assert_eq!(
+            dispatch_mode("/usr/local/bin/llm-ask", Some("qwen4")),
+            ("ask", false)
+        );
+        assert_eq!(dispatch_mode("llm-use.exe", Some("status")), ("use", false));
+        assert_eq!(dispatch_mode("locaility-node", None), ("node", false));
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("ask")),
+            ("ask", true)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("mcp")),
+            ("mcp", true)
+        );
+        assert_eq!(dispatch_mode("locaility-mcp", None), ("mcp", false));
+        assert_eq!(dispatch_mode("llm-find", Some("status")), ("find", false));
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("find")),
+            ("find", true)
+        );
+        assert_eq!(
+            dispatch_mode("/usr/local/bin/locaility", Some("detect")),
+            ("kit", false)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("plan")),
+            ("kit", false)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("service")),
+            ("kit", false)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("harness")),
+            ("kit", false)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("setup")),
+            ("kit", false)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("doctor")),
+            ("kit", false)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("kit")),
+            ("kit", true)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("--version")),
+            ("kit", false)
+        );
+        assert_eq!(
+            dispatch_mode("locaility-gateway", Some("--help")),
+            ("gateway", false)
+        );
+    }
+}

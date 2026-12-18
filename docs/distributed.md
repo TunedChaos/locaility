@@ -1,0 +1,163 @@
+# Distributed and Multi-GPU Inference in LocAIlity
+
+LocAIlity supports two complementary ways to scale across multiple GPUs and networked machines:
+
+- **Mode A (Scale-Out Multi-Slot / Multi-Node Pool)** -- implemented on this branch: one coordinator gateway (the Rust `locaility-gateway` multi-call core by default, driving backends and `locaility-node` directly in Rust with zero Python subprocesses per swap; the Python modules are kept as backup only) schedules slots across multiple GPUs on one host and/or multiple networked machines (`locaility-node`), routing requests to ready replicas with least-in-flight load balancing and optional replica scale-out (`max_replicas`).
+- **Mode B (Scale-Up Cross-Node Sharding)** -- config hooks plus roadmap: splitting a single model that exceeds any single node's VRAM across multiple machines (`llama.cpp` RPC, `vLLM` + Ray, `SGLang` multi-node, `MLX` distributed).
+
+## 1. Mode A vs Mode B: When to Use Which
+
+| Goal | Mode | Interconnect needed | Status |
+|---|---|---|---|
+| Run 2-4+ models or 2-4 replicas concurrently across 2/3/4 GPUs on one box | Mode A (same-host slots) | PCIe / NVLink | Ready |
+| Pool GPUs on a workstation, Mac Studio, and GPU server over LAN / Tailscale | Mode A (`locaility-node`) | Gigabit Ethernet, Wi-Fi, Tailscale, WireGuard | Ready (experimental) |
+| Serve one 405B-671B model larger than any single machine's VRAM | Mode B (cross-node sharding) | Low-latency LAN / 10GbE / RoCE / InfiniBand | Config flags ready; multi-node orchestrator roadmap |
+
+Why Mode A works well over ordinary LAN or WireGuard/Tailscale: **weights never cross the network during inference**. Each node loads models onto its own GPUs; only HTTP prompts and streamed tokens travel between the coordinator gateway and the node's backend.
+
+## 2. Same-Machine Multi-GPU Isolation and Targeting
+
+When one machine has 2, 3, 4, or 8 GPUs (homogeneous or mixed):
+
+1. **Vendor-neutral GPU isolation**: each slot sets explicit GPU visibility variables when its process spawns (`SingleModelServer.gpu_env()` and `LlamaCppRouter.gpu_env()`):
+   - NVIDIA: `CUDA_VISIBLE_DEVICES` (integer indices like `0,1` or GPU UUIDs like `GPU-...`)
+   - AMD ROCm: `HIP_VISIBLE_DEVICES` and `ROCR_VISIBLE_DEVICES`
+   - `llama.cpp` Vulkan: `GGML_VK_VISIBLE_DEVICES`
+   - Explicit `slots[].gpus` pins a slot even in 1-slot configurations (for example, keeping `slot1` on GPU `1` while leaving GPU `0` for display or another workload).
+2. **Why odd GPU counts (like 3x H100) do not use TP=3**:
+   - Tensor parallelism splits attention heads and KV heads across GPUs. Most popular models have 8, 16, 32, or 64 KV heads, which do not divide evenly by 3.
+   - When `gpu_count` is not a power of two (for example 3 or 6 GPUs), `locaility plan` uses **pipeline parallelism** (`pipeline_parallel_size`, `--pipeline-parallel-size` in vLLM, `--pp-size` in SGLang) for the 1-slot layout, and for 3 GPUs also offers **`2-mixed`**: `slot1` on GPUs `[0, 1]` (`tensor_parallel_size: 2`) plus `slot2` on GPU `[2]` (`tensor_parallel_size: 1`).
+3. **Heterogeneous GPUs** (for example an 80 GB H100 plus a 24 GB RTX 4090):
+   - `locaility plan` offers a per-GPU isolated layout (`1` slot per GPU) where each slot gets its own `gpus: [index]` and its own per-GPU VRAM budget (after 15% / min 2 GiB headroom), so a 70B model will not try to fit on the 24 GB card.
+
+## 3. Load Distribution Across GPUs and Nodes
+
+Both the Python reference gateway (`src/locaility/gateway.py`) and the Rust production gateway (`gateway/src/scheduler.rs`) now share these rules:
+
+- **Pinning (`models.<name>.pin`)**: accepts either a single slot name (`"slot1"`) or a list (`["slot1", "slot2"]`). Entries prefixed with `node:` (for example `"node:workstation"`) match any slot whose `node` equals that name.
+- **Least-in-flight dispatch**: when a model is `ready` in multiple slots with free concurrency (`in_flight < max_concurrency`), the scheduler picks the ready slot with the lowest `in_flight` count (ties broken by slot order), spreading concurrent requests evenly across GPUs/nodes.
+- **Opt-in replica scale-out (`models.<name>.max_replicas`, default `1`)**:
+  - Default `1` preserves single-instance behavior: a loaded model serves from one slot and does not consume additional slots.
+  - When `max_replicas > 1`, if all currently ready slots for that model are saturated (`in_flight >= max_concurrency`) and an **empty** fitting slot is available, the scheduler loads an additional replica into that empty slot (up to `max_replicas`).
+  - Scale-out never evicts another model's warm slot; it only expands into idle/empty capacity.
+
+## 4. Networked Multi-Node Setup (Mode A)
+
+### Step A: Start `locaility-node` on each worker machine
+
+Set a shared bearer token in the environment (never commit or store it in `config.json`) and start the worker node agent:
+
+```sh
+export LOCAILITY_NODE_TOKEN="replace-with-random-secret"
+locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
+```
+
+- `--advertise-host` is the IP or Tailscale/LAN hostname the coordinator gateway can reach. When omitted on a non-loopback `--host`, the agent uses `--host`.
+- Security guard: `locaility-node` refuses to bind to a non-loopback address unless `LOCAILITY_NODE_TOKEN` (or `--token-env`) is set, or `--allow-insecure-lan` is explicitly passed.
+
+### Step B: Add `nodes` and slot `node` fields on the coordinator
+
+In the coordinator's `config.json`:
+
+```json
+{
+  "runtime": "vllm",
+  "host": "127.0.0.1",
+  "backend_port": 18766,
+  "gateway": { "host": "127.0.0.1", "port": 18765 },
+  "nodes": {
+    "worker-a": {
+      "url": "http://198.51.100.20:18770",
+      "token_env": "LOCAILITY_NODE_TOKEN",
+      "timeout_s": 900
+    }
+  },
+  "slots": [
+    { "name": "slot1", "node": "local", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 },
+    { "name": "slot2", "node": "worker-a", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 }
+  ],
+  "models": {
+    "llama-70b": {
+      "source": "meta-llama/Llama-3.3-70B-Instruct",
+      "memory_gib": 120.0,
+      "max_replicas": 2
+    }
+  }
+}
+```
+
+When the coordinator loads `slot2`, `runtime_hook` (and `RuntimeController`) forwards the load/unload command to `worker-a` over HTTP; once loaded, the gateway proxies `/v1/chat/completions` directly to the returned `http://198.51.100.20:<port>` endpoint.
+
+## 5. Mode B Config Hooks (Cross-Node Sharding)
+
+For models larger than one node, the runtime launchers already accept explicit sharding config:
+
+- **llama.cpp RPC**: start `rpc-server --host 0.0.0.0 --port 50052` on worker nodes and set `"rpc_workers": ["198.51.100.20:50052"]` (plus optional `"tensor_split": "1,1"`) in `config.json`.
+- **vLLM + Ray**: start a Ray cluster (`ray start --head` / `ray start --address=...`), then set `"distributed_executor_backend": "ray"` and `"pipeline_parallel_size": 2` on the slot/model.
+- **SGLang multi-node**: set `"distributed": {"nnodes": 2, "node_rank": 0, "dist_init_addr": "198.51.100.10:5000"}` on the leader slot/model (plus `NCCL_SOCKET_IFNAME` / `GLOO_SOCKET_IFNAME` in the node environment).
+
+Automatic cluster bootstrap over SSH/Ray/RPC is left for a follow-up milestone once Mode A is verified on real hardware.
+
+## 6. Testing Strategy
+
+### Tier 1: Hardware-Free Verification (Laptop / CI)
+
+Run everything without GPUs or multiple machines:
+
+```sh
+python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py -v
+cargo test --manifest-path gateway/Cargo.toml --lib
+cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
+```
+
+`tests/test_distributed.py` covers:
+- 2x, 3x (`1`, `2-mixed`, `3`), 4x, 8x H100 and heterogeneous H100 + RTX 4090 planning
+- `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `GGML_VK_VISIBLE_DEVICES` isolation and vLLM/SGLang/llama.cpp distributed CLI flags
+- `nodes.plan_cluster` multi-node slot assembly
+- `node_agent` bearer auth guard + in-process `NodeService` load/unload/URL-rewrite behavior
+- In-process `gateway.Scheduler` tests for least-in-flight dispatch, `max_replicas` scale-out, and `pin` enforcement
+
+And on a host without `HTTP_PROXY` intercepting `127.0.0.1`, run the black-box HTTP conformance suite against both gateways:
+
+```sh
+python3 -m unittest tests.test_gateway_http -v
+cargo build --release --manifest-path gateway/Cargo.toml --locked
+LOCAILITY_GATEWAY_CMD="gateway/target/release/locaility-gateway --config {config} --state-dir {state}" \
+  python3 -m unittest tests.test_gateway_http -v
+```
+
+### Tier 2: Colleague Real-Hardware Playbook
+
+On a 2, 3, or 4 GPU machine (for example 2-4x NVIDIA H100):
+
+1. **Inspect version, rules, and planner output**:
+   ```sh
+   bin/locaility --version
+   bin/locaility rules check
+   bin/locaility detect
+   bin/locaility plan
+   ```
+   Confirm the version matches `VERSION` (`0.4.1+`), rule files are up to date, and `3x H100` proposes `1` (PP=3), `2-mixed` (`[0,1]` + `[2]`), and `3` (3x 1-GPU).
+2. **Verify GPU isolation (`nvidia-smi`)**:
+   Install with `--layout 2` (or `2-mixed` / `3`) and load two models into `slot1` and `slot2`:
+   ```sh
+   llm-use load model-a --slot slot1
+   llm-use load model-b --slot slot2
+   nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv
+   ```
+   Confirm distinct backend PIDs are bound to distinct GPUs matching `slots[].gpus`.
+3. **Verify least-in-flight load distribution (`max_replicas: 2`)**:
+   Configure a model with `"max_replicas": 2` on a 2-slot layout, send two concurrent slow requests to `http://127.0.0.1:18765/v1/chat/completions`, and inspect the response headers (`X-LOCAILITY-Slot`) and `GET /admin/slots`:
+   - First request lands on `slot1`; while it is in flight (if `max_concurrency` is saturated), the second request scales out into `slot2` and returns `X-LOCAILITY-Slot: slot2`.
+4. **Verify 2-machine networked pool (`locaility-node`)**:
+   - On Worker (`198.51.100.20`):
+     ```sh
+     export LOCAILITY_NODE_TOKEN="test-cluster-secret"
+     bin/locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
+     ```
+   - On Coordinator (`198.51.100.10`): configure `nodes.worker-a` and a slot with `"node": "worker-a"`, export the same `LOCAILITY_NODE_TOKEN`, start `llm-use gateway start`, and run `llm-ask <model> "Reply ready."`.
+   - Confirm `GET /admin/slots` shows `"node": "worker-a"` and the request succeeds with `X-LOCAILITY-Slot` pointing to the remote slot.
+
+## Transport security reminder
+
+Traffic between the coordinator gateway and `locaility-node` workers uses plain HTTP authenticated by a shared bearer token (`LOCAILITY_NODE_TOKEN`). Use a trusted private LAN or protect the link with TLS (reverse proxy), WireGuard/Tailscale, or an SSH tunnel. Never expose plain HTTP worker endpoints on untrusted networks.

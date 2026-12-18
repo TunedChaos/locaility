@@ -1,0 +1,33 @@
+# gateway/Cargo.toml
+[package]
+name = "locaility-gateway"
+version = "0.5.6"
+edition = "2021"
+rust-version = "1.89"
+license = "AGPL-3.0-or-later"
+authors = ["FlyingMongoose"]
+description = "Production gateway for LocAIlity: one local OpenAI-compatible endpoint that coordinates model slots, queues, and usage logging."
+
+[[bin]]
+name = "locaility-gateway"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1.54", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "signal", "process"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,210 @@
+{
+  "_comment": "Capability catalog read by llm-find. capabilities maps a capability to Hugging Face pipeline tags and workload keywords. kind=gguf means a text-style model served through the kit runtime (registered in the config 'models' map); kind=tool means a model run by a dedicated tool in an isolated venv under the state directory tools/ (registered in the config 'tools' map). recipes holds install recipes for kind=tool capabilities: python, pip packages, and a run command template with {venv} {model_dir} {input} {output} placeholders. Nothing here is downloaded automatically.",
+  "capabilities": {
+    "code": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "coder",
+      "desc": "code generation and editing",
+      "keywords": ["code", "coding", "programming", "refactor", "debug", "script"]
+    },
+    "writing": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "desc": "drafting, replies, summaries, general text",
+      "keywords": ["writing", "draft", "email", "summary", "summarize", "essay", "blog", "copy"]
+    },
+    "reasoning": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "reasoning",
+      "desc": "careful reasoning, analysis, critique",
+      "keywords": ["reasoning", "analysis", "math", "logic", "critique", "research"]
+    },
+    "triage": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "desc": "classification and triage of text",
+      "keywords": ["triage", "classify", "classification", "tagging", "sentiment"]
+    },
+    "long-context": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "long context",
+      "desc": "very long documents",
+      "keywords": ["long-context", "long document", "book", "transcript", "large repo"]
+    },
+    "vision": {
+      "kind": "gguf",
+      "pipeline": "image-text-to-text",
+      "desc": "vision-language chat (screenshots, photos, documents)",
+      "keywords": ["vision", "screenshot", "image understanding", "ocr", "photo", "diagram", "document scan"]
+    },
+    "embeddings": {
+      "kind": "gguf",
+      "pipeline": "feature-extraction",
+      "desc": "text embeddings for search and RAG",
+      "keywords": ["embedding", "embeddings", "rag", "semantic search", "vector"]
+    },
+    "rerank": {
+      "kind": "gguf",
+      "pipeline": "text-ranking",
+      "desc": "reranking search results",
+      "keywords": ["rerank", "reranker", "ranking"]
+    },
+    "translation": {
+      "kind": "gguf",
+      "pipeline": "translation",
+      "desc": "machine translation",
+      "keywords": ["translate", "translation", "localize", "localization"]
+    },
+    "speech-to-text": {
+      "kind": "tool",
+      "pipeline": "automatic-speech-recognition",
+      "desc": "transcription, captions",
+      "keywords": ["transcribe", "transcription", "speech to text", "subtitles", "captions", "dictation", "podcast", "meeting notes"]
+    },
+    "text-to-speech": {
+      "kind": "tool",
+      "pipeline": "text-to-speech",
+      "desc": "voice synthesis, voiceover, narration",
+      "keywords": ["tts", "text to speech", "voiceover", "narration", "synthetic voice", "audiobook"]
+    },
+    "music-generation": {
+      "kind": "tool",
+      "pipeline": "text-to-audio",
+      "search": "music",
+      "desc": "music and sound generation",
+      "keywords": ["music", "song", "soundtrack", "melody", "jingle", "sound effect", "sfx", "compose"]
+    },
+    "stem-separation": {
+      "kind": "tool",
+      "pipeline": "audio-to-audio",
+      "search": "demucs|stem separation|separation",
+      "desc": "separate vocals, drums, bass and other stems",
+      "keywords": ["stem", "stems", "vocals", "remix", "karaoke", "isolate", "source separation", "mastering"]
+    },
+    "speech-enhancement": {
+      "kind": "tool",
+      "pipeline": "audio-to-audio",
+      "search": "denoise",
+      "desc": "noise removal and speech cleanup",
+      "keywords": ["denoise", "noise removal", "clean audio", "enhance speech", "voice clean"]
+    },
+    "audio-classification": {
+      "kind": "tool",
+      "pipeline": "audio-classification",
+      "desc": "tagging audio: genre, instrument, events, language",
+      "keywords": ["genre", "instrument", "audio tagging", "sound event", "audio classification"]
+    },
+    "image-generation": {
+      "kind": "tool",
+      "pipeline": "text-to-image",
+      "desc": "image generation from text",
+      "keywords": ["image generation", "generate image", "art", "illustration", "logo", "poster", "concept art"]
+    },
+    "image-editing": {
+      "kind": "tool",
+      "pipeline": "image-to-image",
+      "desc": "image editing, upscaling, restyling",
+      "keywords": ["upscale", "image edit", "inpaint", "restyle", "background removal", "restore photo"]
+    },
+    "image-captioning": {
+      "kind": "tool",
+      "pipeline": "image-to-text",
+      "desc": "captions and OCR from images",
+      "keywords": ["caption", "alt text", "ocr", "handwriting"]
+    },
+    "object-detection": {
+      "kind": "tool",
+      "pipeline": "object-detection",
+      "desc": "detect objects in images",
+      "keywords": ["detect objects", "object detection", "yolo", "bounding box"]
+    },
+    "segmentation": {
+      "kind": "tool",
+      "pipeline": "image-segmentation",
+      "desc": "segment images",
+      "keywords": ["segment", "segmentation", "mask", "cutout"]
+    },
+    "video-generation": {
+      "kind": "tool",
+      "pipeline": "text-to-video",
+      "desc": "video generation",
+      "keywords": ["video generation", "generate video", "animation", "clip"]
+    },
+    "3d": {
+      "kind": "tool",
+      "pipeline": "image-to-3d",
+      "desc": "3D asset generation",
+      "keywords": ["3d", "mesh", "model asset", "game asset"]
+    },
+    "time-series": {
+      "kind": "tool",
+      "pipeline": "time-series-forecasting",
+      "desc": "forecasting",
+      "keywords": ["forecast", "time series", "prediction"]
+    }
+  },
+  "recipes": {
+    "speech-to-text": {
+      "python": "3.11",
+      "pip": "faster-whisper",
+      "model_repo": "Systran/faster-whisper-medium",
+      "run": "{venv}/bin/python -c \"import sys; from faster_whisper import WhisperModel; m = WhisperModel(sys.argv[1]); print(''.join(s.text for s in m.transcribe(sys.argv[2])[0]))\" {model_dir} {input} > {output}",
+      "notes": "faster-whisper runs on CPU or CUDA. {input} is an audio file, {output} a text file. Pick a smaller model repo (tiny, base, small) when memory is tight."
+    },
+    "speech-enhancement": {
+      "python": "3.10",
+      "pip": "deepfilternet",
+      "run": "{venv}/bin/deepFilter -m DeepFilterNet3 -o {output} {input}",
+      "notes": "DeepFilterNet ships the deepFilter CLI. {input} is a wav file, {output} the enhanced wav or an output directory. The model ships inside the pip package, so no separate download is needed."
+    },
+    "text-to-speech": {
+      "python": "3.10",
+      "pip": "piper-tts",
+      "run": "{venv}/bin/piper --model {model_dir}/voice.onnx --output_file {output} < {input}",
+      "notes": "piper is a fast local TTS. Download a voice (.onnx plus .onnx.json) from the rhasspy/piper-voices repo into {model_dir}; {input} is the text file, {output} a wav file."
+    },
+    "image-generation": {
+      "python": "3.11",
+      "pip": "diffusers accelerate transformers",
+      "model_repo": "stabilityai/sd-turbo",
+      "run": "{venv}/bin/python -c \"import sys; from diffusers import pipeline; img = pipeline('text-to-image', torch_dtype='auto')(sys.argv[1], num_inference_steps=8).images[0]; img.save(sys.argv[2])\" \"{input}\" {output}",
+      "notes": "diffusers picks the right pipeline class for the repo. {input} is the prompt text, {output} the image file. sd-turbo needs few steps; heavier repos (sd-xl, flux) need much more VRAM."
+    },
+    "stem-separation": {
+      "python": "3.10",
+      "pip": "demucs",
+      "run": "{venv}/bin/python -m demucs -o {output} {input}",
+      "notes": "demucs writes one folder per stem under {output}. {input} is an audio file. The weights download on first run into the cache; pass --two-stems=vocals for vocals plus accompaniment only."
+    },
+    "audio-classification": {
+      "python": "3.11",
+      "pip": "transformers",
+      "model_repo": "MIT/ast-finetuned-audioset-10-10-0.4593",
+      "run": "{venv}/bin/python -c \"import sys, json; from transformers import pipeline; p = pipeline('audio-classification', model=sys.argv[1], top_k=5); print(json.dumps(p(sys.argv[2])))\" {model_dir} {input} > {output}",
+      "notes": "AudioSets classifier over AudioSet. {input} is an audio file, {output} a JSON list of labels and scores."
+    },
+    "image-captioning": {
+      "python": "3.11",
+      "pip": "transformers",
+      "model_repo": "Salesforce/blip-image-captioning-base",
+      "run": "{venv}/bin/python -c \"import sys; from transformers import pipeline; p = pipeline('image-to-text', model=sys.argv[1]); print(p(sys.argv[2])[0]['generated_text'])\" {model_dir} {input} > {output}",
+      "notes": "{input} is an image file, {output} the caption text. BLIP-base is small and CPU friendly."
+    },
+    "object-detection": {
+      "python": "3.11",
+      "pip": "transformers",
+      "model_repo": "facebook/detr-resnet-50",
+      "run": "{venv}/bin/python -c \"import sys, json; from transformers import pipeline; p = pipeline('object-detection', model=sys.argv[1]); print(json.dumps(p(sys.argv[2])))\" {model_dir} {input} > {output}",
+      "notes": "{input} is an image file, {output} a JSON list of boxes, labels and scores. For YOLO models use the ultralytics package instead."
+    },
+    "image-editing": {
+      "python": "3.11",
+      "pip": "diffusers accelerate transformers",
+      "run": "{venv}/bin/python -c \"import sys; from diffusers import pipeline; p = pipeline('image-to-image', torch_dtype='auto'); img = p(sys.stdin.read().strip(), image=sys.argv[1]).images[0]; img.save(sys.argv[2])\" {input} {output}",
+      "notes": "Generic img2img; {input} is the source image, the prompt is read from stdin, {output} the result image. Choose a pipeline class (inpainting, super-resolution, restyling) that matches the repo you download."
+    }
+  }
+}
