@@ -33,7 +33,7 @@ try:
 except ImportError:
     import protocols, secrets, selector  # type: ignore
 
-VERSION = "0.5.6"
+VERSION = "0.5.7"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -263,6 +263,13 @@ class UsageLog:
 
     def append(self, record):
         self._db.record(record, conn=self._conn)
+
+    def append_record(self, record):
+        """Full recording path: successful local generations also get task
+        rounds, ttft fallback and an effort_events row (parity with the Rust
+        gateway's UsageDb::append_record). Skips, failures and embeddings
+        insert plainly."""
+        self._db.record_successful_local(record, self._conn)
 
     def report(self, since_epoch, group_by):
         since = None
@@ -1000,6 +1007,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             raw = json.dumps(body).encode("utf-8")
         agent = self.headers.get("X-LOCAILITY-Agent") or body.get("user") or "unknown"
         tag = self.headers.get("X-LOCAILITY-Tag")
+        task = self.headers.get("X-LOCAILITY-Task")
+        task = task.strip()[:128] or None if task else None
         stream = bool(body.get("stream"))
         started = time.monotonic()
         record = {
@@ -1016,6 +1025,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "queue_ms": None,
             "latency_ms": None,
             "stream": stream,
+            "task_id": task,
         }
         try:
             slot_name, base_url, queue_ms = self.server.scheduler.acquire(
@@ -1079,7 +1089,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
             self.end_headers()
             if stream:
-                self._stream_response(resp, record)
+                self._stream_response(resp, record, started)
                 self._finish_usage(record, started)
             else:
                 payload = resp.read()
@@ -1120,6 +1130,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             body = dict(body, model=model)
         agent = self.headers.get("X-LOCAILITY-Agent") or body.get("user") or "unknown"
         tag = self.headers.get("X-LOCAILITY-Tag")
+        task = self.headers.get("X-LOCAILITY-Task")
+        task = task.strip()[:128] or None if task else None
         stream = bool(body.get("stream"))
         openai_body = (
             protocols.anthropic_to_openai(body)
@@ -1142,6 +1154,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "queue_ms": None,
             "latency_ms": None,
             "stream": stream,
+            "task_id": task,
         }
         try:
             slot_name, base_url, queue_ms = self.server.scheduler.acquire(
@@ -1211,9 +1224,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                         if buf:
                             yield buf
                     gen = (
-                        protocols.iter_anthropic_sse(_lines(), model, record)
+                        protocols.iter_anthropic_sse(_lines(), model, record, inference_started)
                         if proto == "anthropic"
-                        else protocols.iter_responses_sse(_lines(), model, record)
+                        else protocols.iter_responses_sse(_lines(), model, record, inference_started)
                     )
                     for frame in gen:
                         self.wfile.write(frame)
@@ -1254,9 +1267,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _finish_usage(self, record, started):
         record["latency_ms"] = int((time.monotonic() - started) * 1000)
-        self.server.usage.append(record)
+        self.server.usage.append_record(record)
 
-    def _stream_response(self, resp, record):
+    def _stream_response(self, resp, record, started):
         """Pass SSE bytes through as they arrive, watching for usage chunks."""
         buf = b""
         while True:
@@ -1272,9 +1285,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                self._scan_usage_line(line, record)
+                self._scan_usage_line(line, record, started)
 
-    def _scan_usage_line(self, line, record):
+    def _scan_usage_line(self, line, record, started):
         line = line.strip()
         if not line.startswith(b"data:"):
             return
@@ -1285,6 +1298,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             obj = json.loads(payload.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return
+        if record.get("ttft_ms") is None and isinstance(obj, dict) \
+                and protocols.chunk_has_content(obj):
+            record["ttft_ms"] = int((time.monotonic() - started) * 1000)
         usage = obj.get("usage") if isinstance(obj, dict) else None
         if isinstance(usage, dict):
             record["prompt_tokens"] = usage.get("prompt_tokens")

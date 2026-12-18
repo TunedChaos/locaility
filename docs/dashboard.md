@@ -17,7 +17,7 @@ GET /admin/history?range=RANGE returns downsampled series for one range. Ranges:
 | Graph | Source |
 | --- | --- |
 | Local vs cloud share | usage rows per bucket: local requests and cloud skips, requests and tokens |
-| Effort | effort_events table: tasks, average rounds, clean first pass rate, average tokens and wall time |
+| Effort | effort_events table: tasks, average rounds, clean first pass rate, average tokens and wall time. Filled by the gateway from the X-LOCAILITY-Task header and successful local generations |
 | Model performance | usage rows per model: requests, tokens per second, time to first token when recorded |
 | Queue and load | resource_samples: queue depth, RAM used, VRAM used, CPU, with the RAM ceiling (total minus the configured reserve) drawn as a dashed line |
 | Savings | local tokens served instead of a cloud model, and an estimated cost from the configured cloud prices |
@@ -26,7 +26,11 @@ The gateway samples queue depth, RAM, VRAM and CPU every 10 seconds into resourc
 
 The range picker is a segmented button group. Switching redraws immediately from cached data and then refreshes. The small ranges menu chooses which ranges are shown; the choice and the selected range are saved in localStorage. Redraws are batched with requestAnimationFrame, and nothing runs while the tab is hidden. When a range has fewer than two data points, the chart says "not enough data yet".
 
-Effort and time to first token are only shown when data exists. Nothing records task rounds or first-token latency yet, so the effort graph shows "not enough data yet" until a client records effort_events, and the first-token column shows "-" until usage.ttft_ms is filled.
+The gateway records time to first token and task effort itself, so these graphs fill in from real traffic.
+
+Time to first token: for a streaming request the gateway measures the milliseconds from when it started inference to the first server-sent chunk that carries actual content (role-only, empty and ping chunks are ignored), and stores it in usage.ttft_ms. A non-streaming request has no separate first-token moment, so its ttft_ms equals its latency. Failed requests, cloud skips and embeddings leave ttft_ms null. The model performance graph's first-token column shows "-" until usage.ttft_ms is filled.
+
+Task effort: a client marks a task by sending an `X-LOCAILITY-Task` header (up to 128 characters, trimmed; an empty or missing value is ignored). Requests carrying the same header belong to one task, and each finished successful local generation increments that task's rounds. The gateway upserts an effort_events row per task: rounds is the number of requests in the task so far, tokens the task's total prompt plus completion tokens, wall_ms the single request's latency on the first round and the first-to-last request time afterwards, and clean_first_pass is set when rounds is 1. A request with no task header is its own one-round task. Failed requests and skips create no effort row. The effort graph stays "not enough data yet" until at least one successful local generation is recorded.
 
 ## Database migration
 

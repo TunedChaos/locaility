@@ -143,7 +143,7 @@ pub async fn proxy(
                         buf.extend_from_slice(&chunk);
                         while let Some(pos) = buf.iter().position(|&byte| byte == b'\n') {
                             let line = buf.split_to(pos + 1);
-                            scan_usage_line(&line, &mut finalizer.record);
+                            scan_usage_line(&line, &mut finalizer.record, inference_started);
                         }
                         Poll::Ready(Some(Ok(chunk)))
                     }
@@ -180,7 +180,7 @@ pub async fn proxy(
     };
     absorb_usage(&payload, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
-    state.usage.append(record).await;
+    state.usage.append_record(record).await;
     state.scheduler.release(&dispatch.slot_name);
     let mut resp = match Response::builder().status(status).body(Body::from(payload)) {
         Ok(resp) => resp,
@@ -224,6 +224,17 @@ fn extract_agent(headers: &HeaderMap, body: &Value) -> String {
         }
     }
     "unknown".to_string()
+}
+
+/// The task id from the X-LOCAILITY-Task header: trimmed, capped at 128
+/// characters, and None when absent or empty. Requests without it become their
+/// own single-round task at record time.
+fn extract_task(headers: &HeaderMap) -> Option<String> {
+    let task = header_str(headers, "X-LOCAILITY-Task")?.trim().to_string();
+    if task.is_empty() {
+        return None;
+    }
+    Some(task.chars().take(128).collect())
 }
 
 /// First value of a header as a UTF-8 string, or None when absent/empty.
@@ -376,6 +387,7 @@ pub(crate) fn init_usage_record(
         kind: "local".to_string(),
         agent: Some(agent),
         tag,
+        task_id: extract_task(headers),
         model: Some(model.to_string()),
         endpoint: Some(endpoint.to_string()),
         stream,
@@ -555,7 +567,7 @@ impl StreamFinalizer {
         }
         self.finalized = true;
         self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
-        self.usage.append_sync(&self.record);
+        self.usage.append_record_sync(&mut self.record);
         self.scheduler.release(&self.slot_name);
     }
 }
@@ -574,8 +586,37 @@ pub(crate) fn take_usage(obj: &Value, record: &mut UsageRecord) {
     }
 }
 
-/// Look at one SSE line; a "data:" JSON payload with "usage" fills the record.
-fn scan_usage_line(line: &[u8], record: &mut UsageRecord) {
+/// True when an SSE chunk object carries real content: any choice with a
+/// non-empty `delta.content` or `delta.text` string (chat completions), or a
+/// non-empty `text` string (completions). Role-only and empty deltas are not
+/// content, so they never start the TTFT clock.
+pub(crate) fn chunk_has_content(obj: &Value) -> bool {
+    let nonempty =
+        |value: Option<&Value>| value.and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    let Some(choices) = obj.get("choices").and_then(Value::as_array) else {
+        return nonempty(obj.get("text"));
+    };
+    choices.iter().any(|choice| {
+        if nonempty(choice.get("text")) {
+            return true;
+        }
+        let Some(delta) = choice.get("delta") else {
+            return false;
+        };
+        nonempty(delta.get("content"))
+            || nonempty(delta.get("text"))
+            || nonempty(delta.get("reasoning_content"))
+            || delta
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty())
+    })
+}
+
+/// Look at one SSE line; a "data:" JSON payload with "usage" fills the record,
+/// and the first payload with real content starts the TTFT clock (measured
+/// against the same `started` instant as latency_ms).
+fn scan_usage_line(line: &[u8], record: &mut UsageRecord, started: Instant) {
     let line = line.trim_ascii();
     let Some(payload) = line.strip_prefix(b"data:") else {
         return;
@@ -586,6 +627,9 @@ fn scan_usage_line(line: &[u8], record: &mut UsageRecord) {
     }
     if let Ok(obj) = serde_json::from_slice::<Value>(payload) {
         take_usage(&obj, record);
+        if record.ttft_ms.is_none() && chunk_has_content(&obj) {
+            record.ttft_ms = Some(started.elapsed().as_millis() as i64);
+        }
     }
 }
 
@@ -606,14 +650,91 @@ mod tests {
     #[test]
     fn scans_sse_usage_line() {
         let mut rec = UsageRecord::default();
-        scan_usage_line(b"data: [DONE]\n", &mut rec);
+        let started = Instant::now();
+        scan_usage_line(b"data: [DONE]\n", &mut rec, started);
         assert_eq!(rec.prompt_tokens, None);
         scan_usage_line(
             b"data: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":5}}\n",
             &mut rec,
+            started,
         );
         assert_eq!(rec.prompt_tokens, Some(3));
         assert_eq!(rec.completion_tokens, Some(5));
+    }
+
+    #[test]
+    fn records_ttft_on_first_content_chunk_only() {
+        let mut rec = UsageRecord::default();
+        let started = Instant::now();
+        // Role-only and empty deltas must not start the clock.
+        scan_usage_line(
+            b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n",
+            &mut rec,
+            started,
+        );
+        scan_usage_line(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n",
+            &mut rec,
+            started,
+        );
+        assert_eq!(rec.ttft_ms, None);
+        scan_usage_line(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n",
+            &mut rec,
+            started,
+        );
+        let first = rec.ttft_ms.expect("ttft set on first content chunk");
+        // A later content chunk must not overwrite the first measurement.
+        scan_usage_line(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n",
+            &mut rec,
+            started,
+        );
+        assert_eq!(rec.ttft_ms, Some(first));
+        // Completions-style chunks count too.
+        let mut rec2 = UsageRecord::default();
+        scan_usage_line(b"data: {\"text\":\"hello\"}\n", &mut rec2, started);
+        assert!(rec2.ttft_ms.is_some());
+        scan_usage_line(b"data: {\"text\":\"\"}\n", &mut rec2, started);
+        let mut rec3 = UsageRecord::default();
+        scan_usage_line(b"data: {\"text\":\"\"}\n", &mut rec3, started);
+        assert_eq!(rec3.ttft_ms, None);
+    }
+
+    #[test]
+    fn chunk_has_content_cases() {
+        assert!(chunk_has_content(&serde_json::json!({
+            "choices": [{"delta": {"content": "x"}}]
+        })));
+        assert!(chunk_has_content(&serde_json::json!({
+            "choices": [{"text": "x"}]
+        })));
+        assert!(chunk_has_content(&serde_json::json!({
+            "choices": [{"delta": {"text": "x"}}]
+        })));
+        assert!(!chunk_has_content(&serde_json::json!({
+            "choices": [{"delta": {"role": "assistant"}}]
+        })));
+        assert!(!chunk_has_content(&serde_json::json!({
+            "choices": [{"delta": {"content": ""}}]
+        })));
+        assert!(!chunk_has_content(
+            &serde_json::json!({"usage": {"prompt_tokens": 1}})
+        ));
+        assert!(!chunk_has_content(&serde_json::json!({"choices": []})));
+    }
+
+    #[test]
+    fn task_header_trimmed_and_capped() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(extract_task(&headers), None);
+        headers.insert("X-LOCAILITY-Task", "  my-task  ".parse().unwrap());
+        assert_eq!(extract_task(&headers).as_deref(), Some("my-task"));
+        headers.insert("X-LOCAILITY-Task", "   ".parse().unwrap());
+        assert_eq!(extract_task(&headers), None);
+        let long: String = "t".repeat(200);
+        headers.insert("X-LOCAILITY-Task", long.parse().unwrap());
+        assert_eq!(extract_task(&headers).map(|t| t.len()), Some(128));
     }
 
     #[test]

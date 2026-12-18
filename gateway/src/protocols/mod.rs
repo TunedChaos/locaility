@@ -202,6 +202,12 @@ pub(crate) async fn run_translated_chat(
                             SseLine::Done => saw_done = true,
                             SseLine::Data(payload) => {
                                 if let Ok(obj) = serde_json::from_slice::<Value>(&payload) {
+                                    if finalizer.record.ttft_ms.is_none()
+                                        && proxy::chunk_has_content(&obj)
+                                    {
+                                        finalizer.record.ttft_ms =
+                                            Some(inference_started.elapsed().as_millis() as i64);
+                                    }
                                     translator
                                         .streaming
                                         .absorb_usage(&obj, &mut finalizer.record);
@@ -265,7 +271,7 @@ pub(crate) async fn run_translated_chat(
     };
     proxy::take_usage(&openai_json, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
-    state.usage.append(record).await;
+    state.usage.append_record(record).await;
     state.scheduler.release(&dispatch.slot_name);
 
     let translated = (translator.buffered)(&openai_json, requested_model);

@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import threading
+import uuid
 
 from . import paths
 
@@ -34,7 +35,9 @@ CREATE TABLE IF NOT EXISTS usage (
   prompt_tokens INTEGER, completion_tokens INTEGER,
   queue_ms INTEGER, latency_ms INTEGER,
   stream INTEGER NOT NULL DEFAULT 0,
-  reason TEXT
+  reason TEXT,
+  ttft_ms INTEGER, rounds INTEGER, task_id TEXT,
+  clean_first_pass INTEGER
 );
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 CREATE INDEX IF NOT EXISTS usage_model ON usage (model, ts);
@@ -42,10 +45,13 @@ CREATE INDEX IF NOT EXISTS usage_agent ON usage (agent, ts);
 """
 
 COLUMNS = ("ts", "kind", "agent", "tag", "model", "slot", "endpoint", "status", "outcome", "prompt_tokens",
-           "completion_tokens", "queue_ms", "latency_ms", "stream", "reason")
+           "completion_tokens", "queue_ms", "latency_ms", "stream", "reason",
+           "ttft_ms", "rounds", "task_id", "clean_first_pass")
 GROUPS = {"model": "model", "agent": "agent", "tag": "COALESCE(tag, '(none)')", "day": "substr(ts, 1, 10)"}
 
-_lock = threading.Lock()
+# Reentrant: record_successful_local holds it across the count/insert/effort
+# sequence while the helpers it calls (record, _insert) re-acquire it.
+_lock = threading.RLock()
 
 
 def db_path(state_dir=None):
@@ -70,6 +76,11 @@ def connect(state_dir=None):
     for p in PRAGMAS:
         conn.execute(p)
     conn.executescript(SCHEMA)
+    try:
+        from . import history
+        history.migrate(conn)  # additive: ttft/rounds/task_id columns, effort tables
+    except Exception:
+        pass  # history is optional; usage rows still record without it
     if conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 0:
         conn.execute("INSERT INTO schema_version (version) VALUES (1)")
         conn.commit()
@@ -129,6 +140,101 @@ def record(row, conn=None, state_dir=None):
     finally:
         if own and conn is not None:
             conn.close()
+
+
+# A successful local generation row: not a skip, and not a failed outcome.
+# The same definition the reports and the rounds counter use.
+OK_LOCAL = "kind = 'local' AND (outcome IS NULL OR outcome = 'ok')"
+
+
+def _count_task_rounds(conn, task_id):
+    """The number of earlier successful local rows with the same task_id.
+    The caller adds 1 for the row that is about to be inserted."""
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM usage WHERE task_id = ? AND " + OK_LOCAL, (task_id,)
+        ).fetchone()[0]
+    except sqlite3.Error:
+        return 0
+
+
+def record_successful_local(row, conn):
+    """Record a finished successful local generation: fill task_id (a generated
+    per-request id when the client sent no X-LOCAILITY-Task), rounds and
+    clean_first_pass, insert the usage row, then upsert the task's effort row
+    so the dashboard effort graph has real data. Skips, failed outcomes and
+    embedding requests take the plain path (no rounds, no effort row).
+    Mirrors gateway/src/usage.rs record_successful_local. Never raises;
+    returns False only when the insert fails."""
+    with _lock:
+        row = dict(row)
+        row.setdefault("ts", utc_now())
+        row.setdefault("kind", "local")
+        outcome = row.get("outcome")
+        if row["kind"] == "skip" or (outcome is not None and outcome != "ok") \
+                or row.get("endpoint") == "/v1/embeddings":
+            return record(row, conn=conn)
+        if row.get("ttft_ms") is None:
+            # Non-stream and streams with no content chunk: ttft is the latency.
+            row["ttft_ms"] = row.get("latency_ms")
+        if not row.get("task_id"):
+            row["task_id"] = "req_" + uuid.uuid4().hex
+        task_id = row["task_id"]
+        rounds = _count_task_rounds(conn, task_id) + 1
+        row["rounds"] = rounds
+        row["clean_first_pass"] = 1 if rounds == 1 else 0
+        if not record(row, conn=conn):
+            return False
+        _upsert_effort(conn, task_id, rounds)
+        return True
+
+
+def _upsert_effort(conn, task_id, rounds):
+    """Insert or update the effort_events row of a task after one of its rounds
+    finished. Rounds is the request count in the task, tokens the task's
+    prompt+completion total, wall_ms the single request's latency on the first
+    round and first-to-last request time afterwards, agent the task's agent.
+    SQL errors are swallowed, like the Rust upsert_effort."""
+    try:
+        existing = conn.execute(
+            "SELECT id FROM effort_events WHERE task_id = ? ORDER BY id LIMIT 1", (task_id,)
+        ).fetchone()
+        agent = conn.execute(
+            "SELECT agent FROM usage WHERE task_id = ? AND " + OK_LOCAL + " ORDER BY id DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        tokens = conn.execute(
+            "SELECT COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) "
+            "FROM usage WHERE task_id = ? AND " + OK_LOCAL, (task_id,),
+        ).fetchone()[0]
+        if rounds <= 1:
+            wall_ms = conn.execute(
+                "SELECT COALESCE(latency_ms, 0) FROM usage WHERE task_id = ? AND " + OK_LOCAL
+                + " ORDER BY id DESC LIMIT 1", (task_id,),
+            ).fetchone()[0]
+        else:
+            # First round's start to now, in milliseconds.
+            wall_ms = conn.execute(
+                "SELECT COALESCE((strftime('%s', 'now') - strftime('%s', MIN(ts))) * 1000, 0) "
+                "FROM usage WHERE task_id = ? AND " + OK_LOCAL, (task_id,),
+            ).fetchone()[0]
+        clean = 1 if rounds == 1 else 0
+        ts = utc_now()
+        if existing:
+            conn.execute(
+                "UPDATE effort_events SET ts = ?, agent = ?, rounds = ?, clean_first_pass = ?, "
+                "tokens = ?, wall_ms = ? WHERE id = ?",
+                (ts, agent[0] if agent else None, rounds, clean, tokens, wall_ms, existing[0]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO effort_events (ts, task_id, agent, rounds, clean_first_pass, tokens, wall_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ts, task_id, agent[0] if agent else None, rounds, clean, tokens, wall_ms),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        pass
 
 
 def rows(since=None, conn=None, state_dir=None):

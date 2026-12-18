@@ -1,6 +1,38 @@
 """Protocol adapters for Anthropic /v1/messages and OpenAI /v1/responses (Python gateway parity)."""
 import json
+import time
 import uuid
+
+
+def chunk_has_content(obj):
+    """True when an OpenAI SSE chunk object carries real content: any choice
+    with a non-empty `delta.content` or `delta.text` string (chat completions),
+    or a non-empty `text` string (completions). Role-only and empty deltas are
+    not content, so they never start the TTFT clock. Mirrors the Rust
+    chunk_has_content in gateway/src/proxy.rs."""
+
+    def nonempty(value):
+        return isinstance(value, str) and value != ""
+
+    if not isinstance(obj, dict):
+        return False
+    choices = obj.get("choices")
+    if not isinstance(choices, list):
+        return nonempty(obj.get("text"))
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        if nonempty(choice.get("text")):
+            return True
+        delta = choice.get("delta")
+        if isinstance(delta, dict) and (
+            nonempty(delta.get("content"))
+            or nonempty(delta.get("text"))
+            or nonempty(delta.get("reasoning_content"))
+            or bool(delta.get("tool_calls"))
+        ):
+            return True
+    return False
 
 
 def _flatten_text(content):
@@ -71,8 +103,10 @@ def openai_to_anthropic(resp_json, model):
     }
 
 
-def iter_anthropic_sse(openai_lines, model, record):
-    """Yield Anthropic SSE byte frames from an iterable of OpenAI SSE lines."""
+def iter_anthropic_sse(openai_lines, model, record, started=None):
+    """Yield Anthropic SSE byte frames from an iterable of OpenAI SSE lines.
+    When STARTED (a time.monotonic value) is given, the first content chunk
+    sets record["ttft_ms"]."""
     msg_id = "msg_" + uuid.uuid4().hex[:16]
     yield _sse("message_start", {
         "type": "message_start",
@@ -104,6 +138,8 @@ def iter_anthropic_sse(openai_lines, model, record):
             obj = json.loads(data)
         except ValueError:
             continue
+        if started is not None and record.get("ttft_ms") is None and chunk_has_content(obj):
+            record["ttft_ms"] = int((time.monotonic() - started) * 1000)
         usage = obj.get("usage")
         if isinstance(usage, dict):
             if "prompt_tokens" in usage:
@@ -194,8 +230,10 @@ def openai_to_responses(resp_json, model):
     }
 
 
-def iter_responses_sse(openai_lines, model, record):
-    """Yield OpenAI Responses SSE byte frames from an iterable of OpenAI SSE lines."""
+def iter_responses_sse(openai_lines, model, record, started=None):
+    """Yield OpenAI Responses SSE byte frames from an iterable of OpenAI SSE
+    lines. When STARTED (a time.monotonic value) is given, the first content
+    chunk sets record["ttft_ms"]."""
     resp_id = "resp_" + uuid.uuid4().hex[:16]
     yield _sse("response.created", {
         "type": "response.created",
@@ -213,6 +251,8 @@ def iter_responses_sse(openai_lines, model, record):
             obj = json.loads(data)
         except ValueError:
             continue
+        if started is not None and record.get("ttft_ms") is None and chunk_has_content(obj):
+            record["ttft_ms"] = int((time.monotonic() - started) * 1000)
         usage = obj.get("usage")
         if isinstance(usage, dict):
             if "prompt_tokens" in usage:

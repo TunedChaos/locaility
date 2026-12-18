@@ -475,7 +475,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             if !gw {
                 let usage = res.get("usage");
-                let rec = UsageRecord {
+                let mut rec = UsageRecord {
                     ts: Some(clock::utc_now_iso()),
                     kind: "local".to_string(),
                     agent: Some("llm-ask".to_string()),
@@ -493,7 +493,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     latency_ms: Some(t0.elapsed().as_millis() as i64),
                     ..UsageRecord::default()
                 };
-                let _ = db.append_sync(&rec);
+                let _ = db.append_record_sync(&mut rec);
             }
             let choice = res
                 .get("choices")
@@ -658,7 +658,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     }
     if !gw {
         let usage = res.get("usage");
-        let rec = UsageRecord {
+        let mut rec = UsageRecord {
             ts: Some(clock::utc_now_iso()),
             kind: "local".to_string(),
             agent: Some("locaility-mcp".to_string()),
@@ -676,7 +676,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
             latency_ms: Some(t0.elapsed().as_millis() as i64),
             ..UsageRecord::default()
         };
-        let _ = db.append_sync(&rec);
+        let _ = db.append_record_sync(&mut rec);
     }
     if p.down {
         if gw {

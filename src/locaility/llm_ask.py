@@ -46,7 +46,14 @@ def warn(msg):
 
 def append_usage(rec):
     """Record one usage row in the usage database. Never raises."""
-    ok = usage_db.record(rec)
+    try:
+        conn = usage_db.connect()
+        try:
+            ok = usage_db.record_successful_local(rec, conn)
+        finally:
+            conn.close()
+    except Exception:
+        ok = usage_db.record(rec)
     if not ok:
         warn("could not write the usage log")
     return ok

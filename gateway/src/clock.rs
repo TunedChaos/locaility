@@ -15,6 +15,22 @@ pub fn utc_now_iso() -> String {
     epoch_to_utc_iso(epoch)
 }
 
+/// A unique id for a request that arrived without an X-LOCAILITY-Task header.
+/// Each headerless request becomes its own one-round task (nanos plus a
+/// counter, no external crate).
+pub fn new_request_task_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "req_{nanos:x}{:04x}",
+        COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
+    )
+}
+
 /// Current UTC date as "YYYY-MM-DD".
 pub fn utc_today_iso() -> String {
     let epoch = SystemTime::now()

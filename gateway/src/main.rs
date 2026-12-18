@@ -304,14 +304,7 @@ async fn run_gateway(args_vec: Vec<String>) {
         Some(config_path),
     );
     let reaper = reaper::spawn(cfg, scheduler);
-    let migration = {
-        let conn = app_state.usage.conn_handle();
-        let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
-        history::migrate(&conn)
-    };
-    if let Err(e) = migration {
-        eprintln!("locaility-gateway: history migration: {e}");
-    }
+    // UsageDb::new already applied the additive history migration.
     history::spawn_sampler(app_state.clone());
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
