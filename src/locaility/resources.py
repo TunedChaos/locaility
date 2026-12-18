@@ -5,9 +5,15 @@ the rest of the system. Each reserve is a number of GiB (or a thread count), a
 percentage string such as "15%", or an object {"fraction": 0.15, "min_gib": 2}.
 Presets: dedicated (minimal reserve), shared (default, the historical values),
 and light (leaves more for other work). Explicit keys override the preset.
+
+A load that would break the reserve queues behind a FIFO gate (issue #10,
+parity with gateway/src/reserve_gate.rs) instead of being refused right away.
 """
 import json
 import os
+import sys
+import threading
+import time
 
 from locaility import paths
 
@@ -130,6 +136,144 @@ def check_load(need_gib):
                 return ("resource reserve: loading needs about %.1f GiB VRAM, %.1f GiB free, reserve %.1f GiB"
                         " (resources preset %s)" % (need, free, reserve, r["preset"]))
     return None
+
+
+def load_queue_timeout_s(state_dir=None):
+    """``resources.load_queue_timeout_s`` from the state config; None when unset
+    or unreadable. Bounds how long a load waits for the resource reserve; the
+    gateway ``queue_timeout_s`` is the default when this is None (issue #10)."""
+    try:
+        directory = state_dir if state_dir is not None else paths.state_dir()
+        with open(os.path.join(directory, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return None
+    res = cfg.get("resources") if isinstance(cfg, dict) else None
+    if not isinstance(res, dict):
+        return None
+    v = res.get("load_queue_timeout_s")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    return None
+
+
+def _default_load_queue_timeout_s():
+    """The gateway ``queue_timeout_s`` from the state config, else the same
+    default the gateway itself uses (GATEWAY_DEFAULTS)."""
+    try:
+        cfg = paths.load_config()
+    except Exception:
+        cfg = {}
+    g = cfg.get("gateway") if isinstance(cfg, dict) else None
+    v = g.get("queue_timeout_s") if isinstance(g, dict) else None
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        return float(v)
+    from locaility import gateway  # lazy: gateway must not import this at top level
+
+    return float(gateway.GATEWAY_DEFAULTS["queue_timeout_s"])
+
+
+def _log_reserve(msg):
+    print("locaility: %s" % msg, file=sys.stderr)
+
+
+class ReserveGate:
+    """FIFO queue in front of the resource-reserve check (parity with
+    gateway/src/reserve_gate.rs). Only the head ticket re-runs the check about
+    once per second until it passes, so loads proceed in arrival order.
+    ``timeout_s <= 0`` keeps the old behavior: check once, refuse right away."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._queue = []  # dicts with keys: model, since, reason
+
+    def acquire(self, model, timeout_s, check, poll=1.0):
+        """Wait for the resource reserve in FIFO order, then return None when
+        ``check`` passes; else the refusal reason (a string)."""
+        if not timeout_s or timeout_s <= 0:
+            return check()
+        deadline = time.monotonic() + timeout_s
+        with self._cond:
+            entry = {"model": model, "since": time.monotonic(), "reason": None}
+            position = len(self._queue)
+            self._queue.append(entry)
+        logged_queue = position > 0
+        if logged_queue:
+            _log_reserve("model '%s' queued for the resource reserve (position %d)"
+                         % (model, position + 1))
+        try:
+            while True:
+                with self._cond:
+                    is_head = bool(self._queue) and self._queue[0] is entry
+                if is_head:
+                    # The check runs outside the lock; the head stays queued while
+                    # it runs, so no other ticket can become the head meanwhile.
+                    reason = check()
+                    with self._cond:
+                        if reason is None:
+                            waited = time.monotonic() - entry["since"]
+                            if entry in self._queue:
+                                self._queue.remove(entry)
+                            self._cond.notify_all()
+                        else:
+                            entry["reason"] = reason
+                    if reason is None:
+                        if logged_queue:
+                            _log_reserve("model '%s' started after %.0fs waiting for the "
+                                         "resource reserve" % (model, waited))
+                        return None
+                    if not logged_queue:
+                        _log_reserve("model '%s' queued for the resource reserve (%s)"
+                                     % (model, reason))
+                        logged_queue = True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    with self._cond:
+                        waited = time.monotonic() - entry["since"]
+                        reason = entry["reason"]
+                        if entry in self._queue:
+                            self._queue.remove(entry)
+                        self._cond.notify_all()
+                    last = reason if reason else "no check attempted yet"
+                    msg = ("resource reserve: '%s' waited %.0fs for the reserve and timed "
+                           "out (last: %s)" % (model, waited, last))
+                    _log_reserve(msg)
+                    return msg
+                with self._cond:
+                    self._cond.wait(min(poll, remaining))
+        finally:
+            with self._cond:
+                if entry in self._queue:
+                    self._queue.remove(entry)
+                    self._cond.notify_all()
+
+    def waiting(self):
+        """Loads currently waiting for the resource reserve, in FIFO order."""
+        with self._cond:
+            now = time.monotonic()
+            return [{"model": e["model"],
+                     "waited_s": round(now - e["since"], 1),
+                     "reason": e["reason"]} for e in self._queue]
+
+
+_GATE = ReserveGate()
+
+
+def check_load_gated(model, need_gib, poll=1.0):
+    """Wait for the resource reserve in FIFO order, then run ``check_load``.
+
+    The timeout comes from ``resources.load_queue_timeout_s`` in the state
+    config; the gateway ``queue_timeout_s`` is the default. ``poll`` is the
+    re-check interval (tests use a short one)."""
+    timeout = load_queue_timeout_s()
+    if timeout is None:
+        timeout = _default_load_queue_timeout_s()
+    return _GATE.acquire(model, timeout, lambda: check_load(need_gib), poll=poll)
+
+
+def reserve_waiting():
+    """Loads waiting for the resource reserve (GET /admin/queue shows them)."""
+    return _GATE.waiting()
 
 
 def thread_limit(cpus, reserved):

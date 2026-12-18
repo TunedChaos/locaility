@@ -195,7 +195,10 @@ class Runtime:
                 "'%s' is not downloaded yet%s. Ask the user first, check free disk, then re-run with "
                 "--allow-download (one download at a time)." % (m["name"], " (about %s GiB)" % size if size else ""), 3)
         from locaility import resources
-        reason = resources.check_load(m.get("size_gib"))
+        # Reserve gate (issue #10): a load that would break the resource reserve
+        # queues behind a FIFO list until resources free up, bounded by
+        # resources.load_queue_timeout_s (default: the gateway queue_timeout_s).
+        reason = resources.check_load_gated(m["name"], m.get("size_gib"))
         if reason:
             raise RuntimeFailure(reason, 6)
 

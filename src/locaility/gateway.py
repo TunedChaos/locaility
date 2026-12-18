@@ -33,7 +33,7 @@ try:
 except ImportError:
     import protocols, secrets, selector  # type: ignore
 
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -746,7 +746,11 @@ class Scheduler:
                     "in_flight": self.model_in_flight.get(model, 0),
                     "oldest_wait_ms": int((now - queue[0].arrival) * 1000) if queue else 0,
                 }
-            return {"models": models}
+        # Reserve waiters are process-wide (the CLI load paths share the gate),
+        # so the list comes from the gate, not the scheduler state.
+        from locaility import resources
+
+        return {"models": models, "reserve_waiting": resources.reserve_waiting()}
 
     def reap_idle(self, timeout_s):
         """Unload ready slots that have been idle for at least timeout_s seconds."""

@@ -717,7 +717,12 @@ impl Scheduler {
                 }),
             );
         }
-        json!({ "models": models })
+        // Reserve waiters are process-wide (the CLI load paths share the
+        // gate), so the list comes from the gate, not the scheduler state.
+        json!({
+            "models": models,
+            "reserve_waiting": crate::reserve_gate::waiting(),
+        })
     }
 
     /// (loaded, slot_name) for one model, used by GET /v1/models.

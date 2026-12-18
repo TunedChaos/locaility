@@ -184,11 +184,25 @@ pub fn threads_set(args: &[String]) -> bool {
 
 /// Load reserves from `<state_dir>/config.json`; defaults when missing.
 pub fn load(state_dir: &std::path::Path) -> Reserves {
-    let cfg = std::fs::read_to_string(state_dir.join("config.json"))
+    from_config(&state_config(state_dir))
+}
+
+fn state_config(state_dir: &std::path::Path) -> Value {
+    std::fs::read_to_string(state_dir.join("config.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or(Value::Null);
-    from_config(&cfg)
+        .unwrap_or(Value::Null)
+}
+
+/// `resources.load_queue_timeout_s` from `<state_dir>/config.json`; None when
+/// the key is unset or unreadable. The reserve gate uses it to bound how long
+/// a load waits for the resource reserve; the gateway `queue_timeout_s` is
+/// the default when this is None (see crate::reserve_gate).
+pub fn load_queue_timeout_s(state_dir: &std::path::Path) -> Option<f64> {
+    state_config(state_dir)
+        .get("resources")?
+        .get("load_queue_timeout_s")?
+        .as_f64()
 }
 
 #[cfg(test)]
@@ -297,5 +311,44 @@ mod load_tests {
         let _g = crate::kit::test_env::EnvGuard::set("LOCAILITY_SKIP_RESERVE_CHECK", "1");
         let dir = crate::kit::test_env::unique_temp_dir("locaility-reserve-test");
         assert!(super::check_load(&dir, Some(1e9)).is_ok());
+    }
+
+    #[test]
+    fn load_queue_timeout_s_reads_config() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-reserve-timeout-test");
+        // No config at all: no override, the caller default applies.
+        assert_eq!(super::load_queue_timeout_s(&dir), None);
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"resources": {"load_queue_timeout_s": 42.5}}"#,
+        )
+        .unwrap();
+        assert_eq!(super::load_queue_timeout_s(&dir), Some(42.5));
+        // A JSON integer is a valid number of seconds; 0 means refuse at once.
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"resources": {"load_queue_timeout_s": 0}}"#,
+        )
+        .unwrap();
+        assert_eq!(super::load_queue_timeout_s(&dir), Some(0.0));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_queue_timeout_s_missing_or_invalid() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-reserve-timeout-test2");
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"gateway": {"queue_timeout_s": 600}}"#,
+        )
+        .unwrap();
+        assert_eq!(super::load_queue_timeout_s(&dir), None);
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"resources": {"load_queue_timeout_s": "soon"}}"#,
+        )
+        .unwrap();
+        assert_eq!(super::load_queue_timeout_s(&dir), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -216,13 +216,18 @@ function renderUsage(u) {
     stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "cloud saved");
 }
 
-function renderSlots(s) {
+function renderSlots(s, reserve) {
   if (s.__error !== undefined) {
     $("slots").innerHTML = '<span class="muted">unavailable</span>';
     return;
   }
   const rows = s.slots || [];
-  if (!rows.length) { $("slots").innerHTML = '<span class="muted">no slots</span>'; return; }
+  let note = "";
+  if (reserve && reserve.length) {
+    note = '<div class="muted" style="margin-bottom:6px">' + reserve.length +
+      " load(s) waiting for the resource reserve</div>";
+  }
+  if (!rows.length) { $("slots").innerHTML = note + '<span class="muted">no slots</span>'; return; }
   let html = "<table><thead><tr><th>slot</th><th>model</th><th>state</th>" +
     '<th class="num">in-flight</th><th class="num">idle</th></tr></thead><tbody>';
   for (const r of rows) {
@@ -233,7 +238,7 @@ function renderSlots(s) {
       '<td class="num">' + num(r.idle_for_s, 0) + "s</td></tr>";
   }
   html += "</tbody></table>";
-  $("slots").innerHTML = html;
+  $("slots").innerHTML = note + html;
 }
 
 function renderQueue(q) {
@@ -243,18 +248,32 @@ function renderQueue(q) {
   }
   const models = q.models || {};
   const keys = Object.keys(models);
-  if (!keys.length) { $("queue").innerHTML = '<span class="muted">no models</span>'; return; }
-  let html = "<table><thead><tr><th>model</th>" +
-    '<th class="num">waiting</th><th class="num">in-flight</th><th class="num">oldest</th>' +
-    "</tr></thead><tbody>";
-  for (const k of keys) {
-    const m = models[k] || {};
-    html += "<tr><td>" + esc(k) + "</td>" +
-      '<td class="num">' + num(m.waiting, 0) + "</td>" +
-      '<td class="num">' + num(m.in_flight, 0) + "</td>" +
-      '<td class="num">' + num(m.oldest_wait_ms, 0) + "ms</td></tr>";
+  const reserve = q.reserve_waiting || [];
+  let html = "";
+  if (reserve.length) {
+    html += '<div class="muted" style="margin-bottom:6px">waiting for resource reserve</div>' +
+      '<table><thead><tr><th>model</th><th class="num">waited</th><th>last check</th></tr></thead><tbody>';
+    for (const r of reserve) {
+      html += "<tr><td>" + esc(r.model || "-") + "</td>" +
+        '<td class="num">' + num(r.waited_s, 0) + "s</td>" +
+        "<td>" + esc(r.reason || "-") + "</td></tr>";
+    }
+    html += "</tbody></table>";
   }
-  html += "</tbody></table>";
+  if (keys.length) {
+    html += "<table><thead><tr><th>model</th>" +
+      '<th class="num">waiting</th><th class="num">in-flight</th><th class="num">oldest</th>' +
+      "</tr></thead><tbody>";
+    for (const k of keys) {
+      const m = models[k] || {};
+      html += "<tr><td>" + esc(k) + "</td>" +
+        '<td class="num">' + num(m.waiting, 0) + "</td>" +
+        '<td class="num">' + num(m.in_flight, 0) + "</td>" +
+        '<td class="num">' + num(m.oldest_wait_ms, 0) + "ms</td></tr>";
+    }
+    html += "</tbody></table>";
+  }
+  if (!html) html = '<span class="muted">no models</span>';
   $("queue").innerHTML = html;
 }
 
@@ -266,7 +285,7 @@ async function refresh() {
     getJSON("/admin/usage"),
   ]);
   renderHealth(health);
-  renderSlots(slots);
+  renderSlots(slots, (queue && queue.reserve_waiting) || []);
   renderQueue(queue);
   renderUsage(usage);
 }
@@ -300,7 +319,7 @@ function stopPolling() {
 }
 function applySnapshot(m) {
   renderHealth(m.health || {});
-  renderSlots(m.slots || {});
+  renderSlots(m.slots || {}, (m.queue && m.queue.reserve_waiting) || []);
   renderQueue(m.queue || {});
   renderUsage(m.usage || {});
 }

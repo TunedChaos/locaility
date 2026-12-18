@@ -33,6 +33,7 @@ mod planner;
 mod protocols;
 mod proxy;
 mod reaper;
+mod reserve_gate;
 mod resources;
 mod rules;
 mod runtime;

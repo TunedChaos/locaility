@@ -516,7 +516,17 @@ impl NativeRuntime {
             ));
         }
 
-        crate::resources::check_load(&self.state_dir, model.size_gib)?;
+        // Reserve gate: when the load would break the resource reserve it
+        // queues behind a FIFO list until resources free up (issue #10).
+        // `queue_timeout_s` is the default bound; `resources.load_queue_timeout_s`
+        // overrides it. Gateway requests keep their own scheduler deadline.
+        crate::reserve_gate::acquire(
+            &self.state_dir,
+            model_name,
+            model.size_gib,
+            self.cfg.gateway.queue_timeout_s,
+        )
+        .await?;
 
         if self.cfg.runtime == "llamacpp" {
             self.up_llamacpp().await?;
