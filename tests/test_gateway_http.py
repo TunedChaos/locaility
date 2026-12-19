@@ -409,6 +409,54 @@ class GatewayHTTPTest(unittest.TestCase):
         after = json.loads(body)["skipped"]
         self.assertEqual(after, before + 1)
 
+    def test_usage_cloud_record(self):
+        # POST /admin/usage/cloud records cloud-side usage per task (issue #18).
+        status, _, body = self.get("/admin/usage")
+        before = json.loads(body)
+        status, _, body = self.post(
+            "/admin/usage/cloud",
+            body={
+                "agent": "cloud-reviewer", "task_id": "task-cloud-1",
+                "tokens_in": 1000, "tokens_out": 500, "cached_tokens": 400,
+                "model": "gpt-cloud", "tag": "review", "reason": "final pass",
+            },
+        )
+        self.assertEqual(status, 201)
+        rec = json.loads(body)["recorded"]
+        self.assertEqual(rec["agent"], "cloud-reviewer")
+        self.assertEqual(rec["task_id"], "task-cloud-1")
+        self.assertEqual(rec["tokens_in"], 1000)
+        self.assertEqual(rec["tokens_out"], 500)
+        self.assertEqual(rec["cached_tokens"], 400)
+        self.assertEqual(rec["model"], "gpt-cloud")
+        self.assertEqual(rec["reason"], "final pass")
+
+        # cached_tokens is clamped to tokens_in to keep rows honest.
+        status, _, body = self.post(
+            "/admin/usage/cloud",
+            body={"task_id": "task-cloud-2", "tokens_in": 100, "tokens_out": 10,
+                  "cached_tokens": 5000},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(json.loads(body)["recorded"]["cached_tokens"], 100)
+
+        # Required fields are enforced.
+        status, _, _ = self.post("/admin/usage/cloud", body={"task_id": "x"})
+        self.assertEqual(status, 400)
+        status, _, _ = self.post(
+            "/admin/usage/cloud", body={"tokens_in": 5, "tokens_out": 5}
+        )
+        self.assertEqual(status, 400)
+
+        # The report reflects recorded cloud usage alongside local tokens.
+        status, _, body = self.get("/admin/usage")
+        after = json.loads(body)
+        self.assertEqual(after["cloud_requests"], before["cloud_requests"] + 2)
+        self.assertEqual(after["cloud_tokens_in"], before["cloud_tokens_in"] + 1100)
+        self.assertEqual(after["cloud_tokens_out"], before["cloud_tokens_out"] + 510)
+        self.assertEqual(after["cloud_cached_tokens"], before["cloud_cached_tokens"] + 500)
+        self.assertTrue(after["is_estimate"])
+
     def test_admin_load_unload(self):
         status, _, body = self.post("/admin/load", body={"model": "beta"})
         self.assertEqual(status, 200)
@@ -537,7 +585,10 @@ class GatewayHTTPTest(unittest.TestCase):
         ustatus, _, ubody = self.get("/admin/usage")
         self.assertEqual(ustatus, 200)
         usage = json.loads(ubody)
-        for field in ("prompt_tokens", "completion_tokens", "avg_tok_s", "warm_hit_pct", "est_cloud_saved_usd"):
+        for field in ("prompt_tokens", "completion_tokens", "new_prompt_tokens",
+                      "cached_prompt_tokens", "avg_tok_s", "warm_hit_pct",
+                      "est_cloud_saved_usd", "is_estimate", "cloud_requests",
+                      "cloud_tokens_in", "cloud_tokens_out", "cloud_cached_tokens"):
             self.assertIn(field, usage)
 
     # -- internals -----------------------------------------------------------

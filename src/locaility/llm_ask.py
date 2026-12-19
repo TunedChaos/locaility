@@ -5,6 +5,7 @@
           [--show-thinking] [--tag label] [--down] [--then MODEL "instruction"]... "prompt"
   llm-ask chain SPEC.json [options] ["task input"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
+  llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
   llm-ask usage [--since 7d] [--days N]
 
 When the gateway is running, requests go through it (queued, and the gateway logs usage).
@@ -12,6 +13,8 @@ Otherwise the model is loaded through llm-use (within the slot budget, locked). 
 stopped with --down; when your work is finished run: llm-use down
 Every successful call records counts (never prompt or response text) in the usage database (locaility.db).
 "skip" logs that a non-trivial unit of work skipped the local pass; it always exits 0.
+"cloud" records cloud-side token usage for one task (issue #18), so the dashboard can show recorded
+cloud tokens alongside local ones.
 "usage" prints totals and the local vs non-local ratio.
 Exit codes: 0 ok, 2 usage error, 3 model load failed, 4 server or HTTP error, 5 empty answer.
 """
@@ -289,6 +292,63 @@ def cmd_skip(argv):
     return 0
 
 
+def parse_count(v):
+    """Parse a non-negative integer argument value; None when absent or bad.
+    Mirrors parse_count in gateway/src/cli_usage.rs."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n >= 0 else None
+
+
+def cmd_cloud(argv):
+    """Record cloud-side token usage for one task (issue #18). Mirrors the
+    gateway's POST /admin/usage/cloud and cli_usage.rs cmd_cloud: writes
+    straight to the usage database, like `llm-ask skip`. Always safe to call;
+    returns 0 on success, 2 when required flags are missing, 1 on a write error."""
+    vals = {"--agent": "unknown", "--task-id": None, "--tokens-in": None, "--tokens-out": None,
+            "--cached": 0, "--model": None, "--tag": None, "--reason": None}
+    try:
+        i = 0
+        while i < len(argv):
+            name, sep, inline = argv[i].partition("=")
+            if name in vals:
+                if sep:
+                    val = inline
+                else:
+                    val = argv[i + 1] if i + 1 < len(argv) else ""
+                    i += 1
+                if name in ("--tokens-in", "--tokens-out"):
+                    vals[name] = parse_count(val)
+                elif name == "--cached":
+                    n = parse_count(val)
+                    if n is not None:
+                        vals[name] = n
+                elif val:
+                    vals[name] = val
+            i += 1
+    except Exception:
+        pass
+    if not vals["--task-id"] or vals["--tokens-in"] is None or vals["--tokens-out"] is None:
+        warn("llm-ask cloud: --task-id, --tokens-in and --tokens-out are required")
+        return 2
+    rec = {"agent": vals["--agent"] or "unknown", "task_id": vals["--task-id"],
+           "tokens_in": vals["--tokens-in"], "tokens_out": vals["--tokens-out"],
+           "cached_tokens": vals["--cached"]}
+    for key in ("model", "tag", "reason"):
+        if vals["--" + key]:
+            rec[key] = vals["--" + key]
+    try:
+        ok = usage_db.record_cloud(rec)
+    except Exception:
+        ok = False
+    if not ok:
+        warn("could not record cloud usage")
+        return 1
+    return 0
+
+
 def parse_since(value):
     m = re.fullmatch(r"(\d+)([mhdw])", value or "")
     if not m:
@@ -389,6 +449,8 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "skip":
         return cmd_skip(argv[1:])
+    if argv and argv[0] == "cloud":
+        return cmd_cloud(argv[1:])
     session = None
     args = None
     try:

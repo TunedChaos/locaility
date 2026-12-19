@@ -1,5 +1,5 @@
 // gateway/src/cli_ask.rs
-//! Native Rust `llm-ask` CLI: single prompts, `--then` / `chain` pipelines, `skip`, and `usage`.
+//! Native Rust `llm-ask` CLI: single prompts, `--then` / `chain` pipelines, `skip`, `cloud`, and `usage`.
 
 use std::fs;
 use std::io::Read;
@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use crate::cli_usage::{cmd_skip, cmd_usage};
+use crate::cli_usage::{cmd_cloud, cmd_skip, cmd_usage};
 use crate::cli_use;
 use crate::clock;
 use crate::config::Config;
@@ -27,6 +27,7 @@ const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print 
           [--show-thinking] [--tag label] [--down] [--then MODEL \"instruction\"]... \"prompt\"
   llm-ask chain SPEC.json [options] [\"task input\"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
+  llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
   llm-ask usage [--since 7d] [--days N]";
 
 pub fn split_think(text: &str) -> (String, String) {
@@ -290,6 +291,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     };
     if argv[0] == "skip" {
         return cmd_skip(&argv[1..], &db);
+    }
+    if argv[0] == "cloud" {
+        return cmd_cloud(&argv[1..], &db);
     }
     if argv[0] == "usage" {
         return cmd_usage(&argv[1..], &db);

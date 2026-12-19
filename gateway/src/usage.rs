@@ -30,11 +30,33 @@ CREATE TABLE IF NOT EXISTS usage (
   queue_ms INTEGER, latency_ms INTEGER,
   stream INTEGER NOT NULL DEFAULT 0,
   reason TEXT,
-  ttft_ms INTEGER, rounds INTEGER, task_id TEXT, clean_first_pass INTEGER
+  ttft_ms INTEGER, rounds INTEGER, task_id TEXT, clean_first_pass INTEGER,
+  cached_prompt_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 CREATE INDEX IF NOT EXISTS usage_model ON usage (model, ts);
 CREATE INDEX IF NOT EXISTS usage_agent ON usage (agent, ts);
+";
+
+/// Cloud-side usage metering per task (issue #18). CREATE TABLE IF NOT EXISTS
+/// runs on every open, so existing databases pick the table up as an additive
+/// migration with no version bump, like TASK_TABLE_DDL.
+pub(crate) const CLOUD_USAGE_DDL: &str = "
+CREATE TABLE IF NOT EXISTS cloud_usage (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT 'unknown',
+  task_id TEXT NOT NULL,
+  model TEXT,
+  tag TEXT,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  reason TEXT
+);
+CREATE INDEX IF NOT EXISTS cloud_usage_ts ON cloud_usage (ts);
+CREATE INDEX IF NOT EXISTS cloud_usage_task ON cloud_usage (task_id);
+CREATE INDEX IF NOT EXISTS cloud_usage_agent ON cloud_usage (agent);
 ";
 
 /// Persistent task holds and the FIFO task queue (issue #16). CREATE TABLE IF
@@ -64,14 +86,17 @@ CREATE TABLE IF NOT EXISTS task_queue (
 );
 ";
 
-/// The full schema applied on every open: usage tables plus task holds.
-/// concat! cannot take const identifiers, so the two DDL constants are joined
-/// at runtime instead.
+/// The full schema applied on every open: usage tables, cloud usage, and task
+/// holds. concat! cannot take const identifiers, so the DDL constants are
+/// joined at runtime instead.
 pub(crate) fn schema() -> String {
-    format!("{SCHEMA_BASE}{TASK_TABLE_DDL}")
+    format!("{SCHEMA_BASE}{CLOUD_USAGE_DDL}{TASK_TABLE_DDL}")
 }
 
-const COLUMNS: &str = "ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, queue_ms, latency_ms, stream, reason, ttft_ms, rounds, task_id, clean_first_pass";
+const COLUMNS: &str = "ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, queue_ms, latency_ms, stream, reason, ttft_ms, rounds, task_id, clean_first_pass, cached_prompt_tokens";
+
+const CLOUD_COLUMNS: &str =
+    "ts, agent, task_id, model, tag, tokens_in, tokens_out, cached_tokens, reason";
 
 /// group_by name -> SQL key expression (mirrors usage_db.GROUPS).
 fn group_expr(group_by: &str) -> &'static str {
@@ -106,6 +131,10 @@ pub struct UsageRecord {
     pub rounds: Option<i64>,
     pub task_id: Option<String>,
     pub clean_first_pass: Option<i64>,
+    /// Prompt tokens served from the backend's prompt cache (issue #18):
+    /// OpenAI `prompt_tokens_details.cached_tokens`, `cached_tokens`, or
+    /// llama.cpp `timings.cache_n`. NULL when the backend does not report it.
+    pub cached_prompt_tokens: Option<i64>,
 }
 
 impl Default for UsageRecord {
@@ -130,8 +159,25 @@ impl Default for UsageRecord {
             rounds: None,
             task_id: None,
             clean_first_pass: None,
+            cached_prompt_tokens: None,
         }
     }
+}
+
+/// One row of recorded cloud-side usage per task (issue #18): tokens an agent
+/// spent on a cloud model instead of the local one. Written by the
+/// POST /admin/usage/cloud endpoint and `llm-ask cloud`.
+#[derive(Debug, Clone, Default)]
+pub struct CloudUsageRecord {
+    pub ts: Option<String>,
+    pub agent: Option<String>,
+    pub task_id: Option<String>,
+    pub model: Option<String>,
+    pub tag: Option<String>,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub cached_tokens: i64,
+    pub reason: Option<String>,
 }
 
 /// SQLite-backed usage log. Cheap to clone (an Arc inside).
@@ -227,6 +273,24 @@ impl UsageDb {
         record_successful_local(&conn, record)
     }
 
+    /// Insert one recorded cloud-usage row (issue #18). Returns false on
+    /// failure, never panics, like `append`.
+    pub async fn append_cloud(&self, record: CloudUsageRecord) -> bool {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+            insert_cloud_record(&conn, &record)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Synchronous `append_cloud` for the CLI, which cannot await.
+    pub fn append_cloud_sync(&self, record: &CloudUsageRecord) -> bool {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        insert_cloud_record(&conn, record)
+    }
+
     /// The GET /admin/usage report in the usage_db.report shape. since_epoch is
     /// epoch seconds (UTC) or None; group_by is one of model, agent, tag, day.
     /// ROI rates come from the gateway config defaults.
@@ -297,6 +361,7 @@ impl UsageDb {
                 rounds: row.get(16)?,
                 task_id: row.get(17)?,
                 clean_first_pass: row.get(18)?,
+                cached_prompt_tokens: row.get(19)?,
             })
         })
         .map(|rows| rows.filter_map(Result::ok).collect())
@@ -315,7 +380,7 @@ fn insert_record(conn: &Connection, record: &UsageRecord) -> bool {
         Some(a) if !a.is_empty() => a.to_string(),
         _ => "unknown".to_string(),
     };
-    let placeholders = vec!["?"; 19].join(", ");
+    let placeholders = vec!["?"; 20].join(", ");
     let sql = format!("INSERT INTO usage ({}) VALUES ({})", COLUMNS, placeholders);
     conn.execute(
         &sql,
@@ -339,6 +404,36 @@ fn insert_record(conn: &Connection, record: &UsageRecord) -> bool {
             record.rounds,
             record.task_id.as_deref(),
             record.clean_first_pass,
+            record.cached_prompt_tokens,
+        ],
+    )
+    .is_ok()
+}
+
+/// Insert one cloud-usage row. Errors are swallowed, like `insert_record`.
+fn insert_cloud_record(conn: &Connection, record: &CloudUsageRecord) -> bool {
+    let ts = record.ts.clone().unwrap_or_else(clock::utc_now_iso);
+    let agent = match record.agent.as_deref() {
+        Some(a) if !a.is_empty() => a.to_string(),
+        _ => "unknown".to_string(),
+    };
+    let placeholders = ["?"; 9].join(", ");
+    let sql = format!(
+        "INSERT INTO cloud_usage ({}) VALUES ({})",
+        CLOUD_COLUMNS, placeholders
+    );
+    conn.execute(
+        &sql,
+        params![
+            ts,
+            agent,
+            record.task_id.as_deref(),
+            record.model.as_deref(),
+            record.tag.as_deref(),
+            record.tokens_in,
+            record.tokens_out,
+            record.cached_tokens,
+            record.reason.as_deref(),
         ],
     )
     .is_ok()
@@ -481,11 +576,37 @@ pub struct RoiTotals {
     pub completion: i64,
     pub latency_ms: i64,
     pub warm: i64,
+    /// Prompt tokens served from the backend prompt cache (issue #18).
+    pub cached: i64,
+    /// Recorded cloud-side usage rows (issue #18), for the dashboard's
+    /// "cloud tokens alongside local tokens" figures.
+    pub cloud_requests: i64,
+    pub cloud_tokens_in: i64,
+    pub cloud_tokens_out: i64,
+    pub cloud_cached: i64,
+}
+
+/// Price one span of local work at cloud rates (the shared savings calc,
+/// issue #18): new prompt tokens at the full input rate, cached prompt tokens
+/// at 10% of it (the cache-hit discount), completion tokens at the output
+/// rate. Returns USD.
+pub fn price_local_savings(
+    new_prompt: i64,
+    cached: i64,
+    completion: i64,
+    in_rate: f64,
+    out_rate: f64,
+) -> f64 {
+    (new_prompt as f64 / 1_000_000.0) * in_rate
+        + (cached as f64 / 1_000_000.0) * in_rate * 0.1
+        + (completion as f64 / 1_000_000.0) * out_rate
 }
 
 /// Additive ROI fields shared by GET /admin/usage and `llm-ask usage`.
 /// Rates are USD per 1M tokens. avg_tok_s is 0 without latency data;
 /// warm_hit_pct counts ok local rows whose queue_ms is under 500 (or NULL).
+/// est_cloud_saved_usd prices cached prompt tokens at 10% of the input rate
+/// and is always an estimate (is_estimate: true).
 pub fn roi_fields(t: &RoiTotals, in_rate: f64, out_rate: f64) -> Value {
     let avg_tok_s = if t.latency_ms > 0 {
         t.completion as f64 / (t.latency_ms as f64 / 1000.0)
@@ -497,14 +618,22 @@ pub fn roi_fields(t: &RoiTotals, in_rate: f64, out_rate: f64) -> Value {
     } else {
         0.0
     };
-    let saved =
-        (t.prompt as f64 / 1_000_000.0) * in_rate + (t.completion as f64 / 1_000_000.0) * out_rate;
+    let cached = t.cached.min(t.prompt.max(0));
+    let new_prompt = (t.prompt - cached).max(0);
+    let saved = price_local_savings(new_prompt, cached, t.completion, in_rate, out_rate);
     json!({
         "prompt_tokens": t.prompt,
         "completion_tokens": t.completion,
+        "new_prompt_tokens": new_prompt,
+        "cached_prompt_tokens": cached,
         "avg_tok_s": round2(avg_tok_s),
         "warm_hit_pct": round1(warm_hit_pct),
         "est_cloud_saved_usd": round4(saved),
+        "is_estimate": true,
+        "cloud_requests": t.cloud_requests,
+        "cloud_tokens_in": t.cloud_tokens_in,
+        "cloud_tokens_out": t.cloud_tokens_out,
+        "cloud_cached_tokens": t.cloud_cached,
     })
 }
 
@@ -516,7 +645,7 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn round4(v: f64) -> f64 {
+pub(crate) fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
@@ -598,11 +727,12 @@ fn build_report(
     let roi_sql = format!(
         "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), \
          COALESCE(SUM(latency_ms), 0), \
-         COALESCE(SUM(CASE WHEN queue_ms < 500 THEN 1 ELSE 0 END), 0) \
+         COALESCE(SUM(CASE WHEN queue_ms < 500 THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(cached_prompt_tokens), 0) \
          FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){}",
         where_sql
     );
-    let roi = conn
+    let mut roi = conn
         .query_row(&roi_sql, rusqlite::params_from_iter(args.iter()), |row| {
             Ok(RoiTotals {
                 ok: row.get(0)?,
@@ -610,9 +740,30 @@ fn build_report(
                 completion: row.get(2)?,
                 latency_ms: row.get(3)?,
                 warm: row.get(4)?,
+                cached: row.get(5)?,
+                ..Default::default()
             })
         })
         .unwrap_or_default();
+    roi.cached = roi.cached.min(roi.prompt.max(0));
+    let cloud_sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), \
+         COALESCE(SUM(cached_tokens), 0) FROM cloud_usage WHERE 1=1{}",
+        where_sql
+    );
+    if let Ok(row) = conn.query_row(&cloud_sql, rusqlite::params_from_iter(args.iter()), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    }) {
+        roi.cloud_requests = row.0;
+        roi.cloud_tokens_in = row.1;
+        roi.cloud_tokens_out = row.2;
+        roi.cloud_cached = row.3;
+    }
 
     let total = local + skipped;
     let mut report = json!({
@@ -718,7 +869,7 @@ fn import_jsonl(conn: &Connection, state_dir: &Path) {
         }
         rows.push(record);
     }
-    let placeholders = vec!["?"; 19].join(", ");
+    let placeholders = vec!["?"; 20].join(", ");
     let sql = format!("INSERT INTO usage ({}) VALUES ({})", COLUMNS, placeholders);
     for record in &rows {
         let ts = record.ts.clone().unwrap_or_default();
@@ -753,6 +904,7 @@ fn import_jsonl(conn: &Connection, state_dir: &Path) {
                 record.rounds,
                 record.task_id.as_deref(),
                 record.clean_first_pass,
+                record.cached_prompt_tokens,
             ],
         );
     }
@@ -1100,6 +1252,85 @@ mod tests {
             assert!(cols.iter().any(|c| c == col), "missing column {col}");
         }
         drop(conn);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn cached_prompt_tokens_split_and_discount_pricing() {
+        let state = temp_state("cached");
+        let db = UsageDb::new(&state).unwrap();
+        // 2000 prompt tokens, 1000 of them cache hits, 1000 completion tokens.
+        db.append(UsageRecord {
+            kind: "local".into(),
+            model: Some("alpha".into()),
+            outcome: Some("ok".into()),
+            prompt_tokens: Some(2000),
+            completion_tokens: Some(1000),
+            cached_prompt_tokens: Some(1000),
+            ..Default::default()
+        })
+        .await;
+        let report = db.report_with_rates(None, "model", 3.0, 15.0).await;
+        assert_eq!(report["prompt_tokens"], 2000);
+        assert_eq!(report["new_prompt_tokens"], 1000);
+        assert_eq!(report["cached_prompt_tokens"], 1000);
+        assert_eq!(report["is_estimate"], true);
+        // (1000/1e6)*3 + (1000/1e6)*3*0.1 + (1000/1e6)*15
+        // = 0.003 + 0.0003 + 0.015 = 0.0183 (exact under round4)
+        assert!((report["est_cloud_saved_usd"].as_f64().unwrap() - 0.0183).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn cached_tokens_above_prompt_total_are_clamped() {
+        let totals = RoiTotals {
+            ok: 1,
+            prompt: 10,
+            cached: 99,
+            ..Default::default()
+        };
+        let fields = roi_fields(&totals, 3.0, 15.0);
+        assert_eq!(fields["cached_prompt_tokens"], 10);
+        assert_eq!(fields["new_prompt_tokens"], 0);
+    }
+
+    #[tokio::test]
+    async fn cloud_usage_rows_aggregate_into_report() {
+        let state = temp_state("cloud");
+        let db = UsageDb::new(&state).unwrap();
+        // Empty cloud_usage: the aggregate keys exist and are zero.
+        let report = db.report(None, "model").await;
+        assert_eq!(report["cloud_requests"], 0);
+        assert_eq!(report["cloud_tokens_in"], 0);
+        assert_eq!(report["cloud_tokens_out"], 0);
+        assert_eq!(report["cloud_cached_tokens"], 0);
+
+        db.append_cloud(CloudUsageRecord {
+            agent: Some("tester".into()),
+            task_id: Some("task-a".into()),
+            model: Some("cloud-model".into()),
+            tokens_in: 1200,
+            tokens_out: 300,
+            cached_tokens: 200,
+            reason: Some("current-facts".into()),
+            ..Default::default()
+        })
+        .await;
+        db.append_cloud(CloudUsageRecord {
+            agent: Some("tester".into()),
+            task_id: Some("task-b".into()),
+            tokens_in: 800,
+            tokens_out: 100,
+            ..Default::default()
+        })
+        .await;
+        let report = db.report(None, "model").await;
+        assert_eq!(report["cloud_requests"], 2);
+        assert_eq!(report["cloud_tokens_in"], 2000);
+        assert_eq!(report["cloud_tokens_out"], 400);
+        assert_eq!(report["cloud_cached_tokens"], 200);
+        // Local ROI is untouched by cloud rows.
+        assert_eq!(report["est_cloud_saved_usd"].as_f64().unwrap(), 0.0);
         let _ = std::fs::remove_dir_all(&state);
     }
 }

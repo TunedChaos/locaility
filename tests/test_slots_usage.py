@@ -78,6 +78,29 @@ class UsageDbTest(unittest.TestCase):
         self.assertEqual(rep["groups"][0]["key"], "a")
         self.assertEqual(len(usage_db.rows()), 3)
 
+    def test_record_cloud_and_savings(self):
+        # issue #18: cached prompt tokens split from the prompt total, the
+        # shared savings calc prices cached tokens at 10% of the input rate,
+        # and recorded cloud usage shows up alongside local tokens.
+        usage_db.record({"kind": "local", "agent": "a", "model": "m", "outcome": "ok",
+                         "prompt_tokens": 2000, "cached_prompt_tokens": 1000,
+                         "completion_tokens": 1000, "latency_ms": 500})
+        self.assertTrue(usage_db.record_cloud({"agent": "cloud", "task_id": "t1",
+                                               "tokens_in": 3000, "tokens_out": 700,
+                                               "cached_tokens": 9000}))
+        rep = usage_db.report(group_by="model")
+        self.assertEqual(rep["prompt_tokens"], 2000)
+        self.assertEqual(rep["new_prompt_tokens"], 1000)
+        self.assertEqual(rep["cached_prompt_tokens"], 1000)
+        # (1000*3.0 + 1000*3.0*0.1 + 1000*15.0) / 1e6, rounded to 4 places.
+        self.assertEqual(rep["est_cloud_saved_usd"], 0.0183)
+        self.assertTrue(rep["is_estimate"])
+        self.assertEqual(rep["cloud_requests"], 1)
+        self.assertEqual(rep["cloud_tokens_in"], 3000)
+        self.assertEqual(rep["cloud_tokens_out"], 700)
+        # record_cloud clamps cached tokens to tokens_in.
+        self.assertEqual(rep["cloud_cached_tokens"], 3000)
+
     def test_imports_old_jsonl_once(self):
         with open(os.path.join(self.tmp, "usage.jsonl"), "w") as f:
             f.write(json.dumps({"ts": "2026-01-01T10:00:00-05:00", "agent": "llm-ask", "local": True,

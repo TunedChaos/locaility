@@ -1,5 +1,6 @@
 """Dashboard history: additive migration and /admin/history on the Rust gateway and the Python backup."""
 
+import datetime
 import json
 import os
 import shutil
@@ -47,11 +48,55 @@ class MigrationTests(unittest.TestCase):
             pyhistory.migrate(conn)
             pyhistory.migrate(conn)
             cols = [r[1] for r in conn.execute("PRAGMA table_info(usage)")]
-            for c in ("ttft_ms", "rounds", "task_id", "clean_first_pass"):
+            for c in ("ttft_ms", "rounds", "task_id", "clean_first_pass", "cached_prompt_tokens"):
                 self.assertIn(c, cols)
+            # cloud_usage is additive (issue #18): no schema version bump.
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cloud_usage'"
+                ).fetchone()[0],
+                1,
+            )
             self.assertEqual(conn.execute("SELECT version FROM schema_version").fetchall(), [(2,)])
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM usage").fetchone()[0], 1)
             conn.close()
+
+    def test_python_build_savings_shared_calc(self):
+        # issue #18 parity with the Rust savings_use_shared_calc test: cached
+        # prompt tokens split from the prompt total, priced at 10% of the input
+        # rate, with recorded cloud usage merged into the savings block.
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (1);"
+            "CREATE TABLE usage (id INTEGER PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL, model TEXT,"
+            " prompt_tokens INTEGER, completion_tokens INTEGER, cached_prompt_tokens INTEGER,"
+            " queue_ms INTEGER, latency_ms INTEGER);"
+        )
+        pyhistory.migrate(conn)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        # One ok local row: 2000 prompt (1000 cached), 1000 completion.
+        conn.execute(
+            "INSERT INTO usage (ts, kind, prompt_tokens, completion_tokens, cached_prompt_tokens)"
+            " VALUES (?, 'local', 2000, 1000, 1000)",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO cloud_usage (ts, agent, task_id, tokens_in, tokens_out, cached_tokens)"
+            " VALUES (?, 'tester', 'task-a', 1200, 300, 200)",
+            (now,),
+        )
+        conn.commit()
+        s = pyhistory.build(conn, "30d", (3.0, 15.0))["savings"]
+        self.assertEqual(s["new_prompt_tokens"], 1000)
+        self.assertEqual(s["cached_prompt_tokens"], 1000)
+        # (1000/1e6)*3 + (1000/1e6)*3*0.1 + (1000/1e6)*15 = 0.0183
+        self.assertEqual(s["est_cloud_saved_usd"], 0.0183)
+        self.assertTrue(s["is_estimate"])
+        self.assertEqual(s["cloud_requests"], 1)
+        self.assertEqual(s["cloud_tokens_in"], 1200)
+        self.assertEqual(s["cloud_tokens_out"], 300)
+        self.assertEqual(s["cloud_cached_tokens"], 200)
+        conn.close()
 
     def test_python_build_ranges_bounded_and_unknown_rejected(self):
         conn = sqlite3.connect(":memory:")

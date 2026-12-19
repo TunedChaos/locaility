@@ -747,11 +747,36 @@ impl Drop for StreamFinalizer {
     }
 }
 
-/// Copy prompt and completion token counts from a parsed "usage" object.
+/// Copy prompt and completion token counts from a parsed reply, plus the
+/// cached prompt token count when the backend reports it (issue #18): OpenAI
+/// `usage.prompt_tokens_details.cached_tokens`, `usage.cached_tokens`, or
+/// llama.cpp `timings.cache_n`. Cached counts are clamped to the prompt total.
 pub(crate) fn take_usage(obj: &Value, record: &mut UsageRecord) {
     if let Some(usage) = obj.get("usage").and_then(Value::as_object) {
         record.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_i64);
         record.completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64);
+        record.cached_prompt_tokens = usage
+            .get("prompt_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_i64)
+            .or_else(|| usage.get("cached_tokens").and_then(Value::as_i64));
+    }
+    if record.cached_prompt_tokens.is_none() {
+        record.cached_prompt_tokens = obj
+            .get("timings")
+            .and_then(Value::as_object)
+            .and_then(|t| t.get("cache_n"))
+            .and_then(Value::as_i64);
+    }
+    if let Some(cached) = record.cached_prompt_tokens {
+        // Negative cache_n means "no cache" in llama.cpp; clamp below the
+        // prompt total so a bogus count can never inflate the savings.
+        let cached = cached.max(0);
+        record.cached_prompt_tokens = Some(match record.prompt_tokens {
+            Some(prompt) => cached.min(prompt),
+            None => cached,
+        });
     }
 }
 
@@ -802,9 +827,14 @@ fn scan_usage_line(line: &[u8], record: &mut UsageRecord, started: Instant) {
     }
 }
 
-/// Absorb the "usage" object of a buffered (non-stream) reply.
+/// Absorb the "usage" object (or llama.cpp "timings") of a buffered
+/// (non-stream) reply.
 pub(crate) fn absorb_usage(payload: &[u8], record: &mut UsageRecord) {
-    if !payload.windows(7).any(|w| w == b"\"usage\"") {
+    // llama.cpp reports cache hits in "timings" even without a "usage" object,
+    // so both markers have to open the parse.
+    if !payload.windows(7).any(|w| w == b"\"usage\"")
+        && !payload.windows(9).any(|w| w == b"\"timings\"")
+    {
         return;
     }
     if let Ok(obj) = serde_json::from_slice::<Value>(payload) {
@@ -915,6 +945,46 @@ mod tests {
         );
         assert_eq!(rec.prompt_tokens, Some(7));
         assert_eq!(rec.completion_tokens, Some(1));
+        assert_eq!(rec.cached_prompt_tokens, None);
+    }
+
+    #[test]
+    fn absorbs_cached_tokens_from_usage_and_timings() {
+        // OpenAI-style prompt_tokens_details.cached_tokens.
+        let mut rec = UsageRecord::default();
+        absorb_usage(
+            br#"{"usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                           "prompt_tokens_details": {"cached_tokens": 40}}}"#,
+            &mut rec,
+        );
+        assert_eq!(rec.prompt_tokens, Some(100));
+        assert_eq!(rec.cached_prompt_tokens, Some(40));
+        // Flat usage.cached_tokens.
+        let mut rec = UsageRecord::default();
+        absorb_usage(
+            br#"{"usage": {"prompt_tokens": 10, "cached_tokens": 3}}"#,
+            &mut rec,
+        );
+        assert_eq!(rec.cached_prompt_tokens, Some(3));
+        // llama.cpp timings.cache_n, with no usage object at all.
+        let mut rec = UsageRecord::default();
+        absorb_usage(
+            br#"{"timings": {"prompt_n": 100, "cached_n": 0, "cache_n": 60}}"#,
+            &mut rec,
+        );
+        assert_eq!(rec.cached_prompt_tokens, Some(60));
+        assert_eq!(rec.prompt_tokens, None);
+        // A negative cache_n (llama.cpp "no cache") records as zero cached.
+        let mut rec = UsageRecord::default();
+        absorb_usage(br#"{"timings": {"cache_n": -1}}"#, &mut rec);
+        assert_eq!(rec.cached_prompt_tokens, Some(0));
+        // Cached counts above the prompt total clamp down.
+        let mut rec = UsageRecord::default();
+        absorb_usage(
+            br#"{"usage": {"prompt_tokens": 5, "prompt_tokens_details": {"cached_tokens": 99}}}"#,
+            &mut rec,
+        );
+        assert_eq!(rec.cached_prompt_tokens, Some(5));
     }
 
     #[test]

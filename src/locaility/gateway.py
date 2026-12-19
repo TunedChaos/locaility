@@ -36,7 +36,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -276,6 +276,11 @@ class UsageLog:
 
     def append(self, record):
         self._db.record(record, conn=self._conn)
+
+    def append_cloud(self, record):
+        """Record one cloud-side usage row (issue #18). Mirrors the Rust
+        gateway's UsageDb::append_cloud."""
+        self._db.record_cloud(record, conn=self._conn)
 
     def append_record(self, record):
         """Full recording path: successful local generations also get task
@@ -951,7 +956,55 @@ class TaskReaper(threading.Thread):
 # ---------------------------------------------------------------------------
 
 FORWARD_TIMEOUT_S = 3600.0
-_USAGE_CHUNK_RE = re.compile(rb'"usage"\s*:')
+# llama.cpp reports cache hits in "timings" even without a "usage" object,
+# so both markers have to open the parse (issue #18).
+_USAGE_CHUNK_RE = re.compile(rb'"(usage|timings)"\s*:')
+
+
+def _take_usage(obj, record):
+    """Copy prompt and completion token counts from a parsed reply, plus the
+    cached prompt token count when the backend reports it (issue #18): OpenAI
+    ``usage.prompt_tokens_details.cached_tokens``, ``usage.cached_tokens``, or
+    llama.cpp ``timings.cache_n``. Cached counts are clamped to the prompt
+    total. Mirrors gateway/src/proxy.rs take_usage."""
+    if not isinstance(obj, dict):
+        return
+    usage = obj.get("usage")
+    if isinstance(usage, dict):
+        record["prompt_tokens"] = usage.get("prompt_tokens")
+        record["completion_tokens"] = usage.get("completion_tokens")
+        details = usage.get("prompt_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if cached is None:
+            cached = usage.get("cached_tokens")
+        if cached is not None:
+            record["cached_prompt_tokens"] = cached
+    if record.get("cached_prompt_tokens") is None:
+        timings = obj.get("timings")
+        if isinstance(timings, dict):
+            record["cached_prompt_tokens"] = timings.get("cache_n")
+    cached = record.get("cached_prompt_tokens")
+    if cached is not None:
+        # Negative cache_n means "no cache" in llama.cpp; clamp below the
+        # prompt total so a bogus count can never inflate the savings.
+        cached = max(int(cached), 0)
+        prompt = record.get("prompt_tokens")
+        record["cached_prompt_tokens"] = min(cached, prompt) if prompt is not None else cached
+
+
+def _int_field(body, key):
+    """Parse a non-negative integer field; whole-number floats are accepted
+    too. Mirrors gateway/src/admin.rs int_field. Returns None when absent,
+    negative, or not a whole number."""
+    v = body.get(key)
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v >= 0 else None
+    if isinstance(v, float) and v.is_integer():
+        n = int(v)
+        return n if n >= 0 else None
+    return None
 _HOP_BY_HOP = ("connection", "transfer-encoding", "keep-alive", "proxy-connection",
                "upgrade", "te", "trailer")
 
@@ -1203,6 +1256,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif path == "/admin/usage/skip":
                 if self._admin_authorized():
                     self._usage_skip()
+            elif path == "/admin/usage/cloud":
+                if self._admin_authorized():
+                    self._usage_cloud()
             elif path == "/admin/reload":
                 if self._admin_authorized():
                     self._send_json(200, self.server.reload())
@@ -1276,6 +1332,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "status": None,
             "prompt_tokens": None,
             "completion_tokens": None,
+            "cached_prompt_tokens": None,
             "queue_ms": None,
             "latency_ms": None,
             "stream": stream,
@@ -1440,6 +1497,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "status": None,
             "prompt_tokens": None,
             "completion_tokens": None,
+            "cached_prompt_tokens": None,
             "queue_ms": None,
             "latency_ms": None,
             "stream": stream,
@@ -1643,10 +1701,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if record.get("ttft_ms") is None and isinstance(obj, dict) \
                 and protocols.chunk_has_content(obj):
             record["ttft_ms"] = int((time.monotonic() - started) * 1000)
-        usage = obj.get("usage") if isinstance(obj, dict) else None
-        if isinstance(usage, dict):
-            record["prompt_tokens"] = usage.get("prompt_tokens")
-            record["completion_tokens"] = usage.get("completion_tokens")
+        _take_usage(obj, record)
 
     def _absorb_usage(self, payload, record):
         if not _USAGE_CHUNK_RE.search(payload):
@@ -1655,10 +1710,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             obj = json.loads(payload.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return
-        usage = obj.get("usage") if isinstance(obj, dict) else None
-        if isinstance(usage, dict):
-            record["prompt_tokens"] = usage.get("prompt_tokens")
-            record["completion_tokens"] = usage.get("completion_tokens")
+        _take_usage(obj, record)
 
     # -- admin endpoints ------------------------------------------------------
 
@@ -1787,6 +1839,37 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "reason": reason,
         }
         self.server.usage.append(record)
+        self._send_json(201, {"recorded": record})
+
+    def _usage_cloud(self):
+        """POST /admin/usage/cloud (issue #18): record cloud-side token usage
+        for one task, so the dashboard can show recorded cloud tokens alongside
+        local ones. Body: {agent?, task_id, tokens_in, tokens_out,
+        cached_tokens?, model?, tag?, reason?}. Mirrors gateway/src/admin.rs
+        usage_cloud."""
+        _, body = self._read_json()
+        task_id = body.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise InvalidRequest('body has no "task_id"')
+        tokens_in = _int_field(body, "tokens_in")
+        tokens_out = _int_field(body, "tokens_out")
+        if tokens_in is None or tokens_out is None:
+            raise InvalidRequest('body has no "tokens_in"/"tokens_out"')
+        # Cached tokens are a subset of the input tokens; clamp to keep rows honest.
+        cached = (_int_field(body, "cached_tokens") or 0)
+        cached = min(cached, tokens_in)
+        record = {
+            "ts": utc_now_iso(),
+            "agent": body.get("agent") or "unknown",
+            "task_id": task_id,
+            "model": body.get("model"),
+            "tag": body.get("tag"),
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "cached_tokens": cached,
+            "reason": body.get("reason"),
+        }
+        self.server.usage.append_cloud(record)
         self._send_json(201, {"recorded": record})
 
 

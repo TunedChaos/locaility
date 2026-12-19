@@ -1,11 +1,11 @@
 // gateway/src/cli_usage.rs
-//! Native Rust `llm-ask skip` and `llm-ask usage` subcommands.
+//! Native Rust `llm-ask skip`, `llm-ask cloud`, and `llm-ask usage` subcommands.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::clock;
-use crate::usage::{UsageDb, UsageRecord};
+use crate::usage::{CloudUsageRecord, UsageDb, UsageRecord};
 
 const SKIP_REASONS: &[&str] = &[
     "trivial",
@@ -96,6 +96,100 @@ pub fn cmd_skip(argv: &[String], db: &UsageDb) -> i32 {
     0
 }
 
+/// Parse a non-negative integer argument value.
+fn parse_count(v: Option<String>) -> Option<i64> {
+    v.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n >= 0)
+}
+
+/// `llm-ask cloud` (issue #18): record cloud-side token usage for one task.
+/// Mirrors the gateway's POST /admin/usage/cloud endpoint; writes straight to
+/// the local usage database, like `llm-ask skip`.
+pub fn cmd_cloud(argv: &[String], db: &UsageDb) -> i32 {
+    let mut agent = "unknown".to_string();
+    let mut task_id: Option<String> = None;
+    let mut tokens_in: Option<i64> = None;
+    let mut tokens_out: Option<i64> = None;
+    let mut cached: i64 = 0;
+    let mut model: Option<String> = None;
+    let mut tag: Option<String> = None;
+    let mut reason: Option<String> = None;
+    let mut i = 0;
+    while i < argv.len() {
+        let (key, inline) = match argv[i].split_once('=') {
+            Some((k, v)) => (k, Some(v.to_string())),
+            None => (argv[i].as_str(), None),
+        };
+        let mut take = || -> Option<String> {
+            if let Some(v) = inline.clone() {
+                return Some(v);
+            }
+            if i + 1 < argv.len() {
+                i += 1;
+                return Some(argv[i].clone());
+            }
+            None
+        };
+        match key {
+            "--agent" => {
+                if let Some(v) = take().filter(|s| !s.is_empty()) {
+                    agent = v;
+                }
+            }
+            "--task-id" => {
+                if let Some(v) = take().filter(|s| !s.is_empty()) {
+                    task_id = Some(v);
+                }
+            }
+            "--tokens-in" => tokens_in = parse_count(take()),
+            "--tokens-out" => tokens_out = parse_count(take()),
+            "--cached" => {
+                if let Some(v) = parse_count(take()) {
+                    cached = v;
+                }
+            }
+            "--model" => {
+                if let Some(v) = take().filter(|s| !s.is_empty()) {
+                    model = Some(v);
+                }
+            }
+            "--tag" => {
+                if let Some(v) = take().filter(|s| !s.is_empty()) {
+                    tag = Some(v);
+                }
+            }
+            "--reason" => {
+                if let Some(v) = take().filter(|s| !s.is_empty()) {
+                    reason = Some(v);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (Some(task_id), Some(tokens_in), Some(tokens_out)) = (task_id, tokens_in, tokens_out)
+    else {
+        eprintln!("llm-ask cloud: --task-id, --tokens-in and --tokens-out are required");
+        return 2;
+    };
+    let rec = CloudUsageRecord {
+        ts: Some(clock::utc_now_iso()),
+        agent: Some(agent),
+        task_id: Some(task_id),
+        model,
+        tag,
+        tokens_in,
+        tokens_out,
+        // Cached tokens are a subset of the input tokens; clamp to keep rows honest.
+        cached_tokens: cached.min(tokens_in),
+        reason,
+    };
+    if !db.append_cloud_sync(&rec) {
+        eprintln!("llm-ask cloud: could not record cloud usage");
+        return 1;
+    }
+    0
+}
+
 fn print_table(head: &[&str], rows: Vec<Vec<String>>) {
     let mut all = vec![head.iter().map(|s| (*s).to_string()).collect::<Vec<_>>()];
     all.extend(rows);
@@ -159,6 +253,7 @@ fn summarize_rows(rows: &[UsageRecord]) -> UsageSummary {
             roi.prompt += pt;
             roi.completion += ct;
             roi.latency_ms += latency;
+            roi.cached += r.cached_prompt_tokens.unwrap_or(0);
             if r.queue_ms.is_some_and(|q| q < 500) {
                 roi.warm += 1;
             }

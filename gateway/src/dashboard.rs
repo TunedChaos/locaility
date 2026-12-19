@@ -348,13 +348,19 @@ function renderUsage(u) {
     return;
   }
   const ratio = (num(u.local_ratio, 0) * 100).toFixed(1);
+  // Savings are always an estimate (issue #18): label them as such and show
+  // the cached vs new prompt token split plus any recorded cloud-side usage.
+  const est = u.is_estimate ? " (estimate)" : "";
   setHTMLIfChanged($("usage"),
     stat(num(u.local_requests, 0), "local requests") +
     stat(num(u.skipped, 0), "skipped") +
     stat(ratio + "%", "local share") +
     stat(num(u.avg_tok_s, 0).toFixed(1), "avg tok/s") +
     stat(num(u.warm_hit_pct, 0).toFixed(0) + "%", "warm hit") +
-    stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "cloud saved"));
+    stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "est. cloud saved" + est) +
+    stat(fmtNum(num(u.new_prompt_tokens, 0)) + " new / " + fmtNum(num(u.cached_prompt_tokens, 0)) + " cached", "prompt tokens") +
+    stat(fmtNum(num(u.cloud_tokens_in, 0) + num(u.cloud_tokens_out, 0)), "recorded cloud tokens") +
+    stat(num(u.cloud_requests, 0), "cloud requests"));
 }
 
 function renderSlots(s, reserve) {
@@ -996,10 +1002,18 @@ function renderHistory(h) {
       { color: COLORS[0], values: r.ram_used_gib },
       { color: COLORS[3], values: r.vram_used_gib },
     ], [{ value: r.ram_reserve_gib, total: r.ram_total_gib, color: COLORS[4] }]);
-    const saved = h.savings.cloud_tokens_avoided || 0;
+    // Shared savings fields from the backend (issue #18); fall back to the
+    // naive average-rate calc for older payloads that lack them.
+    const sv = h.savings || {};
+    const saved = sv.cloud_tokens_avoided || 0;
     const rates = h.rates || {};
-    const usd = saved * ((rates.input_usd_per_1m || 0) + (rates.output_usd_per_1m || 0)) / 2 / 1e6;
-    setHTMLIfChanged($("ch-savings"), '<div class="stat">' + stat(fmtNum(saved), "cloud tokens avoided") + stat("$" + usd.toFixed(4), "est. cost avoided") + "</div>");
+    const usd = sv.est_cloud_saved_usd !== undefined && sv.est_cloud_saved_usd !== null
+      ? sv.est_cloud_saved_usd
+      : saved * ((rates.input_usd_per_1m || 0) + (rates.output_usd_per_1m || 0)) / 2 / 1e6;
+    const est = sv.is_estimate ? " (estimate)" : "";
+    setHTMLIfChanged($("ch-savings"), '<div class="stat">' + stat(fmtNum(saved), "cloud tokens avoided") + stat("$" + usd.toFixed(4), "est. cost avoided" + est) +
+      stat(fmtNum(num(sv.new_prompt_tokens, 0)) + " new / " + fmtNum(num(sv.cached_prompt_tokens, 0)) + " cached", "prompt tokens") +
+      stat(fmtNum(num(sv.cloud_tokens_in, 0) + num(sv.cloud_tokens_out, 0)), "recorded cloud tokens") + "</div>");
   }
   const ef = h.effort || {};
   if (!ef.tasks) emptyChart("ch-effort", "not enough data yet (no task effort recorded)");

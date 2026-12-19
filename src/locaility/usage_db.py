@@ -65,16 +65,40 @@ CREATE TABLE IF NOT EXISTS usage (
   stream INTEGER NOT NULL DEFAULT 0,
   reason TEXT,
   ttft_ms INTEGER, rounds INTEGER, task_id TEXT,
-  clean_first_pass INTEGER
+  clean_first_pass INTEGER,
+  cached_prompt_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 CREATE INDEX IF NOT EXISTS usage_model ON usage (model, ts);
 CREATE INDEX IF NOT EXISTS usage_agent ON usage (agent, ts);
 """
 
+# Cloud-side usage per task (issue #18), recorded via llm-ask cloud or
+# POST /admin/usage/cloud. Additive: also applied by history.migrate().
+CLOUD_USAGE_DDL = """
+CREATE TABLE IF NOT EXISTS cloud_usage (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT 'unknown',
+  task_id TEXT NOT NULL,
+  model TEXT, tag TEXT,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  reason TEXT
+);
+CREATE INDEX IF NOT EXISTS cloud_usage_ts ON cloud_usage (ts);
+CREATE INDEX IF NOT EXISTS cloud_usage_task ON cloud_usage (task_id);
+CREATE INDEX IF NOT EXISTS cloud_usage_agent ON cloud_usage (agent);
+"""
+
+SCHEMA = SCHEMA + CLOUD_USAGE_DDL
+
 COLUMNS = ("ts", "kind", "agent", "tag", "model", "slot", "endpoint", "status", "outcome", "prompt_tokens",
            "completion_tokens", "queue_ms", "latency_ms", "stream", "reason",
-           "ttft_ms", "rounds", "task_id", "clean_first_pass")
+           "ttft_ms", "rounds", "task_id", "clean_first_pass", "cached_prompt_tokens")
+CLOUD_COLUMNS = ("ts", "agent", "task_id", "model", "tag", "tokens_in",
+                 "tokens_out", "cached_tokens", "reason")
 GROUPS = {"model": "model", "agent": "agent", "tag": "COALESCE(tag, '(none)')", "day": "substr(ts, 1, 10)"}
 
 # Reentrant: record_successful_local holds it across the count/insert/effort
@@ -162,6 +186,38 @@ def record(row, conn=None, state_dir=None):
     try:
         conn = conn or connect(state_dir)
         _insert(conn, [row])
+        return True
+    except (sqlite3.Error, OSError):
+        return False
+    finally:
+        if own and conn is not None:
+            conn.close()
+
+
+def record_cloud(row, conn=None, state_dir=None):
+    """Insert one cloud-side usage row (issue #18). Mirrors gateway's
+    UsageDb::append_cloud: fills ts, defaults agent, clamps cached tokens to
+    tokens_in. Never raises; returns True on success."""
+    row = dict(row)
+    row.setdefault("ts", utc_now())
+    row.setdefault("agent", "unknown")
+    if not row.get("agent"):
+        row["agent"] = "unknown"
+    tokens_in = int(row.get("tokens_in") or 0)
+    row["tokens_in"] = tokens_in
+    row["tokens_out"] = int(row.get("tokens_out") or 0)
+    # Cached tokens are a subset of the input tokens; clamp to keep rows honest.
+    row["cached_tokens"] = min(int(row.get("cached_tokens") or 0), tokens_in)
+    own = conn is None
+    try:
+        conn = conn or connect(state_dir)
+        with _lock:
+            conn.execute(
+                "INSERT INTO cloud_usage (%s) VALUES (%s)"
+                % (", ".join(CLOUD_COLUMNS), ", ".join("?" * len(CLOUD_COLUMNS))),
+                tuple(row.get(c) for c in CLOUD_COLUMNS),
+            )
+            conn.commit()
         return True
     except (sqlite3.Error, OSError):
         return False
@@ -293,12 +349,13 @@ def report(since=None, group_by="model", conn=None, state_dir=None):
         _lock.acquire()
         row = conn.execute(
             "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), "
-            "COALESCE(SUM(latency_ms), 0), SUM(CASE WHEN COALESCE(queue_ms, 0) = 0 THEN 1 ELSE 0 END) "
+            "COALESCE(SUM(latency_ms), 0), SUM(CASE WHEN COALESCE(queue_ms, 0) = 0 THEN 1 ELSE 0 END), "
+            "COALESCE(SUM(cached_prompt_tokens), 0) "
             "FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok')" + where,
             args,
         ).fetchone()
-        local, prompt_tokens, completion_tokens, total_latency_ms, warm_hits = (
-            row[0], row[1] or 0, row[2] or 0, row[3] or 0, row[4] or 0
+        local, prompt_tokens, completion_tokens, total_latency_ms, warm_hits, cached_total = (
+            row[0], row[1] or 0, row[2] or 0, row[3] or 0, row[4] or 0, row[5] or 0
         )
         skipped = conn.execute("SELECT COUNT(*) FROM usage WHERE kind = 'skip'" + where, args).fetchone()[0]
         groups = [{"key": k, "requests": n, "prompt_tokens": p or 0, "completion_tokens": c or 0,
@@ -306,11 +363,29 @@ def report(since=None, group_by="model", conn=None, state_dir=None):
                   for k, n, p, c, qm, lm in conn.execute(
                       "SELECT %s, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), AVG(queue_ms), AVG(latency_ms) "
                       "FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok')%s GROUP BY 1 ORDER BY 1" % (key, where), args).fetchall()]
+        # Recorded cloud-side usage in the same range (issue #18).
+        try:
+            crow = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), "
+                "COALESCE(SUM(cached_tokens), 0) FROM cloud_usage WHERE 1=1" + where,
+                args,
+            ).fetchone()
+            cloud_requests, cloud_tokens_in, cloud_tokens_out, cloud_cached = (
+                crow[0], crow[1] or 0, crow[2] or 0, crow[3] or 0
+            )
+        except sqlite3.Error:
+            cloud_requests = cloud_tokens_in = cloud_tokens_out = cloud_cached = 0
         _lock.release()
         total = local + skipped
         avg_tok_s = round((completion_tokens / (total_latency_ms / 1000.0)), 2) if total_latency_ms > 0 else 0.0
         warm_hit_pct = round((100.0 * warm_hits / local), 1) if local > 0 else 0.0
-        est_cloud_saved_usd = round((prompt_tokens * 3.0 + completion_tokens * 15.0) / 1_000_000.0, 4)
+        # One shared savings calc (issue #18): cached prompt tokens priced at
+        # 10% of the input rate, everything else at the full rates.
+        cached = min(cached_total, max(prompt_tokens, 0))
+        new_prompt = max(prompt_tokens - cached, 0)
+        est_cloud_saved_usd = round(
+            (new_prompt * 3.0 + cached * 3.0 * 0.1 + completion_tokens * 15.0) / 1_000_000.0, 4
+        )
         return {
             "local_requests": local,
             "skipped": skipped,
@@ -318,9 +393,16 @@ def report(since=None, group_by="model", conn=None, state_dir=None):
             "local_pct": round(100.0 * local / total, 1) if total else 0.0,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
+            "new_prompt_tokens": new_prompt,
+            "cached_prompt_tokens": cached,
             "avg_tok_s": avg_tok_s,
             "warm_hit_pct": warm_hit_pct,
             "est_cloud_saved_usd": est_cloud_saved_usd,
+            "is_estimate": True,
+            "cloud_requests": cloud_requests,
+            "cloud_tokens_in": cloud_tokens_in,
+            "cloud_tokens_out": cloud_tokens_out,
+            "cloud_cached_tokens": cloud_cached,
             "groups": groups,
         }
     finally:

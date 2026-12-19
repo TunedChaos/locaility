@@ -89,6 +89,17 @@ fn str_field<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// Parse a non-negative integer field; whole-number floats are accepted too.
+fn int_field(body: &Value, key: &str) -> Option<i64> {
+    match body.get(key) {
+        Some(v) => v
+            .as_i64()
+            .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+            .filter(|n| *n >= 0),
+        None => None,
+    }
+}
+
 pub async fn health(State(state): State<AppState>) -> Response {
     let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
     json_response(
@@ -293,6 +304,53 @@ pub async fn usage_skip(
         "model": record.model, "reason": record.reason,
     });
     state.usage.append(record).await;
+    json_response(StatusCode::CREATED, &json!({"recorded": echo}))
+}
+
+/// POST /admin/usage/cloud (issue #18): record cloud-side token usage for one
+/// task, so the dashboard can show recorded cloud tokens alongside local ones.
+/// Body: {agent?, task_id, tokens_in, tokens_out, cached_tokens?, model?, tag?, reason?}.
+pub async fn usage_cloud(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    require_admin!(state, headers);
+    let body = match read_json(&body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let Some(task_id) = str_field(&body, "task_id") else {
+        return GatewayError::invalid_request("body has no \"task_id\"").into_response();
+    };
+    let (Some(tokens_in), Some(tokens_out)) = (
+        int_field(&body, "tokens_in"),
+        int_field(&body, "tokens_out"),
+    ) else {
+        return GatewayError::invalid_request("body has no \"tokens_in\"/\"tokens_out\"")
+            .into_response();
+    };
+    // Cached tokens are a subset of the input tokens; clamp to keep rows honest.
+    let cached_tokens = int_field(&body, "cached_tokens")
+        .unwrap_or(0)
+        .min(tokens_in);
+    let record = crate::usage::CloudUsageRecord {
+        ts: Some(clock::utc_now_iso()),
+        agent: Some(str_field(&body, "agent").unwrap_or("unknown").to_string()),
+        task_id: Some(task_id.to_string()),
+        model: str_field(&body, "model").map(str::to_string),
+        tag: str_field(&body, "tag").map(str::to_string),
+        tokens_in,
+        tokens_out,
+        cached_tokens,
+        reason: str_field(&body, "reason").map(str::to_string),
+    };
+    let echo = json!({
+        "ts": record.ts, "agent": record.agent, "task_id": record.task_id,
+        "model": record.model, "tag": record.tag, "tokens_in": tokens_in,
+        "tokens_out": tokens_out, "cached_tokens": cached_tokens, "reason": record.reason,
+    });
+    state.usage.append_cloud(record).await;
     json_response(StatusCode::CREATED, &json!({"recorded": echo}))
 }
 

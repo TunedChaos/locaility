@@ -1,10 +1,13 @@
+// gateway/src/history.rs
 //! Dashboard history: additive schema migration, resource samples, and the
 //! GET /admin/history endpoint that feeds the dashboard graphs.
 //!
 //! Migration (schema_version 1 -> 2), additive only:
-//! - usage gains nullable columns ttft_ms, rounds, task_id and clean_first_pass.
+//! - usage gains nullable columns ttft_ms, rounds, task_id, clean_first_pass
+//!   and cached_prompt_tokens.
 //! - new table resource_samples (one row every 10 s: queue depth, RAM, VRAM, CPU).
 //! - new table effort_events (task rounds and first-pass results, filled by clients later).
+//! - new table cloud_usage (cloud-side usage recorded per task, issue #18).
 //!
 //! Nothing existing is dropped or rewritten, so older binaries keep working.
 
@@ -59,6 +62,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         ("rounds", "INTEGER"),
         ("task_id", "TEXT"),
         ("clean_first_pass", "INTEGER"),
+        ("cached_prompt_tokens", "INTEGER"),
     ] {
         if !has_column(conn, "usage", col) {
             conn.execute(&format!("ALTER TABLE usage ADD COLUMN {col} {ty}"), [])
@@ -87,6 +91,10 @@ CREATE TABLE IF NOT EXISTS effort_events (
 CREATE INDEX IF NOT EXISTS effort_ts ON effort_events (ts);",
     )
     .map_err(|e| format!("migration tables: {e}"))?;
+    // Cloud-side usage metering (issue #18). CREATE TABLE IF NOT EXISTS keeps
+    // this additive and idempotent, like the tables above; no version bump.
+    conn.execute_batch(crate::usage::CLOUD_USAGE_DDL)
+        .map_err(|e| format!("migration cloud_usage: {e}"))?;
     let current: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",
@@ -259,27 +267,34 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
     let mut skip_tok = vec![0i64; n_buckets];
     let mut wait_sum = vec![0i64; n_buckets];
     let mut wait_n = vec![0i64; n_buckets];
+    // Range-level splits for the shared savings calc (issue #18).
+    let (mut local_prompt, mut local_completion, mut local_cached) = (0i64, 0i64, 0i64);
     let mut rows_seen = 0usize;
     if let Ok(mut st) = conn.prepare(
-        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0), queue_ms FROM usage WHERE ts >= ? ORDER BY ts",
+        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(cached_prompt_tokens, 0), queue_ms FROM usage WHERE ts >= ? ORDER BY ts",
     ) {
         if let Ok(rows) = st.query_map(params![start_iso], |r| {
             Ok((
                 r.get::<_, Option<i64>>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
-                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, Option<i64>>(5)?,
             ))
         }) {
-            for (ts, kind, tok, q) in rows.flatten() {
+            for (ts, kind, prompt, completion, cached, q) in rows.flatten() {
                 let Some(i) = ts.and_then(idx) else { continue };
                 rows_seen += 1;
                 if kind == "skip" {
                     skip_req[i] += 1;
-                    skip_tok[i] += tok;
+                    skip_tok[i] += prompt + completion;
                 } else {
                     local_req[i] += 1;
-                    local_tok[i] += tok;
+                    local_tok[i] += prompt + completion;
+                    local_prompt += prompt;
+                    local_completion += completion;
+                    local_cached += cached;
                 }
                 if let Some(q) = q {
                     wait_sum[i] += q;
@@ -288,6 +303,7 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
             }
         }
     }
+    local_cached = local_cached.min(local_prompt.max(0));
 
     // Model performance over the range.
     let mut models = Vec::new();
@@ -384,6 +400,32 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
         .map(|i| start + (i as i64) * bucket)
         .collect();
     let local_total: i64 = local_tok.iter().sum();
+    // Recorded cloud-side usage in this range (issue #18).
+    let (cloud_req, cloud_in, cloud_out, cloud_cached) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), \
+             COALESCE(SUM(cached_tokens), 0) FROM cloud_usage WHERE ts >= ?",
+            params![start_iso],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .unwrap_or((0, 0, 0, 0));
+    // One shared savings calc (issue #18): cached prompt tokens priced at
+    // 10% of the input rate, everything else at the full rates.
+    let new_prompt = (local_prompt - local_cached).max(0);
+    let saved = crate::usage::price_local_savings(
+        new_prompt,
+        local_cached,
+        local_completion,
+        rates.0,
+        rates.1,
+    );
     let reserves = crate::resources::load(&crate::resources::state_dir());
     let ram_reserve = totals.0.map(|t| reserves.ram.gib(t));
     let vram_reserve = totals.1.map(|t| reserves.vram.gib(t));
@@ -419,7 +461,15 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
         },
         "savings": {
             "cloud_tokens_avoided": local_total,
-            "note": "local tokens served instead of a cloud model",
+            "new_prompt_tokens": new_prompt,
+            "cached_prompt_tokens": local_cached,
+            "est_cloud_saved_usd": crate::usage::round4(saved),
+            "is_estimate": true,
+            "cloud_requests": cloud_req,
+            "cloud_tokens_in": cloud_in,
+            "cloud_tokens_out": cloud_out,
+            "cloud_cached_tokens": cloud_cached,
+            "note": "local tokens served instead of a cloud model; est_cloud_saved_usd is an estimate",
         },
         "rates": {"input_usd_per_1m": rates.0, "output_usd_per_1m": rates.1},
     }))
@@ -482,6 +532,15 @@ mod tests {
         migrate(&conn).unwrap();
         migrate(&conn).unwrap();
         assert!(has_column(&conn, "usage", "ttft_ms"));
+        assert!(has_column(&conn, "usage", "cached_prompt_tokens"));
+        let tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cloud_usage'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 1);
         let v: i64 = conn
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
             .unwrap();
@@ -490,6 +549,39 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn savings_use_shared_calc_and_recorded_cloud_usage() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&crate::usage::schema()).unwrap();
+        migrate(&conn).unwrap();
+        // Rows must fall inside the queried range, so use the current time.
+        let now_iso = clock::utc_now_iso();
+        // One ok local row: 2000 prompt (1000 cached), 1000 completion.
+        conn.execute(
+            "INSERT INTO usage (ts, kind, prompt_tokens, completion_tokens, cached_prompt_tokens) \
+             VALUES (?1, 'local', 2000, 1000, 1000)",
+            params![now_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cloud_usage (ts, agent, task_id, tokens_in, tokens_out, cached_tokens) \
+             VALUES (?1, 'tester', 'task-a', 1200, 300, 200)",
+            params![now_iso],
+        )
+        .unwrap();
+        let v = build(&conn, "30d", (3.0, 15.0)).unwrap();
+        let s = &v["savings"];
+        assert_eq!(s["new_prompt_tokens"], 1000);
+        assert_eq!(s["cached_prompt_tokens"], 1000);
+        // (1000/1e6)*3 + (1000/1e6)*3*0.1 + (1000/1e6)*15 = 0.0183
+        assert!((s["est_cloud_saved_usd"].as_f64().unwrap() - 0.0183).abs() < 1e-9);
+        assert_eq!(s["is_estimate"], true);
+        assert_eq!(s["cloud_requests"], 1);
+        assert_eq!(s["cloud_tokens_in"], 1200);
+        assert_eq!(s["cloud_tokens_out"], 300);
+        assert_eq!(s["cloud_cached_tokens"], 200);
     }
 
     #[test]

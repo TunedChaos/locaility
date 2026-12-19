@@ -3,6 +3,7 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PY_CLI = os.path.join(ROOT, "bin", "locaility")
 PY_USE = os.path.join(ROOT, "bin", "llm-use")
+PY_ASK = os.path.join(ROOT, "bin", "llm-ask")
 
 
 def _find_rust_bin():
@@ -106,6 +108,44 @@ class RustParityTests(unittest.TestCase):
         self.assertEqual(u2["status"], "skipped")
         u3 = json.loads(self._run([self.rust, "update-check", "--force", "--json"], rs_state).stdout)
         self.assertEqual(u3["status"], "not-installed")
+
+    def test_llm_ask_cloud_parity(self):
+        # issue #18: `llm-ask cloud` records cloud-side token usage straight to
+        # the local usage database; the Rust binary and the Python CLI must
+        # accept the same flags, enforce the same required ones, and write the
+        # same row.
+        py_state = os.path.join(self.tmp.name, "py_cloud")
+        rs_state = os.path.join(self.tmp.name, "rs_cloud")
+        args = [
+            "cloud", "--agent", "cloud-agent", "--task-id", "task-c1",
+            "--tokens-in", "1500", "--tokens-out", "400", "--cached", "600",
+            "--model", "gpt-x", "--tag", "review", "--reason", "final pass",
+        ]
+        py_r = self._run([sys.executable, PY_ASK] + args, py_state)
+        rs_r = self._run([self.rust, "ask"] + args, rs_state)
+        self.assertEqual(py_r.returncode, 0, py_r.stderr)
+        self.assertEqual(rs_r.returncode, 0, rs_r.stderr)
+
+        # Required flags are enforced identically.
+        py_bad = self._run([sys.executable, PY_ASK, "cloud", "--task-id", "t"], py_state)
+        rs_bad = self._run([self.rust, "ask", "cloud", "--task-id", "t"], rs_state)
+        self.assertEqual(py_bad.returncode, 2)
+        self.assertEqual(rs_bad.returncode, 2)
+
+        def cloud_rows(state):
+            conn = sqlite3.connect(os.path.join(state, "locaility.db"))
+            try:
+                return conn.execute(
+                    "SELECT agent, task_id, model, tag, tokens_in, tokens_out, cached_tokens, reason"
+                    " FROM cloud_usage ORDER BY task_id"
+                ).fetchall()
+            finally:
+                conn.close()
+
+        # Both wrote one row with identical values (ts excluded: it differs).
+        expected = [("cloud-agent", "task-c1", "gpt-x", "review", 1500, 400, 600, "final pass")]
+        self.assertEqual(cloud_rows(py_state), expected)
+        self.assertEqual(cloud_rows(rs_state), expected)
 
     def test_rules_project_lifecycle_and_install_and_pick_parity(self):
         rs_state = os.path.join(self.tmp.name, "rs_inst")

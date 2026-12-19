@@ -35,9 +35,13 @@ def _has_column(conn, table, column):
 
 def migrate(conn):
     for col, typ in (("ttft_ms", "INTEGER"), ("rounds", "INTEGER"), ("task_id", "TEXT"),
-                     ("clean_first_pass", "INTEGER")):
+                     ("clean_first_pass", "INTEGER"), ("cached_prompt_tokens", "INTEGER")):
         if not _has_column(conn, "usage", col):
             conn.execute("ALTER TABLE usage ADD COLUMN %s %s" % (col, typ))
+    # Cloud-side usage table (issue #18): additive, no version bump, same as
+    # the Rust migrate().
+    from locaility import usage_db
+    conn.executescript(usage_db.CLOUD_USAGE_DDL)
     conn.executescript("""
 CREATE TABLE IF NOT EXISTS resource_samples (
   ts INTEGER PRIMARY KEY,
@@ -174,9 +178,12 @@ def build(conn, rng, rates):
     local_req, skip_req = [0] * n, [0] * n
     local_tok, skip_tok = [0] * n, [0] * n
     wait_sum, wait_n = [0] * n, [0] * n
+    # Range-level splits for the shared savings calc (issue #18).
+    local_prompt = local_completion = local_cached = 0
     rows_seen = 0
-    for ts, kind, tok, q in conn.execute(
-            "SELECT ts, kind, COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0), queue_ms"
+    for ts, kind, prompt, completion, cached, q in conn.execute(
+            "SELECT ts, kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0),"
+            " COALESCE(cached_prompt_tokens, 0), queue_ms"
             " FROM usage WHERE ts >= ? ORDER BY ts", (_iso(start),)):
         i = idx(_epoch(ts))
         if i is None:
@@ -184,13 +191,17 @@ def build(conn, rng, rates):
         rows_seen += 1
         if kind == "skip":
             skip_req[i] += 1
-            skip_tok[i] += tok
+            skip_tok[i] += prompt + completion
         else:
             local_req[i] += 1
-            local_tok[i] += tok
+            local_tok[i] += prompt + completion
+            local_prompt += prompt
+            local_completion += completion
+            local_cached += cached
         if q is not None:
             wait_sum[i] += q
             wait_n[i] += 1
+    local_cached = min(local_cached, max(local_prompt, 0))
 
     models = []
     for model, reqs, comp, lat, ttft in conn.execute(
@@ -232,6 +243,19 @@ def build(conn, rng, rates):
     def avg(v):
         return _round2(sum(v) / len(v)) if v else None
 
+    # Recorded cloud-side usage in this range (issue #18).
+    try:
+        cloud_req, cloud_in, cloud_out, cloud_cached = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0),"
+            " COALESCE(SUM(cached_tokens), 0) FROM cloud_usage WHERE ts >= ?",
+            (_iso(start),)).fetchone()
+    except Exception:
+        cloud_req = cloud_in = cloud_out = cloud_cached = 0
+    # One shared savings calc (issue #18): cached prompt tokens priced at
+    # 10% of the input rate, everything else at the full rates.
+    new_prompt = max(local_prompt - local_cached, 0)
+    saved = (new_prompt * rates[0] + local_cached * rates[0] * 0.1
+             + local_completion * rates[1]) / 1_000_000.0
     res = resources.load()
     return {
         "range": rng, "bucket_s": bucket, "start": start, "end": end,
@@ -250,6 +274,14 @@ def build(conn, rng, rates):
                       "vram_reserve_gib": _round2(resources.reserve_gib(res["vram"], vram_total)) if vram_total else None,
                       "preset": res["preset"]},
         "savings": {"cloud_tokens_avoided": sum(local_tok),
-                    "note": "local tokens served instead of a cloud model"},
+                    "new_prompt_tokens": new_prompt,
+                    "cached_prompt_tokens": local_cached,
+                    "est_cloud_saved_usd": round(saved, 4),
+                    "is_estimate": True,
+                    "cloud_requests": cloud_req,
+                    "cloud_tokens_in": cloud_in,
+                    "cloud_tokens_out": cloud_out,
+                    "cloud_cached_tokens": cloud_cached,
+                    "note": "local tokens served instead of a cloud model; est_cloud_saved_usd is an estimate"},
         "rates": {"input_usd_per_1m": rates[0], "output_usd_per_1m": rates[1]},
     }

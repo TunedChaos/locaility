@@ -143,6 +143,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
         .route("/admin/usage/skip", post(admin::usage_skip))
+        .route("/admin/usage/cloud", post(admin::usage_cloud))
         .route("/admin/load", post(admin::load))
         .route("/admin/unload", post(admin::unload))
         .route("/admin/reload", post(admin::reload))
