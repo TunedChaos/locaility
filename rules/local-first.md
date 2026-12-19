@@ -40,6 +40,13 @@ In service of the goal above, this sets how far local models carry the work befo
 - Send the local draft or a diff to the cloud pass, not the whole context.
 - Never send secrets, credentials, API keys, or tokens to any model that does not need them, local or cloud.
 
+## Review packet workflow
+
+- For code review, run `locaility review-packet` in the repo first. It prints one compact markdown packet: changed files with diff stats (staged, unstaged, and untracked files), the last saved run's test/clippy results from `<state-dir>/logs/last-run.log`, TODO/FIXME/unsafe markers on added lines, and optionally a local-model risk summary (`--risk`, diff bounded to 400 lines).
+- The cloud reviewer reads the review packet plus targeted hunks instead of whole files: use the packet to decide which files matter, then fetch only those diffs (`git diff <base> -- <path>`) or small line ranges.
+- Use `--base REF` to review a branch against its base, and `--out PATH` to save the packet for handing off to another agent or session.
+- If the risk summary is unavailable (no local model, gateway down), the packet says so and everything else still works; fall back to reading the targeted hunks directly.
+
 ## Decide local versus cloud per step
 
 This serves the goal above: minimize cloud usage without lowering final quality. It applies to any agent, coding or not.

@@ -7,6 +7,7 @@
   locaility update [install options]             update an existing install, keeping the saved layout and iteration level
   locaility version [--json]                     repository version and installed version
   locaility update-check [--json] [--force]      daily update check (at most once per day unless --force)
+  locaility review-packet [--base REF] [--out PATH] [--risk]  compact markdown review packet for the cloud pass
   locaility --version                            same as locaility version
   locaility rules list                           platforms, targets, and whether each is detected
   locaility rules check   [--platform ID]... [--all] [--project DIR] [--iteration-level LEVEL] [--max-rounds N] [--json]
@@ -43,7 +44,7 @@ import shlex
 import subprocess
 import sys
 
-from . import gateway_build, hardware, paths, planner, rules_render, version
+from . import gateway_build, hardware, paths, planner, review_packet, rules_render, version
 
 PROFILES = ("llamacpp-single", "multi-gpu", "mlx-apple", "cpu")
 LAUNCHERS = ("locaility", "llm-use", "llm-ask", "llm-find", "locaility-gateway", "locaility-node")
@@ -691,6 +692,10 @@ def build_parser():
                    help="max local fix rounds for the iterate level (default 5)")
     r.add_argument("--json", action="store_true")
     r.add_argument("--dry-run", action="store_true")
+    rp = sub.add_parser("review-packet", help="compact markdown review packet for the cloud pass")
+    rp.add_argument("--base", default="HEAD", help="base ref to diff against (default: HEAD)")
+    rp.add_argument("--out", help="write the packet to PATH instead of stdout")
+    rp.add_argument("--risk", action="store_true", help="ask the local model for a short risk summary")
     return ap
 
 
@@ -731,7 +736,8 @@ def main(argv=None):
         print(__doc__.strip())
         return 0
     try:
-        return {"detect": cmd_detect, "plan": cmd_plan, "install": cmd_install, "rules": cmd_rules}[args.cmd](args)
+        return {"detect": cmd_detect, "plan": cmd_plan, "install": cmd_install, "rules": cmd_rules,
+                "review-packet": review_packet.cmd_review_packet}[args.cmd](args)
     except paths.ConfigError as e:
         print("locaility: %s" % e, file=sys.stderr)
         return 2

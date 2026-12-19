@@ -9,6 +9,7 @@ mod bench;
 mod cli_ask;
 mod cli_install;
 mod cli_kit;
+mod cli_review;
 mod cli_run;
 mod cli_top;
 mod cli_usage;
@@ -200,7 +201,8 @@ fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
         Some("kit" | "locaility") => ("kit", true),
         Some(
             "detect" | "plan" | "rules" | "install" | "update" | "version" | "--version"
-            | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench",
+            | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
+            | "review-packet",
         ) => ("kit", false),
         Some("node") => ("node", true),
         Some("find") => ("find", true),
