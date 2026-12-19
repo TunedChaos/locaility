@@ -33,7 +33,7 @@ try:
 except ImportError:
     import protocols, secrets, selector  # type: ignore
 
-VERSION = "0.5.8"
+VERSION = "0.6.0"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -804,8 +804,9 @@ class SecretDetected(GatewayError):
 def _dashboard_page():
     """The dashboard page. When the kit checkout is present, serve the same page
     as the Rust gateway (live WebSocket with polling fallback, history graphs).
-    The Python backup has no WebSocket endpoint, so that page falls back to
-    polling every 2 seconds. Without the kit source, serve the small built-in page."""
+    Both gateways implement /dashboard/ws (see gw_ws.py), so the page uses live
+    updates there too; polling only kicks in while the socket is down. Without
+    the kit source, serve the small built-in polling page."""
     try:
         from locaility import paths
         src = str(paths.kit_path("gateway", "src", "dashboard.rs"))
@@ -912,6 +913,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+            elif path == "/dashboard/ws":
+                from locaility import gw_ws
+                gw_ws.handle_dashboard_ws(self, self._ws_snapshot)
             elif path == "/v1/models":
                 self._models()
             elif path == "/admin/slots":
@@ -1345,6 +1349,26 @@ class GatewayHandler(BaseHTTPRequestHandler):
         since = parse_since(query.get("since", [None])[0])
         group_by = query.get("group_by", ["model"])[0]
         self._send_json(200, self.server.usage.report(since, group_by))
+
+    def _ws_snapshot(self):
+        """The /dashboard/ws snapshot, in the same shapes as the Rust gateway:
+        health (plus idle_timeout_s, as dashboard_ws.rs sends), slots, queue,
+        and the model usage report."""
+        gw = self.server.cfg.get("gateway", {})
+        health = {
+            "status": "ok",
+            "version": VERSION,
+            "slots": len(self.server.scheduler.slots),
+            "queued": self.server.scheduler.total_queued(),
+            "idle_timeout_s": gw.get("idle_timeout_s", 0),
+        }
+        return json.dumps({
+            "type": "snapshot",
+            "health": health,
+            "slots": {"slots": self.server.scheduler.snapshot_slots()},
+            "queue": self.server.scheduler.snapshot_queue(),
+            "usage": self.server.usage.report(None, "model"),
+        })
 
     def _usage_skip(self):
         _, body = self._read_json()

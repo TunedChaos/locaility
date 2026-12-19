@@ -8,7 +8,7 @@ The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of hea
 
 When an admin token is configured (gateway.admin_token_env, default LOCAILITY_ADMIN_TOKEN), the browser sends the saved token as its first message, a JSON object with a token field, within 5 seconds. A request that already carries a valid Authorization: Bearer header is accepted directly. The token is never put in the URL. The gateway binds to loopback by default, the same as the rest of the dashboard.
 
-The Python backup gateway serves the same page when the kit checkout is present, but it has no WebSocket endpoint (a stdlib HTTP server has no WebSocket support), so the page falls back to polling every 2 seconds there. /dashboard/ws is Rust only.
+The Python backup gateway implements /dashboard/ws too: a minimal RFC 6455 server built on the standard library only (src/locaility/gw_ws.py), with the same snapshot shape, change pushes, heartbeat and token flow as the Rust gateway. It serves the same page when the kit checkout is present, so the page uses live updates there as well; polling only kicks in while the socket is down.
 
 ## History graphs
 
