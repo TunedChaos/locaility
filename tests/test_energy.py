@@ -376,13 +376,15 @@ class EnergyCoreTests(unittest.TestCase):
 
     def test_range_start_values(self):
         now = 90000  # 25:00:00 UTC day 2 (not midnight-aligned)
-        # today starts at local midnight in the system timezone.
+        # today starts at local midnight in the system timezone. Derive the
+        # offset that applied at the start from the timestamp itself, so the check
+        # does not depend on the current wall clock.
         start = pyenergy.range_start("today", now)
         self.assertEqual(start, pyenergy.local_day_start(now))
-        local_start = datetime.datetime.fromtimestamp(start).astimezone()
-        self.assertEqual((local_start.hour, local_start.minute, local_start.second), (0, 0, 0))
         self.assertLessEqual(start, now)
         self.assertGreater(start, now - 86400)
+        off = int(datetime.datetime.fromtimestamp(start).astimezone().utcoffset().total_seconds())
+        self.assertEqual((start + off) % 86400, 0)
         self.assertEqual(pyenergy.range_start("24h", now), now - 86400)
         self.assertEqual(pyenergy.range_start("7d", now), now - 7 * 86400)
         self.assertEqual(pyenergy.range_start("30d", now), now - 30 * 86400)

@@ -1868,16 +1868,19 @@ mod tests {
     #[test]
     fn range_start_values() {
         let now = 90_000; // 25:00:00 UTC day 2 (not midnight-aligned)
-                          // today starts at local midnight in the system timezone.
+                          // today starts at local midnight. Check the alignment
+                          // through the pure helper with fixed offsets so the
+                          // test does not depend on the system timezone or the
+                          // wall clock (the live offset is read at minute
+                          // precision and can change between two reads).
+        for off in [0, -5 * 3600, 9 * 3600, 5 * 3600 + 1800, -3 * 3600 - 1800] {
+            let today = local_day_start(now, Some(off));
+            assert!(today <= now && today > now - 86_400, "offset {off}");
+            assert_eq!((today + off).rem_euclid(86_400), 0, "offset {off}");
+        }
         let today = range_start("today", now).unwrap();
         assert_eq!(Some(today), range_start("today", now));
-        assert_eq!(
-            today,
-            local_day_start(now, crate::clock::local_utc_offset_secs())
-        );
         assert!(today <= now && today > now - 86_400);
-        let off = crate::clock::local_utc_offset_secs().unwrap_or(0);
-        assert_eq!((today + off).rem_euclid(86_400), 0);
         assert_eq!(range_start("24h", now), Some(now - 86_400));
         assert_eq!(range_start("7d", now), Some(now - 7 * 86_400));
         assert_eq!(range_start("30d", now), Some(now - 30 * 86_400));
