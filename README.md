@@ -90,7 +90,7 @@ Both `locaility install` and `locaility rules install` accept `--iteration-level
 
 **Resource reserves.** The `resources` config section keeps RAM, VRAM, CPU threads and disk free for the rest of the machine. Presets are `dedicated` (minimal reserve), `shared` (default) and `light`, and each value can be overridden in GiB or as a percentage. Set a preset with `locaility install --resources PRESET`. See `docs/resources.md`.
 
-**Dashboard.** `/dashboard` updates live over WebSocket, with polling as a fallback, and shows history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`.
+**Dashboard.** `/dashboard` updates live over WebSocket, with polling as a fallback, and shows history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`. Energy tracking, CPU watt estimates, and surplus-window scheduling are described in `docs/energy.md`.
 
 ## Tests
 

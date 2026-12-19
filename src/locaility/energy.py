@@ -31,6 +31,10 @@ DEFAULTS = {
     "generation": None,
     "surplus_threshold_w": 0.0,
     "idle_baseline_w": None,
+    "cpu_estimate": True,
+    "cpu_tdp_w": None,
+    "prefer_surplus_windows": True,
+    "surplus_max_wait_s": 300.0,
 }
 
 
@@ -81,6 +85,16 @@ def load_config(config_path):
     if cfg["surplus_threshold_w"] is None:
         cfg["surplus_threshold_w"] = DEFAULTS["surplus_threshold_w"]
     cfg["idle_baseline_w"] = _num(m.get("idle_baseline_w"))
+    if isinstance(m.get("cpu_estimate"), bool):
+        cfg["cpu_estimate"] = m["cpu_estimate"]
+    tdp = _num(m.get("cpu_tdp_w"))
+    if tdp is not None and tdp > 0:
+        cfg["cpu_tdp_w"] = tdp
+    if isinstance(m.get("prefer_surplus_windows"), bool):
+        cfg["prefer_surplus_windows"] = m["prefer_surplus_windows"]
+    mw = _num(m.get("surplus_max_wait_s"))
+    if mw is not None and mw >= 0:
+        cfg["surplus_max_wait_s"] = mw
     return cfg
 
 
@@ -96,6 +110,10 @@ def config_summary(cfg):
         "generation": ({"kind": g["kind"], "unit": g["unit"]} if g else None),
         "surplus_threshold_w": cfg["surplus_threshold_w"],
         "idle_baseline_w": cfg["idle_baseline_w"],
+        "cpu_estimate": cfg.get("cpu_estimate", True),
+        "cpu_tdp_w": cfg.get("cpu_tdp_w"),
+        "prefer_surplus_windows": cfg.get("prefer_surplus_windows", True),
+        "surplus_max_wait_s": cfg.get("surplus_max_wait_s", 300.0),
     }
 
 
@@ -105,7 +123,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS energy_samples (
   ts INTEGER PRIMARY KEY, gpu_w REAL, cpu_w REAL, total_w REAL,
   generation_w REAL, net_w REAL, interval_s REAL, gpu_wh REAL, cpu_wh REAL,
-  generation_wh REAL
+  generation_wh REAL,
+  cpu_estimated INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -113,6 +132,9 @@ CREATE TABLE IF NOT EXISTS energy_samples (
 def migrate(conn):
     """Apply the additive energy migration. Safe to run on every start."""
     conn.executescript(SCHEMA)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(energy_samples)")]
+    if "cpu_estimated" not in cols:
+        conn.execute("ALTER TABLE energy_samples ADD COLUMN cpu_estimated INTEGER NOT NULL DEFAULT 0")
 
 
 # --- Sensors ---
@@ -308,9 +330,71 @@ def read_generation(cfg):
     return None
 
 
+DEFAULT_CPU_TDP_W = 65.0
+CPU_IDLE_SHARE = 0.15
+_CPU_PREV = [None]
+
+
+def estimate_cpu_watts(cpu_pct, tdp_w):
+    """Linear estimate: idle share of the budget plus the rest scaled by
+    CPU utilization (parity with estimate_cpu_watts in energy.rs)."""
+    load = min(1.0, max(0.0, cpu_pct / 100.0))
+    return tdp_w * (CPU_IDLE_SHARE + (1.0 - CPU_IDLE_SHARE) * load)
+
+
+def cpu_budget_w(cfg):
+    """Configured cpu_tdp_w, else a readable RAPL package power limit, else
+    the default."""
+    if cfg.get("cpu_tdp_w"):
+        return cfg["cpu_tdp_w"]
+    try:
+        names = os.listdir("/sys/class/powercap")
+    except OSError:
+        names = []
+    for n in names:
+        d = os.path.join("/sys/class/powercap", n)
+        try:
+            with open(os.path.join(d, "name"), encoding="utf-8") as fh:
+                if not fh.read().strip().startswith("package"):
+                    continue
+            with open(os.path.join(d, "constraint_0_power_limit_uw"), encoding="utf-8") as fh:
+                uw = float(fh.read().strip())
+            if uw > 0:
+                return uw / 1000000.0
+        except (OSError, ValueError):
+            continue
+    return DEFAULT_CPU_TDP_W
+
+
+def estimated_cpu_w(cfg):
+    """Estimated CPU watts from utilization since the previous call."""
+    try:
+        from locaility import monitor
+    except ImportError:  # pragma: no cover
+        import monitor
+    cur = monitor.cpu_snapshot()
+    if cur is None:
+        return None
+    prev = _CPU_PREV[0]
+    _CPU_PREV[0] = cur
+    if prev is None:
+        return None
+    pct = monitor.cpu_pct_between(prev, cur)
+    if pct is None:
+        return None
+    return estimate_cpu_watts(pct, cpu_budget_w(cfg))
+
+
 def read_reading(cfg, rapl, now):
-    """Full reading including generation; honours the test override."""
+    """Full reading including generation; honours the test override. When
+    RAPL is unreadable, CPU watts are estimated from utilization."""
     r = read_sensors(rapl, now)
+    r["cpu_estimated"] = False
+    if r.get("cpu_w") is None and cfg.get("cpu_estimate", True) and test_override() is None:
+        w = estimated_cpu_w(cfg)
+        if w is not None:
+            r["cpu_w"] = w
+            r["cpu_estimated"] = True
     r["generation_w"] = read_generation(cfg)
     return r
 
@@ -368,6 +452,7 @@ def build_sample(ts, r, wh, interval_s):
         "gpu_wh": wh["gpu_wh"],
         "cpu_wh": wh["cpu_wh"],
         "generation_wh": wh["generation_wh"],
+        "cpu_estimated": bool(r.get("cpu_estimated")),
     }
 
 
@@ -376,20 +461,21 @@ def insert_sample(conn, s):
     conn.execute(
         "INSERT INTO energy_samples"
         " (ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,"
-        "  gpu_wh, cpu_wh, generation_wh)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "  gpu_wh, cpu_wh, generation_wh, cpu_estimated)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT(ts) DO UPDATE SET"
         " gpu_w=excluded.gpu_w, cpu_w=excluded.cpu_w, total_w=excluded.total_w,"
         " generation_w=excluded.generation_w, net_w=excluded.net_w,"
         " interval_s=excluded.interval_s, gpu_wh=excluded.gpu_wh,"
-        " cpu_wh=excluded.cpu_wh, generation_wh=excluded.generation_wh",
+        " cpu_wh=excluded.cpu_wh, generation_wh=excluded.generation_wh,"
+        " cpu_estimated=excluded.cpu_estimated",
         (s["ts"], s["gpu_w"], s["cpu_w"], s["total_w"], s["generation_w"],
          s["net_w"], s["interval_s"], s["gpu_wh"], s["cpu_wh"],
-         s["generation_wh"]))
+         s["generation_wh"], 1 if s.get("cpu_estimated") else 0))
 
 
 _COLS = ("ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,"
-         " gpu_wh, cpu_wh, generation_wh")
+         " gpu_wh, cpu_wh, generation_wh, cpu_estimated")
 
 
 def _sample_row(row):
@@ -397,7 +483,8 @@ def _sample_row(row):
         return None
     return {"ts": row[0], "gpu_w": row[1], "cpu_w": row[2], "total_w": row[3],
             "generation_w": row[4], "net_w": row[5], "interval_s": row[6],
-            "gpu_wh": row[7], "cpu_wh": row[8], "generation_wh": row[9]}
+            "gpu_wh": row[7], "cpu_wh": row[8], "generation_wh": row[9],
+            "cpu_estimated": bool(row[10]) if len(row) > 10 else False}
 
 
 def latest_sample(conn):
@@ -432,10 +519,16 @@ def sample_before(conn, ts):
 RANGES = ("today", "24h", "7d", "30d")
 
 
+def local_day_start(now):
+    local = datetime.datetime.fromtimestamp(now).astimezone()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(midnight.timestamp())
+
+
 def range_start(name, now):
     """Start epoch of a named range, or None for an unknown name."""
     if name == "today":
-        return now - now % 86400  # Midnight UTC.
+        return local_day_start(now)
     offsets = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
     return now - offsets[name] if name in offsets else None
 
@@ -566,6 +659,54 @@ def build_payload(conn, cfg, range_name, now, state_dir):
     }
 
 
+# --- Surplus-window scheduling ---
+
+_LATEST_NET = [None]
+
+
+def publish_latest(s):
+    """Remember the latest sample for the scheduler (parity with Rust)."""
+    _LATEST_NET[0] = (s["ts"], s.get("generation_w"), s.get("net_w"))
+
+
+def surplus_hold(cfg, latest, now, waited_s):
+    """Pure decision: hold a new model load when surplus scheduling is on,
+    the latest sample has generation data and shows no surplus, the sample
+    is fresh, and the load has waited less than the max-wait cap."""
+    if not cfg.get("enabled", True) or not cfg.get("prefer_surplus_windows", True):
+        return False
+    if not cfg.get("generation"):
+        return False
+    if waited_s >= cfg.get("surplus_max_wait_s", 300.0):
+        return False
+    if latest is None:
+        return False
+    ts, generation_w, net_w = latest
+    if now - ts > max(1, cfg.get("interval_s", 10)) * 3:
+        return False
+    if generation_w is None or net_w is None:
+        return False
+    return net_w > cfg.get("surplus_threshold_w", 0.0)
+
+
+def defer_load_for_surplus(waited_s):
+    """Whether the scheduler should hold a new model load to wait for a
+    surplus window."""
+    try:
+        from locaility import paths
+        cfg = load_config(paths.config_path())
+    except Exception:
+        return False
+    if not cfg.get("prefer_surplus_windows", True) or not cfg.get("generation"):
+        return False
+    hold = surplus_hold(cfg, _LATEST_NET[0], now_epoch(), waited_s)
+    if hold:
+        sys.stderr.write(
+            "locaility: holding a model load for a surplus window (waited %.0fs of max %.0fs)\n"
+            % (waited_s, cfg.get("surplus_max_wait_s", 300.0)))
+    return hold
+
+
 # --- Background sampler ---
 
 
@@ -603,6 +744,7 @@ class Sampler(threading.Thread):
             wh, elapsed = integrate(prev, now, reading, interval)
             prev = (now, reading, wh)
             sample = build_sample(now, reading, wh, max(0.0, elapsed))
+            publish_latest(sample)
             try:
                 conn = self.usage_log._conn
                 insert_sample(conn, sample)
@@ -675,6 +817,8 @@ def _cmd_energy_status(conn, cfg, argv, now, state_dir):
               % (_iso(l["ts"] or 0), "%g" % (l["interval_s"] or 0.0)))
         print("  gpu %s   cpu %s   total %s"
               % (_fmt_w(l["gpu_w"]), _fmt_w(l["cpu_w"]), _fmt_w(l["total_w"])))
+        if l.get("cpu_estimated"):
+            print("  cpu watts are estimated from CPU utilization (RAPL not readable)")
         print("  generation %s   net %s"
               % (_fmt_w(l["generation_w"]), _fmt_w(l["net_w"])))
     else:

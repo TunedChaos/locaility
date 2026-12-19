@@ -126,6 +126,24 @@ fn local_secs_of_day(_epoch: i64) -> Option<i64> {
     None
 }
 
+/// Seconds east of UTC for the system local timezone right now (for example
+/// -18000 for UTC-5). None when the local time cannot be determined.
+pub fn local_utc_offset_secs() -> Option<i64> {
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let local = local_secs_of_day(epoch)?;
+    let utc = epoch.rem_euclid(86_400);
+    let mut diff = local - utc;
+    if diff > 43_200 {
+        diff -= 86_400;
+    } else if diff < -43_200 {
+        diff += 86_400;
+    }
+    Some(diff)
+}
+
 /// Current days since the Unix epoch (UTC).
 pub fn utc_date_days() -> i64 {
     let epoch = SystemTime::now()

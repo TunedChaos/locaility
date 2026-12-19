@@ -510,7 +510,7 @@ def extract_process(line):
 
 
 _OOM_PATTERNS = ("out of memory", "oom-kill", "killed process")
-_CRASH_PATTERNS = ("segfault at", "core dumped", "traps:")
+_CRASH_PATTERNS = ("segfault at", "core dumped", "general protection", "traps:")
 
 
 def parse_crash_lines(text, source, fallback_ts):
@@ -525,6 +525,9 @@ def parse_crash_lines(text, source, fallback_ts):
         if any(p in lower for p in _OOM_PATTERNS):
             kind = "oom"
         elif any(p in lower for p in _CRASH_PATTERNS):
+            # Breakpoint traps (int3) are routine, not crashes.
+            if "traps:" in lower and ("trap int3" in lower or "trap bp" in lower):
+                continue
             kind = "crash"
         else:
             continue
@@ -756,7 +759,7 @@ def query_around(conn, target_ts, before_s, after_s):
         "SELECT %s FROM monitor_samples WHERE ts >= ? AND ts <= ? ORDER BY ts"
         % SAMPLE_COLS, (frm, to))]
     events = [_event_dict(r) for r in conn.execute(
-        "SELECT %s FROM monitor_events WHERE ts >= ? AND ts <= ? ORDER BY ts"
+        "SELECT %s FROM monitor_events WHERE ts >= ? AND ts <= ? AND NOT (lower(summary) LIKE '%%traps:%%' AND (lower(summary) LIKE '%%trap int3%%' OR lower(summary) LIKE '%%trap bp%%')) ORDER BY ts"
         % _EVENT_COLS, (frm, to))]
     peak_row = conn.execute(
         "SELECT MAX(ram_used_gib), MAX(swap_used_gib), MAX(vram_used_gib),"
@@ -784,13 +787,13 @@ def latest_sample(conn):
 def recent_events(conn, limit):
     """The most recent events, newest first."""
     return [_event_dict(r) for r in conn.execute(
-        "SELECT %s FROM monitor_events ORDER BY ts DESC, id DESC LIMIT ?"
+        "SELECT %s FROM monitor_events WHERE NOT (lower(summary) LIKE '%%traps:%%' AND (lower(summary) LIKE '%%trap int3%%' OR lower(summary) LIKE '%%trap bp%%')) ORDER BY ts DESC, id DESC LIMIT ?"
         % _EVENT_COLS, (max(1, limit),))]
 
 
 def latest_event_ts(conn):
     """Latest crash/OOM event time, or None when no events exist."""
-    return conn.execute("SELECT MAX(ts) FROM monitor_events").fetchone()[0]
+    return conn.execute("SELECT MAX(ts) FROM monitor_events WHERE NOT (lower(summary) LIKE '%%traps:%%' AND (lower(summary) LIKE '%%trap int3%%' OR lower(summary) LIKE '%%trap bp%%'))").fetchone()[0]
 
 
 def build_payload(conn, cfg, around, before_s, after_s, events_limit, now_ts):

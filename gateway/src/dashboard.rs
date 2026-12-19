@@ -1264,7 +1264,7 @@ function renderEnergy(e) {
   const range = e.summary ? e.summary.range : curEnergyRange;
   setHTMLIfChanged($("energy-stats"),
     stat(fmtMon(l.gpu_w, " W", 0), "gpu now") +
-    stat(fmtMon(l.cpu_w, " W", 0), "cpu now") +
+    stat(fmtMon(l.cpu_w, " W", 0), l.cpu_estimated ? "cpu now (estimated)" : "cpu now") +
     stat(fmtMon(l.total_w, " W", 0), "total now") +
     stat(fmtMon(l.generation_w, " W", 0), "generation now") +
     stat(fmtMon(l.net_w, " W", 0), "net now") +

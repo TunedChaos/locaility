@@ -465,6 +465,11 @@ fn try_place(
     if deferred_by(cfg, st, model, head_arrival, slot_idx) {
         return None;
     }
+    // Surplus windows: hold a new model load while generation data shows
+    // no surplus, bounded by energy.surplus_max_wait_s so nothing starves.
+    if crate::energy::defer_load_for_surplus(head_arrival.elapsed().as_secs_f64()) {
+        return None;
+    }
     let previous = st.slots[slot_idx].model.clone();
     let slot = &mut st.slots[slot_idx];
     slot.state = SlotState::Loading;

@@ -72,6 +72,22 @@ pub struct EnergyConfig {
     /// Idle baseline watts, reported only (no scheduling effect).
     #[serde(default)]
     pub idle_baseline_w: Option<f64>,
+    /// Estimate CPU watts from utilization when RAPL is not readable.
+    /// Default true.
+    #[serde(default = "default_enabled")]
+    pub cpu_estimate: bool,
+    /// CPU package power budget in watts used by the estimate. None means
+    /// detect it (RAPL power limit when readable, else a default).
+    #[serde(default)]
+    pub cpu_tdp_w: Option<f64>,
+    /// Hold new model loads while local generation data shows no surplus,
+    /// up to surplus_max_wait_s. Default true; has no effect without
+    /// generation data.
+    #[serde(default = "default_enabled")]
+    pub prefer_surplus_windows: bool,
+    /// Longest time a model load waits for a surplus window. Default 300 s.
+    #[serde(default = "default_surplus_max_wait_s")]
+    pub surplus_max_wait_s: f64,
 }
 
 fn default_enabled() -> bool {
@@ -86,6 +102,9 @@ fn default_retention_days() -> i64 {
 fn default_currency() -> String {
     "USD".to_string()
 }
+fn default_surplus_max_wait_s() -> f64 {
+    300.0
+}
 
 impl Default for EnergyConfig {
     fn default() -> Self {
@@ -98,6 +117,10 @@ impl Default for EnergyConfig {
             generation: None,
             surplus_threshold_w: 0.0,
             idle_baseline_w: None,
+            cpu_estimate: true,
+            cpu_tdp_w: None,
+            prefer_surplus_windows: true,
+            surplus_max_wait_s: default_surplus_max_wait_s(),
         }
     }
 }
@@ -181,6 +204,26 @@ pub fn load_config(config_path: Option<&Path>) -> EnergyConfig {
     }
     if let Some(v) = m.get("idle_baseline_w").and_then(Value::as_f64) {
         cfg.idle_baseline_w = Some(v);
+    }
+    if let Some(v) = m.get("cpu_estimate").and_then(Value::as_bool) {
+        cfg.cpu_estimate = v;
+    }
+    if let Some(v) = m
+        .get("cpu_tdp_w")
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0)
+    {
+        cfg.cpu_tdp_w = Some(v);
+    }
+    if let Some(v) = m.get("prefer_surplus_windows").and_then(Value::as_bool) {
+        cfg.prefer_surplus_windows = v;
+    }
+    if let Some(v) = m
+        .get("surplus_max_wait_s")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        cfg.surplus_max_wait_s = v;
     }
     cfg
 }
@@ -314,6 +357,8 @@ pub struct EnergyReading {
     pub gpu_w: Option<f64>,
     pub cpu_w: Option<f64>,
     pub generation_w: Option<f64>,
+    /// True when cpu_w is an estimate from utilization, not a sensor.
+    pub cpu_estimated: bool,
 }
 
 /// Read GPU + CPU watts (no generation; that may be async). The test
@@ -324,12 +369,14 @@ pub fn read_sensors(rapl: &mut Rapl, now: i64) -> EnergyReading {
             gpu_w: gpu,
             cpu_w: cpu,
             generation_w: None,
+            cpu_estimated: false,
         };
     }
     EnergyReading {
         gpu_w: gpu_power_w(),
         cpu_w: rapl.read(now),
         generation_w: None,
+        cpu_estimated: false,
     }
 }
 
@@ -394,8 +441,67 @@ pub async fn read_generation(cfg: &EnergyConfig) -> Option<f64> {
 /// so a set `LOCAILITY_TEST_ENERGY` short-circuits sensors and network.
 pub async fn read_reading(cfg: &EnergyConfig, rapl: &mut Rapl, now: i64) -> EnergyReading {
     let mut r = read_sensors(rapl, now);
+    if r.cpu_w.is_none() && cfg.cpu_estimate && test_override().is_none() {
+        if let Some(w) = estimated_cpu_w(cfg) {
+            r.cpu_w = Some(w);
+            r.cpu_estimated = true;
+        }
+    }
     r.generation_w = read_generation(cfg).await;
     r
+}
+
+// ---------------------------------------------------------------------------
+// CPU watt estimate (non-root fallback)
+// ---------------------------------------------------------------------------
+
+/// Default CPU power budget when nothing better is known.
+const DEFAULT_CPU_TDP_W: f64 = 65.0;
+/// Share of the budget drawn at idle in the linear estimate.
+const CPU_IDLE_SHARE: f64 = 0.15;
+
+/// Linear estimate: idle share of the budget plus the rest scaled by CPU
+/// utilization. Pure, for tests.
+pub fn estimate_cpu_watts(cpu_pct: f64, tdp_w: f64) -> f64 {
+    let load = (cpu_pct / 100.0).clamp(0.0, 1.0);
+    tdp_w * (CPU_IDLE_SHARE + (1.0 - CPU_IDLE_SHARE) * load)
+}
+
+/// CPU power budget: configured cpu_tdp_w, else a readable RAPL package
+/// power limit, else DEFAULT_CPU_TDP_W.
+pub fn cpu_budget_w(cfg: &EnergyConfig) -> f64 {
+    if let Some(t) = cfg.cpu_tdp_w {
+        return t;
+    }
+    if let Ok(entries) = fs::read_dir("/sys/class/powercap") {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let name = fs::read_to_string(dir.join("name")).unwrap_or_default();
+            if !name.trim().starts_with("package") {
+                continue;
+            }
+            if let Some(uw) = fs::read_to_string(dir.join("constraint_0_power_limit_uw"))
+                .ok()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|v| *v > 0.0)
+            {
+                return uw / 1_000_000.0;
+            }
+        }
+    }
+    DEFAULT_CPU_TDP_W
+}
+
+static CPU_PREV: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+
+/// Estimated CPU watts from /proc/stat utilization since the previous call.
+/// None on the first call or off Linux.
+pub fn estimated_cpu_w(cfg: &EnergyConfig) -> Option<f64> {
+    let cur = crate::monitor::cpu_snapshot()?;
+    let mut prev = CPU_PREV.lock().unwrap_or_else(|e| e.into_inner());
+    let pct = prev.and_then(|p| crate::monitor::cpu_pct_between(p, cur));
+    *prev = Some(cur);
+    pct.map(|p| estimate_cpu_watts(p, cpu_budget_w(cfg)))
 }
 
 // ---------------------------------------------------------------------------
@@ -412,13 +518,32 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS energy_samples (
   interval_s REAL,
   gpu_wh REAL,
   cpu_wh REAL,
-  generation_wh REAL
+  generation_wh REAL,
+  cpu_estimated INTEGER NOT NULL DEFAULT 0
 );";
 
 /// Additive migration, called next to `monitor::migrate` in `UsageDb::new`.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA)
-        .map_err(|e| format!("energy migration failed: {e}"))
+        .map_err(|e| format!("energy migration failed: {e}"))?;
+    let has: bool = conn
+        .prepare("PRAGMA table_info(energy_samples)")
+        .and_then(|mut st| {
+            let names: Vec<String> = st
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(names.iter().any(|n| n == "cpu_estimated"))
+        })
+        .unwrap_or(false);
+    if !has {
+        conn.execute(
+            "ALTER TABLE energy_samples ADD COLUMN cpu_estimated INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("energy migration add cpu_estimated: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Delete samples older than the retention window.
@@ -451,6 +576,8 @@ pub struct EnergySample {
     pub gpu_wh: f64,
     pub cpu_wh: f64,
     pub generation_wh: f64,
+    /// True when cpu_w came from the utilization estimate.
+    pub cpu_estimated: bool,
 }
 
 /// Integrate one reading into the cumulative Wh state. `prev` is the prior
@@ -492,13 +619,14 @@ pub fn insert_sample(conn: &Connection, s: &EnergySample) -> Result<(), String> 
     conn.execute(
         "INSERT INTO energy_samples
            (ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-            gpu_wh, cpu_wh, generation_wh)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            gpu_wh, cpu_wh, generation_wh, cpu_estimated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(ts) DO UPDATE SET
            gpu_w=excluded.gpu_w, cpu_w=excluded.cpu_w, total_w=excluded.total_w,
            generation_w=excluded.generation_w, net_w=excluded.net_w,
            interval_s=excluded.interval_s, gpu_wh=excluded.gpu_wh,
-           cpu_wh=excluded.cpu_wh, generation_wh=excluded.generation_wh",
+           cpu_wh=excluded.cpu_wh, generation_wh=excluded.generation_wh,
+           cpu_estimated=excluded.cpu_estimated",
         rusqlite::params![
             s.ts,
             s.gpu_w,
@@ -509,7 +637,8 @@ pub fn insert_sample(conn: &Connection, s: &EnergySample) -> Result<(), String> 
             s.interval_s,
             s.gpu_wh,
             s.cpu_wh,
-            s.generation_wh
+            s.generation_wh,
+            s.cpu_estimated as i64
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -539,6 +668,7 @@ pub fn build_sample(ts: i64, r: &EnergyReading, wh: WhState, interval_s: f64) ->
         gpu_wh: wh.gpu_wh,
         cpu_wh: wh.cpu_wh,
         generation_wh: wh.generation_wh,
+        cpu_estimated: r.cpu_estimated,
     }
 }
 
@@ -547,7 +677,7 @@ pub fn latest_sample(conn: &Connection) -> Result<Option<EnergySample>, String> 
     let row = conn
         .query_row(
             "SELECT ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-                    gpu_wh, cpu_wh, generation_wh
+                    gpu_wh, cpu_wh, generation_wh, cpu_estimated
              FROM energy_samples ORDER BY ts DESC LIMIT 1",
             [],
             |row| {
@@ -562,6 +692,7 @@ pub fn latest_sample(conn: &Connection) -> Result<Option<EnergySample>, String> 
                     gpu_wh: row.get(7)?,
                     cpu_wh: row.get(8)?,
                     generation_wh: row.get(9)?,
+                    cpu_estimated: row.get::<_, i64>(10).unwrap_or(0) != 0,
                 })
             },
         )
@@ -578,7 +709,7 @@ pub fn samples_in_range(
 ) -> Result<Vec<EnergySample>, String> {
     let mut sql = String::from(
         "SELECT ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-                gpu_wh, cpu_wh, generation_wh
+                gpu_wh, cpu_wh, generation_wh, cpu_estimated
          FROM energy_samples WHERE ts >= ?1 AND ts <= ?2 ORDER BY ts ASC",
     );
     if let Some(l) = limit {
@@ -598,6 +729,7 @@ pub fn samples_in_range(
                 gpu_wh: row.get(7)?,
                 cpu_wh: row.get(8)?,
                 generation_wh: row.get(9)?,
+                cpu_estimated: row.get::<_, i64>(10).unwrap_or(0) != 0,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -613,7 +745,7 @@ pub fn sample_before(conn: &Connection, ts: i64) -> Result<Option<EnergySample>,
     let row = conn
         .query_row(
             "SELECT ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-                    gpu_wh, cpu_wh, generation_wh
+                    gpu_wh, cpu_wh, generation_wh, cpu_estimated
              FROM energy_samples WHERE ts <= ?1 ORDER BY ts DESC LIMIT 1",
             [ts],
             |row| {
@@ -628,6 +760,7 @@ pub fn sample_before(conn: &Connection, ts: i64) -> Result<Option<EnergySample>,
                     gpu_wh: row.get(7)?,
                     cpu_wh: row.get(8)?,
                     generation_wh: row.get(9)?,
+                    cpu_estimated: row.get::<_, i64>(10).unwrap_or(0) != 0,
                 })
             },
         )
@@ -642,13 +775,19 @@ pub fn sample_before(conn: &Connection, ts: i64) -> Result<Option<EnergySample>,
 /// Valid `?range=` values, oldest first.
 pub const RANGES: [&str; 4] = ["today", "24h", "7d", "30d"];
 
-/// Start epoch of a named range, or None for an unknown name.
+/// Start of the local day containing now, given the local offset east of
+/// UTC in seconds. Falls back to midnight UTC when the offset is unknown.
+pub fn local_day_start(now: i64, offset_secs: Option<i64>) -> i64 {
+    let off = offset_secs.unwrap_or(0);
+    let local = now + off;
+    local - local.rem_euclid(86_400) - off
+}
+
+/// Start epoch of a named range, or None for an unknown name. today
+/// starts at local midnight in the system timezone.
 pub fn range_start(name: &str, now: i64) -> Option<i64> {
     match name {
-        "today" => {
-            // Midnight UTC of the current day.
-            Some(now - now.rem_euclid(86_400))
-        }
+        "today" => Some(local_day_start(now, crate::clock::local_utc_offset_secs())),
         "24h" => Some(now - 86_400),
         "7d" => Some(now - 7 * 86_400),
         "30d" => Some(now - 30 * 86_400),
@@ -831,6 +970,10 @@ fn config_summary(cfg: &EnergyConfig) -> Value {
         })),
         "surplus_threshold_w": cfg.surplus_threshold_w,
         "idle_baseline_w": cfg.idle_baseline_w,
+        "cpu_estimate": cfg.cpu_estimate,
+        "cpu_tdp_w": cfg.cpu_tdp_w,
+        "prefer_surplus_windows": cfg.prefer_surplus_windows,
+        "surplus_max_wait_s": cfg.surplus_max_wait_s,
     })
 }
 
@@ -846,6 +989,7 @@ fn sample_json(s: &EnergySample) -> Value {
         "gpu_wh": s.gpu_wh,
         "cpu_wh": s.cpu_wh,
         "generation_wh": s.generation_wh,
+        "cpu_estimated": s.cpu_estimated,
     })
 }
 
@@ -971,6 +1115,7 @@ pub fn spawn_sampler(state: crate::state::AppState) {
             let (wh, elapsed) = integrate(prev.take(), now, reading, interval);
             prev = Some((now, reading, wh));
             let sample = build_sample(now, &reading, wh, elapsed.max(0.0));
+            publish_latest(&sample);
             let usage = state.usage.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let conn = usage.conn_handle();
@@ -991,6 +1136,66 @@ pub fn spawn_sampler(state: crate::state::AppState) {
             }
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Surplus-window scheduling (issue: energy follow-up)
+// ---------------------------------------------------------------------------
+
+/// Latest sampled generation and net watts, published by the sampler.
+type LatestNet = (i64, Option<f64>, Option<f64>);
+static LATEST_NET: std::sync::Mutex<Option<LatestNet>> = std::sync::Mutex::new(None);
+
+fn publish_latest(s: &EnergySample) {
+    let mut g = LATEST_NET.lock().unwrap_or_else(|e| e.into_inner());
+    *g = Some((s.ts, s.generation_w, s.net_w));
+}
+
+/// Pure decision: hold a new model load when surplus scheduling is on, the
+/// latest sample has generation data and shows no surplus, the sample is
+/// fresh, and the load has waited less than the max-wait cap.
+pub fn surplus_hold(
+    cfg: &EnergyConfig,
+    latest: Option<(i64, Option<f64>, Option<f64>)>,
+    now: i64,
+    waited_s: f64,
+) -> bool {
+    if !cfg.enabled || !cfg.prefer_surplus_windows || cfg.generation.is_none() {
+        return false;
+    }
+    if waited_s >= cfg.surplus_max_wait_s {
+        return false;
+    }
+    let Some((ts, generation_w, net_w)) = latest else {
+        return false;
+    };
+    let fresh_s = (cfg.interval_s.max(1) * 3) as i64;
+    if now - ts > fresh_s {
+        return false;
+    }
+    match (generation_w, net_w) {
+        (Some(_), Some(net)) => net > cfg.surplus_threshold_w,
+        _ => false,
+    }
+}
+
+/// Whether the scheduler should hold a new model load right now to wait
+/// for a surplus window. waited_s is how long the head request has queued.
+pub fn defer_load_for_surplus(waited_s: f64) -> bool {
+    let dir = crate::resources::state_dir();
+    let cfg = load_config(Some(&dir.join("config.json")));
+    if !cfg.prefer_surplus_windows || cfg.generation.is_none() {
+        return false;
+    }
+    let latest = *LATEST_NET.lock().unwrap_or_else(|e| e.into_inner());
+    let hold = surplus_hold(&cfg, latest, now_epoch(), waited_s);
+    if hold {
+        eprintln!(
+            "locaility-gateway: holding a model load for a surplus window (waited {waited_s:.0}s of max {:.0}s)",
+            cfg.surplus_max_wait_s
+        );
+    }
+    hold
 }
 
 // ---------------------------------------------------------------------------
@@ -1066,6 +1271,9 @@ fn cmd_energy_status(
                 fmt_w(l["cpu_w"].as_f64()),
                 fmt_w(l["total_w"].as_f64())
             );
+            if l["cpu_estimated"].as_bool() == Some(true) {
+                println!("  cpu watts are estimated from CPU utilization (RAPL not readable)");
+            }
             println!(
                 "  generation {}   net {}",
                 fmt_w(l["generation_w"].as_f64()),
@@ -1208,6 +1416,7 @@ mod tests {
             gpu_w: gpu,
             cpu_w: cpu,
             generation_w: gen,
+            cpu_estimated: false,
         }
     }
 
@@ -1458,6 +1667,7 @@ mod tests {
             gpu_wh,
             cpu_wh: gpu_wh / 5.0,
             generation_wh: gpu_wh / 2.0,
+            cpu_estimated: false,
         };
         insert_sample(conn, &s).unwrap();
     }
@@ -1635,9 +1845,39 @@ mod tests {
     }
 
     #[test]
+    fn today_starts_at_local_midnight() {
+        let now: i64 = 1_797_667_200;
+        let utc_midnight = now - now.rem_euclid(86_400);
+        assert_eq!(
+            local_day_start(now, Some(-5 * 3600)),
+            utc_midnight + 5 * 3600
+        );
+        assert_eq!(
+            local_day_start(now, Some(9 * 3600)),
+            utc_midnight - 9 * 3600
+        );
+        assert_eq!(local_day_start(now, None), utc_midnight);
+        // Just before local midnight still belongs to the previous local day.
+        let before = utc_midnight + 5 * 3600 - 1;
+        assert_eq!(
+            local_day_start(before, Some(-5 * 3600)),
+            utc_midnight + 5 * 3600 - 86_400
+        );
+    }
+
+    #[test]
     fn range_start_values() {
         let now = 90_000; // 25:00:00 UTC day 2 (not midnight-aligned)
-        assert_eq!(range_start("today", now), Some(86_400));
+                          // today starts at local midnight in the system timezone.
+        let today = range_start("today", now).unwrap();
+        assert_eq!(Some(today), range_start("today", now));
+        assert_eq!(
+            today,
+            local_day_start(now, crate::clock::local_utc_offset_secs())
+        );
+        assert!(today <= now && today > now - 86_400);
+        let off = crate::clock::local_utc_offset_secs().unwrap_or(0);
+        assert_eq!((today + off).rem_euclid(86_400), 0);
         assert_eq!(range_start("24h", now), Some(now - 86_400));
         assert_eq!(range_start("7d", now), Some(now - 7 * 86_400));
         assert_eq!(range_start("30d", now), Some(now - 30 * 86_400));
@@ -1652,5 +1892,87 @@ mod tests {
         let mut rapl = Rapl::default();
         let _ = rapl.read(now_epoch());
         let _ = read_sensors(&mut rapl, now_epoch());
+    }
+
+    #[test]
+    fn cpu_watt_estimate_scales_with_utilization() {
+        assert!((estimate_cpu_watts(0.0, 100.0) - 15.0).abs() < 1e-9);
+        assert!((estimate_cpu_watts(100.0, 100.0) - 100.0).abs() < 1e-9);
+        assert!((estimate_cpu_watts(50.0, 100.0) - 57.5).abs() < 1e-9);
+        // Out-of-range utilization is clamped.
+        assert!((estimate_cpu_watts(250.0, 100.0) - 100.0).abs() < 1e-9);
+        let cfg = EnergyConfig {
+            cpu_tdp_w: Some(170.0),
+            ..Default::default()
+        };
+        assert_eq!(cpu_budget_w(&cfg), 170.0);
+    }
+
+    fn gen_cfg() -> EnergyConfig {
+        EnergyConfig {
+            generation: Some(GenerationConfig {
+                kind: "file".into(),
+                path: Some("gen.txt".into()),
+                url: None,
+                unit: "w".into(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn surplus_hold_waits_only_with_fresh_generation_data_and_is_capped() {
+        let cfg = gen_cfg();
+        let now = 10_000;
+        // No surplus: hold.
+        assert!(surplus_hold(
+            &cfg,
+            Some((now, Some(100.0), Some(50.0))),
+            now,
+            5.0
+        ));
+        // Surplus: do not hold.
+        assert!(!surplus_hold(
+            &cfg,
+            Some((now, Some(100.0), Some(-20.0))),
+            now,
+            5.0
+        ));
+        // No generation reading: unchanged behavior.
+        assert!(!surplus_hold(&cfg, Some((now, None, None)), now, 5.0));
+        assert!(!surplus_hold(&cfg, None, now, 5.0));
+        // Stale sample: do not hold.
+        assert!(!surplus_hold(
+            &cfg,
+            Some((now - 1000, Some(100.0), Some(50.0))),
+            now,
+            5.0
+        ));
+        // Max-wait cap: never starve.
+        assert!(!surplus_hold(
+            &cfg,
+            Some((now, Some(100.0), Some(50.0))),
+            now,
+            300.0
+        ));
+        // No generation source configured: unchanged behavior.
+        let plain = EnergyConfig::default();
+        assert!(!surplus_hold(
+            &plain,
+            Some((now, Some(100.0), Some(50.0))),
+            now,
+            5.0
+        ));
+        // Toggle off.
+        let off = EnergyConfig {
+            prefer_surplus_windows: false,
+            ..gen_cfg()
+        };
+        assert!(!surplus_hold(
+            &off,
+            Some((now, Some(100.0), Some(50.0))),
+            now,
+            5.0
+        ));
     }
 }

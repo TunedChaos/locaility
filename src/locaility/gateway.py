@@ -36,7 +36,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.12"
+VERSION = "0.6.13"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -573,6 +573,15 @@ class Scheduler:
             return False
         if self._deferred_by(head_ticket, slot):
             return False
+        # Surplus windows: hold a new model load while generation data shows
+        # no surplus, bounded by energy.surplus_max_wait_s.
+        try:
+            from locaility import energy as _energy
+            waited = time.monotonic() - head_ticket.arrival
+            if _energy.defer_load_for_surplus(waited):
+                return False
+        except Exception:
+            pass
         self._do_load(slot, model)
         return True
 

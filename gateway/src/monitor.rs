@@ -569,8 +569,16 @@ pub fn parse_crash_lines(text: &str, source: &str, fallback_ts: i64) -> Vec<Cras
             "oom"
         } else if lower.contains("segfault at")
             || lower.contains("core dumped")
-            || lower.contains("traps:")
+            || lower.contains("general protection")
         {
+            "crash"
+        } else if lower.contains("traps:") {
+            // Breakpoint traps (int3, often from Chromium and similar apps)
+            // are routine and not crashes. Other traps, such as invalid
+            // opcode or divide error, are recorded as crashes.
+            if lower.contains("trap int3") || lower.contains("trap bp") {
+                continue;
+            }
             "crash"
         } else {
             continue;
@@ -877,7 +885,7 @@ pub fn query_around(
         .collect();
     let events: Vec<Value> = conn
         .prepare(
-            "SELECT id, ts, kind, process, pid, source, summary FROM monitor_events WHERE ts >= ?1 AND ts <= ?2 ORDER BY ts",
+            "SELECT id, ts, kind, process, pid, source, summary FROM monitor_events WHERE ts >= ?1 AND ts <= ?2 AND NOT (lower(summary) LIKE '%traps:%' AND (lower(summary) LIKE '%trap int3%' OR lower(summary) LIKE '%trap bp%')) ORDER BY ts",
         )
         .map_err(|e| e.to_string())?
         .query_map(params![from, to], |r| {
@@ -935,7 +943,7 @@ pub fn latest_sample(conn: &Connection) -> Result<Option<Value>, String> {
 pub fn recent_events(conn: &Connection, limit: usize) -> Result<Vec<Value>, String> {
     let events = conn
         .prepare(
-            "SELECT id, ts, kind, process, pid, source, summary FROM monitor_events ORDER BY ts DESC, id DESC LIMIT ?1",
+            "SELECT id, ts, kind, process, pid, source, summary FROM monitor_events WHERE NOT (lower(summary) LIKE '%traps:%' AND (lower(summary) LIKE '%trap int3%' OR lower(summary) LIKE '%trap bp%')) ORDER BY ts DESC, id DESC LIMIT ?1",
         )
         .map_err(|e| e.to_string())?
         .query_map(params![limit.max(1) as i64], |r| {
@@ -958,7 +966,7 @@ pub fn recent_events(conn: &Connection, limit: usize) -> Result<Vec<Value>, Stri
 /// Latest crash/OOM event time, or None when no events exist.
 pub fn latest_event_ts(conn: &Connection) -> Result<Option<i64>, String> {
     let v: Option<i64> = conn
-        .query_row("SELECT MAX(ts) FROM monitor_events", [], |r| r.get(0))
+        .query_row("SELECT MAX(ts) FROM monitor_events WHERE NOT (lower(summary) LIKE '%traps:%' AND (lower(summary) LIKE '%trap int3%' OR lower(summary) LIKE '%trap bp%'))", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     Ok(v)
 }
@@ -1749,5 +1757,23 @@ random noise line that matches nothing
         for w in procs.windows(2) {
             assert!(w[0].rss_mib >= w[1].rss_mib);
         }
+    }
+
+    #[test]
+    fn breakpoint_traps_are_ignored_but_real_faults_stay_crashes() {
+        let text = "\
+2026-12-18T22:23:18-05:00 host kernel: traps: chrome[694727] trap int3 ip:0000556c sp:00007fffa error:0 in chrome[c6cac2a]
+2026-12-19T12:00:02.000000+00:00 host kernel: traps: app[12] general protection fault ip:1 sp:2 error:0
+2026-12-19T12:00:03.000000+00:00 host kernel: traps: bad[13] invalid opcode ip:1 sp:2 error:0
+2026-12-19T12:00:04.000000+00:00 host kernel: app[14]: segfault at 0 ip 0 sp 0 error 4
+2026-12-19T12:00:05.000000+00:00 host kernel: oom-kill:constraint=CONSTRAINT_NONE
+";
+        let events = parse_crash_lines(text, "journal", 999);
+        assert_eq!(events.len(), 4);
+        assert!(events.iter().all(|e| !e.summary.contains("int3")));
+        assert_eq!(events[0].kind, "crash");
+        assert!(events[0].summary.contains("general protection"));
+        assert_eq!(events[1].kind, "crash");
+        assert_eq!(events[3].kind, "oom");
     }
 }

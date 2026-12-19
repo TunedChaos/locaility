@@ -8,6 +8,7 @@ implementations agree on migration, config, sensors, generation, integration,
 summaries, hints, and payloads. Python 3.9 compatible."""
 
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -375,7 +376,13 @@ class EnergyCoreTests(unittest.TestCase):
 
     def test_range_start_values(self):
         now = 90000  # 25:00:00 UTC day 2 (not midnight-aligned)
-        self.assertEqual(pyenergy.range_start("today", now), 86400)
+        # today starts at local midnight in the system timezone.
+        start = pyenergy.range_start("today", now)
+        self.assertEqual(start, pyenergy.local_day_start(now))
+        local_start = datetime.datetime.fromtimestamp(start).astimezone()
+        self.assertEqual((local_start.hour, local_start.minute, local_start.second), (0, 0, 0))
+        self.assertLessEqual(start, now)
+        self.assertGreater(start, now - 86400)
         self.assertEqual(pyenergy.range_start("24h", now), now - 86400)
         self.assertEqual(pyenergy.range_start("7d", now), now - 7 * 86400)
         self.assertEqual(pyenergy.range_start("30d", now), now - 30 * 86400)
@@ -575,6 +582,34 @@ class GatewayEndpointTests(unittest.TestCase):
                     os.environ["LOCAILITY_STATE"] = old_state
             conn.close()
 
+
+
+class EnergyFollowUpTests(unittest.TestCase):
+    def test_cpu_estimate_scales_with_utilization(self):
+        self.assertAlmostEqual(pyenergy.estimate_cpu_watts(0.0, 100.0), 15.0)
+        self.assertAlmostEqual(pyenergy.estimate_cpu_watts(100.0, 100.0), 100.0)
+        self.assertAlmostEqual(pyenergy.estimate_cpu_watts(50.0, 100.0), 57.5)
+        cfg = dict(pyenergy.DEFAULTS, cpu_tdp_w=170.0)
+        self.assertEqual(pyenergy.cpu_budget_w(cfg), 170.0)
+
+    def test_surplus_hold(self):
+        cfg = dict(pyenergy.DEFAULTS, generation={"kind": "file", "path": "g.txt", "unit": "w"})
+        now = 10000
+        hold = pyenergy.surplus_hold
+        self.assertTrue(hold(cfg, (now, 100.0, 50.0), now, 5.0))
+        self.assertFalse(hold(cfg, (now, 100.0, -20.0), now, 5.0))
+        self.assertFalse(hold(cfg, (now, None, None), now, 5.0))
+        self.assertFalse(hold(cfg, None, now, 5.0))
+        self.assertFalse(hold(cfg, (now - 1000, 100.0, 50.0), now, 5.0))
+        self.assertFalse(hold(cfg, (now, 100.0, 50.0), now, 300.0))
+        self.assertFalse(hold(dict(pyenergy.DEFAULTS), (now, 100.0, 50.0), now, 5.0))
+        self.assertFalse(hold(dict(cfg, prefer_surplus_windows=False), (now, 100.0, 50.0), now, 5.0))
+
+    def test_local_day_start_is_local_midnight(self):
+        now = int(time.time())
+        start = pyenergy.local_day_start(now)
+        d = datetime.datetime.fromtimestamp(start).astimezone()
+        self.assertEqual((d.hour, d.minute, d.second), (0, 0, 0))
 
 if __name__ == "__main__":
     unittest.main()

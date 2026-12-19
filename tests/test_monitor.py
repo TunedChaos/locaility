@@ -478,5 +478,23 @@ class GatewayEndpointTests(unittest.TestCase):
             conn.close()
 
 
+
+class BreakpointTrapTests(unittest.TestCase):
+    TEXT = (
+        "2026-12-18T22:23:18-05:00 host kernel: traps: chrome[694727] trap int3 ip:0000556c sp:00007fffa error:0 in chrome[c6cac2a]\n"
+        "2026-12-19T12:00:02.000000+00:00 host kernel: traps: app[12] general protection fault ip:1 sp:2 error:0\n"
+        "2026-12-19T12:00:03.000000+00:00 host kernel: traps: bad[13] invalid opcode ip:1 sp:2 error:0\n"
+        "2026-12-19T12:00:04.000000+00:00 host kernel: app[14]: segfault at 0 ip 0 sp 0 error 4\n"
+        "2026-12-19T12:00:05.000000+00:00 host kernel: oom-kill:constraint=CONSTRAINT_NONE\n"
+    )
+
+    def test_int3_ignored_real_faults_kept(self):
+        events = pymon.parse_crash_lines(self.TEXT, "journal", 999)
+        self.assertEqual(len(events), 4)
+        self.assertFalse(any("int3" in e["summary"] for e in events))
+        self.assertIn("general protection", events[0]["summary"])
+        self.assertEqual(events[0]["kind"], "crash")
+        self.assertEqual(events[3]["kind"], "oom")
+
 if __name__ == "__main__":
     unittest.main()
