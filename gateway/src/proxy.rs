@@ -375,6 +375,7 @@ pub(crate) fn resolve_model_and_rewrite(
                 tier,
                 allow_swap: false,
                 require_downloaded: false,
+                memory_budget_gib: None,
             };
             crate::selector::select_model(&cfg, &slots, &|_| true, &req)
         };

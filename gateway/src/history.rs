@@ -429,6 +429,9 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
     let reserves = crate::resources::load(&crate::resources::state_dir());
     let ram_reserve = totals.0.map(|t| reserves.ram.gib(t));
     let vram_reserve = totals.1.map(|t| reserves.vram.gib(t));
+    // Current app-guard state (issue #22): the history endpoint reports what
+    // the guard sees right now, next to the sampled resource curves.
+    let app_guard = crate::app_guard::assess_from_state(&crate::resources::state_dir());
     let enough = rows_seen + sample_count >= 2;
     Some(json!({
         "range": range,
@@ -458,6 +461,9 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
             "ram_reserve_gib": ram_reserve.map(round2),
             "vram_reserve_gib": vram_reserve.map(round2),
             "preset": reserves.preset,
+            "app_reason": app_guard.reason,
+            "app_extra_ram_gib": app_guard.extra_ram_gib,
+            "app_extra_vram_gib": app_guard.extra_vram_gib,
         },
         "savings": {
             "cloud_tokens_avoided": local_total,

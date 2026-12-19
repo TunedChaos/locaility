@@ -138,7 +138,8 @@ def _norm_models(models):
     return []
 
 
-def select_model(cfg, slots, is_downloaded_fn=None, task=None, tier=None, allow_swap=False, require_downloaded=True):
+def select_model(cfg, slots, is_downloaded_fn=None, task=None, tier=None, allow_swap=False,
+                 require_downloaded=True, memory_budget_gib=None):
     """Pick the best model dict result: {model, tier, loaded_slot, would_swap, reason}."""
     models = _norm_models(cfg.get("models"))
     if not models:
@@ -147,9 +148,41 @@ def select_model(cfg, slots, is_downloaded_fn=None, task=None, tier=None, allow_
     cfg_slots = cfg.get("slots") or []
     max_slot = max((float(s.get("memory_gib") or 0.0) for s in (slots or cfg_slots)), default=float("inf"))
 
+    # App-aware budget (issue #22): heavy creative/game-dev apps hold VRAM
+    # that no config records, so when the guard sees them the selector prefers
+    # a model that still fits the reduced budget. An explicit memory_budget_gib
+    # overrides the automatic reduction. The reserve gate still makes the hard
+    # call on whether a load may proceed.
+    from locaility import app_guard
+    if memory_budget_gib is not None:
+        app_budget = max(0.0, float(memory_budget_gib))
+        app_note = None
+    else:
+        assessment = app_guard.assess_from_state()
+        if assessment.extra_vram_gib > 0.0:
+            reduced = max(max_slot - assessment.extra_vram_gib, 0.0)
+            app_note = ("; app guard: budget reduced to %.1f GiB VRAM (%s)"
+                        % (reduced, assessment.reason or "apps hold VRAM"))
+            app_budget = reduced
+        else:
+            app_budget = None
+            app_note = None
+
     fitting = [(n, m) for n, m in models if float(m.get("memory_gib") or 0.0) <= max_slot]
     if not fitting:
         raise ValueError("no configured model fits any slot")
+    # Prefer models that fit the app-reduced budget; when none do, keep the
+    # full set and let the reserve gate decide. budget_excluded records whether
+    # the budget actually dropped a model, so the reason only notes a downsize
+    # the budget caused.
+    budget_excluded = False
+    if app_budget is not None:
+        within = [(n, m) for n, m in fitting if float(m.get("memory_gib") or 0.0) <= app_budget]
+        if within:
+            budget_excluded = len(within) < len(fitting)
+            fitting = within
+    if not budget_excluded:
+        app_note = None
     if require_downloaded and is_downloaded_fn is not None:
         dl = [(n, m) for n, m in fitting if is_downloaded_fn(m)]
         pool = dl if dl else fitting
@@ -191,7 +224,18 @@ def select_model(cfg, slots, is_downloaded_fn=None, task=None, tier=None, allow_
     def sort_key(c):
         return (-c["cap_score"], c["mem_key"], c["name"])
 
+    def app_note_for(picked_mem):
+        # The app-guard annotation (issue #22): shown only when the guard
+        # reduced the budget and the picked model still fits within it, so the
+        # reason explains a downsize the budget actually caused.
+        if app_budget is not None and app_note is not None and picked_mem <= app_budget:
+            return app_note
+        return None
+
     def finish(c, reason):
+        note = app_note_for(c["mem_key"])
+        if note:
+            reason = reason + note
         return {
             "model": c["name"],
             "tier": c["tier"],

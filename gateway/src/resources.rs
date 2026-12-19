@@ -264,18 +264,35 @@ fn meminfo_gib(key: &str) -> Option<f64> {
 /// Live check before a model load. Returns Err(reason) when loading a model of
 /// `need_gib` would leave less free RAM than the RAM reserve, or less free VRAM
 /// than the VRAM reserve on GPU profiles. Unknown values skip that check.
+///
+/// App-aware (issue #22): when heavy creative or game-dev apps are running
+/// (app_guard), the memory they hold counts as part of the load's cost, and
+/// the failure reason names them.
 pub fn check_load(state_dir: &std::path::Path, need_gib: Option<f64>) -> Result<(), String> {
     if std::env::var_os("LOCAILITY_SKIP_RESERVE_CHECK").is_some() {
         return Ok(());
     }
     let r = load(state_dir);
+    let assessment = crate::app_guard::assess_from_state(state_dir);
+    let extra_ram = assessment.extra_ram_gib;
+    let extra_vram = assessment.extra_vram_gib;
+    let app_suffix = assessment
+        .reason
+        .as_deref()
+        .map(|reason| format!("; app guard: {reason}"))
+        .unwrap_or_default();
     let need = need_gib.unwrap_or(0.0);
     if let Some(avail) = meminfo_gib("MemAvailable:") {
         let total = meminfo_gib("MemTotal:").unwrap_or(avail);
         let reserve = r.ram.gib(total);
-        if avail - need < reserve {
+        if avail - (need + extra_ram) < reserve {
+            let held = if extra_ram > 0.0 {
+                format!(" (+{extra_ram:.1} GiB held by apps)")
+            } else {
+                String::new()
+            };
             return Err(format!(
-                "resource reserve: loading needs about {need:.1} GiB RAM, {avail:.1} GiB free, reserve {reserve:.1} GiB (resources preset {})",
+                "resource reserve: loading needs about {need:.1} GiB RAM{held}, {avail:.1} GiB free, reserve {reserve:.1} GiB (resources preset {}){app_suffix}",
                 r.preset
             ));
         }
@@ -292,9 +309,14 @@ pub fn check_load(state_dir: &std::path::Path, need_gib: Option<f64>) -> Result<
             let free: f64 = accel.iter().map(|g| g.vram_free_mib as f64 / 1024.0).sum();
             if total > 0.0 {
                 let reserve = r.vram.gib(total);
-                if free - need < reserve {
+                if free - (need + extra_vram) < reserve {
+                    let held = if extra_vram > 0.0 {
+                        format!(" (+{extra_vram:.1} GiB held by apps)")
+                    } else {
+                        String::new()
+                    };
                     return Err(format!(
-                        "resource reserve: loading needs about {need:.1} GiB VRAM, {free:.1} GiB free, reserve {reserve:.1} GiB (resources preset {})",
+                        "resource reserve: loading needs about {need:.1} GiB VRAM{held}, {free:.1} GiB free, reserve {reserve:.1} GiB (resources preset {}){app_suffix}",
                         r.preset
                     ));
                 }
@@ -302,6 +324,44 @@ pub fn check_load(state_dir: &std::path::Path, need_gib: Option<f64>) -> Result<
         }
     }
     Ok(())
+}
+
+/// The /admin/resources payload: preset, the resolved reserves in GiB, and
+/// the app-guard assessment (detected apps, extra RAM/VRAM, slot cap, reason).
+/// Cheap and deterministic enough for the dashboard's 1 s snapshot compare.
+pub fn snapshot(state_dir: &std::path::Path) -> Value {
+    let r = load(state_dir);
+    let assessment = crate::app_guard::assess_from_state(state_dir);
+    let ram_total = meminfo_gib("MemTotal:");
+    let ram_reserve_gib = ram_total.map(|t| (r.ram.gib(t) * 100.0).round() / 100.0);
+    let mut vram_reserve_gib = None;
+    if let Ok(info) = crate::hardware::detect_info() {
+        if info.profile != "cpu" {
+            let total: f64 = info
+                .gpus
+                .iter()
+                .filter(|g| g.vendor == "nvidia" || g.vendor == "amd")
+                .map(|g| g.vram_total_mib as f64 / 1024.0)
+                .sum();
+            if total > 0.0 {
+                vram_reserve_gib = Some((r.vram.gib(total) * 100.0).round() / 100.0);
+            }
+        }
+    }
+    serde_json::json!({
+        "preset": r.preset,
+        "ram_reserve_gib": ram_reserve_gib,
+        "vram_reserve_gib": vram_reserve_gib,
+        "app_assessment": {
+            "app_aware": assessment.app_aware,
+            "reason": assessment.reason,
+            "detected": assessment.detected,
+            "extra_ram_gib": assessment.extra_ram_gib,
+            "extra_vram_gib": assessment.extra_vram_gib,
+            "max_slots_cap": assessment.max_slots_cap,
+            "defer_heavy_jobs": assessment.defer_heavy_jobs,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -349,6 +409,104 @@ mod load_tests {
         )
         .unwrap();
         assert_eq!(super::load_queue_timeout_s(&dir), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Inject a fixed process list and make sure the skip-reserve env is off,
+    /// so the app-guard paths of check_load/snapshot are deterministic.
+    /// Returns the guards in lock-first order so the env vars are restored
+    /// before the lock is released (locals drop in reverse declaration order).
+    fn app_test_env(
+        procs: &str,
+    ) -> (
+        std::sync::MutexGuard<'static, ()>,
+        crate::kit::test_env::EnvGuard,
+        crate::kit::test_env::EnvGuard,
+    ) {
+        use crate::kit::test_env::{lock_env, EnvGuard};
+        let lock = lock_env();
+        let procs_guard = EnvGuard::set("LOCAILITY_TEST_PROCESSES", procs);
+        let skip = EnvGuard::remove("LOCAILITY_SKIP_RESERVE_CHECK");
+        (lock, procs_guard, skip)
+    }
+
+    #[test]
+    fn check_load_app_guard_reason() {
+        let (_l, _p, _s) =
+            app_test_env(r#"[{"pid":1,"name":"blender","cmdline":"blender","rss_gib":3.0}]"#);
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test");
+        // A need no machine can satisfy: the RAM check must fail and name the
+        // app guard. (On a host without /proc/meminfo the check is skipped.)
+        if let Err(err) = super::check_load(&dir, Some(1e9)) {
+            assert!(
+                err.contains("app guard: blender (active"),
+                "unexpected: {err}"
+            );
+            assert!(err.contains("held by apps"), "unexpected: {err}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn check_load_no_apps_keeps_plain_message() {
+        let (_l, _p, _s) = app_test_env("[]");
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test2");
+        if let Err(err) = super::check_load(&dir, Some(1e9)) {
+            assert!(err.contains("resource reserve"), "unexpected: {err}");
+            assert!(!err.contains("app guard"), "unexpected: {err}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn snapshot_reports_preset_and_apps() {
+        let (_l, _p, _s) =
+            app_test_env(r#"[{"pid":1,"name":"blender","cmdline":"blender","rss_gib":3.0}]"#);
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test3");
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"resources": {"preset": "dedicated"}}"#,
+        )
+        .unwrap();
+        let snap = super::snapshot(&dir);
+        assert_eq!(snap["preset"], "dedicated");
+        let app = &snap["app_assessment"];
+        assert_eq!(app["app_aware"], true);
+        assert_eq!(app["extra_ram_gib"], 4.0);
+        assert_eq!(app["extra_vram_gib"], 2.0);
+        assert_eq!(app["max_slots_cap"], 1);
+        assert_eq!(app["defer_heavy_jobs"], false);
+        assert!(
+            app["reason"].as_str().unwrap().contains("blender (active"),
+            "unexpected: {:?}",
+            app["reason"]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn snapshot_gui_export_defers_heavy_jobs() {
+        let (_l, _p, _s) = app_test_env(
+            r#"[{"pid":1,"name":"blender","cmdline":"blender --export-film out.mp4","rss_gib":6.0}]"#,
+        );
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test4");
+        let snap = super::snapshot(&dir);
+        let app = &snap["app_assessment"];
+        assert_eq!(app["defer_heavy_jobs"], true);
+        assert_eq!(app["max_slots_cap"], 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn snapshot_idle_without_apps() {
+        let (_l, _p, _s) = app_test_env("[]");
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test5");
+        let snap = super::snapshot(&dir);
+        let app = &snap["app_assessment"];
+        assert!(app["reason"].is_null());
+        assert_eq!(app["extra_ram_gib"], 0.0);
+        assert_eq!(app["extra_vram_gib"], 0.0);
+        assert!(app["max_slots_cap"].is_null());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -281,6 +281,7 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         require_downloaded: true,
+        memory_budget_gib: None,
     };
     match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
         Ok(pick) => tool_ok(serde_json::to_string(&pick).unwrap_or_default()),

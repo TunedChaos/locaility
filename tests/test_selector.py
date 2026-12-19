@@ -1,6 +1,8 @@
 # tests/test_selector.py
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -9,6 +11,26 @@ from locaility import selector  # noqa: E402
 
 
 class SelectorTests(unittest.TestCase):
+    def setUp(self):
+        # select_model consults the app guard (issue #22), so pin the process
+        # scan (no apps) and the state dir (builtin profiles, app_aware=true)
+        # to keep the picks deterministic regardless of what runs on the host.
+        self._saved = {k: os.environ.get(k) for k in
+                       ("LOCAILITY_TEST_PROCESSES", "LOCAILITY_STATE",
+                        "LOCAILITY_SKIP_RESERVE_CHECK")}
+        self._state = tempfile.mkdtemp(prefix="locaility-selector-test-")
+        os.environ["LOCAILITY_STATE"] = self._state
+        os.environ["LOCAILITY_TEST_PROCESSES"] = "[]"
+        os.environ.pop("LOCAILITY_SKIP_RESERVE_CHECK", None)
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self._state, ignore_errors=True)
+
     def _cfg(self):
         return {
             "slots": [{"name": "slot1", "memory_gib": 20.4}],

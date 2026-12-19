@@ -141,6 +141,17 @@ pub async fn slots(State(state): State<AppState>, headers: HeaderMap) -> Respons
     )
 }
 
+/// GET /admin/resources: the reserve preset, the resolved reserves, and the
+/// app-guard assessment (issue #22). Same admin auth as /admin/slots.
+pub async fn resources(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    require_admin!(state, headers);
+    let _ = state; // the snapshot reads the state dir from the environment
+    json_response(
+        StatusCode::OK,
+        &crate::resources::snapshot(&crate::resources::state_dir()),
+    )
+}
+
 /// GET /admin/live: the live view of the slots that are running right now
 /// (issue #17). Prompt and output content is served only when
 /// dashboard.live_content is on and the caller is either a loopback peer or

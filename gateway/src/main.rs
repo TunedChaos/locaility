@@ -5,6 +5,7 @@
 //! See docs/gateway-spec.md for the normative behavior.
 
 mod admin;
+mod app_guard;
 mod bench;
 mod cli_ask;
 mod cli_install;
@@ -139,6 +140,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
         .route("/admin/slots", get(admin::slots))
+        .route("/admin/resources", get(admin::resources))
         .route("/admin/live", get(admin::live))
         .route("/admin/queue", get(admin::queue))
         .route("/admin/usage", get(admin::usage))

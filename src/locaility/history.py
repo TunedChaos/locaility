@@ -257,6 +257,8 @@ def build(conn, rng, rates):
     saved = (new_prompt * rates[0] + local_cached * rates[0] * 0.1
              + local_completion * rates[1]) / 1_000_000.0
     res = resources.load()
+    from locaility import app_guard
+    guard = app_guard.assess_from_state()
     return {
         "range": rng, "bucket_s": bucket, "start": start, "end": end,
         "enough": rows_seen + samples >= 2,
@@ -272,7 +274,10 @@ def build(conn, rng, rates):
                       "vram_total_gib": vram_total,
                       "ram_reserve_gib": _round2(resources.reserve_gib(res["ram"], ram_total)) if ram_total else None,
                       "vram_reserve_gib": _round2(resources.reserve_gib(res["vram"], vram_total)) if vram_total else None,
-                      "preset": res["preset"]},
+                      "preset": res["preset"],
+                      "app_reason": guard.reason,
+                      "app_extra_ram_gib": guard.extra_ram_gib,
+                      "app_extra_vram_gib": guard.extra_vram_gib},
         "savings": {"cloud_tokens_avoided": sum(local_tok),
                     "new_prompt_tokens": new_prompt,
                     "cached_prompt_tokens": local_cached,

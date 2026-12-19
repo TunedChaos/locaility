@@ -353,6 +353,7 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 tier: tier_opt,
                 allow_swap,
                 require_downloaded: true,
+                memory_budget_gib: None,
             };
             match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
                 Ok(pick) => {

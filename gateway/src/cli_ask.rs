@@ -286,6 +286,7 @@ async fn resolve_step_model(
         tier: tier.or(inline_tier),
         allow_swap,
         require_downloaded: true,
+        memory_budget_gib: None,
     };
     let pick = selector::select_model(cfg, &snaps, &crate::runtime::is_downloaded, &req)?;
     eprintln!(

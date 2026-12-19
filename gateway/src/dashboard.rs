@@ -363,15 +363,28 @@ function renderUsage(u) {
     stat(num(u.cloud_requests, 0), "cloud requests"));
 }
 
-function renderSlots(s, reserve) {
+function renderSlots(s, reserve, resources) {
   if (s.__error !== undefined) {
     setHTMLIfChanged($("slots"), '<span class="muted">unavailable</span>');
     return;
   }
   const rows = s.slots || [];
   let note = "";
+  if (resources && resources.__error === undefined) {
+    const ag = resources.app_assessment || {};
+    const preset = resources.preset || "shared";
+    if (ag.reason) {
+      let extra = "";
+      if (ag.defer_heavy_jobs) extra = " (deferring heavy jobs)";
+      else if (ag.max_slots_cap !== null && ag.max_slots_cap !== undefined) extra = " (max " + ag.max_slots_cap + " slot)";
+      note += '<div class="muted" style="margin-bottom:6px"><span class="pill loading">reserve</span> preset ' +
+        esc(preset) + " | " + esc(ag.reason) + esc(extra) + "</div>";
+    } else if (resources.preset) {
+      note += '<div class="muted" style="margin-bottom:6px">reserve preset: ' + esc(preset) + " (no heavy apps detected)</div>";
+    }
+  }
   if (reserve && reserve.length) {
-    note = '<div class="muted" style="margin-bottom:6px">' + reserve.length +
+    note += '<div class="muted" style="margin-bottom:6px">' + reserve.length +
       " load(s) waiting for the resource reserve</div>";
   }
   if (!rows.length) { setHTMLIfChanged($("slots"), note + '<span class="muted">no slots</span>'); return; }
@@ -710,15 +723,16 @@ function updateLiveCol(e, s, force) {
   }
 }
 async function refresh() {
-  const [health, slots, queue, usage, live] = await Promise.all([
+  const [health, slots, queue, usage, live, resources] = await Promise.all([
     getJSON("/health"),
     getJSON("/admin/slots"),
     getJSON("/admin/queue"),
     getJSON("/admin/usage"),
     getJSON("/admin/live"),
+    getJSON("/admin/resources"),
   ]);
   renderHealth(health);
-  renderSlots(slots, (queue && queue.reserve_waiting) || []);
+  renderSlots(slots, (queue && queue.reserve_waiting) || [], resources);
   renderQueue(queue);
   renderUsage(usage);
   renderLive(live);
@@ -753,7 +767,7 @@ function stopPolling() {
 }
 function applySnapshot(m) {
   renderHealth(m.health || {});
-  renderSlots(m.slots || {}, (m.queue && m.queue.reserve_waiting) || []);
+  renderSlots(m.slots || {}, (m.queue && m.queue.reserve_waiting) || [], m.resources);
   renderQueue(m.queue || {});
   renderUsage(m.usage || {});
   renderLive(m.live);

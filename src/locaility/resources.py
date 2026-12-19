@@ -108,19 +108,29 @@ def _meminfo_gib(key):
 
 
 def check_load(need_gib):
-    """Return None when a load may proceed, else a refusal reason (parity with Rust)."""
+    """Return None when a load may proceed, else a refusal reason (parity with Rust).
+
+    App-aware (issue #22): when heavy creative or game-dev apps are running
+    (app_guard), the memory they hold counts as part of the load's cost, and
+    the failure reason names them."""
     if os.environ.get("LOCAILITY_SKIP_RESERVE_CHECK") is not None:
         return None
-    from locaility import hardware
+    from locaility import app_guard, hardware
     r = load()
+    assessment = app_guard.assess_from_state()
+    extra_ram = assessment.extra_ram_gib
+    extra_vram = assessment.extra_vram_gib
+    app_suffix = "; app guard: %s" % assessment.reason if assessment.reason else ""
     need = float(need_gib or 0.0)
     avail = _meminfo_gib("MemAvailable:")
     if avail is not None:
         total = _meminfo_gib("MemTotal:") or avail
         reserve = reserve_gib(r["ram"], total)
-        if avail - need < reserve:
-            return ("resource reserve: loading needs about %.1f GiB RAM, %.1f GiB free, reserve %.1f GiB"
-                    " (resources preset %s)" % (need, avail, reserve, r["preset"]))
+        if avail - (need + extra_ram) < reserve:
+            held = " (+%.1f GiB held by apps)" % extra_ram if extra_ram > 0.0 else ""
+            return ("resource reserve: loading needs about %.1f GiB RAM%s, %.1f GiB free,"
+                    " reserve %.1f GiB (resources preset %s)%s"
+                    % (need, held, avail, reserve, r["preset"], app_suffix))
     try:
         info = hardware.detect()
     except Exception:
@@ -132,10 +142,41 @@ def check_load(need_gib):
         free = sum((g.get("vram_free_mib") or 0) / 1024.0 for g in accel)
         if total > 0.0:
             reserve = reserve_gib(r["vram"], total)
-            if free - need < reserve:
-                return ("resource reserve: loading needs about %.1f GiB VRAM, %.1f GiB free, reserve %.1f GiB"
-                        " (resources preset %s)" % (need, free, reserve, r["preset"]))
+            if free - (need + extra_vram) < reserve:
+                held = " (+%.1f GiB held by apps)" % extra_vram if extra_vram > 0.0 else ""
+                return ("resource reserve: loading needs about %.1f GiB VRAM%s, %.1f GiB free,"
+                        " reserve %.1f GiB (resources preset %s)%s"
+                        % (need, held, free, reserve, r["preset"], app_suffix))
     return None
+
+
+def snapshot():
+    """The /admin/resources payload: preset, the resolved reserves in GiB, and
+    the app-guard assessment (detected apps, extra RAM/VRAM, slot cap, reason).
+    Cheap and deterministic enough for the dashboard's 1 s snapshot compare
+    (parity with Rust resources::snapshot)."""
+    from locaility import app_guard, hardware
+    r = load()
+    assessment = app_guard.assess_from_state()
+    ram_total = _meminfo_gib("MemTotal:")
+    ram_reserve_gib = (round(reserve_gib(r["ram"], ram_total) * 100.0) / 100.0
+                       if ram_total is not None else None)
+    vram_reserve_gib = None
+    try:
+        info = hardware.detect()
+    except Exception:
+        info = None
+    if info is not None and (info.get("profile") or "cpu") != "cpu":
+        accel = [g for g in info.get("gpus") or [] if g.get("vendor") in ("nvidia", "amd")]
+        total = sum((g.get("vram_total_mib") or 0) / 1024.0 for g in accel)
+        if total > 0.0:
+            vram_reserve_gib = round(reserve_gib(r["vram"], total) * 100.0) / 100.0
+    return {
+        "preset": r["preset"],
+        "ram_reserve_gib": ram_reserve_gib,
+        "vram_reserve_gib": vram_reserve_gib,
+        "app_assessment": assessment.to_dict(),
+    }
 
 
 def load_queue_timeout_s(state_dir=None):

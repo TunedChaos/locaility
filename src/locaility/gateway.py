@@ -36,7 +36,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.9"
+VERSION = "0.6.10"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1217,6 +1217,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif path == "/admin/queue":
                 if self._admin_authorized():
                     self._send_json(200, self.server.scheduler.snapshot_queue())
+            elif path == "/admin/resources":
+                if self._admin_authorized():
+                    from locaility import resources
+                    self._send_json(200, resources.snapshot())
             elif path == "/admin/usage":
                 if self._admin_authorized():
                     self._usage(query)
@@ -1809,6 +1813,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         """The /dashboard/ws snapshot, in the same shapes as the Rust gateway:
         health (plus idle_timeout_s, as dashboard_ws.rs sends), slots, queue,
         and the model usage report."""
+        from locaility import resources
+
         gw = self.server.cfg.get("gateway", {})
         health = {
             "status": "ok",
@@ -1823,6 +1829,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "slots": {"slots": self.server.scheduler.snapshot_slots()},
             "queue": self.server.scheduler.snapshot_queue(),
             "usage": self.server.usage.report(None, "model"),
+            # Reserve preset and the app-guard assessment (issue #22). The
+            # assessment quantizes app memory to whole GiB, so it only changes
+            # when an app starts/stops or crosses a GiB boundary: no push churn.
+            "resources": resources.snapshot(),
         })
 
     def _usage_skip(self):

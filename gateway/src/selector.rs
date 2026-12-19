@@ -52,6 +52,10 @@ pub struct PickRequest {
     pub tier: Option<Tier>,
     pub allow_swap: bool,
     pub require_downloaded: bool,
+    /// Explicit VRAM budget override in GiB. `None` lets the selector derive
+    /// the budget from the app-guard assessment (issue #22); `Some(v)` uses v
+    /// as the budget unconditionally.
+    pub memory_budget_gib: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -266,14 +270,33 @@ fn candidate_order(a: &Candidate<'_>, b: &Candidate<'_>) -> Ordering {
         .then_with(|| a.name.cmp(b.name))
 }
 
-fn finish_pick(c: &Candidate<'_>, has_slots: bool, reason: String) -> PickResult {
+fn finish_pick(
+    c: &Candidate<'_>,
+    has_slots: bool,
+    reason: String,
+    app_note: Option<&str>,
+) -> PickResult {
     let would_swap = has_slots && c.loaded_slot.is_none() && !c.fits_empty;
+    let reason = match app_note {
+        Some(note) => format!("{reason}{note}"),
+        None => reason,
+    };
     PickResult {
         model: c.name.to_string(),
         tier: c.tier,
         loaded_slot: c.loaded_slot.clone(),
         would_swap,
         reason,
+    }
+}
+
+/// The app-guard annotation for a pick (issue #22): shown only when the guard
+/// reduced the budget and the picked model still fits within it, so the reason
+/// explains a downsize the budget actually caused.
+fn app_note_for(picked_mem: f64, app_budget: Option<f64>, app_note: Option<&str>) -> Option<&str> {
+    match (app_budget, app_note) {
+        (Some(b), Some(note)) if picked_mem <= b => Some(note),
+        _ => None,
     }
 }
 
@@ -298,6 +321,28 @@ pub fn select_model(
         f64::INFINITY
     };
 
+    // App-aware budget (issue #22): heavy creative/game-dev apps hold VRAM
+    // that no config records, so when the guard sees them the selector prefers
+    // a model that still fits the reduced budget. An explicit memory_budget_gib
+    // overrides the automatic reduction. The reserve gate still makes the hard
+    // call on whether a load may proceed.
+    let (app_budget, app_note) = match req.memory_budget_gib {
+        Some(v) => (Some(v.max(0.0)), None),
+        None => {
+            let assessment = crate::app_guard::assess_from_state(&crate::resources::state_dir());
+            if assessment.extra_vram_gib > 0.0 {
+                let reduced = (max_slot_mem - assessment.extra_vram_gib).max(0.0);
+                let note = format!(
+                    "; app guard: budget reduced to {reduced:.1} GiB VRAM ({})",
+                    assessment.reason.as_deref().unwrap_or("apps hold VRAM")
+                );
+                (Some(reduced), Some(note))
+            } else {
+                (None, None)
+            }
+        }
+    };
+
     let fitting: Vec<(&String, &ModelSpec)> = cfg
         .models
         .iter()
@@ -306,6 +351,29 @@ pub fn select_model(
     if fitting.is_empty() {
         return Err("no configured model fits any slot".to_string());
     }
+
+    // Prefer models that fit the app-reduced budget; when none do, keep the
+    // full set and let the reserve gate decide. `budget_excluded` records
+    // whether the budget actually dropped a model, so the reason only notes a
+    // downsize the budget caused.
+    let mut budget_excluded = false;
+    let fitting: Vec<(&String, &ModelSpec)> = match app_budget {
+        Some(b) => {
+            let within: Vec<(&String, &ModelSpec)> = fitting
+                .iter()
+                .copied()
+                .filter(|(_, m)| m.memory_gib <= b)
+                .collect();
+            if within.is_empty() {
+                fitting
+            } else {
+                budget_excluded = within.len() < fitting.len();
+                within
+            }
+        }
+        None => fitting,
+    };
+    let app_note = if budget_excluded { app_note } else { None };
 
     let pool: Vec<(&String, &ModelSpec)> = if req.require_downloaded {
         let dl: Vec<(&String, &ModelSpec)> = fitting
@@ -380,6 +448,7 @@ pub fn select_model(
                 "already loaded in {slot} at ideal {} tier",
                 best.tier.as_str()
             ),
+            app_note_for(best.mem_key, app_budget, app_note.as_deref()),
         ));
     }
 
@@ -394,6 +463,7 @@ pub fn select_model(
             best,
             has_slots,
             format!("empty slot available for {} tier model", best.tier.as_str()),
+            app_note_for(best.mem_key, app_budget, app_note.as_deref()),
         ));
     }
 
@@ -413,6 +483,7 @@ pub fn select_model(
                     "reusing warm {} model in {slot} to avoid slot swap",
                     best.tier.as_str()
                 ),
+                app_note_for(best.mem_key, app_budget, app_note.as_deref()),
             ));
         }
     }
@@ -440,7 +511,12 @@ pub fn select_model(
                 best.tier.as_str()
             )
         };
-        return Ok(finish_pick(best, has_slots, reason));
+        return Ok(finish_pick(
+            best,
+            has_slots,
+            reason,
+            app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+        ));
     }
 
     // 5. Fallback when only smaller models exist: pick the largest capable model.
@@ -458,6 +534,7 @@ pub fn select_model(
         best,
         has_slots,
         format!("largest available {} tier fallback", best.tier.as_str()),
+        app_note_for(best.mem_key, app_budget, app_note.as_deref()),
     ))
 }
 
@@ -465,6 +542,28 @@ pub fn select_model(
 mod tests {
     use super::*;
     use crate::config::SlotConfig;
+    use crate::kit::test_env::{lock_env, EnvGuard};
+
+    /// Pin the app-guard process scan and state dir so select_model tests are
+    /// deterministic regardless of what runs on the host or what the real user
+    /// config says. `LOCAILITY_TEST_PROCESSES` is injected (pass "[]" for no
+    /// apps) and `LOCAILITY_STATE` points at an empty temp dir so the builtin
+    /// profiles and the default app_aware=true apply. Returns the guards in
+    /// lock-first order so env vars restore before the lock releases (locals
+    /// drop in reverse declaration order).
+    fn app_test_env(
+        procs_json: &str,
+    ) -> (
+        std::sync::MutexGuard<'static, ()>,
+        crate::kit::test_env::EnvGuard,
+        crate::kit::test_env::EnvGuard,
+    ) {
+        let lock = lock_env();
+        let procs_guard = EnvGuard::set("LOCAILITY_TEST_PROCESSES", procs_json);
+        let state_dir = crate::kit::test_env::unique_temp_dir("locaility-selector-test");
+        let state_guard = EnvGuard::set("LOCAILITY_STATE", &state_dir);
+        (lock, procs_guard, state_guard)
+    }
 
     fn mk_spec(source: &str, mem: f64, tags: &[&str]) -> ModelSpec {
         ModelSpec {
@@ -523,6 +622,7 @@ mod tests {
 
     #[test]
     fn single_slot_reuses_warm_large_model_unless_allow_swap() {
+        let (_l, _p, _s) = app_test_env("[]");
         let cfg = base_cfg();
         let slots = vec![SlotSnapshot {
             name: "slot1".into(),
@@ -560,6 +660,7 @@ mod tests {
 
     #[test]
     fn empty_slot_after_unload_picks_small_model_for_triage() {
+        let (_l, _p, _s) = app_test_env("[]");
         let cfg = base_cfg();
         let slots = vec![SlotSnapshot {
             name: "slot1".into(),
@@ -584,6 +685,7 @@ mod tests {
 
     #[test]
     fn multi_slot_prefers_warm_small_for_triage_and_warm_large_for_code() {
+        let (_l, _p, _s) = app_test_env("[]");
         let cfg = base_cfg();
         let slots = vec![
             SlotSnapshot {
@@ -625,6 +727,106 @@ mod tests {
         .unwrap();
         assert_eq!(code.model, "qwen4");
         assert_eq!(code.loaded_slot.as_deref(), Some("slot1"));
+    }
+
+    #[test]
+    fn no_apps_picks_large_model_for_code() {
+        let (_l, _p, _s) = app_test_env("[]");
+        let cfg = base_cfg();
+        let slots = vec![SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            model: None,
+            ready: false,
+        }];
+        let pick = select_model(
+            &cfg,
+            &slots,
+            &|_| true,
+            &PickRequest {
+                task: Some("code".into()),
+                ..PickRequest::default()
+            },
+        )
+        .unwrap();
+        // No heavy app: the full 20.4 GiB slot is the budget, so the 18.5 GiB
+        // large model wins and no app-guard note is added.
+        assert_eq!(pick.model, "qwen4");
+        assert!(
+            !pick.reason.contains("app guard"),
+            "unexpected: {}",
+            pick.reason
+        );
+    }
+
+    #[test]
+    fn app_guard_budget_downsizes_and_annotates() {
+        let (_l, _p, _s) =
+            app_test_env(r#"[{"pid":1,"name":"blender","cmdline":"blender","rss_gib":2.0}]"#);
+        let cfg = base_cfg();
+        let slots = vec![SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            model: None,
+            ready: false,
+        }];
+        let pick = select_model(
+            &cfg,
+            &slots,
+            &|_| true,
+            &PickRequest {
+                task: Some("code".into()),
+                ..PickRequest::default()
+            },
+        )
+        .unwrap();
+        // Active Blender holds 2.0 GiB VRAM, so the budget drops to 18.4 GiB and
+        // the 18.5 GiB model no longer fits; the selector downsizes and the
+        // reason explains the reduction.
+        assert_eq!(pick.model, "small-7b");
+        assert!(
+            pick.reason
+                .contains("app guard: budget reduced to 18.4 GiB VRAM"),
+            "unexpected: {}",
+            pick.reason
+        );
+        assert!(
+            pick.reason.contains("blender (active"),
+            "unexpected: {}",
+            pick.reason
+        );
+    }
+
+    #[test]
+    fn explicit_memory_budget_filters_without_app_note() {
+        let (_l, _p, _s) = app_test_env("[]");
+        let cfg = base_cfg();
+        let slots = vec![SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            model: None,
+            ready: false,
+        }];
+        let pick = select_model(
+            &cfg,
+            &slots,
+            &|_| true,
+            &PickRequest {
+                task: Some("code".into()),
+                memory_budget_gib: Some(10.0),
+                ..PickRequest::default()
+            },
+        )
+        .unwrap();
+        // An explicit budget overrides the app-guard derivation: the 18.5 GiB
+        // model is filtered out, but since this budget was not derived from an
+        // app scan, no app-guard note is appended.
+        assert_eq!(pick.model, "small-7b");
+        assert!(
+            !pick.reason.contains("app guard"),
+            "unexpected: {}",
+            pick.reason
+        );
     }
 
     #[test]

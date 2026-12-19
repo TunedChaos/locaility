@@ -71,6 +71,10 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         "task_queue": task_queue,
         "usage": usage,
         "live": live,
+        // Reserve preset and the app-guard assessment (issue #22). The
+        // assessment quantizes app memory to whole GiB, so it only changes
+        // when an app starts/stops or crosses a GiB boundary: no push churn.
+        "resources": crate::resources::snapshot(&crate::resources::state_dir()),
     })
     .to_string()
 }
