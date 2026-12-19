@@ -10,6 +10,7 @@
 //! [`is_live_allowed`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -20,8 +21,6 @@ use crate::clock;
 
 /// Per-slot prompt and output buffers are capped so a long session cannot
 /// grow memory without bound.
-const MAX_PROMPT_BYTES: usize = 16 * 1024;
-const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 /// The prompt preview shows the start and the end of the prompt with the
 /// middle trimmed once the text is longer than this many characters.
 const PREVIEW_MAX_CHARS: usize = 400;
@@ -31,6 +30,14 @@ const PREVIEW_TAIL_CHARS: usize = 150;
 /// Change notifications are broadcast to dashboard WebSocket subscribers;
 /// slow subscribers that lag behind simply miss intermediate states.
 const NOTIFY_CAPACITY: usize = 128;
+/// Default line cap per live pane (dashboard.live_max_lines). Prompt and
+/// output buffers keep at most this many lines, matching the dashboard.
+pub const DEFAULT_MAX_LINES: usize = 500;
+/// Hard byte ceiling per buffer, a safety net for pathological single lines.
+const HARD_MAX_BYTES: usize = 1024 * 1024;
+/// How long a finished non-streamed request stays visible with its final
+/// output before the slot entry is dropped.
+const DONE_KEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Request metadata for a live slot entry (issue #17): the task fields come
 /// from the X-LOCAILITY task headers, the fix-round count from the task hold.
@@ -64,7 +71,7 @@ pub struct LiveSlot {
     pub tokens: u64,
     /// tokens / elapsed seconds, rounded to one decimal; 0 before any token.
     pub tok_per_s: f64,
-    /// Start + end of the prompt with the middle trimmed when it is long.
+    /// The most recent user or tool message, trimmed when long.
     pub prompt_preview: String,
     /// The prompt itself, bounded to MAX_PROMPT_BYTES (head kept).
     pub prompt_full: String,
@@ -72,12 +79,17 @@ pub struct LiveSlot {
     pub output: String,
     /// False once the request finished; the slot is removed when it goes idle.
     pub active: bool,
+    /// True once a non-streamed request finished and its final output was
+    /// recorded; the entry stays visible for DONE_KEEP.
+    pub done: bool,
+    finished: Option<Instant>,
 }
 
 impl LiveSlot {
     fn new(slot: &str, meta: StartMeta<'_>) -> Self {
-        let prompt_full = truncate_bounded(meta.prompt, MAX_PROMPT_BYTES, Keep::Head);
-        let prompt_preview = preview_trim(meta.prompt);
+        let (latest, full) = prompt_parts(meta.prompt);
+        let prompt_full = truncate_bounded(&full, HARD_MAX_BYTES, Keep::Tail);
+        let prompt_preview = preview_trim(&latest);
         Self {
             slot: slot.to_string(),
             model: meta.model.to_string(),
@@ -94,6 +106,8 @@ impl LiveSlot {
             prompt_full,
             output: String::new(),
             active: true,
+            done: false,
+            finished: None,
         }
     }
 
@@ -128,6 +142,14 @@ impl LiveSlot {
             "prompt": self.prompt_full,
             "output": self.output,
             "active": self.active,
+            "done": self.done,
+            "phase": if !self.active {
+                "done"
+            } else if self.output.is_empty() && self.tokens == 0 {
+                "processing"
+            } else {
+                "generating"
+            },
         })
     }
 }
@@ -136,6 +158,7 @@ impl LiveSlot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
     /// Keep the first max_bytes (prompts do not change once started).
+    #[cfg_attr(not(test), allow(dead_code))]
     Head,
     /// Keep the last max_bytes (output grows; the newest text matters).
     Tail,
@@ -148,6 +171,7 @@ enum Keep {
 pub struct LiveTracker {
     inner: Arc<Mutex<HashMap<String, LiveSlot>>>,
     notify: broadcast::Sender<()>,
+    max_lines: Arc<AtomicUsize>,
 }
 
 impl LiveTracker {
@@ -156,7 +180,17 @@ impl LiveTracker {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
             notify,
+            max_lines: Arc::new(AtomicUsize::new(DEFAULT_MAX_LINES)),
         }
+    }
+
+    /// Set the per-pane line cap (dashboard.live_max_lines).
+    pub fn set_max_lines(&self, n: usize) {
+        self.max_lines.store(n.clamp(20, 20_000), Ordering::Relaxed);
+    }
+
+    pub fn max_lines(&self) -> usize {
+        self.max_lines.load(Ordering::Relaxed)
     }
 
     /// Subscribe to change notifications. The payload is empty; receivers
@@ -174,7 +208,10 @@ impl LiveTracker {
     /// replaced: a new request means a new prompt and a fresh output buffer.
     pub fn start_request(&self, slot: &str, meta: StartMeta<'_>) {
         let mut slots = self.lock();
-        slots.insert(slot.to_string(), LiveSlot::new(slot, meta));
+        let mut entry = LiveSlot::new(slot, meta);
+        let max_lines = self.max_lines.load(Ordering::Relaxed);
+        entry.prompt_full = trim_lines_tail(&entry.prompt_full, max_lines);
+        slots.insert(slot.to_string(), entry);
         drop(slots);
         self.notify_change();
     }
@@ -186,8 +223,10 @@ impl LiveTracker {
             return;
         };
         entry.output.push_str(delta_text);
-        if entry.output.len() > MAX_OUTPUT_BYTES {
-            entry.output = truncate_bounded(&entry.output, MAX_OUTPUT_BYTES, Keep::Tail);
+        let max_lines = self.max_lines.load(Ordering::Relaxed);
+        entry.output = trim_lines_tail(&entry.output, max_lines);
+        if entry.output.len() > HARD_MAX_BYTES {
+            entry.output = truncate_bounded(&entry.output, HARD_MAX_BYTES, Keep::Tail);
         }
         entry.tokens = entry.tokens.saturating_add(token_delta);
         entry.refresh();
@@ -210,13 +249,31 @@ impl LiveTracker {
         tokens_folded: &mut u64,
     ) {
         let delta = extract_delta_text(chunk);
+        let pieces = count_delta_pieces(chunk);
         let mut token_delta = 0u64;
-        if let Some(total) = completion_tokens.filter(|t| *t > 0) {
-            token_delta = (total as u64).saturating_sub(*tokens_folded);
-            *tokens_folded = total as u64;
+        let reported = completion_tokens.filter(|t| *t > 0).map(|t| t as u64);
+        if let Some(total) = reported {
+            // The reported total replaces the estimate; do not add it on top.
+            let _ = total;
+            token_delta = 0;
+            *tokens_folded = total;
+        } else if pieces > 0 {
+            // No usage total yet (most backends only report it at the end):
+            // count streamed pieces so tok/s moves while tokens arrive.
+            token_delta = pieces;
         }
         if !delta.is_empty() || token_delta > 0 {
             self.append_output(slot, &delta, token_delta);
+        }
+        if let Some(total) = reported {
+            // The reported total wins over the piece estimate once final.
+            let mut slots = self.lock();
+            if let Some(entry) = slots.get_mut(slot) {
+                if total != entry.tokens {
+                    entry.tokens = total;
+                    entry.refresh();
+                }
+            }
         }
     }
 
@@ -231,8 +288,12 @@ impl LiveTracker {
         };
         if let Some(text) = final_output {
             if !text.is_empty() {
-                entry.output = truncate_bounded(&text, MAX_OUTPUT_BYTES, Keep::Tail);
+                entry.output = truncate_bounded(&text, HARD_MAX_BYTES, Keep::Tail);
+                let max_lines = self.max_lines.load(Ordering::Relaxed);
+                entry.output = trim_lines_tail(&entry.output, max_lines);
             }
+            entry.done = true;
+            entry.finished = Some(Instant::now());
         }
         entry.active = false;
         entry.refresh();
@@ -255,8 +316,12 @@ impl LiveTracker {
     /// order for a stable grid layout.
     pub fn snapshot(&self) -> Vec<Value> {
         let mut slots = self.lock();
-        let mut active: Vec<&mut LiveSlot> =
-            slots.values_mut().filter(|entry| entry.active).collect();
+        // Drop finished non-streamed entries after the grace period.
+        slots.retain(|_, e| e.active || !e.finished.is_some_and(|f| f.elapsed() > DONE_KEEP));
+        let mut active: Vec<&mut LiveSlot> = slots
+            .values_mut()
+            .filter(|entry| entry.active || entry.done)
+            .collect();
         active.sort_by(|a, b| a.slot.cmp(&b.slot));
         active.into_iter().map(LiveSlot::snapshot_json).collect()
     }
@@ -272,6 +337,111 @@ impl Default for LiveTracker {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Keep at most `max_lines` lines, dropping the oldest ones from the top.
+pub fn trim_lines_tail(s: &str, max_lines: usize) -> String {
+    let count = s.lines().count();
+    if count <= max_lines || max_lines == 0 {
+        return s.to_string();
+    }
+    let drop = count - max_lines;
+    let mut idx = 0;
+    let mut seen = 0;
+    for (i, b) in s.bytes().enumerate() {
+        if b == b'\n' {
+            seen += 1;
+            if seen == drop {
+                idx = i + 1;
+                break;
+            }
+        }
+    }
+    s[idx..].to_string()
+}
+
+/// Number of streamed pieces in a chunk that carry output (content,
+/// reasoning, or tool-call arguments). Used as a token estimate while the
+/// backend has not reported completion tokens.
+fn count_delta_pieces(chunk: &[u8]) -> u64 {
+    let Ok(text) = std::str::from_utf8(chunk) else {
+        return 0;
+    };
+    let mut n = 0u64;
+    for line in text.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
+        if line.is_empty() || line == "[DONE]" {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            if delta_text_of(&value).is_some_and(|d| !d.is_empty()) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Split a captured prompt into (most recent user or tool message, full
+/// labeled transcript). `captured` is the raw JSON request body; plain text
+/// that is not a JSON object is used as-is for both.
+pub fn prompt_parts(captured: &str) -> (String, String) {
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(captured) else {
+        return (captured.to_string(), captured.to_string());
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let mut latest: Option<String> = None;
+    let mut last_any: Option<String> = None;
+    if let Some(text) = obj.get("system").and_then(content_text) {
+        parts.push(format!("system: {text}"));
+    }
+    if let Some(messages) = obj.get("messages").and_then(Value::as_array) {
+        for message in messages {
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("message");
+            let mut text = message
+                .get("content")
+                .and_then(content_text)
+                .unwrap_or_default();
+            if text.is_empty() {
+                // Assistant tool calls carry no content; show what was called.
+                if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                    let names: Vec<String> = calls
+                        .iter()
+                        .filter_map(|c| c.get("function"))
+                        .map(|f| {
+                            format!(
+                                "{}({})",
+                                f.get("name").and_then(Value::as_str).unwrap_or("tool"),
+                                f.get("arguments").and_then(Value::as_str).unwrap_or("")
+                            )
+                        })
+                        .collect();
+                    text = names.join("\n");
+                }
+            }
+            if text.is_empty() {
+                continue;
+            }
+            if role == "user" || role == "tool" {
+                latest = Some(text.clone());
+            }
+            last_any = Some(text.clone());
+            parts.push(format!("{role}: {text}"));
+        }
+    }
+    if parts.is_empty() {
+        if let Some(prompt) = obj.get("prompt").and_then(Value::as_str) {
+            return (prompt.to_string(), prompt.to_string());
+        }
+        return (String::new(), String::new());
+    }
+    let full = parts.join("\n\n");
+    let latest = latest.or(last_any).unwrap_or_default();
+    (latest, full)
 }
 
 /// Trim `s` to at most `max_bytes`, keeping the head or the tail and never
@@ -320,6 +490,7 @@ fn preview_trim(prompt: &str) -> String {
 /// The prompt text of a request body, for OpenAI chat-completions, Anthropic
 /// messages, and Ollama generate/completions. Anything unparseable yields an
 /// empty string: the live view is best-effort and never blocks a request.
+#[cfg(test)]
 pub fn extract_prompt_text(body: &[u8]) -> String {
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(body) else {
         return String::new();
@@ -412,6 +583,24 @@ fn delta_text_of(value: &Value) -> Option<String> {
                     .iter()
                     .filter_map(|key| delta.get(*key).and_then(Value::as_str)),
             );
+        }
+        for choice in choices {
+            let Some(calls) = choice
+                .get("delta")
+                .and_then(|d| d.get("tool_calls"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for call in calls {
+                if let Some(f) = call.get("function") {
+                    for key in ["name", "arguments"] {
+                        if let Some(t) = f.get(key).and_then(Value::as_str) {
+                            texts.push(t);
+                        }
+                    }
+                }
+            }
         }
         if !texts.is_empty() {
             return Some(texts.concat());
@@ -598,7 +787,15 @@ mod tests {
         // Finish with a final output replaces the streamed text and idles.
         tracker.finish_request("qwen4", Some("final answer".into()));
         let snap = tracker.snapshot();
-        assert!(snap.is_empty(), "finished slots leave the snapshot");
+        // A finished non-streamed request stays visible (marked done) briefly.
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0]["done"], true);
+        assert_eq!(snap[0]["output"], "final answer");
+        tracker.remove_slot("qwen4");
+        assert!(
+            tracker.snapshot().is_empty(),
+            "removed slots leave the snapshot"
+        );
 
         // A finished slot stays until removed; removal notifies.
         tracker.start_request(
@@ -643,7 +840,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let snap = tracker.snapshot();
         let output = snap[0]["output"].as_str().unwrap();
-        assert!(output.len() <= MAX_OUTPUT_BYTES);
+        assert!(output.len() <= HARD_MAX_BYTES);
         assert_eq!(snap[0]["tokens"], 8000);
         assert!(snap[0]["tok_per_s"].as_f64().unwrap() > 0.0);
     }
@@ -663,6 +860,91 @@ mod tests {
         // Error and empty bodies carry no text.
         assert_eq!(extract_final_text(br#"{"error":{"message":"x"}}"#), "");
         assert_eq!(extract_final_text(b"garbage"), "");
+    }
+
+    #[test]
+    fn preview_is_latest_user_or_tool_message() {
+        let body = r#"{"messages":[{"role":"system","content":"You are an AI agent running in OpenCode"},{"role":"user","content":"first question"},{"role":"assistant","content":"answer"},{"role":"user","content":"second question"},{"role":"tool","content":"tool result text"}]}"#;
+        let (latest, full) = prompt_parts(body);
+        assert_eq!(latest, "tool result text");
+        assert!(full.starts_with("system: You are an AI agent"));
+        assert!(full.contains("user: second question"));
+        let tracker = LiveTracker::new();
+        tracker.start_request("s", meta(body));
+        let snap = tracker.snapshot();
+        assert_eq!(snap[0]["prompt_preview"], "tool result text");
+        assert_eq!(snap[0]["phase"], "processing");
+    }
+
+    fn meta(prompt: &'static str) -> StartMeta<'static> {
+        StartMeta {
+            model: "m",
+            task: None,
+            step: None,
+            steps_declared: None,
+            round: 0,
+            prompt,
+        }
+    }
+
+    #[test]
+    fn line_cap_trims_oldest_lines() {
+        let text = (0..10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(trim_lines_tail(&text, 4), "line 6\nline 7\nline 8\nline 9");
+        assert_eq!(trim_lines_tail(&text, 50), text);
+
+        let tracker = LiveTracker::new();
+        tracker.set_max_lines(20);
+        assert_eq!(tracker.max_lines(), 20);
+        tracker.start_request("s", meta("p"));
+        for i in 0..60 {
+            tracker.append_output("s", &format!("out {i}\n"), 1);
+        }
+        let snap = tracker.snapshot();
+        let out = snap[0]["output"].as_str().unwrap();
+        assert_eq!(out.lines().count(), 20);
+        assert!(out.starts_with("out 40\n"));
+        assert!(out.ends_with("out 59\n"));
+
+        let prompt = (0..100)
+            .map(|i| format!("p {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let leaked: &'static str = Box::leak(prompt.into_boxed_str());
+        tracker.start_request("t", meta(leaked));
+        let snap = tracker.snapshot();
+        let t = snap.iter().find(|v| v["slot"] == "t").unwrap();
+        let prompt_kept = t["prompt"].as_str().unwrap();
+        assert_eq!(prompt_kept.lines().count(), 20);
+        assert!(prompt_kept.ends_with("p 99"));
+    }
+
+    #[test]
+    fn pieces_count_until_usage_total_arrives() {
+        let tracker = LiveTracker::new();
+        tracker.start_request("s", meta("p"));
+        let mut folded = 0u64;
+        tracker.fold_chunk(
+            "s",
+            br#"data: {"choices":[{"delta":{"content":"hi"}}]}"#,
+            None,
+            &mut folded,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let snap = tracker.snapshot();
+        assert_eq!(snap[0]["tokens"], 1);
+        assert_eq!(snap[0]["phase"], "generating");
+        assert!(snap[0]["tok_per_s"].as_f64().unwrap() > 0.0);
+        tracker.fold_chunk(
+            "s",
+            br#"data: {"choices":[],"usage":{"completion_tokens":7}}"#,
+            Some(7),
+            &mut folded,
+        );
+        assert_eq!(tracker.snapshot()[0]["tokens"], 7);
     }
 
     #[test]

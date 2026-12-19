@@ -58,6 +58,11 @@ impl AppState {
         task_holds: TaskHolds,
         config_path: Option<PathBuf>,
     ) -> Self {
+        let live_max_lines = config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .dashboard
+            .live_max_lines();
         Self {
             config,
             scheduler,
@@ -66,7 +71,12 @@ impl AppState {
             task_holds,
             config_path,
             client: build_backend_client(),
-            live: Arc::new(LiveTracker::new()),
+            live: {
+                let tracker = LiveTracker::new();
+                let n = live_max_lines;
+                tracker.set_max_lines(n);
+                Arc::new(tracker)
+            },
         }
     }
 }

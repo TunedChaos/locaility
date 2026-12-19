@@ -100,7 +100,7 @@ pub async fn proxy(
     // Live view (issue #17): capture the prompt text before raw is moved into
     // the backend post; tracking itself starts only once the backend accepted
     // the request, so failed sends leave nothing behind.
-    let live_prompt = live_enabled(&state).then(|| crate::live::extract_prompt_text(&raw));
+    let live_prompt = live_enabled(&state).then(|| String::from_utf8_lossy(&raw).into_owned());
     let resp = match send_backend_post(
         &state,
         BackendRoute {
@@ -662,11 +662,13 @@ pub(crate) fn finish_live_request(
     if !live_enabled(state) {
         return;
     }
+    // The finished entry stays visible (marked done) for a short grace
+    // period so the dashboard can show the final output; the tracker drops
+    // it afterwards, and the next request on the slot replaces it.
     state.live.finish_request(
         &dispatch.slot_name,
         Some(crate::live::extract_final_text(payload)),
     );
-    state.live.remove_slot(&dispatch.slot_name);
 }
 
 /// Finalize a task's hold after a request completes (issue #16): count the

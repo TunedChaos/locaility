@@ -27,6 +27,12 @@ PREVIEW_HEAD_CHARS = 200
 PREVIEW_TAIL_CHARS = 150
 # Saturating ceiling for token counters, mirroring Rust u64::MAX.
 _U64_MAX = (1 << 64) - 1
+# Default line cap per live pane (dashboard.live_max_lines).
+DEFAULT_MAX_LINES = 500
+# Hard byte ceiling per buffer, a safety net for pathological single lines.
+HARD_MAX_BYTES = 1024 * 1024
+# Seconds a finished non-streamed request stays visible with its final output.
+DONE_KEEP_S = 60
 
 
 def _utc_now_iso():
@@ -55,6 +61,101 @@ def truncate_bounded(text, max_bytes, keep):
     while start < len(data) and not _is_char_boundary(data, start):
         start += 1
     return data[start:].decode("utf-8")
+
+
+def trim_lines_tail(s, max_lines):
+    """Keep at most max_lines lines, dropping the oldest ones from the top."""
+    if max_lines <= 0:
+        return s
+    lines = s.split("\n")
+    # A trailing newline does not start an extra line.
+    trailing = s.endswith("\n")
+    body = lines[:-1] if trailing else lines
+    if len(body) <= max_lines:
+        return s
+    kept = body[len(body) - max_lines:]
+    return "\n".join(kept) + ("\n" if trailing else "")
+
+
+def _count_lines(s):
+    return len(s.splitlines())
+
+
+def count_delta_pieces(chunk):
+    """Number of streamed pieces in a chunk that carry output. Used as a
+    token estimate while the backend has not reported completion tokens."""
+    if isinstance(chunk, bytes):
+        try:
+            text = chunk.decode("utf-8")
+        except UnicodeDecodeError:
+            return 0
+    else:
+        text = str(chunk)
+    n = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if not line or line == "[DONE]":
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        d = _delta_text_of(value)
+        if d:
+            n += 1
+    return n
+
+
+def prompt_parts(captured):
+    """Split a captured prompt into (most recent user or tool message, full
+    labeled transcript). captured is the raw JSON request body (bytes or
+    text); plain text that is not a JSON object is used as-is for both."""
+    if isinstance(captured, bytes):
+        captured_text = captured.decode("utf-8", "replace")
+    else:
+        captured_text = str(captured or "")
+    obj = _loads_object(captured)
+    if obj is None:
+        return captured_text, captured_text
+    parts = []
+    latest = None
+    last_any = None
+    system = obj.get("system")
+    if system is not None:
+        text = _content_text(system)
+        if text is not None:
+            parts.append("system: " + text)
+    messages = obj.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role") if isinstance(message.get("role"), str) else "message"
+            text = _content_text(message.get("content")) or ""
+            if not text and isinstance(message.get("tool_calls"), list):
+                names = []
+                for call in message["tool_calls"]:
+                    f = call.get("function") if isinstance(call, dict) else None
+                    if isinstance(f, dict):
+                        names.append("%s(%s)" % (f.get("name") or "tool", f.get("arguments") or ""))
+                text = "\n".join(names)
+            if not text:
+                continue
+            if role in ("user", "tool"):
+                latest = text
+            last_any = text
+            parts.append("%s: %s" % (role, text))
+    if not parts:
+        prompt = obj.get("prompt")
+        if isinstance(prompt, str):
+            return prompt, prompt
+        return "", ""
+    full = "\n\n".join(parts)
+    if latest is None:
+        latest = last_any or ""
+    return latest, full
 
 
 def preview_trim(prompt):
@@ -155,6 +256,17 @@ def _delta_text_of(value):
                 piece = delta.get(key)
                 if isinstance(piece, str):
                     texts.append(piece)
+        for choice in choices:
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            calls = delta.get("tool_calls") if isinstance(delta, dict) else None
+            if isinstance(calls, list):
+                for call in calls:
+                    f = call.get("function") if isinstance(call, dict) else None
+                    if isinstance(f, dict):
+                        for key in ("name", "arguments"):
+                            t = f.get(key)
+                            if isinstance(t, str):
+                                texts.append(t)
         if texts:
             return "".join(texts)
     # Anthropic content_block_delta: delta.text or delta.thinking.
@@ -261,13 +373,17 @@ class LiveSlot:
         self.tokens = 0
         # tokens / elapsed seconds, rounded to one decimal; 0 before any token.
         self.tok_per_s = 0.0
-        # Start + end of the prompt with the middle trimmed when it is long.
-        self.prompt_preview = preview_trim(prompt_text)
-        # The prompt itself, bounded to MAX_PROMPT_BYTES (head kept).
-        self.prompt_full = truncate_bounded(prompt_text, MAX_PROMPT_BYTES, "head")
+        # The most recent user or tool message, trimmed when long.
+        latest, full = prompt_parts(prompt_text)
+        self.prompt_preview = preview_trim(latest)
+        # The full labeled transcript, bounded (tail kept).
+        self.prompt_full = truncate_bounded(full, HARD_MAX_BYTES, "tail")
         self.output = ""
         # False once the request finished; the slot is removed when it goes idle.
         self.active = True
+        # True once a non-streamed request finished and its final output was recorded.
+        self.done = False
+        self.finished = None
 
     def refresh(self):
         """Refresh elapsed time and token rate. Called on every mutation and
@@ -298,6 +414,9 @@ class LiveSlot:
             "prompt": self.prompt_full,
             "output": self.output,
             "active": self.active,
+            "done": self.done,
+            "phase": ("done" if not self.active else
+                      ("processing" if not self.output and self.tokens == 0 else "generating")),
         }
 
 
@@ -314,6 +433,18 @@ class LiveTracker:
         # Bumped on every mutation; subscribers compare it to skip stale work.
         self._version = 0
         self._subscribers = []
+        self._max_lines = DEFAULT_MAX_LINES
+
+    def set_max_lines(self, n):
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            n = DEFAULT_MAX_LINES
+        self._max_lines = max(20, min(20_000, n))
+
+    @property
+    def max_lines(self):
+        return self._max_lines
 
     def subscribe(self, callback):
         """Register a change callback (called with no arguments after each
@@ -354,11 +485,13 @@ class LiveTracker:
         is replaced: a new request means a new prompt and a fresh output
         buffer."""
         with self._lock:
-            self._slots[slot] = LiveSlot(
+            entry = LiveSlot(
                 slot, model, task=task, step=step,
                 steps_declared=steps_declared, round_num=round_num,
                 prompt_text=prompt_text,
             )
+            entry.prompt_full = trim_lines_tail(entry.prompt_full, self._max_lines)
+            self._slots[slot] = entry
             self._bump_version()
             callbacks = list(self._subscribers)
         self._notify(callbacks)
@@ -370,8 +503,9 @@ class LiveTracker:
             if entry is None:
                 return
             entry.output += delta_text
-            if len(entry.output.encode("utf-8")) > MAX_OUTPUT_BYTES:
-                entry.output = truncate_bounded(entry.output, MAX_OUTPUT_BYTES, "tail")
+            entry.output = trim_lines_tail(entry.output, self._max_lines)
+            if len(entry.output.encode("utf-8")) > HARD_MAX_BYTES:
+                entry.output = truncate_bounded(entry.output, HARD_MAX_BYTES, "tail")
             entry.tokens = min(entry.tokens + token_delta, _U64_MAX)
             entry.refresh()
             self._bump_version()
@@ -388,11 +522,24 @@ class LiveTracker:
         when the chunk carries neither text nor new tokens."""
         delta = extract_delta_text(chunk)
         token_delta = 0
+        reported = None
         if completion_tokens is not None and completion_tokens > 0:
-            token_delta = max(0, completion_tokens - (tokens_folded or 0))
-            tokens_folded = completion_tokens
+            reported = int(completion_tokens)
+            # The reported total replaces the estimate; do not add it on top.
+            token_delta = 0
+            tokens_folded = reported
+        else:
+            # No usage total yet (most backends only report it at the end):
+            # count streamed pieces so tok/s moves while tokens arrive.
+            token_delta = count_delta_pieces(chunk)
         if delta or token_delta > 0:
             self.append_output(slot, delta, token_delta)
+        if reported is not None:
+            with self._lock:
+                entry = self._slots.get(slot)
+                if entry is not None and reported != entry.tokens:
+                    entry.tokens = reported
+                    entry.refresh()
         return tokens_folded
 
     def finish_request(self, slot, final_output=None):
@@ -405,7 +552,10 @@ class LiveTracker:
             if entry is None:
                 return
             if final_output:
-                entry.output = truncate_bounded(final_output, MAX_OUTPUT_BYTES, "tail")
+                entry.output = trim_lines_tail(
+                    truncate_bounded(final_output, HARD_MAX_BYTES, "tail"), self._max_lines)
+                entry.done = True
+                entry.finished = time.monotonic()
             entry.active = False
             entry.refresh()
             self._bump_version()
@@ -426,7 +576,11 @@ class LiveTracker:
         """Snapshot of the slots that are still serving a request, in slot-name
         order for a stable grid layout."""
         with self._lock:
-            entries = [entry for entry in self._slots.values() if entry.active]
+            now = time.monotonic()
+            for key in [k for k, e in self._slots.items()
+                        if not e.active and e.finished is not None and now - e.finished > DONE_KEEP_S]:
+                del self._slots[key]
+            entries = [entry for entry in self._slots.values() if entry.active or entry.done]
             entries.sort(key=lambda entry: entry.slot)
             return [entry.snapshot_json() for entry in entries]
 

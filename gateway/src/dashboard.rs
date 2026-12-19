@@ -137,6 +137,41 @@ const PAGE: &str = r##"<!doctype html>
   .chart .empty { color: #8b949e; padding: 60px 0; text-align: center; }
   .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 14px; color: #8b949e; margin-bottom: 6px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+  /* Dashboard layout: one grid so cards can be reordered within and across rows. */
+  .dash { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .dash > .dash-full { grid-column: 1 / -1; }
+  .dash > .graphs { margin-top: 0; }
+  @media (max-width: 1100px) { .dash { grid-template-columns: minmax(0, 1fr); } }
+  .drag-handle {
+    cursor: grab; background: transparent; border: 1px solid transparent; color: #8b949e;
+    padding: 2px 6px; font-size: 14px; line-height: 1; border-radius: 4px;
+  }
+  .drag-handle:hover, .drag-handle:focus-visible { background: #21262d; border-color: #30363d; color: #e6edf3; }
+  .dragging { opacity: .45; }
+  .drop-target { outline: 2px dashed #58a6ff; outline-offset: 2px; }
+  /* Live panes: each pane is one header bar plus one scrollable body. */
+  .live-pane { position: relative; display: flex; flex-direction: column; min-width: 0; }
+  .live-pane-head {
+    display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+    background: #161b22; border: 1px solid #21262d; border-bottom: 0; border-radius: 4px 4px 0 0;
+    font-size: 12px; color: #8b949e;
+  }
+  .live-pane-title { color: #e6edf3; font-weight: 600; }
+  .live-pane-head .live-expand { margin-left: auto; padding: 1px 8px; font-size: 12px; }
+  .live-prompt {
+    background: #161b22; border: 1px solid #21262d; border-radius: 0 0 4px 4px; padding: 8px;
+    white-space: pre-wrap; word-break: break-word; height: 120px; overflow-y: auto;
+  }
+  .live-prompt.expanded { height: 320px; }
+  .live-output { border-radius: 0 0 4px 4px; }
+  .live-wait { padding: 4px 0; }
+  .live-done { color: #3fb950; }
+  .live-jump {
+    position: absolute; right: 18px; bottom: 10px; z-index: 1;
+    font-size: 12px; padding: 2px 10px; border-radius: 12px;
+    background: #1f6feb; color: #fff; border: 1px solid #388bfd;
+  }
 </style>
 </head>
 <body>
@@ -147,9 +182,10 @@ const PAGE: &str = r##"<!doctype html>
   <span style="flex:1"></span>
   <input id="token" type="password" placeholder="admin token (optional)" autocomplete="off">
   <button id="save">save</button>
+  <button type="button" id="reset-layout" title="Restore the default card order and expand every card">Reset layout</button>
 </header>
 
-<div class="grid top">
+<div class="dash" id="dash">
   <div class="card" data-section-id="health" data-default="open">
     <div class="card-head">
       <h2>Health</h2>
@@ -168,18 +204,17 @@ const PAGE: &str = r##"<!doctype html>
       <div class="chart" id="ch-savings"><span class="muted">loading</span></div>
     </div>
   </div>
-  <div class="card collapsed" data-section-id="usage" data-default="collapsed">
+  <div class="card" data-section-id="usage" data-default="open">
     <div class="card-head">
       <h2>Usage ROI</h2>
-      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-usage"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-usage"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
     <div class="card-body" id="body-usage">
       <div class="stat" id="usage"><span class="muted">loading</span></div>
     </div>
   </div>
-</div>
 
-<section class="card" id="live-section" data-section-id="live" data-default="open" style="margin-top:16px">
+<section class="card dash-full" id="live-section" data-section-id="live" data-default="open">
   <div class="card-head">
     <h2>Live</h2>
     <button type="button" class="collapse" aria-expanded="true" aria-controls="body-live"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
@@ -189,37 +224,37 @@ const PAGE: &str = r##"<!doctype html>
   </div>
 </section>
 
-<div class="grid second" style="margin-top:16px">
-  <div class="card collapsed" data-section-id="slots" data-default="collapsed">
+
+  <div class="card" data-section-id="slots" data-default="open">
     <div class="card-head">
       <h2>Slots</h2>
-      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-slots"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-slots"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
     <div class="card-body" id="body-slots">
       <div id="slots"><span class="muted">loading</span></div>
     </div>
   </div>
-  <div class="card collapsed" data-section-id="queue" data-default="collapsed">
+  <div class="card" data-section-id="queue" data-default="open">
     <div class="card-head">
       <h2>Queue</h2>
-      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-queue"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-queue"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
     <div class="card-body" id="body-queue">
       <div id="queue"><span class="muted">loading</span></div>
     </div>
   </div>
-  <div class="card collapsed" data-section-id="models" data-default="collapsed">
+  <div class="card" data-section-id="models" data-default="open">
     <div class="card-head">
       <h2>Model performance</h2>
-      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-models"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-models"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
     <div class="card-body" id="body-models">
       <div class="chart" id="ch-models"><span class="muted">loading</span></div>
     </div>
   </div>
-</div>
 
-<section class="graphs collapsed" data-section-id="history" data-default="collapsed">
+
+<section class="graphs dash-full" data-section-id="history" data-default="open">
   <div class="gbar">
     <h2>History</h2>
     <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
@@ -227,28 +262,28 @@ const PAGE: &str = r##"<!doctype html>
       <summary title="Choose which ranges are shown">ranges</summary>
       <div class="popbody" id="rangeopts"></div>
     </details>
-    <button type="button" class="collapse" aria-expanded="false" aria-controls="body-history"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+    <button type="button" class="collapse" aria-expanded="true" aria-controls="body-history"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
   </div>
   <div class="card-body" id="body-history">
     <div class="grid charts">
-      <div class="card wide collapsed" data-section-id="share" data-default="collapsed">
+      <div class="card wide" data-section-id="share" data-default="open">
         <div class="card-head">
           <h2>Local vs cloud share</h2>
-          <button type="button" class="collapse" aria-expanded="false" aria-controls="body-share"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+          <button type="button" class="collapse" aria-expanded="true" aria-controls="body-share"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
         </div>
         <div class="card-body" id="body-share"><div class="legend" id="lg-share"></div><div class="chart" id="ch-share"></div></div>
       </div>
-      <div class="card collapsed" data-section-id="effort" data-default="collapsed">
+      <div class="card" data-section-id="effort" data-default="open">
         <div class="card-head">
           <h2>Effort</h2>
-          <button type="button" class="collapse" aria-expanded="false" aria-controls="body-effort"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+          <button type="button" class="collapse" aria-expanded="true" aria-controls="body-effort"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
         </div>
         <div class="card-body" id="body-effort"><div class="chart" id="ch-effort"></div></div>
       </div>
-      <div class="card collapsed" data-section-id="load" data-default="collapsed">
+      <div class="card" data-section-id="load" data-default="open">
         <div class="card-head">
           <h2>Queue and load</h2>
-          <button type="button" class="collapse" aria-expanded="false" aria-controls="body-load"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+          <button type="button" class="collapse" aria-expanded="true" aria-controls="body-load"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
         </div>
         <div class="card-body" id="body-load"><div class="legend" id="lg-load"></div><div class="chart" id="ch-load"></div></div>
       </div>
@@ -256,6 +291,7 @@ const PAGE: &str = r##"<!doctype html>
   </div>
 </section>
 
+</div>
 <footer>live updates over WebSocket (/dashboard/ws), falling back to polling every 2s</footer>
 
 <script>
@@ -290,16 +326,16 @@ function renderHealth(h) {
   const dot = $("dot"), status = $("status");
   if (h.__error !== undefined) {
     dot.className = "dot down";
-    status.innerHTML = '<span class="err">unreachable (' + esc(h.__error) + ')</span>';
-    $("health").innerHTML = '<span class="err">gateway not responding</span>';
+    setHTMLIfChanged(status, '<span class="err">unreachable (' + esc(h.__error) + ')</span>');
+    setHTMLIfChanged($("health"), '<span class="err">gateway not responding</span>');
     return;
   }
   dot.className = "dot up";
   status.textContent = "v" + num(h.version, "?") + " - " + num(h.status, "?");
-  $("health").innerHTML =
+  setHTMLIfChanged($("health"),
     stat(num(h.slots, 0), "slots") +
     stat(num(h.queued, 0), "queued") +
-    stat(num(h.idle_timeout_s, 0) + "s", "idle timeout");
+    stat(num(h.idle_timeout_s, 0) + "s", "idle timeout"));
 }
 
 function stat(v, l) {
@@ -308,22 +344,22 @@ function stat(v, l) {
 
 function renderUsage(u) {
   if (u.__error !== undefined) {
-    $("usage").innerHTML = '<span class="muted">unavailable</span>';
+    setHTMLIfChanged($("usage"), '<span class="muted">unavailable</span>');
     return;
   }
   const ratio = (num(u.local_ratio, 0) * 100).toFixed(1);
-  $("usage").innerHTML =
+  setHTMLIfChanged($("usage"),
     stat(num(u.local_requests, 0), "local requests") +
     stat(num(u.skipped, 0), "skipped") +
     stat(ratio + "%", "local share") +
     stat(num(u.avg_tok_s, 0).toFixed(1), "avg tok/s") +
     stat(num(u.warm_hit_pct, 0).toFixed(0) + "%", "warm hit") +
-    stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "cloud saved");
+    stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "cloud saved"));
 }
 
 function renderSlots(s, reserve) {
   if (s.__error !== undefined) {
-    $("slots").innerHTML = '<span class="muted">unavailable</span>';
+    setHTMLIfChanged($("slots"), '<span class="muted">unavailable</span>');
     return;
   }
   const rows = s.slots || [];
@@ -332,7 +368,7 @@ function renderSlots(s, reserve) {
     note = '<div class="muted" style="margin-bottom:6px">' + reserve.length +
       " load(s) waiting for the resource reserve</div>";
   }
-  if (!rows.length) { $("slots").innerHTML = note + '<span class="muted">no slots</span>'; return; }
+  if (!rows.length) { setHTMLIfChanged($("slots"), note + '<span class="muted">no slots</span>'); return; }
   let html = "<table><thead><tr><th>slot</th><th>model</th><th>state</th>" +
     '<th class="num">in-flight</th><th class="num">idle</th></tr></thead><tbody>';
   for (const r of rows) {
@@ -343,12 +379,12 @@ function renderSlots(s, reserve) {
       '<td class="num">' + num(r.idle_for_s, 0) + "s</td></tr>";
   }
   html += "</tbody></table>";
-  $("slots").innerHTML = note + html;
+  setHTMLIfChanged($("slots"), note + html);
 }
 
 function renderQueue(q) {
   if (q.__error !== undefined) {
-    $("queue").innerHTML = '<span class="muted">unavailable</span>';
+    setHTMLIfChanged($("queue"), '<span class="muted">unavailable</span>');
     return;
   }
   const models = q.models || {};
@@ -406,39 +442,66 @@ function renderQueue(q) {
     html += "</tbody></table>";
   }
   if (!html) html = '<span class="muted">no models</span>';
-  $("queue").innerHTML = html;
+  setHTMLIfChanged($("queue"), html);
 }
 
 // ---- Live view (issue #17): one column per running slot, prompt on top and
 // output directly below it. Columns are keyed by slot name and updated in
 // place, so streaming output and the user's scroll position survive refreshes.
+
 const liveCols = new Map();
+let liveMaxLines = 500;
+
+// Skip DOM writes whose result would be identical, so unchanged panels never
+// repaint or flash. Scroll offsets inside the element are kept.
+function setHTMLIfChanged(el, html) {
+  if (!el) return false;
+  if (el.__lfakHTML === html) return false;
+  const top = el.scrollTop, left = el.scrollLeft;
+  el.innerHTML = html;
+  el.__lfakHTML = html;
+  if (top) el.scrollTop = top;
+  if (left) el.scrollLeft = left;
+  return true;
+}
+
+function setText(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
 
 function liveNote(grid, msg) {
+  for (const [, entry] of liveCols) entry.col.remove();
   liveCols.clear();
-  grid.innerHTML = '<div class="muted live-note">' + esc(msg) + "</div>";
+  let note = grid.querySelector(".live-note");
+  if (!note) {
+    grid.innerHTML = "";
+    note = document.createElement("div");
+    note.className = "muted live-note";
+    grid.appendChild(note);
+  }
+  setText(note, msg);
 }
 
 function renderLive(live) {
   const grid = $("live-grid");
   if (!live || live.__error !== undefined) {
-    const msg = live && live.__error === 403
+    liveNote(grid, live && live.__error === 403
       ? "Live content disabled or restricted."
-      : "Live view unavailable.";
-    liveNote(grid, msg);
+      : "Live view unavailable.");
     return;
   }
   if (live.enabled === false) {
     liveNote(grid, "Live content disabled or restricted.");
     return;
   }
+  if (live.max_lines) liveMaxLines = live.max_lines;
   const slots = live.slots || [];
   if (!slots.length) {
     liveNote(grid, "No models actively serving.");
     return;
   }
-  // Drop the placeholder note once the first column is about to arrive.
-  if (!grid.querySelector(".live-col")) grid.innerHTML = "";
+  const note = grid.querySelector(".live-note");
+  if (note) note.remove();
   const seen = new Set();
   for (const s of slots) {
     if (!s || !s.slot) continue;
@@ -446,10 +509,97 @@ function renderLive(live) {
     if (!liveCols.has(s.slot)) liveCols.set(s.slot, createLiveCol(s.slot));
     updateLiveCol(liveCols.get(s.slot), s);
   }
-  // Columns are removed when their slot goes idle.
+  // Columns are added or removed by slot key; existing columns are never rebuilt.
   for (const [name, entry] of liveCols) {
     if (!seen.has(name)) { entry.col.remove(); liveCols.delete(name); }
   }
+}
+
+function nearBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+}
+
+// Auto-scroll: stick to the bottom while new text arrives; scrolling up pauses
+// it and shows "Jump to latest"; scrolling back to the bottom resumes it.
+function bindFollow(pane, jump) {
+  pane.dataset.pinned = "1";
+  pane.addEventListener("scroll", () => {
+    const pinned = nearBottom(pane);
+    pane.dataset.pinned = pinned ? "1" : "0";
+    jump.hidden = pinned;
+  });
+  jump.addEventListener("click", () => {
+    pane.dataset.pinned = "1";
+    pane.scrollTop = pane.scrollHeight;
+    jump.hidden = true;
+  });
+}
+
+function countLines(text) {
+  if (!text) return 0;
+  const parts = text.split("\n");
+  if (parts.length && parts[parts.length - 1] === "") parts.pop();
+  return parts.length;
+}
+
+// Drop oldest lines from the top of a text node until it fits the line cap.
+// When the reader is paused above the bottom, shift scrollTop by the removed
+// height so the visible text stays put.
+function trimPaneLines(pane, target, maxLines) {
+  const text = target.textContent;
+  const parts = text.split("\n");
+  const trailing = parts.length > 0 && parts[parts.length - 1] === "";
+  const body = trailing ? parts.slice(0, -1) : parts;
+  if (body.length <= maxLines) return;
+  const before = pane.scrollHeight;
+  const pinned = pane.dataset.pinned !== "0";
+  target.textContent = body.slice(body.length - maxLines).join("\n") + (trailing ? "\n" : "");
+  if (!pinned) {
+    const removed = before - pane.scrollHeight;
+    if (removed > 0) pane.scrollTop = Math.max(0, pane.scrollTop - removed);
+  }
+}
+
+// Update a text node with the new full text: append only the new tail when the
+// text grew, otherwise replace. Then apply the line cap and auto-scroll.
+function updateFeed(pane, target, jump, text) {
+  text = text || "";
+  const prev = target.__lfakText === undefined ? target.textContent : target.__lfakText;
+  if (prev !== text) {
+    if (prev && text.length > prev.length && text.startsWith(prev)) {
+      target.appendChild(document.createTextNode(text.slice(prev.length)));
+    } else if (prev && text.length < prev.length && prev.endsWith(text)) {
+      // Server trimmed oldest lines and nothing new arrived.
+      target.textContent = text;
+    } else if (prev && prev.length > 0) {
+      // Server trimmed oldest lines and appended: find where the old tail starts.
+      let k = Math.min(prev.length, text.length);
+      let matched = false;
+      const probe = text.slice(0, Math.min(64, text.length));
+      let idx = prev.indexOf(probe);
+      while (idx !== -1) {
+        if (prev.endsWith(text.slice(0, prev.length - idx)) && prev.length - idx <= text.length) {
+          matched = true;
+          break;
+        }
+        idx = prev.indexOf(probe, idx + 1);
+      }
+      if (matched) {
+        const keepFrom = idx;
+        // Rebuild minimally: drop removed prefix by replacing text, then keep going.
+        target.textContent = text;
+      } else {
+        target.textContent = text;
+      }
+    } else {
+      target.textContent = text;
+    }
+    target.__lfakText = text;
+    trimPaneLines(pane, target, liveMaxLines);
+    target.__lfakText = text;
+  }
+  if (pane.dataset.pinned !== "0") pane.scrollTop = pane.scrollHeight;
+  jump.hidden = pane.dataset.pinned !== "0";
 }
 
 function createLiveCol(name) {
@@ -457,61 +607,102 @@ function createLiveCol(name) {
   col.className = "live-col";
   col.dataset.slot = name;
   col.innerHTML =
-    '<div class="live-head"></div>' +
-    '<div class="live-prompt">' +
-      '<div class="live-prompt-preview"></div>' +
-      '<button type="button" class="live-expand" aria-expanded="false">Expand</button>' +
-      '<div class="live-prompt-full" hidden></div>' +
+    '<div class="live-head">' +
+      '<span class="live-model"></span><span class="live-slot"></span>' +
+      '<span class="live-meta live-task"></span><span class="live-meta live-step"></span>' +
+      '<span class="live-meta live-round"></span><span class="live-meta live-elapsed"></span>' +
+      '<span class="live-meta live-rate"></span><span class="live-meta live-done" hidden>done</span>' +
     "</div>" +
-    '<div class="live-output"><pre></pre></div>';
+    '<div class="live-pane">' +
+      '<div class="live-pane-head"><span class="live-pane-title">Prompt</span>' +
+        '<span class="live-pane-sub">latest message</span>' +
+        '<button type="button" class="live-expand" aria-expanded="false">Show full prompt</button></div>' +
+      '<div class="live-prompt" tabindex="0"></div>' +
+      '<button type="button" class="live-jump" hidden>Jump to latest</button>' +
+    "</div>" +
+    '<div class="live-pane">' +
+      '<div class="live-pane-head"><span class="live-pane-title">Output</span></div>' +
+      '<div class="live-output"><pre></pre></div>' +
+      '<button type="button" class="live-jump" hidden>Jump to latest</button>' +
+    "</div>";
   $("live-grid").appendChild(col);
+  const panes = col.querySelectorAll(".live-pane");
+  const prompt = col.querySelector(".live-prompt");
   const out = col.querySelector(".live-output");
-  // Remember whether the reader is parked at the bottom; scrolling up pauses
-  // the auto-scroll so new output never yanks them away.
-  out.addEventListener("scroll", () => {
-    out.dataset.userPinned =
-      out.scrollHeight - out.scrollTop - out.clientHeight < 24 ? "1" : "0";
-  });
+  const pjump = panes[0].querySelector(".live-jump");
+  const ojump = panes[1].querySelector(".live-jump");
+  bindFollow(prompt, pjump);
+  bindFollow(out, ojump);
   const btn = col.querySelector(".live-expand");
-  const full = col.querySelector(".live-prompt-full");
   btn.addEventListener("click", () => {
-    const open = full.hidden;
-    full.hidden = !open;
+    const open = !prompt.classList.contains("expanded");
+    prompt.classList.toggle("expanded", open);
     btn.setAttribute("aria-expanded", open ? "true" : "false");
-    btn.textContent = open ? "Collapse" : "Expand";
+    btn.textContent = open ? "Show latest message" : "Show full prompt";
+    const entry = liveCols.get(name);
+    if (entry && entry.last) updateLiveCol(entry, entry.last, true);
   });
   return {
     col: col,
-    head: col.querySelector(".live-head"),
-    preview: col.querySelector(".live-prompt-preview"),
-    full: full,
+    model: col.querySelector(".live-model"),
+    slot: col.querySelector(".live-slot"),
+    task: col.querySelector(".live-task"),
+    step: col.querySelector(".live-step"),
+    round: col.querySelector(".live-round"),
+    elapsed: col.querySelector(".live-elapsed"),
+    rate: col.querySelector(".live-rate"),
+    done: col.querySelector(".live-done"),
+    sub: col.querySelector(".live-pane-sub"),
+    prompt: prompt,
+    pjump: pjump,
     out: out,
-    outPre: col.querySelector(".live-output pre"),
+    outPre: out.querySelector("pre"),
+    ojump: ojump,
+    last: null,
   };
 }
 
-function updateLiveCol(e, s) {
+function updateLiveCol(e, s, force) {
+  e.last = s;
+  setText(e.model, s.model || "-");
+  setText(e.slot, s.slot);
+  setText(e.task, s.task ? "task " + s.task : "no task");
   let step = "";
   if (s.step !== null && s.step !== undefined) {
     step = "step " + s.step + (s.steps_declared ? "/" + s.steps_declared : "");
   }
-  const bits = [
-    '<span class="live-model">' + esc(s.model || "-") + "</span>",
-    '<span class="live-slot">' + esc(s.slot) + "</span>",
-  ];
-  if (s.task) bits.push('<span class="live-meta">' + esc(s.task) + "</span>");
-  if (step) bits.push('<span class="live-meta">' + esc(step) + "</span>");
-  if (s.round > 0) bits.push('<span class="live-meta">r' + s.round + "</span>");
-  bits.push('<span class="live-meta">' + (num(s.elapsed_ms, 0) / 1000).toFixed(1) + "s</span>");
-  bits.push('<span class="live-meta">' + num(s.tok_per_s, 0).toFixed(1) + " tok/s</span>");
-  e.head.innerHTML = bits.join("");
-  e.preview.textContent = s.prompt_preview || "";
-  e.full.textContent = s.prompt || "";
-  const pinned = e.out.dataset.userPinned !== "0";
-  e.outPre.textContent = s.output || "";
-  if (pinned) e.out.scrollTop = e.out.scrollHeight;
-}
+  setText(e.step, step);
+  e.step.hidden = !step;
+  const round = s.round > 0 ? "round " + s.round : "";
+  setText(e.round, round);
+  e.round.hidden = !round;
+  setText(e.elapsed, (num(s.elapsed_ms, 0) / 1000).toFixed(1) + "s");
+  const processing = s.phase === "processing";
+  setText(e.rate, processing ? "processing prompt..." : num(s.tok_per_s, 0).toFixed(1) + " tok/s");
+  e.done.hidden = !s.done;
 
+  const expanded = e.prompt.classList.contains("expanded");
+  setText(e.sub, expanded ? "full prompt" : "latest message");
+  const promptText = expanded ? (s.prompt || s.prompt_preview || "") : (s.prompt_preview || "");
+  if (force) e.prompt.__lfakText = undefined;
+  if (force) e.prompt.textContent = "";
+  updateFeed(e.prompt, e.prompt, e.pjump, promptText);
+
+  let output = s.output || "";
+  if (!output && processing) output = "";
+  updateFeed(e.out, e.outPre, e.ojump, output);
+  let wait = e.out.querySelector(".live-wait");
+  if (!s.output && processing) {
+    if (!wait) {
+      wait = document.createElement("div");
+      wait.className = "muted live-wait";
+      wait.textContent = "processing prompt...";
+      e.out.appendChild(wait);
+    }
+  } else if (wait) {
+    wait.remove();
+  }
+}
 async function refresh() {
   const [health, slots, queue, usage, live] = await Promise.all([
     getJSON("/health"),
@@ -654,7 +845,7 @@ function fmtNum(v) {
   if (a >= 1e3) return (v / 1e3).toFixed(1) + "k";
   return (Math.round(v * 10) / 10).toString();
 }
-function emptyChart(id, msg) { $(id).innerHTML = '<div class="empty">' + esc(msg) + "</div>"; }
+function emptyChart(id, msg) { setHTMLIfChanged($(id), '<div class="empty">' + esc(msg) + "</div>"); }
 
 // series: [{name, color, values, kind: "line"|"bar"|"stack"}], dashed: [{value, color, label}]
 // unit: optional string appended to the top Y label (units otherwise stay in the legend; plain numbers).
@@ -769,10 +960,10 @@ function drawChart(id, t, range, series, dashed, unit) {
     }
   }
   out += "</svg>";
-  $(id).innerHTML = out;
+  setHTMLIfChanged($(id), out);
 }
 function legend(id, items) {
-  $(id).innerHTML = items.map(it => '<span><i style="background:' + it[1] + '"></i>' + esc(it[0]) + "</span>").join("");
+  setHTMLIfChanged($(id), items.map(it => '<span><i style="background:' + it[1] + '"></i>' + esc(it[0]) + "</span>").join(""));
 }
 
 function renderHistory(h) {
@@ -794,9 +985,9 @@ function renderHistory(h) {
     if (!models.length) emptyChart("ch-models", "not enough data yet");
     else {
       const maxReq = Math.max(...models.map(m => m.requests), 1);
-      $("ch-models").innerHTML = "<table><thead><tr><th>model</th><th class=\"num\">requests</th><th class=\"num\">tok/s</th><th class=\"num\">first token</th><th>use</th></tr></thead><tbody>" +
+      setHTMLIfChanged($("ch-models"), "<table><thead><tr><th>model</th><th class=\"num\">requests</th><th class=\"num\">tok/s</th><th class=\"num\">first token</th><th>use</th></tr></thead><tbody>" +
         models.map(m => "<tr><td>" + esc(m.model) + '</td><td class="num">' + m.requests + '</td><td class="num">' + fmtNum(m.tok_s) + '</td><td class="num">' + (m.ttft_ms === null || m.ttft_ms === undefined ? "-" : fmtNum(m.ttft_ms) + " ms") +
-          '</td><td><div style="background:' + COLORS[2] + ";height:8px;border-radius:2px;width:" + Math.round(100 * m.requests / maxReq) + '%"></div></td></tr>').join("") + "</tbody></table>";
+          '</td><td><div style="background:' + COLORS[2] + ";height:8px;border-radius:2px;width:" + Math.round(100 * m.requests / maxReq) + '%"></div></td></tr>').join("") + "</tbody></table>");
     }
     const r = h.resources, q = h.queue;
     legend("lg-load", [["queue depth", COLORS[2]], ["RAM used GiB", COLORS[0]], ["VRAM used GiB", COLORS[3]], ["RAM ceiling (total - reserve)", COLORS[4]]]);
@@ -808,13 +999,13 @@ function renderHistory(h) {
     const saved = h.savings.cloud_tokens_avoided || 0;
     const rates = h.rates || {};
     const usd = saved * ((rates.input_usd_per_1m || 0) + (rates.output_usd_per_1m || 0)) / 2 / 1e6;
-    $("ch-savings").innerHTML = '<div class="stat">' + stat(fmtNum(saved), "cloud tokens avoided") + stat("$" + usd.toFixed(4), "est. cost avoided") + "</div>";
+    setHTMLIfChanged($("ch-savings"), '<div class="stat">' + stat(fmtNum(saved), "cloud tokens avoided") + stat("$" + usd.toFixed(4), "est. cost avoided") + "</div>");
   }
   const ef = h.effort || {};
   if (!ef.tasks) emptyChart("ch-effort", "not enough data yet (no task effort recorded)");
-  else $("ch-effort").innerHTML = '<div class="stat">' + stat(ef.tasks, "tasks") + stat(fmtNum(ef.avg_rounds), "avg rounds") +
+  else setHTMLIfChanged($("ch-effort"), '<div class="stat">' + stat(ef.tasks, "tasks") + stat(fmtNum(ef.avg_rounds), "avg rounds") +
     stat(ef.clean_first_pass_pct === null ? "-" : fmtNum(ef.clean_first_pass_pct) + "%", "clean first pass") +
-    stat(fmtNum(ef.avg_tokens), "avg tokens") + stat(ef.avg_wall_ms === null ? "-" : fmtNum(ef.avg_wall_ms / 1000) + "s", "avg wall time") + "</div>";
+    stat(fmtNum(ef.avg_tokens), "avg tokens") + stat(ef.avg_wall_ms === null ? "-" : fmtNum(ef.avg_wall_ms / 1000) + "s", "avg wall time") + "</div>");
 }
 
 function scheduleHistoryDraw() {
@@ -917,6 +1108,109 @@ if (typeof ResizeObserver !== "undefined") {
   window.addEventListener("resize", scheduleChartResize);
 }
 
+
+// ---- Card layout (drag to rearrange) ----
+// Native HTML5 drag and drop from a handle in each card header. Cards move as
+// nodes, so their content, scroll position, and collapse state survive.
+const LAYOUT_KEY = "locaility.dashboard.layout";
+const CHART_ORDER_KEY = "locaility.dashboard.chartlayout";
+const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "models", "history"];
+const DEFAULT_CHARTS = ["share", "effort", "load"];
+
+function readOrder(key) {
+  try { const v = JSON.parse(localStorage.getItem(key) || "null"); return Array.isArray(v) ? v : null; } catch (e) { return null; }
+}
+function saveOrder(key, container) {
+  const ids = [...container.children].map(el => el.dataset.sectionId).filter(Boolean);
+  try { localStorage.setItem(key, JSON.stringify(ids)); } catch (e) {}
+}
+function applyOrder(container, order) {
+  if (!container || !order) return;
+  const map = new Map();
+  for (const el of container.children) if (el.dataset.sectionId) map.set(el.dataset.sectionId, el);
+  const ids = order.filter(id => map.has(id));
+  for (const id of map.keys()) if (!ids.includes(id)) ids.push(id);
+  for (const id of ids) container.appendChild(map.get(id));
+}
+
+function moveCard(card, dir) {
+  const parent = card.parentElement;
+  const sibs = [...parent.children].filter(el => el.dataset && el.dataset.sectionId);
+  const i = sibs.indexOf(card);
+  const j = i + dir;
+  if (j < 0 || j >= sibs.length) return;
+  if (dir < 0) parent.insertBefore(card, sibs[j]);
+  else parent.insertBefore(sibs[j], card);
+  saveOrder(parent.id === "dash" ? LAYOUT_KEY : CHART_ORDER_KEY, parent);
+  const h = card.querySelector(".drag-handle");
+  if (h) h.focus();
+}
+
+function initLayout() {
+  const dash = $("dash");
+  const charts = document.querySelector(".grid.charts");
+  applyOrder(dash, readOrder(LAYOUT_KEY) || DEFAULT_ORDER);
+  applyOrder(charts, readOrder(CHART_ORDER_KEY) || DEFAULT_CHARTS);
+  let dragCard = null;
+  for (const card of document.querySelectorAll("[data-section-id]")) {
+    const head = card.querySelector(":scope > .card-head, :scope > .gbar");
+    if (!head || head.querySelector(".drag-handle")) continue;
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "drag-handle";
+    handle.draggable = true;
+    handle.title = "Drag to move, or use arrow up and arrow down";
+    handle.setAttribute("aria-label", "Move " + card.dataset.sectionId + " card");
+    handle.textContent = "\u2630";
+    head.insertBefore(handle, head.firstChild);
+    handle.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") { ev.preventDefault(); moveCard(card, -1); }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowRight") { ev.preventDefault(); moveCard(card, 1); }
+    });
+    handle.addEventListener("dragstart", (ev) => {
+      dragCard = card;
+      card.classList.add("dragging");
+      ev.dataTransfer.effectAllowed = "move";
+      try { ev.dataTransfer.setData("text/plain", card.dataset.sectionId); } catch (e) {}
+      ev.dataTransfer.setDragImage(card, 20, 20);
+    });
+    handle.addEventListener("dragend", () => {
+      card.classList.remove("dragging");
+      for (const el of document.querySelectorAll(".drop-target")) el.classList.remove("drop-target");
+      dragCard = null;
+    });
+    card.addEventListener("dragover", (ev) => {
+      if (!dragCard || dragCard === card || dragCard.parentElement !== card.parentElement) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = "move";
+      card.classList.add("drop-target");
+    });
+    card.addEventListener("dragleave", () => card.classList.remove("drop-target"));
+    card.addEventListener("drop", (ev) => {
+      card.classList.remove("drop-target");
+      if (!dragCard || dragCard === card || dragCard.parentElement !== card.parentElement) return;
+      ev.preventDefault();
+      const parent = card.parentElement;
+      const rect = card.getBoundingClientRect();
+      const after = (ev.clientY - rect.top) > rect.height / 2 || (ev.clientX - rect.left) > rect.width / 2;
+      if (after) parent.insertBefore(dragCard, card.nextSibling);
+      else parent.insertBefore(dragCard, card);
+      saveOrder(parent.id === "dash" ? LAYOUT_KEY : CHART_ORDER_KEY, parent);
+    });
+  }
+  const reset = $("reset-layout");
+  if (reset) reset.addEventListener("click", () => {
+    try { localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(CHART_ORDER_KEY); localStorage.removeItem(COLLAPSE_KEY); } catch (e) {}
+    applyOrder(dash, DEFAULT_ORDER);
+    applyOrder(charts, DEFAULT_CHARTS);
+    for (const el of document.querySelectorAll("[data-section-id]")) {
+      const btn = el.querySelector(":scope > .card-head .collapse, :scope > .gbar .collapse");
+      const body = el.querySelector(":scope > .card-body");
+      if (btn && body) applyCollapsed(el, btn, body, false);
+    }
+  });
+}
+
 // ---- Collapsible sections (issue #17): every [data-section-id] card and
 // section gets a toggle in its header. The collapsed state persists per
 // browser in localStorage; sections with no saved state start from their
@@ -958,6 +1252,7 @@ function initCollapse() {
 
 initToken();
 initCollapse();
+initLayout();
 refresh();
 connect();
 </script>
@@ -1040,8 +1335,13 @@ mod tests {
         assert!(html.contains("elapsed_ms"));
         assert!(html.contains("live-expand"));
         assert!(html.contains("live-output"));
-        assert!(html.contains("scrollTop = e.out.scrollHeight"));
-        assert!(html.contains("userPinned"));
+        assert!(html.contains("pane.scrollTop = pane.scrollHeight"));
+        assert!(html.contains("Jump to latest"));
+        assert!(html.contains("processing prompt..."));
+        assert!(html.contains("no task"));
+        assert!(html.contains("setHTMLIfChanged"));
+        assert!(html.contains("Reset layout"));
+        assert!(html.contains("drag-handle"));
 
         // Responsive wrapping grid and the calm placeholder states.
         assert!(html.contains("repeat(auto-fill, minmax(min(100%, 480px), 1fr))"));
@@ -1082,13 +1382,13 @@ mod tests {
         assert!(html.contains("data-section-id=\"health\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"savings\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"live\" data-default=\"open\""));
-        assert!(html.contains("data-section-id=\"usage\" data-default=\"collapsed\""));
-        assert!(html.contains("data-section-id=\"slots\" data-default=\"collapsed\""));
-        assert!(html.contains("data-section-id=\"queue\" data-default=\"collapsed\""));
-        assert!(html.contains("data-section-id=\"models\" data-default=\"collapsed\""));
-        assert!(html.contains("data-section-id=\"history\" data-default=\"collapsed\""));
-        assert!(html.contains("data-section-id=\"share\" data-default=\"collapsed\""));
-        assert!(html.contains("data-section-id=\"effort\" data-default=\"collapsed\""));
-        assert!(html.contains("data-section-id=\"load\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"usage\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"slots\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"queue\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"models\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"history\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"share\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"effort\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"load\" data-default=\"open\""));
     }
 }

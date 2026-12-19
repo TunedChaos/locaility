@@ -143,7 +143,8 @@ pub(crate) async fn run_translated_chat(
 
     // Live view (issue #17): capture the prompt before raw is moved into the
     // backend post; tracking starts only once the backend accepted it.
-    let live_prompt = proxy::live_enabled(state).then(|| crate::live::extract_prompt_text(&raw));
+    let live_prompt =
+        proxy::live_enabled(state).then(|| String::from_utf8_lossy(&raw).into_owned());
     let resp = match proxy::send_backend_post(
         state,
         proxy::BackendRoute {

@@ -279,7 +279,7 @@ def _serve(handler, messages, pre_authed, has_token, expected, snapshot):
     def live_payload():
         if not live_allowed:
             return {"enabled": False, "slots": []}
-        return {"enabled": True, "slots": tracker.snapshot()}
+        return {"enabled": True, "max_lines": tracker.max_lines, "slots": tracker.snapshot()}
 
     def wrapped():
         try:

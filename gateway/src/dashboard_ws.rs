@@ -80,7 +80,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
 /// fixed disabled shape that leaks nothing.
 pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
     if allowed {
-        json!({"enabled": true, "slots": state.live.snapshot()})
+        json!({"enabled": true, "max_lines": state.live.max_lines(), "slots": state.live.snapshot()})
     } else {
         json!({"enabled": false, "slots": []})
     }

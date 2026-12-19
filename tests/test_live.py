@@ -210,7 +210,14 @@ class LiveUnitTests(unittest.TestCase):
         # Finish with a final output replaces the streamed text and idles;
         # finished slots leave the snapshot.
         tracker.finish_request("qwen4", "final answer")
-        self.assertEqual(tracker.snapshot(), [], "finished slots leave the snapshot")
+        # A finished non-streamed request stays visible (marked done) for a
+        # short grace period so its final output can be read.
+        snap = tracker.snapshot()
+        self.assertEqual(len(snap), 1)
+        self.assertTrue(snap[0]["done"])
+        self.assertEqual(snap[0]["output"], "final answer")
+        tracker.remove_slot("qwen4")
+        self.assertEqual(tracker.snapshot(), [], "removed slots leave the snapshot")
 
         # A finished slot stays in the map until removed; removal notifies.
         tracker.start_request("qwen4", "qwen4-35b", prompt_text="again")
@@ -233,7 +240,7 @@ class LiveUnitTests(unittest.TestCase):
         time.sleep(0.005)
         snap = tracker.snapshot()
         output = snap[0]["output"]
-        self.assertLessEqual(len(output.encode("utf-8")), live.MAX_OUTPUT_BYTES)
+        self.assertLessEqual(len(output.encode("utf-8")), live.HARD_MAX_BYTES)
         self.assertEqual(snap[0]["tokens"], 8000)
         self.assertGreater(snap[0]["tok_per_s"], 0.0)
 
@@ -242,10 +249,10 @@ class LiveUnitTests(unittest.TestCase):
         prompt = "p" * (40 * 1024)
         tracker.start_request("s", "m", prompt_text=prompt)
         snap = tracker.snapshot()
-        # Head kept: the prompt never grows past the cap.
+        # Tail kept, bounded by the hard byte ceiling.
         self.assertLessEqual(len(snap[0]["prompt"].encode("utf-8")),
-                             live.MAX_PROMPT_BYTES)
-        self.assertEqual(snap[0]["prompt"], prompt[:live.MAX_PROMPT_BYTES])
+                             live.HARD_MAX_BYTES)
+        self.assertTrue(prompt.endswith(snap[0]["prompt"]))
         self.assertIn("trimmed", snap[0]["prompt_preview"])
 
     def test_fold_chunk_folds_text_and_token_totals(self):
@@ -256,7 +263,8 @@ class LiveUnitTests(unittest.TestCase):
         self.assertIsNone(folded)  # no token total on this chunk
         snap = tracker.snapshot()
         self.assertEqual(snap[0]["output"], "hi")
-        self.assertEqual(snap[0]["tokens"], 0)
+        # No usage total yet: one streamed piece counts as one token.
+        self.assertEqual(snap[0]["tokens"], 1)
 
         usage_line = 'data: {"choices":[],"usage":{"completion_tokens":7}}'
         folded = tracker.fold_chunk("s", usage_line, 7, folded)
@@ -462,9 +470,11 @@ class LiveGatewayHTTPTests(_LiveGatewayTestBase):
         content = "sleep:400 chunkgap:250 " + marker
         thread, result = self.run_in_thread(
             lambda: self.chat("alpha", content, extra={"stream": True}))
-        # The slot shows up while the stream is open.
-        self.assertTrue(self.wait_until(lambda: self.live_slots() != []))
-        slots = self.live_slots()
+        # The slot shows up while the stream is open. Finished non-streamed
+        # requests from earlier tests may still be visible (marked done).
+        self.assertTrue(self.wait_until(
+            lambda: any(marker in x["prompt"] for x in self.live_slots())))
+        slots = [x for x in self.live_slots() if marker in x["prompt"]]
         self.assertEqual(len(slots), 1)
         slot = slots[0]
         self.assertEqual(slot["slot"], "slot1")
@@ -479,11 +489,11 @@ class LiveGatewayHTTPTests(_LiveGatewayTestBase):
         saw_partial = False
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            current = self.live_slots()
+            current = [x for x in self.live_slots() if marker in x["prompt"]]
             if not current:
                 break
             output = current[0]["output"]
-            self.assertLessEqual(len(output.encode("utf-8")), live.MAX_OUTPUT_BYTES)
+            self.assertLessEqual(len(output.encode("utf-8")), live.HARD_MAX_BYTES)
             if output:
                 self.assertTrue(final.startswith(output), output)
                 if output != final:
@@ -493,7 +503,8 @@ class LiveGatewayHTTPTests(_LiveGatewayTestBase):
         thread.join(timeout=20)
         self.assertNotIn("error", result)
         # Once the request is done the slot is dropped (idle removal).
-        self.assertTrue(self.wait_until(lambda: self.live_slots() == []))
+        self.assertTrue(self.wait_until(
+            lambda: [x for x in self.live_slots() if not x.get("done")] == []))
 
     def test_admin_live_tracks_non_streamed_request(self):
         marker = "NONSTREAMMARK-99317"
@@ -510,8 +521,11 @@ class LiveGatewayHTTPTests(_LiveGatewayTestBase):
         self.assertIn(marker, slots[0]["prompt"])
         thread.join(timeout=20)
         self.assertNotIn("error", result)
-        # Once the request is done the slot is dropped (idle removal).
-        self.assertTrue(self.wait_until(lambda: self.live_slots() == []))
+        # A finished non-streamed request stays visible with its final output.
+        self.assertTrue(self.wait_until(
+            lambda: any(x.get("done") and marker in x["prompt"] for x in self.live_slots())))
+        done = [x for x in self.live_slots() if x.get("done")][0]
+        self.assertIn(marker, done["output"])
 
     def test_admin_live_concurrent_slots(self):
         # One, two, and five concurrent requests each hold their own slot.
@@ -541,7 +555,7 @@ class LiveGatewayHTTPTests(_LiveGatewayTestBase):
                     self.assertNotIn("error", result)
                 # Every slot is dropped once its request is done.
                 self.assertTrue(
-                    self.wait_until(lambda: self.live_slots() == [], timeout=10))
+                    self.wait_until(lambda: [x for x in self.live_slots() if not x.get("done")] == [], timeout=10))
 
     def test_live_content_never_reaches_usage_db(self):
         stream_marker = "ZEBRASTREAM-4417"
@@ -660,6 +674,51 @@ class LiveWebSocketTests(_LiveGatewayTestBase):
         live_msgs = [m for m in msgs if m.get("type") == "live"]
         self.assertTrue(live_msgs, msgs)
         self.assertLessEqual(len(live_msgs), 8)
+
+
+class LivePromptAndLineCapTests(unittest.TestCase):
+    """Latest-message preview and the per-pane line cap (Python parity)."""
+
+    def test_preview_is_latest_user_or_tool_message(self):
+        body = json.dumps({"messages": [
+            {"role": "system", "content": "You are an AI agent running in OpenCode"},
+            {"role": "user", "content": "first question"},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "second question"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"function": {"name": "read", "arguments": "{}"}}]},
+            {"role": "tool", "content": "tool result text"},
+        ]}).encode()
+        latest, full = live.prompt_parts(body)
+        self.assertEqual(latest, "tool result text")
+        self.assertIn("system: You are an AI agent", full)
+        self.assertIn("user: second question", full)
+        tracker = live.LiveTracker()
+        tracker.start_request("s", "m", prompt_text=body)
+        snap = tracker.snapshot()[0]
+        self.assertEqual(snap["prompt_preview"], "tool result text")
+        self.assertTrue(snap["prompt"].startswith("system:"))
+
+    def test_line_cap_trims_oldest_lines(self):
+        text = "\n".join("line %d" % i for i in range(10))
+        trimmed = live.trim_lines_tail(text, 4)
+        self.assertEqual(trimmed, "line 6\nline 7\nline 8\nline 9")
+        self.assertEqual(live.trim_lines_tail(text, 50), text)
+        tracker = live.LiveTracker()
+        tracker.set_max_lines(20)
+        self.assertEqual(tracker.max_lines, 20)
+        tracker.start_request("s", "m", prompt_text="p")
+        for i in range(60):
+            tracker.append_output("s", "out %d\n" % i, 1)
+        out = tracker.snapshot()[0]["output"]
+        self.assertEqual(len(out.splitlines()), 20)
+        self.assertTrue(out.startswith("out 40\n"))
+        self.assertTrue(out.endswith("out 59\n"))
+        prompt = "\n".join("p %d" % i for i in range(100))
+        tracker.start_request("t", "m", prompt_text=prompt)
+        snap = [x for x in tracker.snapshot() if x["slot"] == "t"][0]
+        self.assertEqual(len(snap["prompt"].splitlines()), 20)
+        self.assertTrue(snap["prompt"].endswith("p 99"))
 
 
 if __name__ == "__main__":

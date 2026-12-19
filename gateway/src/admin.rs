@@ -157,7 +157,7 @@ pub async fn live(
     }
     json_response(
         StatusCode::OK,
-        &json!({"enabled": enabled, "slots": state.live.snapshot()}),
+        &json!({"enabled": enabled, "max_lines": state.live.max_lines(), "slots": state.live.snapshot()}),
     )
 }
 

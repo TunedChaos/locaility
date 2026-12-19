@@ -38,6 +38,17 @@ pub struct DashboardConfig {
     /// running slots. None means the effective default: true only when
     /// gateway.host is a loopback address.
     pub live_content: Option<bool>,
+    /// Maximum lines kept per live prompt or output pane. None means 500.
+    pub live_max_lines: Option<usize>,
+}
+
+impl DashboardConfig {
+    /// Effective dashboard.live_max_lines, default 500, clamped to 20..=20000.
+    pub fn live_max_lines(&self) -> usize {
+        self.live_max_lines
+            .unwrap_or(crate::live::DEFAULT_MAX_LINES)
+            .clamp(20, 20_000)
+    }
 }
 
 /// Top-level config with defaults applied.

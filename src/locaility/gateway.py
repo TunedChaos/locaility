@@ -1127,8 +1127,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         """Finalize a non-streamed request's live view (issue #17): record the
         reply's assistant text and drop the slot entry now that the slot is
         idle again (finish_live_request in Rust)."""
+        # The finished entry stays visible (marked done) for a short grace
+        # period so the dashboard can show the final output.
         self.server.live.finish_request(slot, final_output)
-        self.server.live.remove_slot(slot)
 
     # -- routing --------------------------------------------------------------
 
@@ -1321,7 +1322,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         # forwarded; tracking itself starts only once the backend accepted the
         # request, so failed sends leave nothing behind.
         tracked = self._live_enabled()
-        live_prompt = live.extract_prompt_text(raw) if tracked else None
+        live_prompt = raw if tracked else None
         parsed = urllib.parse.urlsplit(base_url)
         conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" \
             else http.client.HTTPConnection
@@ -1467,7 +1468,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             # forwarded; tracking starts only once the backend accepted the
             # request, so failed sends leave nothing behind.
             tracked = self._live_enabled()
-            live_prompt = live.extract_prompt_text(raw) if tracked else None
+            live_prompt = raw if tracked else None
             parsed = urllib.parse.urlsplit(base_url)
             conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
             conn = conn_cls(parsed.hostname, parsed.port, timeout=FORWARD_TIMEOUT_S)
@@ -1677,7 +1678,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                            "type": "gateway", "code": "live_forbidden"}},
             )
             return
-        self._send_json(200, {"enabled": enabled, "slots": self.server.live.snapshot()})
+        self._send_json(200, {"enabled": enabled, "max_lines": self.server.live.max_lines, "slots": self.server.live.snapshot()})
 
     def _admin_load(self):
         _, body = self._read_json()
@@ -1811,6 +1812,9 @@ class GatewayServer(ThreadingHTTPServer):
         self.usage = usage
         self.task_holds = None  # TaskHolds instance, wired by main() (issue #16)
         self.live = live.LiveTracker()  # live-view tracker (issue #17)
+        dash = cfg.get("dashboard") if isinstance(cfg, dict) else None
+        if isinstance(dash, dict) and dash.get("live_max_lines") is not None:
+            self.live.set_max_lines(dash.get("live_max_lines"))
         self.config_path = None
 
     def reload(self):
