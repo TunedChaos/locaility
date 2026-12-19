@@ -105,6 +105,12 @@ No GPU or model is needed. The gateway tests are black-box HTTP tests against a 
 
 Usable for hardware detection, capacity planning, rule installation, model management, local text passes, model finding (`llm-find`), install health checks (`locaility doctor`), challenger benchmarks (`locaility bench`), and the Rust multi-call gateway/CLI (`locaility-gateway`, `llm-use`, `llm-ask`, `llm-find`) built from source by default (Python prototype selectable as backup).
 
+## Branches
+
+- `main`: stable releases (CI-verified).
+- `dev`: integration branch with upcoming changes ready for testing before promotion to `main`.
+- `feat/*`, `fix/*`, and other semantic branches: work in progress published during development so anyone can follow along or test early builds.
+
 ## License
 
 LocAIlity uses two licenses. See `NOTICE` for details.
