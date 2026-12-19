@@ -54,7 +54,7 @@ fn dispatches_to_least_in_flight_replica() {
         }
         st.slots[0].in_flight = 1;
         st.slots[1].in_flight = 0;
-        let d = try_dispatch(&mut st, "m", 1, Instant::now()).unwrap();
+        let d = try_dispatch(&mut st, "m", 1, Instant::now(), None).unwrap();
         assert_eq!(d.slot_name, "slot2");
     }
 }
@@ -77,16 +77,16 @@ fn scale_out_requires_saturation_and_empty_slot() {
     st.slots[0].state = SlotState::Ready;
     st.slots[0].model = Some("a".to_string());
     // Not saturated yet: no scale-out.
-    assert!(try_place(&cfg_r, &mut st, "a", Instant::now()).is_none());
+    assert!(try_place(&cfg_r, &mut st, "a", Instant::now(), None).is_none());
     // Saturated + empty slot2: scales out into slot2.
     st.slots[0].in_flight = 1;
-    let start = try_place(&cfg_r, &mut st, "a", Instant::now()).unwrap();
+    let start = try_place(&cfg_r, &mut st, "a", Instant::now(), None).unwrap();
     assert_eq!(start.slot_name, "slot2");
     // Model b has max_replicas=1 and never scales out even if saturated.
     st.slots[1].state = SlotState::Ready;
     st.slots[1].model = Some("b".to_string());
     st.slots[1].in_flight = 1;
-    assert!(try_place(&cfg_r, &mut st, "b", Instant::now()).is_none());
+    assert!(try_place(&cfg_r, &mut st, "b", Instant::now(), None).is_none());
 }
 
 #[test]
@@ -106,6 +106,95 @@ fn pin_filters_by_slot_and_node() {
     let sched = Scheduler::new(Arc::clone(&cfg), Controller::Static);
     let cfg_r = cfg.read().unwrap();
     let mut st = sched.inner.state.lock().unwrap();
-    let start = try_place(&cfg_r, &mut st, "pinned", Instant::now()).unwrap();
+    let start = try_place(&cfg_r, &mut st, "pinned", Instant::now(), None).unwrap();
     assert_eq!(start.slot_name, "slot2");
+}
+
+// -- persistent task holds ---------------------------------------------------
+
+fn hold_cfg() -> Arc<RwLock<Config>> {
+    let mut models = BTreeMap::new();
+    models.insert("m".to_string(), model_spec(10.0, None, 1));
+    test_cfg(vec![slot_cfg("slot1", None, 20.0, 1)], models)
+}
+
+#[test]
+fn task_dispatch_claims_its_slot() {
+    let cfg = hold_cfg();
+    let sched = Scheduler::new(Arc::clone(&cfg), Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+        st.slots[0].base_url = Some("http://127.0.0.1:19999".to_string());
+        let d = try_dispatch(&mut st, "m", 1, Instant::now(), Some("t1")).unwrap();
+        assert_eq!(d.slot_name, "slot1");
+        assert_eq!(st.slots[0].held_by.as_deref(), Some("t1"));
+    }
+    // A second task never dispatches into the claimed slot.
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), Some("t2")).is_none());
+        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), None).is_none());
+    }
+}
+
+#[test]
+fn held_slot_survives_unload_and_stays_reserved() {
+    let cfg = hold_cfg();
+    let sched = Scheduler::new(Arc::clone(&cfg), Controller::Static);
+    sched.set_slot_held("slot1", "t1");
+    // The reaper unloads the held slot: state goes Empty, the claim stays.
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Empty;
+        st.slots[0].model = None;
+    }
+    assert!(sched.model_held_by_other("m", "t2"));
+    assert!(!sched.model_held_by_other("m", "t1"));
+    // Another task cannot place into it; the owning task can.
+    {
+        let cfg_r = cfg.read().unwrap();
+        let mut st = sched.inner.state.lock().unwrap();
+        assert!(try_place(&cfg_r, &mut st, "m", Instant::now(), Some("t2")).is_none());
+        let start = try_place(&cfg_r, &mut st, "m", Instant::now(), Some("t1")).unwrap();
+        assert_eq!(start.slot_name, "slot1");
+    }
+    // Releasing frees the slot for everyone. try_place reloaded the model into
+    // slot1, so the freed tuple reports that model.
+    let freed = sched.release_task_hold("t1");
+    assert_eq!(freed, vec![("slot1".to_string(), Some("m".to_string()))]);
+    assert!(!sched.model_held_by_other("m", "t2"));
+    {
+        // Drop the in-progress load so the slot is genuinely free for a fresh
+        // (non-task) request; the claim is already gone, so this must place.
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Empty;
+        st.slots[0].model = None;
+    }
+    {
+        let cfg_r = cfg.read().unwrap();
+        let mut st = sched.inner.state.lock().unwrap();
+        let start = try_place(&cfg_r, &mut st, "m", Instant::now(), None).unwrap();
+        assert_eq!(start.slot_name, "slot1");
+    }
+}
+
+#[test]
+fn restore_holds_reapplies_claims_after_restart() {
+    let cfg = hold_cfg();
+    let sched = Scheduler::new(cfg, Controller::Static);
+    sched.restore_holds(&[("t1".to_string(), "slot1".to_string())]);
+    {
+        let st = sched.inner.state.lock().unwrap();
+        assert_eq!(st.slots[0].held_by.as_deref(), Some("t1"));
+        assert!(st.slots[0].entry().get("held_by").is_some());
+    }
+    // Restoring never steals a slot claimed by a different task. Free the
+    // t1 claim first, give the slot to t2, then restore t1: t2 must win.
+    sched.release_task_hold("t1");
+    sched.set_slot_held("slot1", "t2");
+    sched.restore_holds(&[("t1".to_string(), "slot1".to_string())]);
+    let st = sched.inner.state.lock().unwrap();
+    assert_eq!(st.slots[0].held_by.as_deref(), Some("t2"));
 }

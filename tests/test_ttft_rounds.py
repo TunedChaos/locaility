@@ -153,6 +153,8 @@ def check_recording(tc, python):
         # The fake backend reports 2 prompt + 3 completion tokens.
         tc.assertEqual(effort["tokens"], 5)
         tc.assertEqual(effort["agent"], "tester")
+        rel_status, _, _ = http_request(gw.base + "/admin/tasks/tt-task/release", method="POST")
+        tc.assertEqual(rel_status, 200)
 
         # 2. Non-stream: ttft falls back to latency; no header means its own
         #    single-round task with a generated id.
@@ -181,6 +183,8 @@ def check_recording(tc, python):
         tc.assertEqual(effort["clean_first_pass"], 0)
         tc.assertEqual(effort["tokens"], 10)  # 2+3 tokens per round
         tc.assertGreaterEqual(effort["wall_ms"], 0)
+        rel_status, _, _ = http_request(gw.base + "/admin/tasks/rt-task/release", method="POST")
+        tc.assertEqual(rel_status, 200)
 
         # 4. Embeddings stay out of rounds and effort.
         status, _, _ = http_request(

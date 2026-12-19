@@ -44,6 +44,7 @@ mod selector;
 mod service;
 mod setup;
 mod state;
+mod task_holds;
 mod usage;
 mod version;
 
@@ -142,6 +143,9 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/load", post(admin::load))
         .route("/admin/unload", post(admin::unload))
         .route("/admin/reload", post(admin::reload))
+        .route("/admin/tasks/release-all", post(admin::task_release_all))
+        .route("/admin/tasks/{id}/release", post(admin::task_release))
+        .route("/admin/tasks/{id}/heartbeat", post(admin::task_heartbeat))
         .fallback(|uri: axum::http::Uri| async move { error::not_found_response(uri.path()) })
         .with_state(state)
 }
@@ -291,20 +295,52 @@ async fn run_gateway(args_vec: Vec<String>) {
             std::process::exit(2);
         }
     };
+    // Persistent task holds share the usage database (WAL allows the second
+    // connection). The DDL is idempotent, so existing databases pick the task
+    // tables up without a migration step.
+    let task_holds = match task_holds::TaskHolds::new(
+        &state_dir.join("locaility.db"),
+        cfg.gateway.task_hold_expiry_s,
+        cfg.gateway.task_crash_grace_s,
+        cfg.gateway.task_heartbeat_expiry_s,
+        cfg.gateway.task_queue_grace_s,
+        cfg.gateway.task_fix_round_cap,
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
     let host = args.host.unwrap_or_else(|| cfg.gateway.host.clone());
     let port = args.port.unwrap_or(cfg.gateway.port);
     let cfg = Arc::new(RwLock::new(cfg));
     let controller =
         controller::Controller::from_config(cfg.clone(), Some(&config_path), state_dir);
     let scheduler = scheduler::Scheduler::new(cfg.clone(), controller.clone());
+    // Re-apply holds that survived the restart. Holds whose owner crashed are
+    // kept until the reaper's sweep expires them, so the slot is not handed to
+    // another task in the meantime.
+    match task_holds.restore_sync() {
+        Ok(holds) if !holds.is_empty() => {
+            eprintln!(
+                "locaility-gateway: restored {} task hold(s) from the previous run",
+                holds.len()
+            );
+            scheduler.restore_holds(&holds);
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("locaility-gateway: task hold restore failed: {e}"),
+    }
     let app_state = state::AppState::new(
         cfg.clone(),
         scheduler.clone(),
         controller,
         usage,
+        task_holds.clone(),
         Some(config_path),
     );
-    let reaper = reaper::spawn(cfg, scheduler);
+    let reaper = reaper::spawn(cfg, scheduler, task_holds);
     // UsageDb::new already applied the additive history migration.
     history::spawn_sampler(app_state.clone());
 

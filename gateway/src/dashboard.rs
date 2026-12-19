@@ -249,6 +249,8 @@ function renderQueue(q) {
   const models = q.models || {};
   const keys = Object.keys(models);
   const reserve = q.reserve_waiting || [];
+  const holds = q.holds || [];
+  const taskQueue = q.task_queue || [];
   let html = "";
   if (reserve.length) {
     html += '<div class="muted" style="margin-bottom:6px">waiting for resource reserve</div>' +
@@ -257,6 +259,31 @@ function renderQueue(q) {
       html += "<tr><td>" + esc(r.model || "-") + "</td>" +
         '<td class="num">' + num(r.waited_s, 0) + "s</td>" +
         "<td>" + esc(r.reason || "-") + "</td></tr>";
+    }
+    html += "</tbody></table>";
+  }
+  if (holds.length) {
+    html += '<div class="muted" style="margin-bottom:6px">task holds</div>' +
+      '<table><thead><tr><th>task</th><th>slot</th><th>model</th>' +
+      '<th class="num">rounds</th><th class="num">steps</th><th class="num">age</th></tr></thead><tbody>';
+    for (const h of holds) {
+      const steps = h.steps_declared
+        ? num(h.steps_done, 0) + "/" + num(h.steps_declared, 0)
+        : num(h.steps_done, 0);
+      html += "<tr><td>" + esc(h.task) + "</td><td>" + esc(h.slot || "-") + "</td>" +
+        "<td>" + esc(h.model || "-") + "</td>" +
+        '<td class="num">' + num(h.rounds, 0) + "</td>" +
+        '<td class="num">' + steps + "</td>" +
+        '<td class="num">' + num(h.age_s, 0) + "s</td></tr>";
+    }
+    html += "</tbody></table>";
+  }
+  if (taskQueue.length) {
+    html += '<div class="muted" style="margin-bottom:6px">queued tasks</div>' +
+      '<table><thead><tr><th>task</th><th>model</th><th class="num">waiting</th></tr></thead><tbody>';
+    for (const t of taskQueue) {
+      html += "<tr><td>" + esc(t.task) + "</td><td>" + esc(t.model || "-") + "</td>" +
+        '<td class="num">' + num(t.wait_s, 0) + "s</td></tr>";
     }
     html += "</tbody></table>";
   }

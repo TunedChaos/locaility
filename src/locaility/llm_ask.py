@@ -82,6 +82,9 @@ class Session:
         self.gateway = gwclient.is_up(self.cfg)
         self.url = gwclient.url(self.cfg) if self.gateway else None
         self.headers = {}
+        # One task id for the whole invocation (issue #16): a chain shares it
+        # across its steps so the gateway holds one slot claim for the task.
+        self.task_id = "ask-%d-%d" % (os.getpid(), time.time_ns())
 
     def load(self, model):
         if self.gateway:
@@ -108,7 +111,7 @@ class Session:
         except ValueError:
             raise AskError("server returned a response that is not JSON", 4)
 
-    def ask(self, model, system, user, max_tokens, temp, json_mode, tag, step):
+    def ask(self, model, system, user, max_tokens, temp, json_mode, tag, step=1, steps_total=1):
         self.load(model)
         messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]
         body = {"model": model if self.gateway else self.rt.api_model(model), "messages": messages, "max_tokens": max_tokens, "stream": False}
@@ -116,7 +119,14 @@ class Session:
             body["temperature"] = temp
         if json_mode:
             body["response_format"] = {"type": "json_object"}
-        self.headers = {"X-LOCAILITY-Agent": "llm-ask"}
+        # The X-LOCAILITY-Task* headers bind this request to the task hold the
+        # gateway claims for self.task_id (issue #16): one task id per
+        # invocation, shared by every chain step, with 1-based step progress.
+        self.headers = {"X-LOCAILITY-Agent": "llm-ask",
+                        "X-LOCAILITY-Task": self.task_id,
+                        "X-LOCAILITY-Task-Pid": str(os.getpid()),
+                        "X-LOCAILITY-Task-Steps": str(steps_total),
+                        "X-LOCAILITY-Task-Step": str(step)}
         if tag:
             self.headers["X-LOCAILITY-Tag"] = tag
         t0 = time.time()
@@ -207,7 +217,7 @@ def run_steps(session, steps, args, task_input):
             prompt_text,
             int(st.get("max_tokens") or args.max_tokens or DEFAULT_MAX_TOKENS),
             st["temp"] if st.get("temp") is not None else args.temp,
-            args.json and i == len(steps) - 1, args.tag, (i + 1) if len(steps) > 1 else None)
+            args.json and i == len(steps) - 1, args.tag, i + 1, len(steps))
         outputs.append(answer)
     out = outputs[-1]
     if args.json:

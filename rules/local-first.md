@@ -87,6 +87,7 @@ Skip the local pass only for:
 Any intensive task (compiles, builds, test suites, container builds, data processing or indexing, media rendering or transcoding, simulations, benchmarks, or GPU jobs) can compete with loaded local models for RAM, VRAM, CPU, or disk I/O. Keep the machine responsive and avoid flooding cloud context with raw logs:
 
 - Unload local models before heavy tasks that compete for RAM, VRAM, or CPU (including most compiles/builds, large test suites, GPU workloads, media/data pipelines, or heavy jobs on CPU-only, unified-memory, or RAM-offloaded setups). Keep the lightweight gateway up so the next local call reloads the model on demand.
+- A heavy-job unload never drops your slot claim: llm-ask and the gateway tag each run with a task id (X-LOCAILITY-Task), so the gateway holds that slot for the whole task and reloads the model into the same slot after the heavy job frees memory. The hold survives fix rounds, gateway restarts, and a crash of the owning process (released after the crash grace window). Release a hold you are done with using `llm-use release TASK`, or let it auto-release when the task finishes its steps or hits the fix-round cap.
 - You may keep the model warm for fast, lightweight checks (linters, quick type checks, small unit tests, quick scripts) only when the model fits entirely in dedicated VRAM with ample free system RAM, still running the task niced with capped threads.
 - Capture task output to a plain log file rather than pasting raw logs into cloud context. Prefer `llm-use run -- <command>` (which unloads models, runs the command niced, saves combined output to `<state-dir>/logs/last-run.log`, and echoes only the failure tail on error; pass `--keep-loaded` for small warm checks, `--log PATH` for a custom file, or `--errors-only` to print only sliced error lines on failure). Never store task logs in `locaility.db` (it stays counts-only).
 - Never use sleep loops, polling, or manual timers to check long-running tasks; pick the reactive completion mechanism that fits your caller:
@@ -105,7 +106,7 @@ Any intensive task (compiles, builds, test suites, container builds, data proces
 
 ## Shut down when done
 
-- When all local passes and the final pass are finished, run llm-use down before reporting back.
+- When all local passes and the final pass are finished, run llm-use down before reporting back. It releases every task hold first, so no slot is left claimed, then unloads the models and stops the backends.
 - Skip shutdown only if another queued task needs a model right away.
 
 ## Usage logging

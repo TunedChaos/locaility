@@ -22,14 +22,15 @@ const USAGE: &str = "llm-use: load, unload, and inspect local models within the 
   llm-use load NAME [--slot S]     load NAME into a slot (prints the API model id)
   llm-use NAME                     same as load
   llm-use unload [NAME]            unload one model, or all models
-  llm-use up | down                start the backend (and gateway if enabled) | unload everything and stop backends
+  llm-use release TASK             end a task's slot hold (frees the slot it claimed)
+  llm-use up | down [opts]         start the backend (and gateway if enabled) | release holds, unload everything, stop backends
   llm-use run [opts] -- CMD...     unload models, run CMD niced, save output to log file
   llm-use top [--once] [--interval N]  live terminal view of gateway health, slots, queue, usage
   llm-use gateway start|stop|status";
 
 const COMMANDS: &[&str] = &[
-    "list", "status", "pick", "load", "unload", "up", "down", "run", "top", "gateway", "-h",
-    "--help", "help",
+    "list", "status", "pick", "load", "unload", "release", "up", "down", "run", "top", "gateway",
+    "-h", "--help", "help",
 ];
 
 pub fn gateway_url(cfg: &Config) -> String {
@@ -588,6 +589,39 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             eprintln!("llm-use: unloaded {}", name.unwrap_or("all models"));
             0
         }
+        "release" => {
+            let Some(task) = argv.get(1).map(String::as_str) else {
+                eprintln!("llm-use: release needs a task id");
+                return 2;
+            };
+            if !gw {
+                eprintln!("llm-use: gateway is not up; nothing to release");
+                return 5;
+            }
+            let url = format!("{}/admin/tasks/{}/release", gateway_url(&cfg), task);
+            match http_client::post_json(&url, &admin_headers(&cfg), &json!({}), 30.0).await {
+                Ok((200..=299, body)) => {
+                    let freed = body
+                        .get("released")
+                        .and_then(Value::as_array)
+                        .map_or(0, |a| a.len());
+                    if freed == 0 {
+                        eprintln!("llm-use: no task hold for {task}");
+                    } else {
+                        eprintln!("llm-use: released task {task} ({freed} slot hold(s) freed)");
+                    }
+                    0
+                }
+                Ok((code, _)) => {
+                    eprintln!("llm-use: gateway HTTP {code}");
+                    5
+                }
+                Err(e) => {
+                    eprintln!("llm-use: gateway: {e}");
+                    5
+                }
+            }
+        }
         "up" => {
             if cfg.runtime == "llamacpp" {
                 if let Err(e) = rt.up().await {
@@ -610,7 +644,27 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             0
         }
         "down" => {
+            // Issue #16: down releases task holds before unloading, so no slot
+            // is left claimed. `--task <id>` releases just that task; bare
+            // `down` releases every hold.
+            let task = match take_opt(&mut argv, "--task") {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("llm-use: {e}");
+                    return 2;
+                }
+            };
             if gw {
+                let release_url = match &task {
+                    Some(t) => format!("{}/admin/tasks/{}/release", gateway_url(&cfg), t),
+                    None => format!("{}/admin/tasks/release-all", gateway_url(&cfg)),
+                };
+                if let Err(e) =
+                    http_client::post_json(&release_url, &admin_headers(&cfg), &json!({}), 30.0)
+                        .await
+                {
+                    eprintln!("llm-use: task hold release failed ({e}); continuing");
+                }
                 let url = format!("{}/admin/unload", gateway_url(&cfg));
                 if let Err(e) = http_client::post_json(
                     &url,
@@ -624,12 +678,16 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 }
             }
             rt.down();
+            let held = match &task {
+                Some(t) => format!("task {t}'s holds, "),
+                None => "all task holds, ".to_string(),
+            };
             let note = if gw {
                 "; the gateway stays up (llm-use gateway stop)"
             } else {
                 ""
             };
-            eprintln!("llm-use: models unloaded and backends stopped{note}");
+            eprintln!("llm-use: released {held}models unloaded and backends stopped{note}");
             0
         }
         "top" => crate::cli_top::cmd_top(&argv[1..], &cfg).await,

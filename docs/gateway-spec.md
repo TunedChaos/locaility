@@ -29,6 +29,8 @@ What this gateway adds for the kit: slot budgets that come from the install-time
 - Slot: a unit of capacity from config "slots" (memory budget, concurrency cap, tensor parallel size). A slot holds at most one model at a time.
 - Backend: the runtime process that actually serves a model (llama-server router, vLLM, SGLang, MLX, or a static URL).
 - Controller: the part of the gateway that loads and unloads models on backends.
+- Task: a unit of agent work the client identifies with the X-LOCAILITY-Task header. A task can claim a slot for its whole run (see Task holds in section 5).
+- Task hold: the persistent claim a task has on a slot, stored in the task_holds table so it survives requests, restarts, and crashes (see Task holds in section 5).
 
 ## 3. HTTP API
 
@@ -56,6 +58,10 @@ Request headers the gateway reads (all optional):
 
 - X-LOCAILITY-Agent: agent name for usage logging. Falls back to the body "user" field, then "unknown".
 - X-LOCAILITY-Tag: free-form task tag for usage logging (for example "draft" or "review").
+- X-LOCAILITY-Task: task id that claims a slot for the whole task (section 5, Task holds). Trimmed and capped at 128 characters; absent or empty means the request is not tied to a task hold.
+- X-LOCAILITY-Task-Pid: the owning client's process id, used for local crash detection. A request with a task id but no pid is treated as remote and relies on heartbeats.
+- X-LOCAILITY-Task-Steps: the task's declared number of steps; the hold auto-releases once that many steps are done (section 5, Task holds).
+- X-LOCAILITY-Task-Step: the current step, 1-based. The gateway records max(steps_done, step) so an out-of-order or retried step does not lose progress.
 - Authorization: ignored by default and never forwarded unless config gateway.forward_auth is true.
 
 Response headers the gateway adds: X-LOCAILITY-Slot (slot that served the request) and X-LOCAILITY-Queue-Ms (time spent queued).
@@ -84,18 +90,21 @@ Admin endpoints live under /admin. If the environment variable named by gateway.
 | Method | Path | Body or query | Result |
 |---|---|---|---|
 | GET | /admin/slots | | {"slots": [{"name", "role", "memory_gib", "max_concurrency", "model", "state", "in_flight", "last_used"}]}. state is one of empty, loading, ready, unloading, error. |
-| GET | /admin/queue | | {"models": {name: {"waiting": int, "in_flight": int, "oldest_wait_ms": int}}} |
+| GET | /admin/queue | | {"models": {name: {"waiting": int, "in_flight": int, "oldest_wait_ms": int}}, "holds": [{"task", "slot", "model", "owner_pid", "steps_declared", "steps_done", "rounds", "age_s", "idle_s"}], "task_queue": [{"task", "model", "queued_at", "wait_s"}]}. holds are the live task holds, task_queue the blocked tasks (section 5, Task holds). |
 | POST | /admin/load | {"model", "slot"?} | Loads now (waits for the slot to be idle, does not cut in-flight work). 200 with the slot entry. |
 | POST | /admin/unload | {"model"} or {"slot"} or {"all": true} | Unloads once idle. Queued requests for that model stay queued and will trigger a reload. |
 | GET | /admin/usage | since (ISO 8601 or epoch seconds), group_by (model, agent, tag, day) | {"local_requests", "skipped", "local_ratio", "groups": [{"key", "requests", "prompt_tokens", "completion_tokens", "avg_queue_ms", "avg_latency_ms"}]} |
 | POST | /admin/usage/skip | {"agent", "tag", "reason", "model"?} | Records a non-local "skip" (work sent to a cloud model on purpose). 201. |
 | POST | /admin/reload | | Re-reads the config file and applies model changes without a restart: {"added", "removed", "changed", "restart_needed"}. New models are usable at once; a removed model stops accepting requests and stays loaded until evicted or unloaded. Slot and port changes are reported in restart_needed, not applied. llm-find calls this after it registers a model. |
+| POST | /admin/tasks/{id}/release | | Ends one task's hold and clears the scheduler's claim on its slot(s): {"released": [[task, slot], ...], "task"}. Returns 200 with an empty released list when the task holds nothing. llm-use release TASK calls this. |
+| POST | /admin/tasks/{id}/heartbeat | | Refreshes a remote task's hold so it does not expire: {"task", "heartbeated"}. 404 when the task holds nothing. |
+| POST | /admin/tasks/release-all | | Ends every task hold: {"released": int, "claims_cleared": int}. Bare llm-use down calls this before unloading, so no slot is left claimed. |
 
 llm-use and llm-ask talk to these endpoints when the gateway is running, so they see the same state agents see.
 
 ### 3.4 Dashboard
 
-GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, and usage ROI. The page receives live updates over the /dashboard/ws WebSocket and falls back to polling /health, /admin/slots, /admin/queue, and /admin/usage every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model.
+GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, and usage ROI. The Queue card also lists the live task holds (task, slot, model, round and step progress, hold age) and the blocked tasks waiting in the task queue (section 5, Task holds). The page receives live updates over the /dashboard/ws WebSocket and falls back to polling /health, /admin/slots, /admin/queue, and /admin/usage every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model.
 
 ## 4. Config
 
@@ -118,7 +127,12 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
     "idle_check_interval_s": 30,
     "secret_guard": "redact",
     "cloud_input_usd_per_1m": 3.0,
-    "cloud_output_usd_per_1m": 15.0
+    "cloud_output_usd_per_1m": 15.0,
+    "task_hold_expiry_s": 7200,
+    "task_crash_grace_s": 300,
+    "task_heartbeat_expiry_s": 600,
+    "task_queue_grace_s": 300,
+    "task_fix_round_cap": 5
   },
   "slots": [
     {"name": "slot1", "role": "general", "memory_gib": 20.0, "max_concurrency": 1, "tensor_parallel_size": 1}
@@ -138,6 +152,11 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 - gateway.idle_timeout_s: idle auto-unload timeout in seconds (default 900; 0 disables). idle_check_interval_s: how often the reaper checks slots (default 30).
 - gateway.secret_guard: "redact" (default), "block", or "off" (see section 3.1b).
 - gateway.cloud_input_usd_per_1m / gateway.cloud_output_usd_per_1m: cloud prices used for the ROI estimate on /dashboard (defaults 3.0 / 15.0 USD per 1M tokens). The ROI figure is what the same token volume would cost through a cloud model, from the usage table's token counts.
+- gateway.task_hold_expiry_s: safety expiry for a task hold with no activity, in seconds (default 7200). Applies to local and remote holds alike.
+- gateway.task_crash_grace_s: grace period after a local task's owner process exits before its hold is released, in seconds (default 300).
+- gateway.task_heartbeat_expiry_s: a remote task (no local pid) must heartbeat within this many seconds or its hold expires (default 600).
+- gateway.task_queue_grace_s: a queued task keeps its place in the FIFO task queue for this many seconds after its last request, in seconds (default 300).
+- gateway.task_fix_round_cap: a task auto-releases its hold after this many completed rounds and is handed to cloud review (default 5).
 
 ## 5. Queue and swap semantics
 
@@ -151,8 +170,20 @@ These rules are normative. Both implementations must follow them.
 6. Load failure. The slot goes to state error and then empty; every request waiting for that model gets 502; the next request for it tries again.
 7. Timeouts. A request still queued after queue_timeout_s gets 503 and is removed. Time spent proxying is not limited by the gateway; clients set their own timeouts.
 8. Client disconnect. A queued request whose client disconnects is removed from the queue. A disconnect during proxying closes the backend connection and frees the concurrency slot.
-9. Memory only. The active queue (waiting tickets, in-flight counts, slot assignments) lives only in memory: VecDeque per model behind the scheduler lock, tokio channels to wake waiters in the Rust gateway. It is never written to disk. Clients hold an open HTTP connection for the whole request and retry on failure, so replaying queued jobs after a crash would duplicate work. On start the gateway assumes every slot is empty, asks each backend what it has loaded, and adopts what it finds.
-10. Idle unload. Optional gateway.idle_timeout_s (default 900 seconds; 0 disables): a ready slot with no traffic for that long is unloaded, checked every gateway.idle_check_interval_s. The evictable rule above protects in-flight work and queued requests, so the reaper only frees slots nothing is using. llm-use down unloads everything and stops backends.
+9. Memory only. The active queue (waiting tickets, in-flight counts, slot assignments) lives only in memory: VecDeque per model behind the scheduler lock, tokio channels to wake waiters in the Rust gateway. It is never written to disk. Clients hold an open HTTP connection for the whole request and retry on failure, so replaying queued jobs after a crash would duplicate work. On start the gateway assumes every slot is empty, asks each backend what it has loaded, and adopts what it finds. Task holds are the exception: they are persistent (see Task holds below), because a task must keep its slot across restarts.
+10. Idle unload. Optional gateway.idle_timeout_s (default 900 seconds; 0 disables): a ready slot with no traffic for that long is unloaded, checked every gateway.idle_check_interval_s. The evictable rule above protects in-flight work and queued requests, so the reaper only frees slots nothing is using. Unloading never releases a task hold (rule 13). llm-use down releases every task hold (rule 15), unloads everything, and stops backends.
+
+### Task holds
+
+A task is a unit of agent work the client labels with the X-LOCAILITY-Task header. When a request carries a task id, the gateway binds the task to the slot that serves it and writes a persistent task hold, so the same slot serves the whole task across its requests, fix rounds, and gateway restarts. Unlike the per-model request queue in rule 9, which lives only in memory, holds and the blocked-task list are stored in the task_holds and task_queue tables (section 7.3) and reloaded on startup. Holds are per slot: with several slots, one task can hold a slot while other slots serve other tasks.
+
+11. Claim. A request whose task has no hold yet claims a free, fitting slot at dispatch: the scheduler marks the slot held by that task and writes the task_holds row. A task never displaces a slot claimed by another task.
+12. Task queue. A task with no hold is mirrored into the FIFO task_queue (ordered by queued_at) while any slot that fits its model is claimed by another task. The gateway removes the ticket when the task dispatches to an unclaimed or own-claimed fitting slot, or fails, so the queue lists only tasks actually waiting. A task that reconnects within gateway.task_queue_grace_s keeps its place.
+13. Heavy-job unload. The idle reaper and explicit unloads may unload the model from a held slot (state empty) but never release the claim. The owning task's next request reloads into the same slot. This is how a task that runs a heavy build, test, or media job between model calls keeps its place while the machine frees memory.
+14. Rounds and auto-release. Each completed request counts one round (rounds += 1); X-LOCAILITY-Task-Step sets steps_done to max(steps_done, step). The hold auto-releases once steps_done reaches X-LOCAILITY-Task-Steps, or once rounds reaches gateway.task_fix_round_cap, after which the task is handed to cloud review.
+15. Explicit release. A client ends a hold with POST /admin/tasks/{id}/release (llm-use release TASK); bare llm-use down calls POST /admin/tasks/release-all first, so an unload never leaves a slot claimed.
+16. Crash and heartbeat. A local hold (X-LOCAILITY-Task-Pid present) is released once the owner process is gone and the hold has been idle past gateway.task_crash_grace_s. A remote hold (no pid) expires if it goes idle past gateway.task_heartbeat_expiry_s without a POST /admin/tasks/{id}/heartbeat. Any hold idle past gateway.task_hold_expiry_s expires regardless.
+17. Restart. On startup the gateway reloads every task_holds row and re-applies the slot claims, so a restart does not hand a claimed slot to another task. A hold whose owner crashed stays claimed until the sweep in rule 16 expires it.
 
 ## 6. Usage logging
 
@@ -168,6 +199,7 @@ Prompt and response text is never stored.
 |---|---|---|
 | Static settings (ports, slots, models the user configured, timeouts) | JSON config file (the Rust gateway also accepts TOML), user-edited | Rarely changes, human-owned. |
 | Active queue, in-flight counts, slot assignments | Memory only | See section 5, rule 9. |
+| Task holds and blocked-task queue | SQLite tables task_holds and task_queue | A task keeps its slot claim across requests, restarts, and crashes (section 5, Task holds). |
 | Finished request records (usage and queue history) | SQLite table usage | Needed for usage reports. |
 | Model registry and capabilities | SQLite tables models and model_capabilities | The model finder asks multi-attribute questions such as "smallest installed model with vision that fits in 8 GiB". |
 | Download state | SQLite table downloads | Survives restarts so a half-finished download is not forgotten or started twice. |
@@ -247,6 +279,28 @@ CREATE TABLE downloads (
   started_at   TEXT,
   finished_at  TEXT,
   error        TEXT
+);
+
+CREATE TABLE task_holds (             -- one row per (task, slot) claim; section 5
+  task_id        TEXT NOT NULL,
+  slot_name      TEXT NOT NULL,
+  model          TEXT,
+  owner_pid      INTEGER,                    -- local owner; NULL means remote (heartbeat)
+  owner_host     TEXT NOT NULL DEFAULT '',
+  steps_declared INTEGER,
+  steps_done     INTEGER NOT NULL DEFAULT 0,
+  rounds         INTEGER NOT NULL DEFAULT 0,
+  created_at     REAL NOT NULL,
+  last_seen      REAL NOT NULL,
+  PRIMARY KEY (task_id, slot_name)
+);
+CREATE INDEX task_holds_last_seen ON task_holds (last_seen);
+
+CREATE TABLE task_queue (             -- blocked tasks in FIFO order; section 5
+  task_id   TEXT NOT NULL PRIMARY KEY,
+  model     TEXT NOT NULL,
+  queued_at REAL NOT NULL,
+  last_seen REAL NOT NULL
 );
 ```
 

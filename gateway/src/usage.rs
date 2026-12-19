@@ -17,7 +17,7 @@ use crate::clock;
 
 /// journal_mode is set with pragma_update_and_check so the effective value is
 /// read back and verified, exactly as the task requires.
-const SCHEMA: &str = "
+const SCHEMA_BASE: &str = "
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS usage (
   id INTEGER PRIMARY KEY,
@@ -37,8 +37,39 @@ CREATE INDEX IF NOT EXISTS usage_model ON usage (model, ts);
 CREATE INDEX IF NOT EXISTS usage_agent ON usage (agent, ts);
 ";
 
-#[cfg(test)]
-pub(crate) const SCHEMA_FOR_TESTS: &str = SCHEMA;
+/// Persistent task holds and the FIFO task queue (issue #16). CREATE TABLE IF
+/// NOT EXISTS runs on every open, so existing databases pick the tables up as
+/// an additive migration with no version bump. The DDL lives here (the schema
+/// owner) and task_holds.rs reuses it for its own connection and tests.
+pub(crate) const TASK_TABLE_DDL: &str = "
+CREATE TABLE IF NOT EXISTS task_holds (
+  task_id TEXT NOT NULL,
+  slot_name TEXT NOT NULL,
+  model TEXT,
+  owner_pid INTEGER,
+  owner_host TEXT NOT NULL DEFAULT '',
+  steps_declared INTEGER,
+  steps_done INTEGER NOT NULL DEFAULT 0,
+  rounds INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
+  last_seen REAL NOT NULL,
+  PRIMARY KEY (task_id, slot_name)
+);
+CREATE INDEX IF NOT EXISTS task_holds_last_seen ON task_holds (last_seen);
+CREATE TABLE IF NOT EXISTS task_queue (
+  task_id TEXT NOT NULL PRIMARY KEY,
+  model TEXT NOT NULL,
+  queued_at REAL NOT NULL,
+  last_seen REAL NOT NULL
+);
+";
+
+/// The full schema applied on every open: usage tables plus task holds.
+/// concat! cannot take const identifiers, so the two DDL constants are joined
+/// at runtime instead.
+pub(crate) fn schema() -> String {
+    format!("{SCHEMA_BASE}{TASK_TABLE_DDL}")
+}
 
 const COLUMNS: &str = "ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, queue_ms, latency_ms, stream, reason, ttft_ms, rounds, task_id, clean_first_pass";
 
@@ -134,7 +165,7 @@ impl UsageDb {
                  PRAGMA busy_timeout = 5000;",
             )
             .map_err(|e| format!("pragma batch failed: {}", e))?;
-            conn.execute_batch(SCHEMA)
+            conn.execute_batch(&schema())
                 .map_err(|e| format!("schema failed: {}", e))?;
             let version: i64 = conn
                 .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))

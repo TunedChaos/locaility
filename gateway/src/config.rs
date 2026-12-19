@@ -115,6 +115,26 @@ pub struct GatewayConfig {
     /// Cloud output price per 1M tokens, used for ROI estimates.
     #[serde(default = "default_cloud_output_usd")]
     pub cloud_output_usd_per_1m: f64,
+    /// Safety expiry for a task hold with no activity, in seconds. Applies
+    /// to local and remote holds alike.
+    #[serde(default = "default_task_hold_expiry_s")]
+    pub task_hold_expiry_s: i64,
+    /// Grace period after a local task's owner process exits before its hold
+    /// is released, in seconds.
+    #[serde(default = "default_task_crash_grace_s")]
+    pub task_crash_grace_s: i64,
+    /// A remote task (no local pid) must heartbeat within this many seconds
+    /// or its hold expires.
+    #[serde(default = "default_task_heartbeat_expiry_s")]
+    pub task_heartbeat_expiry_s: i64,
+    /// A queued task keeps its place in the FIFO task queue for this many
+    /// seconds after its last request, in seconds.
+    #[serde(default = "default_task_queue_grace_s")]
+    pub task_queue_grace_s: i64,
+    /// Fix-round cap: a task auto-releases its hold after this many rounds
+    /// and is handed to cloud review.
+    #[serde(default = "default_task_fix_round_cap")]
+    pub task_fix_round_cap: i64,
 }
 
 impl Default for GatewayConfig {
@@ -132,6 +152,11 @@ impl Default for GatewayConfig {
             secret_guard: default_secret_guard(),
             cloud_input_usd_per_1m: default_cloud_input_usd(),
             cloud_output_usd_per_1m: default_cloud_output_usd(),
+            task_hold_expiry_s: default_task_hold_expiry_s(),
+            task_crash_grace_s: default_task_crash_grace_s(),
+            task_heartbeat_expiry_s: default_task_heartbeat_expiry_s(),
+            task_queue_grace_s: default_task_queue_grace_s(),
+            task_fix_round_cap: default_task_fix_round_cap(),
         }
     }
 }
@@ -146,6 +171,26 @@ fn default_cloud_input_usd() -> f64 {
 
 fn default_cloud_output_usd() -> f64 {
     15.0
+}
+
+fn default_task_hold_expiry_s() -> i64 {
+    7200
+}
+
+fn default_task_crash_grace_s() -> i64 {
+    300
+}
+
+fn default_task_heartbeat_expiry_s() -> i64 {
+    600
+}
+
+fn default_task_queue_grace_s() -> i64 {
+    300
+}
+
+fn default_task_fix_round_cap() -> i64 {
+    5
 }
 
 /// One entry in "slots" (spec 4).

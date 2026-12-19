@@ -122,9 +122,10 @@ pub(crate) async fn run_translated_chat(
         Err(resp) => return resp,
     };
     let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
+    let task_req = proxy::extract_task_request(headers);
 
     let (dispatch, _guard, inference_started) =
-        match proxy::acquire_dispatch(state, &model, &mut record).await {
+        match proxy::acquire_dispatch(state, &model, &mut record, task_req.as_ref()).await {
             Ok(triple) => triple,
             Err(resp) => return resp,
         };
@@ -271,8 +272,13 @@ pub(crate) async fn run_translated_chat(
     };
     proxy::take_usage(&openai_json, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+    let task_id = record.task_id.clone();
     state.usage.append_record(record).await;
     state.scheduler.release(&dispatch.slot_name);
+    // Task hold (issue #16): count this round; auto-release clears the claim.
+    if let Some(task) = task_id {
+        proxy::finalize_task_hold(state, &task, &dispatch.slot_name).await;
+    }
 
     let translated = (translator.buffered)(&openai_json, requested_model);
     let body_bytes = serde_json::to_vec(&translated).unwrap_or_default();

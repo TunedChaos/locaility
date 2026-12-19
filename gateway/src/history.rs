@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn migration_is_additive_and_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(crate::usage::SCHEMA_FOR_TESTS).unwrap();
+        conn.execute_batch(&crate::usage::schema()).unwrap();
         conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
             .unwrap();
         conn.execute(
@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn ranges_are_bounded() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(crate::usage::SCHEMA_FOR_TESTS).unwrap();
+        conn.execute_batch(&crate::usage::schema()).unwrap();
         migrate(&conn).unwrap();
         for (name, _, _) in RANGES {
             let v = build(&conn, name, (3.0, 15.0)).unwrap();

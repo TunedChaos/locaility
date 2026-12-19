@@ -1,19 +1,26 @@
 // gateway/src/reaper.rs
 //! Idle reaper: a background loop that unloads Ready slots idle for longer
-//! than gateway.idle_timeout_s (0 disables). The scheduler's evictable rule
-//! protects in-flight work and queued requests, so the reaper only ever frees
-//! slots nothing is using.
+//! than gateway.idle_timeout_s (0 disables) and sweeps expired or crashed
+//! task holds every cycle. The scheduler's evictable rule protects in-flight
+//! work and queued requests, so the reaper only ever frees slots nothing is
+//! using. Unloading a slot never releases its task hold: the claim survives,
+//! so the slot is not handed to another task while the owner may return.
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use crate::config::Config;
 use crate::scheduler::Scheduler;
+use crate::task_holds::TaskHolds;
 
 /// Spawn the reaper loop and return its join handle; the caller aborts it on
 /// shutdown. The config is re-read every cycle so /admin/reload changes take
 /// effect without a restart.
-pub fn spawn(cfg: Arc<RwLock<Config>>, scheduler: Scheduler) -> tokio::task::JoinHandle<()> {
+pub fn spawn(
+    cfg: Arc<RwLock<Config>>,
+    scheduler: Scheduler,
+    task_holds: TaskHolds,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let (idle_timeout_s, check_interval_s) = {
@@ -25,6 +32,22 @@ pub fn spawn(cfg: Arc<RwLock<Config>>, scheduler: Scheduler) -> tokio::task::Joi
             };
             let interval = Duration::from_secs(check_interval_s.clamp(1, 300));
             tokio::time::sleep(interval).await;
+            // Sweep expired or crashed task holds and prune stale queue
+            // tickets every cycle, independent of the idle-unload timeout.
+            match task_holds.sweep().await {
+                Ok(sweep) => {
+                    for (task, slot) in &sweep.freed {
+                        eprintln!(
+                            "locaility-gateway: task hold '{task}' on '{slot}' expired; releasing"
+                        );
+                        scheduler.release_task_hold(task);
+                    }
+                    for task in &sweep.pruned {
+                        eprintln!("locaility-gateway: pruned stale task queue ticket '{task}'");
+                    }
+                }
+                Err(e) => eprintln!("locaility-gateway: task hold sweep failed: {e}"),
+            }
             if idle_timeout_s == 0 {
                 continue;
             }
@@ -135,15 +158,60 @@ mod tests {
         assert_eq!(slot_state(&scheduler), SlotState::Ready);
     }
 
+    /// TaskHolds over a fresh temp database (the reaper sweeps holds every
+    /// cycle, so the test needs a real one).
+    fn temp_holds(name: &str) -> TaskHolds {
+        let path = std::env::temp_dir().join(format!("locaility-gateway-reaper-{name}.db"));
+        let _ = std::fs::remove_file(&path);
+        TaskHolds::new(&path, 3600, 60, 60, 60, 5).unwrap()
+    }
+
     #[tokio::test]
     async fn spawn_loop_unloads_after_interval() {
         let cfg = static_config(1);
         let scheduler = Scheduler::new(cfg.clone(), Controller::Static);
         make_idle_slot(&scheduler, 5.0, 0);
-        let handle = spawn(cfg, scheduler.clone());
+        let handle = spawn(cfg, scheduler.clone(), temp_holds("spawn"));
         // The reaper checks every 1 s; after ~2.5 s the idle slot is gone.
         tokio::time::sleep(Duration::from_millis(2500)).await;
         handle.abort();
         assert_eq!(slot_state(&scheduler), SlotState::Empty);
+    }
+
+    #[tokio::test]
+    async fn spawn_loop_releases_expired_hold() {
+        let cfg = static_config(0); // idle unloading off; sweep still runs.
+        let scheduler = Scheduler::new(cfg.clone(), Controller::Static);
+        let holds = temp_holds("sweep");
+        // A hold on a dead local pid, last seen long ago: past crash grace.
+        let dead = std::process::Command::new("true")
+            .spawn()
+            .map(|mut c| {
+                let pid = c.id();
+                let _ = c.wait();
+                pid
+            })
+            .unwrap_or(u32::MAX);
+        {
+            let conn = holds.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO task_holds
+                   (task_id, slot_name, model, owner_pid, owner_host,
+                    steps_declared, steps_done, rounds, created_at, last_seen)
+                 VALUES ('crashed', 'slot1', 'm1', ?1, '', NULL, 0, 0,
+                         strftime('%s','now') - 3600, strftime('%s','now') - 3600)",
+                rusqlite::params![dead as i64],
+            )
+            .unwrap();
+        }
+        scheduler.set_slot_held("slot1", "crashed");
+        let handle = spawn(cfg, scheduler.clone(), holds);
+        // The sweep runs each cycle (crash grace 60 s, hold last seen 1 h ago).
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        handle.abort();
+        // The claim is released even though the slot itself was never unloaded.
+        assert!(scheduler.inner.state.lock().unwrap().slots[0]
+            .held_by
+            .is_none());
     }
 }

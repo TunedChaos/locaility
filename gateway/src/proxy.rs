@@ -78,9 +78,10 @@ pub async fn proxy(
     }
     let stream = json_truthy(body_json.get("stream"));
     let mut record = init_usage_record(&headers, &body_json, &model, &path, stream);
+    let task_req = extract_task_request(&headers);
 
     let (dispatch, _guard, inference_started) =
-        match acquire_dispatch(&state, &model, &mut record).await {
+        match acquire_dispatch(&state, &model, &mut record, task_req.as_ref()).await {
             Ok(triple) => triple,
             Err(resp) => return resp,
         };
@@ -180,8 +181,13 @@ pub async fn proxy(
     };
     absorb_usage(&payload, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+    let task_id = record.task_id.clone();
     state.usage.append_record(record).await;
     state.scheduler.release(&dispatch.slot_name);
+    // Task hold (issue #16): count this round; auto-release clears the claim.
+    if let Some(task) = task_id {
+        finalize_task_hold(&state, &task, &dispatch.slot_name).await;
+    }
     let mut resp = match Response::builder().status(status).body(Body::from(payload)) {
         Ok(resp) => resp,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -235,6 +241,27 @@ fn extract_task(headers: &HeaderMap) -> Option<String> {
         return None;
     }
     Some(task.chars().take(128).collect())
+}
+
+/// The full task request from the X-LOCAILITY-Task* headers: id, the owning
+/// client pid (for local crash detection), an optional declared step count, and
+/// an optional current step marker. None when the request carries no task id.
+pub(crate) fn extract_task_request(headers: &HeaderMap) -> Option<crate::task_holds::TaskRequest> {
+    let id = extract_task(headers)?;
+    let pid =
+        header_str(headers, "X-LOCAILITY-Task-Pid").and_then(|v| v.trim().parse::<u32>().ok());
+    let steps_declared = header_str(headers, "X-LOCAILITY-Task-Steps")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0);
+    let step = header_str(headers, "X-LOCAILITY-Task-Step")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| *n >= 0);
+    Some(crate::task_holds::TaskRequest {
+        id,
+        pid,
+        steps_declared,
+        step,
+    })
 }
 
 /// First value of a header as a UTF-8 string, or None when absent/empty.
@@ -398,11 +425,15 @@ pub(crate) fn init_usage_record(
 /// Acquire a slot for `model` (spec 5.2). On failure the record is finalized
 /// and appended to the usage log and the error response is returned, so every
 /// caller (proxy and protocol adapters) behaves identically. On success the
-/// record gains its slot and queue_ms and the inference clock starts.
+/// record gains its slot and queue_ms and the inference clock starts. When the
+/// request carries a task (issue #16), a blocked task is mirrored into the
+/// persistent task queue, the queue ticket is cleared on dispatch or error, and
+/// the persistent hold is bound to the dispatched slot.
 pub(crate) async fn acquire_dispatch(
     state: &AppState,
     model: &str,
     record: &mut UsageRecord,
+    task: Option<&crate::task_holds::TaskRequest>,
 ) -> Result<
     (
         crate::scheduler::Dispatch,
@@ -412,9 +443,23 @@ pub(crate) async fn acquire_dispatch(
     Response,
 > {
     let acquire_started = Instant::now();
-    let (dispatch, guard) = match state.scheduler.acquire(model).await {
+    let task_id = task.map(|t| t.id.as_str());
+    // Contention: a task without a hold of its own is blocked behind another
+    // task's claim on a slot that fits this model. Mirror it into the
+    // persistent task queue so /admin/queue and the dashboard show what waits.
+    if let Some(tid) = task_id {
+        let blocked = !state.task_holds.has_hold(tid).await.unwrap_or(false)
+            && state.scheduler.model_held_by_other(model, tid);
+        if blocked {
+            let _ = state.task_holds.enqueue(tid, model).await;
+        }
+    }
+    let (dispatch, guard) = match state.scheduler.acquire(model, task_id).await {
         Ok(pair) => pair,
         Err(err) => {
+            if let Some(tid) = task_id {
+                let _ = state.task_holds.dequeue(tid).await;
+            }
             record.status = Some(err.status.as_u16() as i64);
             record.outcome = Some(err.code.to_string());
             record.latency_ms = Some(acquire_started.elapsed().as_millis() as i64);
@@ -422,6 +467,15 @@ pub(crate) async fn acquire_dispatch(
             return Err(err.into_response());
         }
     };
+    // Dispatched: the scheduler already claimed the slot for the task; clear
+    // the queue ticket and bind (or refresh) the persistent hold.
+    if let (Some(t), Some(tid)) = (task, task_id) {
+        let _ = state.task_holds.dequeue(tid).await;
+        let _ = state
+            .task_holds
+            .bind(tid, &dispatch.slot_name, model, t)
+            .await;
+    }
     // Measure inference execution latency separately from queue + cold load wait (queue_ms).
     let inference_started = Instant::now();
     record.slot = Some(dispatch.slot_name.clone());
@@ -531,11 +585,22 @@ async fn backend_unreachable(
     .into_response()
 }
 
+/// Finalize a task's hold after a request completes (issue #16): count the
+/// round, and when the hold auto-releases (declared steps done or the
+/// fix-round cap reached), clear the scheduler's claim so the slot frees.
+/// Best-effort: a hold-store error never breaks the reply.
+pub(crate) async fn finalize_task_hold(state: &AppState, task: &str, slot: &str) {
+    if let Ok(Some(released)) = state.task_holds.finalize(task, slot).await {
+        state.scheduler.release_task_hold(&released);
+    }
+}
+
 /// Writes the usage row and releases the slot exactly once, when a streamed
 /// reply ends, fails, or is dropped because the client went away (spec 5.8).
 pub(crate) struct StreamFinalizer {
     usage: std::sync::Arc<UsageDb>,
     scheduler: crate::scheduler::Scheduler,
+    task_holds: crate::task_holds::TaskHolds,
     slot_name: String,
     /// Mutable while the stream runs: the translating stream wrapper copies
     /// prompt/completion token counts into it as chunks pass through.
@@ -554,6 +619,7 @@ impl StreamFinalizer {
         Self {
             usage: std::sync::Arc::clone(&state.usage),
             scheduler: state.scheduler.clone(),
+            task_holds: state.task_holds.clone(),
             slot_name,
             record,
             started,
@@ -569,6 +635,15 @@ impl StreamFinalizer {
         self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
         self.usage.append_record_sync(&mut self.record);
         self.scheduler.release(&self.slot_name);
+        // Task hold (issue #16): count this round. finalize runs in sync
+        // context (Drop and the stream poll), so use the sync core; an
+        // auto-release (declared steps done or the fix-round cap) clears the
+        // scheduler's claim on the slot.
+        if let Some(task) = self.record.task_id.clone() {
+            if let Ok(Some(released)) = self.task_holds.finalize_sync(&task, &self.slot_name) {
+                self.scheduler.release_task_hold(&released);
+            }
+        }
     }
 }
 

@@ -6,7 +6,9 @@
   llm-use load NAME [--slot S]     load NAME into a slot (prints the API model id)
   llm-use NAME                     same as load
   llm-use unload [NAME]            unload one model, or all models
-  llm-use up | down                start the backend (and gateway if enabled) | unload everything and stop backends
+  llm-use release TASK             end a task's slot holds through the gateway (POST /admin/tasks/TASK/release)
+  llm-use up                      start the backend (and gateway if enabled)
+  llm-use down [--task ID]        release task holds (all, or just --task ID), unload everything, stop backends
   llm-use run [opts] -- CMD...     unload models, run CMD niced, save output to log file
   llm-use gateway start|stop|status
 
@@ -34,7 +36,7 @@ try:
 except ImportError:  # native Windows: no lock (use WSL)
     fcntl = None
 
-COMMANDS = ("list", "status", "pick", "load", "unload", "up", "down", "run", "gateway", "-h", "--help", "help")
+COMMANDS = ("list", "status", "pick", "load", "unload", "release", "up", "down", "run", "gateway", "-h", "--help", "help")
 RUN_USAGE = """llm-use run: run a resource-intensive command with models unloaded and logs captured.
 
   llm-use run [--log PATH] [--keep-loaded] [--nice N] [--tail N]
@@ -93,6 +95,14 @@ def gateway_error(e):
         code = {404: 2, 413: 2, 400: 2}.get(e.code, 5)
         return RuntimeFailure("gateway: HTTP %d %s" % (e.code, msg or ""), code)
     return RuntimeFailure("gateway: %s" % e, 5)
+
+
+def release_task(cfg, task=None):
+    """End task holds through the gateway admin API (issue #16): one task's
+    holds, or every hold when task is None. Raises on gateway errors; the
+    caller decides how strict to be."""
+    path = "/admin/tasks/release-all" if task is None else "/admin/tasks/%s/release" % task
+    return gwclient.request(cfg, path, {}, timeout=30)
 
 
 def where_loaded(cfg, rt, gw):
@@ -448,6 +458,21 @@ def main(argv=None):
                 with switch_lock():
                     rt.unload(name)
             log("unloaded %s" % (name or "all models"))
+        elif cmd == "release":
+            task = argv[1] if len(argv) > 1 and not argv[1].startswith("-") else None
+            if task is None:
+                log("usage: llm-use release TASK")
+                return 2
+            if not gw:
+                log("gateway is not running; no task holds to release")
+                return 2
+            try:
+                res = release_task(cfg, task)
+            except Exception as e:
+                raise gateway_error(e)
+            freed = res.get("released") if isinstance(res, dict) else None
+            count = len(freed) if isinstance(freed, (list, tuple)) else (freed if isinstance(freed, int) else 0)
+            log("released %d hold%s for task %s" % (count, "" if count == 1 else "s", task))
         elif cmd == "up":
             with switch_lock():
                 if rt.name == "llamacpp":
@@ -456,7 +481,14 @@ def main(argv=None):
                 gwclient.start(cfg)
             log("ready; point agents at %s/v1" % (gwclient.url(cfg) if gwclient.is_up(cfg) else rt.base_url()))
         elif cmd == "down":
+            task = take_opt(argv, "--task")
             if gw:
+                # Release task holds before unloading so no slot is left claimed
+                # (issue #16); a failing gateway call must not block the shutdown.
+                try:
+                    release_task(cfg, task)
+                except Exception as e:
+                    log("gateway task release failed (%s); unloading anyway" % e)
                 try:
                     gwclient.request(cfg, "/admin/unload", {"all": True}, timeout=1800)
                 except Exception as e:

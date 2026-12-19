@@ -39,6 +39,10 @@ pub(crate) async fn snapshot(state: &AppState) -> String {
         .usage
         .report_with_rates(None, "model", rates.0, rates.1)
         .await;
+    // Persistent task holds and the task queue (issue #16), in the same shapes
+    // as GET /admin/queue so the dashboard Queue card can show them.
+    let holds = state.task_holds.list_holds().await.unwrap_or_default();
+    let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
     json!({
         "type": "snapshot",
         "health": {
@@ -50,6 +54,8 @@ pub(crate) async fn snapshot(state: &AppState) -> String {
         },
         "slots": {"slots": state.scheduler.snapshot_slots()},
         "queue": state.scheduler.snapshot_queue(),
+        "holds": holds,
+        "task_queue": task_queue,
         "usage": usage,
     })
     .to_string()

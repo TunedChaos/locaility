@@ -74,6 +74,30 @@ pub fn strip_json_fence(text: &str) -> String {
     t.to_string()
 }
 
+/// A unique task id for one llm-ask / MCP invocation (issue #16). The gateway
+/// holds the model slot for the whole invocation under this id, keyed by the
+/// owning pid for crash detection; a chain shares one id across its steps.
+fn new_task_id(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}-{}-{nanos}", std::process::id())
+}
+
+/// The X-LOCAILITY-Task* headers that bind a request to a task hold
+/// (issue #16): the id, the owning pid, the declared step count, and the
+/// current (1-based) step. Emitted only when a gateway is in play, since the
+/// hold lives in the gateway.
+fn task_headers(task_id: &str, steps_total: usize, step: usize) -> Vec<(&'static str, String)> {
+    vec![
+        ("X-LOCAILITY-Task", task_id.to_string()),
+        ("X-LOCAILITY-Task-Pid", std::process::id().to_string()),
+        ("X-LOCAILITY-Task-Steps", steps_total.to_string()),
+        ("X-LOCAILITY-Task-Step", step.to_string()),
+    ]
+}
+
 struct AskOpts {
     target: String,
     prompt: Option<String>,
@@ -379,6 +403,10 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
 
     let mut outputs: Vec<String> = Vec::new();
     let mut last_reasoning = String::new();
+    // Issue #16: one task id for the whole invocation so a chain keeps the
+    // same slot claim across its steps; the gateway releases it when the
+    // declared steps are done (or the fix-round cap is reached).
+    let task_id = new_task_id("ask");
     let code = 'run: {
         for (i, st) in steps.iter().enumerate() {
             if steps.len() > 1 {
@@ -459,6 +487,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             ];
             if let Some(t) = &opts.tag {
                 hdrs.push(("X-LOCAILITY-Tag", t.clone()));
+            }
+            if gw {
+                hdrs.extend(task_headers(&task_id, steps.len(), i + 1));
             }
             let t0 = Instant::now();
             let url = format!("{endpoint}/v1/chat/completions");
@@ -649,6 +680,11 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     ];
     if let Some(t) = &p.tag {
         hdrs.push(("X-LOCAILITY-Tag", t.clone()));
+    }
+    if gw {
+        // Issue #16: a single-shot MCP ask is its own one-step task, so the
+        // slot is claimed for the request and released when it finishes.
+        hdrs.extend(task_headers(&new_task_id("mcp"), 1, 1));
     }
     let t0 = Instant::now();
     let url = format!("{endpoint}/v1/chat/completions");

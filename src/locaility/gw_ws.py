@@ -3,8 +3,9 @@
 """GET /dashboard/ws for the Python backup gateway: live dashboard updates.
 
 A minimal, stdlib-only RFC 6455 server that mirrors gateway/src/dashboard_ws.rs:
-the gateway pushes a snapshot of health, slots, queue, and usage whenever the
-snapshot changes (checked once per second) and a heartbeat every 15 seconds.
+the gateway pushes a snapshot of health, slots, queue, task holds, task queue,
+and usage whenever the snapshot changes (checked once per second) and a
+heartbeat every 15 seconds.
 Auth matches the admin endpoints: when an admin token is configured, the client
 must send {"token": "..."} as its first text message within 5 seconds. A
 request that already carries a valid Authorization: Bearer header is accepted
@@ -171,6 +172,32 @@ def _first_message_authorized(messages, expected):
     return False
 
 
+def build_snapshot(state):
+    """The task-hold part of the /dashboard/ws snapshot (issue #16): the live
+    holds and the blocked task queue, in the same shapes as the Rust dashboard.
+
+    `state` is the gateway server object. task_holds may be absent until the
+    gateway wires it up, so getattr keeps both listings at empty lists."""
+    holds = getattr(state, "task_holds", None)
+    return {
+        "holds": holds.list_holds() if holds is not None else [],
+        "task_queue": holds.list_queue() if holds is not None else [],
+    }
+
+
+def _snapshot_with_holds(snapshot, state):
+    """Wrap the gateway's snapshot callable so every push also carries the
+    task holds and task queue listings from build_snapshot."""
+    def build():
+        try:
+            obj = json.loads(snapshot())
+        except ValueError:
+            obj = {}
+        obj.update(build_snapshot(state))
+        return json.dumps(obj)
+    return build
+
+
 def handle_dashboard_ws(handler, snapshot):
     """Serve GET /dashboard/ws. snapshot() returns the JSON string to push.
 
@@ -196,6 +223,7 @@ def handle_dashboard_ws(handler, snapshot):
          "Sec-WebSocket-Accept: %s\r\n\r\n" % _accept_key(key)).encode("ascii"))
     handler.wfile.flush()
 
+    snapshot = _snapshot_with_holds(snapshot, handler.server)
     messages = _MessageReader(handler.connection)
     try:
         _serve(handler, messages, pre_authed, expected, snapshot)

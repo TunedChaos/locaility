@@ -22,6 +22,7 @@ import json
 import os
 import re
 import signal
+import socket
 import socketserver
 import threading
 import time
@@ -30,10 +31,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
     from . import protocols, secrets, selector
+    from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
     import protocols, secrets, selector  # type: ignore
+    from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -48,6 +51,13 @@ GATEWAY_DEFAULTS = {
     "secret_guard": "redact",
     "idle_timeout_s": 900,
     "idle_check_interval_s": 30,
+    # Task holds (issue #16): expiry windows and the fix-round cap, matching
+    # the task_* keys in gateway/src/config.rs.
+    "task_hold_expiry_s": 1800,
+    "task_crash_grace_s": 60,
+    "task_heartbeat_expiry_s": 120,
+    "task_queue_reconnect_grace_s": 300,
+    "max_fix_rounds": 5,
 }
 
 
@@ -311,12 +321,47 @@ def _day_key(ts):
 class Ticket:
     """One queued request waiting for a slot."""
 
-    __slots__ = ("model", "arrival", "error")
+    __slots__ = ("model", "arrival", "error", "task")
 
-    def __init__(self, model):
+    def __init__(self, model, task=None):
         self.model = model
         self.arrival = time.monotonic()
         self.error = None
+        self.task = task  # TaskRequest when the client sent X-LOCAILITY-Task*
+
+    def task_id(self):
+        return self.task.id if self.task is not None else None
+
+
+def _parse_task_headers(headers):
+    """Build a TaskRequest from the X-LOCAILITY-Task* headers (issue #16).
+
+    Returns None when the request carries no task id. The id is trimmed and
+    capped at 128 chars; the pid, steps count, and step marker are optional
+    integers and stay None when absent or unparseable."""
+    raw_task = headers.get("X-LOCAILITY-Task")
+    if not raw_task:
+        return None
+    task_id = raw_task.strip()[:128]
+    if not task_id:
+        return None
+
+    def _int(name):
+        raw = headers.get(name)
+        if not raw:
+            return None
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            return None
+
+    return TaskRequest(
+        id=task_id,
+        pid=_int("X-LOCAILITY-Task-Pid"),
+        steps_declared=_int("X-LOCAILITY-Task-Steps"),
+        step=_int("X-LOCAILITY-Task-Step"),
+        host=socket.gethostname(),
+    )
 
 
 class Scheduler:
@@ -326,6 +371,7 @@ class Scheduler:
         self.cfg = cfg
         self.controller = controller
         self.usage = usage
+        self.task_holds = None  # TaskHolds instance, wired by the server (issue #16)
         self.cond = threading.Condition()
         self.slots = collections.OrderedDict()
         for slot_cfg in cfg.get("slots", []):
@@ -341,6 +387,7 @@ class Scheduler:
                 "in_flight": 0,
                 "last_used": None,
                 "base_url": None,
+                "held_by_task": None,  # task id claiming this slot (issue #16)
             }
         self.queues = {}  # model -> deque of Ticket
         self.model_in_flight = {}  # model -> int
@@ -395,9 +442,20 @@ class Scheduler:
         # has no waiting requests (spec 5.3).
         return slot["in_flight"] == 0 and not self.queues.get(slot["model"])
 
-    def _pick_slot(self, model):
-        """Smallest empty fitting slot, else least-recently-used evictable."""
-        fits = [slot for slot in self.slots.values() if self._fits(slot, model)]
+    @staticmethod
+    def _free_for(slot, task_id):
+        """True when the slot is unclaimed or claimed by this very task.
+        A held slot is never free for a different task, even while its model
+        is unloaded (heavy-job unload or idle reaper), so the claim survives
+        until the hold ends (issue #16)."""
+        return slot["held_by_task"] is None or slot["held_by_task"] == task_id
+
+    def _pick_slot(self, model, task=None):
+        """Smallest empty fitting slot, else least-recently-used evictable.
+        Slots claimed by another task are never candidates (issue #16)."""
+        task_id = task.id if task is not None else None
+        fits = [slot for slot in self.slots.values()
+                if self._fits(slot, model) and self._free_for(slot, task_id)]
         empty = [slot for slot in fits if slot["state"] == "empty"]
         if empty:
             return min(empty, key=lambda slot: slot["memory_gib"])
@@ -451,7 +509,8 @@ class Scheduler:
             queue.popleft().error = error
 
     def _try_dispatch(self, ticket, queue):
-        """Return (slot_name, base_url, queue_ms) or None. Caller holds lock."""
+        """Return (slot_name, base_url, queue_ms) or None. Caller holds lock.
+        Slots claimed by another task are skipped (issue #16)."""
         model = ticket.model
         ready_free = [
             slot for slot in self.slots.values()
@@ -459,6 +518,7 @@ class Scheduler:
                 slot["model"] == model
                 and slot["state"] == "ready"
                 and slot["in_flight"] < slot["max_concurrency"]
+                and self._free_for(slot, ticket.task_id())
             )
         ]
         if not ready_free:
@@ -474,14 +534,18 @@ class Scheduler:
 
     def _try_place(self, head_ticket):
         """Start a load for the head ticket's model if a slot is available.
-        Caller holds the lock."""
+        Slots claimed by another task are invisible here (issue #16), so a
+        second fitting slot can serve a second task in parallel."""
         model = head_ticket.model
-        ready = self._ready_slots(model)
-        loading = self._loading_slots(model)
+        task_id = head_ticket.task_id()
+        ready = [s for s in self._ready_slots(model)
+                 if self._free_for(s, task_id)]
+        loading = [s for s in self._loading_slots(model)
+                   if self._free_for(s, task_id)]
         if not ready:
             if loading:
                 return False  # a load for this model is already running
-            slot = self._pick_slot(model)
+            slot = self._pick_slot(model, head_ticket.task)
         else:
             # Opt-in scale-out: only expand into an empty slot when all ready
             # replicas are saturated and total replicas < max_replicas.
@@ -492,6 +556,7 @@ class Scheduler:
             empty = [
                 s for s in self.slots.values()
                 if s["state"] == "empty" and self._fits(s, model)
+                and self._free_for(s, head_ticket.task_id())
             ]
             if not empty:
                 return False
@@ -558,8 +623,14 @@ class Scheduler:
 
     # -- public API ---------------------------------------------------------
 
-    def acquire(self, model, timeout):
-        """Queue for model; returns (slot_name, base_url, queue_ms)."""
+    def acquire(self, model, timeout, task=None):
+        """Queue for model; returns (slot_name, base_url, queue_ms).
+
+        `task` is the TaskRequest the client declared with its
+        X-LOCAILITY-Task* headers (issue #16): dispatching binds a persistent
+        hold on the slot for the task, and while the task waits for capacity
+        it is recorded in the persistent task queue, dequeued when it
+        dispatches or times out."""
         if model not in self.cfg["models"]:
             raise UnknownModel("unknown model %r" % model)
         mem = self._model_mem(model)
@@ -568,7 +639,8 @@ class Scheduler:
                 "model %r needs %.1f GiB; no matching slot fits" % (model, mem)
             )
         max_queue = int(self.cfg["gateway"]["max_queue"])
-        ticket = Ticket(model)
+        ticket = Ticket(model, task)
+        holds = self.task_holds
         with self.cond:
             queue = self.queues.setdefault(model, collections.deque())
             if len(queue) >= max_queue:
@@ -585,8 +657,14 @@ class Scheduler:
                     if queue and queue[0] is ticket:
                         dispatched = self._try_dispatch(ticket, queue)
                         if dispatched is not None:
-                            return dispatched
+                            break
                         self._try_place(ticket)
+                    # Blocked on capacity: record the task in the persistent
+                    # queue. Re-recording is idempotent and refreshes
+                    # last_seen, so an actively waiting task is not pruned
+                    # by the reaper between waits.
+                    if task is not None and holds is not None:
+                        holds.enqueue(task.id, model)
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         self._discard(ticket)
@@ -596,13 +674,57 @@ class Scheduler:
                     self.cond.wait(min(remaining, 0.25))
             finally:
                 self._discard(ticket)
+                if task is not None and holds is not None:
+                    holds.dequeue(task.id)
+        if task is not None and holds is not None:
+            self._bind_hold(task, dispatched[0], model)
+        return dispatched
 
-    def release(self, slot_name):
-        """Finish one request that acquire() handed to slot_name."""
+    def _bind_hold(self, task, slot_name, model):
+        """On dispatch (issue #16): record the task's persistent hold on its
+        dispatched slot and claim the slot for the task until the hold ends,
+        so no other task can take it, even after a heavy-job unload."""
+        holds = self.task_holds
+        if holds is None:
+            return
+        holds.bind(task, slot_name, model)
+        with self.cond:
+            slot = self.slots.get(slot_name)
+            if slot is not None:
+                slot["held_by_task"] = task.id
+            self.cond.notify_all()
+
+    def clear_hold(self, task_id, slot_name):
+        """Drop a slot claim after its hold ended elsewhere (auto-release,
+        explicit release, or reaper sweep); the slot is free for any task
+        again and waiting tasks are woken (issue #16)."""
+        with self.cond:
+            slot = self.slots.get(slot_name)
+            if slot is not None and slot["held_by_task"] == task_id:
+                slot["held_by_task"] = None
+            self.cond.notify_all()
+
+    def restore_holds(self, pairs):
+        """Re-apply persisted slot holds on startup (issue #16): every
+        (task, slot) pair claims its slot until the hold expires or is
+        released, so another task cannot take it in the meantime."""
+        with self.cond:
+            for task_id, slot_name in pairs:
+                slot = self.slots.get(slot_name)
+                if slot is not None:
+                    slot["held_by_task"] = task_id
+            self.cond.notify_all()
+
+    def release(self, slot_name, task=None):
+        """Finish one request that acquire() handed to slot_name. When `task`
+        (the request's TaskRequest) is given, count the round on the task's
+        hold for that slot and release the slot claim when the hold
+        auto-releases (declared steps done or fix-round cap), waking waiting
+        tasks (issue #16). Returns the auto-released task id, else None."""
         with self.cond:
             slot = self.slots.get(slot_name)
             if slot is None:
-                return
+                return None
             slot["in_flight"] = max(0, slot["in_flight"] - 1)
             model = slot["model"]
             if model is not None:
@@ -611,6 +733,13 @@ class Scheduler:
                 )
             slot["last_used"] = time.time()
             self.cond.notify_all()
+        if task is None or self.task_holds is None:
+            return None
+        released = self.task_holds.finalize(task.id, slot_name)
+        if released is None:
+            return None
+        self.clear_hold(task.id, slot_name)
+        return released
 
     def queued_count(self, model):
         with self.cond:
@@ -750,7 +879,14 @@ class Scheduler:
         # so the list comes from the gate, not the scheduler state.
         from locaility import resources
 
-        return {"models": models, "reserve_waiting": resources.reserve_waiting()}
+        payload = {"models": models, "reserve_waiting": resources.reserve_waiting()}
+        holds = self.task_holds
+        if holds is not None:
+            # Persistent task holds and the FIFO task queue (issue #16), the
+            # same listings the dashboard and /admin/queue show.
+            payload["holds"] = holds.list_holds()
+            payload["task_queue"] = holds.list_queue()
+        return payload
 
     def reap_idle(self, timeout_s):
         """Unload ready slots that have been idle for at least timeout_s seconds."""
@@ -779,6 +915,32 @@ class Scheduler:
             if slot is None:
                 return (False, None)
             return (True, slot["name"])
+
+
+class TaskReaper(threading.Thread):
+    """Periodically sweeps expired task holds and stale queue tickets
+    (issue #16). When a hold expires, its slot claim is cleared so waiting
+    tasks can dispatch; the sweep interval is the gateway's idle check
+    interval, capped so holds are released promptly."""
+
+    def __init__(self, scheduler, holds, interval_s):
+        super().__init__(daemon=True, name="locaility-task-reaper")
+        self.scheduler = scheduler
+        self.holds = holds
+        self.interval_s = max(1.0, float(interval_s))
+        self.stop_event = threading.Event()
+
+    def run(self):
+        while not self.stop_event.wait(self.interval_s):
+            try:
+                result = self.holds.sweep()
+            except Exception:
+                continue  # a failed sweep simply retries next tick
+            for task_id, slot_name in result.freed:
+                self.scheduler.clear_hold(task_id, slot_name)
+
+    def stop(self):
+        self.stop_event.set()
 
 
 # ---------------------------------------------------------------------------
@@ -822,14 +984,30 @@ def _dashboard_page():
 
 _DASHBOARD_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>LocAIlity Dashboard</title>
-<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}
-pre{background:#1c1c1c;padding:1rem;border-radius:6px;overflow:auto}</style></head>
+<style>body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}
+pre{background:#1c1c1c;padding:1rem;border-radius:6px;overflow:auto}
+table{border-collapse:collapse;width:100%;margin:.5rem 0 1rem}
+th,td{border:1px solid #333;padding:.3rem .5rem;text-align:left;font-size:.85rem}
+th{background:#1c1c1c}h2{margin:1.2rem 0 .2rem}</style></head>
 <body><h1>LocAIlity Gateway Dashboard</h1>
+<h2>Queue</h2>
+<h3>Held slots</h3>
+<table id="holds"><thead><tr><th>task</th><th>slot</th><th>model</th><th>rounds</th><th>steps</th><th>age_s</th></tr></thead><tbody></tbody></table>
+<h3>Queued tasks</h3>
+<table id="taskq"><thead><tr><th>task</th><th>model</th><th>wait_s</th></tr></thead><tbody></tbody></table>
 <pre id="out">Loading...</pre>
 <script>
+function esc(v){return String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+function fill(id,rows,cols){
+  var tb=document.querySelector("#"+id+" tbody");
+  tb.innerHTML=rows.map(function(r){return "<tr>"+cols.map(function(c){
+    var v=typeof c==="function"?c(r):r[c];return "<td>"+esc(v)+"</td>";}).join("")+"</tr>";}).join("");
+}
 async function tick(){
   try{
     const [h,s,q,u]=await Promise.all(["/health","/admin/slots","/admin/queue","/admin/usage"].map(p=>fetch(p).then(r=>r.json())));
+    fill("holds",q.holds||[],["task","slot","model","rounds",function(r){return (r.steps_done==null?"?":r.steps_done)+"/"+(r.steps_declared==null?"?":r.steps_declared);},function(r){return Math.round(r.age_s||0);}]);
+    fill("taskq",q.task_queue||[],["task","model",function(r){return Math.round(r.wait_s||0);}]);
     document.getElementById("out").textContent=JSON.stringify({health:h,slots:s,queue:q,usage:u},null,2);
   }catch(e){document.getElementById("out").textContent=String(e);}
 }
@@ -966,6 +1144,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif path == "/admin/reload":
                 if self._admin_authorized():
                     self._send_json(200, self.server.reload())
+            elif path == "/admin/tasks/release-all":
+                if self._admin_authorized():
+                    self._tasks_release_all()
+            elif path.startswith("/admin/tasks/"):
+                if self._admin_authorized():
+                    self._task_action(path)
             else:
                 self._send_json(404, {"error": {"message": "not found: %s" % path,
                                                 "type": "invalid_request_error",
@@ -1015,8 +1199,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             raw = json.dumps(body).encode("utf-8")
         agent = self.headers.get("X-LOCAILITY-Agent") or body.get("user") or "unknown"
         tag = self.headers.get("X-LOCAILITY-Tag")
-        task = self.headers.get("X-LOCAILITY-Task")
-        task = task.strip()[:128] or None if task else None
+        task_req = _parse_task_headers(self.headers)
+        task = task_req.id if task_req is not None else None
         stream = bool(body.get("stream"))
         started = time.monotonic()
         record = {
@@ -1037,7 +1221,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         }
         try:
             slot_name, base_url, queue_ms = self.server.scheduler.acquire(
-                model, float(self.server.cfg["gateway"]["queue_timeout_s"])
+                model, float(self.server.cfg["gateway"]["queue_timeout_s"]),
+                task=task_req,
             )
         except GatewayError as exc:
             record["status"] = exc.status
@@ -1059,7 +1244,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "backend at %s could not be reached" % base_url
             ) from None
         finally:
-            self.server.scheduler.release(slot_name)
+            self.server.scheduler.release(slot_name, task=task_req)
 
     def _forward(self, raw, body, path, base_url, stream, record, started, redacted_count=0):
         api_model = self.server.scheduler.controller.api_model(body["model"])
@@ -1138,8 +1323,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             body = dict(body, model=model)
         agent = self.headers.get("X-LOCAILITY-Agent") or body.get("user") or "unknown"
         tag = self.headers.get("X-LOCAILITY-Tag")
-        task = self.headers.get("X-LOCAILITY-Task")
-        task = task.strip()[:128] or None if task else None
+        task_req = _parse_task_headers(self.headers)
+        task = task_req.id if task_req is not None else None
         stream = bool(body.get("stream"))
         openai_body = (
             protocols.anthropic_to_openai(body)
@@ -1166,7 +1351,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         }
         try:
             slot_name, base_url, queue_ms = self.server.scheduler.acquire(
-                model, float(self.server.cfg["gateway"]["queue_timeout_s"])
+                model, float(self.server.cfg["gateway"]["queue_timeout_s"]),
+                task=task_req,
             )
         except GatewayError as exc:
             record["status"] = exc.status
@@ -1271,7 +1457,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.server.usage.append(record)
             raise LoadFailed("backend at %s could not be reached" % base_url) from None
         finally:
-            self.server.scheduler.release(slot_name)
+            self.server.scheduler.release(slot_name, task=task_req)
 
     def _finish_usage(self, record, started):
         record["latency_ms"] = int((time.monotonic() - started) * 1000)
@@ -1345,6 +1531,57 @@ class GatewayHandler(BaseHTTPRequestHandler):
         )
         self._send_json(200, {"slots": entries})
 
+    def _drain_body(self):
+        """Read and discard any request body so HTTP/1.1 keep-alive stays
+        in sync; the task admin routes take no meaningful body."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+
+    def _tasks_release_all(self):
+        """POST /admin/tasks/release-all: end every task's slot holds so the
+        slots free up for waiting tasks (issue #16)."""
+        self._drain_body()
+        holds = self.server.task_holds
+        if holds is None:
+            raise InvalidRequest("task holds are not enabled")
+        freed = holds.release_all()
+        for task_id, slot_name in freed:
+            self.server.scheduler.clear_hold(task_id, slot_name)
+        self._send_json(200, {"released": len(freed)})
+
+    def _task_action(self, path):
+        """POST /admin/tasks/<id>/release and /admin/tasks/<id>/heartbeat
+        (issue #16). The trailing segment is the action; anything else 404s."""
+        self._drain_body()
+        parts = [p for p in path.split("/") if p]  # admin, tasks, <id>, <action>
+        task_id = urllib.parse.unquote(parts[2]) if len(parts) > 2 else ""
+        action = parts[3] if len(parts) > 3 else ""
+        holds = self.server.task_holds
+        if holds is None:
+            raise InvalidRequest("task holds are not enabled")
+        if not task_id:
+            self._send_json(404, {"error": {"message": "not found: %s" % path,
+                                            "type": "invalid_request_error",
+                                            "code": "not_found"}})
+            return
+        if action == "release":
+            freed = holds.release(task_id)
+            for freed_task, slot_name in freed:
+                self.server.scheduler.clear_hold(freed_task, slot_name)
+            self._send_json(200, {"released": len(freed), "task": task_id})
+        elif action == "heartbeat":
+            if not holds.heartbeat(task_id):
+                self._send_json(404, {"error": {"message": "no hold for task %r" % task_id,
+                                                "type": "invalid_request_error",
+                                                "code": "not_found"}})
+                return
+            self._send_json(200, {"ok": True, "task": task_id})
+        else:
+            self._send_json(404, {"error": {"message": "not found: %s" % path,
+                                            "type": "invalid_request_error",
+                                            "code": "not_found"}})
+
     def _usage(self, query):
         since = parse_since(query.get("since", [None])[0])
         group_by = query.get("group_by", ["model"])[0]
@@ -1407,6 +1644,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.cfg = cfg
         self.scheduler = scheduler
         self.usage = usage
+        self.task_holds = None  # TaskHolds instance, wired by main() (issue #16)
         self.config_path = None
 
     def reload(self):
@@ -1472,6 +1710,27 @@ def main(argv=None):
     server = GatewayServer((host, port), cfg, scheduler, usage)
     server.config_path = config_path
 
+    # Task holds (issue #16): persistent per-slot claims backed by the usage
+    # database, restored on startup so a restart does not hand a held slot to
+    # another task, and swept periodically to free expired holds.
+    from locaility import usage_db
+    gw_cfg = cfg.get("gateway", {})
+    holds = TaskHolds(
+        usage_db.db_path(state_dir),
+        TaskHoldConfig(
+            hold_expiry_s=int(gw_cfg.get("task_hold_expiry_s", 1800)),
+            crash_grace_s=int(gw_cfg.get("task_crash_grace_s", 60)),
+            heartbeat_expiry_s=int(gw_cfg.get("task_heartbeat_expiry_s", 120)),
+            queue_reconnect_grace_s=int(gw_cfg.get("task_queue_reconnect_grace_s", 300)),
+            max_fix_rounds=int(gw_cfg.get("max_fix_rounds", 5)),
+        ),
+    )
+    scheduler.task_holds = holds
+    server.task_holds = holds
+    scheduler.restore_holds(holds.restore())
+    reaper = TaskReaper(scheduler, holds, gw_cfg.get("idle_check_interval_s", 30))
+    reaper.start()
+
     def shutdown(signum, frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
@@ -1482,6 +1741,8 @@ def main(argv=None):
     try:
         server.serve_forever(poll_interval=0.2)
     finally:
+        reaper.stop()
+        holds.close()
         server.server_close()
     return 0
 

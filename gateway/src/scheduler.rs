@@ -86,6 +86,10 @@ pub(crate) struct Slot {
     /// When the slot became Ready; the idle clock before any use.
     pub(crate) loaded_at: Option<f64>,
     pub(crate) base_url: Option<String>,
+    /// Task id this slot is claimed by (persistent task holds). The claim
+    /// survives unloads: the slot stays reserved for the task and other
+    /// tasks never place into it, even while `model` is None.
+    pub(crate) held_by: Option<String>,
 }
 
 impl Slot {
@@ -120,6 +124,9 @@ impl Slot {
         if !self.gpus.is_empty() {
             obj.insert("gpus".into(), json!(self.gpus));
         }
+        if let Some(task) = &self.held_by {
+            obj.insert("held_by".into(), json!(task));
+        }
         Value::Object(obj)
     }
 }
@@ -131,6 +138,17 @@ pub(crate) struct Ticket {
     pub(crate) id: u64,
     pub(crate) arrival: Instant,
     pub(crate) error: Option<GatewayError>,
+}
+
+/// A slot is usable by `task` when it is unclaimed or already claimed by
+/// that same task. Slots held by another task stay off limits for placement
+/// and dispatch even when unloaded.
+fn usable_for(slot: &Slot, task: Option<&str>) -> bool {
+    match (&slot.held_by, task) {
+        (Some(held), Some(task)) => held == task,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
 }
 
 pub(crate) struct State {
@@ -209,11 +227,13 @@ pub(crate) fn ready_slot(st: &State, model: &str) -> Option<usize> {
         .position(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Ready)
 }
 
-fn ready_slots(st: &State, model: &str) -> Vec<usize> {
+fn ready_slots(st: &State, model: &str, task: Option<&str>) -> Vec<usize> {
     st.slots
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.model.as_deref() == Some(model) && s.state == SlotState::Ready)
+        .filter(|(_, s)| {
+            s.model.as_deref() == Some(model) && s.state == SlotState::Ready && usable_for(s, task)
+        })
         .map(|(idx, _)| idx)
         .collect()
 }
@@ -248,24 +268,34 @@ pub(crate) fn evictable(st: &State, slot: &Slot) -> bool {
 }
 
 /// Smallest empty fitting slot, else the least-recently-used evictable ready
-/// slot that fits.
-pub(crate) fn pick_slot(cfg: &Config, st: &State, model: &str) -> Option<usize> {
+/// slot that fits. Slots claimed by another task stay off limits; a slot the
+/// task itself holds is preferred so the task keeps its claim.
+pub(crate) fn pick_slot(
+    cfg: &Config,
+    st: &State,
+    model: &str,
+    task: Option<&str>,
+) -> Option<usize> {
     let fits_idx: Vec<usize> = st
         .slots
         .iter()
         .enumerate()
-        .filter(|(_, slot)| fits_model(cfg, slot, model))
+        .filter(|(_, slot)| fits_model(cfg, slot, model) && usable_for(slot, task))
         .map(|(idx, _)| idx)
         .collect();
+    // Own-claimed slots sort first, then smallest memory.
+    let own_first = |a: &usize, b: &usize| -> std::cmp::Ordering {
+        let own = |i: &usize| st.slots[*i].held_by.as_deref() == task && task.is_some();
+        own(b)
+            .cmp(&own(a))
+            .then_with(|| st.slots[*a].memory_gib.total_cmp(&st.slots[*b].memory_gib))
+    };
     let empty: Vec<usize> = fits_idx
         .iter()
         .copied()
         .filter(|&idx| st.slots[idx].state == SlotState::Empty)
         .collect();
-    if let Some(idx) = empty
-        .into_iter()
-        .min_by(|&a, &b| st.slots[a].memory_gib.total_cmp(&st.slots[b].memory_gib))
-    {
+    if let Some(idx) = empty.into_iter().min_by(own_first) {
         return Some(idx);
     }
     let candidates: Vec<usize> = fits_idx
@@ -274,14 +304,23 @@ pub(crate) fn pick_slot(cfg: &Config, st: &State, model: &str) -> Option<usize> 
         .filter(|&idx| st.slots[idx].state == SlotState::Ready && evictable(st, &st.slots[idx]))
         .collect();
     candidates.into_iter().min_by(|&a, &b| {
-        // Python sorts on (last_used is None, last_used or 0.0).
+        // Own-claimed slots first, then Python's sort on (last_used is None,
+        // last_used or 0.0).
         let key = |idx: usize| {
             let slot = &st.slots[idx];
-            (slot.last_used.is_none(), slot.last_used.unwrap_or(0.0))
+            let own = slot.held_by.as_deref() == task && task.is_some();
+            (
+                !own,
+                slot.last_used.is_none(),
+                slot.last_used.unwrap_or(0.0),
+            )
         };
-        let (a_none, a_used) = key(a);
-        let (b_none, b_used) = key(b);
-        a_none.cmp(&b_none).then_with(|| a_used.total_cmp(&b_used))
+        let (a_own, a_none, a_used) = key(a);
+        let (b_own, b_none, b_used) = key(b);
+        a_own
+            .cmp(&b_own)
+            .then_with(|| a_none.cmp(&b_none))
+            .then_with(|| a_used.total_cmp(&b_used))
     })
 }
 
@@ -317,9 +356,16 @@ fn deferred_by(
     })
 }
 
-/// Hand a ready slot with free capacity (picking the least-in-flight replica)
-/// to the head ticket. Returns the dispatch details or None.
-fn try_dispatch(st: &mut State, model: &str, ticket_id: u64, arrival: Instant) -> Option<Dispatch> {
+/// Hand a ready slot with free capacity (picking the least-in-flight replica,
+/// preferring one this task already holds) to the head ticket. Returns the
+/// dispatch details or None. A dispatched task claims an unclaimed slot.
+fn try_dispatch(
+    st: &mut State,
+    model: &str,
+    ticket_id: u64,
+    arrival: Instant,
+    task: Option<&str>,
+) -> Option<Dispatch> {
     let idx = st
         .slots
         .iter()
@@ -328,13 +374,25 @@ fn try_dispatch(st: &mut State, model: &str, ticket_id: u64, arrival: Instant) -
             slot.model.as_deref() == Some(model)
                 && slot.state == SlotState::Ready
                 && slot.in_flight < slot.max_concurrency
+                && usable_for(slot, task)
         })
-        .min_by_key(|(_, slot)| slot.in_flight)
+        .min_by(|(_, a), (_, b)| {
+            // Own-claimed slots first, then least in flight.
+            let own = |s: &Slot| s.held_by.as_deref() == task && task.is_some();
+            own(b)
+                .cmp(&own(a))
+                .then_with(|| a.in_flight.cmp(&b.in_flight))
+        })
         .map(|(idx, _)| idx)?;
     {
         let slot = &mut st.slots[idx];
         slot.in_flight += 1;
         slot.last_used = Some(epoch_now());
+        // Bind the hold on dispatch: the task claims the slot it first runs
+        // on; the claim survives unloads (spec: persistent task holds).
+        if let (Some(task), None) = (task, &slot.held_by) {
+            slot.held_by = Some(task.to_string());
+        }
     }
     *st.model_in_flight.entry(model.to_string()).or_insert(0) += 1;
     if let Some(queue) = st.queues.get_mut(model) {
@@ -360,21 +418,24 @@ struct StartLoad {
 }
 
 /// Start a load for the head ticket's model when a slot is available. Returns
-/// the load to spawn; the caller spawns it after releasing the mutex.
+/// the load to spawn; the caller spawns it after releasing the mutex. Slots
+/// claimed by another task are never chosen; the task's own claimed slot is
+/// preferred.
 fn try_place(
     cfg: &Config,
     st: &mut State,
     model: &str,
     head_arrival: Instant,
+    task: Option<&str>,
 ) -> Option<StartLoad> {
     let spec = cfg.models.get(model)?.clone();
-    let ready = ready_slots(st, model);
+    let ready = ready_slots(st, model, task);
     let loading = loading_count(st, model);
     let slot_idx = if ready.is_empty() {
         if loading > 0 {
             return None;
         }
-        pick_slot(cfg, st, model)?
+        pick_slot(cfg, st, model, task)?
     } else {
         let max_replicas = spec.max_replicas.max(1);
         if ready.len() + loading >= max_replicas {
@@ -389,8 +450,16 @@ fn try_place(
         st.slots
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.state == SlotState::Empty && fits_model(cfg, s, model))
-            .min_by(|(_, a), (_, b)| a.memory_gib.total_cmp(&b.memory_gib))
+            .filter(|(_, s)| {
+                s.state == SlotState::Empty && fits_model(cfg, s, model) && usable_for(s, task)
+            })
+            .min_by(|(_, a), (_, b)| {
+                // Own-claimed slots first, then smallest memory.
+                let own = |s: &Slot| s.held_by.as_deref() == task && task.is_some();
+                own(b)
+                    .cmp(&own(a))
+                    .then_with(|| a.memory_gib.total_cmp(&b.memory_gib))
+            })
             .map(|(idx, _)| idx)?
     };
     if deferred_by(cfg, st, model, head_arrival, slot_idx) {
@@ -470,6 +539,7 @@ impl Scheduler {
                     last_used: None,
                     loaded_at: None,
                     base_url: None,
+                    held_by: None,
                 })
                 .collect()
         };
@@ -489,12 +559,18 @@ impl Scheduler {
     }
 
     /// Acquire a slot for one request (spec 5.2): queue for the model in
-    /// FIFO order, wait for placement, then dispatch. Raises the same errors
+    /// FIFO order, wait for placement, then dispatch. `task` is the
+    /// X-LOCAILITY-Task id: the dispatched request claims its slot for the
+    /// whole task (persistent holds). Raises the same errors
     /// as the reference: unknown model (404), too large (413), queue full
     /// (429), queue timeout (503), and load failure (502, stamped onto the
     /// ticket by the failing load). The returned guard removes the ticket
     /// when dropped, including on client disconnect (spec 5.8).
-    pub async fn acquire(&self, model: &str) -> Result<(Dispatch, TicketGuard), GatewayError> {
+    pub async fn acquire(
+        &self,
+        model: &str,
+        task: Option<&str>,
+    ) -> Result<(Dispatch, TicketGuard), GatewayError> {
         let (timeout, max_queue) = {
             let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
             if !cfg.models.contains_key(model) {
@@ -521,6 +597,7 @@ impl Scheduler {
                         last_used: None,
                         loaded_at: None,
                         base_url: None,
+                        held_by: None,
                     };
                     allowed_by_pin(&tmp, spec)
                 }
@@ -591,10 +668,10 @@ impl Scheduler {
                     // Only the head ticket dispatches and places, matching
                     // the reference's `queue[0] is ticket` gate.
                     let head_arrival = queue[0].arrival;
-                    match try_dispatch(&mut st, model, ticket_id, head_arrival) {
+                    match try_dispatch(&mut st, model, ticket_id, head_arrival, task) {
                         Some(dispatch) => Outcome::Dispatched(dispatch),
                         None => Outcome::Retry(
-                            try_place(&cfg, &mut st, model, head_arrival).map(Box::new),
+                            try_place(&cfg, &mut st, model, head_arrival, task).map(Box::new),
                         ),
                     }
                 } else {
@@ -660,6 +737,62 @@ impl Scheduler {
         }
         drop(st);
         self.inner.notify.notify_waiters();
+    }
+
+    // -- persistent task holds ----------------------------------------------
+
+    /// Claim `slot_name` for `task` (bind-on-dispatch). A no-op when the
+    /// slot is already claimed by another task.
+    pub fn set_slot_held(&self, slot_name: &str, task: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(idx) = slot_by_name(&st, slot_name) else {
+            return;
+        };
+        match &st.slots[idx].held_by {
+            Some(held) if held != task => {}
+            _ => st.slots[idx].held_by = Some(task.to_string()),
+        }
+    }
+
+    /// Drop every claim held by `task`, returning (slot_name, model) for
+    /// each slot it held so callers can log or report them.
+    pub fn release_task_hold(&self, task: &str) -> Vec<(String, Option<String>)> {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut freed = Vec::new();
+        for slot in &mut st.slots {
+            if slot.held_by.as_deref() == Some(task) {
+                slot.held_by = None;
+                freed.push((slot.name.clone(), slot.model.clone()));
+            }
+        }
+        drop(st);
+        self.inner.notify.notify_waiters();
+        freed
+    }
+
+    /// True when a slot that could run `model` is claimed by another task,
+    /// so a request from `task` would block and belongs in the task queue.
+    pub fn model_held_by_other(&self, model: &str, task: &str) -> bool {
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.slots.iter().any(|slot| {
+            fits_model(&cfg, slot, model) && slot.held_by.as_deref().is_some_and(|h| h != task)
+        })
+    }
+
+    /// Re-apply holds restored from the database at startup: (task, slot)
+    /// pairs from TaskHolds::restore.
+    pub fn restore_holds(&self, holds: &[(String, String)]) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (task, slot_name) in holds {
+            let Some(idx) = slot_by_name(&st, slot_name) else {
+                continue;
+            };
+            match &st.slots[idx].held_by {
+                Some(held) if held != task => {}
+                _ => st.slots[idx].held_by = Some(task.clone()),
+            }
+        }
     }
 
     // -- snapshots (spec 3.3) ----------------------------------------------

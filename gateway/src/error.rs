@@ -75,6 +75,16 @@ impl GatewayError {
         }
     }
 
+    /// A gateway-side failure (storage, state) that is not the client's fault.
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal_error",
+            retry_after: None,
+            message: message.into(),
+        }
+    }
+
     /// The OpenAI-shaped error body for this error.
     pub fn body(&self) -> Value {
         json!({ "error": { "message": self.message, "type": "gateway", "code": self.code } })

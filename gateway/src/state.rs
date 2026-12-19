@@ -14,6 +14,7 @@ use hyper_util::rt::TokioExecutor;
 use crate::config::Config;
 use crate::controller::Controller;
 use crate::scheduler::Scheduler;
+use crate::task_holds::TaskHolds;
 use crate::usage::UsageDb;
 
 /// The type of the shared backend HTTP client. Request bodies are fully
@@ -35,6 +36,9 @@ pub struct AppState {
     /// Kept for /admin/reload, which must tell the runtime to forget.
     pub controller: Controller,
     pub usage: Arc<UsageDb>,
+    /// Persistent per-slot task holds and the FIFO task queue (spec: task
+    /// holds). Own SQLite connection to the usage database.
+    pub task_holds: TaskHolds,
     /// The path the gateway was started with, if any (needed by reload).
     pub config_path: Option<PathBuf>,
     pub client: BackendClient,
@@ -46,6 +50,7 @@ impl AppState {
         scheduler: Scheduler,
         controller: Controller,
         usage: Arc<UsageDb>,
+        task_holds: TaskHolds,
         config_path: Option<PathBuf>,
     ) -> Self {
         Self {
@@ -53,6 +58,7 @@ impl AppState {
             scheduler,
             controller,
             usage,
+            task_holds,
             config_path,
             client: build_backend_client(),
         }

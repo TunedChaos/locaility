@@ -23,7 +23,35 @@ PRAGMAS = (
     "PRAGMA busy_timeout = 5000",
 )
 
-SCHEMA = """
+# Persistent task holds and the FIFO task queue (issue #16), mirroring
+# gateway/src/usage.rs TASK_TABLE_DDL exactly: same columns, types, primary
+# keys, and the task_holds_last_seen index. CREATE TABLE IF NOT EXISTS runs on
+# every open, so existing databases pick the tables up as an additive
+# migration with no version bump.
+TASK_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS task_holds (
+  task_id TEXT NOT NULL,
+  slot_name TEXT NOT NULL,
+  model TEXT,
+  owner_pid INTEGER,
+  owner_host TEXT NOT NULL DEFAULT '',
+  steps_declared INTEGER,
+  steps_done INTEGER NOT NULL DEFAULT 0,
+  rounds INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
+  last_seen REAL NOT NULL,
+  PRIMARY KEY (task_id, slot_name)
+);
+CREATE INDEX IF NOT EXISTS task_holds_last_seen ON task_holds (last_seen);
+CREATE TABLE IF NOT EXISTS task_queue (
+  task_id TEXT NOT NULL PRIMARY KEY,
+  model TEXT NOT NULL,
+  queued_at REAL NOT NULL,
+  last_seen REAL NOT NULL
+);
+"""
+
+SCHEMA = TASK_TABLE_DDL + """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS usage (
   id INTEGER PRIMARY KEY,
