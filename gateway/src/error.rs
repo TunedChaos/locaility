@@ -1,8 +1,8 @@
 // gateway/src/error.rs
 //! Errors the gateway itself produces (spec 3.1). The OpenAI error shape is
 //! {"error": {"message": str, "type": str, "code": str}}; gateway errors use
-//! type "gateway". Two non-gateway errors (not_found, unauthorized) are built
-//! directly here.
+//! type "gateway" except node_unavailable, which uses "server_error". Two
+//! non-gateway errors (not_found, unauthorized) are built directly here.
 
 use axum::body::Body;
 use axum::http::header::RETRY_AFTER;
@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 pub struct GatewayError {
     pub status: StatusCode,
     pub code: &'static str,
+    /// The OpenAI error body "type" field. Most gateway errors use "gateway";
+    /// node_unavailable uses "server_error".
+    pub err_type: &'static str,
     pub retry_after: Option<u32>,
     pub message: String,
 }
@@ -25,6 +28,7 @@ impl GatewayError {
         Self {
             status: StatusCode::TOO_MANY_REQUESTS,
             code: "queue_full",
+            err_type: "gateway",
             retry_after: Some(1),
             message: message.into(),
         }
@@ -34,6 +38,7 @@ impl GatewayError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "queue_timeout",
+            err_type: "gateway",
             retry_after: Some(1),
             message: message.into(),
         }
@@ -43,6 +48,7 @@ impl GatewayError {
         Self {
             status: StatusCode::BAD_GATEWAY,
             code: "backend_error",
+            err_type: "gateway",
             retry_after: None,
             message: message.into(),
         }
@@ -52,6 +58,7 @@ impl GatewayError {
         Self {
             status: StatusCode::NOT_FOUND,
             code: "model_not_found",
+            err_type: "gateway",
             retry_after: None,
             message: message.into(),
         }
@@ -61,6 +68,7 @@ impl GatewayError {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             code: "model_too_large",
+            err_type: "gateway",
             retry_after: None,
             message: message.into(),
         }
@@ -70,6 +78,7 @@ impl GatewayError {
         Self {
             status: StatusCode::BAD_REQUEST,
             code: "invalid_request",
+            err_type: "gateway",
             retry_after: None,
             message: message.into(),
         }
@@ -80,6 +89,20 @@ impl GatewayError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: "internal_error",
+            err_type: "gateway",
+            retry_after: None,
+            message: message.into(),
+        }
+    }
+
+    /// The serving node became unreachable and no healthy fallback is available.
+    /// Distinct from backend_error (502): this is a 503 with type "server_error"
+    /// so clients can tell a node outage from a backend crash.
+    pub fn node_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "node_unavailable",
+            err_type: "server_error",
             retry_after: None,
             message: message.into(),
         }
@@ -87,7 +110,7 @@ impl GatewayError {
 
     /// The OpenAI-shaped error body for this error.
     pub fn body(&self) -> Value {
-        json!({ "error": { "message": self.message, "type": "gateway", "code": self.code } })
+        json!({ "error": { "message": self.message, "type": self.err_type, "code": self.code } })
     }
 }
 

@@ -224,14 +224,66 @@ Coordinator `config.json`:
 
 If the worker is only reachable over a trusted WireGuard/Tailscale link and must stay on plain http, add `"allow_plaintext": true` to its node entry (or use `--allow-unsigned` on the worker when no keys are configured). Never expose plain HTTP worker endpoints on untrusted networks.
 
-## 7. Testing Strategy
+## 7. Health Checks, Failover, and Dropout Handling
+
+The gateway watches every configured remote node and fails a request over to a healthy sibling when a node dies mid-request (issue #2). Single-machine installs are unaffected: with no `nodes` configured there is nothing to probe, the implicit `local` node is never probed and never fails over, and an unreachable local backend keeps the plain 502 `backend_error` behavior.
+
+### Health probes
+
+The coordinator runs a background health loop that probes each remote node and drives the scheduler's down-node state:
+
+- Each probe is a `GET <node url>/health` every `gateway.node_health_interval_s` seconds (default 5.0). Set it to 0 or less to disable polling; the health state still updates on mid-request failures and on `/admin/reload`.
+- Each probe uses a `gateway.node_health_timeout_s` second timeout (default 3.0).
+- A node is marked down after `gateway.node_failure_threshold` consecutive failed probes (default 2; a threshold of 0 or less means immediate). One successful probe marks it healthy again.
+
+Probes use the same transport rules as every other coordinator request: URL validation, bearer plus optional HMAC signing, the optional `ca_cert` bundle, and the optional `node_id` identity echo. The worker's `/health` stays unauthenticated, so liveness probes keep working even when request signing is enforced.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `gateway.node_health_interval_s` | 5.0 | Seconds between probe cycles; 0 or less disables polling |
+| `gateway.node_health_timeout_s` | 3.0 | Per-probe timeout in seconds |
+| `gateway.node_failure_threshold` | 2 | Consecutive failures before a node is marked down |
+
+### What a down node means
+
+- The scheduler stops placing new work on the node's slots.
+- A model that fits only on slots of down nodes (for example because no healthy sibling has enough memory) fails fast with `503` and code `node_unavailable` (type `server_error`) instead of queueing behind dead nodes until the timeout.
+- Idle slots on a down node are emptied, so a recovered node reloads clean. Slots with in-flight requests keep serving until those requests finish.
+- When probes succeed again the node is marked healthy and its slots become placeable once more.
+
+### Failover on mid-request failure
+
+If the backend POST to a slot on a remote node fails (transport error, or the response body could not be collected), the gateway marks that node down immediately (the probe threshold would only delay what already happened), records the failed attempt, cleans up the slot, and retries the request exactly once on a healthy sibling slot.
+
+- Failover applies only when the failed slot's node is a configured remote node and a healthy sibling exists. The implicit `local` node never fails over, and a slot whose node vanished from the config does not fail over either.
+- A request that failed over carries an `X-LOCAILITY-Failover: <old-slot>-><new-slot>` response header, so clients can see the retry.
+- Failover does not cascade: the retry is attempted once, and if it also fails the request errors normally.
+
+### Mid-stream dropout
+
+If a node dies while a streaming response is in flight, the client already holds the 200 header, so the failure can only be reported on the stream itself. The gateway stops forwarding and emits one OpenAI-shaped SSE error event before closing the stream:
+
+```text
+data: {"error":{"message":"node 'worker-a' dropped mid-stream while serving 'llama-70b'","type":"server_error","code":"node_unavailable"}}
+
+```
+
+The failed attempt is recorded in the usage log with the failure outcome and the node is marked down. For the local (implicit) node, raw bytes pass through untouched, so single-machine behavior is unchanged.
+
+### Observability
+
+- `GET /admin/nodes` (same admin auth as `/admin/slots`) returns the health state of every configured remote node: name, url, state (`healthy` or `down`), consecutive failure count, last error, last success and check timestamps, and the slots that live on each node.
+- The dashboard has a Nodes card that updates live (with a polling fallback). A single-machine install with no remote nodes shows one muted "no remote nodes configured" line instead of a table.
+- The dashboard WebSocket snapshot carries a `nodes` key next to `slots`, `queue`, and `usage`.
+
+## 8. Testing Strategy
 
 ### Tier 1: Hardware-Free Verification (Laptop / CI)
 
 Run everything without GPUs or multiple machines:
 
 ```sh
-python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py tests/test_node_transport.py -v
+python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py tests/test_node_transport.py tests/test_node_failover.py -v
 cargo test --manifest-path gateway/Cargo.toml --lib
 cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 ```
@@ -246,6 +298,8 @@ cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 `tests/test_node_auth.py` covers node authentication: `parse_tokens`, multi-token `check_bearer` (rotation and revocation), `check_bearer_reason`, `verify_worker_identity`, `resolve_node`, and a real local HTTP worker that accepts valid tokens, rejects missing or wrong tokens with 401, accepts a rotated secondary token then rejects it once removed, and accepts or rejects the worker based on `node_id`.
 
 `tests/test_node_transport.py` covers transport security (issue #5): SHA-256/HMAC test vectors (RFC 4231), the canonical request format, nonce generation, sign/verify round trips, tampered-body/wrong-key/stale-timestamp/replay rejection, signing-key rotation, the replay cache bounds, node URL transport validation, `default_require_signed` defaults, `normalize_nodes` transport fields, and a live local worker that accepts signed coordinator requests (including the real `NodeClient`), rejects unsigned and tampered ones with 401, and keeps `/health` unauthenticated. The Rust equivalents live in `gateway/src/node_transport.rs` and share the same vectors for parity.
+
+`tests/test_node_failover.py` covers node health and mid-request failover (issue #2) against a live local gateway and fake workers: probe threshold down and recovery, the `node_unavailable` fast-fail when a model only fits on a down node, pre-header failover to a healthy sibling with the `X-LOCAILITY-Failover` header, mid-stream dropout reported as an SSE error event, and the `/admin/nodes` plus dashboard WebSocket snapshot transitions. The Rust equivalents live in `gateway/src/node_health.rs`, `gateway/src/node_failover.rs`, and `gateway/src/node_health_tests.rs`.
 
 And on a host without `HTTP_PROXY` intercepting `127.0.0.1`, run the black-box HTTP conformance suite against both gateways:
 

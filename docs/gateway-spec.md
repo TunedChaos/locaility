@@ -64,7 +64,7 @@ Request headers the gateway reads (all optional):
 - X-LOCAILITY-Task-Step: the current step, 1-based. The gateway records max(steps_done, step) so an out-of-order or retried step does not lose progress.
 - Authorization: ignored by default and never forwarded unless config gateway.forward_auth is true.
 
-Response headers the gateway adds: X-LOCAILITY-Slot (slot that served the request) and X-LOCAILITY-Queue-Ms (time spent queued).
+Response headers the gateway adds: X-LOCAILITY-Slot (slot that served the request), X-LOCAILITY-Queue-Ms (time spent queued), and X-LOCAILITY-Failover (old->new slot pair) when the request was failed over to a healthy sibling after its node dropped (node health and failover, docs/distributed.md).
 
 Status codes the gateway itself produces:
 
@@ -76,6 +76,7 @@ Status codes the gateway itself produces:
 | 429 | queue_full | The model's queue already holds gateway.max_queue requests. Includes Retry-After. |
 | 502 | backend_error | The backend failed to load or could not be reached. |
 | 503 | queue_timeout | The request waited longer than gateway.queue_timeout_s. Includes Retry-After. |
+| 503 | node_unavailable | The model fits only on slots of nodes already marked down; the gateway fails fast instead of queueing behind dead nodes (node health and failover, docs/distributed.md). |
 
 Backend status codes and bodies are otherwise passed through unchanged.
 
@@ -90,6 +91,7 @@ Admin endpoints live under /admin. If the environment variable named by gateway.
 | Method | Path | Body or query | Result |
 |---|---|---|---|
 | GET | /admin/slots | | {"slots": [{"name", "role", "memory_gib", "max_concurrency", "model", "state", "in_flight", "last_used"}]}. state is one of empty, loading, ready, unloading, error. |
+| GET | /admin/nodes | | {"nodes": [{"name", "url", "state", "consecutive_failures", "last_error", "last_ok_at", "last_checked_at", "down_since", "slots"}]}. Health state of every configured remote node; state is healthy or down (node health and failover, docs/distributed.md). |
 | GET | /admin/queue | | {"models": {name: {"waiting": int, "in_flight": int, "oldest_wait_ms": int}}, "holds": [{"task", "slot", "model", "owner_pid", "steps_declared", "steps_done", "rounds", "age_s", "idle_s"}], "task_queue": [{"task", "model", "queued_at", "wait_s"}]}. holds are the live task holds, task_queue the blocked tasks (section 5, Task holds). |
 | GET | /admin/live | | {"enabled": bool, "slots": [{"slot", "model", "task", "step", "steps_declared", "round", "started_at", "elapsed_ms", "tokens", "tok_per_s", "prompt_preview", "prompt", "output", "active"}]}. The live view of the requests running right now (section 3.5, Live view). 403 with code live_forbidden when live content is disabled or the caller is neither loopback nor an admin-token holder. |
 | POST | /admin/load | {"model", "slot"?} | Loads now (waits for the slot to be idle, does not cut in-flight work). 200 with the slot entry. |
@@ -105,7 +107,7 @@ llm-use and llm-ask talk to these endpoints when the gateway is running, so they
 
 ### 3.4 Dashboard
 
-GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, usage ROI, and the live prompt/output grid (section 3.5, Live view). The Queue card also lists the live task holds (task, slot, model, round and step progress, hold age) and the blocked tasks waiting in the task queue (section 5, Task holds). The page receives live updates over the /dashboard/ws WebSocket and falls back to polling /health, /admin/slots, /admin/queue, /admin/usage, and /admin/live every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings, and Live open by default and the detailed history charts collapsed.
+GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, usage ROI, and the live prompt/output grid (section 3.5, Live view). The Queue card also lists the live task holds (task, slot, model, round and step progress, hold age) and the blocked tasks waiting in the task queue (section 5, Task holds). A Nodes card shows the health state of every configured remote node (state, url, slots, consecutive failures, last error; docs/distributed.md, node health and failover), and reads "no remote nodes configured" when none are set. The page receives live updates over the /dashboard/ws WebSocket (the snapshot carries a nodes key) and falls back to polling /health, /admin/slots, /admin/nodes, /admin/queue, /admin/usage, and /admin/live every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings, and Live open by default and the detailed history charts collapsed.
 
 ### 3.5 Live view
 
@@ -132,6 +134,9 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
     "forward_auth": false,
     "idle_timeout_s": 900,
     "idle_check_interval_s": 30,
+    "node_health_interval_s": 5.0,
+    "node_health_timeout_s": 3.0,
+    "node_failure_threshold": 2,
     "secret_guard": "redact",
     "cloud_input_usd_per_1m": 3.0,
     "cloud_output_usd_per_1m": 15.0,
@@ -156,6 +161,7 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 - runtime: llamacpp, vllm, sglang, mlx, or static. static means each model has a "url" and the controller does not start processes; it is used by the test suite and for servers you manage yourself. A static model may set "load_delay_ms" to simulate swap time.
 - slots: written by the capacity planner (locaility install or locaility plan). memory_gib is the budget for the model plus its KV cache. max_concurrency is the number of requests the gateway lets through to that slot at once. Optional distributed fields: `node` (node key from `nodes`, default `"local"`), `gpus` (explicit GPU indices or UUIDs pinned to that slot), and `pipeline_parallel_size` (default 1).
 - nodes: optional map `{name: {"url": "http://host:18770", "token_env": "LOCAILITY_NODE_TOKEN", "timeout_s": 900}}` for remote `locaility-node` workers.
+- gateway.node_health_interval_s / gateway.node_health_timeout_s / gateway.node_failure_threshold: node health polling for remote nodes (node health and failover, docs/distributed.md). The gateway probes GET <node url>/health every node_health_interval_s seconds (default 5.0; 0 or less disables polling) with a node_health_timeout_s second timeout (default 3.0), and marks a node down after node_failure_threshold consecutive probe failures (default 2). Slots on down nodes receive no new requests; a request whose node drops mid-request is failed over to a healthy sibling slot when one fits, and a model that fits only on down nodes fails fast with 503 node_unavailable.
 - models.*.memory_gib: estimated total memory for the model at its context. A model only goes into a slot with memory_gib at least this large.
 - models.*.pin: optional slot name string or list of slot names (or `"node:<name>"` entries); the model only ever loads in matching slots.
 - models.*.max_replicas: optional integer (default 1). When > 1 and all ready slots for the model are saturated (`in_flight >= max_concurrency`), the scheduler may load an extra replica into an empty fitting slot (without evicting other warm models).

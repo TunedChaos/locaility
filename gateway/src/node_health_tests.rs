@@ -1,0 +1,374 @@
+// gateway/src/node_health_tests.rs
+//! Unit tests for the node health monitor and the Scheduler failover methods
+//! that live in node_health.rs (issue #2). Covers probe thresholding, the
+//! immediate down-mark used by the proxy, snapshot/prune/sync bookkeeping,
+//! and the scheduler's down-node exclusion and fail-fast placement.
+
+use super::*;
+use crate::config::{ModelSpec, SlotConfig};
+use crate::controller::Controller;
+
+use axum::http::StatusCode;
+
+fn test_cfg(slots: Vec<SlotConfig>, models: BTreeMap<String, ModelSpec>) -> Arc<RwLock<Config>> {
+    Arc::new(RwLock::new(Config {
+        runtime: "static".to_string(),
+        slots,
+        models,
+        ..Default::default()
+    }))
+}
+
+fn slot_cfg(name: &str, node: Option<&str>, mem: f64, conc: usize) -> SlotConfig {
+    SlotConfig {
+        name: name.to_string(),
+        node: node.map(str::to_string),
+        memory_gib: mem,
+        max_concurrency: conc,
+        ..Default::default()
+    }
+}
+
+fn model_spec(mem: f64, pin: Option<Value>, max_replicas: usize) -> ModelSpec {
+    ModelSpec {
+        url: Some("http://192.0.2.10:19999".to_string()),
+        memory_gib: mem,
+        pin,
+        max_replicas,
+        ..Default::default()
+    }
+}
+
+fn node_cfg(url: &str) -> NodeConfig {
+    NodeConfig {
+        url: url.to_string(),
+        token_env: "LOCAILITY_NODE_TOKEN".to_string(),
+        timeout_s: 900.0,
+        node_id: None,
+        allow_plaintext: false,
+        ca_cert: None,
+        signing_key_env: None,
+    }
+}
+
+fn models_with_m() -> BTreeMap<String, ModelSpec> {
+    let mut models = BTreeMap::new();
+    models.insert("m".to_string(), model_spec(10.0, None, 2));
+    models
+}
+
+// -- NodeHealth probe bookkeeping ------------------------------------------
+
+#[test]
+fn probe_failure_threshold_goes_down_at_threshold() {
+    let health = NodeHealth::new();
+    health.ensure_node("worker-a", "http://192.0.2.11:8080");
+    // First failure is below the threshold: still healthy, counter at 1.
+    assert!(!health.record_probe_failure("worker-a", "timeout", 2));
+    assert!(!health.is_node_down("worker-a"));
+    // Second consecutive failure reaches the threshold: down.
+    assert!(health.record_probe_failure("worker-a", "timeout", 2));
+    assert!(health.is_node_down("worker-a"));
+}
+
+#[test]
+fn failure_threshold_below_one_is_immediate() {
+    let health = NodeHealth::new();
+    // threshold 0 is clamped to 1: the very first failure marks the node down.
+    assert!(health.record_probe_failure("worker-b", "refused", 0));
+    assert!(health.is_node_down("worker-b"));
+}
+
+#[test]
+fn probe_ok_recovers_and_resets_counters() {
+    let health = NodeHealth::new();
+    health.record_probe_failure("worker-a", "timeout", 1);
+    assert!(health.is_node_down("worker-a"));
+    // A successful probe returns the down -> healthy transition and resets.
+    assert!(health.record_probe_ok("worker-a"));
+    assert!(!health.is_node_down("worker-a"));
+    // A second ok is not a transition and keeps the counter at zero.
+    assert!(!health.record_probe_ok("worker-a"));
+}
+
+#[test]
+fn mark_node_down_now_is_immediate_and_idempotent() {
+    let health = NodeHealth::new();
+    health.ensure_node("worker-a", "http://192.0.2.11:8080");
+    // The proxy path marks down immediately, ignoring any probe threshold.
+    assert!(health.mark_node_down_now("worker-a", "mid-request failure"));
+    assert!(health.is_node_down("worker-a"));
+    // A second mark is not a new transition.
+    assert!(!health.mark_node_down_now("worker-a", "mid-request failure"));
+}
+
+#[test]
+fn snapshot_reports_state_failures_and_slots() {
+    let health = NodeHealth::new();
+    health.ensure_node("worker-a", "http://192.0.2.11:8080");
+    health.record_probe_failure("worker-a", "timeout", 1);
+    let slots = vec![
+        ("slot1".to_string(), "worker-a".to_string()),
+        ("slot2".to_string(), "worker-b".to_string()),
+    ];
+    let snap = health.snapshot(&slots);
+    assert_eq!(snap.len(), 1);
+    let entry = &snap[0];
+    assert_eq!(entry["name"], json!("worker-a"));
+    assert_eq!(entry["url"], json!("http://192.0.2.11:8080"));
+    assert_eq!(entry["state"], json!("down"));
+    assert_eq!(entry["consecutive_failures"], json!(1));
+    assert_eq!(entry["last_error"], json!("timeout"));
+    // Only the slot on this node is listed, and it is sorted.
+    assert_eq!(entry["slots"], json!(["slot1"]));
+    assert!(entry["down_since"].is_string());
+}
+
+#[test]
+fn prune_drops_nodes_no_longer_configured() {
+    let health = NodeHealth::new();
+    health.ensure_node("worker-a", "http://192.0.2.11:8080");
+    health.ensure_node("worker-b", "http://192.0.2.12:8080");
+    health.prune(&["worker-a".to_string()]);
+    let snap = health.snapshot(&[]);
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0]["name"], json!("worker-a"));
+}
+
+#[test]
+fn sync_config_registers_remote_nodes_and_skips_local() {
+    let health = NodeHealth::new();
+    let mut nodes = BTreeMap::new();
+    nodes.insert("local".to_string(), node_cfg("http://127.0.0.1:8080"));
+    nodes.insert("worker-a".to_string(), node_cfg("http://192.0.2.11:8080"));
+    // A stale entry for a removed node is present before the sync.
+    health.ensure_node("ghost", "http://198.51.100.5:8080");
+    health.sync_config(&nodes);
+    let names: Vec<String> = health
+        .snapshot(&[])
+        .iter()
+        .map(|e| e["name"].as_str().unwrap_or_default().to_string())
+        .collect();
+    // "local" is never tracked, "ghost" is pruned, only worker-a remains.
+    assert_eq!(names, vec!["worker-a".to_string()]);
+}
+
+// -- Scheduler failover methods --------------------------------------------
+
+#[test]
+fn slot_node_reports_configured_node_or_local() {
+    let cfg = test_cfg(
+        vec![
+            slot_cfg("slot1", Some("worker-a"), 20.0, 1),
+            slot_cfg("slot2", None, 20.0, 1),
+        ],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    assert_eq!(sched.slot_node("slot1"), "worker-a");
+    // A slot with no configured node belongs to "local".
+    assert_eq!(sched.slot_node("slot2"), "local");
+    // An unknown slot also reports "local" rather than panicking.
+    assert_eq!(sched.slot_node("missing"), "local");
+}
+
+#[test]
+fn mark_node_down_empties_idle_slots_and_blocks_new_work() {
+    let cfg = test_cfg(
+        vec![slot_cfg("slot1", Some("worker-a"), 20.0, 1)],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+        st.slots[0].base_url = Some("http://192.0.2.11:19999".to_string());
+    }
+    sched.mark_node_down("worker-a");
+    let st = sched.inner.state.lock().unwrap();
+    assert!(st.down_nodes.contains("worker-a"));
+    // The idle slot on the dead node is emptied so a sibling can reload clean.
+    assert_eq!(st.slots[0].state, SlotState::Empty);
+    assert!(st.slots[0].model.is_none());
+    assert!(st.slots[0].base_url.is_none());
+    // The node is no longer placeable.
+    assert!(!crate::scheduler::placeable(&st, &st.slots[0], &[]));
+}
+
+#[test]
+fn mark_node_down_keeps_inflight_slots_until_release() {
+    let cfg = test_cfg(
+        vec![slot_cfg("slot1", Some("worker-a"), 20.0, 1)],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+        st.slots[0].base_url = Some("http://192.0.2.11:19999".to_string());
+        st.slots[0].in_flight = 1;
+    }
+    sched.mark_node_down("worker-a");
+    {
+        let st = sched.inner.state.lock().unwrap();
+        // In-flight work keeps serving; the slot is not emptied yet.
+        assert_eq!(st.slots[0].state, SlotState::Ready);
+        assert_eq!(st.slots[0].in_flight, 1);
+    }
+    // When the last request releases, the down-node slot goes Empty.
+    sched.release("slot1");
+    let st = sched.inner.state.lock().unwrap();
+    assert_eq!(st.slots[0].state, SlotState::Empty);
+    assert!(st.slots[0].model.is_none());
+}
+
+#[test]
+fn mark_node_up_makes_slots_placeable_again() {
+    let cfg = test_cfg(
+        vec![slot_cfg("slot1", Some("worker-a"), 20.0, 1)],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    sched.mark_node_down("worker-a");
+    {
+        let st = sched.inner.state.lock().unwrap();
+        assert!(st.down_nodes.contains("worker-a"));
+    }
+    sched.mark_node_up("worker-a");
+    let st = sched.inner.state.lock().unwrap();
+    assert!(!st.down_nodes.contains("worker-a"));
+    // With the node healthy again, its (now empty) slot is placeable.
+    assert!(crate::scheduler::placeable(&st, &st.slots[0], &[]));
+}
+
+#[test]
+fn invalidate_slot_empties_idle_slot() {
+    let cfg = test_cfg(
+        vec![slot_cfg("slot1", Some("worker-a"), 20.0, 1)],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+        st.slots[0].base_url = Some("http://192.0.2.11:19999".to_string());
+    }
+    sched.invalidate_slot("slot1");
+    let st = sched.inner.state.lock().unwrap();
+    assert_eq!(st.slots[0].state, SlotState::Empty);
+    assert!(st.slots[0].model.is_none());
+}
+
+#[test]
+fn invalidate_slot_waits_in_error_while_inflight() {
+    let cfg = test_cfg(
+        vec![slot_cfg("slot1", Some("worker-a"), 20.0, 1)],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+        st.slots[0].base_url = Some("http://192.0.2.11:19999".to_string());
+        st.slots[0].in_flight = 1;
+    }
+    sched.invalidate_slot("slot1");
+    {
+        let st = sched.inner.state.lock().unwrap();
+        // In-flight work parks the slot in Error instead of Emptying it.
+        assert_eq!(st.slots[0].state, SlotState::Error);
+    }
+    // The last release empties the Error slot so a sibling can reload.
+    sched.release("slot1");
+    let st = sched.inner.state.lock().unwrap();
+    assert_eq!(st.slots[0].state, SlotState::Empty);
+}
+
+#[test]
+fn health_slot_pairs_lists_every_slot() {
+    let cfg = test_cfg(
+        vec![
+            slot_cfg("slot1", Some("worker-a"), 20.0, 1),
+            slot_cfg("slot2", None, 20.0, 1),
+        ],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    let pairs = sched.health_slot_pairs();
+    assert_eq!(pairs.len(), 2);
+    assert!(pairs.contains(&("slot1".to_string(), "worker-a".to_string())));
+    assert!(pairs.contains(&("slot2".to_string(), "local".to_string())));
+}
+
+// -- scheduler placement with down nodes (async) ----------------------------
+
+#[tokio::test]
+async fn acquire_excluding_skips_failed_slot() {
+    let cfg = test_cfg(
+        vec![
+            slot_cfg("slot1", Some("local"), 20.0, 1),
+            slot_cfg("slot2", Some("worker-b"), 20.0, 1),
+        ],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        for slot in &mut st.slots {
+            slot.state = SlotState::Ready;
+            slot.model = Some("m".to_string());
+            slot.base_url = Some("http://192.0.2.10:19999".to_string());
+        }
+    }
+    // The failed slot (slot1) is excluded; the retry lands on the sibling.
+    let (dispatch, _guard) = sched
+        .acquire_excluding("m", None, &["slot1".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(dispatch.slot_name, "slot2");
+}
+
+#[tokio::test]
+async fn acquire_fails_fast_when_model_only_fits_down_node() {
+    let cfg = test_cfg(
+        vec![slot_cfg("slot1", Some("worker-a"), 20.0, 1)],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    sched.mark_node_down("worker-a");
+    // The model fits only on the down node: fail immediately with 503
+    // node_unavailable instead of queueing behind the dead node.
+    let err = match sched.acquire("m", None).await {
+        Err(e) => e,
+        Ok(_) => panic!("expected node_unavailable, got a dispatch"),
+    };
+    assert_eq!(err.code, "node_unavailable");
+    assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(err.err_type, "server_error");
+}
+
+#[tokio::test]
+async fn acquire_prefers_healthy_sibling_over_down_node() {
+    let cfg = test_cfg(
+        vec![
+            slot_cfg("slot1", Some("worker-a"), 20.0, 1),
+            slot_cfg("slot2", Some("worker-b"), 20.0, 1),
+        ],
+        models_with_m(),
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        // Only the healthy sibling is Ready; the down node's slot is empty.
+        st.slots[1].state = SlotState::Ready;
+        st.slots[1].model = Some("m".to_string());
+        st.slots[1].base_url = Some("http://192.0.2.12:19999".to_string());
+    }
+    sched.mark_node_down("worker-a");
+    let (dispatch, _guard) = sched.acquire("m", None).await.unwrap();
+    assert_eq!(dispatch.slot_name, "slot2");
+}

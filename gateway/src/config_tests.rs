@@ -1,0 +1,215 @@
+// gateway/src/config_tests.rs
+//! Unit tests for kit config loading, extracted from config.rs to keep that
+//! file under the 750-line limit. Wired in via #[path = "config_tests.rs"].
+use super::*;
+
+#[test]
+fn parses_json_with_defaults() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-json");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(
+        &path,
+        r#"{
+            "gateway": {"port": 1234},
+            "slots": [{"name": "s1", "memory_gib": 10}],
+            "models": {"alpha": {"memory_gib": 8, "url": "http://x"}}
+        }"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.runtime, "static");
+    assert_eq!(cfg.gateway.port, 1234);
+    assert_eq!(cfg.gateway.host, "127.0.0.1");
+    assert_eq!(cfg.gateway.max_queue, 64);
+    assert!(!cfg.gateway.forward_auth);
+    assert_eq!(cfg.slots.len(), 1);
+    assert_eq!(cfg.slots[0].role, "general");
+    assert_eq!(cfg.slots[0].max_concurrency, 1);
+    assert_eq!(cfg.models.len(), 1);
+    assert_eq!(cfg.models["alpha"].url.as_deref(), Some("http://x"));
+}
+
+#[test]
+fn parses_toml_and_list_models() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-toml");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        r#"
+runtime = "static"
+[gateway]
+port = 4321
+forward_auth = true
+
+[[slots]]
+name = "s1"
+memory_gib = 10.0
+
+[[models]]
+name = "alpha"
+memory_gib = 8.0
+url = "http://y"
+"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.gateway.port, 4321);
+    assert!(cfg.gateway.forward_auth);
+    assert_eq!(cfg.models.len(), 1);
+    assert_eq!(cfg.models["alpha"].url.as_deref(), Some("http://y"));
+}
+
+#[test]
+fn ignores_unknown_fields() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-unknown");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(
+        &path,
+        r#"{"totally_unknown": 1, "models": {"a": {"memory_gib": 1, "context": 99}}}"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.models.len(), 1);
+}
+
+#[test]
+fn parses_secret_guard_and_cloud_rates() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-secrets");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(
+        &path,
+        r#"{
+            "gateway": {
+                "secret_guard": "block",
+                "cloud_input_usd_per_1m": 2.5,
+                "cloud_output_usd_per_1m": 10.0
+            }
+        }"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.gateway.secret_guard, "block");
+    assert_eq!(cfg.gateway.cloud_input_usd_per_1m, 2.5);
+    assert_eq!(cfg.gateway.cloud_output_usd_per_1m, 10.0);
+}
+
+#[test]
+fn secret_guard_and_rates_default_when_absent() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-secrets-default");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(&path, r#"{"gateway": {"port": 1}}"#).unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.gateway.secret_guard, "redact");
+    assert_eq!(cfg.gateway.cloud_input_usd_per_1m, 3.0);
+    assert_eq!(cfg.gateway.cloud_output_usd_per_1m, 15.0);
+}
+
+#[test]
+fn dashboard_live_content_defaults_by_host() {
+    // Loopback hosts default to enabled; network hosts default to off.
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-live-default");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(&path, r#"{"gateway": {"port": 1}}"#).unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert!(cfg.dashboard_live_content_enabled());
+    for (host, expected) in [
+        ("127.0.0.1", true),
+        ("::1", true),
+        ("localhost", true),
+        ("LOCALHOST", true),
+        ("127.4.2.9", true),
+        ("0.0.0.0", false),
+        ("192.0.2.10", false),
+        ("", false),
+    ] {
+        let mut cfg2 = cfg.clone();
+        cfg2.gateway.host = host.to_string();
+        assert_eq!(
+            cfg2.dashboard_live_content_enabled(),
+            expected,
+            "host {host:?} default mismatch"
+        );
+    }
+}
+
+#[test]
+fn parses_dashboard_live_content_override() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-live-override");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(
+        &path,
+        r#"{"dashboard": {"live_content": false}, "gateway": {"host": "127.0.0.1"}}"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert!(!cfg.dashboard_live_content_enabled());
+    fs::write(
+        &path,
+        r#"{"dashboard": {"live_content": true}, "gateway": {"host": "0.0.0.0"}}"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert!(cfg.dashboard_live_content_enabled());
+}
+
+#[test]
+fn parses_distributed_slot_and_model_fields() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-dist");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(
+        &path,
+        r#"{
+            "slots": [
+                {"name": "s1", "node": "worker-a", "gpus": [0, 1], "memory_gib": 136, "max_concurrency": 4, "tensor_parallel_size": 2, "pipeline_parallel_size": 1}
+            ],
+            "models": {
+                "m1": {"memory_gib": 80, "pin": ["s1", "node:worker-a"], "max_replicas": 2}
+            }
+        }"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.slots[0].node.as_deref(), Some("worker-a"));
+    assert_eq!(cfg.slots[0].gpus, vec![Value::from(0), Value::from(1)]);
+    assert_eq!(cfg.slots[0].pipeline_parallel_size, 1);
+    assert_eq!(cfg.models["m1"].max_replicas, 2);
+    assert!(cfg.models["m1"].pin.is_some());
+}
+
+#[test]
+fn node_health_keys_default_and_parse() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-node-health");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(&path, r#"{"gateway": {"port": 1}}"#).unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.gateway.node_health_interval_s, 5.0);
+    assert_eq!(cfg.gateway.node_health_timeout_s, 3.0);
+    assert_eq!(cfg.gateway.node_failure_threshold, 2);
+    fs::write(
+        &path,
+        r#"{"gateway": {"node_health_interval_s": 10.5, "node_health_timeout_s": 1.5, "node_failure_threshold": 3}}"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.gateway.node_health_interval_s, 10.5);
+    assert_eq!(cfg.gateway.node_health_timeout_s, 1.5);
+    assert_eq!(cfg.gateway.node_failure_threshold, 3);
+}

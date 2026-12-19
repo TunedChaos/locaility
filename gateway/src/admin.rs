@@ -202,6 +202,16 @@ pub async fn slots(State(state): State<AppState>, headers: HeaderMap) -> Respons
     )
 }
 
+/// GET /admin/nodes: health state of every configured remote node (issue
+/// #2). Same admin auth as /admin/slots.
+pub async fn nodes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    require_admin!(state, headers);
+    json_response(
+        StatusCode::OK,
+        &json!({"nodes": state.node_health.snapshot(&state.scheduler.health_slot_pairs())}),
+    )
+}
+
 /// GET /admin/resources: the reserve preset, the resolved reserves, and the
 /// app-guard assessment (issue #22). Same admin auth as /admin/slots.
 pub async fn resources(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -531,9 +541,21 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
         cfg.gateway.task_heartbeat_expiry_s = new.gateway.task_heartbeat_expiry_s;
         cfg.gateway.task_queue_grace_s = new.gateway.task_queue_grace_s;
         cfg.gateway.task_fix_round_cap = new.gateway.task_fix_round_cap;
+        cfg.gateway.node_health_interval_s = new.gateway.node_health_interval_s;
+        cfg.gateway.node_health_timeout_s = new.gateway.node_health_timeout_s;
+        cfg.gateway.node_failure_threshold = new.gateway.node_failure_threshold;
         cfg.dashboard = new.dashboard;
         result
     };
+    // Issue #2: keep the node health monitor in step with the new config so
+    // /admin/nodes is accurate right away, even with polling disabled.
+    let nodes = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .nodes
+        .clone();
+    state.node_health.sync_config(&nodes);
     state.controller.reset().await;
     state.scheduler.wake();
     json_response(StatusCode::OK, &result)

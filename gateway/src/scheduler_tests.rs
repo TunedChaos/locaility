@@ -54,7 +54,7 @@ fn dispatches_to_least_in_flight_replica() {
         }
         st.slots[0].in_flight = 1;
         st.slots[1].in_flight = 0;
-        let d = try_dispatch(&mut st, "m", 1, Instant::now(), None).unwrap();
+        let d = try_dispatch(&mut st, "m", 1, Instant::now(), None, &[]).unwrap();
         assert_eq!(d.slot_name, "slot2");
     }
 }
@@ -77,16 +77,16 @@ fn scale_out_requires_saturation_and_empty_slot() {
     st.slots[0].state = SlotState::Ready;
     st.slots[0].model = Some("a".to_string());
     // Not saturated yet: no scale-out.
-    assert!(try_place(&cfg_r, &mut st, "a", Instant::now(), None).is_none());
+    assert!(try_place(&cfg_r, &mut st, "a", Instant::now(), None, &[]).is_none());
     // Saturated + empty slot2: scales out into slot2.
     st.slots[0].in_flight = 1;
-    let start = try_place(&cfg_r, &mut st, "a", Instant::now(), None).unwrap();
+    let start = try_place(&cfg_r, &mut st, "a", Instant::now(), None, &[]).unwrap();
     assert_eq!(start.slot_name, "slot2");
     // Model b has max_replicas=1 and never scales out even if saturated.
     st.slots[1].state = SlotState::Ready;
     st.slots[1].model = Some("b".to_string());
     st.slots[1].in_flight = 1;
-    assert!(try_place(&cfg_r, &mut st, "b", Instant::now(), None).is_none());
+    assert!(try_place(&cfg_r, &mut st, "b", Instant::now(), None, &[]).is_none());
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn pin_filters_by_slot_and_node() {
     let sched = Scheduler::new(Arc::clone(&cfg), Controller::Static);
     let cfg_r = cfg.read().unwrap();
     let mut st = sched.inner.state.lock().unwrap();
-    let start = try_place(&cfg_r, &mut st, "pinned", Instant::now(), None).unwrap();
+    let start = try_place(&cfg_r, &mut st, "pinned", Instant::now(), None, &[]).unwrap();
     assert_eq!(start.slot_name, "slot2");
 }
 
@@ -127,15 +127,15 @@ fn task_dispatch_claims_its_slot() {
         st.slots[0].state = SlotState::Ready;
         st.slots[0].model = Some("m".to_string());
         st.slots[0].base_url = Some("http://127.0.0.1:19999".to_string());
-        let d = try_dispatch(&mut st, "m", 1, Instant::now(), Some("t1")).unwrap();
+        let d = try_dispatch(&mut st, "m", 1, Instant::now(), Some("t1"), &[]).unwrap();
         assert_eq!(d.slot_name, "slot1");
         assert_eq!(st.slots[0].held_by.as_deref(), Some("t1"));
     }
     // A second task never dispatches into the claimed slot.
     {
         let mut st = sched.inner.state.lock().unwrap();
-        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), Some("t2")).is_none());
-        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), None).is_none());
+        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), Some("t2"), &[]).is_none());
+        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), None, &[]).is_none());
     }
 }
 
@@ -156,8 +156,8 @@ fn held_slot_survives_unload_and_stays_reserved() {
     {
         let cfg_r = cfg.read().unwrap();
         let mut st = sched.inner.state.lock().unwrap();
-        assert!(try_place(&cfg_r, &mut st, "m", Instant::now(), Some("t2")).is_none());
-        let start = try_place(&cfg_r, &mut st, "m", Instant::now(), Some("t1")).unwrap();
+        assert!(try_place(&cfg_r, &mut st, "m", Instant::now(), Some("t2"), &[]).is_none());
+        let start = try_place(&cfg_r, &mut st, "m", Instant::now(), Some("t1"), &[]).unwrap();
         assert_eq!(start.slot_name, "slot1");
     }
     // Releasing frees the slot for everyone. try_place reloaded the model into
@@ -175,7 +175,7 @@ fn held_slot_survives_unload_and_stays_reserved() {
     {
         let cfg_r = cfg.read().unwrap();
         let mut st = sched.inner.state.lock().unwrap();
-        let start = try_place(&cfg_r, &mut st, "m", Instant::now(), None).unwrap();
+        let start = try_place(&cfg_r, &mut st, "m", Instant::now(), None, &[]).unwrap();
         assert_eq!(start.slot_name, "slot1");
     }
 }

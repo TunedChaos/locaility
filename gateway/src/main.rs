@@ -35,6 +35,8 @@ mod mcp;
 mod monitor;
 mod node;
 mod node_auth;
+mod node_failover;
+mod node_health;
 mod node_transport;
 mod planner;
 mod protocols;
@@ -151,6 +153,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
         .route("/admin/slots", get(admin::slots))
+        .route("/admin/nodes", get(admin::nodes))
         .route("/admin/resources", get(admin::resources))
         .route("/admin/live", get(admin::live))
         .route("/admin/queue", get(admin::queue))
@@ -382,7 +385,14 @@ async fn run_gateway(args_vec: Vec<String>) {
         task_holds.clone(),
         Some(config_path),
     );
-    let reaper = reaper::spawn(cfg, scheduler, task_holds);
+    let reaper = reaper::spawn(cfg.clone(), scheduler.clone(), task_holds);
+    // Node health monitor (issue #2): probes remote nodes and drives the
+    // scheduler's down-node failover. Aborted with the reaper on shutdown.
+    let node_health_task = node_health::spawn(
+        cfg.clone(),
+        scheduler.clone(),
+        app_state.node_health.clone(),
+    );
     // UsageDb::new already applied the additive history migration.
     history::spawn_sampler(app_state.clone());
     monitor::spawn_sampler(app_state.clone());
@@ -409,6 +419,7 @@ async fn run_gateway(args_vec: Vec<String>) {
         std::process::exit(1);
     }
     reaper.abort();
+    node_health_task.abort();
 }
 
 #[cfg(test)]

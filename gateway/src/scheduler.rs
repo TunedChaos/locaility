@@ -18,7 +18,7 @@
 //! empties the slot and fails every waiter of that model with 502 (spec
 //! 5.6).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -151,10 +151,20 @@ fn usable_for(slot: &Slot, task: Option<&str>) -> bool {
     }
 }
 
+/// A slot may receive a request when its node is not marked down (issue #2)
+/// and it is not explicitly excluded. Failover retries exclude the slot that
+/// just failed so the retry lands on a healthy sibling.
+pub(crate) fn placeable(st: &State, slot: &Slot, exclude: &[String]) -> bool {
+    !st.down_nodes.contains(&slot.node) && !exclude.iter().any(|s| s == &slot.name)
+}
+
 pub(crate) struct State {
     pub(crate) slots: Vec<Slot>,
     pub(crate) queues: BTreeMap<String, VecDeque<Ticket>>,
     pub(crate) model_in_flight: HashMap<String, usize>,
+    /// Nodes marked down by the health monitor or a mid-request transport
+    /// failure (issue #2). No slot on a down node may receive a request.
+    pub(crate) down_nodes: HashSet<String>,
 }
 
 pub(crate) struct Inner {
@@ -167,6 +177,7 @@ pub(crate) struct Inner {
 }
 
 /// What a successful acquire hands back to the proxy.
+#[derive(Clone)]
 pub struct Dispatch {
     pub slot_name: String,
     pub base_url: String,
@@ -227,12 +238,15 @@ pub(crate) fn ready_slot(st: &State, model: &str) -> Option<usize> {
         .position(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Ready)
 }
 
-fn ready_slots(st: &State, model: &str, task: Option<&str>) -> Vec<usize> {
+fn ready_slots(st: &State, model: &str, task: Option<&str>, exclude: &[String]) -> Vec<usize> {
     st.slots
         .iter()
         .enumerate()
         .filter(|(_, s)| {
-            s.model.as_deref() == Some(model) && s.state == SlotState::Ready && usable_for(s, task)
+            s.model.as_deref() == Some(model)
+                && s.state == SlotState::Ready
+                && usable_for(s, task)
+                && placeable(st, s, exclude)
         })
         .map(|(idx, _)| idx)
         .collect()
@@ -269,18 +283,22 @@ pub(crate) fn evictable(st: &State, slot: &Slot) -> bool {
 
 /// Smallest empty fitting slot, else the least-recently-used evictable ready
 /// slot that fits. Slots claimed by another task stay off limits; a slot the
-/// task itself holds is preferred so the task keeps its claim.
+/// task itself holds is preferred so the task keeps its claim. Slots on down
+/// nodes and explicitly excluded slots (failover) are never chosen.
 pub(crate) fn pick_slot(
     cfg: &Config,
     st: &State,
     model: &str,
     task: Option<&str>,
+    exclude: &[String],
 ) -> Option<usize> {
     let fits_idx: Vec<usize> = st
         .slots
         .iter()
         .enumerate()
-        .filter(|(_, slot)| fits_model(cfg, slot, model) && usable_for(slot, task))
+        .filter(|(_, slot)| {
+            fits_model(cfg, slot, model) && usable_for(slot, task) && placeable(st, slot, exclude)
+        })
         .map(|(idx, _)| idx)
         .collect();
     // Own-claimed slots sort first, then smallest memory.
@@ -359,12 +377,14 @@ fn deferred_by(
 /// Hand a ready slot with free capacity (picking the least-in-flight replica,
 /// preferring one this task already holds) to the head ticket. Returns the
 /// dispatch details or None. A dispatched task claims an unclaimed slot.
+/// Slots on down nodes and excluded slots (failover) are never dispatched to.
 fn try_dispatch(
     st: &mut State,
     model: &str,
     ticket_id: u64,
     arrival: Instant,
     task: Option<&str>,
+    exclude: &[String],
 ) -> Option<Dispatch> {
     let idx = st
         .slots
@@ -375,6 +395,7 @@ fn try_dispatch(
                 && slot.state == SlotState::Ready
                 && slot.in_flight < slot.max_concurrency
                 && usable_for(slot, task)
+                && placeable(st, slot, exclude)
         })
         .min_by(|(_, a), (_, b)| {
             // Own-claimed slots first, then least in flight.
@@ -420,22 +441,24 @@ struct StartLoad {
 /// Start a load for the head ticket's model when a slot is available. Returns
 /// the load to spawn; the caller spawns it after releasing the mutex. Slots
 /// claimed by another task are never chosen; the task's own claimed slot is
-/// preferred.
+/// preferred. Slots on down nodes and excluded slots (failover) are never
+/// chosen.
 fn try_place(
     cfg: &Config,
     st: &mut State,
     model: &str,
     head_arrival: Instant,
     task: Option<&str>,
+    exclude: &[String],
 ) -> Option<StartLoad> {
     let spec = cfg.models.get(model)?.clone();
-    let ready = ready_slots(st, model, task);
+    let ready = ready_slots(st, model, task, exclude);
     let loading = loading_count(st, model);
     let slot_idx = if ready.is_empty() {
         if loading > 0 {
             return None;
         }
-        pick_slot(cfg, st, model, task)?
+        pick_slot(cfg, st, model, task, exclude)?
     } else {
         let max_replicas = spec.max_replicas.max(1);
         if ready.len() + loading >= max_replicas {
@@ -451,7 +474,10 @@ fn try_place(
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                s.state == SlotState::Empty && fits_model(cfg, s, model) && usable_for(s, task)
+                s.state == SlotState::Empty
+                    && fits_model(cfg, s, model)
+                    && usable_for(s, task)
+                    && placeable(st, s, exclude)
             })
             .min_by(|(_, a), (_, b)| {
                 // Own-claimed slots first, then smallest memory.
@@ -554,6 +580,7 @@ impl Scheduler {
                     slots,
                     queues: BTreeMap::new(),
                     model_in_flight: HashMap::new(),
+                    down_nodes: HashSet::new(),
                 }),
                 notify: Notify::new(),
                 controller,
@@ -571,10 +598,36 @@ impl Scheduler {
     /// (429), queue timeout (503), and load failure (502, stamped onto the
     /// ticket by the failing load). The returned guard removes the ticket
     /// when dropped, including on client disconnect (spec 5.8).
+    ///
+    /// When every slot that fits the model sits on a node already marked
+    /// down (issue #2), the call fails immediately with 503
+    /// `node_unavailable` instead of waiting out the queue timeout: the
+    /// request would only time out behind dead nodes.
     pub async fn acquire(
         &self,
         model: &str,
         task: Option<&str>,
+    ) -> Result<(Dispatch, TicketGuard), GatewayError> {
+        self.acquire_inner(model, task, &[]).await
+    }
+
+    /// Like [`Scheduler::acquire`] but the named slots are skipped while
+    /// placing (failover retry: the failed slot of a dead node stays out
+    /// of the way while a healthy sibling is looked for).
+    pub(crate) async fn acquire_excluding(
+        &self,
+        model: &str,
+        task: Option<&str>,
+        exclude: &[String],
+    ) -> Result<(Dispatch, TicketGuard), GatewayError> {
+        self.acquire_inner(model, task, exclude).await
+    }
+
+    async fn acquire_inner(
+        &self,
+        model: &str,
+        task: Option<&str>,
+        exclude: &[String],
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
         let (timeout, max_queue) = {
             let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
@@ -586,32 +639,55 @@ impl Scheduler {
             }
             let mem = cfg.model_mem(model);
             let spec = cfg.models.get(model);
-            if !cfg.slots.iter().any(|slot| {
-                slot.memory_gib >= mem && {
-                    let tmp = Slot {
-                        name: slot.name.clone(),
-                        role: slot.role.clone(),
-                        node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
-                        gpus: slot.gpus.clone(),
-                        memory_gib: slot.memory_gib,
-                        max_concurrency: slot.max_concurrency,
-                        model: None,
-                        api_model: None,
-                        state: SlotState::Empty,
-                        in_flight: 0,
-                        last_used: None,
-                        loaded_at: None,
-                        base_url: None,
-                        held_by: None,
-                    };
-                    allowed_by_pin(&tmp, spec)
+            // Fit check against the configured slots, split by health: a model
+            // that fits only on down nodes (or only on excluded slots that sit
+            // on down nodes) fails fast with node_unavailable instead of
+            // queueing behind dead nodes until the timeout (issue #2).
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut any_fit = false;
+            let mut fits_elsewhere = false;
+            let mut down_fit_nodes: Vec<String> = Vec::new();
+            for slot in &cfg.slots {
+                let tmp = Slot {
+                    name: slot.name.clone(),
+                    role: slot.role.clone(),
+                    node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
+                    gpus: slot.gpus.clone(),
+                    memory_gib: slot.memory_gib,
+                    max_concurrency: slot.max_concurrency,
+                    model: None,
+                    api_model: None,
+                    state: SlotState::Empty,
+                    in_flight: 0,
+                    last_used: None,
+                    loaded_at: None,
+                    base_url: None,
+                    held_by: None,
+                };
+                if !(slot.memory_gib >= mem && allowed_by_pin(&tmp, spec)) {
+                    continue;
                 }
-            }) {
+                any_fit = true;
+                if placeable(&st, &tmp, exclude) {
+                    fits_elsewhere = true;
+                } else if st.down_nodes.contains(&tmp.node) && !down_fit_nodes.contains(&tmp.node) {
+                    down_fit_nodes.push(tmp.node.clone());
+                }
+            }
+            if !any_fit {
                 return Err(GatewayError::too_large(format!(
                     "model '{}' needs {:.1} GiB; no matching slot fits",
                     model, mem
                 )));
             }
+            if !fits_elsewhere && !down_fit_nodes.is_empty() {
+                return Err(GatewayError::node_unavailable(format!(
+                    "model '{}' fits only on down node(s): {}",
+                    model,
+                    down_fit_nodes.join(", ")
+                )));
+            }
+            drop(st);
             (cfg.gateway.queue_timeout_s, cfg.gateway.max_queue)
         };
         let ticket_id = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
@@ -673,10 +749,11 @@ impl Scheduler {
                     // Only the head ticket dispatches and places, matching
                     // the reference's `queue[0] is ticket` gate.
                     let head_arrival = queue[0].arrival;
-                    match try_dispatch(&mut st, model, ticket_id, head_arrival, task) {
+                    match try_dispatch(&mut st, model, ticket_id, head_arrival, task, exclude) {
                         Some(dispatch) => Outcome::Dispatched(dispatch),
                         None => Outcome::Retry(
-                            try_place(&cfg, &mut st, model, head_arrival, task).map(Box::new),
+                            try_place(&cfg, &mut st, model, head_arrival, task, exclude)
+                                .map(Box::new),
                         ),
                     }
                 } else {
@@ -731,10 +808,24 @@ impl Scheduler {
             return;
         };
         let model = st.slots[idx].model.clone();
+        let node = st.slots[idx].node.clone();
+        let node_down = st.down_nodes.contains(&node);
         {
             let slot = &mut st.slots[idx];
             slot.in_flight = slot.in_flight.saturating_sub(1);
             slot.last_used = Some(epoch_now());
+            // Slots invalidated while requests were in flight (node died
+            // mid-request, issue #2) wait in Error until the last request
+            // finishes; Ready slots on down nodes likewise go Empty here, so
+            // a recovered node reloads clean and a healthy sibling can take
+            // over. Task holds (held_by) survive either way.
+            if slot.in_flight == 0 && (slot.state == SlotState::Error || node_down) {
+                slot.state = SlotState::Empty;
+                slot.model = None;
+                slot.api_model = None;
+                slot.base_url = None;
+                slot.loaded_at = None;
+            }
         }
         if let Some(model) = model {
             let count = st.model_in_flight.entry(model).or_insert(0);

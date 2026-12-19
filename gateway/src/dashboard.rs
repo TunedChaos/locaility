@@ -114,6 +114,7 @@ const PAGE: &str = r##"<!doctype html>
   .pill.ready { color: #3fb950; border-color: #2ea04366; }
   .pill.loading { color: #d29922; border-color: #d2992266; }
   .pill.empty { color: #8b949e; }
+  .pill.down { color: #f85149; border-color: #f8514966; }
   .err { color: #f85149; }
   input#token {
     background: #0d1117; border: 1px solid #30363d; color: #e6edf3;
@@ -246,6 +247,15 @@ const PAGE: &str = r##"<!doctype html>
     </div>
     <div class="card-body" id="body-queue">
       <div id="queue"><span class="muted">loading</span></div>
+    </div>
+  </div>
+  <div class="card" data-section-id="nodes" data-default="open">
+    <div class="card-head">
+      <h2>Nodes</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-nodes"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-nodes">
+      <div id="nodes"><span class="muted">loading</span></div>
     </div>
   </div>
   <div class="card" data-section-id="models" data-default="open">
@@ -429,6 +439,36 @@ function renderSlots(s, reserve, resources) {
   }
   html += "</tbody></table>";
   setHTMLIfChanged($("slots"), note + html);
+}
+
+// Issue #2: health state of every configured remote node. Empty list keeps
+// the single-machine dashboard clean (one muted line, no table). A null list
+// means the fetch failed.
+function renderNodes(list) {
+  if (list === null || list === undefined) {
+    setHTMLIfChanged($("nodes"), '<span class="muted">unavailable</span>');
+    return;
+  }
+  if (!Array.isArray(list) || list.length === 0) {
+    setHTMLIfChanged($("nodes"), '<span class="muted">no remote nodes configured</span>');
+    return;
+  }
+  let html = "<table><thead><tr><th>node</th><th>state</th><th>url</th><th>slots</th>" +
+    '<th class="num">failures</th><th>last error</th></tr></thead><tbody>';
+  for (const n of list) {
+    const cls = n.state === "down" ? "down" : "ready";
+    const slots = Array.isArray(n.slots) && n.slots.length
+      ? esc(n.slots.join(", "))
+      : '<span class="muted">none</span>';
+    html += "<tr><td>" + esc(n.name) + "</td>" +
+      '<td><span class="pill ' + cls + '">' + esc(n.state) + "</span></td>" +
+      "<td>" + esc(n.url) + "</td>" +
+      "<td>" + slots + "</td>" +
+      '<td class="num">' + num(n.consecutive_failures, 0) + "</td>" +
+      "<td>" + (n.last_error ? esc(n.last_error) : '<span class="muted">-</span>') + "</td></tr>";
+  }
+  html += "</tbody></table>";
+  setHTMLIfChanged($("nodes"), html);
 }
 
 function renderQueue(q) {
@@ -753,10 +793,11 @@ function updateLiveCol(e, s, force) {
   }
 }
 async function refresh() {
-  const [health, slots, queue, usage, live, resources] = await Promise.all([
+  const [health, slots, queue, nodes, usage, live, resources] = await Promise.all([
     getJSON("/health"),
     getJSON("/admin/slots"),
     getJSON("/admin/queue"),
+    getJSON("/admin/nodes"),
     getJSON("/admin/usage"),
     getJSON("/admin/live"),
     getJSON("/admin/resources"),
@@ -764,6 +805,7 @@ async function refresh() {
   renderHealth(health);
   renderSlots(slots, (queue && queue.reserve_waiting) || [], resources);
   renderQueue(queue);
+  renderNodes(nodes && nodes.__error === undefined ? nodes.nodes : null);
   renderUsage(usage);
   renderLive(live);
 }
@@ -799,6 +841,7 @@ function applySnapshot(m) {
   renderHealth(m.health || {});
   renderSlots(m.slots || {}, (m.queue && m.queue.reserve_waiting) || [], m.resources);
   renderQueue(m.queue || {});
+  renderNodes(m.nodes || []);
   renderUsage(m.usage || {});
   renderLive(m.live);
 }

@@ -30,6 +30,7 @@ use serde_json::Value;
 
 use crate::clock;
 use crate::error::GatewayError;
+use crate::node_failover;
 use crate::state::AppState;
 use crate::usage::{UsageDb, UsageRecord};
 
@@ -88,40 +89,50 @@ pub async fn proxy(
 
     // A hook runtime may serve the model under a different name; rewrite the
     // "model" field so the backend sees the name it knows (spec 3.1).
-    if let Some(api_model) = dispatch.api_model.as_deref() {
-        if api_model != model {
-            if let Some(obj) = body_json.as_object_mut() {
-                obj.insert("model".to_string(), Value::String(api_model.to_string()));
-            }
-            raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
-        }
+    if let Some(rewritten) =
+        rewrite_api_model(&mut body_json, dispatch.api_model.as_deref(), &model)
+    {
+        raw = rewritten;
     }
 
     // Live view (issue #17): capture the prompt text before raw is moved into
     // the backend post; tracking itself starts only once the backend accepted
     // the request, so failed sends leave nothing behind.
     let live_prompt = live_enabled(&state).then(|| String::from_utf8_lossy(&raw).into_owned());
-    let resp = match send_backend_post(
-        &state,
-        BackendRoute {
-            dispatch: &dispatch,
-            path: &path,
-        },
-        raw,
-        &headers,
-        stream,
-        &mut record,
-        inference_started,
-    )
-    .await
-    {
-        Ok(resp) => resp,
-        Err(resp) => return resp,
-    };
+    // Issue #2: a transport failure from a configured remote node marks the
+    // node down and retries the request once on a healthy sibling; the local
+    // backend keeps the plain 502 behavior.
+    let (resp, mut dispatch, inference_started, failed_over_slot) =
+        match node_failover::send_with_failover(
+            &state,
+            &dispatch,
+            &mut record,
+            task_req.as_ref(),
+            &model,
+            &path,
+            &raw,
+            &headers,
+            stream,
+            inference_started,
+        )
+        .await
+        {
+            Ok(sent) => sent,
+            Err(err_resp) => return err_resp,
+        };
     let live_req_id = live_prompt
         .map(|prompt_text| start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text));
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    // Issue #2: the client can see a request that failed over to a sibling
+    // slot after its first node died mid-request.
+    if let Some(ref slot) = failed_over_slot {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Failover",
+            HeaderValue::from_str(&format!("{slot}->{}", dispatch.slot_name))
+                .unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+    }
     if secrets_redacted > 0 {
         let _ = resp_headers.insert(
             "X-LOCAILITY-Secrets-Redacted",
@@ -147,6 +158,10 @@ pub async fn proxy(
         let live = live_enabled(&state).then(|| state.live.clone());
         let mut live_tokens = 0u64;
         let mut buf = BytesMut::new();
+        // Issue #2: set when a mid-stream failure was handled (node marked
+        // down, error event emitted) so later polls close the stream cleanly
+        // instead of re-reporting the same transport error.
+        let mut stream_failed = false;
         let out =
             stream::poll_fn(
                 move |cx: &mut Context<'_>| match source.as_mut().poll_next(cx) {
@@ -168,9 +183,35 @@ pub async fn proxy(
                         }
                         Poll::Ready(Some(Ok(chunk)))
                     }
-                    Poll::Ready(Some(Err(err))) => {
-                        finalizer.finalize();
-                        Poll::Ready(Some(Err(err)))
+                    Poll::Ready(Some(Err(_err))) => {
+                        // Issue #2: the backend died mid-stream. A slot on a
+                        // configured remote node marks the node down and
+                        // invalidates the slot so a healthy sibling takes
+                        // over; the client already holds the 200 header, so
+                        // emit an SSE error event before closing. The local
+                        // slot keeps the raw error passthrough.
+                        if stream_failed {
+                            return Poll::Ready(None);
+                        }
+                        if node_failover::failover_applies(&state, &finalizer.slot_name) {
+                            stream_failed = true;
+                            finalizer.finalize();
+                            node_failover::mark_failed_slot(
+                                &state,
+                                &finalizer.slot_name,
+                                "mid-stream failure",
+                            );
+                            Poll::Ready(Some(Ok(Bytes::from(node_failover::stream_error_event(
+                                &format!(
+                                    "node '{}' dropped mid-stream while serving '{}'",
+                                    state.scheduler.slot_node(&finalizer.slot_name),
+                                    model
+                                ),
+                            )))))
+                        } else {
+                            finalizer.finalize();
+                            Poll::Ready(Some(Err(_err)))
+                        }
                     }
                     Poll::Ready(None) => {
                         finalizer.finalize();
@@ -192,16 +233,48 @@ pub async fn proxy(
 
     // Non-stream: buffer the whole reply, absorb its usage, log it before the
     // client sees it (it may query /admin/usage the moment the reply lands),
-    // then release the slot and send the bytes (spec 3.1).
-    let payload = match resp.into_body().collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(_) => {
+    // then release the slot and send the bytes (spec 3.1). Issue #2: a
+    // connection that dies mid-response retries once on a healthy sibling;
+    // the client holds no bytes of the failed body yet, so a resend is safe.
+    let (payload, collect_failed_slot) = match node_failover::collect_or_failover(
+        &state,
+        resp,
+        &mut dispatch,
+        &mut record,
+        task_req.as_ref(),
+        &model,
+        &path,
+        &raw,
+        &headers,
+        inference_started,
+        failed_over_slot.is_none(),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(err_resp) => {
             if let Some(id) = live_req_id {
                 state.live.remove_slot_if(&dispatch.slot_name, Some(id));
             }
-            return backend_unreachable(&state, &mut record, &dispatch, inference_started).await;
+            return err_resp;
         }
     };
+    // Issue #2: the body collect failed over to a sibling slot, so the
+    // dispatch now points at the retry; refresh the slot/queue headers and
+    // stamp the failover so the client sees which slot served the reply.
+    if let Some(ref failed_slot) = collect_failed_slot {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Slot",
+            HeaderValue::from_str(&dispatch.slot_name)
+                .unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+        let _ = resp_headers.insert("X-LOCAILITY-Queue-Ms", HeaderValue::from(dispatch.queue_ms));
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Failover",
+            HeaderValue::from_str(&format!("{failed_slot}->{}", dispatch.slot_name))
+                .unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+    }
     absorb_usage(&payload, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
     let task_id = record.task_id.clone();
@@ -469,6 +542,43 @@ pub(crate) async fn acquire_dispatch(
     ),
     Response,
 > {
+    acquire_dispatch_inner(state, model, record, task, &[]).await
+}
+
+/// Like [`acquire_dispatch`] but the named slots are skipped while placing
+/// (issue #2 failover retry): the failed slot of a dead node stays out of
+/// the way while a healthy sibling is looked for.
+pub(crate) async fn acquire_dispatch_excluding(
+    state: &AppState,
+    model: &str,
+    record: &mut UsageRecord,
+    task: Option<&crate::task_holds::TaskRequest>,
+    exclude: &[String],
+) -> Result<
+    (
+        crate::scheduler::Dispatch,
+        crate::scheduler::SlotGuard,
+        Instant,
+    ),
+    Response,
+> {
+    acquire_dispatch_inner(state, model, record, task, exclude).await
+}
+
+async fn acquire_dispatch_inner(
+    state: &AppState,
+    model: &str,
+    record: &mut UsageRecord,
+    task: Option<&crate::task_holds::TaskRequest>,
+    exclude: &[String],
+) -> Result<
+    (
+        crate::scheduler::Dispatch,
+        crate::scheduler::SlotGuard,
+        Instant,
+    ),
+    Response,
+> {
     let acquire_started = Instant::now();
     let task_id = task.map(|t| t.id.as_str());
     // Contention: a task without a hold of its own is blocked behind another
@@ -481,7 +591,11 @@ pub(crate) async fn acquire_dispatch(
             let _ = state.task_holds.enqueue(tid, model).await;
         }
     }
-    let (dispatch, guard) = match state.scheduler.acquire(model, task_id).await {
+    let (dispatch, guard) = match state
+        .scheduler
+        .acquire_excluding(model, task_id, exclude)
+        .await
+    {
         Ok(pair) => pair,
         Err(err) => {
             if let Some(tid) = task_id {
@@ -510,29 +624,21 @@ pub(crate) async fn acquire_dispatch(
     Ok((dispatch, guard, inference_started))
 }
 
-/// Build the POST to `backend_url(&dispatch.base_url, backend_path)` from the
-/// buffered request bytes and send it. Errors map to the backend_error path
-/// (502, slot released, usage appended). On success the record's status and
-/// outcome are set and the backend response is returned.
-/// Where a forwarded POST goes: the slot dispatch (base URL) plus the request
-/// path appended to it.
-pub(crate) struct BackendRoute<'a> {
-    pub dispatch: &'a crate::scheduler::Dispatch,
-    pub path: &'a str,
-}
-
-pub(crate) async fn send_backend_post(
+/// The pure send step (issue #2 failover): build the forward request from the
+/// buffered bytes and send it, with no record or slot side effects, so a
+/// caller can retry on another slot before any bookkeeping happens.
+/// `Ok(None)` means the URL or request could not be built; `Err` is a
+/// transport failure from `state.client`.
+pub(crate) async fn post_backend_raw(
     state: &AppState,
-    route: BackendRoute<'_>,
+    base_url: &str,
+    path: &str,
     raw: Bytes,
     headers: &HeaderMap,
     stream: bool,
-    record: &mut UsageRecord,
-    started: Instant,
-) -> Result<hyper::Response<hyper::body::Incoming>, Response> {
-    let forward_url = match backend_url(&route.dispatch.base_url, route.path) {
-        Some(url) => url,
-        None => return Err(backend_unreachable(state, record, route.dispatch, started).await),
+) -> Result<Option<hyper::Response<hyper::body::Incoming>>, ()> {
+    let Some(forward_url) = backend_url(base_url, path) else {
+        return Ok(None);
     };
     let forward_auth = state
         .config
@@ -542,12 +648,20 @@ pub(crate) async fn send_backend_post(
         .forward_auth;
     let req = match build_forward_request(&forward_url, &raw, headers, stream, forward_auth) {
         Ok(req) => req,
-        Err(_) => return Err(backend_unreachable(state, record, route.dispatch, started).await),
+        Err(_) => return Ok(None),
     };
-    let resp = match state.client.request(req).await {
-        Ok(resp) => resp,
-        Err(_) => return Err(backend_unreachable(state, record, route.dispatch, started).await),
-    };
+    match state.client.request(req).await {
+        Ok(resp) => Ok(Some(resp)),
+        Err(_) => Err(()),
+    }
+}
+
+/// Stamp a sent backend response into the usage record: the status code and
+/// the ok/backend_error outcome (spec 3.1).
+pub(crate) fn stamp_record(
+    record: &mut UsageRecord,
+    resp: &hyper::Response<hyper::body::Incoming>,
+) {
     let status = resp.status();
     record.status = Some(status.as_u16() as i64);
     record.outcome = Some(
@@ -558,7 +672,25 @@ pub(crate) async fn send_backend_post(
         }
         .to_string(),
     );
-    Ok(resp)
+}
+
+/// Rewrite the body's "model" field to the name the backend knows (spec 3.1):
+/// a hook runtime may serve the model under a different name. Returns the
+/// re-serialized bytes when a rewrite happened, None when the body already
+/// matches what the backend serves.
+pub(crate) fn rewrite_api_model(
+    body: &mut Value,
+    api_model: Option<&str>,
+    model: &str,
+) -> Option<Bytes> {
+    let api_model = api_model?;
+    if api_model == model {
+        return None;
+    }
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("model".to_string(), Value::String(api_model.to_string()));
+    }
+    Some(Bytes::from(serde_json::to_vec(body).unwrap_or_default()))
 }
 
 /// Response headers for a proxied reply: the backend's headers minus the
@@ -594,7 +726,7 @@ pub(crate) fn build_locaility_headers(
 
 /// The backend could not be reached or replied in an unusable way: record a
 /// 502, release the slot, and answer with the reference's backend_error body.
-async fn backend_unreachable(
+pub(crate) async fn backend_unreachable(
     state: &AppState,
     record: &mut UsageRecord,
     dispatch: &crate::scheduler::Dispatch,

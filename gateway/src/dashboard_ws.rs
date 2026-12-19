@@ -67,6 +67,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         },
         "slots": {"slots": state.scheduler.snapshot_slots()},
         "queue": state.scheduler.snapshot_queue(),
+        "nodes": state.node_health.snapshot(&state.scheduler.health_slot_pairs()),
         "holds": holds,
         "task_queue": task_queue,
         "usage": usage,

@@ -1,0 +1,378 @@
+// gateway/src/node_health.rs
+// Per-node health monitoring and failover (issue #2). A background loop
+// probes each configured remote node's /health endpoint every
+// gateway.node_health_interval_s seconds (0 or less disables polling). A
+// node that fails gateway.node_failure_threshold probes in a row is marked
+// down: the scheduler stops placing new work on its slots, and requests that
+// only fit there fail immediately with 503 node_unavailable instead of
+// queueing behind dead nodes. A mid-request transport failure marks the node
+// down immediately too (see the proxy failover path). The new Scheduler
+// methods that drive this live here so scheduler.rs stays focused on
+// placement; scheduler.rs itself is over the line cap.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::clock;
+use crate::config::{Config, NodeConfig};
+use crate::http_client::http_json_ca;
+use crate::node_auth::verify_worker_identity;
+use crate::node_transport::{coordinator_headers, validate_node_transport_url};
+use crate::scheduler::{epoch_now, slot_by_name, Scheduler, SlotState};
+
+/// One monitored node's health state. Starts healthy: a node only goes down
+/// after enough consecutive probe failures or a mid-request transport failure.
+#[derive(Debug, Clone, Default)]
+struct NodeEntry {
+    name: String,
+    url: String,
+    down: bool,
+    consecutive_failures: u32,
+    last_ok_at: Option<String>,
+    last_error: Option<String>,
+    last_checked_at: Option<String>,
+    down_since: Option<String>,
+}
+
+impl NodeEntry {
+    fn new(name: &str, url: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            url: url.to_string(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Current time as a UTC ISO 8601 string (second precision), the shape the
+/// dashboard and /admin/nodes show.
+fn now_iso() -> String {
+    clock::epoch_to_utc_iso(epoch_now() as i64)
+}
+
+/// The health monitor. Cheap to share: one Mutex over a small BTreeMap,
+/// never held across an await.
+#[derive(Default)]
+pub struct NodeHealth {
+    nodes: Mutex<BTreeMap<String, NodeEntry>>,
+}
+
+impl NodeHealth {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, NodeEntry>> {
+        self.nodes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Register a configured node so it shows up in snapshots before its
+    /// first probe completes. Existing entries keep their history.
+    pub fn ensure_node(&self, name: &str, url: &str) {
+        let mut nodes = self.lock();
+        nodes
+            .entry(name.to_string())
+            .or_insert_with(|| NodeEntry::new(name, url));
+    }
+
+    /// Drop entries for nodes that are no longer configured, so the
+    /// dashboard stays clean after a node is removed.
+    pub fn prune(&self, keep: &[String]) {
+        let mut nodes = self.lock();
+        nodes.retain(|name, _| keep.iter().any(|k| k == name));
+    }
+
+    /// Sync the monitor with the current config (issue #2): register every
+    /// configured remote node so it shows up right away, and drop entries
+    /// for nodes that are no longer configured. Called after /admin/reload
+    /// so /admin/nodes stays accurate even while polling is disabled.
+    pub fn sync_config(&self, nodes: &BTreeMap<String, NodeConfig>) {
+        let mut keep = Vec::new();
+        for (name, node) in nodes {
+            if name == "local" {
+                continue;
+            }
+            self.ensure_node(name, &node.url);
+            keep.push(name.clone());
+        }
+        self.prune(&keep);
+    }
+
+    /// True when the node is currently marked down (issue #2).
+    pub fn is_node_down(&self, name: &str) -> bool {
+        self.lock().get(name).is_some_and(|e| e.down)
+    }
+
+    /// Record a successful probe. Returns true on the down -> healthy
+    /// transition so the caller can re-enable the node's slots.
+    pub fn record_probe_ok(&self, name: &str) -> bool {
+        let mut nodes = self.lock();
+        let entry = nodes
+            .entry(name.to_string())
+            .or_insert_with(|| NodeEntry::new(name, ""));
+        let was_down = entry.down;
+        let now = now_iso();
+        entry.down = false;
+        entry.consecutive_failures = 0;
+        entry.last_ok_at = Some(now.clone());
+        entry.last_error = None;
+        entry.last_checked_at = Some(now);
+        entry.down_since = None;
+        was_down
+    }
+
+    /// Record a failed probe. The node goes down once it has failed at
+    /// least `threshold` probes in a row (threshold <= 0 means immediate).
+    /// Returns true on the healthy -> down transition.
+    pub fn record_probe_failure(&self, name: &str, reason: &str, threshold: u32) -> bool {
+        let mut nodes = self.lock();
+        let entry = nodes
+            .entry(name.to_string())
+            .or_insert_with(|| NodeEntry::new(name, ""));
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        entry.last_error = Some(reason.to_string());
+        let now = now_iso();
+        entry.last_checked_at = Some(now.clone());
+        let threshold_reached = entry.consecutive_failures >= threshold.max(1);
+        let just_down = threshold_reached && !entry.down;
+        if just_down {
+            entry.down = true;
+            entry.down_since = Some(now);
+        }
+        just_down
+    }
+
+    /// Mark a node down immediately, ignoring the probe threshold. Used by
+    /// the proxy when a request's transport fails mid-flight (issue #2):
+    /// the node just proved unreachable, so waiting for probes is pointless.
+    /// Returns true when the node was healthy before this call.
+    pub fn mark_node_down_now(&self, name: &str, reason: &str) -> bool {
+        let mut nodes = self.lock();
+        let entry = nodes
+            .entry(name.to_string())
+            .or_insert_with(|| NodeEntry::new(name, ""));
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        entry.last_error = Some(reason.to_string());
+        let now = now_iso();
+        entry.last_checked_at = Some(now.clone());
+        let just_down = !entry.down;
+        if just_down {
+            entry.down = true;
+            entry.down_since = Some(now);
+        }
+        just_down
+    }
+
+    /// The JSON entries for GET /admin/nodes and the dashboard snapshot.
+    /// `slots` is the (slot name, node name) list from the scheduler; each
+    /// node entry carries the slots that live on it.
+    pub fn snapshot(&self, slots: &[(String, String)]) -> Vec<Value> {
+        let nodes = self.lock();
+        let mut out = Vec::new();
+        for (name, entry) in nodes.iter() {
+            let mut node_slots: Vec<&str> = slots
+                .iter()
+                .filter(|(_, n)| n == name)
+                .map(|(s, _)| s.as_str())
+                .collect();
+            node_slots.sort_unstable();
+            let mut obj = serde_json::Map::new();
+            obj.insert("name".into(), json!(entry.name));
+            obj.insert("url".into(), json!(entry.url));
+            obj.insert(
+                "state".into(),
+                json!(if entry.down { "down" } else { "healthy" }),
+            );
+            obj.insert(
+                "consecutive_failures".into(),
+                json!(entry.consecutive_failures),
+            );
+            obj.insert("last_ok_at".into(), json!(entry.last_ok_at));
+            obj.insert("last_error".into(), json!(entry.last_error));
+            obj.insert("last_checked_at".into(), json!(entry.last_checked_at));
+            obj.insert("down_since".into(), json!(entry.down_since));
+            obj.insert("slots".into(), json!(node_slots));
+            out.push(Value::Object(obj));
+        }
+        out
+    }
+}
+
+/// One health probe: GET `<node url>/health` with the same transport rules
+/// as every other coordinator request (issue #5 URL validation, bearer +
+/// HMAC signing via `coordinator_headers`, private-CA bundle, and the
+/// worker identity echo from issue #4). Ok(()) when the node answered 200
+/// with a matching identity; Err with the reason otherwise.
+pub async fn probe_once(name: &str, node: &NodeConfig, timeout_s: f64) -> Result<(), String> {
+    validate_node_transport_url(&node.url, node.allow_plaintext)?;
+    let url = format!("{}/health", node.url.trim_end_matches('/'));
+    let hdrs = coordinator_headers(
+        &node.token_env,
+        node.signing_key_env.as_deref(),
+        "GET",
+        &url,
+        &[],
+    );
+    let (status, body) = http_json_ca(
+        "GET",
+        &url,
+        &hdrs,
+        Vec::new(),
+        timeout_s,
+        node.ca_cert.as_deref(),
+    )
+    .await?;
+    if status != 200 {
+        return Err(format!("health endpoint returned HTTP {status}"));
+    }
+    let body_id = body.get("node_id").and_then(Value::as_str);
+    verify_worker_identity(node.node_id.as_deref(), None, body_id, name)?;
+    Ok(())
+}
+
+/// Spawn the background health loop and return its join handle; the caller
+/// aborts it on shutdown. The config is re-read every cycle so /admin/reload
+/// changes (interval, threshold, node list) take effect without a restart.
+/// Remote nodes only: the implicit "local" node is never probed.
+pub fn spawn(
+    cfg: Arc<RwLock<Config>>,
+    scheduler: Scheduler,
+    health: Arc<NodeHealth>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let (interval_s, timeout_s, threshold) = {
+                let cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
+                (
+                    cfg.gateway.node_health_interval_s,
+                    cfg.gateway.node_health_timeout_s,
+                    cfg.gateway.node_failure_threshold,
+                )
+            };
+            if interval_s > 0.0 {
+                let nodes: Vec<(String, NodeConfig)> = {
+                    let cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
+                    cfg.nodes
+                        .iter()
+                        .filter(|(name, _)| name.as_str() != "local")
+                        .map(|(name, node)| (name.clone(), node.clone()))
+                        .collect()
+                };
+                for (name, node) in &nodes {
+                    health.ensure_node(name, &node.url);
+                }
+                for (name, node) in &nodes {
+                    match probe_once(name, node, timeout_s).await {
+                        Ok(()) => {
+                            if health.record_probe_ok(name) {
+                                scheduler.mark_node_up(name);
+                                eprintln!("locaility-gateway: node '{name}' recovered (healthy)");
+                            }
+                        }
+                        Err(reason) => {
+                            if health.record_probe_failure(name, &reason, threshold) {
+                                scheduler.mark_node_down(name);
+                                eprintln!(
+                                    "locaility-gateway: node '{name}' marked down ({reason})"
+                                );
+                            }
+                        }
+                    }
+                }
+                let keep: Vec<String> = nodes.iter().map(|(n, _)| n.clone()).collect();
+                health.prune(&keep);
+            }
+            // Polling disabled (interval <= 0): idle instead of busy-spinning;
+            // /admin/reload can turn polling back on.
+            let sleep_s = if interval_s > 0.0 { interval_s } else { 30.0 };
+            tokio::time::sleep(Duration::from_secs_f64(sleep_s.max(0.25))).await;
+        }
+    })
+}
+
+// -- scheduler failover methods (issue #2) ---------------------------------
+// These live here, not in scheduler.rs, which is already over the line cap.
+
+impl Scheduler {
+    /// The node a slot belongs to; "local" when the slot has no node.
+    pub fn slot_node(&self, slot_name: &str) -> String {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        slot_by_name(&st, slot_name)
+            .map(|idx| st.slots[idx].node.clone())
+            .unwrap_or_else(|| "local".to_string())
+    }
+
+    /// Mark a node down: no slot on it receives new work, and every idle
+    /// slot on it is emptied so a recovered node reloads clean and a healthy
+    /// sibling can take over. Slots with in-flight requests keep serving
+    /// until those requests finish; release() empties them then. Task holds
+    /// (held_by) survive: the claim outlives the node.
+    pub fn mark_node_down(&self, node: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.down_nodes.insert(node.to_string());
+        for slot in &mut st.slots {
+            if slot.node != node || slot.in_flight > 0 || slot.state == SlotState::Empty {
+                continue;
+            }
+            slot.state = SlotState::Empty;
+            slot.model = None;
+            slot.api_model = None;
+            slot.base_url = None;
+            slot.loaded_at = None;
+        }
+        drop(st);
+        self.inner.notify.notify_waiters();
+    }
+
+    /// Mark a node healthy again after probes succeed: its slots become
+    /// placeable once more (they are empty, so they reload on demand).
+    pub fn mark_node_up(&self, node: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = st.down_nodes.remove(node);
+        drop(st);
+        if changed {
+            self.inner.notify.notify_waiters();
+        }
+    }
+
+    /// Invalidate one slot after a transport failure (issue #2). With no
+    /// in-flight work the slot goes Empty immediately; with in-flight work
+    /// it waits in Error until the last request releases, then release()
+    /// empties it. The model is cleared either way so a healthy sibling can
+    /// reload it. The task hold (held_by) is kept: invalidating a slot never
+    /// releases its claim.
+    pub fn invalidate_slot(&self, slot_name: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(idx) = slot_by_name(&st, slot_name) else {
+            return;
+        };
+        let slot = &mut st.slots[idx];
+        if slot.in_flight == 0 {
+            slot.state = SlotState::Empty;
+            slot.model = None;
+            slot.api_model = None;
+            slot.base_url = None;
+            slot.loaded_at = None;
+        } else {
+            slot.state = SlotState::Error;
+        }
+        drop(st);
+        self.inner.notify.notify_waiters();
+    }
+
+    /// (slot name, node name) pairs for the health snapshot.
+    pub fn health_slot_pairs(&self) -> Vec<(String, String)> {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.slots
+            .iter()
+            .map(|s| (s.name.clone(), s.node.clone()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "node_health_tests.rs"]
+mod tests;

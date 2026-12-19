@@ -31,13 +31,13 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
-    from . import live, protocols, secrets, selector
+    from . import live, node_health, protocols, secrets, selector
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
-    import live, protocols, secrets, selector  # type: ignore
+    import live, node_health, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.20"
+VERSION = "0.6.21"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -60,6 +60,12 @@ GATEWAY_DEFAULTS = {
     "task_heartbeat_expiry_s": 120,
     "task_queue_reconnect_grace_s": 300,
     "max_fix_rounds": 5,
+    # Node health and failover (issue #2): probe interval, probe timeout,
+    # and consecutive failures before a node is marked down, matching the
+    # node_health_* / node_failure_threshold keys in gateway/src/config.rs.
+    "node_health_interval_s": 5.0,
+    "node_health_timeout_s": 3.0,
+    "node_failure_threshold": 2,
 }
 
 
@@ -108,6 +114,25 @@ class UnknownModel(GatewayError):
 class TooLarge(GatewayError):
     status = 413
     code = "model_too_large"
+
+
+class NodeUnavailable(GatewayError):
+    """A model fits only on nodes already marked down (issue #2). The
+    request would only queue behind dead nodes until the timeout, so it
+    fails immediately. Like the Rust gateway's node_unavailable error, the
+    type is "server_error" rather than the base "gateway"."""
+
+    status = 503
+    code = "node_unavailable"
+
+    def body(self):
+        return {
+            "error": {
+                "message": self.message,
+                "type": "server_error",
+                "code": self.code,
+            }
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +399,7 @@ def _parse_task_headers(headers):
     )
 
 
-class Scheduler:
+class Scheduler(node_health.SchedulerFailover):
     """Slot states and per-model FIFO queues guarded by one Condition."""
 
     def __init__(self, cfg, controller, usage):
@@ -382,6 +407,9 @@ class Scheduler:
         self.controller = controller
         self.usage = usage
         self.task_holds = None  # TaskHolds instance, wired by the server (issue #16)
+        # Nodes marked down by the health monitor or a mid-request transport
+        # failure (issue #2). No slot on a down node may receive a request.
+        self.down_nodes = set()
         self.cond = threading.Condition()
         self.slots = collections.OrderedDict()
         for slot_cfg in cfg.get("slots", []):
@@ -427,10 +455,11 @@ class Scheduler:
     def _fits(self, slot, model):
         return slot["memory_gib"] >= self._model_mem(model) and self._allowed_by_pin(slot, model)
 
-    def _ready_slots(self, model):
+    def _ready_slots(self, model, exclude=()):
         return [
             slot for slot in self.slots.values()
             if slot["model"] == model and slot["state"] == "ready"
+            and self._placeable(slot, exclude)
         ]
 
     def _loading_slots(self, model):
@@ -440,8 +469,12 @@ class Scheduler:
         ]
 
     def _ready_slot(self, model):
-        slots = self._ready_slots(model)
-        return slots[0] if slots else None
+        # Unfiltered like the Rust ready_slot: admin views and the placement
+        # wait check see every ready replica, healthy or not.
+        for slot in self.slots.values():
+            if slot["model"] == model and slot["state"] == "ready":
+                return slot
+        return None
 
     def _loading_slot(self, model):
         slots = self._loading_slots(model)
@@ -460,12 +493,14 @@ class Scheduler:
         until the hold ends (issue #16)."""
         return slot["held_by_task"] is None or slot["held_by_task"] == task_id
 
-    def _pick_slot(self, model, task=None):
+    def _pick_slot(self, model, task=None, exclude=()):
         """Smallest empty fitting slot, else least-recently-used evictable.
-        Slots claimed by another task are never candidates (issue #16)."""
+        Slots claimed by another task are never candidates (issue #16), and
+        slots on down nodes or explicitly excluded are invisible (issue #2)."""
         task_id = task.id if task is not None else None
         fits = [slot for slot in self.slots.values()
-                if self._fits(slot, model) and self._free_for(slot, task_id)]
+                if self._fits(slot, model) and self._free_for(slot, task_id)
+                and self._placeable(slot, exclude)]
         empty = [slot for slot in fits if slot["state"] == "empty"]
         if empty:
             return min(empty, key=lambda slot: slot["memory_gib"])
@@ -518,9 +553,10 @@ class Scheduler:
         while queue:
             queue.popleft().error = error
 
-    def _try_dispatch(self, ticket, queue):
+    def _try_dispatch(self, ticket, queue, exclude=()):
         """Return (slot_name, base_url, queue_ms) or None. Caller holds lock.
-        Slots claimed by another task are skipped (issue #16)."""
+        Slots claimed by another task are skipped (issue #16), and slots on
+        down nodes or explicitly excluded are invisible (issue #2)."""
         model = ticket.model
         ready_free = [
             slot for slot in self.slots.values()
@@ -529,6 +565,7 @@ class Scheduler:
                 and slot["state"] == "ready"
                 and slot["in_flight"] < slot["max_concurrency"]
                 and self._free_for(slot, ticket.task_id())
+                and self._placeable(slot, exclude)
             )
         ]
         if not ready_free:
@@ -542,20 +579,21 @@ class Scheduler:
         queue_ms = int((time.monotonic() - ticket.arrival) * 1000)
         return (slot["name"], slot["base_url"], queue_ms)
 
-    def _try_place(self, head_ticket):
+    def _try_place(self, head_ticket, exclude=()):
         """Start a load for the head ticket's model if a slot is available.
         Slots claimed by another task are invisible here (issue #16), so a
-        second fitting slot can serve a second task in parallel."""
+        second fitting slot can serve a second task in parallel, and slots
+        on down nodes or explicitly excluded are invisible too (issue #2)."""
         model = head_ticket.model
         task_id = head_ticket.task_id()
-        ready = [s for s in self._ready_slots(model)
+        ready = [s for s in self._ready_slots(model, exclude)
                  if self._free_for(s, task_id)]
         loading = [s for s in self._loading_slots(model)
                    if self._free_for(s, task_id)]
         if not ready:
             if loading:
                 return False  # a load for this model is already running
-            slot = self._pick_slot(model, head_ticket.task)
+            slot = self._pick_slot(model, head_ticket.task, exclude)
         else:
             # Opt-in scale-out: only expand into an empty slot when all ready
             # replicas are saturated and total replicas < max_replicas.
@@ -567,6 +605,7 @@ class Scheduler:
                 s for s in self.slots.values()
                 if s["state"] == "empty" and self._fits(s, model)
                 and self._free_for(s, head_ticket.task_id())
+                and self._placeable(s, exclude)
             ]
             if not empty:
                 return False
@@ -642,20 +681,38 @@ class Scheduler:
 
     # -- public API ---------------------------------------------------------
 
-    def acquire(self, model, timeout, task=None):
+    def acquire(self, model, timeout, task=None, exclude=()):
         """Queue for model; returns (slot_name, base_url, queue_ms).
 
         `task` is the TaskRequest the client declared with its
         X-LOCAILITY-Task* headers (issue #16): dispatching binds a persistent
         hold on the slot for the task, and while the task waits for capacity
         it is recorded in the persistent task queue, dequeued when it
-        dispatches or times out."""
+        dispatches or times out. `exclude` skips the named slots while
+        placing (failover retry: the failed slot of a dead node stays out of
+        the way while a healthy sibling is looked for, issue #2).
+
+        When every slot that fits the model sits on a node already marked
+        down (issue #2), the call fails immediately with 503
+        node_unavailable instead of waiting out the queue timeout: the
+        request would only time out behind dead nodes."""
         if model not in self.cfg["models"]:
             raise UnknownModel("unknown model %r" % model)
         mem = self._model_mem(model)
-        if not any(self._fits(slot, model) for slot in self.slots.values()):
+        with self.cond:
+            # Fit check against the configured slots, split by health: a
+            # model that fits only on down nodes (or only on excluded slots
+            # that sit on down nodes) fails fast with node_unavailable
+            # instead of queueing behind dead nodes (issue #2).
+            any_fit, down_fit_nodes = self._fits_anywhere(model, exclude)
+        if not any_fit:
             raise TooLarge(
                 "model %r needs %.1f GiB; no matching slot fits" % (model, mem)
+            )
+        if down_fit_nodes:
+            raise NodeUnavailable(
+                "model %r fits only on down node(s): %s"
+                % (model, ", ".join(down_fit_nodes))
             )
         max_queue = int(self.cfg["gateway"]["max_queue"])
         ticket = Ticket(model, task)
@@ -674,10 +731,10 @@ class Scheduler:
                     if ticket.error is not None:
                         raise ticket.error
                     if queue and queue[0] is ticket:
-                        dispatched = self._try_dispatch(ticket, queue)
+                        dispatched = self._try_dispatch(ticket, queue, exclude)
                         if dispatched is not None:
                             break
-                        self._try_place(ticket)
+                        self._try_place(ticket, exclude)
                     # Blocked on capacity: record the task in the persistent
                     # queue. Re-recording is idempotent and refreshes
                     # last_seen, so an actively waiting task is not pruned
@@ -746,6 +803,18 @@ class Scheduler:
                 return None
             slot["in_flight"] = max(0, slot["in_flight"] - 1)
             model = slot["model"]
+            node_down = slot.get("node", "local") in self.down_nodes
+            # Slots invalidated while requests were in flight (node died
+            # mid-request, issue #2) wait in error until the last request
+            # finishes; ready slots on down nodes likewise go empty here, so
+            # a recovered node reloads clean and a healthy sibling can take
+            # over. Task holds (held_by_task) survive either way.
+            if slot["in_flight"] == 0 and (
+                slot["state"] == "error" or node_down
+            ):
+                slot["state"] = "empty"
+                slot["model"] = None
+                slot["base_url"] = None
             if model is not None:
                 self.model_in_flight[model] = max(
                     0, self.model_in_flight.get(model, 0) - 1
@@ -1062,6 +1131,8 @@ th{background:#1c1c1c}h2{margin:1.2rem 0 .2rem}</style></head>
 <table id="holds"><thead><tr><th>task</th><th>slot</th><th>model</th><th>rounds</th><th>steps</th><th>age_s</th></tr></thead><tbody></tbody></table>
 <h3>Queued tasks</h3>
 <table id="taskq"><thead><tr><th>task</th><th>model</th><th>wait_s</th></tr></thead><tbody></tbody></table>
+<h2>Nodes</h2>
+<table id="nodes"><thead><tr><th>node</th><th>state</th><th>url</th><th>slots</th><th>failures</th><th>last error</th></tr></thead><tbody></tbody></table>
 <pre id="out">Loading...</pre>
 <script>
 function esc(v){return String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
@@ -1072,10 +1143,12 @@ function fill(id,rows,cols){
 }
 async function tick(){
   try{
-    const [h,s,q,u]=await Promise.all(["/health","/admin/slots","/admin/queue","/admin/usage"].map(p=>fetch(p).then(r=>r.json())));
+    const [h,s,q,u,n]=await Promise.all(["/health","/admin/slots","/admin/queue","/admin/usage","/admin/nodes"].map(p=>fetch(p).then(r=>r.json())));
     fill("holds",q.holds||[],["task","slot","model","rounds",function(r){return (r.steps_done==null?"?":r.steps_done)+"/"+(r.steps_declared==null?"?":r.steps_declared);},function(r){return Math.round(r.age_s||0);}]);
     fill("taskq",q.task_queue||[],["task","model",function(r){return Math.round(r.wait_s||0);}]);
-    document.getElementById("out").textContent=JSON.stringify({health:h,slots:s,queue:q,usage:u},null,2);
+    // Node health (issue #2): per-node state and the slots that live on each.
+    fill("nodes",(n.nodes&&n.nodes.length)?n.nodes:[{name:"no remote nodes configured"}],["name","state","url",function(r){return (r.slots||[]).join(",");},"consecutive_failures",function(r){return r.last_error||"";}]);
+    document.getElementById("out").textContent=JSON.stringify({health:h,slots:s,queue:q,usage:u,nodes:n.nodes||[]},null,2);
   }catch(e){document.getElementById("out").textContent=String(e);}
 }
 tick(); setInterval(tick, 2000);
@@ -1259,6 +1332,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif path == "/admin/slots":
                 if self._admin_authorized():
                     self._send_json(200, {"slots": self.server.scheduler.snapshot_slots()})
+            elif path == "/admin/nodes":
+                if self._admin_authorized():
+                    self._send_json(200, {"nodes": self.server.node_health.snapshot(
+                        self.server.scheduler.health_slot_pairs())})
             elif path == "/admin/live":
                 self._admin_live()
             elif path == "/admin/queue":
@@ -1449,7 +1526,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "backend at %s could not be reached" % base_url
             ) from None
         finally:
-            self.server.scheduler.release(slot_name, task=task_req)
+            # Release the slot that actually served the request: a failover
+            # retry (issue #2) rewrites record["slot"] to the sibling slot,
+            # and the failed slot was already released without a task-hold
+            # finalize inside fail_send. release(None) is a safe no-op for
+            # paths that cleared the slot after recording a failed attempt.
+            self.server.scheduler.release(record["slot"], task=task_req)
 
     def _forward(self, raw, body, path, base_url, stream, record, started,
                  redacted_count=0, task_req=None):
@@ -1461,10 +1543,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
         # request, so failed sends leave nothing behind.
         tracked = self._live_enabled()
         live_prompt = raw if tracked else None
-        parsed = urllib.parse.urlsplit(base_url)
-        conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" \
-            else http.client.HTTPConnection
-        conn = conn_cls(parsed.hostname, parsed.port, timeout=FORWARD_TIMEOUT_S)
         headers = {
             "Content-Type": self.headers.get("Content-Type", "application/json"),
             "Accept": "text/event-stream" if stream else "*/*",
@@ -1474,9 +1552,43 @@ class GatewayHandler(BaseHTTPRequestHandler):
             auth = self.headers.get("Authorization")
             if auth:
                 headers["Authorization"] = auth
-        conn.request("POST", path, body=raw, headers=headers)
-        resp = conn.getresponse()
+        # Issue #2: a transport failure from a configured remote node marks
+        # the node down and retries the request once on a healthy sibling;
+        # the local backend keeps the plain 502 behavior (re-raised OSError,
+        # recorded by the caller) so single-machine setups are unchanged.
         live_req_id = None
+        failed_slot = None
+        conn = None
+        try:
+            try:
+                conn, resp = node_health.attempt_backend(
+                    base_url, path, raw, headers, stream)
+            except OSError:
+                failed_slot = record["slot"]
+                if not node_health.failover_applies(self.server, failed_slot):
+                    raise
+                # Issue #2: one retry on a healthy sibling; the failed
+                # attempt gets its own 502 row and its slot is cleaned up
+                # inside failover_resend, and a retry failure takes the
+                # plain 502 path (no cascade, no node marking).
+                conn, resp, base_url, raw = node_health.failover_resend(
+                    self.server, record, task_req, record["model"], body,
+                    raw, headers, base_url, path, stream, failed_slot,
+                    started)
+        except OSError:
+            # Live view (issue #17): drop the slot entry if this request was
+            # tracked but never finalized (backend_unreachable cleanup; a
+            # no-op when tracking had not started or already finished).
+            if conn is not None:
+                conn.close()
+            self.server.live.remove_slot(record["slot"], request_id=live_req_id)
+            record["status"] = 502
+            record["outcome"] = "backend_error"
+            record["latency_ms"] = int((time.monotonic() - started) * 1000)
+            self.server.usage.append(record)
+            raise LoadFailed(
+                "backend at %s could not be reached" % base_url
+            ) from None
         if live_prompt is not None:
             live_req_id = self._start_live_tracking(
                 record["slot"], record["model"], task_req, live_prompt
@@ -1491,6 +1603,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.send_header("X-LOCAILITY-Model", record["model"])
             self.send_header("X-LOCAILITY-Slot", record["slot"])
             self.send_header("X-LOCAILITY-Queue-Ms", str(record["queue_ms"]))
+            # Issue #2: a request that failed over to a sibling slot after
+            # its first node died shows the client which slot served it.
+            if failed_slot is not None:
+                for name, value in node_health.failover_headers(
+                        failed_slot, record["slot"]).items():
+                    self.send_header(name, value)
             if redacted_count > 0:
                 self.send_header("X-LOCAILITY-Secrets-Redacted", str(redacted_count))
             if stream:
@@ -1498,23 +1616,42 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
             self.end_headers()
             if stream:
+                dropped = False
                 try:
-                    self._stream_response(resp, record, started,
-                                          record["slot"] if tracked else None)
+                    dropped = self._stream_response(resp, record, started,
+                                                    record["slot"] if tracked else None)
                 finally:
                     # Live view (issue #17): the stream is over; mark it done
                     # (with frozen elapsed/rate) before releasing the slot.
                     if tracked:
                         self._end_live(record["slot"], request_id=live_req_id)
-                self._finish_usage(record, started)
+                if not dropped:
+                    self._finish_usage(record, started)
             else:
                 try:
                     payload = resp.read()
                 except OSError:
+                    # Issue #2: the connection died after the headers went
+                    # out, so no retry is possible. A configured remote node
+                    # is marked down and its slot invalidated with the
+                    # failure recorded under the status stamped at header
+                    # time; the local backend keeps the reference's error
+                    # propagation (the caller records the 502 and answers
+                    # LoadFailed).
+                    dropped = node_health.mid_stream_failure(
+                        self.server, record, started, record["slot"])
                     # Live view (issue #17): the reply never landed; drop the
                     # slot entry if it still belongs to this request.
                     if tracked:
                         self.server.live.remove_slot(record["slot"], request_id=live_req_id)
+                    if dropped:
+                        # The record is already appended and the caller's
+                        # finally releases the slot; answer LoadFailed so the
+                        # client still gets an error body (a second status
+                        # line, which do_POST tolerates post-header).
+                        raise LoadFailed(
+                            "backend at %s could not be reached" % base_url
+                        ) from None
                     raise
                 self._absorb_usage(payload, record)
                 # Log before the client sees the reply: it may query
@@ -1609,9 +1746,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
             # request, so failed sends leave nothing behind.
             tracked = self._live_enabled()
             live_prompt = raw if tracked else None
-            parsed = urllib.parse.urlsplit(base_url)
-            conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-            conn = conn_cls(parsed.hostname, parsed.port, timeout=FORWARD_TIMEOUT_S)
             headers = {
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream" if stream else "*/*",
@@ -1621,11 +1755,44 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 auth = self.headers.get("Authorization")
                 if auth:
                     headers["Authorization"] = auth
+            # Issue #2: a transport failure from a configured remote node
+            # marks the node down and retries the request once on a healthy
+            # sibling; the local backend keeps the plain 502 behavior so
+            # single-machine setups are unchanged.
             live_req_id = None
-            conn.request("POST", "/v1/chat/completions", body=raw, headers=headers)
-            resp = conn.getresponse()
+            failed_slot = None
+            try:
+                try:
+                    conn, resp = node_health.attempt_backend(
+                        base_url, "/v1/chat/completions", raw, headers, stream)
+                except OSError:
+                    failed_slot = record["slot"]
+                    if not node_health.failover_applies(self.server, failed_slot):
+                        raise
+                    conn, resp, base_url, raw = node_health.failover_resend(
+                        self.server, record, task_req, model, fwd_body, raw,
+                        headers, base_url, "/v1/chat/completions", stream,
+                        failed_slot, inference_started)
+            except OSError:
+                # Live view (issue #17): the reply never landed; drop the
+                # slot entry if tracking had started (backend_unreachable
+                # cleanup; a no-op when tracking had not started).
+                if tracked:
+                    self.server.live.remove_slot(record["slot"], request_id=live_req_id)
+                record["status"] = 502
+                record["outcome"] = "backend_error"
+                record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
+                self.server.usage.append(record)
+                raise LoadFailed(
+                    "backend at %s could not be reached" % base_url) from None
             if live_prompt is not None:
-                live_req_id = self._start_live_tracking(slot_name, model, task_req, live_prompt)
+                live_req_id = self._start_live_tracking(record["slot"], model, task_req, live_prompt)
+            # After a failover retry (issue #2) the serving slot is the
+            # retry's slot; the header, live-view, and queue-time code below
+            # all use it. release(record["slot"]) in the finally likewise
+            # releases the slot that actually served the request.
+            slot_name = record["slot"]
+            queue_ms = record["queue_ms"]
             try:
                 record["status"] = resp.status
                 record["outcome"] = "ok" if resp.status < 400 else "backend_error"
@@ -1651,18 +1818,44 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self.send_header("X-LOCAILITY-Model", model)
                     self.send_header("X-LOCAILITY-Slot", slot_name)
                     self.send_header("X-LOCAILITY-Queue-Ms", str(queue_ms))
+                    # Issue #2: a request that failed over to a sibling slot
+                    # after its first node died shows the client which slot
+                    # served it.
+                    if failed_slot is not None:
+                        for name, value in node_health.failover_headers(
+                                failed_slot, slot_name).items():
+                            self.send_header(name, value)
                     if redacted_count > 0:
                         self.send_header("X-LOCAILITY-Secrets-Redacted", str(redacted_count))
                     self.send_header("Connection", "close")
                     self.close_connection = True
                     self.end_headers()
                     tokens_folded = 0
+                    # Issue #2: set when a remote node drops the stream
+                    # mid-response; the frame loop stops early and reports the
+                    # failure on the stream instead of appending usage again.
+                    stream_dropped = False
 
                     def _lines():
-                        nonlocal tokens_folded
+                        nonlocal tokens_folded, stream_dropped
                         buf = b""
                         while True:
-                            chunk = resp.read1(65536)
+                            try:
+                                chunk = resp.read1(65536)
+                            except OSError:
+                                # Issue #2: the backend died mid-stream. A slot
+                                # on a configured remote node records the
+                                # failure (with the status stamped when the
+                                # headers arrived) and stops the generator so
+                                # the frame loop reports it on the stream; a
+                                # local slot re-raises for the reference's raw
+                                # error passthrough.
+                                if not node_health.mid_stream_failure(
+                                        self.server, record, inference_started,
+                                        record["slot"]):
+                                    raise
+                                stream_dropped = True
+                                return
                             if not chunk:
                                 break
                             buf += chunk
@@ -1689,6 +1882,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     )
                     try:
                         for frame in gen:
+                            # Issue #2: a remote node dropped the stream;
+                            # stop before writing the buffered translated
+                            # frames (including the done frame) so the failure
+                            # is the last thing on the stream.
+                            if stream_dropped:
+                                break
                             self.wfile.write(frame)
                             self.wfile.flush()
                     finally:
@@ -1696,9 +1895,42 @@ class GatewayHandler(BaseHTTPRequestHandler):
                         # before releasing the slot.
                         if tracked:
                             self._end_live(slot_name, request_id=live_req_id)
-                    self._finish_usage(record, inference_started)
+                    if stream_dropped:
+                        # Issue #2: the failure is already recorded
+                        # (mid_stream_failure appended the usage row); tell
+                        # the client on the stream itself and skip the second
+                        # usage append.
+                        message = "node '%s' dropped mid-stream while serving '%s'" % (
+                            self.server.scheduler.slot_node(record["slot"]),
+                            record["model"])
+                        try:
+                            self.wfile.write(
+                                node_health.stream_error_event(message).encode("utf-8"))
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError):
+                            self.close_connection = True
+                    else:
+                        self._finish_usage(record, inference_started)
                 else:
-                    payload = resp.read()
+                    # Issue #2: the client holds no bytes of a failed body
+                    # yet, so a connection that dies mid-response retries once
+                    # on a healthy sibling (parity with Rust's
+                    # collect_or_failover). A send that already failed over
+                    # does not cascade (allow_failover=False), and the local
+                    # node never fails over; those keep the plain 502 path in
+                    # the outer handler. The retry's response status rides the
+                    # record (stamped inside failover_resend), and the reply
+                    # is parsed and sent like a first-try 200 either way.
+                    payload, collect_failed = node_health.collect_or_failover(
+                        self.server, resp, record, task_req, model, fwd_body,
+                        raw, headers, base_url, "/v1/chat/completions",
+                        inference_started, failed_slot is None)
+                    if collect_failed is not None:
+                        # The record points at the retry slot now: refresh the
+                        # serving-slot locals so the headers below and the
+                        # finally's release land on the slot that served.
+                        slot_name = record["slot"]
+                        queue_ms = record["queue_ms"]
                     self._absorb_usage(payload, record)
                     parsed_resp = json.loads(payload.decode("utf-8"))
                     translated = (
@@ -1719,6 +1951,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self.send_header("X-LOCAILITY-Model", model)
                     self.send_header("X-LOCAILITY-Slot", slot_name)
                     self.send_header("X-LOCAILITY-Queue-Ms", str(queue_ms))
+                    # Issue #2: a request that failed over to a sibling slot
+                    # after its node died shows the client which slot served
+                    # it (pre-header send or mid-response collect; at most one
+                    # applies, since a collect never cascades).
+                    if collect_failed is not None or failed_slot is not None:
+                        for name, value in node_health.failover_headers(
+                                collect_failed if collect_failed is not None
+                                else failed_slot, slot_name).items():
+                            self.send_header(name, value)
                     if redacted_count > 0:
                         self.send_header("X-LOCAILITY-Secrets-Redacted", str(redacted_count))
                     self.end_headers()
@@ -1729,27 +1970,56 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except OSError:
             # Live view (issue #17): the reply never landed; drop the slot
             # entry if it still belongs to this request.
+            # record["slot"] is the serving slot after any failover (and None
+            # when a retry send already released and cleared it), so the live
+            # cleanup and the release below never touch a stale slot.
             if tracked:
-                self.server.live.remove_slot(slot_name, request_id=live_req_id)
+                self.server.live.remove_slot(record["slot"], request_id=live_req_id)
             record["status"] = 502
             record["outcome"] = "backend_error"
             record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
             self.server.usage.append(record)
             raise LoadFailed("backend at %s could not be reached" % base_url) from None
         finally:
-            self.server.scheduler.release(slot_name, task=task_req)
+            self.server.scheduler.release(record["slot"], task=task_req)
 
     def _finish_usage(self, record, started):
         record["latency_ms"] = int((time.monotonic() - started) * 1000)
         self.server.usage.append_record(record)
 
     def _stream_response(self, resp, record, started, live_slot=None):
-        """Pass SSE bytes through as they arrive, watching for usage chunks."""
+        """Pass SSE bytes through as they arrive, watching for usage chunks.
+        Returns True when a mid-stream backend failure (issue #2) was
+        finalized here: the usage record is already appended with the status
+        stamped at header time and an SSE error event told the client, so
+        the caller skips its own usage append. A local failure re-raises so
+        the caller keeps the reference's raw error passthrough."""
         buf = b""
         tracker = self.server.live if live_slot else None
         tokens_folded = 0
         while True:
-            chunk = resp.read1(65536)
+            try:
+                chunk = resp.read1(65536)
+            except OSError:
+                # Issue #2: the backend died mid-stream. A slot on a
+                # configured remote node is finalized here (record appended,
+                # node marked down, slot invalidated) and the client gets an
+                # SSE error event before the stream closes cleanly; the slot
+                # release and task-hold finalize belong to the caller's
+                # finally. A local failure re-raises.
+                if not node_health.mid_stream_failure(
+                        self.server, record, started, record["slot"]):
+                    raise
+                message = "node '%s' dropped mid-stream while serving '%s'" % (
+                    self.server.scheduler.slot_node(record["slot"]),
+                    record["model"])
+                try:
+                    self.wfile.write(
+                        node_health.stream_error_event(message).encode("utf-8"))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+                return True
             if not chunk:
                 break
             try:
@@ -1757,7 +2027,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
-                return  # client went away; backend connection closes in finally
+                return False  # client went away; backend connection closes in finally
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
@@ -1769,6 +2039,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     tokens_folded = tracker.fold_chunk(
                         live_slot, line, record.get("completion_tokens"), tokens_folded
                     )
+        return False
 
     def _scan_usage_line(self, line, record, started):
         line = line.strip()
@@ -1914,6 +2185,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "health": health,
             "slots": {"slots": self.server.scheduler.snapshot_slots()},
             "queue": self.server.scheduler.snapshot_queue(),
+            # Node health (issue #2): per-node probe state and the slots that
+            # live on each, so the dashboard Nodes card updates live.
+            "nodes": self.server.node_health.snapshot(
+                self.server.scheduler.health_slot_pairs()),
             "usage": self.server.usage.report(None, "model"),
             # Reserve preset and the app-guard assessment (issue #22). The
             # assessment quantizes app memory to whole GiB, so it only changes
@@ -1991,6 +2266,10 @@ class GatewayServer(ThreadingHTTPServer):
         self.usage = usage
         self.task_holds = None  # TaskHolds instance, wired by main() (issue #16)
         self.live = live.LiveTracker()  # live-view tracker (issue #17)
+        # Node health monitor (issue #2): per-node probe state and the
+        # /admin/nodes + dashboard snapshot source. The background probe loop
+        # (node_health.NodeHealthLoop) is started by main() and wired here.
+        self.node_health = node_health.NodeHealth()
         dash = cfg.get("dashboard") if isinstance(cfg, dict) else None
         if isinstance(dash, dict) and dash.get("live_max_lines") is not None:
             self.live.set_max_lines(dash.get("live_max_lines"))
@@ -2010,14 +2289,21 @@ class GatewayServer(ThreadingHTTPServer):
             old_models = dict(self.cfg["models"])
             self.cfg["models"].clear()
             self.cfg["models"].update(new["models"])
-            for gkey in ("secret_guard", "idle_timeout_s", "idle_check_interval_s"):
+            for gkey in ("secret_guard", "idle_timeout_s", "idle_check_interval_s",
+                         "node_health_interval_s", "node_health_timeout_s",
+                         "node_failure_threshold"):
                 if gkey in new.get("gateway", {}):
                     self.cfg["gateway"][gkey] = new["gateway"][gkey]
-            for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard"):
+            for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard", "nodes"):
                 if key in new:
                     self.cfg[key] = new[key]
             sched.controller.reset()
             sched.cond.notify_all()
+        # Node health (issue #2): register nodes added by the reload and drop
+        # entries for removed ones, so /admin/nodes is accurate right away
+        # even with polling disabled. Mirrors admin::reload in the Rust
+        # gateway.
+        self.node_health.sync_config(self.cfg)
         old_slots = [(s["name"], float(s.get("memory_gib") or 0)) for s in self.cfg.get("slots", [])]
         new_slots = [(s["name"], float(s.get("memory_gib") or 0)) for s in new.get("slots", [])]
         return {
@@ -2111,6 +2397,15 @@ def main(argv=None):
     reaper = TaskReaper(scheduler, holds, gw_cfg.get("idle_check_interval_s", 30))
     reaper.start()
 
+    # Node health monitor (issue #2): probes remote nodes and drives the
+    # scheduler's down-node failover. Re-reads the config each cycle, so
+    # /admin/reload changes (interval, threshold, node list) take effect
+    # without a restart. Stopped with the reaper on shutdown.
+    node_health_loop = node_health.NodeHealthLoop(
+        config_path, lambda: cfg, scheduler, server.node_health
+    )
+    node_health_loop.start()
+
     def shutdown(signum, frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
@@ -2121,6 +2416,7 @@ def main(argv=None):
     try:
         server.serve_forever(poll_interval=0.2)
     finally:
+        node_health_loop.stop()
         reaper.stop()
         if monitor_sampler is not None:
             monitor_sampler.stop()

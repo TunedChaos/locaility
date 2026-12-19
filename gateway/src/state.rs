@@ -47,6 +47,9 @@ pub struct AppState {
     /// #17). Never persisted; gated by dashboard.live_content and the
     /// loopback/admin-token access rules in live::is_live_allowed.
     pub live: Arc<LiveTracker>,
+    /// Per-node health monitor (issue #2): probe state for configured
+    /// remote nodes, shown by /admin/nodes and the dashboard snapshot.
+    pub node_health: Arc<crate::node_health::NodeHealth>,
 }
 
 impl AppState {
@@ -77,6 +80,7 @@ impl AppState {
                 tracker.set_max_lines(n);
                 Arc::new(tracker)
             },
+            node_health: Arc::new(crate::node_health::NodeHealth::new()),
         }
     }
 }
