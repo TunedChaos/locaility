@@ -12,6 +12,8 @@
                                                   samples, events, and peaks around a time
   locaility monitor events [--limit N] [--json]  recent OOM/crash events, newest first
   locaility monitor status [--json]              latest sample, latest event, and config
+  locaility energy [status] [--range R] [--json]  latest reading, range summary, and hint
+  locaility energy history [--range R] [--json] stored energy samples, newest first
   locaility --version                            same as locaility version
   locaility rules list                           platforms, targets, and whether each is detected
   locaility rules check   [--platform ID]... [--all] [--project DIR] [--iteration-level LEVEL] [--max-rounds N] [--json]
@@ -734,6 +736,9 @@ def main(argv=None):
     # argparse would reject them), so dispatch it before parse_args.
     if argv and argv[0] == "monitor":
         return monitor.cmd_monitor(argv[1:])
+    if argv and argv[0] == "energy":
+        from . import energy
+        return energy.cmd_energy(argv[1:])
     args = build_parser().parse_args(argv)
     if args.version or args.cmd == "version":
         return cmd_version(args)

@@ -266,6 +266,18 @@ const PAGE: &str = r##"<!doctype html>
     </div>
   </div>
 
+  <div class="card" data-section-id="energy" data-default="open">
+    <div class="card-head">
+      <h2>Energy</h2>
+      <div class="seg" id="energy-ranges" role="group" aria-label="Energy time range" style="margin-left:auto"></div>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-energy"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-energy">
+      <div class="stat" id="energy-stats"><span class="muted">loading</span></div>
+      <div id="energy-hint" class="muted"></div>
+    </div>
+  </div>
+
 
 <section class="graphs dash-full" data-section-id="history" data-default="open">
   <div class="gbar">
@@ -1115,7 +1127,7 @@ function historyTick(force) {
   loadHistory(curRange, true);
 }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { if (histDirty) scheduleHistoryDraw(); historyTick(true); monitorTick(true); }
+  if (!document.hidden) { if (histDirty) scheduleHistoryDraw(); historyTick(true); monitorTick(true); energyTick(true); }
 });
 renderRangeButtons();
 historyTick(true);
@@ -1207,6 +1219,75 @@ document.addEventListener("click", (ev) => {
 monitorTick(true);
 setInterval(() => monitorTick(false), 5000);
 
+// ---- Energy (issue #24): power draw, generation input, and surplus hints.
+// Polls only while the tab is visible, at most every 10 s. The range buttons
+// pick which summary window the kWh/cost stats describe.
+const ENERGY_RANGES = ["today", "24h", "7d", "30d"];
+const ENERGY_RANGE_KEY = "locaility.energy.range";
+let curEnergyRange = localStorage.getItem(ENERGY_RANGE_KEY) || "today";
+if (ENERGY_RANGES.indexOf(curEnergyRange) < 0) curEnergyRange = "today";
+let lastEnergyFetch = 0;
+
+function renderEnergyRanges() {
+  const seg = $("energy-ranges");
+  seg.innerHTML = "";
+  for (const r of ENERGY_RANGES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = r;
+    b.setAttribute("aria-pressed", r === curEnergyRange ? "true" : "false");
+    b.addEventListener("click", () => {
+      curEnergyRange = r;
+      try { localStorage.setItem(ENERGY_RANGE_KEY, r); } catch (e) {}
+      renderEnergyRanges();
+      energyTick(true);
+    });
+    seg.appendChild(b);
+  }
+}
+
+function energyKwh(v) {
+  if (v === null || v === undefined) return "-";
+  return Number(v).toFixed(3) + " kWh";
+}
+
+function renderEnergy(e) {
+  if (e.__error !== undefined) {
+    setHTMLIfChanged($("energy-stats"), '<span class="muted">unavailable</span>');
+    setHTMLIfChanged($("energy-hint"), "");
+    return;
+  }
+  const l = e.latest || {};
+  const s = e.summary || {};
+  const cfg = e.config || {};
+  const cur = cfg.currency || "USD";
+  const range = e.summary ? e.summary.range : curEnergyRange;
+  setHTMLIfChanged($("energy-stats"),
+    stat(fmtMon(l.gpu_w, " W", 0), "gpu now") +
+    stat(fmtMon(l.cpu_w, " W", 0), "cpu now") +
+    stat(fmtMon(l.total_w, " W", 0), "total now") +
+    stat(fmtMon(l.generation_w, " W", 0), "generation now") +
+    stat(fmtMon(l.net_w, " W", 0), "net now") +
+    stat(energyKwh(s.total_kwh), "kWh " + range) +
+    (s.cost === null || s.cost === undefined ? ""
+      : stat(Number(s.cost).toFixed(2) + " " + cur, "cost " + range)));
+  const h = e.hint || {};
+  let hint = h.hint || "";
+  if (h.defer_heavy_jobs) hint += " (app guard: defer heavy jobs)";
+  setHTMLIfChanged($("energy-hint"), hint ? esc(hint) : "");
+}
+
+function energyTick(force) {
+  if (document.hidden) return;
+  if (!force && Date.now() - lastEnergyFetch < 10000) return;
+  lastEnergyFetch = Date.now();
+  getJSON("/admin/energy?range=" + encodeURIComponent(curEnergyRange)).then(renderEnergy);
+}
+
+renderEnergyRanges();
+energyTick(true);
+setInterval(() => energyTick(false), 10000);
+
 // Redraw charts when their container width actually changes (rAF-debounced,
 // skipped while the tab is hidden). ResizeObserver, with window resize fallback.
 const CHART_IDS = ["ch-share", "ch-effort", "ch-models", "ch-load", "ch-savings"];
@@ -1241,7 +1322,7 @@ if (typeof ResizeObserver !== "undefined") {
 // nodes, so their content, scroll position, and collapse state survive.
 const LAYOUT_KEY = "locaility.dashboard.layout";
 const CHART_ORDER_KEY = "locaility.dashboard.chartlayout";
-const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "models", "monitor", "history"];
+const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "models", "monitor", "energy", "history"];
 const DEFAULT_CHARTS = ["share", "effort", "load"];
 
 function readOrder(key) {
@@ -1493,6 +1574,7 @@ mod tests {
         assert!(html.contains("data-section-id=\"queue\""));
         assert!(html.contains("data-section-id=\"models\""));
         assert!(html.contains("data-section-id=\"monitor\""));
+        assert!(html.contains("data-section-id=\"energy\""));
         assert!(html.contains("data-section-id=\"history\""));
         assert!(html.contains("data-section-id=\"share\""));
         assert!(html.contains("data-section-id=\"effort\""));
@@ -1516,9 +1598,46 @@ mod tests {
         assert!(html.contains("data-section-id=\"queue\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"models\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"monitor\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"energy\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"history\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"share\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"effort\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"load\" data-default=\"open\""));
+    }
+
+    #[tokio::test]
+    async fn dashboard_has_energy_card() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // Card markup with the range selector and the two render targets.
+        assert!(html.contains("<h2>Energy</h2>"));
+        assert!(html.contains("data-section-id=\"energy\""));
+        assert!(html.contains("id=\"body-energy\""));
+        assert!(html.contains("id=\"energy-ranges\""));
+        assert!(html.contains("id=\"energy-stats\""));
+        assert!(html.contains("id=\"energy-hint\""));
+
+        // Polling: ~10 s, gated on visibility, and refreshed on tab reveal.
+        assert!(html.contains("/admin/energy?range="));
+        assert!(html.contains("function energyTick"));
+        assert!(html.contains("lastEnergyFetch < 10000"));
+        assert!(html.contains("setInterval(() => energyTick(false), 10000)"));
+        assert!(html.contains("energyTick(true)"));
+
+        // Range buttons and the stat labels the card renders.
+        assert!(html.contains("const ENERGY_RANGES = [\"today\", \"24h\", \"7d\", \"30d\"]"));
+        assert!(html.contains("\"gpu now\""));
+        assert!(html.contains("\"cpu now\""));
+        assert!(html.contains("\"total now\""));
+        assert!(html.contains("\"generation now\""));
+        assert!(html.contains("\"net now\""));
+        assert!(html.contains("kWh "));
+        assert!(html.contains("\"cost \""));
+        assert!(html.contains("app guard: defer heavy jobs"));
+
+        // Energy sits in the default card order between monitor and history.
+        assert!(html.contains("\"monitor\", \"energy\", \"history\""));
     }
 }

@@ -231,6 +231,11 @@ impl UsageDb {
             if let Err(e) = crate::monitor::migrate(&conn) {
                 eprintln!("locaility: monitor migration: {e}");
             }
+            // Additive energy migration (energy_samples). Non-fatal: a
+            // failure only degrades the energy card.
+            if let Err(e) = crate::energy::migrate(&conn) {
+                eprintln!("locaility: energy migration: {e}");
+            }
         }
         import_jsonl(&conn, state_dir);
         Ok(Self {

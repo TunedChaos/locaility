@@ -36,7 +36,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.11"
+VERSION = "0.6.12"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1253,6 +1253,22 @@ class GatewayHandler(BaseHTTPRequestHandler):
                                                         "type": "invalid_request_error"}})
                     else:
                         self._send_json(200, payload)
+            elif path == "/admin/energy":
+                if self._admin_authorized():
+                    from locaility import energy, paths
+                    cfg_path = getattr(self.server, "config_path", None)
+                    cfg = energy.load_config(cfg_path) if cfg_path else dict(energy.DEFAULTS)
+                    try:
+                        payload = energy.build_payload(
+                            self.server.usage._conn, cfg,
+                            (query.get("range") or ["today"])[0],
+                            energy.now_epoch(),
+                            paths.state_dir())
+                    except ValueError as e:
+                        self._send_json(400, {"error": {"message": str(e),
+                                                        "type": "invalid_request_error"}})
+                    else:
+                        self._send_json(200, payload)
             else:
                 self._send_json(404, {"error": {"message": "not found: %s" % path,
                                                 "type": "invalid_request_error",
@@ -2002,6 +2018,16 @@ def main(argv=None):
     except Exception:
         monitor_sampler = None  # the monitor is optional; the gateway still serves
 
+    # Energy sampler (issue #24): background GPU/CPU watts, generation input,
+    # and Wh integration, mirroring energy::spawn_sampler in the Rust gateway.
+    # Config is re-read each tick, so "energy.enabled": false pauses sampling.
+    try:
+        from locaility import energy as energy_mod
+        energy_sampler = energy_mod.Sampler(usage, config_path)
+        energy_sampler.start()
+    except Exception:
+        energy_sampler = None  # energy tracking is optional; the gateway still serves
+
     # Task holds (issue #16): persistent per-slot claims backed by the usage
     # database, restored on startup so a restart does not hand a held slot to
     # another task, and swept periodically to free expired holds.
@@ -2036,6 +2062,8 @@ def main(argv=None):
         reaper.stop()
         if monitor_sampler is not None:
             monitor_sampler.stop()
+        if energy_sampler is not None:
+            energy_sampler.stop()
         holds.close()
         server.server_close()
     return 0

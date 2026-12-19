@@ -21,6 +21,7 @@ mod controller;
 mod dashboard;
 mod dashboard_ws;
 mod doctor;
+mod energy;
 mod error;
 mod error_slice;
 mod finder;
@@ -147,6 +148,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
         .route("/admin/monitor", get(monitor::handle))
+        .route("/admin/energy", get(energy::handle))
         .route("/admin/usage/skip", post(admin::usage_skip))
         .route("/admin/usage/cloud", post(admin::usage_cloud))
         .route("/admin/load", post(admin::load))
@@ -206,7 +208,7 @@ fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
         Some(
             "detect" | "plan" | "rules" | "install" | "update" | "version" | "--version"
             | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
-            | "review-packet" | "monitor",
+            | "review-packet" | "monitor" | "energy",
         ) => ("kit", false),
         Some("node") => ("node", true),
         Some("find") => ("find", true),
@@ -354,6 +356,7 @@ async fn run_gateway(args_vec: Vec<String>) {
     // UsageDb::new already applied the additive history migration.
     history::spawn_sampler(app_state.clone());
     monitor::spawn_sampler(app_state.clone());
+    energy::spawn_sampler(app_state.clone());
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,

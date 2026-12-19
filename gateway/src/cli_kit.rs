@@ -33,7 +33,9 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
                                                 hardware challenger benchmark for one role
   locaility review-packet [--base REF] [--out PATH] [--risk]
                                                 compact markdown review packet for the cloud pass
-  locaility monitor around|events|status       crash forensics: samples and OOM events";
+  locaility monitor around|events|status       crash forensics: samples and OOM events
+  locaility energy [status|history] [--range R] [--json]
+                                                power draw, generation, and surplus hints";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct PlatformEntry {
@@ -580,6 +582,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "bench" => crate::bench::cmd_bench(argv[1..].to_vec(), state_dir.clone()),
         "review-packet" => crate::cli_review::cmd_review_packet(&argv[1..], &state_dir),
         "monitor" => crate::monitor::cmd_monitor(&argv[1..], &state_dir),
+        "energy" => crate::energy::cmd_energy(&argv[1..], &state_dir),
         other => {
             eprintln!("locaility: unknown command '{other}'\n{USAGE}");
             2

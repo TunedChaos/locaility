@@ -13,7 +13,7 @@ KIT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(KIT, "src"))
 
 EXT = ".exe" if sys.platform == "win32" else ""
-RUST_PREFERRED = ("doctor", "setup", "monitor")
+RUST_PREFERRED = ("doctor", "setup", "monitor", "energy")
 RUST_ONLY = ("harness", "service", "bench")
 
 
