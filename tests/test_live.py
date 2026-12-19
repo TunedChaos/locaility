@@ -236,8 +236,9 @@ class LiveUnitTests(unittest.TestCase):
         chunk = "y" * 4096
         for _ in range(8):
             tracker.append_output("s", chunk, 1000)
-        # Let a moment pass so elapsed_ms is nonzero and the rate is defined.
-        time.sleep(0.005)
+        # Backdate the tracked start instead of sleeping: elapsed_ms becomes
+        # nonzero and the rate is defined without timing-dependent flakiness.
+        tracker._slots["s"].started -= 1.0
         snap = tracker.snapshot()
         output = snap[0]["output"]
         self.assertLessEqual(len(output.encode("utf-8")), live.HARD_MAX_BYTES)

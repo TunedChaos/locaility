@@ -836,8 +836,11 @@ mod tests {
         for _ in 0..8 {
             tracker.append_output("s", &chunk, 1000);
         }
-        // Let a moment pass so elapsed_ms is nonzero and the rate is defined.
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        // Backdate the tracked start instead of sleeping: elapsed_ms becomes
+        // nonzero and the rate is defined without timing-dependent flakiness.
+        if let Some(entry) = tracker.inner.lock().unwrap().get_mut("s") {
+            entry.started -= std::time::Duration::from_secs(1);
+        }
         let snap = tracker.snapshot();
         let output = snap[0]["output"].as_str().unwrap();
         assert!(output.len() <= HARD_MAX_BYTES);

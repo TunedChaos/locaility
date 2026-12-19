@@ -262,6 +262,11 @@ mod tests {
             "http://127.0.0.1:18765/v1"
         );
         assert_eq!(v["provider"]["locaility"]["options"]["apiKey"], "locaility");
+        // The generated provider tags opencode requests (issue #19).
+        assert_eq!(
+            v["provider"]["locaility"]["options"]["headers"]["X-LOCAILITY-Agent"],
+            "opencode"
+        );
         assert_eq!(
             v["provider"]["locaility"]["models"]["qwen4"]["context"],
             16384

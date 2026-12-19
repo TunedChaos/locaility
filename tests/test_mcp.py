@@ -60,6 +60,53 @@ class McpServerTests(unittest.TestCase):
         bogus = mcp_server.handle_request({"jsonrpc": "2.0", "id": 7, "method": "unknown/method"})
         self.assertEqual(bogus["error"]["code"], -32601)
 
+    def _call_ask(self, arguments):
+        """Invoke locaility_ask with llm_ask.main mocked; return the argv it
+        would have run with."""
+        captured = []
+
+        def fake_main(argv):
+            captured.extend(argv)
+            return 0
+
+        with mock.patch.object(mcp_server.llm_ask, "main", side_effect=fake_main):
+            resp = mcp_server.handle_request({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": {"name": "locaility_ask", "arguments": arguments},
+            })
+        self.assertFalse(resp["result"]["isError"])
+        return captured
+
+    def test_ask_tags_calling_agent(self):
+        # Issue #19: an ask without a caller agent is tagged locaility-mcp.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LOCAILITY_AGENT", None)
+            argv = self._call_ask({"model": "m", "prompt": "hi"})
+        self.assertIn("--agent", argv)
+        self.assertEqual(argv[argv.index("--agent") + 1], "locaility-mcp")
+
+        # A caller-supplied agent wins.
+        argv = self._call_ask({"model": "m", "prompt": "hi", "agent": "caller-x"})
+        self.assertEqual(argv[argv.index("--agent") + 1], "caller-x")
+
+        # A non-string agent falls back to the default instead of crashing.
+        argv = self._call_ask({"model": "m", "prompt": "hi", "agent": 123})
+        self.assertEqual(argv[argv.index("--agent") + 1], "locaility-mcp")
+
+        # LOCAILITY_AGENT is the fallback when the caller names no agent.
+        with mock.patch.dict(os.environ, {"LOCAILITY_AGENT": "env-x"}):
+            argv = self._call_ask({"model": "m", "prompt": "hi"})
+        self.assertEqual(argv[argv.index("--agent") + 1], "env-x")
+        # ... but an explicit caller agent still beats the environment.
+        with mock.patch.dict(os.environ, {"LOCAILITY_AGENT": "env-x"}):
+            argv = self._call_ask({"model": "m", "prompt": "hi", "agent": "caller-y"})
+        self.assertEqual(argv[argv.index("--agent") + 1], "caller-y")
+
+    def test_ask_schema_advertises_agent(self):
+        tools = mcp_server.handle_request({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+        ask = next(t for t in tools["result"]["tools"] if t["name"] == "locaility_ask")
+        self.assertIn("agent", ask["inputSchema"]["properties"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -75,6 +75,7 @@ pub(super) fn definitions() -> Value {
                     "tag": {"type": "string"},
                     "task": {"type": "string"},
                     "tier": {"type": "string", "enum": ["small", "medium", "large"]},
+                    "agent": {"type": "string", "description": "Calling-agent name for usage tagging; defaults to locaility-mcp."},
                     "allow_swap": {"type": "boolean"},
                     "down": {"type": "boolean", "description": "Unload models and stop backends after answering."}
                 },
@@ -419,6 +420,12 @@ pub(super) async fn call(
                     .get("tier")
                     .and_then(Value::as_str)
                     .and_then(Tier::parse),
+                // Issue #19: the caller may name itself; ask_single defaults
+                // to locaility-mcp (or LOCAILITY_AGENT) when absent.
+                agent: args
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 allow_swap: args
                     .get("allow_swap")
                     .and_then(Value::as_bool)

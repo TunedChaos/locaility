@@ -23,12 +23,16 @@ const TIMEOUT_S: f64 = 1800.0;
 const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print only the answer.
 
   llm-ask MODEL|auto[:TASK] [-s system|@file] [-f file]... [-t max_tokens] [--temp X] [--json]
-          [--task TASK] [--tier small|medium|large] [--allow-swap]
+          [--task TASK] [--tier small|medium|large] [--allow-swap] [--agent NAME]
           [--show-thinking] [--tag label] [--down] [--then MODEL \"instruction\"]... \"prompt\"
   llm-ask chain SPEC.json [options] [\"task input\"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
   llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
-  llm-ask usage [--since 7d] [--days N]";
+  llm-ask usage [--since 7d] [--days N]
+
+--agent NAME tags requests as the calling agent (X-LOCAILITY-Agent header and
+the direct usage record); it falls back to LOCAILITY_AGENT, then llm-ask.
+Empty names fall back to the default.";
 
 pub fn split_think(text: &str) -> (String, String) {
     let mut work = text.to_string();
@@ -86,6 +90,24 @@ fn new_task_id(prefix: &str) -> String {
     format!("{prefix}-{}-{nanos}", std::process::id())
 }
 
+/// Resolve the agent name used for X-LOCAILITY-Agent tagging (issue #19):
+/// the explicit value (the --agent flag or an MCP argument) wins, then the
+/// LOCAILITY_AGENT environment variable, then the caller's default. Empty
+/// values (after trimming) are rejected and fall through to the next source.
+fn resolve_agent(explicit: Option<&str>, default: &str) -> String {
+    explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("LOCAILITY_AGENT")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| default.to_string())
+}
+
 /// The X-LOCAILITY-Task* headers that bind a request to a task hold
 /// (issue #16): the id, the owning pid, the declared step count, and the
 /// current (1-based) step. Emitted only when a gateway is in play, since the
@@ -111,6 +133,7 @@ struct AskOpts {
     tag: Option<String>,
     task: Option<String>,
     tier: Option<Tier>,
+    agent: Option<String>,
     allow_swap: bool,
     down: bool,
     then_steps: Vec<(String, String)>,
@@ -130,6 +153,7 @@ fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         tag: None,
         task: None,
         tier: None,
+        agent: None,
         allow_swap: false,
         down: false,
         then_steps: Vec::new(),
@@ -171,6 +195,10 @@ fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
             "--task" => {
                 i += 1;
                 opts.task = Some(argv.get(i).ok_or("--task needs a value")?.clone());
+            }
+            "--agent" => {
+                i += 1;
+                opts.agent = Some(argv.get(i).ok_or("--agent needs a value")?.clone());
             }
             "--tier" => {
                 i += 1;
@@ -311,6 +339,8 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         eprintln!("llm-ask: --then cannot be combined with a chain spec");
         return 2;
     }
+    // Issue #19: tag requests with the calling agent (flag, env, or default).
+    let agent = resolve_agent(opts.agent.as_deref(), "llm-ask");
     let cfg = match Config::load(&default_state_dir.join("config.json")) {
         Ok(c) => c,
         Err(e) => {
@@ -487,7 +517,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             let mut hdrs = vec![
                 ("Authorization", "Bearer local".to_string()),
-                ("X-LOCAILITY-Agent", "llm-ask".to_string()),
+                ("X-LOCAILITY-Agent", agent.clone()),
             ];
             if let Some(t) = &opts.tag {
                 hdrs.push(("X-LOCAILITY-Tag", t.clone()));
@@ -513,7 +543,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 let mut rec = UsageRecord {
                     ts: Some(clock::utc_now_iso()),
                     kind: "local".to_string(),
-                    agent: Some("llm-ask".to_string()),
+                    agent: Some(agent.clone()),
                     tag: opts.tag.clone(),
                     model: Some(resolved_model.clone()),
                     endpoint: Some("/v1/chat/completions".to_string()),
@@ -615,6 +645,9 @@ pub struct SingleAskParams {
     pub tag: Option<String>,
     pub task: Option<String>,
     pub tier: Option<Tier>,
+    /// Calling-agent name for X-LOCAILITY-Agent tagging (issue #19); None
+    /// falls back to LOCAILITY_AGENT, then "locaility-mcp".
+    pub agent: Option<String>,
     pub allow_swap: bool,
     pub down: bool,
 }
@@ -624,6 +657,9 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     let cfg = Config::load(&state_dir.join("config.json"))?;
     let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
     let gw = cli_use::gateway_is_up(&cfg).await;
+    // Issue #19: MCP asks are tagged locaility-mcp unless the caller names
+    // itself (or LOCAILITY_AGENT overrides).
+    let agent = resolve_agent(p.agent.as_deref(), "locaility-mcp");
     let resolved_model = resolve_step_model(
         &cfg,
         &rt,
@@ -680,7 +716,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     }
     let mut hdrs = vec![
         ("Authorization", "Bearer local".to_string()),
-        ("X-LOCAILITY-Agent", "locaility-mcp".to_string()),
+        ("X-LOCAILITY-Agent", agent.clone()),
     ];
     if let Some(t) = &p.tag {
         hdrs.push(("X-LOCAILITY-Tag", t.clone()));
@@ -701,7 +737,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
         let mut rec = UsageRecord {
             ts: Some(clock::utc_now_iso()),
             kind: "local".to_string(),
-            agent: Some("locaility-mcp".to_string()),
+            agent: Some(agent.clone()),
             tag: p.tag.clone(),
             model: Some(resolved_model.clone()),
             endpoint: Some("/v1/chat/completions".to_string()),
@@ -757,5 +793,40 @@ mod tests {
             strip_json_fence("```json\n{\"ok\":true}\n```"),
             "{\"ok\":true}"
         );
+    }
+
+    #[test]
+    fn parses_agent_flag() {
+        let argv: Vec<String> = ["qwen4", "--agent", "my-agent", "hi"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let opts = parse_ask_args(&argv).unwrap();
+        assert_eq!(opts.agent.as_deref(), Some("my-agent"));
+        // Without the flag the agent stays unset for later resolution.
+        let argv: Vec<String> = ["qwen4", "hi"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(parse_ask_args(&argv).unwrap().agent, None);
+    }
+
+    #[test]
+    fn resolve_agent_flag_env_then_default() {
+        // One test owns LOCAILITY_AGENT so parallel tests never race on it.
+        std::env::remove_var("LOCAILITY_AGENT");
+        // Explicit value wins over everything.
+        assert_eq!(resolve_agent(Some("flag-agent"), "llm-ask"), "flag-agent");
+        // Empty or whitespace-only explicit values fall through.
+        assert_eq!(resolve_agent(Some(""), "llm-ask"), "llm-ask");
+        assert_eq!(resolve_agent(Some("  "), "llm-ask"), "llm-ask");
+        // Env wins over the default when no explicit value.
+        std::env::set_var("LOCAILITY_AGENT", "env-agent");
+        assert_eq!(resolve_agent(None, "llm-ask"), "env-agent");
+        // Explicit still beats env.
+        assert_eq!(resolve_agent(Some("flag-agent"), "llm-ask"), "flag-agent");
+        // Empty explicit falls back to env.
+        assert_eq!(resolve_agent(Some(""), "llm-ask"), "env-agent");
+        // An empty env value falls through to the default.
+        std::env::set_var("LOCAILITY_AGENT", "");
+        assert_eq!(resolve_agent(None, "llm-ask"), "llm-ask");
+        std::env::remove_var("LOCAILITY_AGENT");
     }
 }

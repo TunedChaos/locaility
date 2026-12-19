@@ -1,12 +1,16 @@
 """llm-ask: send a prompt to the LOCAL model server and print only the answer.
 
   llm-ask MODEL|auto[:TASK] [-s system|@file] [-f file]... [-t max_tokens] [--temp X] [--json]
-          [--task TASK] [--tier small|medium|large] [--allow-swap]
+          [--task TASK] [--tier small|medium|large] [--allow-swap] [--agent NAME]
           [--show-thinking] [--tag label] [--down] [--then MODEL "instruction"]... "prompt"
   llm-ask chain SPEC.json [options] ["task input"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
   llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
   llm-ask usage [--since 7d] [--days N]
+
+--agent NAME tags requests as the calling agent (X-LOCAILITY-Agent header and
+the direct usage record); it falls back to LOCAILITY_AGENT, then llm-ask.
+Empty names fall back to the default.
 
 When the gateway is running, requests go through it (queued, and the gateway logs usage).
 Otherwise the model is loaded through llm-use (within the slot budget, locked). The server is only
@@ -47,6 +51,18 @@ def warn(msg):
     print("llm-ask: " + msg, file=sys.stderr)
 
 
+def resolve_agent(explicit, default):
+    """Resolve the agent name used for X-LOCAILITY-Agent tagging (issue #19):
+    the explicit value (--agent flag or an MCP argument) wins, then the
+    LOCAILITY_AGENT environment variable, then the default. Empty values
+    (after stripping) are rejected and fall through to the next source.
+    Mirrors resolve_agent in gateway/src/cli_ask.rs."""
+    for value in (explicit, os.environ.get("LOCAILITY_AGENT")):
+        if value and value.strip():
+            return value.strip()
+    return default
+
+
 def append_usage(rec):
     """Record one usage row in the usage database. Never raises."""
     try:
@@ -79,12 +95,15 @@ def split_think(text):
 class Session:
     """Loads models through llm-use logic and talks to the OpenAI-compatible endpoint."""
 
-    def __init__(self):
+    def __init__(self, agent="llm-ask"):
         self.cfg = paths.load_config()
         self.rt = get_runtime(self.cfg)
         self.gateway = gwclient.is_up(self.cfg)
         self.url = gwclient.url(self.cfg) if self.gateway else None
         self.headers = {}
+        # Issue #19: the calling-agent name sent as X-LOCAILITY-Agent and
+        # stored in the direct usage record; resolved by the caller.
+        self.agent = agent
         # One task id for the whole invocation (issue #16): a chain shares it
         # across its steps so the gateway holds one slot claim for the task.
         self.task_id = "ask-%d-%d" % (os.getpid(), time.time_ns())
@@ -125,7 +144,8 @@ class Session:
         # The X-LOCAILITY-Task* headers bind this request to the task hold the
         # gateway claims for self.task_id (issue #16): one task id per
         # invocation, shared by every chain step, with 1-based step progress.
-        self.headers = {"X-LOCAILITY-Agent": "llm-ask",
+        # X-LOCAILITY-Agent tags the calling agent (issue #19).
+        self.headers = {"X-LOCAILITY-Agent": self.agent,
                         "X-LOCAILITY-Task": self.task_id,
                         "X-LOCAILITY-Task-Pid": str(os.getpid()),
                         "X-LOCAILITY-Task-Steps": str(steps_total),
@@ -138,7 +158,7 @@ class Session:
         if not isinstance(res, dict) or res.get("error"):
             raise AskError("server error: %s" % str(res.get("error") if isinstance(res, dict) else res)[:300], 4)
         usage = res.get("usage") or {}
-        rec = {"kind": "local", "agent": "llm-ask", "model": model, "outcome": "ok", "endpoint": "/v1/chat/completions",
+        rec = {"kind": "local", "agent": self.agent, "model": model, "outcome": "ok", "endpoint": "/v1/chat/completions",
                "prompt_tokens": int(usage.get("prompt_tokens") or 0),
                "completion_tokens": int(usage.get("completion_tokens") or 0), "latency_ms": int(seconds * 1000)}
         if tag:
@@ -439,6 +459,8 @@ def build_parser():
     ap.add_argument("--tag", help="label stored in the usage log")
     ap.add_argument("--task", help="task hint when target is auto")
     ap.add_argument("--tier", choices=("small", "medium", "large"), help="target tier when target is auto")
+    ap.add_argument("--agent", help="calling-agent name for usage tagging (X-LOCAILITY-Agent); "
+                                    "falls back to LOCAILITY_AGENT, then llm-ask; empty uses the default")
     ap.add_argument("--allow-swap", action="store_true", help="allow auto selection to swap an occupied slot")
     ap.add_argument("--down", action="store_true", help="stop the model server after the call or chain")
     ap.add_argument("--then", nargs=2, action="append", default=[], metavar=("MODEL", "INSTRUCTION"))
@@ -464,7 +486,8 @@ def main(argv=None):
         args = build_parser().parse_intermixed_args(argv[1:] if chain else argv)
         if chain and args.then:
             raise AskError("--then cannot be combined with a chain spec", 2)
-        session = Session()
+        # Issue #19: tag requests with the calling agent (flag, env, or default).
+        session = Session(resolve_agent(args.agent, "llm-ask"))
         if chain:
             steps, task_input = load_spec(args.target), read_prompt(args.prompt, required=False)
         else:

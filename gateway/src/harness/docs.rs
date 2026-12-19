@@ -65,7 +65,12 @@ pub(super) fn opencode_doc(
     let block = json!({
         "npm": "@ai-sdk/openai-compatible",
         "name": "LocAIlity",
-        "options": {"baseURL": gw_base, "apiKey": "locaility"},
+        "options": {
+            "baseURL": gw_base,
+            "apiKey": "locaility",
+            // Tag every request from opencode as the calling agent (issue #19).
+            "headers": {"X-LOCAILITY-Agent": "opencode"},
+        },
         "models": Value::Object(model_map(models)),
     });
     let changed = provider.get("locaility") != Some(&block);

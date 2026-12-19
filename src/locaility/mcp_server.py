@@ -72,6 +72,7 @@ TOOLS = [
                 "tag": {"type": "string"},
                 "task": {"type": "string"},
                 "tier": {"type": "string", "enum": ["small", "medium", "large"]},
+                "agent": {"type": "string", "description": "Calling-agent name for usage tagging; defaults to locaility-mcp."},
                 "allow_swap": {"type": "boolean"},
                 "down": {"type": "boolean"},
             },
@@ -244,6 +245,12 @@ def _call_tool(name, args):
             argv.extend(["--task", str(args["task"])])
         if args.get("tier"):
             argv.extend(["--tier", str(args["tier"])])
+        # Issue #19: tag the ask as the calling agent (caller argument, then
+        # LOCAILITY_AGENT, then locaility-mcp), mirroring the Rust MCP.
+        agent_arg = args.get("agent")
+        argv.extend(["--agent",
+                     llm_ask.resolve_agent(agent_arg if isinstance(agent_arg, str) else None,
+                                           "locaility-mcp")])
         if args.get("allow_swap"):
             argv.append("--allow-swap")
         if args.get("down"):
