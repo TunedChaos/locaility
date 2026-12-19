@@ -6,6 +6,7 @@ Standard library only, Python 3.9+ compatible.
 
 import json
 import os
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from . import planner
 from .node_agent import NODE_ID_HEADER, parse_tokens, verify_worker_identity
+from .node_transport import signed_request_headers, validate_node_transport_url
 
 DEFAULT_NODE_PORT = 18770
 DEFAULT_TOKEN_ENV = "LOCAILITY_NODE_TOKEN"
@@ -20,7 +22,8 @@ DEFAULT_TIMEOUT_S = 900.0
 
 
 def normalize_nodes(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Return {name: {name, url, token_env, timeout_s, node_id}} from cfg['nodes']."""
+    """Return {name: {name, url, token_env, timeout_s, node_id, allow_plaintext,
+    ca_cert, signing_key_env}} from cfg['nodes']."""
     raw = cfg.get("nodes")
     if not isinstance(raw, dict):
         return {}
@@ -38,6 +41,9 @@ def normalize_nodes(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             "token_env": str(spec.get("token_env") or DEFAULT_TOKEN_ENV),
             "timeout_s": float(spec.get("timeout_s") or DEFAULT_TIMEOUT_S),
             "node_id": node_id or None,
+            "allow_plaintext": bool(spec.get("allow_plaintext") or False),
+            "ca_cert": str(spec.get("ca_cert") or "").strip() or None,
+            "signing_key_env": str(spec.get("signing_key_env") or "").strip() or None,
         }
     return out
 
@@ -93,6 +99,11 @@ class NodeClient:
         self.token_env = str(node_cfg.get("token_env") or DEFAULT_TOKEN_ENV)
         self.timeout_s = float(node_cfg.get("timeout_s") or DEFAULT_TIMEOUT_S)
         self.node_id = str(node_cfg.get("node_id") or "").strip() or None
+        # Transport security (issue #5): plaintext opt-in, CA bundle for https,
+        # and a dedicated signing-key env (falls back to token_env).
+        self.allow_plaintext = bool(node_cfg.get("allow_plaintext") or False)
+        self.ca_cert = str(node_cfg.get("ca_cert") or "").strip() or None
+        self.signing_key_env = str(node_cfg.get("signing_key_env") or "").strip() or None
 
     def headers(self) -> Dict[str, str]:
         hdrs = {"Content-Type": "application/json"}
@@ -103,26 +114,51 @@ class NodeClient:
             hdrs["Authorization"] = "Bearer " + tokens[0]
         return hdrs
 
+    def _signing_keys(self) -> List[str]:
+        """Signing keys for outgoing requests: --signing-key-env equivalent when
+        set and non-empty, else the bearer token env. Comma-separated for
+        rotation; the first key signs."""
+        key_env = self.signing_key_env or self.token_env
+        return parse_tokens(os.environ.get(key_env) or "")
+
     def request(
         self,
         path: str,
         data: Optional[Dict[str, Any]] = None,
         timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
+        # Transport validation first (guard clause): refuse plaintext http on
+        # non-loopback hosts unless allow_plaintext is set.
+        refused = validate_node_transport_url(self.url, self.allow_plaintext)
+        if refused:
+            raise RuntimeError("node '%s': %s" % (self.name, refused))
         body = None if data is None else json.dumps(data).encode("utf-8")
-        req = urllib.request.Request(
-            self.url + path,
-            data=body,
-            method="GET" if data is None else "POST",
-            headers=self.headers(),
-        )
+        method = "GET" if data is None else "POST"
+        full_url = self.url + path
+        hdrs = self.headers()
+        # Sign EVERY request (even loopback) with the first signing key so
+        # workers enforcing signatures accept it. Never log keys or signatures.
+        keys = self._signing_keys()
+        if keys:
+            hdrs.update(
+                dict(signed_request_headers(method, full_url, body or b"", keys[0]))
+            )
+        req = urllib.request.Request(full_url, data=body, method=method, headers=hdrs)
+        context = None
+        if full_url.startswith("https://") and self.ca_cert:
+            context = ssl.create_default_context(cafile=self.ca_cert)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout_s) as resp:
+            with urllib.request.urlopen(
+                req, timeout=timeout or self.timeout_s, context=context
+            ) as resp:
                 text = resp.read().decode("utf-8", "replace")
                 header_id = resp.headers.get(NODE_ID_HEADER)
             parsed = json.loads(text) if text.strip() else {}
         except urllib.error.HTTPError as exc:
-            detail = exc.read(300).decode("utf-8", "replace")
+            try:
+                detail = exc.read(300).decode("utf-8", "replace")
+            finally:
+                exc.close()
             if exc.code in (401, 403):
                 # Log the rejection with node name only; never token values.
                 print(

@@ -190,7 +190,10 @@ class LiveWorkerTests(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return resp.status, json.loads(resp.read().decode()), dict(resp.headers)
         except urllib.error.HTTPError as exc:
-            return exc.code, json.loads(exc.read().decode() or "{}"), dict(exc.headers or {})
+            try:
+                return exc.code, json.loads(exc.read().decode() or "{}"), dict(exc.headers or {})
+            finally:
+                exc.close()
 
     def test_valid_token_accepted_missing_and_wrong_rejected(self):
         self.server.expected_token = "sec"

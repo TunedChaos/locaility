@@ -19,12 +19,25 @@ pub async fn http_json(
     body: Option<&Value>,
     timeout_s: f64,
 ) -> Result<(u16, Value), String> {
+    let payload = match body {
+        Some(v) => serde_json::to_vec(v).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    http_json_bytes(method, url, headers, payload, timeout_s).await
+}
+
+/// Same as `http_json` but with an already-serialized payload, so request
+/// signing (issue #5) can sign the exact bytes that go on the wire.
+pub async fn http_json_bytes(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    payload: Vec<u8>,
+    timeout_s: f64,
+) -> Result<(u16, Value), String> {
     let parsed_method = Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("invalid method {method}: {e}"))?;
-    let payload = match body {
-        Some(v) => Bytes::from(serde_json::to_vec(v).map_err(|e| e.to_string())?),
-        None => Bytes::new(),
-    };
+    let payload = Bytes::from(payload);
     let mut builder = Request::builder().method(parsed_method).uri(url);
     builder = builder.header(CONTENT_TYPE, "application/json");
     for (k, v) in headers {
@@ -205,12 +218,146 @@ pub fn get_https_json(url: &str, user_agent: &str, timeout_s: f64) -> Result<Val
     Err(format!("HF API request failed: {last_err}"))
 }
 
+/// Temporary curl config file (0600 on Unix) so sensitive headers never
+/// appear in the process command line. Removed on drop.
+struct CurlConfigFile {
+    path: std::path::PathBuf,
+}
+
+impl CurlConfigFile {
+    fn new(lines: &[String]) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!(
+            "locaility-curl-{}-{}.conf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, lines.join("\n").into_bytes())
+            .map_err(|e| format!("writing curl config failed: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(Self { path })
+    }
+}
+
+impl Drop for CurlConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// JSON request with a pre-serialized payload and optional CA bundle for
+/// private-CA https nodes (issue #5). `http://` goes through hyper as usual;
+/// `https://` falls back to curl (zero TLS crates, matching post_webhook)
+/// with all headers passed through a 0600 temporary curl config file so
+/// tokens never leak into the process command line. The payload bytes are
+/// sent exactly as given, matching what request signing covered. When
+/// `ca_cert` is None, curl uses the system trust store.
+pub async fn http_json_ca(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    payload: Vec<u8>,
+    timeout_s: f64,
+    ca_cert: Option<&str>,
+) -> Result<(u16, Value), String> {
+    if url.starts_with("https://") {
+        return http_json_curl(method, url, headers, payload, timeout_s, ca_cert).await;
+    }
+    let refs: Vec<(&str, String)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    http_json_bytes(method, url, &refs, payload, timeout_s).await
+}
+
+/// curl-based JSON request using a 0600 config file for headers (issue #5).
+async fn http_json_curl(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    payload: Vec<u8>,
+    timeout_s: f64,
+    ca_cert: Option<&str>,
+) -> Result<(u16, Value), String> {
+    let mut cfg_lines = vec![
+        format!(
+            "url = \"{}\"",
+            url.replace('\\', "\\\\").replace('"', "\\\"")
+        ),
+        format!("request = \"{}\"", method.to_ascii_uppercase()),
+        "header = \"Content-Type: application/json\"".to_string(),
+    ];
+    for (k, v) in headers {
+        let safe_v = v.replace('\\', "\\\\").replace('"', "\\\"");
+        cfg_lines.push(format!("header = \"{}: {}\"", k, safe_v));
+    }
+    if let Some(ca) = ca_cert.map(str::trim).filter(|s| !s.is_empty()) {
+        cfg_lines.push(format!(
+            "cacert = \"{}\"",
+            ca.replace('\\', "\\\\").replace('"', "\\\"")
+        ));
+    }
+    cfg_lines.push(format!("max-time = {:.0}", timeout_s.max(1.0)));
+    if method.eq_ignore_ascii_case("POST") {
+        cfg_lines.push("data-binary = \"@-\"".to_string());
+    }
+    let cfg = CurlConfigFile::new(&cfg_lines)?;
+    let cfg_path = cfg.path.clone();
+    let url_s = url.to_string();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut cmd = std::process::Command::new("curl");
+        cmd.arg("-sS")
+            .arg("-K")
+            .arg(&cfg_path)
+            .arg("-w")
+            .arg("\n%{http_code}");
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("curl failed for {url_s}: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&payload);
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("curl error for {url_s}: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let (body_text, code_str) = match stdout.rsplit_once('\n') {
+            Some((b, c)) => (b, c.trim().to_string()),
+            None => (stdout.as_str(), String::new()),
+        };
+        let status = code_str.parse::<u16>().unwrap_or(0);
+        if !out.status.success() && status == 0 {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("curl failed for {url_s}: {}", err.trim()));
+        }
+        let parsed = if body_text.trim().is_empty() {
+            Value::Object(serde_json::Map::new())
+        } else {
+            serde_json::from_str(body_text)
+                .map_err(|e| format!("invalid JSON from {url_s} (HTTP {status}): {e}"))?
+        };
+        Ok((status, parsed))
+    })
+    .await
+    .map_err(|e| format!("curl task failed: {e}"))?
+}
+
 /// Build standard bearer headers if an env var is non-empty. When the env var
 /// holds a comma-separated token list (rotation), only the FIRST non-empty
 /// token is sent as the outgoing bearer; the worker accepts any of them.
 pub fn bearer_headers(token_env: &str) -> Vec<(&'static str, String)> {
     let tok = std::env::var(token_env).unwrap_or_default();
-    match crate::node::parse_tokens(&tok).into_iter().next() {
+    match crate::node_auth::parse_tokens(&tok).into_iter().next() {
         Some(first) => vec![("Authorization", format!("Bearer {first}"))],
         None => Vec::new(),
     }

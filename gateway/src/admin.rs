@@ -118,7 +118,7 @@ pub(crate) fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
     let hdr = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    crate::node::check_bearer(hdr, Some(expected.as_str()))
+    crate::node_auth::check_bearer(hdr, Some(expected.as_str()))
 }
 
 macro_rules! require_admin {

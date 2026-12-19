@@ -23,6 +23,18 @@ pub struct NodeConfig {
     /// worker echoes this id back (header or body) and rejects mismatches.
     #[serde(default)]
     pub node_id: Option<String>,
+    /// Opt in to plaintext http:// URLs for non-loopback hosts (issue #5).
+    /// Default false: http:// is only allowed on loopback hosts.
+    #[serde(default)]
+    pub allow_plaintext: bool,
+    /// Path to a CA bundle for verifying an https:// node (private CA via a
+    /// reverse proxy). None uses the system trust store.
+    #[serde(default)]
+    pub ca_cert: Option<String>,
+    /// Env var holding the HMAC request-signing key(s), comma-separated for
+    /// rotation. None falls back to `token_env`.
+    #[serde(default)]
+    pub signing_key_env: Option<String>,
 }
 
 fn default_node_token_env() -> String {

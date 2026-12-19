@@ -164,13 +164,27 @@ impl Controller {
                             }),
                         );
                     }
-                    let hdrs = http_client::bearer_headers(&node.token_env);
                     let url = format!("{}/load", node.url.trim_end_matches('/'));
-                    let (status, body) = http_client::post_json(
+                    crate::node_transport::validate_node_transport_url(
+                        &node.url,
+                        node.allow_plaintext,
+                    )?;
+                    let payload = Value::Object(payload);
+                    let payload_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+                    let hdrs = crate::node_transport::coordinator_headers(
+                        &node.token_env,
+                        node.signing_key_env.as_deref(),
+                        "POST",
+                        &url,
+                        &payload_bytes,
+                    );
+                    let (status, body) = http_client::http_json_ca(
+                        "POST",
                         &url,
                         &hdrs,
-                        &Value::Object(payload),
+                        payload_bytes,
                         node.timeout_s,
+                        node.ca_cert.as_deref(),
                     )
                     .await?;
                     if status == 401 || status == 403 {
@@ -185,7 +199,7 @@ impl Controller {
                     if status >= 400 {
                         return Err(format!("node HTTP {status}: {body}"));
                     }
-                    if let Err(e) = crate::node::verify_worker_identity(
+                    if let Err(e) = crate::node_auth::verify_worker_identity(
                         node.node_id.as_deref(),
                         None,
                         body.get("node_id").and_then(Value::as_str),
@@ -256,15 +270,33 @@ impl Controller {
                     (guard.clone(), node_name, remote)
                 };
                 if let Some(node) = remote {
-                    let hdrs = http_client::bearer_headers(&node.token_env);
                     let url = format!("{}/unload", node.url.trim_end_matches('/'));
                     // Best effort, but auth failures and identity mismatches are
                     // logged so revocations are visible. Never log token values.
-                    if let Ok((status, body)) = http_client::post_json(
+                    if let Err(e) = crate::node_transport::validate_node_transport_url(
+                        &node.url,
+                        node.allow_plaintext,
+                    ) {
+                        eprintln!("locaility-gateway: {e}");
+                        return;
+                    }
+                    let payload_bytes =
+                        serde_json::to_vec(&json!({"model": model_name, "slot": slot_name}))
+                            .unwrap_or_default();
+                    let hdrs = crate::node_transport::coordinator_headers(
+                        &node.token_env,
+                        node.signing_key_env.as_deref(),
+                        "POST",
+                        &url,
+                        &payload_bytes,
+                    );
+                    if let Ok((status, body)) = http_client::http_json_ca(
+                        "POST",
                         &url,
                         &hdrs,
-                        &json!({"model": model_name, "slot": slot_name}),
+                        payload_bytes,
                         120.0,
+                        node.ca_cert.as_deref(),
                     )
                     .await
                     {
@@ -272,7 +304,7 @@ impl Controller {
                             eprintln!(
                                 "locaility-gateway: node '{node_name}' rejected the unload request (HTTP {status})"
                             );
-                        } else if let Err(e) = crate::node::verify_worker_identity(
+                        } else if let Err(e) = crate::node_auth::verify_worker_identity(
                             node.node_id.as_deref(),
                             None,
                             body.get("node_id").and_then(Value::as_str),

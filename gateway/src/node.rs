@@ -1,5 +1,6 @@
 // gateway/src/node.rs
 //! Native Rust worker node agent (locaility-node) for Mode A multi-machine pooling.
+//! Request signing and replay protection live in crate::node_transport (issue #5).
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -7,15 +8,16 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::header::HeaderValue;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use bytes::Bytes;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::config::{Config, ModelSpec, SlotConfig};
+use crate::node_auth::{check_bearer_reason, parse_tokens};
+use crate::node_transport::{self, ReplayCache};
 use crate::runtime::{self, NativeRuntime};
 
 const DEFAULT_PORT: u16 = 18770;
@@ -34,8 +36,13 @@ Options:
   --token-env VAR        env var holding bearer token(s); comma-separated for rotation (default LOCAILITY_NODE_TOKEN)
   --node-id ID           stable worker identity echoed to the coordinator (default: $LOCAILITY_NODE_ID)
   --allow-insecure-lan   allow non-loopback bind without token
+  --require-signed       reject requests without a valid HMAC signature
+  --allow-unsigned       accept unsigned requests (conflicts with --require-signed)
+  --signing-key-env VAR  env var holding HMAC signing key(s); comma-separated for rotation (default: token-env)
+  --max-skew-s N         max clock skew for signatures in seconds (default 300)
   --help                 show this help";
 
+#[derive(Debug)]
 pub struct NodeArgs {
     pub host: String,
     pub port: u16,
@@ -45,6 +52,10 @@ pub struct NodeArgs {
     pub token_env: String,
     pub node_id: Option<String>,
     pub allow_insecure_lan: bool,
+    pub require_signed: bool,
+    pub allow_unsigned: bool,
+    pub signing_key_env: Option<String>,
+    pub max_skew_s: i64,
 }
 
 pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, String> {
@@ -57,6 +68,10 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         token_env: DEFAULT_TOKEN_ENV.to_string(),
         node_id: None,
         allow_insecure_lan: false,
+        require_signed: false,
+        allow_unsigned: false,
+        signing_key_env: None,
+        max_skew_s: node_transport::DEFAULT_MAX_SKEW_S,
     };
     while let Some(arg) = it.next() {
         let (key, inline) = match arg.split_once('=') {
@@ -68,6 +83,14 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         }
         if key == "--allow-insecure-lan" {
             args.allow_insecure_lan = true;
+            continue;
+        }
+        if key == "--require-signed" {
+            args.require_signed = true;
+            continue;
+        }
+        if key == "--allow-unsigned" {
+            args.allow_unsigned = true;
             continue;
         }
         let mut value = || {
@@ -88,8 +111,20 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
             "--state-dir" => args.state_dir = Some(PathBuf::from(value()?)),
             "--token-env" => args.token_env = value()?,
             "--node-id" => args.node_id = Some(value()?),
+            "--signing-key-env" => args.signing_key_env = Some(value()?),
+            "--max-skew-s" => {
+                args.max_skew_s = value()?
+                    .parse()
+                    .map_err(|_| "--max-skew-s must be a number".to_string())?;
+                if args.max_skew_s < 0 {
+                    return Err("--max-skew-s must not be negative".to_string());
+                }
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    if args.require_signed && args.allow_unsigned {
+        return Err("--require-signed and --allow-unsigned cannot be combined".to_string());
     }
     if args.node_id.as_ref().is_none_or(|s| s.is_empty()) {
         args.node_id = std::env::var(NODE_ID_ENV).ok().filter(|s| !s.is_empty());
@@ -124,146 +159,8 @@ pub fn validate_auth_config(
     ))
 }
 
-/// Split a comma-separated token string into non-empty trimmed tokens.
-/// Supports zero-downtime key rotation: a worker may hold "old,new" while
-/// both coordinators switch over, then drop "old".
-pub fn parse_tokens(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Constant-time byte comparison. Length is checked first (a length leak is
-/// unavoidable for variable-length secrets); content comparison never
-/// short-circuits on a differing byte.
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Constant-time bearer token check against ALL comma-separated tokens in
-/// `expected` (rotation support). Never short-circuits on a mismatch, so the
-/// comparison pattern does not reveal which token position matched. When
-/// `expected` is empty or None the node is open (loopback-only setups).
-pub fn check_bearer(auth_header: Option<&str>, expected: Option<&str>) -> bool {
-    let tokens = match expected {
-        Some(raw) => parse_tokens(raw),
-        None => Vec::new(),
-    };
-    if tokens.is_empty() {
-        return true;
-    }
-    let Some(hdr) = auth_header else {
-        return false;
-    };
-    let Some((scheme, tok)) = hdr.trim().split_once(' ') else {
-        return false;
-    };
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return false;
-    }
-    let got = tok.trim().as_bytes();
-    let mut ok = false;
-    for want in &tokens {
-        ok |= constant_time_eq(got, want.as_bytes());
-    }
-    ok
-}
-
-/// Bearer check that reports WHY it failed, for 401 messages and stderr logs.
-/// Reasons never contain token values.
-pub fn check_bearer_reason(
-    auth_header: Option<&str>,
-    expected: Option<&str>,
-) -> Result<(), &'static str> {
-    let tokens = match expected {
-        Some(raw) => parse_tokens(raw),
-        None => Vec::new(),
-    };
-    if tokens.is_empty() {
-        return Ok(());
-    }
-    let Some(hdr) = auth_header else {
-        return Err("missing authorization header");
-    };
-    let Some((scheme, tok)) = hdr.trim().split_once(' ') else {
-        return Err("invalid authorization scheme");
-    };
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return Err("invalid authorization scheme");
-    }
-    let got = tok.trim().as_bytes();
-    let mut ok = false;
-    for want in &tokens {
-        ok |= constant_time_eq(got, want.as_bytes());
-    }
-    if ok {
-        Ok(())
-    } else {
-        Err("invalid bearer token")
-    }
-}
-
-/// Verify a worker's identity against the configured `node_id` for that node.
-/// The worker sends its identity in the "X-Locaility-Node-Id" response header
-/// or the "node_id" response body field. When `expected` is None or empty the
-/// check is skipped (identity is optional). Comparison is constant time.
-/// Returns Ok(()) when the identity matches or no identity is configured;
-/// otherwise an Err describing the mismatch for logging.
-pub fn verify_worker_identity(
-    expected: Option<&str>,
-    header_id: Option<&str>,
-    body_id: Option<&str>,
-    node_name: &str,
-) -> Result<(), String> {
-    let Some(exp) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(());
-    };
-    let got = header_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| body_id.map(str::trim).filter(|s| !s.is_empty()));
-    match got {
-        Some(actual) if constant_time_eq(actual.as_bytes(), exp.as_bytes()) => Ok(()),
-        _ => Err(format!(
-            "node '{node_name}' identity mismatch: expected '{exp}', got '{}'",
-            got.unwrap_or("")
-        )),
-    }
-}
-
-/// Warn if a config file embeds literal `token` values in its `nodes` section
-/// instead of referencing environment variables via `token_env`. Never logs
-/// the token value itself. Returns one warning string listing the offending
-/// node names, or None when every node entry is clean.
-pub fn check_nodes_for_plaintext_tokens(config_path: &std::path::Path) -> Option<String> {
-    let text = std::fs::read_to_string(config_path).ok()?;
-    let parsed: Value = serde_json::from_str(&text).ok()?;
-    let nodes = parsed.get("nodes").and_then(Value::as_object)?;
-    let mut offenders: Vec<&str> = Vec::new();
-    for (name, entry) in nodes {
-        if entry.get("token").and_then(Value::as_str).is_some() {
-            offenders.push(name.as_str());
-        }
-    }
-    if offenders.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "warning: config {} embeds plaintext node token(s) for: {}. Use token_env to reference environment variables instead.",
-        config_path.display(),
-        offenders.join(", ")
-    ))
-}
-
+/// Rewrite a loopback node URL to the advertised host so the coordinator can
+/// reach the worker's backend after load.
 pub fn rewrite_advertise_url(url: &str, advertise_host: Option<&str>) -> String {
     let Some(adv) = advertise_host.filter(|h| !is_loopback_host(h)) else {
         return url.to_string();
@@ -298,6 +195,12 @@ struct NodeState {
     expected_token: Option<String>,
     advertise_host: Option<String>,
     node_id: Option<String>,
+    /// Reject requests that carry no signature headers at all.
+    require_signed: bool,
+    /// Raw comma-separated signing keys (rotation: any key may have signed).
+    signing_key: String,
+    max_skew_s: i64,
+    replay: Arc<Mutex<ReplayCache>>,
 }
 
 fn json_reply(status: StatusCode, body: Value) -> Response {
@@ -347,6 +250,61 @@ fn unauthorized(state: &NodeState, headers: &HeaderMap, path: &str) -> Option<Re
     }
 }
 
+/// Maximum accepted request body size (matches the previous Bytes extractor
+/// default limit).
+const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+
+/// Verify the HMAC signature on a coordinator request (issue #5). Returns
+/// Some(response) when the request must be rejected, None when it may proceed.
+/// `body` is the exact request bytes (empty for bodyless endpoints). Logs the
+/// endpoint path and reason only; never keys, nonces, or signature values.
+async fn signature_guard(
+    state: &NodeState,
+    method: &str,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+    path: &str,
+) -> Option<Response> {
+    if !node_transport::has_any_signature_header(headers) {
+        if state.require_signed {
+            eprintln!("locaility-node: signature rejected on {path}: missing signature headers");
+            return Some(json_reply(
+                StatusCode::UNAUTHORIZED,
+                json!({"error": {"message": "signed request required", "code": "unauthorized"}}),
+            ));
+        }
+        return None;
+    }
+    let path_and_query = match uri.path_and_query() {
+        Some(pq) => pq.as_str().to_string(),
+        None => "/".to_string(),
+    };
+    let now = node_transport::now_unix_s();
+    let mut cache = state.replay.lock().await;
+    let result = node_transport::verify_request_signature(
+        method,
+        &path_and_query,
+        body,
+        headers,
+        &parse_tokens(&state.signing_key),
+        state.max_skew_s,
+        now,
+        &mut cache,
+    );
+    drop(cache);
+    match result {
+        Ok(()) => None,
+        Err(reason) => {
+            eprintln!("locaility-node: signature rejected on {path}: {reason}");
+            Some(json_reply(
+                StatusCode::UNAUTHORIZED,
+                json!({"error": {"message": reason, "code": "unauthorized"}}),
+            ))
+        }
+    }
+}
+
 async fn health(State(state): State<NodeState>) -> Response {
     let guard = state.rt.lock().await;
     let slots = runtime::slots_or_default(&guard.cfg);
@@ -357,11 +315,24 @@ async fn health(State(state): State<NodeState>) -> Response {
     )
 }
 
-async fn hardware_info(State(state): State<NodeState>, headers: HeaderMap) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers, "/hardware") {
+async fn hardware_info(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
+    let headers = req.headers();
+    if let Some(resp) = unauthorized(&state, headers, "/hardware") {
         return resp;
     }
-    let gpus = detect_gpus_json();
+    if let Some(resp) = signature_guard(
+        &state,
+        req.method().as_str(),
+        req.uri(),
+        headers,
+        &[],
+        "/hardware",
+    )
+    .await
+    {
+        return resp;
+    }
+    let gpus = crate::hardware::detect_gpus_json();
     let gpu_count = gpus.len();
     reply(
         &state,
@@ -376,43 +347,21 @@ async fn hardware_info(State(state): State<NodeState>, headers: HeaderMap) -> Re
     )
 }
 
-fn detect_gpus_json() -> Vec<Value> {
-    if let Ok(out) = std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=index,name,memory.total,memory.free",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let mut gpus = Vec::new();
-            for line in text.lines() {
-                let parts: Vec<&str> = line.split(',').map(str::trim).collect();
-                if parts.len() >= 4 {
-                    if let (Ok(idx), Ok(tot), Ok(free)) = (
-                        parts[0].parse::<i64>(),
-                        parts[parts.len() - 2].parse::<i64>(),
-                        parts[parts.len() - 1].parse::<i64>(),
-                    ) {
-                        gpus.push(json!({
-                            "vendor": "nvidia",
-                            "index": idx,
-                            "name": parts[1..parts.len()-2].join(","),
-                            "vram_total_mib": tot,
-                            "vram_free_mib": free,
-                        }));
-                    }
-                }
-            }
-            return gpus;
-        }
+async fn slots_info(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
+    let headers = req.headers();
+    if let Some(resp) = unauthorized(&state, headers, "/slots") {
+        return resp;
     }
-    Vec::new()
-}
-
-async fn slots_info(State(state): State<NodeState>, headers: HeaderMap) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers, "/slots") {
+    if let Some(resp) = signature_guard(
+        &state,
+        req.method().as_str(),
+        req.uri(),
+        headers,
+        &[],
+        "/slots",
+    )
+    .await
+    {
         return resp;
     }
     let guard = state.rt.lock().await;
@@ -430,11 +379,34 @@ async fn slots_info(State(state): State<NodeState>, headers: HeaderMap) -> Respo
     )
 }
 
-async fn load_slot(State(state): State<NodeState>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers, "/load") {
+async fn load_slot(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
+    let (parts, body) = req.into_parts();
+    let headers = &parts.headers;
+    if let Some(resp) = unauthorized(&state, headers, "/load") {
         return resp;
     }
-    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+    let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return json_reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": {"message": "request body too large", "code": "invalid_request"}}),
+            );
+        }
+    };
+    if let Some(resp) = signature_guard(
+        &state,
+        parts.method.as_str(),
+        &parts.uri,
+        headers,
+        &body_bytes,
+        "/load",
+    )
+    .await
+    {
+        return resp;
+    }
+    let Ok(payload) = serde_json::from_slice::<Value>(&body_bytes) else {
         return json_reply(
             StatusCode::BAD_REQUEST,
             json!({"error": {"message": "invalid JSON", "code": "invalid_request"}}),
@@ -494,11 +466,34 @@ async fn load_slot(State(state): State<NodeState>, headers: HeaderMap, body: Byt
     }
 }
 
-async fn unload_slot(State(state): State<NodeState>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers, "/unload") {
+async fn unload_slot(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
+    let (parts, body) = req.into_parts();
+    let headers = &parts.headers;
+    if let Some(resp) = unauthorized(&state, headers, "/unload") {
         return resp;
     }
-    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return json_reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": {"message": "request body too large", "code": "invalid_request"}}),
+            );
+        }
+    };
+    if let Some(resp) = signature_guard(
+        &state,
+        parts.method.as_str(),
+        &parts.uri,
+        headers,
+        &body_bytes,
+        "/unload",
+    )
+    .await
+    {
+        return resp;
+    }
+    let payload: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
     let model = payload.get("model").and_then(Value::as_str);
     let slot = payload
         .get("slot")
@@ -514,8 +509,33 @@ async fn unload_slot(State(state): State<NodeState>, headers: HeaderMap, body: B
     }
 }
 
-async fn down_all(State(state): State<NodeState>, headers: HeaderMap) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers, "/down") {
+async fn down_all(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
+    // Verify against the ACTUAL body bytes (may be empty or "{}"): the Python
+    // coordinator sends "{}" here, so parity requires hashing what arrived.
+    let (parts, body) = req.into_parts();
+    let headers = &parts.headers;
+    if let Some(resp) = unauthorized(&state, headers, "/down") {
+        return resp;
+    }
+    let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return json_reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": {"message": "request body too large", "code": "invalid_request"}}),
+            );
+        }
+    };
+    if let Some(resp) = signature_guard(
+        &state,
+        parts.method.as_str(),
+        &parts.uri,
+        headers,
+        &body_bytes,
+        "/down",
+    )
+    .await
+    {
         return resp;
     }
     let guard = state.rt.lock().await;
@@ -546,6 +566,33 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         eprintln!("locaility-node: {e}");
         return 2;
     }
+    // Signing keys (issue #5): --signing-key-env when set and non-empty, else
+    // the bearer token env. Comma-separated values support zero-downtime
+    // rotation; any key may have signed a given request.
+    let signing_key = match args
+        .signing_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => std::env::var(name).unwrap_or_default(),
+        None => expected_token.clone().unwrap_or_default(),
+    };
+    let has_keys = !signing_key.trim().is_empty();
+    if args.require_signed && !has_keys {
+        eprintln!(
+            "locaility-node: --require-signed needs signing keys; set {} or --signing-key-env",
+            args.token_env
+        );
+        return 2;
+    }
+    let require_signed = args.require_signed
+        || node_transport::default_require_signed(
+            &args.host,
+            args.allow_insecure_lan,
+            args.allow_unsigned,
+            has_keys,
+        );
     let state_dir = args.state_dir.unwrap_or(default_state_dir);
     let config_path = args.config.unwrap_or_else(|| state_dir.join("config.json"));
     let cfg = if config_path.is_file() {
@@ -570,6 +617,10 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         expected_token,
         advertise_host,
         node_id: args.node_id.filter(|s| !s.is_empty()),
+        require_signed,
+        signing_key,
+        max_skew_s: args.max_skew_s,
+        replay: Arc::new(Mutex::new(ReplayCache::new())),
     };
     let app = Router::new()
         .route("/health", get(health))
@@ -602,165 +653,5 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn auth_guards_non_loopback_and_checks_bearer() {
-        assert!(validate_auth_config("127.0.0.1", None, false).is_ok());
-        assert!(validate_auth_config("0.0.0.0", None, false).is_err());
-        assert!(validate_auth_config("0.0.0.0", Some("sec"), false).is_ok());
-        assert!(validate_auth_config("0.0.0.0", None, true).is_ok());
-        assert!(check_bearer(Some("Bearer sec"), Some("sec")));
-        assert!(!check_bearer(Some("Bearer wrong"), Some("sec")));
-        assert!(!check_bearer(None, Some("sec")));
-    }
-
-    #[test]
-    fn parse_tokens_splits_and_trims() {
-        assert_eq!(parse_tokens("a,b"), vec!["a".to_string(), "b".to_string()]);
-        assert_eq!(
-            parse_tokens(" a , , b "),
-            vec!["a".to_string(), "b".to_string()]
-        );
-        assert!(parse_tokens("").is_empty());
-        assert!(parse_tokens(" , ,").is_empty());
-        assert_eq!(parse_tokens("solo"), vec!["solo".to_string()]);
-    }
-
-    #[test]
-    fn multi_token_rotation_and_revocation() {
-        // Rotation: worker holds "old,new"; both tokens are accepted.
-        assert!(check_bearer(Some("Bearer old"), Some("old,new")));
-        assert!(check_bearer(Some("Bearer new"), Some("old,new")));
-        assert!(!check_bearer(Some("Bearer revoked"), Some("old,new")));
-        // Revocation complete: only "new" remains, "old" is rejected.
-        assert!(check_bearer(Some("Bearer new"), Some("new")));
-        assert!(!check_bearer(Some("Bearer old"), Some("new")));
-        // No token configured: open (loopback-only setups).
-        assert!(check_bearer(None, None));
-        assert!(check_bearer(None, Some("")));
-        assert!(check_bearer(Some("Bearer anything"), Some("")));
-    }
-
-    #[test]
-    fn check_bearer_reason_reports_why() {
-        assert_eq!(
-            check_bearer_reason(None, Some("sec")),
-            Err("missing authorization header")
-        );
-        assert_eq!(
-            check_bearer_reason(Some("Basic dXNlcjpwYXNz"), Some("sec")),
-            Err("invalid authorization scheme")
-        );
-        assert_eq!(
-            check_bearer_reason(Some("Bearer wrong"), Some("sec")),
-            Err("invalid bearer token")
-        );
-        assert_eq!(check_bearer_reason(Some("Bearer sec"), Some("sec")), Ok(()));
-        assert_eq!(
-            check_bearer_reason(Some("Bearer new"), Some("old,new")),
-            Ok(())
-        );
-        // No expected token: open.
-        assert_eq!(check_bearer_reason(None, None), Ok(()));
-    }
-
-    #[test]
-    fn verify_worker_identity_match_and_mismatch() {
-        // No expected id: skip.
-        assert!(verify_worker_identity(None, None, None, "gpu1").is_ok());
-        assert!(verify_worker_identity(Some(""), None, None, "gpu1").is_ok());
-        // Header id matches.
-        assert!(verify_worker_identity(Some("gpu1"), Some("gpu1"), None, "gpu1").is_ok());
-        // Body id matches when header is missing.
-        assert!(verify_worker_identity(Some("gpu1"), None, Some("gpu1"), "gpu1").is_ok());
-        // Header wins over body.
-        assert!(verify_worker_identity(Some("gpu1"), Some("gpu1"), Some("gpu2"), "gpu1").is_ok());
-        // Mismatch errors with both ids named.
-        let err = verify_worker_identity(Some("gpu1"), Some("gpu2"), None, "gpu1").unwrap_err();
-        assert!(err.contains("identity mismatch"));
-        assert!(err.contains("gpu1"));
-        assert!(err.contains("gpu2"));
-        // Missing id when one is expected.
-        let err = verify_worker_identity(Some("gpu1"), None, None, "gpu1").unwrap_err();
-        assert!(err.contains("identity mismatch"));
-        assert!(err.contains("got ''"));
-    }
-
-    #[test]
-    fn warns_on_plaintext_node_tokens() {
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-node-cfg");
-        let p = dir.join("config.json");
-        std::fs::write(
-            &p,
-            r#"{"nodes": {"gpu1": {"url": "http://h:1", "token": "secret"}, "gpu2": {"url": "http://h:2", "token_env": "T2"}}}"#,
-        )
-        .unwrap();
-        let warn = check_nodes_for_plaintext_tokens(&p).unwrap();
-        assert!(warn.contains("gpu1"));
-        assert!(!warn.contains("gpu2"));
-        assert!(
-            !warn.contains("secret"),
-            "warning must not leak the token value"
-        );
-        std::fs::write(
-            &p,
-            r#"{"nodes": {"gpu1": {"url": "http://h:1", "token_env": "T1"}}}"#,
-        )
-        .unwrap();
-        assert!(check_nodes_for_plaintext_tokens(&p).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn parses_node_id_flag_and_env_default() {
-        let _lock = crate::kit::test_env::lock_env();
-        {
-            let _none = crate::kit::test_env::EnvGuard::remove("LOCAILITY_NODE_ID");
-            let a = parse_args(["--node-id", "gpu7"].into_iter().map(str::to_string)).unwrap();
-            assert_eq!(a.node_id.as_deref(), Some("gpu7"));
-            let b = parse_args(std::iter::empty::<String>()).unwrap();
-            assert_eq!(b.node_id, None);
-        }
-        {
-            let _env = crate::kit::test_env::EnvGuard::set("LOCAILITY_NODE_ID", "gpu-env");
-            let b = parse_args(std::iter::empty::<String>()).unwrap();
-            assert_eq!(b.node_id.as_deref(), Some("gpu-env"));
-            // Explicit flag wins over the env var.
-            let c = parse_args(["--node-id=gpu-flag"].into_iter().map(str::to_string)).unwrap();
-            assert_eq!(c.node_id.as_deref(), Some("gpu-flag"));
-        }
-    }
-
-    #[test]
-    fn rewrites_loopback_advertise_url() {
-        assert_eq!(
-            rewrite_advertise_url("http://127.0.0.1:18766", Some("198.51.100.20")),
-            "http://198.51.100.20:18766"
-        );
-        assert_eq!(
-            rewrite_advertise_url("http://198.51.100.99:18766", Some("198.51.100.20")),
-            "http://198.51.100.99:18766"
-        );
-    }
-
-    #[test]
-    fn parses_node_flags() {
-        let a = parse_args(
-            [
-                "--host",
-                "0.0.0.0",
-                "--port",
-                "18771",
-                "--allow-insecure-lan",
-            ]
-            .into_iter()
-            .map(str::to_string),
-        )
-        .unwrap();
-        assert_eq!(a.host, "0.0.0.0");
-        assert_eq!(a.port, 18771);
-        assert!(a.allow_insecure_lan);
-    }
-}
+#[path = "node_tests.rs"]
+mod tests;

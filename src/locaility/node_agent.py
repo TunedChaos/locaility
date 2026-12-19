@@ -18,6 +18,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 
 from . import hardware, paths, runtime
+from .node_transport import (
+    DEFAULT_MAX_SKEW_S,
+    ReplayCache,
+    default_require_signed,
+    has_any_signature_header,
+    now_unix_s,
+    verify_request_signature,
+)
 
 DEFAULT_PORT = 18770
 DEFAULT_TOKEN_ENV = "LOCAILITY_NODE_TOKEN"
@@ -283,10 +291,63 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         )
         return False
 
-    def _read_json(self) -> Dict[str, Any]:
+    def _signature_ok(self, path: str, body: bytes) -> bool:
+        """Verify the HMAC signature on a coordinator request (issue #5).
+        `body` must be the exact request bytes (empty for bodyless endpoints).
+        Returns True when the request may proceed; sends 401 and returns False
+        otherwise. Logs the endpoint path and reason only; never keys, nonces,
+        or signature values."""
+        if not has_any_signature_header(self.headers):
+            if getattr(self.server, "require_signed", False):
+                reason = "signed request required"
+                print(
+                    "locaility-node: signature rejected on %s: %s" % (path, reason),
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self._send_json(
+                    401, {"error": {"message": reason, "code": "unauthorized"}}
+                )
+                return False
+            return True
+        keys = getattr(self.server, "signing_keys", None) or []
+        max_skew = getattr(self.server, "max_skew_s", DEFAULT_MAX_SKEW_S)
+        replay = getattr(self.server, "replay_cache", None)
+        if replay is None:
+            replay = ReplayCache()
+            self.server.replay_cache = replay  # type: ignore[attr-defined]
+        parts = urllib.parse.urlsplit(self.path)
+        path_and_query = parts.path or "/"
+        if parts.query:
+            path_and_query += "?" + parts.query
+        reason = verify_request_signature(
+            self.command,
+            path_and_query,
+            body,
+            self.headers,
+            keys,
+            max_skew,
+            now_unix_s(),
+            replay,
+        )
+        if reason is None:
+            return True
+        print(
+            "locaility-node: signature rejected on %s: %s" % (path, reason),
+            file=sys.stderr,
+            flush=True,
+        )
+        self._send_json(
+            401, {"error": {"message": reason, "code": "unauthorized"}}
+        )
+        return False
+
+    def _read_body(self) -> bytes:
         length = int(self.headers.get("Content-Length") or "0")
-        raw = self.rfile.read(length) if length > 0 else b"{}"
-        data = json.loads(raw.decode("utf-8", "replace"))
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _payload_from(self, raw: bytes) -> Dict[str, Any]:
+        data = json.loads(raw.decode("utf-8", "replace") or "{}")
         if not isinstance(data, dict):
             raise ValueError("JSON body must be an object")
         return data
@@ -297,6 +358,8 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         if path == "/health":
             return self._send_json(200, svc.handle_health())
         if not self._authorized(path):
+            return
+        if not self._signature_ok(path, b""):
             return
         if path == "/hardware":
             return self._send_json(200, svc.handle_hardware())
@@ -309,8 +372,13 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         if not self._authorized(path):
             return
         svc: NodeService = self.server.service  # type: ignore[attr-defined]
+        # Read the raw body BEFORE parsing so the signature covers the exact
+        # bytes on the wire.
+        raw = self._read_body()
+        if not self._signature_ok(path, raw):
+            return
         try:
-            payload = self._read_json()
+            payload = self._payload_from(raw)
             if path == "/load":
                 return self._send_json(200, svc.handle_load(payload))
             if path == "/unload":
@@ -333,17 +401,46 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--token-env", default=DEFAULT_TOKEN_ENV, help="env var holding bearer token(s); comma-separated for rotation")
     ap.add_argument("--node-id", help="stable worker identity echoed to the coordinator (default: $%s)" % NODE_ID_ENV)
     ap.add_argument("--allow-insecure-lan", action="store_true", help="allow non-loopback bind without token")
+    ap.add_argument("--require-signed", action="store_true", help="reject requests without a valid HMAC signature")
+    ap.add_argument("--allow-unsigned", action="store_true", help="accept unsigned requests (conflicts with --require-signed)")
+    ap.add_argument("--signing-key-env", help="env var holding HMAC signing key(s); comma-separated for rotation (default: token-env)")
+    ap.add_argument("--max-skew-s", type=int, default=DEFAULT_MAX_SKEW_S, help="max clock skew for signatures in seconds (default %d)" % DEFAULT_MAX_SKEW_S)
     return ap
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.require_signed and args.allow_unsigned:
+        print(
+            "locaility-node: --require-signed and --allow-unsigned cannot be combined",
+            file=sys.stderr,
+        )
+        return 2
+    if args.max_skew_s < 0:
+        print("locaility-node: --max-skew-s must not be negative", file=sys.stderr)
+        return 2
     token = os.environ.get(args.token_env)
     try:
         validate_auth_config(args.host, token, args.allow_insecure_lan)
     except ValueError as exc:
         print("locaility-node: %s" % exc, file=sys.stderr)
         return 2
+    # Signing keys (issue #5): --signing-key-env when set and non-empty, else
+    # the bearer token env. Comma-separated values support zero-downtime
+    # rotation; any key may have signed a given request.
+    key_env = (args.signing_key_env or "").strip() or args.token_env
+    signing_keys = parse_tokens(os.environ.get(key_env) or "")
+    has_keys = bool(signing_keys)
+    if args.require_signed and not has_keys:
+        print(
+            "locaility-node: --require-signed needs signing keys; set %s or --signing-key-env"
+            % args.token_env,
+            file=sys.stderr,
+        )
+        return 2
+    require_signed = args.require_signed or default_require_signed(
+        args.host, args.allow_insecure_lan, args.allow_unsigned, has_keys
+    )
 
     node_id = (args.node_id or "").strip() or (os.environ.get(NODE_ID_ENV) or "").strip() or None
     advertise = args.advertise_host or (None if is_loopback_host(args.host) else args.host)
@@ -352,6 +449,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     server.service = service  # type: ignore[attr-defined]
     server.expected_token = token  # type: ignore[attr-defined]
     server.node_id = node_id  # type: ignore[attr-defined]
+    server.require_signed = require_signed  # type: ignore[attr-defined]
+    server.signing_keys = signing_keys  # type: ignore[attr-defined]
+    server.max_skew_s = args.max_skew_s  # type: ignore[attr-defined]
+    server.replay_cache = ReplayCache()  # type: ignore[attr-defined]
     print("locaility-node listening on http://%s:%d" % (args.host, args.port), flush=True)
     try:
         server.serve_forever()

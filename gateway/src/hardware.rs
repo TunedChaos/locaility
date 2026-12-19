@@ -538,6 +538,44 @@ pub fn detect_info() -> Result<HardwareInfo, String> {
     Ok(detect(None))
 }
 
+/// GPU list as JSON values for the worker node's /hardware endpoint:
+/// nvidia-smi CSV rows become vendor/index/name/vram fields. Empty when
+/// nvidia-smi is unavailable or fails.
+pub fn detect_gpus_json() -> Vec<Value> {
+    if let Ok(out) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=index,name,memory.total,memory.free",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut gpus = Vec::new();
+            for line in text.lines() {
+                let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+                if parts.len() >= 4 {
+                    if let (Ok(idx), Ok(tot), Ok(free)) = (
+                        parts[0].parse::<i64>(),
+                        parts[parts.len() - 2].parse::<i64>(),
+                        parts[parts.len() - 1].parse::<i64>(),
+                    ) {
+                        gpus.push(serde_json::json!({
+                            "vendor": "nvidia",
+                            "index": idx,
+                            "name": parts[1..parts.len()-2].join(","),
+                            "vram_total_mib": tot,
+                            "vram_free_mib": free,
+                        }));
+                    }
+                }
+            }
+            return gpus;
+        }
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

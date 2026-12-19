@@ -69,7 +69,8 @@ In the coordinator's `config.json`:
     "worker-a": {
       "url": "http://198.51.100.20:18770",
       "token_env": "LOCAILITY_NODE_TOKEN",
-      "timeout_s": 900
+      "timeout_s": 900,
+      "allow_plaintext": true
     }
   },
   "slots": [
@@ -87,6 +88,8 @@ In the coordinator's `config.json`:
 ```
 
 When the coordinator loads `slot2`, `runtime_hook` (and `RuntimeController`) forwards the load/unload command to `worker-a` over HTTP; once loaded, the gateway proxies `/v1/chat/completions` directly to the returned `http://198.51.100.20:<port>` endpoint.
+
+Plain http on a non-loopback host requires `"allow_plaintext": true` (shown above) because the coordinator refuses unencrypted node URLs by default. See section 6 (Transport Security) for the hardened https + request-signing setup.
 
 ### Node authentication: add, rotate, and revoke credentials
 
@@ -117,6 +120,7 @@ LOCAILITY_NODE_ID=worker-a
 
 - `token_env`: the worker reads its accepted token(s) from this variable on the worker machine; the coordinator reads the outgoing token from the same variable name on the coordinator machine. The worker accepts a comma-separated list, which enables rotation (below).
 - `node_id`: optional. When set, the worker echoes the id back in every JSON response body (`"node_id"`) and in the `X-Locaility-Node-Id` response header. The coordinator compares it in constant time and rejects the worker on mismatch with a clear error on stderr, so a rogue machine cannot impersonate a configured worker. On the worker, set the id with `--node-id ID` or the `LOCAILITY_NODE_ID` environment variable.
+- `allow_plaintext`, `ca_cert`, `signing_key_env`: transport-security opt-ins documented in section 6 (TLS CA bundle, plaintext http opt-in, and a dedicated HMAC signing-key variable).
 
 Authentication failures return a clear JSON error (`{"error": {"message": "...", "code": "unauthorized"}}`) and are logged to stderr on both sides with the request path and reason only. Token values are never logged or shown on the dashboard.
 
@@ -148,14 +152,86 @@ For models larger than one node, the runtime launchers already accept explicit s
 
 Automatic cluster bootstrap over SSH/Ray/RPC is left for a follow-up milestone once Mode A is verified on real hardware.
 
-## 6. Testing Strategy
+## 6. Transport Security
+
+Coordinator-to-worker traffic gets three layers of protection on top of bearer auth (issue #5): HMAC-SHA256 request signing with replay protection, TLS with an optional custom CA bundle, and a plaintext-HTTP refusal policy. Both the Rust gateway (default) and the Python backup implement identical behavior; `GET /health` stays unauthenticated on both sides so liveness probes keep working.
+
+### Request signing (HMAC-SHA256)
+
+Every coordinator request to a worker is signed with a shared secret and three headers:
+
+| Header | Value |
+|---|---|
+| `X-Locaility-Timestamp` | Unix seconds when the request was signed |
+| `X-Locaility-Nonce` | 32 lowercase hex chars from the OS CSPRNG, unique per request |
+| `X-Locaility-Signature` | `v1=` followed by 64 lowercase hex chars (HMAC-SHA256) |
+
+The signature covers this canonical string (no trailing newline), so a proxy cannot swap the method, path, query, or body without breaking verification:
+
+```text
+METHOD\npath?query\ntimestamp\nnonce\nsha256_hex(body)
+```
+
+Verification on the worker checks, in order: all three headers present, nonce length bounds, timestamp within `--max-skew-s` (default 300) of worker time, then the HMAC against any configured signing key using constant-time comparison (no short-circuit across keys). The nonce is then recorded in a bounded replay cache (10,000 entries, pruned outside the skew window); a replayed nonce is rejected with `replayed nonce`. Failure responses are `401` with a JSON error whose message never contains keys, nonces, or signature values.
+
+**Key source and rotation.** The worker signs-verifies with `--signing-key-env VAR` when set and non-empty, otherwise with the bearer token env. Like bearer tokens, signing keys accept a comma-separated list for zero-downtime rotation: any key in the list may have signed a request, so `LOCAILITY_NODE_SIGNING_KEY="<new>,<old>"` works during a rotation window. The coordinator signs with the FIRST key of its `signing_key_env` (falling back to `token_env`). Keys live in environment variables only, never in `config.json`, and are never logged.
+
+**Enforcement defaults.** A worker binding a non-loopback host turns signature enforcement ON by default when signing keys are configured, and OFF on loopback (open single-machine setups keep working unchanged). Overrides:
+
+- `--require-signed`: always enforce. Exits with code 2 when combined with `--allow-unsigned` or when no signing keys are configured.
+- `--allow-unsigned`: never enforce (opt-out for odd setups).
+- `--max-skew-s N`: clock-skew window in seconds (default 300, negative rejected).
+
+On the coordinator side, every request is signed whenever a signing key is available (even to loopback workers), so mixed hardened and open clusters work without special cases.
+
+### TLS and plaintext refusal
+
+- **https URLs are always allowed.** Set `"url": "https://gpu-a:18770"` and terminate TLS with your reverse proxy, or use WireGuard/Tailscale/SSH tunnels for network-level encryption.
+- **`ca_cert`** pins a custom CA bundle for self-signed or internal-CA certificates: `"ca_cert": "/etc/locaility/ca.pem"`. The Rust gateway passes it to curl as `--cacert` (via a 0600 temporary config file so the URL never appears in the process list); the Python client builds an SSL context with `ssl.create_default_context(cafile=...)`.
+- **Plaintext http on a non-loopback host is refused.** The coordinator raises an error before connecting unless the node entry sets `"allow_plaintext": true`. Loopback (`http://127.0.0.1`, `localhost`, `[::1]`) is always allowed without any opt-in. Any other scheme (for example `ftp://`) is refused.
+
+### Full hardened example
+
+Worker (`192.0.2.10`), environment file with mode `0600`:
+
+```ini
+# /etc/locaility/node.env
+LOCAILITY_NODE_TOKEN=replace-with-random-secret
+LOCAILITY_NODE_SIGNING_KEY=replace-with-random-signing-key
+LOCAILITY_NODE_ID=worker-a
+```
+
+```sh
+locaility-node --host 0.0.0.0 --port 18770 --advertise-host 192.0.2.10 \
+  --signing-key-env LOCAILITY_NODE_SIGNING_KEY --max-skew-s 300
+```
+
+Coordinator `config.json`:
+
+```json
+{
+  "nodes": {
+    "worker-a": {
+      "url": "https://gpu-a.example.com:18770",
+      "token_env": "LOCAILITY_NODE_TOKEN",
+      "signing_key_env": "LOCAILITY_NODE_SIGNING_KEY",
+      "ca_cert": "/etc/locaility/ca.pem",
+      "node_id": "worker-a"
+    }
+  }
+}
+```
+
+If the worker is only reachable over a trusted WireGuard/Tailscale link and must stay on plain http, add `"allow_plaintext": true` to its node entry (or use `--allow-unsigned` on the worker when no keys are configured). Never expose plain HTTP worker endpoints on untrusted networks.
+
+## 7. Testing Strategy
 
 ### Tier 1: Hardware-Free Verification (Laptop / CI)
 
 Run everything without GPUs or multiple machines:
 
 ```sh
-python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py -v
+python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py tests/test_node_transport.py -v
 cargo test --manifest-path gateway/Cargo.toml --lib
 cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 ```
@@ -168,6 +244,8 @@ cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 - In-process `gateway.Scheduler` tests for least-in-flight dispatch, `max_replicas` scale-out, and `pin` enforcement
 
 `tests/test_node_auth.py` covers node authentication: `parse_tokens`, multi-token `check_bearer` (rotation and revocation), `check_bearer_reason`, `verify_worker_identity`, `resolve_node`, and a real local HTTP worker that accepts valid tokens, rejects missing or wrong tokens with 401, accepts a rotated secondary token then rejects it once removed, and accepts or rejects the worker based on `node_id`.
+
+`tests/test_node_transport.py` covers transport security (issue #5): SHA-256/HMAC test vectors (RFC 4231), the canonical request format, nonce generation, sign/verify round trips, tampered-body/wrong-key/stale-timestamp/replay rejection, signing-key rotation, the replay cache bounds, node URL transport validation, `default_require_signed` defaults, `normalize_nodes` transport fields, and a live local worker that accepts signed coordinator requests (including the real `NodeClient`), rejects unsigned and tampered ones with 401, and keeps `/health` unauthenticated. The Rust equivalents live in `gateway/src/node_transport.rs` and share the same vectors for parity.
 
 And on a host without `HTTP_PROXY` intercepting `127.0.0.1`, run the black-box HTTP conformance suite against both gateways:
 
@@ -209,7 +287,3 @@ On a 2, 3, or 4 GPU machine (for example 2-4x NVIDIA H100):
      ```
    - On Coordinator (`198.51.100.10`): configure `nodes.worker-a` and a slot with `"node": "worker-a"`, export the same `LOCAILITY_NODE_TOKEN`, start `llm-use gateway start`, and run `llm-ask <model> "Reply ready."`.
    - Confirm `GET /admin/slots` shows `"node": "worker-a"` and the request succeeds with `X-LOCAILITY-Slot` pointing to the remote slot.
-
-## Transport security reminder
-
-Traffic between the coordinator gateway and `locaility-node` workers uses plain HTTP authenticated by a shared bearer token (`LOCAILITY_NODE_TOKEN`). Use a trusted private LAN or protect the link with TLS (reverse proxy), WireGuard/Tailscale, or an SSH tunnel. Never expose plain HTTP worker endpoints on untrusted networks.
