@@ -43,10 +43,10 @@ class ResolveAgentTests(unittest.TestCase):
 
 class ParserAgentFlagTests(unittest.TestCase):
     def test_agent_flag_parsed(self):
-        args = llm_ask.build_parser().parse_args(["qwen4", "--agent", "my-agent", "hi"])
+        args = llm_ask.build_parser().parse_intermixed_args(["qwen4", "--agent", "my-agent", "hi"])
         self.assertEqual(args.agent, "my-agent")
         # Without the flag the agent stays unset for later resolution.
-        args = llm_ask.build_parser().parse_args(["qwen4", "hi"])
+        args = llm_ask.build_parser().parse_intermixed_args(["qwen4", "hi"])
         self.assertIsNone(args.agent)
 
 
