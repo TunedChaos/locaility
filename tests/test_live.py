@@ -287,8 +287,49 @@ class LiveUnitTests(unittest.TestCase):
         self.assertEqual([entry["slot"] for entry in tracker.snapshot()],
                          ["alpha", "beta", "gamma"])
         tracker.finish_request("beta", None)
+        snap = tracker.snapshot()
+        self.assertEqual([entry["slot"] for entry in snap],
+                         ["alpha", "beta", "gamma"])
+        beta = [entry for entry in snap if entry["slot"] == "beta"][0]
+        self.assertTrue(beta["done"])
+        self.assertFalse(beta["active"])
+        self.assertEqual(beta["phase"], "done")
+        tracker.remove_slot("beta")
         self.assertEqual([entry["slot"] for entry in tracker.snapshot()],
                          ["alpha", "gamma"])
+
+    def test_done_entries_freeze_metrics_and_request_id_guards(self):
+        tracker = live.LiveTracker()
+        req1 = tracker.start_request("s", "m", prompt_text="first")
+        tracker.append_output("s", "partial", 2)
+        tracker.finish_request("s", None, request_id=req1)
+        snap1 = tracker.snapshot()[0]
+        self.assertTrue(snap1["done"])
+        self.assertFalse(snap1["active"])
+        self.assertEqual(snap1["phase"], "done")
+        time.sleep(0.02)
+        snap2 = tracker.snapshot()[0]
+        self.assertEqual(snap2["elapsed_ms"], snap1["elapsed_ms"])
+        self.assertEqual(snap2["tok_per_s"], snap1["tok_per_s"])
+
+        # Stale request_id cannot finish or remove a newer request on the same slot.
+        req2 = tracker.start_request("s", "m", prompt_text="second")
+        self.assertNotEqual(req1, req2)
+        tracker.finish_request("s", None, request_id=req1)
+        tracker.remove_slot("s", request_id=req1)
+        snap = tracker.snapshot()
+        self.assertEqual(len(snap), 1)
+        self.assertTrue(snap[0]["active"])
+        self.assertEqual(snap[0]["prompt"], "second")
+        tracker.finish_request("s", None, request_id=req2)
+        self.assertTrue(tracker.snapshot()[0]["done"])
+
+        # clear_done removes only inactive entries and keeps active ones.
+        tracker.start_request("active-slot", "m", prompt_text="running")
+        tracker.clear_done()
+        snap = tracker.snapshot()
+        self.assertEqual([entry["slot"] for entry in snap], ["active-slot"])
+        self.assertTrue(snap[0]["active"])
 
     def test_subscribers_wake_on_changes(self):
         tracker = live.LiveTracker()
@@ -491,7 +532,7 @@ class LiveGatewayHTTPTests(_LiveGatewayTestBase):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             current = [x for x in self.live_slots() if marker in x["prompt"]]
-            if not current:
+            if not current or current[0].get("done"):
                 break
             output = current[0]["output"]
             self.assertLessEqual(len(output.encode("utf-8")), live.HARD_MAX_BYTES)
@@ -503,9 +544,16 @@ class LiveGatewayHTTPTests(_LiveGatewayTestBase):
         self.assertTrue(saw_partial, "no partial output was ever visible")
         thread.join(timeout=20)
         self.assertNotIn("error", result)
-        # Once the request is done the slot is dropped (idle removal).
+        # Once the streamed request finishes, the slot stays visible (marked
+        # done) instead of flashing empty between turns, until unloaded.
+        self.assertTrue(self.wait_until(
+            lambda: any(x.get("done") and marker in x["prompt"] for x in self.live_slots())))
         self.assertTrue(self.wait_until(
             lambda: [x for x in self.live_slots() if not x.get("done")] == []))
+        status, _, _ = http_request(self.base_url + "/admin/unload", method="POST",
+                                    body={"all": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.live_slots(), [])
 
     def test_admin_live_tracks_non_streamed_request(self):
         marker = "NONSTREAMMARK-99317"

@@ -354,7 +354,8 @@ class LiveSlot:
     """One slot's live view. All content is in memory only and bounded."""
 
     def __init__(self, slot, model, task=None, step=None, steps_declared=None,
-                 round_num=0, prompt_text=""):
+                 round_num=0, prompt_text="", request_id=0):
+        self.request_id = request_id
         self.slot = slot
         self.model = model
         self.task = task
@@ -387,7 +388,10 @@ class LiveSlot:
 
     def refresh(self):
         """Refresh elapsed time and token rate. Called on every mutation and
-        by snapshot() so the numbers stay current without a background task."""
+        by snapshot() so the numbers stay current without a background task.
+        Done entries stay frozen so their final values do not churn the UI."""
+        if not self.active:
+            return
         self.elapsed_ms = int((time.monotonic() - self.started) * 1000)
         if self.elapsed_ms > 0:
             secs = self.elapsed_ms / 1000.0
@@ -434,6 +438,7 @@ class LiveTracker:
         self._version = 0
         self._subscribers = []
         self._max_lines = DEFAULT_MAX_LINES
+        self._next_id = 0
 
     def set_max_lines(self, n):
         try:
@@ -483,18 +488,21 @@ class LiveTracker:
                       steps_declared=None, round_num=0, prompt_text=""):
         """Begin tracking a request on `slot`. Any previous view of the slot
         is replaced: a new request means a new prompt and a fresh output
-        buffer."""
+        buffer. Returns the request id used to guard finish/remove calls."""
         with self._lock:
+            self._next_id += 1
+            req_id = self._next_id
             entry = LiveSlot(
                 slot, model, task=task, step=step,
                 steps_declared=steps_declared, round_num=round_num,
-                prompt_text=prompt_text,
+                prompt_text=prompt_text, request_id=req_id,
             )
             entry.prompt_full = trim_lines_tail(entry.prompt_full, self._max_lines)
             self._slots[slot] = entry
             self._bump_version()
             callbacks = list(self._subscribers)
         self._notify(callbacks)
+        return req_id
 
     def append_output(self, slot, delta_text, token_delta=0):
         """Append a streamed (or partial) output delta and its token count."""
@@ -542,32 +550,51 @@ class LiveTracker:
                     entry.refresh()
         return tokens_folded
 
-    def finish_request(self, slot, final_output=None):
+    def finish_request(self, slot, final_output=None, request_id=None):
         """Mark a request finished. `final_output` carries the assistant text
         of a non-streamed reply (None for streamed requests, whose output is
-        already accumulated). The slot becomes inactive; the caller removes it
-        when the slot goes idle."""
+        already accumulated). Both streamed and non-streamed entries remain
+        visible (marked done, with frozen elapsed/rate) for DONE_KEEP_S so
+        back-to-back turns update the column in place instead of flashing.
+        When `request_id` is given, stale calls for a superseded request are ignored."""
         with self._lock:
             entry = self._slots.get(slot)
             if entry is None:
                 return
+            if request_id is not None and entry.request_id != request_id:
+                return
             if final_output:
                 entry.output = trim_lines_tail(
                     truncate_bounded(final_output, HARD_MAX_BYTES, "tail"), self._max_lines)
-                entry.done = True
-                entry.finished = time.monotonic()
-            entry.active = False
             entry.refresh()
+            entry.active = False
+            entry.done = True
+            entry.finished = time.monotonic()
             self._bump_version()
             callbacks = list(self._subscribers)
         self._notify(callbacks)
 
-    def remove_slot(self, slot):
-        """Drop a slot entirely (it went idle or the slot was released)."""
+    def remove_slot(self, slot, request_id=None):
+        """Drop a slot if `request_id` is None or matches the current entry."""
         with self._lock:
-            if slot not in self._slots:
+            entry = self._slots.get(slot)
+            if entry is None:
+                return
+            if request_id is not None and entry.request_id != request_id:
                 return
             del self._slots[slot]
+            self._bump_version()
+            callbacks = list(self._subscribers)
+        self._notify(callbacks)
+
+    def clear_done(self):
+        """Drop all inactive (done) entries while leaving active requests intact."""
+        with self._lock:
+            stale = [key for key, entry in self._slots.items() if not entry.active]
+            if not stale:
+                return
+            for key in stale:
+                del self._slots[key]
             self._bump_version()
             callbacks = list(self._subscribers)
         self._notify(callbacks)

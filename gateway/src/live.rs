@@ -10,7 +10,7 @@
 //! [`is_live_allowed`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -53,6 +53,8 @@ pub struct StartMeta<'a> {
 /// One slot's live view. All content is in memory only and bounded.
 #[derive(Debug, Clone)]
 pub struct LiveSlot {
+    /// Per-request monotonic id so a finishing request never clears a newer one.
+    pub request_id: u64,
     pub slot: String,
     pub model: String,
     pub task: Option<String>,
@@ -86,11 +88,12 @@ pub struct LiveSlot {
 }
 
 impl LiveSlot {
-    fn new(slot: &str, meta: StartMeta<'_>) -> Self {
+    fn new(slot: &str, request_id: u64, meta: StartMeta<'_>) -> Self {
         let (latest, full) = prompt_parts(meta.prompt);
         let prompt_full = truncate_bounded(&full, HARD_MAX_BYTES, Keep::Tail);
         let prompt_preview = preview_trim(&latest);
         Self {
+            request_id,
             slot: slot.to_string(),
             model: meta.model.to_string(),
             task: meta.task,
@@ -113,7 +116,11 @@ impl LiveSlot {
 
     /// Refresh elapsed time and token rate. Called on every mutation and by
     /// snapshot() so the numbers stay current without a background task.
+    /// Done entries stay frozen so their final values do not churn the UI.
     fn refresh(&mut self) {
+        if !self.active {
+            return;
+        }
         self.elapsed_ms = self.started.elapsed().as_millis() as u64;
         self.tok_per_s = if self.elapsed_ms > 0 {
             let secs = self.elapsed_ms as f64 / 1000.0;
@@ -172,6 +179,7 @@ pub struct LiveTracker {
     inner: Arc<Mutex<HashMap<String, LiveSlot>>>,
     notify: broadcast::Sender<()>,
     max_lines: Arc<AtomicUsize>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl LiveTracker {
@@ -181,6 +189,7 @@ impl LiveTracker {
             inner: Arc::new(Mutex::new(HashMap::new())),
             notify,
             max_lines: Arc::new(AtomicUsize::new(DEFAULT_MAX_LINES)),
+            next_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -206,14 +215,17 @@ impl LiveTracker {
 
     /// Begin tracking a request on `slot`. Any previous view of the slot is
     /// replaced: a new request means a new prompt and a fresh output buffer.
-    pub fn start_request(&self, slot: &str, meta: StartMeta<'_>) {
+    /// Returns the request id used to guard later finish/remove calls.
+    pub fn start_request(&self, slot: &str, meta: StartMeta<'_>) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut slots = self.lock();
-        let mut entry = LiveSlot::new(slot, meta);
+        let mut entry = LiveSlot::new(slot, id, meta);
         let max_lines = self.max_lines.load(Ordering::Relaxed);
         entry.prompt_full = trim_lines_tail(&entry.prompt_full, max_lines);
         slots.insert(slot.to_string(), entry);
         drop(slots);
         self.notify_change();
+        id
     }
 
     /// Append a streamed (or partial) output delta and its token count.
@@ -279,33 +291,70 @@ impl LiveTracker {
 
     /// Mark a request finished. `final_output` carries the assistant text of
     /// a non-streamed reply (None for streamed requests, whose output is
-    /// already accumulated). The slot becomes inactive; the caller removes it
-    /// when the slot goes idle.
-    pub fn finish_request(&self, slot: &str, final_output: Option<String>) {
+    /// already accumulated). Both streamed and non-streamed entries remain
+    /// visible (marked done, with frozen elapsed/rate) for DONE_KEEP so
+    /// back-to-back turns update the column in place instead of flashing.
+    /// When `request_id` is Some, stale calls for a superseded request are ignored.
+    pub fn finish_request_if(
+        &self,
+        slot: &str,
+        request_id: Option<u64>,
+        final_output: Option<String>,
+    ) {
         let mut slots = self.lock();
         let Some(entry) = slots.get_mut(slot) else {
             return;
         };
+        if request_id.is_some_and(|id| entry.request_id != id) {
+            return;
+        }
         if let Some(text) = final_output {
             if !text.is_empty() {
                 entry.output = truncate_bounded(&text, HARD_MAX_BYTES, Keep::Tail);
                 let max_lines = self.max_lines.load(Ordering::Relaxed);
                 entry.output = trim_lines_tail(&entry.output, max_lines);
             }
-            entry.done = true;
-            entry.finished = Some(Instant::now());
         }
-        entry.active = false;
         entry.refresh();
+        entry.active = false;
+        entry.done = true;
+        entry.finished = Some(Instant::now());
         drop(slots);
         self.notify_change();
     }
 
-    /// Drop a slot entirely (it went idle or the slot was released).
-    pub fn remove_slot(&self, slot: &str) {
+    pub fn finish_request(&self, slot: &str, final_output: Option<String>) {
+        self.finish_request_if(slot, None, final_output);
+    }
+
+    /// Drop a slot if `request_id` is None or matches the current entry.
+    pub fn remove_slot_if(&self, slot: &str, request_id: Option<u64>) {
         let removed = {
             let mut slots = self.lock();
+            if let Some(entry) = slots.get(slot) {
+                if request_id.is_some_and(|id| entry.request_id != id) {
+                    return;
+                }
+            }
             slots.remove(slot).is_some()
+        };
+        if removed {
+            self.notify_change();
+        }
+    }
+
+    /// Drop a slot entirely (unloaded or failed before a reply landed).
+    pub fn remove_slot(&self, slot: &str) {
+        self.remove_slot_if(slot, None);
+    }
+
+    /// Drop all inactive (done) entries while leaving active requests intact.
+    pub fn clear_done(&self) {
+        let removed = {
+            let mut slots = self.lock();
+            let before = slots.len();
+            slots.retain(|_, entry| entry.active);
+            slots.len() != before
         };
         if removed {
             self.notify_change();
@@ -797,8 +846,9 @@ mod tests {
             "removed slots leave the snapshot"
         );
 
-        // A finished slot stays until removed; removal notifies.
-        tracker.start_request(
+        // A finished streamed request also stays visible (marked done) with
+        // frozen elapsed/rate so back-to-back turns do not flash.
+        let req1 = tracker.start_request(
             "qwen4",
             StartMeta {
                 model: "qwen4-35b",
@@ -809,9 +859,45 @@ mod tests {
                 prompt: "again",
             },
         );
-        tracker.finish_request("qwen4", None);
+        tracker.append_output("qwen4", "partial", 2);
+        tracker.finish_request_if("qwen4", Some(req1), None);
+        let snap = tracker.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0]["done"], true);
+        assert_eq!(snap[0]["active"], false);
+        assert_eq!(snap[0]["phase"], "done");
+        assert_eq!(snap[0]["output"], "partial");
+        let frozen_elapsed = snap[0]["elapsed_ms"].as_u64().unwrap();
+        let frozen_rate = snap[0]["tok_per_s"].as_f64().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let snap2 = tracker.snapshot();
+        assert_eq!(snap2[0]["elapsed_ms"].as_u64().unwrap(), frozen_elapsed);
+        assert_eq!(snap2[0]["tok_per_s"].as_f64().unwrap(), frozen_rate);
         tracker.remove_slot("qwen4");
         assert!(tracker.snapshot().is_empty());
+
+        // Stale request ids never finish or remove a newer request.
+        let old_id = tracker.start_request("qwen4", meta("first"));
+        let new_id = tracker.start_request("qwen4", meta("second"));
+        assert_ne!(old_id, new_id);
+        tracker.finish_request_if("qwen4", Some(old_id), None);
+        tracker.remove_slot_if("qwen4", Some(old_id));
+        let snap = tracker.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0]["active"], true);
+        assert_eq!(snap[0]["prompt"], "second");
+        tracker.finish_request_if("qwen4", Some(new_id), None);
+        assert_eq!(tracker.snapshot()[0]["done"], true);
+
+        // clear_done removes only inactive entries and leaves active ones.
+        tracker.start_request("active-slot", meta("still running"));
+        tracker.clear_done();
+        let snap = tracker.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0]["slot"], "active-slot");
+        assert_eq!(snap[0]["active"], true);
+        tracker.remove_slot("active-slot");
+
         // Unknown slots are ignored by every mutation.
         tracker.append_output("nope", "x", 1);
         tracker.finish_request("nope", None);

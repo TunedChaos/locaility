@@ -37,7 +37,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.17"
+VERSION = "0.6.18"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1213,26 +1213,23 @@ class GatewayHandler(BaseHTTPRequestHandler):
             found = holds.rounds_for(task, slot)
             if found is not None:
                 round_num = found
-        self.server.live.start_request(
+        return self.server.live.start_request(
             slot, model, task=task, step=step,
             steps_declared=steps_declared, round_num=round_num,
             prompt_text=prompt_text,
         )
 
-    def _end_live(self, slot):
-        """Finalize a streamed request's live view (issue #17): the stream is
-        over, so mark the slot idle and drop its entry (StreamFinalizer in
-        Rust). Its output was already accumulated from the folded chunks."""
-        self.server.live.finish_request(slot, None)
-        self.server.live.remove_slot(slot)
+    def _end_live(self, slot, request_id=None):
+        """Finalize a streamed request's live view (issue #17): mark it done
+        and keep it visible for DONE_KEEP_S so back-to-back turns update the
+        column in place instead of flashing (StreamFinalizer in Rust)."""
+        self.server.live.finish_request(slot, None, request_id=request_id)
 
-    def _finish_live(self, slot, final_output):
+    def _finish_live(self, slot, final_output, request_id=None):
         """Finalize a non-streamed request's live view (issue #17): record the
-        reply's assistant text and drop the slot entry now that the slot is
-        idle again (finish_live_request in Rust)."""
-        # The finished entry stays visible (marked done) for a short grace
-        # period so the dashboard can show the final output.
-        self.server.live.finish_request(slot, final_output)
+        reply's assistant text and keep the slot entry visible (marked done)
+        briefly (finish_live_request in Rust)."""
+        self.server.live.finish_request(slot, final_output, request_id=request_id)
 
     # -- routing --------------------------------------------------------------
 
@@ -1444,10 +1441,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._forward(raw, body, path, base_url, stream, record, inference_started,
                           redacted_count, task_req)
         except OSError:
-            # Live view (issue #17): drop the slot entry if this request was
-            # tracked but never finalized (backend_unreachable cleanup; a
-            # no-op when tracking had not started or already finished).
-            self.server.live.remove_slot(record["slot"])
             record["status"] = 502
             record["outcome"] = "backend_error"
             record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
@@ -1483,8 +1476,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 headers["Authorization"] = auth
         conn.request("POST", path, body=raw, headers=headers)
         resp = conn.getresponse()
+        live_req_id = None
         if live_prompt is not None:
-            self._start_live_tracking(record["slot"], record["model"], task_req, live_prompt)
+            live_req_id = self._start_live_tracking(
+                record["slot"], record["model"], task_req, live_prompt
+            )
         try:
             record["status"] = resp.status
             record["outcome"] = "ok" if resp.status < 400 else "backend_error"
@@ -1506,31 +1502,29 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self._stream_response(resp, record, started,
                                           record["slot"] if tracked else None)
                 finally:
-                    # Live view (issue #17): the stream is over (ended, failed,
-                    # or the client went away); mark the slot idle and drop its
-                    # entry so the dashboard column disappears.
+                    # Live view (issue #17): the stream is over; mark it done
+                    # (with frozen elapsed/rate) before releasing the slot.
                     if tracked:
-                        self._end_live(record["slot"])
+                        self._end_live(record["slot"], request_id=live_req_id)
                 self._finish_usage(record, started)
             else:
                 try:
                     payload = resp.read()
                 except OSError:
                     # Live view (issue #17): the reply never landed; drop the
-                    # slot entry, matching Rust's backend_unreachable cleanup.
+                    # slot entry if it still belongs to this request.
                     if tracked:
-                        self.server.live.remove_slot(record["slot"])
+                        self.server.live.remove_slot(record["slot"], request_id=live_req_id)
                     raise
                 self._absorb_usage(payload, record)
                 # Log before the client sees the reply: it may query
                 # /admin/usage the moment the response lands.
                 self._finish_usage(record, started)
-                # Live view (issue #17): the reply is complete; record its
-                # assistant text and drop the slot entry now that the slot is
-                # idle again, before the bytes go out (the Rust gateway
-                # finalizes before it sends the buffered reply).
+                # Live view (issue #17): finalize before the bytes go out.
                 if tracked:
-                    self._finish_live(record["slot"], live.extract_response_text(payload))
+                    self._finish_live(
+                        record["slot"], live.extract_response_text(payload), request_id=live_req_id
+                    )
                 self.wfile.write(payload)
                 self.wfile.flush()
             return resp.status
@@ -1627,10 +1621,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 auth = self.headers.get("Authorization")
                 if auth:
                     headers["Authorization"] = auth
+            live_req_id = None
             conn.request("POST", "/v1/chat/completions", body=raw, headers=headers)
             resp = conn.getresponse()
             if live_prompt is not None:
-                self._start_live_tracking(slot_name, model, task_req, live_prompt)
+                live_req_id = self._start_live_tracking(slot_name, model, task_req, live_prompt)
             try:
                 record["status"] = resp.status
                 record["outcome"] = "ok" if resp.status < 400 else "backend_error"
@@ -1638,9 +1633,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     payload = resp.read()
                     self._finish_usage(record, inference_started)
                     # Live view (issue #17): the reply is complete even when it
-                    # is an error; record its text and drop the slot entry.
+                    # is an error; record its text and mark done.
                     if tracked:
-                        self._finish_live(slot_name, live.extract_response_text(payload))
+                        self._finish_live(
+                            slot_name, live.extract_response_text(payload), request_id=live_req_id
+                        )
                     self.send_response(resp.status)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(payload)))
@@ -1695,11 +1692,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                             self.wfile.write(frame)
                             self.wfile.flush()
                     finally:
-                        # Live view (issue #17): the stream is over (ended,
-                        # failed, or the client went away); mark the slot idle
-                        # and drop its entry.
+                        # Live view (issue #17): the stream is over; mark done
+                        # before releasing the slot.
                         if tracked:
-                            self._end_live(slot_name)
+                            self._end_live(slot_name, request_id=live_req_id)
                     self._finish_usage(record, inference_started)
                 else:
                     payload = resp.read()
@@ -1712,12 +1708,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     )
                     out_bytes = json.dumps(translated).encode("utf-8")
                     self._finish_usage(record, inference_started)
-                    # Live view (issue #17): the reply is complete; record its
-                    # assistant text and drop the slot entry now that the slot
-                    # is idle again, before the bytes go out (the Rust gateway
-                    # finalizes before it sends the buffered reply).
+                    # Live view (issue #17): finalize before the bytes go out.
                     if tracked:
-                        self._finish_live(slot_name, live.extract_response_text(payload))
+                        self._finish_live(
+                            slot_name, live.extract_response_text(payload), request_id=live_req_id
+                        )
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(out_bytes)))
@@ -1733,9 +1728,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 conn.close()
         except OSError:
             # Live view (issue #17): the reply never landed; drop the slot
-            # entry if tracking had started (backend_unreachable cleanup).
+            # entry if it still belongs to this request.
             if tracked:
-                self.server.live.remove_slot(slot_name)
+                self.server.live.remove_slot(slot_name, request_id=live_req_id)
             record["status"] = 502
             record["outcome"] = "backend_error"
             record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
@@ -1830,11 +1825,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _admin_unload(self):
         _, body = self._read_json()
+        all_slots = bool(body.get("all"))
         entries = self.server.scheduler.admin_unload(
             model=body.get("model"),
             slot_name=body.get("slot"),
-            all_slots=bool(body.get("all")),
+            all_slots=all_slots,
         )
+        for entry in entries:
+            name = entry.get("name")
+            if name:
+                self.server.live.remove_slot(name)
+        if all_slots:
+            self.server.live.clear_done()
         self._send_json(200, {"slots": entries})
 
     def _drain_body(self):

@@ -118,9 +118,8 @@ pub async fn proxy(
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
-    if let Some(prompt_text) = live_prompt {
-        start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text);
-    }
+    let live_req_id = live_prompt
+        .map(|prompt_text| start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text));
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     if secrets_redacted > 0 {
@@ -142,6 +141,7 @@ pub async fn proxy(
             dispatch.slot_name.clone(),
             record,
             inference_started,
+            live_req_id,
         );
         // Live view (issue #17): tap the same lines the usage scanner reads.
         let live = live_enabled(&state).then(|| state.live.clone());
@@ -196,6 +196,9 @@ pub async fn proxy(
     let payload = match resp.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(_) => {
+            if let Some(id) = live_req_id {
+                state.live.remove_slot_if(&dispatch.slot_name, Some(id));
+            }
             return backend_unreachable(&state, &mut record, &dispatch, inference_started).await;
         }
     };
@@ -203,10 +206,10 @@ pub async fn proxy(
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
     let task_id = record.task_id.clone();
     state.usage.append_record(record).await;
+    // Live view (issue #17): finalize before releasing the slot so the next
+    // queued turn cannot race with this request's completion.
+    finish_live_request(&state, &dispatch, &payload, live_req_id);
     state.scheduler.release(&dispatch.slot_name);
-    // Live view (issue #17): the reply is complete; record its assistant text
-    // and drop the slot entry now that the slot is idle again.
-    finish_live_request(&state, &dispatch, &payload);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
         finalize_task_hold(&state, &task, &dispatch.slot_name).await;
@@ -602,8 +605,6 @@ async fn backend_unreachable(
     record.latency_ms = Some(started.elapsed().as_millis() as i64);
     state.usage.append(record.clone()).await;
     state.scheduler.release(&dispatch.slot_name);
-    // Live view (issue #17): drop the slot entry if this request was tracked.
-    state.live.remove_slot(&dispatch.slot_name);
     GatewayError::backend_error(format!(
         "backend at {} could not be reached",
         dispatch.base_url
@@ -631,7 +632,7 @@ pub(crate) fn start_live_tracking(
     model: &str,
     task_req: &Option<crate::task_holds::TaskRequest>,
     prompt_text: &str,
-) {
+) -> u64 {
     let (task, step, steps_declared) = match task_req.as_ref() {
         Some(t) => (Some(t.id.clone()), t.step, t.steps_declared),
         None => (None, None, None),
@@ -650,24 +651,23 @@ pub(crate) fn start_live_tracking(
             round,
             prompt: prompt_text,
         },
-    );
+    )
 }
 
 /// Finalize the live view for a non-streamed reply (issue #17): record its
-/// assistant text and drop the slot entry now that the slot is idle again.
+/// assistant text and keep the slot entry visible (marked done) briefly.
 pub(crate) fn finish_live_request(
     state: &AppState,
     dispatch: &crate::scheduler::Dispatch,
     payload: &[u8],
+    live_req_id: Option<u64>,
 ) {
     if !live_enabled(state) {
         return;
     }
-    // The finished entry stays visible (marked done) for a short grace
-    // period so the dashboard can show the final output; the tracker drops
-    // it afterwards, and the next request on the slot replaces it.
-    state.live.finish_request(
+    state.live.finish_request_if(
         &dispatch.slot_name,
+        live_req_id,
         Some(crate::live::extract_final_text(payload)),
     );
 }
@@ -688,9 +688,11 @@ pub(crate) struct StreamFinalizer {
     usage: std::sync::Arc<UsageDb>,
     scheduler: crate::scheduler::Scheduler,
     task_holds: crate::task_holds::TaskHolds,
-    /// Live view tracker (issue #17): the finished stream is marked idle and
-    /// its slot entry removed when the stream ends, fails, or is dropped.
+    /// Live view tracker (issue #17): the finished stream is marked done
+    /// (with frozen elapsed/rate) before the slot is released so back-to-back
+    /// turns update the column in place instead of flashing.
     live: std::sync::Arc<crate::live::LiveTracker>,
+    live_req_id: Option<u64>,
     pub(crate) slot_name: String,
     /// Mutable while the stream runs: the translating stream wrapper copies
     /// prompt/completion token counts into it as chunks pass through.
@@ -705,12 +707,14 @@ impl StreamFinalizer {
         slot_name: String,
         record: UsageRecord,
         started: Instant,
+        live_req_id: Option<u64>,
     ) -> Self {
         Self {
             usage: std::sync::Arc::clone(&state.usage),
             scheduler: state.scheduler.clone(),
             task_holds: state.task_holds.clone(),
             live: std::sync::Arc::clone(&state.live),
+            live_req_id,
             slot_name,
             record,
             started,
@@ -725,11 +729,11 @@ impl StreamFinalizer {
         self.finalized = true;
         self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
         self.usage.append_record_sync(&mut self.record);
+        // Finalize live state BEFORE releasing the slot so a queued turn
+        // starting immediately cannot race with this completion.
+        self.live
+            .finish_request_if(&self.slot_name, self.live_req_id, None);
         self.scheduler.release(&self.slot_name);
-        // Live view (issue #17): the stream is over; mark the slot idle and
-        // drop its entry so the dashboard column disappears.
-        self.live.finish_request(&self.slot_name, None);
-        self.live.remove_slot(&self.slot_name);
         // Task hold (issue #16): count this round. finalize runs in sync
         // context (Drop and the stream poll), so use the sync core; an
         // auto-release (declared steps done or the fix-round cap) clears the

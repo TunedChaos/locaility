@@ -162,9 +162,9 @@ pub(crate) async fn run_translated_chat(
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
-    if let Some(prompt_text) = live_prompt {
-        proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text);
-    }
+    let live_req_id = live_prompt.map(|prompt_text| {
+        proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text)
+    });
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     // Translated replies have different byte lengths than the upstream OpenAI
@@ -192,6 +192,7 @@ pub(crate) async fn run_translated_chat(
             dispatch.slot_name.clone(),
             record,
             inference_started,
+            live_req_id,
         );
         // Live view (issue #17): tap the backend SSE payloads (pre-translation,
         // so the deltas are plain OpenAI chunks) as they are consumed.
@@ -288,17 +289,19 @@ pub(crate) async fn run_translated_chat(
     let openai_json: Value = match serde_json::from_slice(&payload) {
         Ok(value) => value,
         Err(_) => {
-            return backend_unreachable(state, &mut record, &dispatch, inference_started).await
+            if let Some(id) = live_req_id {
+                state.live.remove_slot_if(&dispatch.slot_name, Some(id));
+            }
+            return backend_unreachable(state, &mut record, &dispatch, inference_started).await;
         }
     };
     proxy::take_usage(&openai_json, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
     let task_id = record.task_id.clone();
     state.usage.append_record(record).await;
+    // Live view (issue #17): finalize before releasing the slot.
+    proxy::finish_live_request(state, &dispatch, &payload, live_req_id);
     state.scheduler.release(&dispatch.slot_name);
-    // Live view (issue #17): the reply is complete; record its assistant text
-    // and drop the slot entry now that the slot is idle again.
-    proxy::finish_live_request(state, &dispatch, &payload);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
         proxy::finalize_task_hold(state, &task, &dispatch.slot_name).await;

@@ -457,7 +457,17 @@ pub async fn unload(State(state): State<AppState>, headers: HeaderMap, body: Byt
         .admin_unload(str_field(&body, "model"), str_field(&body, "slot"), all)
         .await
     {
-        Ok(entries) => json_response(StatusCode::OK, &json!({"slots": entries})),
+        Ok(entries) => {
+            for entry in &entries {
+                if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                    state.live.remove_slot(name);
+                }
+            }
+            if all {
+                state.live.clear_done();
+            }
+            json_response(StatusCode::OK, &json!({"slots": entries}))
+        }
         Err(e) => e.into_response(),
     }
 }
