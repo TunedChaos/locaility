@@ -125,6 +125,7 @@ pub struct GatewayConfig {
     pub max_queue: usize,
     pub load_timeout_s: f64,
     pub admin_token_env: String,
+    pub allow_insecure_lan: bool,
     pub forward_auth: bool,
     /// Idle auto-unload timeout in seconds; 0 disables.
     pub idle_timeout_s: u64,
@@ -170,6 +171,7 @@ impl Default for GatewayConfig {
             max_queue: 64,
             load_timeout_s: 900.0,
             admin_token_env: "LOCAILITY_ADMIN_TOKEN".to_string(),
+            allow_insecure_lan: false,
             forward_auth: false,
             idle_timeout_s: 900,
             idle_check_interval_s: 30,

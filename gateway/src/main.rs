@@ -60,20 +60,22 @@ use std::sync::{Arc, RwLock};
 use axum::routing::{get, post};
 use axum::Router;
 
-const USAGE: &str = "usage: locaility-gateway [--config PATH] [--state-dir DIR] [--host HOST] [--port PORT]
+const USAGE: &str = "usage: locaility-gateway [--config PATH] [--state-dir DIR] [--host HOST] [--port PORT] [--allow-insecure-lan]
 
 Options:
-  --config PATH     config file, JSON or TOML (default: <state-dir>/config.json)
-  --state-dir DIR   state directory for locaility.db (default: $LOCAILITY_STATE or ~/.local/state/locaility)
-  --host HOST       override gateway.host
-  --port PORT       override gateway.port
-  --help            show this help";
+  --config PATH         config file, JSON or TOML (default: <state-dir>/config.json)
+  --state-dir DIR       state directory for locaility.db (default: $LOCAILITY_STATE or ~/.local/state/locaility)
+  --host HOST           override gateway.host
+  --port PORT           override gateway.port
+  --allow-insecure-lan  allow non-loopback bind without an admin token (not recommended)
+  --help                show this help";
 
 struct Args {
     config: Option<PathBuf>,
     state_dir: Option<PathBuf>,
     host: Option<String>,
     port: Option<u16>,
+    allow_insecure_lan: bool,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -82,6 +84,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         state_dir: None,
         host: None,
         port: None,
+        allow_insecure_lan: false,
     };
     while let Some(arg) = it.next() {
         let (key, inline) = match arg.split_once('=') {
@@ -90,6 +93,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         };
         if key == "--help" || key == "-h" {
             return Err(String::new());
+        }
+        if key == "--allow-insecure-lan" {
+            args.allow_insecure_lan = true;
+            continue;
         }
         let mut value = || {
             inline
@@ -326,6 +333,24 @@ async fn run_gateway(args_vec: Vec<String>) {
     };
     let host = args.host.unwrap_or_else(|| cfg.gateway.host.clone());
     let port = args.port.unwrap_or(cfg.gateway.port);
+    let allow_insecure = args.allow_insecure_lan || cfg.gateway.allow_insecure_lan;
+    if let Some(w) = admin::check_config_for_plaintext_token(&config_path) {
+        eprintln!("locaility-gateway: {w}");
+    }
+    let admin_tok = admin::configured_token(&cfg.gateway.admin_token_env);
+    match admin::validate_gateway_auth(
+        &host,
+        &cfg.gateway.admin_token_env,
+        admin_tok.as_deref(),
+        allow_insecure,
+    ) {
+        Ok(Some(w)) => eprintln!("locaility-gateway: {w}"),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    }
     let cfg = Arc::new(RwLock::new(cfg));
     let controller =
         controller::Controller::from_config(cfg.clone(), Some(&config_path), state_dir);

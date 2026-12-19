@@ -144,6 +144,8 @@ pub fn json_response(status: StatusCode, value: &Value) -> Response {
     Response::builder()
         .status(status)
         .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .header("referrer-policy", "no-referrer")
         .body(Body::from(payload))
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }

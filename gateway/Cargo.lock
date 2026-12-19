@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "locaility-gateway"
-version = "0.6.13"
+version = "0.6.14"
 dependencies = [
  "axum",
  "bytes",

@@ -20,6 +20,18 @@ use crate::usage::UsageRecord;
 /// The kit version, from the root VERSION file (single source of truth).
 pub const VERSION: &str = crate::kit::VERSION;
 
+/// Minimum recommended admin token length for networked gateways.
+pub const MIN_RECOMMENDED_TOKEN_LEN: usize = 16;
+
+/// Read the trimmed admin token from the configured environment variable.
+/// Empty or whitespace-only values are treated as unset.
+pub(crate) fn configured_token(env_name: &str) -> Option<String> {
+    std::env::var(env_name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 /// True when an admin token is configured (gateway.admin_token_env is set and non-empty).
 pub(crate) fn token_required(state: &AppState) -> bool {
     let env_name = state
@@ -29,13 +41,64 @@ pub(crate) fn token_required(state: &AppState) -> bool {
         .gateway
         .admin_token_env
         .clone();
-    std::env::var(&env_name)
-        .map(|v| !v.is_empty())
-        .unwrap_or(false)
+    configured_token(&env_name).is_some()
+}
+
+/// Validate gateway bind host and admin auth before listening (issue #6).
+/// Loopback binds require no token so single-machine installs keep working.
+/// Non-loopback binds require a configured admin token unless
+/// allow_insecure_lan is explicitly set. Returns an optional warning
+/// message on Ok (for short tokens or insecure-LAN opt-in).
+pub fn validate_gateway_auth(
+    host: &str,
+    token_env: &str,
+    token: Option<&str>,
+    allow_insecure_lan: bool,
+) -> Result<Option<String>, String> {
+    if crate::node::is_loopback_host(host) {
+        return Ok(None);
+    }
+    let clean = token.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(tok) = clean {
+        if tok.len() < MIN_RECOMMENDED_TOKEN_LEN {
+            return Ok(Some(format!(
+                "warning: {token_env} is shorter than {MIN_RECOMMENDED_TOKEN_LEN} characters; generate a stronger token for networked use"
+            )));
+        }
+        return Ok(None);
+    }
+    if allow_insecure_lan {
+        return Ok(Some(format!(
+            "warning: binding locaility-gateway to non-loopback '{host}' without an admin token ({token_env}) because allow_insecure_lan is set"
+        )));
+    }
+    Err(format!(
+        "refusing to bind locaility-gateway to non-loopback '{host}' without an admin token ({token_env}) or --allow-insecure-lan"
+    ))
+}
+
+/// Warn if a config file embeds a literal gateway.admin_token key instead of
+/// referencing an environment variable via gateway.admin_token_env. Never
+/// logs the token value.
+pub fn check_config_for_plaintext_token(config_path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(config_path).ok()?;
+    let val: Value = serde_json::from_str(&text).ok()?;
+    let has_literal = val
+        .get("gateway")
+        .and_then(|g| g.get("admin_token"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_literal {
+        Some(
+            "warning: config.json contains a literal gateway.admin_token; move it to the environment variable named by gateway.admin_token_env and remove it from config.json".to_string()
+        )
+    } else {
+        None
+    }
 }
 
 /// Admin auth: when the env var named by gateway.admin_token_env is set,
-/// require "Authorization: Bearer <token>".
+/// require "Authorization: Bearer <token>" using constant-time comparison.
 /// True only when an admin token is configured AND the caller supplied it.
 pub(crate) fn has_valid_admin_token(state: &AppState, headers: &HeaderMap) -> bool {
     token_required(state) && authorized(state, headers)
@@ -49,15 +112,13 @@ pub(crate) fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
         .gateway
         .admin_token_env
         .clone();
-    let expected = match std::env::var(&env_name) {
-        Ok(v) if !v.is_empty() => v,
-        _ => return true,
+    let Some(expected) = configured_token(&env_name) else {
+        return true;
     };
-    headers
+    let hdr = headers
         .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|tok| tok.trim() == expected)
+        .and_then(|v| v.to_str().ok());
+    crate::node::check_bearer(hdr, Some(expected.as_str()))
 }
 
 macro_rules! require_admin {
@@ -466,4 +527,68 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
     state.controller.reset().await;
     state.scheduler.wake();
     json_response(StatusCode::OK, &result)
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[test]
+    fn validate_gateway_auth_enforces_network_defaults() {
+        assert_eq!(
+            validate_gateway_auth("127.0.0.1", "LOCAILITY_ADMIN_TOKEN", None, false),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_gateway_auth("::1", "LOCAILITY_ADMIN_TOKEN", None, false),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_gateway_auth("localhost", "LOCAILITY_ADMIN_TOKEN", None, false),
+            Ok(None)
+        );
+        let err =
+            validate_gateway_auth("0.0.0.0", "LOCAILITY_ADMIN_TOKEN", None, false).unwrap_err();
+        assert!(err.contains("refusing to bind"));
+        assert!(err.contains("LOCAILITY_ADMIN_TOKEN"));
+        assert!(
+            validate_gateway_auth("0.0.0.0", "LOCAILITY_ADMIN_TOKEN", Some("   "), false).is_err()
+        );
+        assert_eq!(
+            validate_gateway_auth(
+                "0.0.0.0",
+                "LOCAILITY_ADMIN_TOKEN",
+                Some("0123456789abcdef0123456789abcdef"),
+                false
+            ),
+            Ok(None)
+        );
+        let warn =
+            validate_gateway_auth("0.0.0.0", "LOCAILITY_ADMIN_TOKEN", Some("shorttok"), false)
+                .unwrap()
+                .unwrap();
+        assert!(warn.contains("shorter than"));
+        assert!(!warn.contains("shorttok"));
+        let warn = validate_gateway_auth("0.0.0.0", "LOCAILITY_ADMIN_TOKEN", None, true)
+            .unwrap()
+            .unwrap();
+        assert!(warn.contains("allow_insecure_lan"));
+    }
+
+    #[test]
+    fn plaintext_token_in_config_warns_without_leaking_value() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-admin-cfg");
+        let p = dir.join("config.json");
+        std::fs::write(&p, r#"{"gateway":{"admin_token":"super-secret-value"}}"#).unwrap();
+        let warn = check_config_for_plaintext_token(&p).unwrap();
+        assert!(warn.contains("admin_token_env"));
+        assert!(!warn.contains("super-secret-value"));
+        std::fs::write(
+            &p,
+            r#"{"gateway":{"admin_token_env":"LOCAILITY_ADMIN_TOKEN"}}"#,
+        )
+        .unwrap();
+        assert!(check_config_for_plaintext_token(&p).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

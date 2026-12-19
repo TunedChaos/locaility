@@ -41,3 +41,29 @@ On start, the gateway applies an additive migration from schema version 1 to 2: 
 ## Local distributed test
 
 scripts/distributed-local-test.sh starts a coordinator gateway on 127.0.0.1:18981 and two locaility-node workers on 127.0.0.1:18982 (GPU) and 127.0.0.1:18984 (CPU only), loads one small chat GGUF on both, and checks that both slots serve requests through the coordinator. Set LOCAILITY_DIST_TEST_MODEL to the GGUF path. Without it the script exits 77 (skipped). It never downloads anything and does not touch the installed gateway on 18765. It is not run in CI.
+
+
+## Security and networked defaults
+
+By default, `locaility-gateway` binds to `127.0.0.1` (loopback) and does not
+require an admin token, so single-machine local installs work with no extra
+setup.
+
+When you bind the gateway to a non-loopback address (for example `0.0.0.0`,
+`::1` is loopback, while `::` or a LAN address is not), startup refuses unless an
+admin token is configured in the environment variable named by
+`gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`), or you explicitly
+pass `--allow-insecure-lan` / `gateway.allow_insecure_lan: true` (not recommended).
+
+Generate a strong token (at least 16 characters; 32+ bytes recommended):
+
+    python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+
+Rules to keep tokens safe:
+- Store the token in an environment variable or systemd `EnvironmentFile` with
+  `0600` permissions, never in `config.json` or git.
+- Admin endpoints send `Cache-Control: no-store` and
+  `Referrer-Policy: no-referrer`.
+- Never pass tokens in URLs (`?token=...` is ignored). The dashboard sends the
+  token in `Authorization: Bearer <token>` headers and as the first WebSocket
+  message.

@@ -1473,6 +1473,8 @@ pub async fn handle() -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("referrer-policy", "no-referrer")
         .body(Body::from(PAGE))
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }

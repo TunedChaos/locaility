@@ -17,6 +17,7 @@ Run with:  python3 -m locaility.gateway --config config.json [--state-dir DIR]
 import argparse
 import collections
 import datetime
+import hmac
 import http.client
 import json
 import os
@@ -36,7 +37,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.13"
+VERSION = "0.6.14"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -47,6 +48,7 @@ GATEWAY_DEFAULTS = {
     "max_queue": 64,
     "load_timeout_s": 600,
     "admin_token_env": "LOCAILITY_ADMIN_TOKEN",
+    "allow_insecure_lan": False,
     "forward_auth": False,
     "secret_guard": "redact",
     "idle_timeout_s": 900,
@@ -1080,6 +1082,45 @@ tick(); setInterval(tick, 2000);
 </script></body></html>"""
 
 
+MIN_RECOMMENDED_TOKEN_LEN = 16
+
+
+def _check_bearer(auth_header, expected):
+    """Constant-time bearer token check (parity with Rust node::check_bearer)."""
+    if not expected:
+        return True
+    if not auth_header:
+        return False
+    parts = auth_header.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    return hmac.compare_digest(parts[1].strip().encode("utf-8"), expected.encode("utf-8"))
+
+
+def validate_gateway_auth(host, token_env, token, allow_insecure_lan=False):
+    """Validate gateway bind host and admin auth (parity with Rust
+    admin::validate_gateway_auth). Returns (ok, warning_or_error_or_None)."""
+    if live.is_loopback_host(host):
+        return True, None
+    clean = (token or "").strip()
+    if clean:
+        if len(clean) < MIN_RECOMMENDED_TOKEN_LEN:
+            return True, (
+                "warning: %s is shorter than %d characters; generate a stronger token for networked use"
+                % (token_env, MIN_RECOMMENDED_TOKEN_LEN)
+            )
+        return True, None
+    if allow_insecure_lan:
+        return True, (
+            "warning: binding locaility-gateway to non-loopback '%s' without an admin token (%s) because allow_insecure_lan is set"
+            % (host, token_env)
+        )
+    return False, (
+        "refusing to bind locaility-gateway to non-loopback '%s' without an admin token (%s) or --allow-insecure-lan"
+        % (host, token_env)
+    )
+
+
 class GatewayHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "locaility-gateway/" + VERSION
@@ -1095,6 +1136,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         payload = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", str(len(payload)))
         for name, value in (extra_headers or {}).items():
             self.send_header(name, str(value))
@@ -1123,11 +1166,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _admin_authorized(self):
         token_env = self.server.cfg["gateway"]["admin_token_env"]
-        expected = os.environ.get(token_env)
+        expected = (os.environ.get(token_env) or "").strip()
         if not expected:
-            return True  # open on localhost only; the gateway binds to loopback
-        auth = self.headers.get("Authorization") or ""
-        if auth.startswith("Bearer ") and auth[len("Bearer "):].strip() == expected:
+            return True  # open on localhost only; non-loopback binds require a token
+        if _check_bearer(self.headers.get("Authorization"), expected):
             return True
         self._send_json(
             401,
@@ -1148,11 +1190,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         """True only when an admin token is configured AND the caller supplied
         it (the Rust admin::has_valid_admin_token), without sending a response."""
         token_env = self.server.cfg["gateway"]["admin_token_env"]
-        expected = os.environ.get(token_env)
+        expected = (os.environ.get(token_env) or "").strip()
         if not expected:
             return False
-        auth = self.headers.get("Authorization") or ""
-        return auth.startswith("Bearer ") and auth[len("Bearer "):].strip() == expected
+        return _check_bearer(self.headers.get("Authorization"), expected)
 
     def _peer_is_loopback(self):
         """True when the client connected from a loopback address."""
@@ -1995,6 +2036,8 @@ def main(argv=None):
                         help="directory for the usage database locaility.db (default: $LOCAILITY_STATE or locaility.paths.state_dir())")
     parser.add_argument("--host", default=None, help="override gateway host")
     parser.add_argument("--port", type=int, default=None, help="override gateway port")
+    parser.add_argument("--allow-insecure-lan", action="store_true",
+                        help="allow non-loopback bind without an admin token (not recommended)")
     args = parser.parse_args(argv)
 
     config_path = args.config or default_config_path()
@@ -2002,6 +2045,14 @@ def main(argv=None):
     state_dir = args.state_dir or os.environ.get("LOCAILITY_STATE") or default_state_dir()
     host = args.host or cfg["gateway"]["host"]
     port = args.port if args.port is not None else int(cfg["gateway"]["port"])
+    allow_insecure = bool(args.allow_insecure_lan or cfg["gateway"].get("allow_insecure_lan", False))
+    token_env = cfg["gateway"]["admin_token_env"]
+    ok, msg = validate_gateway_auth(host, token_env, os.environ.get(token_env), allow_insecure)
+    if not ok:
+        sys.stderr.write("locaility-gateway: %s\n" % msg)
+        return 2
+    if msg:
+        sys.stderr.write("locaility-gateway: %s\n" % msg)
 
     controller = make_controller(cfg)
     usage = UsageLog(state_dir)
