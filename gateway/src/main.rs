@@ -337,6 +337,9 @@ async fn run_gateway(args_vec: Vec<String>) {
     if let Some(w) = admin::check_config_for_plaintext_token(&config_path) {
         eprintln!("locaility-gateway: {w}");
     }
+    if let Some(w) = node::check_nodes_for_plaintext_tokens(&config_path) {
+        eprintln!("locaility-gateway: {w}");
+    }
     let admin_tok = admin::configured_token(&cfg.gateway.admin_token_env);
     match admin::validate_gateway_auth(
         &host,

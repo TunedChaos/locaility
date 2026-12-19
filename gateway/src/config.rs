@@ -19,6 +19,10 @@ pub struct NodeConfig {
     pub token_env: String,
     #[serde(default = "default_node_timeout")]
     pub timeout_s: f64,
+    /// Optional stable worker identity. When set, the coordinator verifies the
+    /// worker echoes this id back (header or body) and rejects mismatches.
+    #[serde(default)]
+    pub node_id: Option<String>,
 }
 
 fn default_node_token_env() -> String {

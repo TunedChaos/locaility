@@ -122,7 +122,7 @@ impl Controller {
                 parse_load_line(&stdout)
             }
             Self::Native { cfg, state_dir } => {
-                let (cfg_snap, remote) = {
+                let (cfg_snap, node_name, remote) = {
                     let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
                     let slot_cfg = guard.slots.iter().find(|s| s.name == slot_name).cloned();
                     let node_name = slot_cfg
@@ -141,7 +141,7 @@ impl Controller {
                     } else {
                         None
                     };
-                    (guard.clone(), remote)
+                    (guard.clone(), node_name, remote)
                 };
                 if let Some((node, slot_cfg)) = remote {
                     let mut payload = serde_json::Map::new();
@@ -173,8 +173,26 @@ impl Controller {
                         node.timeout_s,
                     )
                     .await?;
+                    if status == 401 || status == 403 {
+                        // Log the auth failure with node name only; never tokens.
+                        eprintln!(
+                            "locaility-gateway: node '{node_name}' rejected the load request (HTTP {status})"
+                        );
+                        return Err(format!(
+                            "node '{node_name}' rejected the request: HTTP {status}"
+                        ));
+                    }
                     if status >= 400 {
                         return Err(format!("node HTTP {status}: {body}"));
+                    }
+                    if let Err(e) = crate::node::verify_worker_identity(
+                        node.node_id.as_deref(),
+                        None,
+                        body.get("node_id").and_then(Value::as_str),
+                        &node_name,
+                    ) {
+                        eprintln!("locaility-gateway: {e}");
+                        return Err(e);
                     }
                     let backend_url = body
                         .get("url")
@@ -222,7 +240,7 @@ impl Controller {
                 }
             }
             Self::Native { cfg, state_dir } => {
-                let (cfg_snap, remote) = {
+                let (cfg_snap, node_name, remote) = {
                     let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
                     let node_name = guard
                         .slots
@@ -235,18 +253,34 @@ impl Controller {
                     } else {
                         None
                     };
-                    (guard.clone(), remote)
+                    (guard.clone(), node_name, remote)
                 };
                 if let Some(node) = remote {
                     let hdrs = http_client::bearer_headers(&node.token_env);
                     let url = format!("{}/unload", node.url.trim_end_matches('/'));
-                    let _ = http_client::post_json(
+                    // Best effort, but auth failures and identity mismatches are
+                    // logged so revocations are visible. Never log token values.
+                    if let Ok((status, body)) = http_client::post_json(
                         &url,
                         &hdrs,
                         &json!({"model": model_name, "slot": slot_name}),
                         120.0,
                     )
-                    .await;
+                    .await
+                    {
+                        if status == 401 || status == 403 {
+                            eprintln!(
+                                "locaility-gateway: node '{node_name}' rejected the unload request (HTTP {status})"
+                            );
+                        } else if let Err(e) = crate::node::verify_worker_identity(
+                            node.node_id.as_deref(),
+                            None,
+                            body.get("node_id").and_then(Value::as_str),
+                            &node_name,
+                        ) {
+                            eprintln!("locaility-gateway: {e}");
+                        }
+                    }
                 } else {
                     let rt = runtime::NativeRuntime::new(cfg_snap, state_dir.clone());
                     let _ = rt.unload_slot(Some(model_name), slot_name).await;

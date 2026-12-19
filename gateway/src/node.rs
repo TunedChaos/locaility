@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::State;
+use axum::http::header::HeaderValue;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -19,8 +20,10 @@ use crate::runtime::{self, NativeRuntime};
 
 const DEFAULT_PORT: u16 = 18770;
 const DEFAULT_TOKEN_ENV: &str = "LOCAILITY_NODE_TOKEN";
+const NODE_ID_ENV: &str = "LOCAILITY_NODE_ID";
+const NODE_ID_HEADER: &str = "x-locaility-node-id";
 
-const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--allow-insecure-lan]
+const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--allow-insecure-lan]
 
 Options:
   --host HOST            bind host (default 127.0.0.1)
@@ -28,7 +31,8 @@ Options:
   --advertise-host HOST  host/IP returned to coordinator gateway
   --config PATH          config file (default: <state-dir>/config.json)
   --state-dir DIR        state directory (default: $LOCAILITY_STATE or ~/.local/state/locaility)
-  --token-env VAR        env var holding bearer token (default LOCAILITY_NODE_TOKEN)
+  --token-env VAR        env var holding bearer token(s); comma-separated for rotation (default LOCAILITY_NODE_TOKEN)
+  --node-id ID           stable worker identity echoed to the coordinator (default: $LOCAILITY_NODE_ID)
   --allow-insecure-lan   allow non-loopback bind without token
   --help                 show this help";
 
@@ -39,6 +43,7 @@ pub struct NodeArgs {
     pub config: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
     pub token_env: String,
+    pub node_id: Option<String>,
     pub allow_insecure_lan: bool,
 }
 
@@ -50,6 +55,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         config: None,
         state_dir: None,
         token_env: DEFAULT_TOKEN_ENV.to_string(),
+        node_id: None,
         allow_insecure_lan: false,
     };
     while let Some(arg) = it.next() {
@@ -81,8 +87,12 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
             "--config" => args.config = Some(PathBuf::from(value()?)),
             "--state-dir" => args.state_dir = Some(PathBuf::from(value()?)),
             "--token-env" => args.token_env = value()?,
+            "--node-id" => args.node_id = Some(value()?),
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    if args.node_id.as_ref().is_none_or(|s| s.is_empty()) {
+        args.node_id = std::env::var(NODE_ID_ENV).ok().filter(|s| !s.is_empty());
     }
     Ok(args)
 }
@@ -114,10 +124,43 @@ pub fn validate_auth_config(
     ))
 }
 
+/// Split a comma-separated token string into non-empty trimmed tokens.
+/// Supports zero-downtime key rotation: a worker may hold "old,new" while
+/// both coordinators switch over, then drop "old".
+pub fn parse_tokens(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Constant-time byte comparison. Length is checked first (a length leak is
+/// unavoidable for variable-length secrets); content comparison never
+/// short-circuits on a differing byte.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Constant-time bearer token check against ALL comma-separated tokens in
+/// `expected` (rotation support). Never short-circuits on a mismatch, so the
+/// comparison pattern does not reveal which token position matched. When
+/// `expected` is empty or None the node is open (loopback-only setups).
 pub fn check_bearer(auth_header: Option<&str>, expected: Option<&str>) -> bool {
-    let Some(exp) = expected.filter(|s| !s.is_empty()) else {
-        return true;
+    let tokens = match expected {
+        Some(raw) => parse_tokens(raw),
+        None => Vec::new(),
     };
+    if tokens.is_empty() {
+        return true;
+    }
     let Some(hdr) = auth_header else {
         return false;
     };
@@ -128,15 +171,97 @@ pub fn check_bearer(auth_header: Option<&str>, expected: Option<&str>) -> bool {
         return false;
     }
     let got = tok.trim().as_bytes();
-    let want = exp.as_bytes();
-    if got.len() != want.len() {
-        return false;
+    let mut ok = false;
+    for want in &tokens {
+        ok |= constant_time_eq(got, want.as_bytes());
     }
-    let mut diff = 0_u8;
-    for (&a, &b) in got.iter().zip(want.iter()) {
-        diff |= a ^ b;
+    ok
+}
+
+/// Bearer check that reports WHY it failed, for 401 messages and stderr logs.
+/// Reasons never contain token values.
+pub fn check_bearer_reason(
+    auth_header: Option<&str>,
+    expected: Option<&str>,
+) -> Result<(), &'static str> {
+    let tokens = match expected {
+        Some(raw) => parse_tokens(raw),
+        None => Vec::new(),
+    };
+    if tokens.is_empty() {
+        return Ok(());
     }
-    diff == 0
+    let Some(hdr) = auth_header else {
+        return Err("missing authorization header");
+    };
+    let Some((scheme, tok)) = hdr.trim().split_once(' ') else {
+        return Err("invalid authorization scheme");
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return Err("invalid authorization scheme");
+    }
+    let got = tok.trim().as_bytes();
+    let mut ok = false;
+    for want in &tokens {
+        ok |= constant_time_eq(got, want.as_bytes());
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err("invalid bearer token")
+    }
+}
+
+/// Verify a worker's identity against the configured `node_id` for that node.
+/// The worker sends its identity in the "X-Locaility-Node-Id" response header
+/// or the "node_id" response body field. When `expected` is None or empty the
+/// check is skipped (identity is optional). Comparison is constant time.
+/// Returns Ok(()) when the identity matches or no identity is configured;
+/// otherwise an Err describing the mismatch for logging.
+pub fn verify_worker_identity(
+    expected: Option<&str>,
+    header_id: Option<&str>,
+    body_id: Option<&str>,
+    node_name: &str,
+) -> Result<(), String> {
+    let Some(exp) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let got = header_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| body_id.map(str::trim).filter(|s| !s.is_empty()));
+    match got {
+        Some(actual) if constant_time_eq(actual.as_bytes(), exp.as_bytes()) => Ok(()),
+        _ => Err(format!(
+            "node '{node_name}' identity mismatch: expected '{exp}', got '{}'",
+            got.unwrap_or("")
+        )),
+    }
+}
+
+/// Warn if a config file embeds literal `token` values in its `nodes` section
+/// instead of referencing environment variables via `token_env`. Never logs
+/// the token value itself. Returns one warning string listing the offending
+/// node names, or None when every node entry is clean.
+pub fn check_nodes_for_plaintext_tokens(config_path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(config_path).ok()?;
+    let parsed: Value = serde_json::from_str(&text).ok()?;
+    let nodes = parsed.get("nodes").and_then(Value::as_object)?;
+    let mut offenders: Vec<&str> = Vec::new();
+    for (name, entry) in nodes {
+        if entry.get("token").and_then(Value::as_str).is_some() {
+            offenders.push(name.as_str());
+        }
+    }
+    if offenders.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "warning: config {} embeds plaintext node token(s) for: {}. Use token_env to reference environment variables instead.",
+        config_path.display(),
+        offenders.join(", ")
+    ))
 }
 
 pub fn rewrite_advertise_url(url: &str, advertise_host: Option<&str>) -> String {
@@ -172,6 +297,7 @@ struct NodeState {
     rt: Arc<Mutex<NativeRuntime>>,
     expected_token: Option<String>,
     advertise_host: Option<String>,
+    node_id: Option<String>,
 }
 
 fn json_reply(status: StatusCode, body: Value) -> Response {
@@ -183,34 +309,62 @@ fn json_reply(status: StatusCode, body: Value) -> Response {
         .into_response()
 }
 
-fn unauthorized(state: &NodeState, headers: &HeaderMap) -> Option<Response> {
+/// Insert "node_id" into a JSON object body when the node has an identity.
+fn with_node_id(state: &NodeState, mut body: Value) -> Value {
+    if let (Some(id), Some(obj)) = (
+        state.node_id.as_deref().filter(|s| !s.is_empty()),
+        body.as_object_mut(),
+    ) {
+        obj.insert("node_id".to_string(), json!(id));
+    }
+    body
+}
+
+/// Standard JSON reply that also carries the worker identity: "node_id" in the
+/// body and an "X-Locaility-Node-Id" response header when set.
+fn reply(state: &NodeState, status: StatusCode, body: Value) -> Response {
+    let mut resp = json_reply(status, with_node_id(state, body));
+    if let Some(id) = state.node_id.as_deref().filter(|s| !s.is_empty()) {
+        if let Ok(val) = HeaderValue::from_str(id) {
+            resp.headers_mut().insert(NODE_ID_HEADER, val);
+        }
+    }
+    resp
+}
+
+fn unauthorized(state: &NodeState, headers: &HeaderMap, path: &str) -> Option<Response> {
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
-    if check_bearer(auth, state.expected_token.as_deref()) {
-        None
-    } else {
-        Some(json_reply(
-            StatusCode::UNAUTHORIZED,
-            json!({"error": {"message": "unauthorized", "code": "unauthorized"}}),
-        ))
+    match check_bearer_reason(auth, state.expected_token.as_deref()) {
+        Ok(()) => None,
+        Err(reason) => {
+            // Log the rejection reason and path only; never the token value.
+            eprintln!("locaility-node: auth rejected on {path}: {reason}");
+            Some(json_reply(
+                StatusCode::UNAUTHORIZED,
+                json!({"error": {"message": reason, "code": "unauthorized"}}),
+            ))
+        }
     }
 }
 
 async fn health(State(state): State<NodeState>) -> Response {
     let guard = state.rt.lock().await;
     let slots = runtime::slots_or_default(&guard.cfg);
-    json_reply(
+    reply(
+        &state,
         StatusCode::OK,
         json!({"status": "ok", "runtime": guard.cfg.runtime, "slots": slots.len()}),
     )
 }
 
 async fn hardware_info(State(state): State<NodeState>, headers: HeaderMap) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers) {
+    if let Some(resp) = unauthorized(&state, &headers, "/hardware") {
         return resp;
     }
     let gpus = detect_gpus_json();
     let gpu_count = gpus.len();
-    json_reply(
+    reply(
+        &state,
         StatusCode::OK,
         json!({
             "os": std::env::consts::OS,
@@ -258,7 +412,7 @@ fn detect_gpus_json() -> Vec<Value> {
 }
 
 async fn slots_info(State(state): State<NodeState>, headers: HeaderMap) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers) {
+    if let Some(resp) = unauthorized(&state, &headers, "/slots") {
         return resp;
     }
     let guard = state.rt.lock().await;
@@ -269,14 +423,15 @@ async fn slots_info(State(state): State<NodeState>, headers: HeaderMap) -> Respo
             |s| json!({"name": s.name, "role": s.role, "memory_gib": s.memory_gib, "gpus": s.gpus}),
         )
         .collect();
-    json_reply(
+    reply(
+        &state,
         StatusCode::OK,
         json!({"slots": slots, "assignments": assignments}),
     )
 }
 
 async fn load_slot(State(state): State<NodeState>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers) {
+    if let Some(resp) = unauthorized(&state, &headers, "/load") {
         return resp;
     }
     let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
@@ -326,7 +481,8 @@ async fn load_slot(State(state): State<NodeState>, headers: HeaderMap, body: Byt
         Ok(target) => {
             let url = rewrite_advertise_url(&target.url, state.advertise_host.as_deref());
             let api_model = target.api_model.unwrap_or_else(|| model.to_string());
-            json_reply(
+            reply(
+                &state,
                 StatusCode::OK,
                 json!({"url": url, "api_model": api_model, "model": model, "slot": slot}),
             )
@@ -339,7 +495,7 @@ async fn load_slot(State(state): State<NodeState>, headers: HeaderMap, body: Byt
 }
 
 async fn unload_slot(State(state): State<NodeState>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers) {
+    if let Some(resp) = unauthorized(&state, &headers, "/unload") {
         return resp;
     }
     let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
@@ -350,7 +506,7 @@ async fn unload_slot(State(state): State<NodeState>, headers: HeaderMap, body: B
         .unwrap_or("slot1");
     let guard = state.rt.lock().await;
     match guard.unload_slot(model, slot).await {
-        Ok(()) => json_reply(StatusCode::OK, json!({"ok": true})),
+        Ok(()) => reply(&state, StatusCode::OK, json!({"ok": true})),
         Err(e) => json_reply(
             StatusCode::BAD_GATEWAY,
             json!({"error": {"message": e, "code": "backend_error"}}),
@@ -359,12 +515,12 @@ async fn unload_slot(State(state): State<NodeState>, headers: HeaderMap, body: B
 }
 
 async fn down_all(State(state): State<NodeState>, headers: HeaderMap) -> Response {
-    if let Some(resp) = unauthorized(&state, &headers) {
+    if let Some(resp) = unauthorized(&state, &headers, "/down") {
         return resp;
     }
     let guard = state.rt.lock().await;
     guard.down();
-    json_reply(StatusCode::OK, json!({"ok": true}))
+    reply(&state, StatusCode::OK, json!({"ok": true}))
 }
 
 pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
@@ -413,6 +569,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         rt: Arc::new(Mutex::new(NativeRuntime::new(cfg, state_dir))),
         expected_token,
         advertise_host,
+        node_id: args.node_id.filter(|s| !s.is_empty()),
     };
     let app = Router::new()
         .route("/health", get(health))
@@ -457,6 +614,123 @@ mod tests {
         assert!(check_bearer(Some("Bearer sec"), Some("sec")));
         assert!(!check_bearer(Some("Bearer wrong"), Some("sec")));
         assert!(!check_bearer(None, Some("sec")));
+    }
+
+    #[test]
+    fn parse_tokens_splits_and_trims() {
+        assert_eq!(parse_tokens("a,b"), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            parse_tokens(" a , , b "),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert!(parse_tokens("").is_empty());
+        assert!(parse_tokens(" , ,").is_empty());
+        assert_eq!(parse_tokens("solo"), vec!["solo".to_string()]);
+    }
+
+    #[test]
+    fn multi_token_rotation_and_revocation() {
+        // Rotation: worker holds "old,new"; both tokens are accepted.
+        assert!(check_bearer(Some("Bearer old"), Some("old,new")));
+        assert!(check_bearer(Some("Bearer new"), Some("old,new")));
+        assert!(!check_bearer(Some("Bearer revoked"), Some("old,new")));
+        // Revocation complete: only "new" remains, "old" is rejected.
+        assert!(check_bearer(Some("Bearer new"), Some("new")));
+        assert!(!check_bearer(Some("Bearer old"), Some("new")));
+        // No token configured: open (loopback-only setups).
+        assert!(check_bearer(None, None));
+        assert!(check_bearer(None, Some("")));
+        assert!(check_bearer(Some("Bearer anything"), Some("")));
+    }
+
+    #[test]
+    fn check_bearer_reason_reports_why() {
+        assert_eq!(
+            check_bearer_reason(None, Some("sec")),
+            Err("missing authorization header")
+        );
+        assert_eq!(
+            check_bearer_reason(Some("Basic dXNlcjpwYXNz"), Some("sec")),
+            Err("invalid authorization scheme")
+        );
+        assert_eq!(
+            check_bearer_reason(Some("Bearer wrong"), Some("sec")),
+            Err("invalid bearer token")
+        );
+        assert_eq!(check_bearer_reason(Some("Bearer sec"), Some("sec")), Ok(()));
+        assert_eq!(
+            check_bearer_reason(Some("Bearer new"), Some("old,new")),
+            Ok(())
+        );
+        // No expected token: open.
+        assert_eq!(check_bearer_reason(None, None), Ok(()));
+    }
+
+    #[test]
+    fn verify_worker_identity_match_and_mismatch() {
+        // No expected id: skip.
+        assert!(verify_worker_identity(None, None, None, "gpu1").is_ok());
+        assert!(verify_worker_identity(Some(""), None, None, "gpu1").is_ok());
+        // Header id matches.
+        assert!(verify_worker_identity(Some("gpu1"), Some("gpu1"), None, "gpu1").is_ok());
+        // Body id matches when header is missing.
+        assert!(verify_worker_identity(Some("gpu1"), None, Some("gpu1"), "gpu1").is_ok());
+        // Header wins over body.
+        assert!(verify_worker_identity(Some("gpu1"), Some("gpu1"), Some("gpu2"), "gpu1").is_ok());
+        // Mismatch errors with both ids named.
+        let err = verify_worker_identity(Some("gpu1"), Some("gpu2"), None, "gpu1").unwrap_err();
+        assert!(err.contains("identity mismatch"));
+        assert!(err.contains("gpu1"));
+        assert!(err.contains("gpu2"));
+        // Missing id when one is expected.
+        let err = verify_worker_identity(Some("gpu1"), None, None, "gpu1").unwrap_err();
+        assert!(err.contains("identity mismatch"));
+        assert!(err.contains("got ''"));
+    }
+
+    #[test]
+    fn warns_on_plaintext_node_tokens() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-node-cfg");
+        let p = dir.join("config.json");
+        std::fs::write(
+            &p,
+            r#"{"nodes": {"gpu1": {"url": "http://h:1", "token": "secret"}, "gpu2": {"url": "http://h:2", "token_env": "T2"}}}"#,
+        )
+        .unwrap();
+        let warn = check_nodes_for_plaintext_tokens(&p).unwrap();
+        assert!(warn.contains("gpu1"));
+        assert!(!warn.contains("gpu2"));
+        assert!(
+            !warn.contains("secret"),
+            "warning must not leak the token value"
+        );
+        std::fs::write(
+            &p,
+            r#"{"nodes": {"gpu1": {"url": "http://h:1", "token_env": "T1"}}}"#,
+        )
+        .unwrap();
+        assert!(check_nodes_for_plaintext_tokens(&p).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_node_id_flag_and_env_default() {
+        let _lock = crate::kit::test_env::lock_env();
+        {
+            let _none = crate::kit::test_env::EnvGuard::remove("LOCAILITY_NODE_ID");
+            let a = parse_args(["--node-id", "gpu7"].into_iter().map(str::to_string)).unwrap();
+            assert_eq!(a.node_id.as_deref(), Some("gpu7"));
+            let b = parse_args(std::iter::empty::<String>()).unwrap();
+            assert_eq!(b.node_id, None);
+        }
+        {
+            let _env = crate::kit::test_env::EnvGuard::set("LOCAILITY_NODE_ID", "gpu-env");
+            let b = parse_args(std::iter::empty::<String>()).unwrap();
+            assert_eq!(b.node_id.as_deref(), Some("gpu-env"));
+            // Explicit flag wins over the env var.
+            let c = parse_args(["--node-id=gpu-flag"].into_iter().map(str::to_string)).unwrap();
+            assert_eq!(c.node_id.as_deref(), Some("gpu-flag"));
+        }
     }
 
     #[test]

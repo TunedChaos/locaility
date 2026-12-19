@@ -88,6 +88,56 @@ In the coordinator's `config.json`:
 
 When the coordinator loads `slot2`, `runtime_hook` (and `RuntimeController`) forwards the load/unload command to `worker-a` over HTTP; once loaded, the gateway proxies `/v1/chat/completions` directly to the returned `http://198.51.100.20:<port>` endpoint.
 
+### Node authentication: add, rotate, and revoke credentials
+
+Every worker authenticates coordinators with a bearer token, and the coordinator can additionally verify each worker's identity with an optional `node_id`.
+
+**Where credentials live.** Tokens are environment variables only. Never put a token in the repository or in `config.json`; the gateway and node agent warn on stderr if a config file embeds a literal `token` field under `nodes`. On systemd hosts, store the token in an `EnvironmentFile=` with mode `0600` owned by the service user:
+
+```ini
+# /etc/locaility/node.env  (chmod 600, owned by the locaility user)
+LOCAILITY_NODE_TOKEN=replace-with-random-secret
+LOCAILITY_NODE_ID=worker-a
+```
+
+**Per-node configuration.** Each entry under `nodes` names the environment variable that holds its token and, optionally, a stable identity:
+
+```json
+{
+  "nodes": {
+    "worker-a": {
+      "url": "http://198.51.100.20:18770",
+      "token_env": "LOCAILITY_NODE_TOKEN",
+      "node_id": "worker-a",
+      "timeout_s": 900
+    }
+  }
+}
+```
+
+- `token_env`: the worker reads its accepted token(s) from this variable on the worker machine; the coordinator reads the outgoing token from the same variable name on the coordinator machine. The worker accepts a comma-separated list, which enables rotation (below).
+- `node_id`: optional. When set, the worker echoes the id back in every JSON response body (`"node_id"`) and in the `X-Locaility-Node-Id` response header. The coordinator compares it in constant time and rejects the worker on mismatch with a clear error on stderr, so a rogue machine cannot impersonate a configured worker. On the worker, set the id with `--node-id ID` or the `LOCAILITY_NODE_ID` environment variable.
+
+Authentication failures return a clear JSON error (`{"error": {"message": "...", "code": "unauthorized"}}`) and are logged to stderr on both sides with the request path and reason only. Token values are never logged or shown on the dashboard.
+
+**Add a worker:**
+
+1. Generate a strong random token on the worker: `openssl rand -hex 32`.
+2. Put it in the worker's environment file (`LOCAILITY_NODE_TOKEN=...`) and start or restart `locaility-node` (optionally with `--node-id worker-a`).
+3. Put the same token in the coordinator's environment for the variable named by that node's `token_env`, add the `nodes` entry (and optional `node_id`), and point a slot at the node with `"node": "worker-a"`.
+4. Restart or reload the coordinator. Load a model into the slot to confirm the handshake.
+
+**Rotate a token with zero downtime:**
+
+1. On the worker, set the variable to the new and old tokens together: `LOCAILITY_NODE_TOKEN="<new>,<old>"` and restart the worker. Both tokens are accepted during the rotation window.
+2. On the coordinator, switch the variable to the new token only and reload. Requests keep flowing because the worker still accepts the old token until step 3.
+3. On the worker, drop the old token: `LOCAILITY_NODE_TOKEN="<new>"` and restart. The old token is now rejected.
+
+**Revoke a worker:**
+
+1. Remove the node's entry from `nodes` on the coordinator (and any slot that references it), then reload.
+2. On the worker, clear or rotate its token and restart, or simply stop `locaility-node`. Any coordinator still presenting the old token gets a `401` with `invalid bearer token` logged to the worker's stderr.
+
 ## 5. Mode B Config Hooks (Cross-Node Sharding)
 
 For models larger than one node, the runtime launchers already accept explicit sharding config:
@@ -105,7 +155,7 @@ Automatic cluster bootstrap over SSH/Ray/RPC is left for a follow-up milestone o
 Run everything without GPUs or multiple machines:
 
 ```sh
-python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py -v
+python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py -v
 cargo test --manifest-path gateway/Cargo.toml --lib
 cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 ```
@@ -116,6 +166,8 @@ cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 - `nodes.plan_cluster` multi-node slot assembly
 - `node_agent` bearer auth guard + in-process `NodeService` load/unload/URL-rewrite behavior
 - In-process `gateway.Scheduler` tests for least-in-flight dispatch, `max_replicas` scale-out, and `pin` enforcement
+
+`tests/test_node_auth.py` covers node authentication: `parse_tokens`, multi-token `check_bearer` (rotation and revocation), `check_bearer_reason`, `verify_worker_identity`, `resolve_node`, and a real local HTTP worker that accepts valid tokens, rejects missing or wrong tokens with 401, accepts a rotated secondary token then rejects it once removed, and accepts or rejects the worker based on `node_id`.
 
 And on a host without `HTTP_PROXY` intercepting `127.0.0.1`, run the black-box HTTP conformance suite against both gateways:
 

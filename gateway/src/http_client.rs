@@ -205,11 +205,14 @@ pub fn get_https_json(url: &str, user_agent: &str, timeout_s: f64) -> Result<Val
     Err(format!("HF API request failed: {last_err}"))
 }
 
-/// Build standard bearer headers if an env var is non-empty.
+/// Build standard bearer headers if an env var is non-empty. When the env var
+/// holds a comma-separated token list (rotation), only the FIRST non-empty
+/// token is sent as the outgoing bearer; the worker accepts any of them.
 pub fn bearer_headers(token_env: &str) -> Vec<(&'static str, String)> {
-    match std::env::var(token_env) {
-        Ok(tok) if !tok.is_empty() => vec![("Authorization", format!("Bearer {tok}"))],
-        _ => Vec::new(),
+    let tok = std::env::var(token_env).unwrap_or_default();
+    match crate::node::parse_tokens(&tok).into_iter().next() {
+        Some(first) => vec![("Authorization", format!("Bearer {first}"))],
+        None => Vec::new(),
     }
 }
 

@@ -6,11 +6,13 @@ Standard library only, Python 3.9+ compatible.
 
 import json
 import os
+import sys
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
 from . import planner
+from .node_agent import NODE_ID_HEADER, parse_tokens, verify_worker_identity
 
 DEFAULT_NODE_PORT = 18770
 DEFAULT_TOKEN_ENV = "LOCAILITY_NODE_TOKEN"
@@ -18,7 +20,7 @@ DEFAULT_TIMEOUT_S = 900.0
 
 
 def normalize_nodes(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Return {name: {name, url, token_env, timeout_s}} from cfg['nodes']."""
+    """Return {name: {name, url, token_env, timeout_s, node_id}} from cfg['nodes']."""
     raw = cfg.get("nodes")
     if not isinstance(raw, dict):
         return {}
@@ -29,13 +31,27 @@ def normalize_nodes(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         url = str(spec.get("url") or "").strip().rstrip("/")
         if not url:
             continue
+        node_id = str(spec.get("node_id") or "").strip()
         out[str(name)] = {
             "name": str(name),
             "url": url,
             "token_env": str(spec.get("token_env") or DEFAULT_TOKEN_ENV),
             "timeout_s": float(spec.get("timeout_s") or DEFAULT_TIMEOUT_S),
+            "node_id": node_id or None,
         }
     return out
+
+
+def resolve_node(cfg: Dict[str, Any], node_name: str) -> Dict[str, Any]:
+    """Return the normalized node entry for node_name.
+
+    Raises ValueError("unknown node '<name>'") when the name is not in
+    cfg['nodes'] or has no usable url.
+    """
+    node_map = normalize_nodes(cfg)
+    if node_name not in node_map:
+        raise ValueError("unknown node '%s'" % node_name)
+    return node_map[node_name]
 
 
 def slot_spec(cfg: Dict[str, Any], slot_name: str) -> Dict[str, Any]:
@@ -76,12 +92,15 @@ class NodeClient:
             raise ValueError("node '%s' has no url" % self.name)
         self.token_env = str(node_cfg.get("token_env") or DEFAULT_TOKEN_ENV)
         self.timeout_s = float(node_cfg.get("timeout_s") or DEFAULT_TIMEOUT_S)
+        self.node_id = str(node_cfg.get("node_id") or "").strip() or None
 
     def headers(self) -> Dict[str, str]:
         hdrs = {"Content-Type": "application/json"}
-        token = os.environ.get(self.token_env)
-        if token:
-            hdrs["Authorization"] = "Bearer " + token
+        # When the env var holds a comma-separated token list (rotation), send
+        # only the FIRST non-empty token; the worker accepts any of them.
+        tokens = parse_tokens(os.environ.get(self.token_env) or "")
+        if tokens:
+            hdrs["Authorization"] = "Bearer " + tokens[0]
         return hdrs
 
     def request(
@@ -100,12 +119,29 @@ class NodeClient:
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout_s) as resp:
                 text = resp.read().decode("utf-8", "replace")
-            return json.loads(text) if text.strip() else {}
+                header_id = resp.headers.get(NODE_ID_HEADER)
+            parsed = json.loads(text) if text.strip() else {}
         except urllib.error.HTTPError as exc:
             detail = exc.read(300).decode("utf-8", "replace")
+            if exc.code in (401, 403):
+                # Log the rejection with node name only; never token values.
+                print(
+                    "locaility: node '%s' rejected %s (HTTP %d)" % (self.name, path, exc.code),
+                    file=sys.stderr,
+                    flush=True,
+                )
             raise RuntimeError("node '%s' HTTP %d: %s" % (self.name, exc.code, detail)) from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RuntimeError("node '%s' error: %s" % (self.name, exc)) from exc
+        # Mutual identity verification: reject workers that do not echo the
+        # configured node_id (header or body). Never log token values.
+        body_id = parsed.get("node_id") if isinstance(parsed, dict) else None
+        try:
+            verify_worker_identity(self.node_id, header_id, body_id, self.name)
+        except ValueError as exc:
+            print("locaility: %s" % exc, file=sys.stderr, flush=True)
+            raise RuntimeError(str(exc)) from exc
+        return parsed
 
     def health(self) -> Dict[str, Any]:
         return self.request("/health", timeout=5.0)

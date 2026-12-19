@@ -21,6 +21,8 @@ from . import hardware, paths, runtime
 
 DEFAULT_PORT = 18770
 DEFAULT_TOKEN_ENV = "LOCAILITY_NODE_TOKEN"
+NODE_ID_ENV = "LOCAILITY_NODE_ID"
+NODE_ID_HEADER = "X-Locaility-Node-Id"
 
 
 def is_loopback_host(host: str) -> bool:
@@ -50,16 +52,80 @@ def validate_auth_config(
     )
 
 
+def parse_tokens(raw: str) -> List[str]:
+    """Split a comma-separated token string into non-empty trimmed tokens.
+
+    Supports zero-downtime key rotation: a worker may hold "old,new" while
+    both coordinators switch over, then drop "old".
+    """
+    return [part.strip() for part in (raw or "").split(",") if part.strip()]
+
+
 def check_bearer(auth_header: Optional[str], expected_token: Optional[str]) -> bool:
-    """Constant-time bearer token check. Open when expected_token is empty."""
-    if not expected_token:
+    """Constant-time bearer check against ALL comma-separated tokens in
+    expected_token (rotation support). Open when expected_token is empty.
+    Never short-circuits on a mismatch, so the comparison pattern does not
+    reveal which token position matched."""
+    tokens = parse_tokens(expected_token or "")
+    if not tokens:
         return True
     if not auth_header:
         return False
     scheme, _, token = auth_header.strip().partition(" ")
     if scheme.lower() != "bearer" or not token:
         return False
-    return hmac.compare_digest(token.strip(), expected_token)
+    got = token.strip()
+    ok = False
+    for want in tokens:
+        ok |= hmac.compare_digest(got, want)
+    return bool(ok)
+
+
+def check_bearer_reason(
+    auth_header: Optional[str], expected_token: Optional[str]
+) -> tuple:
+    """Bearer check that reports WHY it failed, for 401 messages and stderr
+    logs. Returns (True, None) on success or (False, reason) on failure.
+    Reasons never contain token values."""
+    tokens = parse_tokens(expected_token or "")
+    if not tokens:
+        return (True, None)
+    if not auth_header:
+        return (False, "missing authorization header")
+    scheme, sep, token = auth_header.strip().partition(" ")
+    if not sep or scheme.lower() != "bearer" or not token:
+        return (False, "invalid authorization scheme")
+    if check_bearer(auth_header, expected_token):
+        return (True, None)
+    return (False, "invalid bearer token")
+
+
+def verify_worker_identity(
+    expected_node_id: Optional[str],
+    header_id: Optional[str],
+    body_id: Optional[str],
+    node_name: str,
+) -> None:
+    """Verify a worker's identity against the configured node_id for that
+    node. The worker sends its identity in the "X-Locaility-Node-Id" response
+    header or the "node_id" response body field. When expected_node_id is
+    None or empty the check is skipped (identity is optional). Raises
+    ValueError on mismatch; comparison is constant time."""
+    exp = (expected_node_id or "").strip()
+    if not exp:
+        return
+    actual = None
+    for candidate in (header_id, body_id):
+        text = (candidate or "").strip()
+        if text:
+            actual = text
+            break
+    if actual is not None and hmac.compare_digest(actual, exp):
+        return
+    raise ValueError(
+        "node '%s' identity mismatch: expected '%s', got '%s'"
+        % (node_name, exp, actual or "")
+    )
 
 
 def rewrite_advertise_url(url: str, advertise_host: Optional[str]) -> str:
@@ -86,12 +152,14 @@ class NodeService:
         runtime_factory: Optional[Callable[[Dict[str, Any]], Any]] = None,
         detect_fn: Optional[Callable[[], Dict[str, Any]]] = None,
         advertise_host: Optional[str] = None,
+        node_id: Optional[str] = None,
     ):
         self._base_cfg = cfg
         self._config_path = config_path
         self._runtime_factory = runtime_factory or runtime.get_runtime
         self._detect_fn = detect_fn or hardware.detect
         self.advertise_host = advertise_host
+        self.node_id = (node_id or "").strip() or None
         self._lock = threading.Lock()
         self._rt: Any = None
 
@@ -187,18 +255,32 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         pass
 
     def _send_json(self, status: int, body: Dict[str, Any]) -> None:
+        node_id = getattr(self.server, "node_id", None)
+        if node_id and isinstance(body, dict):
+            body["node_id"] = node_id
         raw = json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        if node_id:
+            self.send_header(NODE_ID_HEADER, node_id)
         self.end_headers()
         self.wfile.write(raw)
 
-    def _authorized(self) -> bool:
+    def _authorized(self, path: str = "/") -> bool:
         expected = getattr(self.server, "expected_token", None)
-        if check_bearer(self.headers.get("Authorization"), expected):
+        ok, reason = check_bearer_reason(self.headers.get("Authorization"), expected)
+        if ok:
             return True
-        self._send_json(401, {"error": {"message": "unauthorized", "code": "unauthorized"}})
+        # Log the rejection reason and path only; never the token value.
+        print(
+            "locaility-node: auth rejected on %s: %s" % (path, reason),
+            file=sys.stderr,
+            flush=True,
+        )
+        self._send_json(
+            401, {"error": {"message": reason, "code": "unauthorized"}}
+        )
         return False
 
     def _read_json(self) -> Dict[str, Any]:
@@ -214,7 +296,7 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/health":
             return self._send_json(200, svc.handle_health())
-        if not self._authorized():
+        if not self._authorized(path):
             return
         if path == "/hardware":
             return self._send_json(200, svc.handle_hardware())
@@ -223,10 +305,10 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": {"message": "not found", "code": "not_found"}})
 
     def do_POST(self):
-        if not self._authorized():
+        path = urllib.parse.urlsplit(self.path).path
+        if not self._authorized(path):
             return
         svc: NodeService = self.server.service  # type: ignore[attr-defined]
-        path = urllib.parse.urlsplit(self.path).path
         try:
             payload = self._read_json()
             if path == "/load":
@@ -248,7 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="listen port (default %d)" % DEFAULT_PORT)
     ap.add_argument("--advertise-host", help="host/IP returned to coordinator gateway")
     ap.add_argument("--config", help="optional path to local config.json")
-    ap.add_argument("--token-env", default=DEFAULT_TOKEN_ENV, help="env var holding bearer token")
+    ap.add_argument("--token-env", default=DEFAULT_TOKEN_ENV, help="env var holding bearer token(s); comma-separated for rotation")
+    ap.add_argument("--node-id", help="stable worker identity echoed to the coordinator (default: $%s)" % NODE_ID_ENV)
     ap.add_argument("--allow-insecure-lan", action="store_true", help="allow non-loopback bind without token")
     return ap
 
@@ -262,11 +345,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("locaility-node: %s" % exc, file=sys.stderr)
         return 2
 
+    node_id = (args.node_id or "").strip() or (os.environ.get(NODE_ID_ENV) or "").strip() or None
     advertise = args.advertise_host or (None if is_loopback_host(args.host) else args.host)
-    service = NodeService(config_path=args.config, advertise_host=advertise)
+    service = NodeService(config_path=args.config, advertise_host=advertise, node_id=node_id)
     server = ThreadingHTTPServer((args.host, args.port), NodeHTTPHandler)
     server.service = service  # type: ignore[attr-defined]
     server.expected_token = token  # type: ignore[attr-defined]
+    server.node_id = node_id  # type: ignore[attr-defined]
     print("locaility-node listening on http://%s:%d" % (args.host, args.port), flush=True)
     try:
         server.serve_forever()

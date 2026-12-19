@@ -37,7 +37,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.15"
+VERSION = "0.6.16"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -211,10 +211,10 @@ class RuntimeController:
         node_name = nodes.slot_node(self.cfg, slot_name)
         if node_name == "local":
             return None
-        node_map = nodes.normalize_nodes(self.cfg)
-        if node_name not in node_map:
+        try:
+            return nodes.NodeClient(nodes.resolve_node(self.cfg, node_name))
+        except ValueError:
             raise RuntimeError("slot %r references unknown node %r" % (slot_name, node_name))
-        return nodes.NodeClient(node_map[node_name])
 
     def load(self, model_name, slot):
         client = self._remote_client(slot)

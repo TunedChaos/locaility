@@ -32,10 +32,10 @@ def _remote_client(cfg, slot_name):
     node_name = nodes.slot_node(cfg, slot_name)
     if node_name == "local":
         return None
-    node_map = nodes.normalize_nodes(cfg)
-    if node_name not in node_map:
+    try:
+        return nodes.NodeClient(nodes.resolve_node(cfg, node_name))
+    except ValueError:
         raise ValueError("slot '%s' references unknown node '%s'" % (slot_name, node_name))
-    return nodes.NodeClient(node_map[node_name])
 
 
 def main(argv=None):
