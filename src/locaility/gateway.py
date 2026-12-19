@@ -36,7 +36,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.10"
+VERSION = "0.6.11"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1235,6 +1235,24 @@ class GatewayHandler(BaseHTTPRequestHandler):
                                                         "type": "invalid_request_error"}})
                     else:
                         self._send_json(200, payload)
+            elif path == "/admin/monitor":
+                if self._admin_authorized():
+                    from locaility import monitor
+                    cfg_path = getattr(self.server, "config_path", None)
+                    cfg = monitor.load_config(cfg_path) if cfg_path else dict(monitor.DEFAULTS)
+                    try:
+                        payload = monitor.build_payload(
+                            self.server.usage._conn, cfg,
+                            (query.get("around") or ["latest"])[0],
+                            int((query.get("before") or ["300"])[0]),
+                            int((query.get("after") or ["60"])[0]),
+                            int((query.get("events_limit") or ["20"])[0]),
+                            monitor.now_epoch())
+                    except ValueError as e:
+                        self._send_json(400, {"error": {"message": str(e),
+                                                        "type": "invalid_request_error"}})
+                    else:
+                        self._send_json(200, payload)
             else:
                 self._send_json(404, {"error": {"message": "not found: %s" % path,
                                                 "type": "invalid_request_error",
@@ -1973,6 +1991,17 @@ def main(argv=None):
     server = GatewayServer((host, port), cfg, scheduler, usage)
     server.config_path = config_path
 
+    # Monitor sampler (issue #23): background CPU/RAM/VRAM samples plus
+    # crash/OOM capture, mirroring monitor::spawn_sampler in the Rust
+    # gateway. Config is re-read each tick, so "monitor.enabled": false
+    # pauses sampling until the file changes again.
+    try:
+        from locaility import monitor as monitor_mod
+        monitor_sampler = monitor_mod.Sampler(usage, config_path)
+        monitor_sampler.start()
+    except Exception:
+        monitor_sampler = None  # the monitor is optional; the gateway still serves
+
     # Task holds (issue #16): persistent per-slot claims backed by the usage
     # database, restored on startup so a restart does not hand a held slot to
     # another task, and swept periodically to free expired holds.
@@ -2005,6 +2034,8 @@ def main(argv=None):
         server.serve_forever(poll_interval=0.2)
     finally:
         reaper.stop()
+        if monitor_sampler is not None:
+            monitor_sampler.stop()
         holds.close()
         server.server_close()
     return 0

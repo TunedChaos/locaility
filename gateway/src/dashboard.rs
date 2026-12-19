@@ -253,6 +253,19 @@ const PAGE: &str = r##"<!doctype html>
     </div>
   </div>
 
+  <div class="card" data-section-id="monitor" data-default="open">
+    <div class="card-head">
+      <h2>Usage Monitor</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-monitor"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-monitor">
+      <div class="stat" id="monitor-stats"><span class="muted">loading</span></div>
+      <div id="monitor-procs"></div>
+      <div id="monitor-events"></div>
+      <div id="monitor-forensics"></div>
+    </div>
+  </div>
+
 
 <section class="graphs dash-full" data-section-id="history" data-default="open">
   <div class="gbar">
@@ -1102,11 +1115,97 @@ function historyTick(force) {
   loadHistory(curRange, true);
 }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { if (histDirty) scheduleHistoryDraw(); historyTick(true); }
+  if (!document.hidden) { if (histDirty) scheduleHistoryDraw(); historyTick(true); monitorTick(true); }
 });
 renderRangeButtons();
 historyTick(true);
 setInterval(() => historyTick(false), 10000);
+
+// ---- Usage Monitor (issue #23): periodic resource samples plus OOM/crash
+// events. Clicking an event pins the forensics window around it; "follow
+// latest" returns to tracking the newest event.
+let monitorSelectedTs = null;
+let lastMonitorFetch = 0;
+
+function fmtMon(v, unit, digits) {
+  if (v === null || v === undefined) return "-";
+  return Number(v).toFixed(digits === undefined ? 1 : digits) + (unit || "");
+}
+
+function renderMonitor(m) {
+  if (m.__error !== undefined) {
+    setHTMLIfChanged($("monitor-stats"), '<span class="muted">unavailable</span>');
+    return;
+  }
+  const s = m.latest_sample;
+  if (!s) {
+    setHTMLIfChanged($("monitor-stats"), '<span class="muted">no samples yet</span>');
+    setHTMLIfChanged($("monitor-procs"), "");
+    setHTMLIfChanged($("monitor-events"), "");
+    setHTMLIfChanged($("monitor-forensics"), "");
+    return;
+  }
+  setHTMLIfChanged($("monitor-stats"),
+    stat(fmtMon(s.cpu_pct, "%", 0), "cpu") +
+    stat(fmtMon(s.ram_used_gib) + " / " + fmtMon(s.ram_total_gib), "ram GiB") +
+    stat(fmtMon(s.swap_used_gib), "swap GiB") +
+    stat(fmtMon(s.vram_used_gib) + " / " + fmtMon(s.vram_total_gib), "vram GiB") +
+    stat(fmtMon(s.gpu_util_pct, "%", 0), "gpu util") +
+    stat(fmtMon(s.gpu_power_w, " W", 0), "gpu power"));
+  const procs = (s.top_procs || []).map((p) =>
+    "<tr><td>" + esc(p.name) + '</td><td class="num">' + num(p.pid, "-") +
+    '</td><td class="num">' + fmtMon(p.rss_mib, "", 0) + " MiB</td></tr>").join("");
+  setHTMLIfChanged($("monitor-procs"), procs
+    ? '<table><thead><tr><th>top processes</th><th class="num">pid</th><th class="num">rss</th></tr></thead><tbody>' + procs + "</tbody></table>"
+    : "");
+  const evs = (m.events || []).map((e) =>
+    '<tr><td><button type="button" class="mon-event" data-ts="' + e.ts + '">' + fmtTime(e.ts, "1h") + "</button></td>" +
+    "<td>" + esc(e.kind) + "</td><td>" + esc(e.process || "-") + (e.pid ? " (" + e.pid + ")" : "") + "</td>" +
+    '<td class="muted">' + esc(e.summary) + "</td></tr>").join("");
+  setHTMLIfChanged($("monitor-events"),
+    '<table><thead><tr><th>recent events</th><th>kind</th><th>process</th><th>summary</th></tr></thead><tbody>' +
+    (evs || '<tr><td colspan="4" class="muted">no events recorded</td></tr>') + "</tbody></table>");
+  const w = m.window || {};
+  const rows = (w.samples || []).slice(-30).map((x) =>
+    "<tr><td>" + fmtTime(x.ts, "1h") + '</td><td class="num">' + fmtMon(x.cpu_pct, "%", 0) +
+    '</td><td class="num">' + fmtMon(x.ram_used_gib) + '</td><td class="num">' + fmtMon(x.vram_used_gib) +
+    '</td><td class="num">' + fmtMon(x.gpu_power_w, " W", 0) + "</td></tr>").join("");
+  const peak = w.peak || {};
+  setHTMLIfChanged($("monitor-forensics"),
+    '<table><thead><tr><th colspan="5">window ' + fmtTime(w.from, "1h") + " - " + fmtTime(w.to, "1h") +
+    " | peaks: ram " + fmtMon(peak.max_ram_used_gib) + " GiB, swap " + fmtMon(peak.max_swap_used_gib) +
+    " GiB, vram " + fmtMon(peak.max_vram_used_gib) + " GiB, cpu " + fmtMon(peak.max_cpu_pct, "%", 0) +
+    "%, gpu " + fmtMon(peak.max_gpu_power_w, " W", 0) + "</th></tr></thead><tbody>" +
+    (rows || '<tr><td colspan="5" class="muted">no samples in window</td></tr>') + "</tbody></table>" +
+    (monitorSelectedTs === null ? "" :
+      '<p><button type="button" class="mon-latest">follow latest event</button></p>'));
+}
+
+function monitorTick(force) {
+  if (document.hidden) return;
+  if (!force && Date.now() - lastMonitorFetch < 5000) return;
+  lastMonitorFetch = Date.now();
+  const q = monitorSelectedTs === null ? "" : "?around=" + monitorSelectedTs;
+  getJSON("/admin/monitor" + q).then(renderMonitor);
+}
+
+// Events render dynamically, so clicks are delegated on the document.
+document.addEventListener("click", (ev) => {
+  const t = ev.target;
+  if (!t.closest) return;
+  const btn = t.closest(".mon-event");
+  if (btn) {
+    monitorSelectedTs = Number(btn.getAttribute("data-ts"));
+    monitorTick(true);
+    return;
+  }
+  if (t.closest(".mon-latest")) {
+    monitorSelectedTs = null;
+    monitorTick(true);
+  }
+});
+monitorTick(true);
+setInterval(() => monitorTick(false), 5000);
 
 // Redraw charts when their container width actually changes (rAF-debounced,
 // skipped while the tab is hidden). ResizeObserver, with window resize fallback.
@@ -1142,7 +1241,7 @@ if (typeof ResizeObserver !== "undefined") {
 // nodes, so their content, scroll position, and collapse state survive.
 const LAYOUT_KEY = "locaility.dashboard.layout";
 const CHART_ORDER_KEY = "locaility.dashboard.chartlayout";
-const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "models", "history"];
+const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "models", "monitor", "history"];
 const DEFAULT_CHARTS = ["share", "effort", "load"];
 
 function readOrder(key) {
@@ -1323,6 +1422,7 @@ mod tests {
         assert!(html.contains("/dashboard/ws"));
         assert!(html.contains("visibilitychange"));
         assert!(html.contains("/admin/history?range="));
+        assert!(html.contains("/admin/monitor"));
         assert!(html.contains("not enough data yet"));
         assert!(html.contains("requestAnimationFrame"));
         for r in ["1m", "5m", "15m", "30m", "1h", "24h", "7d", "30d"] {
@@ -1392,6 +1492,7 @@ mod tests {
         assert!(html.contains("data-section-id=\"slots\""));
         assert!(html.contains("data-section-id=\"queue\""));
         assert!(html.contains("data-section-id=\"models\""));
+        assert!(html.contains("data-section-id=\"monitor\""));
         assert!(html.contains("data-section-id=\"history\""));
         assert!(html.contains("data-section-id=\"share\""));
         assert!(html.contains("data-section-id=\"effort\""));
@@ -1414,6 +1515,7 @@ mod tests {
         assert!(html.contains("data-section-id=\"slots\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"queue\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"models\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"monitor\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"history\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"share\" data-default=\"open\""));
         assert!(html.contains("data-section-id=\"effort\" data-default=\"open\""));

@@ -133,6 +133,11 @@ def connect(state_dir=None):
         history.migrate(conn)  # additive: ttft/rounds/task_id columns, effort tables
     except Exception:
         pass  # history is optional; usage rows still record without it
+    try:
+        from . import monitor
+        monitor.migrate(conn)  # additive: monitor_samples/monitor_events tables
+    except Exception:
+        pass  # the monitor is optional; usage rows still record without it
     if conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 0:
         conn.execute("INSERT INTO schema_version (version) VALUES (1)")
         conn.commit()

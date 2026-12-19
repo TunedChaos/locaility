@@ -226,6 +226,11 @@ impl UsageDb {
             if let Err(e) = crate::history::migrate(&conn) {
                 eprintln!("locaility: history migration: {e}");
             }
+            // Additive usage-monitor migration (monitor_samples, monitor_events).
+            // Non-fatal: a failure only degrades the monitor card.
+            if let Err(e) = crate::monitor::migrate(&conn) {
+                eprintln!("locaility: monitor migration: {e}");
+            }
         }
         import_jsonl(&conn, state_dir);
         Ok(Self {

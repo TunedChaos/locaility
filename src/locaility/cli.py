@@ -8,6 +8,10 @@
   locaility version [--json]                     repository version and installed version
   locaility update-check [--json] [--force]      daily update check (at most once per day unless --force)
   locaility review-packet [--base REF] [--out PATH] [--risk]  compact markdown review packet for the cloud pass
+  locaility monitor around <time> [--before SECS] [--after SECS] [--json]
+                                                  samples, events, and peaks around a time
+  locaility monitor events [--limit N] [--json]  recent OOM/crash events, newest first
+  locaility monitor status [--json]              latest sample, latest event, and config
   locaility --version                            same as locaility version
   locaility rules list                           platforms, targets, and whether each is detected
   locaility rules check   [--platform ID]... [--all] [--project DIR] [--iteration-level LEVEL] [--max-rounds N] [--json]
@@ -44,7 +48,7 @@ import shlex
 import subprocess
 import sys
 
-from . import gateway_build, hardware, paths, planner, review_packet, rules_render, version
+from . import gateway_build, hardware, monitor, paths, planner, review_packet, rules_render, version
 
 PROFILES = ("llamacpp-single", "multi-gpu", "mlx-apple", "cpu")
 LAUNCHERS = ("locaility", "llm-use", "llm-ask", "llm-find", "locaility-gateway", "locaility-node")
@@ -725,6 +729,11 @@ def cmd_update(args):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # monitor takes a raw argv (time specs like "-10m" start with a dash and
+    # argparse would reject them), so dispatch it before parse_args.
+    if argv and argv[0] == "monitor":
+        return monitor.cmd_monitor(argv[1:])
     args = build_parser().parse_args(argv)
     if args.version or args.cmd == "version":
         return cmd_version(args)
