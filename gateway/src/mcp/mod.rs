@@ -4,7 +4,7 @@
 //! (and optional `notifications/progress` updates) so MCP agents can wait
 //! reactively without polling or timers.
 //!
-//! Tool implementations live in `tools` (the eight core runtime tools) and
+//! Tool implementations live in `tools` (the nine core runtime tools) and
 //! `finder_tools` (workload discovery and the native get pipeline).
 
 mod finder_tools;
@@ -24,7 +24,8 @@ const MCP_USAGE: &str = "locaility-gateway mcp: newline-delimited stdio MCP serv
 
 Exposes locaility_status, locaility_list, locaility_pick, locaility_run,
 locaility_ask, locaility_unload, locaility_skip, locaility_usage,
-locaility_need, and locaility_find_get over stdio JSON-RPC 2.0.";
+locaility_log_errors, locaility_need, and locaility_find_get over stdio
+JSON-RPC 2.0.";
 
 /// All tool definitions in advertising order: the core runtime tools first, then
 /// the finder tools.
@@ -207,6 +208,7 @@ mod tests {
         assert!(names.contains(&"locaility_run"));
         assert!(names.contains(&"locaility_ask"));
         assert!(names.contains(&"locaility_pick"));
+        assert!(names.contains(&"locaility_log_errors"));
         assert!(names.contains(&"locaility_need"));
         assert!(names.contains(&"locaility_find_get"));
     }
@@ -508,5 +510,102 @@ mod tests {
         assert!(got["commands"].as_array().unwrap().len() >= 2);
         let _ = std::fs::remove_dir_all(&get_dir);
         let _ = std::fs::remove_dir_all(&fx);
+    }
+
+    /// Issue #20: locaility_log_errors returns the error slice of a saved run
+    /// log instead of the raw log, errors on a missing file, and answers a
+    /// clean log with the last 20 lines.
+    #[test]
+    fn log_errors_slices_saved_log_missing_file_and_clean_tail() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-mcp-test-log-errors");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // A log with a Rust error block and a Python traceback slices cleanly.
+        std::fs::write(
+            dir.join("run.log"),
+            "noise line\nerror[E0308]: mismatched types\n --> src/main.rs:3:5\nTraceback (most recent call last):\n  File \"app.py\", line 2, in <module>\nValueError: boom\n",
+        )
+        .unwrap();
+        let resp = rt
+            .block_on(handle_request(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "locaility_log_errors",
+                        "arguments": {"path": dir.join("run.log").display().to_string()}
+                    }
+                }),
+                &dir,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(resp["result"]["isError"], false);
+        let sliced: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sliced["error_lines"], 5);
+        assert!(sliced["errors"]
+            .as_str()
+            .unwrap()
+            .contains("error[E0308]: mismatched types"));
+        assert!(sliced["errors"]
+            .as_str()
+            .unwrap()
+            .contains("ValueError: boom"));
+        assert!(!sliced["errors"].as_str().unwrap().contains("noise line"));
+
+        // A missing log file is an error result, not a panic.
+        let missing = rt
+            .block_on(handle_request(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "locaility_log_errors",
+                        "arguments": {"path": dir.join("nope.log").display().to_string()}
+                    }
+                }),
+                &dir,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(missing["result"]["isError"], true);
+
+        // A clean log reports no error lines plus the last 20 lines.
+        std::fs::write(
+            dir.join("clean.log"),
+            "   Compiling foo\n    Finished dev\n",
+        )
+        .unwrap();
+        let clean = rt
+            .block_on(handle_request(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "locaility_log_errors",
+                        "arguments": {"path": dir.join("clean.log").display().to_string()}
+                    }
+                }),
+                &dir,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(clean["result"]["isError"], false);
+        let clean_data: Value =
+            serde_json::from_str(clean["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(clean_data["error_lines"], 0);
+        assert_eq!(clean_data["note"], "no error lines found");
+        assert_eq!(
+            clean_data["tail"],
+            json!(["   Compiling foo", "    Finished dev"])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

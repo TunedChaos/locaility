@@ -36,7 +36,7 @@ except ImportError:
     import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.7"
+VERSION = "0.6.8"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 

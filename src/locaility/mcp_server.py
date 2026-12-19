@@ -8,10 +8,11 @@ tool completion even when the Python backup gateway is used.
 
 import datetime
 import json
+import os
 import sys
 import unittest
 
-from . import gwclient, llm_ask, llm_use, paths, selector, usage_db, version
+from . import error_slice, gwclient, llm_ask, llm_use, paths, selector, usage_db, version
 from .runtime import get_runtime, is_downloaded
 from .slots import slot_list
 
@@ -104,6 +105,16 @@ TOOLS = [
         "name": "locaility_usage",
         "description": "Return local vs skipped usage report from locaility.db.",
         "inputSchema": {"type": "object", "properties": {"days": {"type": "integer"}}},
+    },
+    {
+        "name": "locaility_log_errors",
+        "description": "Return the error slice (error_slice) of a saved run log instead of the raw log. Defaults to the log written by llm-use run (<state-dir>/logs/last-run.log); reads at most the last 2 MiB. When the log holds no error lines, says so and includes the last 20 lines.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Log file path (default <state-dir>/logs/last-run.log)."},
+            },
+        },
     },
     {
         "name": "locaility_need",
@@ -282,6 +293,39 @@ def _call_tool(name, args):
         since_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
         report = usage_db.report(since=since_dt, group_by="model")
         return _ok(json.dumps(report))
+
+    if name == "locaility_log_errors":
+        # Issue #20: the error slice of a saved run log, never the raw log.
+        # Reads at most the last 2 MiB; drops a truncated first line.
+        path = args.get("path")
+        if isinstance(path, str) and path:
+            path = os.path.expanduser(path)
+        else:
+            path = paths.state_path("logs", "last-run.log")
+        cap = 2 * 1024 * 1024
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                start = max(0, size - cap)
+                f.seek(start)
+                data = f.read()
+        except OSError as e:
+            return _err("cannot read log %s: %s" % (path, e))
+        if start > 0:
+            nl = data.find(b"\n")
+            if nl != -1:
+                data = data[nl + 1:]
+        text = data.decode("utf-8", "replace")
+        errors = error_slice.extract_errors(text)
+        if not errors:
+            return _ok(json.dumps({
+                "path": path, "error_lines": 0, "note": "no error lines found",
+                "tail": text.splitlines()[-20:],
+            }))
+        return _ok(json.dumps({
+            "path": path, "error_lines": len(errors), "errors": "\n".join(errors),
+        }))
 
     return _err("unknown tool: %s" % name)
 

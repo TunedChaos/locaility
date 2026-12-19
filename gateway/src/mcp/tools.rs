@@ -1,5 +1,6 @@
 // gateway/src/mcp/tools.rs
-//! The eight core runtime MCP tools: status, list, pick, run, ask, unload, skip, usage.
+//! The nine core runtime MCP tools: status, list, pick, run, ask, unload, skip,
+//! usage, log-errors.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,10 +12,16 @@ use crate::cli_run::{default_log_path, default_token_env, execute_run, fire_call
 use crate::cli_usage::cmd_skip;
 use crate::cli_use::{admin_headers, collect_slot_snapshots, gateway_is_up, gateway_url};
 use crate::config::Config;
+use crate::error_slice;
 use crate::http_client;
 use crate::runtime::{self, NativeRuntime};
 use crate::selector::{self, PickRequest, Tier};
 use crate::usage::UsageDb;
+
+/// Largest tail of a log file that locaility_log_errors reads (2 MiB).
+const LOG_ERRORS_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Tail lines included when the log holds no error lines.
+const LOG_ERRORS_TAIL_LINES: usize = 20;
 
 pub(super) fn definitions() -> Value {
     json!([
@@ -113,6 +120,16 @@ pub(super) fn definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {"days": {"type": "integer", "description": "Lookback days (default 7)."}}
+            }
+        },
+        {
+            "name": "locaility_log_errors",
+            "description": "Return the error slice (error_slice) of a saved run log instead of the raw log. Defaults to the log written by llm-use run (<state-dir>/logs/last-run.log); reads at most the last 2 MiB. When the log holds no error lines, says so and includes the last 20 lines.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Log file path (default <state-dir>/logs/last-run.log)."}
+                }
             }
         }
     ])
@@ -372,7 +389,53 @@ async fn call_unload(args: &Value, state_dir: &Path) -> Value {
     )
 }
 
-/// Dispatch one of the eight core tools. Returns None when `name` belongs to another
+/// Read at most the last `cap` bytes of a file, dropping a possibly truncated
+/// first line so the slicer never starts mid-line.
+fn read_log_tail(path: &Path, cap: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.seek(SeekFrom::End(0))?;
+    let start = len.saturating_sub(cap);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    if start > 0 {
+        if let Some(nl) = buf.iter().position(|b| *b == b'\n') {
+            buf.drain(..=nl);
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// locaility_log_errors: the error slice of a saved run log (default the log
+/// written by llm-use run) instead of the raw log.
+fn call_log_errors(args: &Value, state_dir: &Path) -> Value {
+    let path = match args.get("path").and_then(Value::as_str) {
+        Some(p) => runtime::expand_home(p),
+        None => default_log_path(state_dir),
+    };
+    let text = match read_log_tail(&path, LOG_ERRORS_MAX_BYTES) {
+        Ok(t) => t,
+        Err(e) => return tool_err(format!("cannot read log {}: {e}", path.display())),
+    };
+    let path_str = path.display().to_string();
+    let errors = error_slice::extract_errors(&text);
+    if errors.is_empty() {
+        let lines: Vec<&str> = text.lines().collect();
+        let from = lines.len().saturating_sub(LOG_ERRORS_TAIL_LINES);
+        let tail: Vec<&str> = lines[from..].to_vec();
+        return tool_ok(
+            json!({"path": path_str, "error_lines": 0, "note": "no error lines found", "tail": tail})
+                .to_string(),
+        );
+    }
+    tool_ok(
+        json!({"path": path_str, "error_lines": errors.len(), "errors": errors.join("\n")})
+            .to_string(),
+    )
+}
+
+/// Dispatch one of the nine core tools. Returns None when `name` belongs to another
 /// module (the finder tools), so the caller can try those before giving up.
 pub(super) async fn call(
     name: &str,
@@ -385,6 +448,7 @@ pub(super) async fn call(
         "locaility_list" => call_list(state_dir).await,
         "locaility_pick" => call_pick(args, state_dir).await,
         "locaility_run" => call_run(args, state_dir, progress_tx).await,
+        "locaility_log_errors" => call_log_errors(args, state_dir),
         "locaility_ask" => {
             let model = args.get("model").and_then(Value::as_str).unwrap_or("");
             let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");

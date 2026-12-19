@@ -124,7 +124,7 @@ Pass `--harness ID` to `locaility install` to pick a harness, and `--install-har
 
 ## Optional: Configure the MCP server (ASK before editing client config)
 
-`locaility-gateway mcp` is an on-demand stdio MCP server spawned by the client (never start it as a detached background daemon; only the HTTP gateway stays running in the background while needed). It exposes 10 tools: `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_need`, and `locaility_find_get`. MCP is provided by the Rust binary only:
+`locaility-gateway mcp` is an on-demand stdio MCP server spawned by the client (never start it as a detached background daemon; only the HTTP gateway stays running in the background while needed). It exposes 11 tools: `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_need`, and `locaility_find_get`. MCP is provided by the Rust binary only:
 
 - **Shell-capable agents** (CLI/IDE coding agents): prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, avoids client MCP tool timeouts); MCP is optional.
 - **Non-shell or MCP-first agents**: configure the MCP server in the client's MCP settings so tools can invoke LocAIlity cleanly. Always **ASK** the user before modifying any client config file (or print the snippet if you lack file access).

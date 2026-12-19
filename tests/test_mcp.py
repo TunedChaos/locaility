@@ -1,6 +1,7 @@
 # tests/test_mcp.py
 """Tests for the Python backup stdio MCP server (`locaility.mcp_server`)."""
 
+import json
 import os
 import shutil
 import sys
@@ -106,6 +107,60 @@ class McpServerTests(unittest.TestCase):
         tools = mcp_server.handle_request({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
         ask = next(t for t in tools["result"]["tools"] if t["name"] == "locaility_ask")
         self.assertIn("agent", ask["inputSchema"]["properties"])
+
+    def test_log_errors_slices_saved_log(self):
+        # Issue #20: a saved log with a Rust error block and a Python traceback
+        # comes back as an error slice, never the raw log.
+        log = os.path.join(self.tmp, "run.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("noise line\nerror[E0308]: mismatched types\n --> src/main.rs:3:5\n"
+                    "Traceback (most recent call last):\n"
+                    "  File \"app.py\", line 2, in <module>\nValueError: boom\n")
+        resp = mcp_server.handle_request({"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                                          "params": {"name": "locaility_log_errors",
+                                                     "arguments": {"path": log}}})
+        self.assertFalse(resp["result"].get("isError"))
+        data = json.loads(resp["result"]["content"][0]["text"])
+        self.assertEqual(data["path"], log)
+        self.assertGreaterEqual(data["error_lines"], 2)
+        self.assertIn("error[E0308]: mismatched types", data["errors"])
+        self.assertIn("ValueError: boom", data["errors"])
+        self.assertNotIn("noise line", data["errors"])
+
+    def test_log_errors_defaults_to_last_run_log(self):
+        # No path argument reads <state-dir>/logs/last-run.log.
+        log_dir = os.path.join(self.tmp, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "last-run.log"), "w", encoding="utf-8") as f:
+            f.write("error[E0425]: cannot find value `x`\n")
+        resp = mcp_server.handle_request({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                                          "params": {"name": "locaility_log_errors",
+                                                     "arguments": {}}})
+        self.assertFalse(resp["result"].get("isError"))
+        data = json.loads(resp["result"]["content"][0]["text"])
+        self.assertEqual(data["path"], os.path.join(log_dir, "last-run.log"))
+        self.assertIn("error[E0425]", data["errors"])
+
+    def test_log_errors_missing_file_is_error(self):
+        resp = mcp_server.handle_request({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                                          "params": {"name": "locaility_log_errors",
+                                                     "arguments": {"path": os.path.join(self.tmp, "nope.log")}}})
+        self.assertTrue(resp["result"].get("isError"))
+        self.assertIn("cannot read log", resp["result"]["content"][0]["text"])
+
+    def test_log_errors_clean_log_returns_tail(self):
+        # A clean log says so and includes the last lines instead.
+        log = os.path.join(self.tmp, "clean.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("   Compiling foo\n    Finished dev\n")
+        resp = mcp_server.handle_request({"jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                                          "params": {"name": "locaility_log_errors",
+                                                     "arguments": {"path": log}}})
+        self.assertFalse(resp["result"].get("isError"))
+        data = json.loads(resp["result"]["content"][0]["text"])
+        self.assertEqual(data["error_lines"], 0)
+        self.assertEqual(data["note"], "no error lines found")
+        self.assertEqual(data["tail"], ["   Compiling foo", "    Finished dev"])
 
 
 if __name__ == "__main__":

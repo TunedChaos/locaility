@@ -815,7 +815,7 @@ class RustParityTests(unittest.TestCase):
         self.assertIn("code", py_caps.stdout)
         self.assertIn("code", rs_caps.stdout)
 
-        # 2. MCP tools/list parity (both expose all 10 tools including locaility_need & locaility_find_get)
+        # 2. MCP tools/list parity (both expose all 11 tools including locaility_need, locaility_log_errors & locaility_find_get)
         req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
         py_mcp = subprocess.run([sys.executable, os.path.join(ROOT, "bin", "locaility-gateway"), "mcp"],
                                 cwd=ROOT, input=req, env=py_env, capture_output=True, text=True, check=False)

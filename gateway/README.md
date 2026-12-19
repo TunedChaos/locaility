@@ -7,7 +7,7 @@ The production Rust core for LocAIlity: a single stripped binary (`locaility-gat
 - `llm-use`: slot/model load, unload, status, `top` (live slot and queue view), `pick <task>`, `run [--json] [--errors-only] [--notify-url URL] [--on-done CMD] -- <cmd>` intensive-task wrapper (builds, tests, media/data/compute jobs; unloads models, captures logs, pushes completion notifications), and daemon lifecycle CLI.
 - `llm-ask`: local chat/chain client, `skip` logger, and `usage` SQLite report CLI.
 - `llm-find`: workload-based model finder (capability resolution, HF candidate ranking, guarded downloads).
-- `locaility-gateway mcp` (`locaility-mcp`): lightweight stdio JSON-RPC 2.0 MCP server exposing `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_need`, and `locaility_find_get`.
+- `locaility-gateway mcp` (`locaility-mcp`): lightweight stdio JSON-RPC 2.0 MCP server exposing `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_need`, and `locaility_find_get`.
 - `locaility` (`kit`): installer, detect, plan, rules, harness, service, setup, doctor, bench, update, version (the Python `bin/locaility` launcher forwards these to this binary).
 
 The Python modules in `src/locaility/` remain as the installer/bootstrap (`locaility`) and the explicit backup gateway (`--gateway python`). Set `LOCAILITY_RUNTIME_HOOK` to override the native Rust controller with a custom hook command.

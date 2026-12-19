@@ -51,6 +51,11 @@ This serves the goal above: minimize cloud usage without lowering final quality.
 - Step 3 -- Remote cloud model only when needed: Hand text/code generation and heavy log reading to local models unless the step falls under the exceptions below or needs judgment local models cannot reliably provide. Each local step returns only its result or a bounded diff/summary, never raw logs or the whole context.
 - The cloud model keeps planning, tool calls and data fetches that need its own access, and the final review. With the local-only iteration level, local models do these steps too unless the user asks for a cloud model.
 
+## Small changes
+
+- Tiny changes (e.g., under ~20 lines in one file) go to a single `llm-ask` edit or a direct edit, not a full opencode coding session.
+- Reserve a full local coding session for larger or multi-file changes.
+
 ## Daily update check
 
 - Before carrying out the first prompt of each day, check once for a LocAIlity update with locaility update-check. It compares the installed version with the version in the repository and records the date of the check in the state directory, so it runs at most once per day.
@@ -89,12 +94,12 @@ Any intensive task (compiles, builds, test suites, container builds, data proces
 - Unload local models before heavy tasks that compete for RAM, VRAM, or CPU (including most compiles/builds, large test suites, GPU workloads, media/data pipelines, or heavy jobs on CPU-only, unified-memory, or RAM-offloaded setups). Keep the lightweight gateway up so the next local call reloads the model on demand.
 - A heavy-job unload never drops your slot claim: llm-ask and the gateway tag each run with a task id (X-LOCAILITY-Task), so the gateway holds that slot for the whole task and reloads the model into the same slot after the heavy job frees memory. The hold survives fix rounds, gateway restarts, and a crash of the owning process (released after the crash grace window). Release a hold you are done with using `llm-use release TASK`, or let it auto-release when the task finishes its steps or hits the fix-round cap.
 - You may keep the model warm for fast, lightweight checks (linters, quick type checks, small unit tests, quick scripts) only when the model fits entirely in dedicated VRAM with ample free system RAM, still running the task niced with capped threads.
-- Capture task output to a plain log file rather than pasting raw logs into cloud context. Prefer `llm-use run -- <command>` (which unloads models, runs the command niced, saves combined output to `<state-dir>/logs/last-run.log`, and echoes only the failure tail on error; pass `--keep-loaded` for small warm checks, `--log PATH` for a custom file, or `--errors-only` to print only sliced error lines on failure). Never store task logs in `locaility.db` (it stays counts-only).
+- Capture task output to a plain log file rather than pasting raw logs into cloud context. Prefer `llm-use run -- <command>` (which unloads models, runs the command niced, saves combined output to `<state-dir>/logs/last-run.log`, and echoes only the failure tail on error). For builds and tests, make `--errors-only` the default so only sliced error lines are printed on failure; pass `--keep-loaded` for small warm checks and `--log PATH` for a custom file. Never store task logs in `locaility.db` (it stays counts-only).
 - Never use sleep loops, polling, or manual timers to check long-running tasks; pick the reactive completion mechanism that fits your caller:
   - Shell agents: run `llm-use run -- <command>` (add `--json` for machine-readable output) in the foreground and wait for process exit so the harness wakes you automatically when finished.
   - Detached, remote, or bot workflows: pass `--notify-url URL` (optional `--notify-token-env VAR`; posts the command and metadata only, add `--notify-include-tail` to include log tail lines) or `--on-done CMD` to push completion results when finished.
-  - MCP-native or non-shell agents: invoke `locaility-gateway mcp` (`locaility_run`, `locaility_ask`, `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_need`, `locaility_find_get`), keeping client tool timeouts in mind for very long jobs.
-- When a task fails or produces logs to review, spin the local model back up (calling `llm-ask` or the gateway reloads it automatically) and have the local model examine the saved log file (passing only the relevant error lines or a bounded tail) and iterate through fixes under the configured iteration level before escalating to a cloud model.
+  - MCP-native or non-shell agents: invoke `locaility-gateway mcp` (`locaility_run`, `locaility_ask`, `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_need`, `locaility_find_get`), keeping client tool timeouts in mind for very long jobs.
+- When a task fails or produces logs to review, spin the local model back up (calling `llm-ask` or the gateway reloads it automatically) and have the local model examine the saved log file (passing only the relevant error lines or a bounded tail; MCP agents can call `locaility_log_errors` to get the error slice of the saved log directly) and iterate through fixes under the configured iteration level before escalating to a cloud model.
 
 ## MCP server (optional, client-managed)
 
