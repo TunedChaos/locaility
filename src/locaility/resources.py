@@ -259,16 +259,17 @@ class ReserveGate:
 _GATE = ReserveGate()
 
 
-def check_load_gated(model, need_gib, poll=1.0):
-    """Wait for the resource reserve in FIFO order, then run ``check_load``.
+def check_load_gated(model, need_gib, poll=1.0, check=None):
+    """Wait for the resource reserve in FIFO order, then run check_load.
 
-    The timeout comes from ``resources.load_queue_timeout_s`` in the state
-    config; the gateway ``queue_timeout_s`` is the default. ``poll`` is the
-    re-check interval (tests use a short one)."""
+    The timeout comes from resources.load_queue_timeout_s in the state
+    config; the gateway queue_timeout_s is the default. poll is the
+    re-check interval; check overrides check_load for deterministic tests."""
     timeout = load_queue_timeout_s()
     if timeout is None:
         timeout = _default_load_queue_timeout_s()
-    return _GATE.acquire(model, timeout, lambda: check_load(need_gib), poll=poll)
+    fn = check if check is not None else (lambda: check_load(need_gib))
+    return _GATE.acquire(model, timeout, fn, poll=poll)
 
 
 def reserve_waiting():

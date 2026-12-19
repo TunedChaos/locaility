@@ -33,7 +33,7 @@ try:
 except ImportError:
     import protocols, secrets, selector  # type: ignore
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 

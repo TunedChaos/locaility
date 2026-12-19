@@ -59,19 +59,7 @@ impl ReserveGate {
         Self::default()
     }
 
-    /// Wait for the resource reserve in FIFO order, then return `Ok(())` when
-    /// `check` passes. `timeout_s <= 0` keeps the old behavior: run `check`
-    /// once and return its refusal without queueing.
-    pub async fn acquire(
-        &self,
-        model: &str,
-        timeout_s: f64,
-        check: impl Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.acquire_with(model, timeout_s, POLL, check).await
-    }
-
-    /// Same as `acquire` with an explicit re-check interval (tests use a
+    /// Wait for the resource reserve in FIFO order with an explicit re-check interval (tests use a
     /// short one so they do not wait a full second per attempt).
     pub(crate) async fn acquire_with(
         &self,
@@ -206,12 +194,21 @@ pub async fn acquire(
     need_gib: Option<f64>,
     default_timeout_s: f64,
 ) -> Result<(), String> {
+    acquire_with_check(state_dir, model, default_timeout_s, POLL, || {
+        resources::check_load(state_dir, need_gib)
+    })
+    .await
+}
+
+async fn acquire_with_check(
+    state_dir: &std::path::Path,
+    model: &str,
+    default_timeout_s: f64,
+    poll: Duration,
+    check: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
     let timeout = resources::load_queue_timeout_s(state_dir).unwrap_or(default_timeout_s);
-    global()
-        .acquire(model, timeout, || {
-            resources::check_load(state_dir, need_gib)
-        })
-        .await
+    global().acquire_with(model, timeout, poll, check).await
 }
 
 /// Loads currently waiting for the resource reserve (GET /admin/queue and the
@@ -335,25 +332,22 @@ mod tests {
         assert!(gate.waiting().is_empty());
     }
 
-    // The env lock stays held across the await on purpose: the whole point is
-    // that no other test can flip LOCAILITY_SKIP_RESERVE_CHECK while the gate
-    // is checking, so the refusal stays deterministic. The wait is 0.1 s and
-    // lock_env() is only ever used by tests, so this cannot deadlock.
-    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn acquire_reads_timeout_from_state_config() {
-        // Real check_load with an impossible size: the gate must bound the wait
-        // by resources.load_queue_timeout_s from <state_dir>/config.json, not
-        // by the caller default (600 s), and report the last reserve reason.
-        let _lock = crate::kit::test_env::lock_env();
-        let _g = crate::kit::test_env::EnvGuard::remove("LOCAILITY_SKIP_RESERVE_CHECK");
+        // Deterministic on every OS (no /proc/meminfo or real GPU required):
+        // the gate must bound the wait by resources.load_queue_timeout_s from
+        // <state_dir>/config.json, not by the caller default (600 s), and
+        // report the last reserve reason.
         let dir = crate::kit::test_env::unique_temp_dir("locaility-gate-timeout-test");
         std::fs::write(
             dir.join("config.json"),
             r#"{"resources": {"load_queue_timeout_s": 0.1}}"#,
         )
         .unwrap();
-        let out = super::acquire(&dir, "huge-model", Some(1e9), 600.0).await;
+        let out = super::acquire_with_check(&dir, "huge-model", 600.0, FAST, || {
+            Err("resource reserve: simulated".to_string())
+        })
+        .await;
         let err = out.unwrap_err();
         assert!(err.contains("huge-model"), "{err}");
         assert!(err.contains("timed out"), "{err}");

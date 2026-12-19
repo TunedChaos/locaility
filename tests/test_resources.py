@@ -200,27 +200,26 @@ class ReserveGateTests(unittest.TestCase):
                 f.write("{not json")
             self.assertIsNone(resources.load_queue_timeout_s(st))
 
-    @unittest.skipUnless(os.path.exists("/proc/meminfo"), "live check reads /proc/meminfo")
     def test_check_load_gated_honours_state_timeout(self):
-        # End to end: an impossible reserve plus a short timeout in the state
-        # config; the gated check must wait, then time out with the reserve
-        # reason instead of refusing at once.
+        # Deterministic on every OS (no /proc/meminfo required): a short timeout
+        # in the state config bounds check_load_gated instead of the 600s default.
         with tempfile.TemporaryDirectory() as st:
             with open(os.path.join(st, "config.json"), "w", encoding="utf-8") as f:
-                json.dump({"resources": {"reserved_ram": "100%",
-                                         "load_queue_timeout_s": 0.1}}, f)
+                json.dump({"resources": {"load_queue_timeout_s": 0.1}}, f)
             old_state = os.environ.get("LOCAILITY_STATE")
-            old_skip = os.environ.pop("LOCAILITY_SKIP_RESERVE_CHECK", None)
             os.environ["LOCAILITY_STATE"] = st
             try:
-                out = resources.check_load_gated("m", 0, poll=self.FAST)
+                out = resources.check_load_gated(
+                    "m",
+                    0,
+                    poll=self.FAST,
+                    check=lambda: "resource reserve: simulated",
+                )
             finally:
                 if old_state is None:
                     os.environ.pop("LOCAILITY_STATE", None)
                 else:
                     os.environ["LOCAILITY_STATE"] = old_state
-                if old_skip is not None:
-                    os.environ["LOCAILITY_SKIP_RESERVE_CHECK"] = old_skip
             self.assertIn("waited", out)
             self.assertIn("timed out", out)
             self.assertIn("resource reserve", out)
