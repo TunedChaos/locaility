@@ -1,0 +1,469 @@
+# src/locaility/live.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Live view of the slots that are running right now (Python parity for
+gateway/src/live.rs, issue #17 part 3A).
+
+Every proxied request is tapped for its prompt and its streamed (or final)
+output, and the result is kept per slot in memory only: bounded buffers,
+never written to the usage database, never logged, and gone when the gateway
+process exits. The dashboard reads the snapshot over GET /admin/live or the
+/dashboard/ws stream; the access rules live in is_live_allowed."""
+import ipaddress
+import json
+import math
+import threading
+import time
+from datetime import datetime, timezone
+
+# Per-slot prompt and output buffers are capped so a long session cannot
+# grow memory without bound.
+MAX_PROMPT_BYTES = 16 * 1024
+MAX_OUTPUT_BYTES = 16 * 1024
+# The prompt preview shows the start and the end of the prompt with the
+# middle trimmed once the text is longer than this many characters.
+PREVIEW_MAX_CHARS = 400
+# Characters kept at the start and at the end of the trimmed preview.
+PREVIEW_HEAD_CHARS = 200
+PREVIEW_TAIL_CHARS = 150
+# Saturating ceiling for token counters, mirroring Rust u64::MAX.
+_U64_MAX = (1 << 64) - 1
+
+
+def _utc_now_iso():
+    """UTC timestamp with second precision, matching clock::utc_now_iso."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _is_char_boundary(data, index):
+    """True when byte offset `index` starts a UTF-8 character (or is the end)."""
+    return index == len(data) or (data[index] & 0xC0) != 0x80
+
+
+def truncate_bounded(text, max_bytes, keep):
+    """Trim text to at most max_bytes, keeping the head or the tail and never
+    splitting a UTF-8 character. `keep` is "head" (prompts do not change once
+    started) or "tail" (output grows; the newest text matters)."""
+    data = text.encode("utf-8")
+    if len(data) <= max_bytes:
+        return text
+    if keep == "head":
+        end = max_bytes
+        while end > 0 and not _is_char_boundary(data, end):
+            end -= 1
+        return data[:end].decode("utf-8")
+    start = max(0, len(data) - max_bytes)
+    while start < len(data) and not _is_char_boundary(data, start):
+        start += 1
+    return data[start:].decode("utf-8")
+
+
+def preview_trim(prompt):
+    """The start and end of the prompt with the middle trimmed, once the prompt
+    is longer than PREVIEW_MAX_CHARS characters. Short prompts pass through."""
+    chars = prompt
+    if len(chars) <= PREVIEW_MAX_CHARS:
+        return prompt
+    head = chars[:PREVIEW_HEAD_CHARS]
+    tail = chars[-PREVIEW_TAIL_CHARS:] if PREVIEW_TAIL_CHARS else ""
+    trimmed = len(chars) - PREVIEW_HEAD_CHARS - PREVIEW_TAIL_CHARS
+    return f"{head}\n... [{trimmed} characters trimmed] ...\n{tail}"
+
+
+def _round_half_up(value):
+    """Round half away from zero, matching Rust f64::round for non-negative
+    values (Python's built-in round() is banker's rounding)."""
+    if value >= 0:
+        return math.floor(value + 0.5)
+    return math.ceil(value - 0.5)
+
+
+def _content_text(content):
+    """The text of a message or system content value: a bare string, or an
+    array of blocks with a "text" field (OpenAI and Anthropic block shapes).
+    Returns None when the value carries no text."""
+    if isinstance(content, str):
+        return content if content != "" else None
+    if isinstance(content, list):
+        texts = [
+            block["text"]
+            for block in content
+            if isinstance(block, dict) and isinstance(block.get("text"), str)
+        ]
+        if texts:
+            return "".join(texts)
+    return None
+
+
+def _loads_object(body):
+    """Parse body as a JSON object, or return None for anything else."""
+    try:
+        value = json.loads(body)
+    except (ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def extract_prompt_text(body):
+    """The prompt text of a request body, for OpenAI chat-completions,
+    Anthropic messages, and Ollama generate/completions. Anything unparseable
+    yields an empty string: the live view is best-effort and never blocks a
+    request. `body` is raw bytes or text."""
+    obj = _loads_object(body)
+    if obj is None:
+        return ""
+    # Anthropic system prompt first, then the messages array (OpenAI chat and
+    # Anthropic messages share the same shape: string or text-block content).
+    parts = []
+    system = obj.get("system")
+    if system is not None:
+        text = _content_text(system)
+        if text is not None:
+            parts.append(f"system: {text}")
+    messages = obj.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            content = _content_text(message.get("content"))
+            if content is not None:
+                parts.append(content)
+    if parts:
+        return "\n\n".join(parts)
+    # Ollama /api/generate and /api/chat (non-message) carry a plain prompt.
+    prompt = obj.get("prompt")
+    if isinstance(prompt, str):
+        return prompt
+    return ""
+
+
+def _delta_text_of(value):
+    """The text carried by one parsed stream chunk, across the three wire
+    protocols the gateway speaks."""
+    if not isinstance(value, dict):
+        return None
+    # OpenAI chat-completions chunk: choices[].delta.content / reasoning_content.
+    choices = value.get("choices")
+    if isinstance(choices, list):
+        texts = []
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            for key in ("content", "reasoning_content"):
+                piece = delta.get(key)
+                if isinstance(piece, str):
+                    texts.append(piece)
+        if texts:
+            return "".join(texts)
+    # Anthropic content_block_delta: delta.text or delta.thinking.
+    if value.get("type") == "content_block_delta":
+        delta = value.get("delta")
+        if isinstance(delta, dict):
+            for key in ("text", "thinking"):
+                text = delta.get(key)
+                if isinstance(text, str):
+                    return text
+    # Ollama: {"response": "..."} for generate, {"message": {"content": ...}}.
+    response = value.get("response")
+    if isinstance(response, str):
+        return response
+    message = value.get("message")
+    if isinstance(message, dict):
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+    return None
+
+
+def extract_delta_text(chunk):
+    """The output text of one streamed chunk, which may be a single JSON
+    object, several JSONL lines, or SSE "data:" lines. Handles OpenAI
+    chat-completions deltas (content and reasoning_content), Anthropic
+    content_block_delta events, and Ollama response/message.content.
+    Unparseable chunks yield an empty string. `chunk` is raw bytes or text."""
+    try:
+        text = chunk.decode("utf-8") if isinstance(chunk, (bytes, bytearray)) else chunk
+    except UnicodeDecodeError:
+        return ""
+    out = []
+    for line in text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        line = line.strip()
+        if line.startswith("data:"):
+            line = line[len("data:"):].strip()
+        if line == "" or line == "[DONE]":
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        delta = _delta_text_of(value)
+        if delta:
+            # Deltas concatenate: each line carries the next piece of the
+            # same output, so no separator is inserted.
+            out.append(delta)
+    return "".join(out)
+
+
+def extract_response_text(body):
+    """The assistant text of a complete (non-streamed) reply: OpenAI
+    chat-completions choices[0].message.content, OpenAI completions
+    choices[0].text, or an Anthropic messages content block array. Empty when
+    the reply carries no text (errors, embeddings). `body` is raw bytes or
+    text."""
+    obj = _loads_object(body)
+    if obj is None:
+        return ""
+    choices = obj.get("choices")
+    if isinstance(choices, list) and choices:
+        choice = choices[0]
+        if isinstance(choice, dict):
+            message = choice.get("message")
+            if isinstance(message, dict):
+                text = _content_text(message.get("content"))
+                if text is not None:
+                    return text
+            text = choice.get("text")
+            if isinstance(text, str):
+                return text
+    # Anthropic messages: content is an array of text blocks.
+    content = obj.get("content")
+    if content is not None:
+        text = _content_text(content)
+        if text is not None:
+            return text
+    return ""
+
+
+class LiveSlot:
+    """One slot's live view. All content is in memory only and bounded."""
+
+    def __init__(self, slot, model, task=None, step=None, steps_declared=None,
+                 round_num=0, prompt_text=""):
+        self.slot = slot
+        self.model = model
+        self.task = task
+        self.step = step
+        self.steps_declared = steps_declared
+        # Fix round of the task (issue #16); 0 when no hold reports one.
+        self.round = round_num or 0
+        # When the tracked request started, as a UTC ISO timestamp.
+        self.started_at = _utc_now_iso()
+        # Wall-clock start of the tracked request, for elapsed and rate math.
+        self.started = time.monotonic()
+        # Milliseconds since the tracked request started; refreshed on mutation
+        # and right before serialization.
+        self.elapsed_ms = 0
+        # Output tokens reported by the backend so far.
+        self.tokens = 0
+        # tokens / elapsed seconds, rounded to one decimal; 0 before any token.
+        self.tok_per_s = 0.0
+        # Start + end of the prompt with the middle trimmed when it is long.
+        self.prompt_preview = preview_trim(prompt_text)
+        # The prompt itself, bounded to MAX_PROMPT_BYTES (head kept).
+        self.prompt_full = truncate_bounded(prompt_text, MAX_PROMPT_BYTES, "head")
+        self.output = ""
+        # False once the request finished; the slot is removed when it goes idle.
+        self.active = True
+
+    def refresh(self):
+        """Refresh elapsed time and token rate. Called on every mutation and
+        by snapshot() so the numbers stay current without a background task."""
+        self.elapsed_ms = int((time.monotonic() - self.started) * 1000)
+        if self.elapsed_ms > 0:
+            secs = self.elapsed_ms / 1000.0
+            self.tok_per_s = _round_half_up((self.tokens / secs) * 10.0) / 10.0
+        else:
+            self.tok_per_s = 0.0
+
+    def snapshot_json(self):
+        """The JSON shape served by GET /admin/live and the dashboard stream.
+        Refreshes elapsed/rate before serializing."""
+        self.refresh()
+        return {
+            "slot": self.slot,
+            "model": self.model,
+            "task": self.task,
+            "step": self.step,
+            "steps_declared": self.steps_declared,
+            "round": self.round,
+            "started_at": self.started_at,
+            "elapsed_ms": self.elapsed_ms,
+            "tokens": self.tokens,
+            "tok_per_s": self.tok_per_s,
+            "prompt_preview": self.prompt_preview,
+            "prompt": self.prompt_full,
+            "output": self.output,
+            "active": self.active,
+        }
+
+
+class LiveTracker:
+    """Tracks the live view of every slot, in memory only. Thread-safe: a
+    lock guards the slot map, a version counter lets subscribers skip states
+    they already saw, and callbacks wake WebSocket streams on updates. A
+    callback that lags simply misses intermediate states; the dashboard
+    re-snapshots on every notification."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._slots = {}
+        # Bumped on every mutation; subscribers compare it to skip stale work.
+        self._version = 0
+        self._subscribers = []
+
+    def subscribe(self, callback):
+        """Register a change callback (called with no arguments after each
+        mutation). Returns the callback for use with unsubscribe()."""
+        with self._lock:
+            self._subscribers.append(callback)
+        return callback
+
+    def unsubscribe(self, callback):
+        """Remove a previously registered callback."""
+        with self._lock:
+            try:
+                self._subscribers.remove(callback)
+            except ValueError:
+                pass
+
+    @property
+    def version(self):
+        """Current mutation counter, read under the lock."""
+        with self._lock:
+            return self._version
+
+    def _bump_version(self):
+        self._version += 1
+
+    def _notify(self, callbacks):
+        # Callbacks run outside the lock so they may call back into the
+        # tracker; an error in one subscriber must not break the others.
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                pass
+
+    def start_request(self, slot, model, task=None, step=None,
+                      steps_declared=None, round_num=0, prompt_text=""):
+        """Begin tracking a request on `slot`. Any previous view of the slot
+        is replaced: a new request means a new prompt and a fresh output
+        buffer."""
+        with self._lock:
+            self._slots[slot] = LiveSlot(
+                slot, model, task=task, step=step,
+                steps_declared=steps_declared, round_num=round_num,
+                prompt_text=prompt_text,
+            )
+            self._bump_version()
+            callbacks = list(self._subscribers)
+        self._notify(callbacks)
+
+    def append_output(self, slot, delta_text, token_delta=0):
+        """Append a streamed (or partial) output delta and its token count."""
+        with self._lock:
+            entry = self._slots.get(slot)
+            if entry is None:
+                return
+            entry.output += delta_text
+            if len(entry.output.encode("utf-8")) > MAX_OUTPUT_BYTES:
+                entry.output = truncate_bounded(entry.output, MAX_OUTPUT_BYTES, "tail")
+            entry.tokens = min(entry.tokens + token_delta, _U64_MAX)
+            entry.refresh()
+            self._bump_version()
+            callbacks = list(self._subscribers)
+        self._notify(callbacks)
+
+    def fold_chunk(self, slot, chunk, completion_tokens=None, tokens_folded=None):
+        """Fold one consumed backend chunk (an SSE line or JSONL payload) into
+        the live view: appends the delta text and any completion-token total
+        that arrived with it. `completion_tokens` is the running total the
+        usage scanner has seen so far; `tokens_folded` is the running total
+        already added to this slot, so repeated chunks with the same total add
+        nothing. Returns the updated tokens_folded total. Nothing is written
+        when the chunk carries neither text nor new tokens."""
+        delta = extract_delta_text(chunk)
+        token_delta = 0
+        if completion_tokens is not None and completion_tokens > 0:
+            token_delta = max(0, completion_tokens - (tokens_folded or 0))
+            tokens_folded = completion_tokens
+        if delta or token_delta > 0:
+            self.append_output(slot, delta, token_delta)
+        return tokens_folded
+
+    def finish_request(self, slot, final_output=None):
+        """Mark a request finished. `final_output` carries the assistant text
+        of a non-streamed reply (None for streamed requests, whose output is
+        already accumulated). The slot becomes inactive; the caller removes it
+        when the slot goes idle."""
+        with self._lock:
+            entry = self._slots.get(slot)
+            if entry is None:
+                return
+            if final_output:
+                entry.output = truncate_bounded(final_output, MAX_OUTPUT_BYTES, "tail")
+            entry.active = False
+            entry.refresh()
+            self._bump_version()
+            callbacks = list(self._subscribers)
+        self._notify(callbacks)
+
+    def remove_slot(self, slot):
+        """Drop a slot entirely (it went idle or the slot was released)."""
+        with self._lock:
+            if slot not in self._slots:
+                return
+            del self._slots[slot]
+            self._bump_version()
+            callbacks = list(self._subscribers)
+        self._notify(callbacks)
+
+    def snapshot(self):
+        """Snapshot of the slots that are still serving a request, in slot-name
+        order for a stable grid layout."""
+        with self._lock:
+            entries = [entry for entry in self._slots.values() if entry.active]
+            entries.sort(key=lambda entry: entry.slot)
+            return [entry.snapshot_json() for entry in entries]
+
+
+def is_live_allowed(enabled, peer_is_loopback, has_valid_admin_token):
+    """Whether live content may be served to a client: the dashboard.live_content
+    setting must be on, and the client must be either a loopback peer or hold a
+    valid admin token."""
+    return enabled and (peer_is_loopback or has_valid_admin_token)
+
+
+def is_loopback_host(host):
+    """True when a host string is a loopback address: "localhost" (any case) or
+    any IP literal in the loopback range (127.0.0.0/8, ::1)."""
+    host = str(host).strip()
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def dashboard_live_content_enabled(cfg):
+    """Effective value of dashboard.live_content (issue #17): the explicit
+    setting when present, otherwise true only when the gateway binds to a
+    loopback host. Live prompt/output content is opt-out for loopback-only
+    setups and opt-in once the gateway is reachable from the network. `cfg` is
+    the parsed config dict; a missing host falls back to the Rust default of
+    127.0.0.1."""
+    dashboard = cfg.get("dashboard")
+    if not isinstance(dashboard, dict):
+        dashboard = {}
+    live_content = dashboard.get("live_content")
+    if live_content is not None:
+        return bool(live_content)
+    gateway = cfg.get("gateway")
+    if not isinstance(gateway, dict):
+        gateway = {}
+    return is_loopback_host(gateway.get("host", "127.0.0.1"))

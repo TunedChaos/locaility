@@ -4,20 +4,29 @@
 
 A minimal, stdlib-only RFC 6455 server that mirrors gateway/src/dashboard_ws.rs:
 the gateway pushes a snapshot of health, slots, queue, task holds, task queue,
-and usage whenever the snapshot changes (checked once per second) and a
-heartbeat every 15 seconds.
+usage, and the live view whenever the snapshot changes (checked once per second)
+and a heartbeat every 15 seconds.
 Auth matches the admin endpoints: when an admin token is configured, the client
 must send {"token": "..."} as its first text message within 5 seconds. A
 request that already carries a valid Authorization: Bearer header is accepted
 directly. The token never travels in the URL. No external dependencies: the
 backup gateway stays stdlib-only.
 
+The snapshot also carries a "live" payload (issue #17): the prompt and output
+of the slots that are running right now. It is only filled in for clients that
+pass live.is_live_allowed (loopback peer or valid admin token, with
+dashboard.live_content on); everyone else gets the fixed disabled shape. While
+slots are serving, live-view change notifications push {"type": "live", ...}
+messages, coalesced to at most one per 100ms (LIVE_THROTTLE).
+
 Reading notes: the socket is never put in timed mode (a timed-out makefile
-stream is permanently broken in CPython), so select() drives the 1 s tick and
-frame reads are transactional: nothing is consumed until a whole frame is
-buffered, so a tick mid-frame is safe. Frames are read straight from the raw
-socket; handler.rfile is left alone (peeking it would block on an empty
-buffer, and WebSocket clients send nothing before the 101 anyway).
+stream is permanently broken in CPython), so select() drives the tick and frame
+reads are transactional: nothing is consumed until a whole frame is buffered, so
+a tick mid-frame is safe. The tick is 1 s normally and LIVE_THROTTLE (100ms)
+while a client is allowed to see live content, so live pushes can reach 10 Hz
+without a flood. Frames are read straight from the raw socket; handler.rfile is
+left alone (peeking it would block on an empty buffer, and WebSocket clients
+send nothing before the 101 anyway).
 """
 
 import base64
@@ -29,10 +38,20 @@ import select
 import struct
 import time
 
+try:
+    from . import live
+except ImportError:  # pragma: no cover - fallback for flat-module execution
+    import live  # type: ignore
+
 WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CHECK_EVERY = 1.0
 HEARTBEAT_EVERY = 15.0
 AUTH_TIMEOUT = 5.0
+# Live-view pushes are coalesced to at most one per this window, so a busy
+# stream cannot flood the socket (dashboard_ws.rs LIVE_THROTTLE). The frame
+# reader uses the same value as its select() timeout while live content is
+# allowed, so a push can actually land within the window.
+LIVE_THROTTLE = 0.1
 RECV_CHUNK = 65536
 MAX_FRAME_BYTES = 65536
 
@@ -70,17 +89,24 @@ def encode_text(text):
 class _FrameReader:
     """Frame decoder over the raw socket with a leftover-bytes buffer.
 
-    select() with CHECK_EVERY implements the tick; _ensure raises _Timeout
-    when nothing arrived, before any buffered bytes are consumed.
+    select() with the tick timeout implements the tick; _ensure raises
+    _Timeout when nothing arrived, before any buffered bytes are consumed.
+    The tick starts at CHECK_EVERY and can be shortened (set_tick) once a
+    client is allowed to see live content, so live pushes reach 10 Hz.
     """
 
-    def __init__(self, conn, buffered=b""):
+    def __init__(self, conn, buffered=b"", tick=CHECK_EVERY):
         self._conn = conn
         self._buf = bytearray(buffered)
+        self.tick = tick
+
+    def set_tick(self, tick):
+        """Change the select() timeout used for the tick (issue #17)."""
+        self.tick = tick
 
     def _ensure(self, n):
         while len(self._buf) < n:
-            ready, _, _ = select.select([self._conn], [], [], CHECK_EVERY)
+            ready, _, _ = select.select([self._conn], [], [], self.tick)
             if not ready:
                 raise _Timeout()
             chunk = self._conn.recv(RECV_CHUNK)
@@ -119,10 +145,14 @@ class _MessageReader:
     """One complete message per read(): control frames pass through and
     fragmented text is buffered until FIN."""
 
-    def __init__(self, conn, buffered=b""):
-        self._frames = _FrameReader(conn, buffered)
+    def __init__(self, conn, buffered=b"", tick=CHECK_EVERY):
+        self._frames = _FrameReader(conn, buffered, tick)
         self._parts = []
         self._op = OP_TEXT
+
+    def set_tick(self, tick):
+        """Shorten/lengthen the select() tick (issue #17); see _FrameReader."""
+        self._frames.set_tick(tick)
 
     def read(self):
         while True:
@@ -142,11 +172,13 @@ class _MessageReader:
             # Unknown opcodes are ignored per RFC 6455 section 6.5.
 
 
-def _pre_authorized(handler):
-    """True when no token is configured or the Bearer header is already valid."""
-    expected = os.environ.get(handler.server.cfg["gateway"]["admin_token_env"])
+def _bearer_valid(handler, expected):
+    """Rust admin::has_valid_admin_token: true only when an admin token is
+    configured AND the caller supplied a matching Bearer header. Unlike
+    gateway._admin_authorized this never short-circuits to True when no token
+    is set, so it doubles as the live-view "has_token" input (issue #17)."""
     if not expected:
-        return True
+        return False
     auth = handler.headers.get("Authorization") or ""
     return auth.startswith("Bearer ") and hmac.compare_digest(auth[len("Bearer "):].strip(), expected)
 
@@ -185,19 +217,6 @@ def build_snapshot(state):
     }
 
 
-def _snapshot_with_holds(snapshot, state):
-    """Wrap the gateway's snapshot callable so every push also carries the
-    task holds and task queue listings from build_snapshot."""
-    def build():
-        try:
-            obj = json.loads(snapshot())
-        except ValueError:
-            obj = {}
-        obj.update(build_snapshot(state))
-        return json.dumps(obj)
-    return build
-
-
 def handle_dashboard_ws(handler, snapshot):
     """Serve GET /dashboard/ws. snapshot() returns the JSON string to push.
 
@@ -213,8 +232,9 @@ def handle_dashboard_ws(handler, snapshot):
         handler.close_connection = True
         return
 
-    pre_authed = _pre_authorized(handler)
     expected = os.environ.get(handler.server.cfg["gateway"]["admin_token_env"])
+    has_token = _bearer_valid(handler, expected)
+    pre_authed = not expected or has_token
     handler.close_connection = True  # the socket is upgraded; no further HTTP
     handler.wfile.write(
         ("HTTP/1.1 101 Switching Protocols\r\n"
@@ -223,10 +243,9 @@ def handle_dashboard_ws(handler, snapshot):
          "Sec-WebSocket-Accept: %s\r\n\r\n" % _accept_key(key)).encode("ascii"))
     handler.wfile.flush()
 
-    snapshot = _snapshot_with_holds(snapshot, handler.server)
     messages = _MessageReader(handler.connection)
     try:
-        _serve(handler, messages, pre_authed, expected, snapshot)
+        _serve(handler, messages, pre_authed, has_token, expected, snapshot)
     except (ConnectionError, OSError):
         pass
 
@@ -236,35 +255,91 @@ def _send(handler, text):
     handler.wfile.flush()
 
 
-def _serve(handler, messages, pre_authed, expected, snapshot):
+def _serve(handler, messages, pre_authed, has_token, expected, snapshot):
     if not pre_authed:
         if not _first_message_authorized(messages, expected):
             _send(handler, json.dumps({"type": "error", "error": "unauthorized"}))
             handler.wfile.write(_encode_frame(OP_CLOSE, b""))
             handler.wfile.flush()
             return
-    last = snapshot()
-    _send(handler, last)
-    since_beat = 0.0
-    while True:
+        has_token = True  # first-message auth counts as a valid token (dashboard_ws.rs)
+
+    # Live view (issue #17, dashboard_ws.rs): decide once per connection whether
+    # this client may see prompt/output content, then subscribe to change
+    # notifications. Everyone else gets the fixed disabled shape that leaks
+    # nothing.
+    tracker = getattr(handler.server, "live", None)
+    enabled = bool(live.dashboard_live_content_enabled(handler.server.cfg))
+    peer_loopback = live.is_loopback_host(handler.client_address[0])
+    live_allowed = (
+        tracker is not None
+        and live.is_live_allowed(enabled, peer_loopback, has_token)
+    )
+
+    def live_payload():
+        if not live_allowed:
+            return {"enabled": False, "slots": []}
+        return {"enabled": True, "slots": tracker.snapshot()}
+
+    def wrapped():
         try:
-            opcode, payload = messages.read()
-        except _Timeout:
-            now = snapshot()
-            if now != last:
-                last, since_beat = now, 0.0
-                _send(handler, last)
+            obj = json.loads(snapshot())
+        except ValueError:
+            obj = {}
+        obj.update(build_snapshot(handler.server))
+        obj["live"] = live_payload()
+        return json.dumps(obj)
+
+    live_dirty = False
+    if live_allowed:
+        # Shorten the tick so throttled live pushes can land within the
+        # LIVE_THROTTLE window, and mark the view dirty on changes.
+        messages.set_tick(LIVE_THROTTLE)
+
+        def on_change():
+            nonlocal live_dirty
+            live_dirty = True
+
+        tracker.subscribe(on_change)
+    try:
+        last = wrapped()
+        _send(handler, last)
+        since_beat = 0.0
+        snap_count = 0
+        # The snapshot cadence stays 1 s (dashboard_ws.rs CHECK_EVERY); with
+        # the shortened tick the counter just fires every tenth timeout.
+        snap_every = 10 if live_allowed else 1
+        while True:
+            try:
+                opcode, payload = messages.read()
+            except _Timeout:
+                since_beat += CHECK_EVERY / snap_every
+                snap_count += 1
+                if snap_count >= snap_every:
+                    snap_count = 0
+                    now = wrapped()
+                    if now != last:
+                        last, since_beat = now, 0.0
+                        _send(handler, now)
+                        continue
+                    if since_beat >= HEARTBEAT_EVERY:
+                        since_beat = 0.0
+                        _send(handler, json.dumps({"type": "heartbeat"}))
+                # Live push (issue #17): while live is allowed the tick is
+                # LIVE_THROTTLE, so each timeout is one throttle window: push
+                # the coalesced live view when a change was signalled.
+                if live_allowed and live_dirty:
+                    live_dirty = False
+                    _send(handler, json.dumps({"type": "live", **live_payload()}))
                 continue
-            since_beat += CHECK_EVERY
-            if since_beat >= HEARTBEAT_EVERY:
-                since_beat = 0.0
-                _send(handler, json.dumps({"type": "heartbeat"}))
-            continue
-        if opcode == OP_CLOSE:
-            handler.wfile.write(_encode_frame(OP_CLOSE, b""))
-            handler.wfile.flush()
-            return
-        if opcode == OP_PING:
-            handler.wfile.write(_encode_frame(OP_PONG, payload))
-            handler.wfile.flush()
-        # Other client messages are ignored, matching the Rust handler.
+            if opcode == OP_CLOSE:
+                handler.wfile.write(_encode_frame(OP_CLOSE, b""))
+                handler.wfile.flush()
+                return
+            if opcode == OP_PING:
+                handler.wfile.write(_encode_frame(OP_PONG, payload))
+                handler.wfile.flush()
+            # Other client messages are ignored, matching the Rust handler.
+    finally:
+        if live_allowed:
+            tracker.unsubscribe(on_change)

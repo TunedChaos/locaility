@@ -30,13 +30,13 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
-    from . import protocols, secrets, selector
+    from . import live, protocols, secrets, selector
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
-    import protocols, secrets, selector  # type: ignore
+    import live, protocols, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -123,6 +123,9 @@ def load_gateway_config(path):
     cfg.setdefault("runtime", "static")
     cfg.setdefault("slots", [])
     cfg.setdefault("models", {})
+    # The dashboard block (issue #17): presentation-only settings, all optional.
+    # live.py falls back to the loopback-host default when live_content is unset.
+    cfg.setdefault("dashboard", {})
     if isinstance(cfg["models"], list):  # list form: [{"name": ..., ...}]
         cfg["models"] = {m["name"]: m for m in cfg["models"] if isinstance(m, dict) and m.get("name")}
     return cfg
@@ -1071,6 +1074,62 @@ class GatewayHandler(BaseHTTPRequestHandler):
         )
         return False
 
+    # -- live view helpers (issue #17) ---------------------------------------
+
+    def _live_enabled(self):
+        """Whether the live view is on: the effective dashboard.live_content
+        setting. Serving is still gated per client at read time by
+        live.is_live_allowed."""
+        return live.dashboard_live_content_enabled(self.server.cfg)
+
+    def _has_valid_admin_token(self):
+        """True only when an admin token is configured AND the caller supplied
+        it (the Rust admin::has_valid_admin_token), without sending a response."""
+        token_env = self.server.cfg["gateway"]["admin_token_env"]
+        expected = os.environ.get(token_env)
+        if not expected:
+            return False
+        auth = self.headers.get("Authorization") or ""
+        return auth.startswith("Bearer ") and auth[len("Bearer "):].strip() == expected
+
+    def _peer_is_loopback(self):
+        """True when the client connected from a loopback address."""
+        return live.is_loopback_host(self.client_address[0])
+
+    def _start_live_tracking(self, slot, model, task_req, prompt_text):
+        """Begin live-view tracking for a request the backend just accepted
+        (issue #17). `prompt_text` was captured before the body was forwarded;
+        the task fields and fix-round count come from the task headers and the
+        task hold (round 0 when no hold reports one)."""
+        task = task_req.id if task_req is not None else None
+        step = task_req.step if task_req is not None else None
+        steps_declared = task_req.steps_declared if task_req is not None else None
+        round_num = 0
+        holds = self.server.task_holds
+        if task is not None and holds is not None:
+            found = holds.rounds_for(task, slot)
+            if found is not None:
+                round_num = found
+        self.server.live.start_request(
+            slot, model, task=task, step=step,
+            steps_declared=steps_declared, round_num=round_num,
+            prompt_text=prompt_text,
+        )
+
+    def _end_live(self, slot):
+        """Finalize a streamed request's live view (issue #17): the stream is
+        over, so mark the slot idle and drop its entry (StreamFinalizer in
+        Rust). Its output was already accumulated from the folded chunks."""
+        self.server.live.finish_request(slot, None)
+        self.server.live.remove_slot(slot)
+
+    def _finish_live(self, slot, final_output):
+        """Finalize a non-streamed request's live view (issue #17): record the
+        reply's assistant text and drop the slot entry now that the slot is
+        idle again (finish_live_request in Rust)."""
+        self.server.live.finish_request(slot, final_output)
+        self.server.live.remove_slot(slot)
+
     # -- routing --------------------------------------------------------------
 
     def do_GET(self):
@@ -1099,6 +1158,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif path == "/admin/slots":
                 if self._admin_authorized():
                     self._send_json(200, {"slots": self.server.scheduler.snapshot_slots()})
+            elif path == "/admin/live":
+                self._admin_live()
             elif path == "/admin/queue":
                 if self._admin_authorized():
                     self._send_json(200, self.server.scheduler.snapshot_queue())
@@ -1234,8 +1295,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
         record["slot"] = slot_name
         record["queue_ms"] = queue_ms
         try:
-            self._forward(raw, body, path, base_url, stream, record, inference_started, redacted_count)
+            self._forward(raw, body, path, base_url, stream, record, inference_started,
+                          redacted_count, task_req)
         except OSError:
+            # Live view (issue #17): drop the slot entry if this request was
+            # tracked but never finalized (backend_unreachable cleanup; a
+            # no-op when tracking had not started or already finished).
+            self.server.live.remove_slot(record["slot"])
             record["status"] = 502
             record["outcome"] = "backend_error"
             record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
@@ -1246,10 +1312,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
         finally:
             self.server.scheduler.release(slot_name, task=task_req)
 
-    def _forward(self, raw, body, path, base_url, stream, record, started, redacted_count=0):
+    def _forward(self, raw, body, path, base_url, stream, record, started,
+                 redacted_count=0, task_req=None):
         api_model = self.server.scheduler.controller.api_model(body["model"])
         if api_model != body["model"]:  # e.g. MLX serves a model under its repo id
             raw = json.dumps(dict(body, model=api_model)).encode("utf-8")
+        # Live view (issue #17): capture the prompt text before the body is
+        # forwarded; tracking itself starts only once the backend accepted the
+        # request, so failed sends leave nothing behind.
+        tracked = self._live_enabled()
+        live_prompt = live.extract_prompt_text(raw) if tracked else None
         parsed = urllib.parse.urlsplit(base_url)
         conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" \
             else http.client.HTTPConnection
@@ -1265,6 +1337,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 headers["Authorization"] = auth
         conn.request("POST", path, body=raw, headers=headers)
         resp = conn.getresponse()
+        if live_prompt is not None:
+            self._start_live_tracking(record["slot"], record["model"], task_req, live_prompt)
         try:
             record["status"] = resp.status
             record["outcome"] = "ok" if resp.status < 400 else "backend_error"
@@ -1282,14 +1356,35 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
             self.end_headers()
             if stream:
-                self._stream_response(resp, record, started)
+                try:
+                    self._stream_response(resp, record, started,
+                                          record["slot"] if tracked else None)
+                finally:
+                    # Live view (issue #17): the stream is over (ended, failed,
+                    # or the client went away); mark the slot idle and drop its
+                    # entry so the dashboard column disappears.
+                    if tracked:
+                        self._end_live(record["slot"])
                 self._finish_usage(record, started)
             else:
-                payload = resp.read()
+                try:
+                    payload = resp.read()
+                except OSError:
+                    # Live view (issue #17): the reply never landed; drop the
+                    # slot entry, matching Rust's backend_unreachable cleanup.
+                    if tracked:
+                        self.server.live.remove_slot(record["slot"])
+                    raise
                 self._absorb_usage(payload, record)
                 # Log before the client sees the reply: it may query
                 # /admin/usage the moment the response lands.
                 self._finish_usage(record, started)
+                # Live view (issue #17): the reply is complete; record its
+                # assistant text and drop the slot entry now that the slot is
+                # idle again, before the bytes go out (the Rust gateway
+                # finalizes before it sends the buffered reply).
+                if tracked:
+                    self._finish_live(record["slot"], live.extract_response_text(payload))
                 self.wfile.write(payload)
                 self.wfile.flush()
             return resp.status
@@ -1363,10 +1458,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
         inference_started = time.monotonic()
         record["slot"] = slot_name
         record["queue_ms"] = queue_ms
+        tracked = False  # live view (issue #17); set once the body is ready
         try:
             api_model = self.server.scheduler.controller.api_model(model)
             fwd_body = dict(openai_body, model=api_model)
             raw = json.dumps(fwd_body).encode("utf-8")
+            # Live view (issue #17): capture the prompt text before raw is
+            # forwarded; tracking starts only once the backend accepted the
+            # request, so failed sends leave nothing behind.
+            tracked = self._live_enabled()
+            live_prompt = live.extract_prompt_text(raw) if tracked else None
             parsed = urllib.parse.urlsplit(base_url)
             conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
             conn = conn_cls(parsed.hostname, parsed.port, timeout=FORWARD_TIMEOUT_S)
@@ -1381,12 +1482,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     headers["Authorization"] = auth
             conn.request("POST", "/v1/chat/completions", body=raw, headers=headers)
             resp = conn.getresponse()
+            if live_prompt is not None:
+                self._start_live_tracking(slot_name, model, task_req, live_prompt)
             try:
                 record["status"] = resp.status
                 record["outcome"] = "ok" if resp.status < 400 else "backend_error"
                 if resp.status >= 400:
                     payload = resp.read()
                     self._finish_usage(record, inference_started)
+                    # Live view (issue #17): the reply is complete even when it
+                    # is an error; record its text and drop the slot entry.
+                    if tracked:
+                        self._finish_live(slot_name, live.extract_response_text(payload))
                     self.send_response(resp.status)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(payload)))
@@ -1405,7 +1512,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self.send_header("Connection", "close")
                     self.close_connection = True
                     self.end_headers()
+                    tokens_folded = 0
+
                     def _lines():
+                        nonlocal tokens_folded
                         buf = b""
                         while True:
                             chunk = resp.read1(65536)
@@ -1414,6 +1524,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
                             buf += chunk
                             while b"\n" in buf:
                                 line, buf = buf.split(b"\n", 1)
+                                if tracked:
+                                    # Live view (issue #17): tap the backend
+                                    # SSE lines pre-translation, so the deltas
+                                    # are plain OpenAI chunks. Token counts
+                                    # ride the usage chunk when the backend
+                                    # sends one; fold them in as they land.
+                                    tokens_folded = self.server.live.fold_chunk(
+                                        slot_name, line,
+                                        record.get("completion_tokens"),
+                                        tokens_folded,
+                                    )
                                 yield line
                         if buf:
                             yield buf
@@ -1422,9 +1543,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
                         if proto == "anthropic"
                         else protocols.iter_responses_sse(_lines(), model, record, inference_started)
                     )
-                    for frame in gen:
-                        self.wfile.write(frame)
-                        self.wfile.flush()
+                    try:
+                        for frame in gen:
+                            self.wfile.write(frame)
+                            self.wfile.flush()
+                    finally:
+                        # Live view (issue #17): the stream is over (ended,
+                        # failed, or the client went away); mark the slot idle
+                        # and drop its entry.
+                        if tracked:
+                            self._end_live(slot_name)
                     self._finish_usage(record, inference_started)
                 else:
                     payload = resp.read()
@@ -1437,6 +1565,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     )
                     out_bytes = json.dumps(translated).encode("utf-8")
                     self._finish_usage(record, inference_started)
+                    # Live view (issue #17): the reply is complete; record its
+                    # assistant text and drop the slot entry now that the slot
+                    # is idle again, before the bytes go out (the Rust gateway
+                    # finalizes before it sends the buffered reply).
+                    if tracked:
+                        self._finish_live(slot_name, live.extract_response_text(payload))
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(out_bytes)))
@@ -1451,6 +1585,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
         except OSError:
+            # Live view (issue #17): the reply never landed; drop the slot
+            # entry if tracking had started (backend_unreachable cleanup).
+            if tracked:
+                self.server.live.remove_slot(slot_name)
             record["status"] = 502
             record["outcome"] = "backend_error"
             record["latency_ms"] = int((time.monotonic() - inference_started) * 1000)
@@ -1463,9 +1601,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
         record["latency_ms"] = int((time.monotonic() - started) * 1000)
         self.server.usage.append_record(record)
 
-    def _stream_response(self, resp, record, started):
+    def _stream_response(self, resp, record, started, live_slot=None):
         """Pass SSE bytes through as they arrive, watching for usage chunks."""
         buf = b""
+        tracker = self.server.live if live_slot else None
+        tokens_folded = 0
         while True:
             chunk = resp.read1(65536)
             if not chunk:
@@ -1480,6 +1620,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 self._scan_usage_line(line, record, started)
+                if tracker is not None:
+                    # Live view (issue #17): tap the same lines the usage
+                    # scanner reads. Token counts ride the usage chunk when
+                    # the backend sends one; fold them in as they land.
+                    tokens_folded = tracker.fold_chunk(
+                        live_slot, line, record.get("completion_tokens"), tokens_folded
+                    )
 
     def _scan_usage_line(self, line, record, started):
         line = line.strip()
@@ -1513,6 +1660,24 @@ class GatewayHandler(BaseHTTPRequestHandler):
             record["completion_tokens"] = usage.get("completion_tokens")
 
     # -- admin endpoints ------------------------------------------------------
+
+    def _admin_live(self):
+        """GET /admin/live: the live view of the slots that are running right
+        now (issue #17). Prompt and output content is served only when
+        dashboard.live_content is on and the caller is either a loopback peer
+        or carries a valid admin token; everyone else gets 403."""
+        enabled = self._live_enabled()
+        allowed = live.is_live_allowed(
+            enabled, self._peer_is_loopback(), self._has_valid_admin_token()
+        )
+        if not allowed:
+            self._send_json(
+                403,
+                {"error": {"message": "live content is disabled or the caller is not allowed to see it",
+                           "type": "gateway", "code": "live_forbidden"}},
+            )
+            return
+        self._send_json(200, {"enabled": enabled, "slots": self.server.live.snapshot()})
 
     def _admin_load(self):
         _, body = self._read_json()
@@ -1645,6 +1810,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.scheduler = scheduler
         self.usage = usage
         self.task_holds = None  # TaskHolds instance, wired by main() (issue #16)
+        self.live = live.LiveTracker()  # live-view tracker (issue #17)
         self.config_path = None
 
     def reload(self):
@@ -1664,7 +1830,7 @@ class GatewayServer(ThreadingHTTPServer):
             for gkey in ("secret_guard", "idle_timeout_s", "idle_check_interval_s"):
                 if gkey in new.get("gateway", {}):
                     self.cfg["gateway"][gkey] = new["gateway"][gkey]
-            for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout"):
+            for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard"):
                 if key in new:
                     self.cfg[key] = new[key]
             sched.controller.reset()

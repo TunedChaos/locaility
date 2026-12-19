@@ -4,10 +4,12 @@
 use std::collections::BTreeSet;
 
 use axum::body::Bytes;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
+use std::net::SocketAddr;
 
 use crate::clock;
 use crate::config::Config;
@@ -34,6 +36,11 @@ pub(crate) fn token_required(state: &AppState) -> bool {
 
 /// Admin auth: when the env var named by gateway.admin_token_env is set,
 /// require "Authorization: Bearer <token>".
+/// True only when an admin token is configured AND the caller supplied it.
+pub(crate) fn has_valid_admin_token(state: &AppState, headers: &HeaderMap) -> bool {
+    token_required(state) && authorized(state, headers)
+}
+
 pub(crate) fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
     let env_name = state
         .config
@@ -120,6 +127,37 @@ pub async fn slots(State(state): State<AppState>, headers: HeaderMap) -> Respons
     json_response(
         StatusCode::OK,
         &json!({"slots": state.scheduler.snapshot_slots()}),
+    )
+}
+
+/// GET /admin/live: the live view of the slots that are running right now
+/// (issue #17). Prompt and output content is served only when
+/// dashboard.live_content is on and the caller is either a loopback peer or
+/// carries a valid admin token; everyone else gets 403.
+pub async fn live(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
+) -> Response {
+    let enabled = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .dashboard_live_content_enabled();
+    let allowed = crate::live::is_live_allowed(
+        enabled,
+        peer.0.ip().is_loopback(),
+        has_valid_admin_token(&state, &headers),
+    );
+    if !allowed {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({"error": {"message": "live content is disabled or the caller is not allowed to see it", "type": "gateway", "code": "live_forbidden"}}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({"enabled": enabled, "slots": state.live.snapshot()}),
     )
 }
 
@@ -353,6 +391,7 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
         cfg.gateway.task_heartbeat_expiry_s = new.gateway.task_heartbeat_expiry_s;
         cfg.gateway.task_queue_grace_s = new.gateway.task_queue_grace_s;
         cfg.gateway.task_fix_round_cap = new.gateway.task_fix_round_cap;
+        cfg.dashboard = new.dashboard;
         result
     };
     state.controller.reset().await;

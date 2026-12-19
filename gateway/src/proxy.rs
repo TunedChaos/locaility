@@ -97,6 +97,10 @@ pub async fn proxy(
         }
     }
 
+    // Live view (issue #17): capture the prompt text before raw is moved into
+    // the backend post; tracking itself starts only once the backend accepted
+    // the request, so failed sends leave nothing behind.
+    let live_prompt = live_enabled(&state).then(|| crate::live::extract_prompt_text(&raw));
     let resp = match send_backend_post(
         &state,
         BackendRoute {
@@ -114,6 +118,9 @@ pub async fn proxy(
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
+    if let Some(prompt_text) = live_prompt {
+        start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text);
+    }
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     if secrets_redacted > 0 {
@@ -136,6 +143,9 @@ pub async fn proxy(
             record,
             inference_started,
         );
+        // Live view (issue #17): tap the same lines the usage scanner reads.
+        let live = live_enabled(&state).then(|| state.live.clone());
+        let mut live_tokens = 0u64;
         let mut buf = BytesMut::new();
         let out =
             stream::poll_fn(
@@ -145,6 +155,16 @@ pub async fn proxy(
                         while let Some(pos) = buf.iter().position(|&byte| byte == b'\n') {
                             let line = buf.split_to(pos + 1);
                             scan_usage_line(&line, &mut finalizer.record, inference_started);
+                            if let Some(tracker) = &live {
+                                // Token counts ride the usage chunk when the
+                                // backend sends one; fold them in as they land.
+                                tracker.fold_chunk(
+                                    &finalizer.slot_name,
+                                    &line,
+                                    finalizer.record.completion_tokens,
+                                    &mut live_tokens,
+                                );
+                            }
                         }
                         Poll::Ready(Some(Ok(chunk)))
                     }
@@ -184,6 +204,9 @@ pub async fn proxy(
     let task_id = record.task_id.clone();
     state.usage.append_record(record).await;
     state.scheduler.release(&dispatch.slot_name);
+    // Live view (issue #17): the reply is complete; record its assistant text
+    // and drop the slot entry now that the slot is idle again.
+    finish_live_request(&state, &dispatch, &payload);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
         finalize_task_hold(&state, &task, &dispatch.slot_name).await;
@@ -578,11 +601,72 @@ async fn backend_unreachable(
     record.latency_ms = Some(started.elapsed().as_millis() as i64);
     state.usage.append(record.clone()).await;
     state.scheduler.release(&dispatch.slot_name);
+    // Live view (issue #17): drop the slot entry if this request was tracked.
+    state.live.remove_slot(&dispatch.slot_name);
     GatewayError::backend_error(format!(
         "backend at {} could not be reached",
         dispatch.base_url
     ))
     .into_response()
+}
+
+/// Whether the live view (issue #17) is on: the effective
+/// dashboard.live_content setting. Serving is still gated per client at read
+/// time by live::is_live_allowed.
+pub(crate) fn live_enabled(state: &AppState) -> bool {
+    state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .dashboard_live_content_enabled()
+}
+
+/// Start live-view tracking for a request the backend just accepted (issue
+/// #17). `prompt_text` was captured before the body was forwarded; the task
+/// fields and fix-round count come from the task headers and the task hold.
+pub(crate) fn start_live_tracking(
+    state: &AppState,
+    dispatch: &crate::scheduler::Dispatch,
+    model: &str,
+    task_req: &Option<crate::task_holds::TaskRequest>,
+    prompt_text: &str,
+) {
+    let (task, step, steps_declared) = match task_req.as_ref() {
+        Some(t) => (Some(t.id.clone()), t.step, t.steps_declared),
+        None => (None, None, None),
+    };
+    let round = task_req
+        .as_ref()
+        .and_then(|t| state.task_holds.rounds_for(&t.id, &dispatch.slot_name))
+        .unwrap_or(0);
+    state.live.start_request(
+        &dispatch.slot_name,
+        crate::live::StartMeta {
+            model,
+            task,
+            step,
+            steps_declared,
+            round,
+            prompt: prompt_text,
+        },
+    );
+}
+
+/// Finalize the live view for a non-streamed reply (issue #17): record its
+/// assistant text and drop the slot entry now that the slot is idle again.
+pub(crate) fn finish_live_request(
+    state: &AppState,
+    dispatch: &crate::scheduler::Dispatch,
+    payload: &[u8],
+) {
+    if !live_enabled(state) {
+        return;
+    }
+    state.live.finish_request(
+        &dispatch.slot_name,
+        Some(crate::live::extract_final_text(payload)),
+    );
+    state.live.remove_slot(&dispatch.slot_name);
 }
 
 /// Finalize a task's hold after a request completes (issue #16): count the
@@ -601,7 +685,10 @@ pub(crate) struct StreamFinalizer {
     usage: std::sync::Arc<UsageDb>,
     scheduler: crate::scheduler::Scheduler,
     task_holds: crate::task_holds::TaskHolds,
-    slot_name: String,
+    /// Live view tracker (issue #17): the finished stream is marked idle and
+    /// its slot entry removed when the stream ends, fails, or is dropped.
+    live: std::sync::Arc<crate::live::LiveTracker>,
+    pub(crate) slot_name: String,
     /// Mutable while the stream runs: the translating stream wrapper copies
     /// prompt/completion token counts into it as chunks pass through.
     pub(crate) record: UsageRecord,
@@ -620,6 +707,7 @@ impl StreamFinalizer {
             usage: std::sync::Arc::clone(&state.usage),
             scheduler: state.scheduler.clone(),
             task_holds: state.task_holds.clone(),
+            live: std::sync::Arc::clone(&state.live),
             slot_name,
             record,
             started,
@@ -635,6 +723,10 @@ impl StreamFinalizer {
         self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
         self.usage.append_record_sync(&mut self.record);
         self.scheduler.release(&self.slot_name);
+        // Live view (issue #17): the stream is over; mark the slot idle and
+        // drop its entry so the dashboard column disappears.
+        self.live.finish_request(&self.slot_name, None);
+        self.live.remove_slot(&self.slot_name);
         // Task hold (issue #16): count this round. finalize runs in sync
         // context (Drop and the stream poll), so use the sync core; an
         // auto-release (declared steps done or the fix-round cap) clears the

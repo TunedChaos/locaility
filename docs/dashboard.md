@@ -1,10 +1,12 @@
 # Dashboard
 
-GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue and usage, plus history graphs.
+GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue, usage and the live prompt/output grid, plus history graphs. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings and Live open by default and the detailed history charts collapsed.
 
 ## Live updates
 
-The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of health, slots, queue and usage when the page connects and again whenever that snapshot changes (checked once per second), plus a heartbeat every 15 seconds. The page reconnects with backoff (1 s doubling to 30 s) and polls the REST endpoints every 2 seconds while the socket is down. It closes the socket and stops polling while the tab is hidden, and reconnects when the tab is visible again.
+The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of health, slots, queue, usage and the live view when the page connects and again whenever that snapshot changes (checked once per second), plus a heartbeat every 15 seconds. While requests are running it also sends {"type": "live"} messages carrying the current live slots, coalesced to at most one per 100 ms so a busy stream cannot flood the socket. The page reconnects with backoff (1 s doubling to 30 s) and polls the REST endpoints every 2 seconds while the socket is down. It closes the socket and stops polling while the tab is hidden, and reconnects when the tab is visible again.
+
+The Live grid has one column per running slot: the prompt (a preview showing the start and end with the middle trimmed, with an expand control for the full prompt) on one row and the output lined up under it, wrapping into new rows once the columns no longer fit at a readable width. Headers show the model, slot, task id, step and fix round, elapsed time and tokens per second. Prompt and output content is served only to loopback clients or admin-token holders, and dashboard.live_content (gateway-spec section 4) turns it off entirely; with it off the grid shows a placeholder. Content stays in a bounded in-memory buffer per slot and is never written to the database or logs. The polling fallback reads GET /admin/live (gateway-spec section 3.3).
 
 When an admin token is configured (gateway.admin_token_env, default LOCAILITY_ADMIN_TOKEN), the browser sends the saved token as its first message, a JSON object with a token field, within 5 seconds. A request that already carries a valid Authorization: Bearer header is accepted directly. The token is never put in the URL. The gateway binds to loopback by default, the same as the rest of the dashboard.
 

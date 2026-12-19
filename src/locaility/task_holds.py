@@ -200,6 +200,16 @@ class TaskHolds:
                 "SELECT COUNT(*) FROM task_holds WHERE task_id = ?", (task,)
             ).fetchone()[0] > 0
 
+    def rounds_for(self, task: str, slot: str) -> Optional[int]:
+        """The current fix-round count of a task's hold on `slot` (issue #16),
+        for the live dashboard view. None when the task holds nothing there."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT rounds FROM task_holds WHERE task_id = ? AND slot_name = ?",
+                (task, slot),
+            ).fetchone()
+            return row[0] if row is not None else None
+
     def slot_owner(self, slot: str) -> Optional[str]:
         """The task id holding `slot`, or None when the slot is free."""
         with self._lock:

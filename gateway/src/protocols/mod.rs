@@ -141,6 +141,9 @@ pub(crate) async fn run_translated_chat(
     }
     let raw = Bytes::from(serde_json::to_vec(&chat_body).unwrap_or_default());
 
+    // Live view (issue #17): capture the prompt before raw is moved into the
+    // backend post; tracking starts only once the backend accepted it.
+    let live_prompt = proxy::live_enabled(state).then(|| crate::live::extract_prompt_text(&raw));
     let resp = match proxy::send_backend_post(
         state,
         proxy::BackendRoute {
@@ -158,6 +161,9 @@ pub(crate) async fn run_translated_chat(
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
+    if let Some(prompt_text) = live_prompt {
+        proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text);
+    }
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     // Translated replies have different byte lengths than the upstream OpenAI
@@ -186,6 +192,10 @@ pub(crate) async fn run_translated_chat(
             record,
             inference_started,
         );
+        // Live view (issue #17): tap the backend SSE payloads (pre-translation,
+        // so the deltas are plain OpenAI chunks) as they are consumed.
+        let live = proxy::live_enabled(state).then(|| state.live.clone());
+        let mut live_tokens = 0u64;
         let mut buf = BytesMut::new();
         let mut finished = false;
         let out = stream::poll_fn(move |cx| loop {
@@ -202,6 +212,16 @@ pub(crate) async fn run_translated_chat(
                         match line {
                             SseLine::Done => saw_done = true,
                             SseLine::Data(payload) => {
+                                if let Some(tracker) = &live {
+                                    // Token counts ride the usage chunk when the
+                                    // backend sends one; fold them in as they land.
+                                    tracker.fold_chunk(
+                                        &finalizer.slot_name,
+                                        &payload,
+                                        finalizer.record.completion_tokens,
+                                        &mut live_tokens,
+                                    );
+                                }
                                 if let Ok(obj) = serde_json::from_slice::<Value>(&payload) {
                                     if finalizer.record.ttft_ms.is_none()
                                         && proxy::chunk_has_content(&obj)
@@ -275,6 +295,9 @@ pub(crate) async fn run_translated_chat(
     let task_id = record.task_id.clone();
     state.usage.append_record(record).await;
     state.scheduler.release(&dispatch.slot_name);
+    // Live view (issue #17): the reply is complete; record its assistant text
+    // and drop the slot entry now that the slot is idle again.
+    proxy::finish_live_request(state, &dispatch, &payload);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
         proxy::finalize_task_hold(state, &task, &dispatch.slot_name).await;

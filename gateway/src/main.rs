@@ -27,6 +27,7 @@ mod harness;
 mod history;
 mod http_client;
 mod kit;
+mod live;
 mod mcp;
 mod node;
 mod planner;
@@ -48,6 +49,7 @@ mod task_holds;
 mod usage;
 mod version;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -136,6 +138,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
         .route("/admin/slots", get(admin::slots))
+        .route("/admin/live", get(admin::live))
         .route("/admin/queue", get(admin::queue))
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
@@ -352,9 +355,14 @@ async fn run_gateway(args_vec: Vec<String>) {
         }
     };
     eprintln!("locaility-gateway listening on http://{host}:{port}");
-    if let Err(e) = axum::serve(listener, router(app_state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    // ConnectInfo gives handlers the peer address, which the live-content
+    // access rules need to tell loopback clients from network ones.
+    if let Err(e) = axum::serve(
+        listener,
+        router(app_state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
     {
         eprintln!("locaility-gateway: server error: {e}");
         std::process::exit(1);

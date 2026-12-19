@@ -13,6 +13,7 @@ use hyper_util::rt::TokioExecutor;
 
 use crate::config::Config;
 use crate::controller::Controller;
+use crate::live::LiveTracker;
 use crate::scheduler::Scheduler;
 use crate::task_holds::TaskHolds;
 use crate::usage::UsageDb;
@@ -42,6 +43,10 @@ pub struct AppState {
     /// The path the gateway was started with, if any (needed by reload).
     pub config_path: Option<PathBuf>,
     pub client: BackendClient,
+    /// In-memory live view of the slots that are serving right now (issue
+    /// #17). Never persisted; gated by dashboard.live_content and the
+    /// loopback/admin-token access rules in live::is_live_allowed.
+    pub live: Arc<LiveTracker>,
 }
 
 impl AppState {
@@ -61,6 +66,7 @@ impl AppState {
             task_holds,
             config_path,
             client: build_backend_client(),
+            live: Arc::new(LiveTracker::new()),
         }
     }
 }

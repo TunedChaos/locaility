@@ -91,6 +91,7 @@ Admin endpoints live under /admin. If the environment variable named by gateway.
 |---|---|---|---|
 | GET | /admin/slots | | {"slots": [{"name", "role", "memory_gib", "max_concurrency", "model", "state", "in_flight", "last_used"}]}. state is one of empty, loading, ready, unloading, error. |
 | GET | /admin/queue | | {"models": {name: {"waiting": int, "in_flight": int, "oldest_wait_ms": int}}, "holds": [{"task", "slot", "model", "owner_pid", "steps_declared", "steps_done", "rounds", "age_s", "idle_s"}], "task_queue": [{"task", "model", "queued_at", "wait_s"}]}. holds are the live task holds, task_queue the blocked tasks (section 5, Task holds). |
+| GET | /admin/live | | {"enabled": bool, "slots": [{"slot", "model", "task", "step", "steps_declared", "round", "started_at", "elapsed_ms", "tokens", "tok_per_s", "prompt_preview", "prompt", "output", "active"}]}. The live view of the requests running right now (section 3.5, Live view). 403 with code live_forbidden when live content is disabled or the caller is neither loopback nor an admin-token holder. |
 | POST | /admin/load | {"model", "slot"?} | Loads now (waits for the slot to be idle, does not cut in-flight work). 200 with the slot entry. |
 | POST | /admin/unload | {"model"} or {"slot"} or {"all": true} | Unloads once idle. Queued requests for that model stay queued and will trigger a reload. |
 | GET | /admin/usage | since (ISO 8601 or epoch seconds), group_by (model, agent, tag, day) | {"local_requests", "skipped", "local_ratio", "groups": [{"key", "requests", "prompt_tokens", "completion_tokens", "avg_queue_ms", "avg_latency_ms"}]} |
@@ -104,7 +105,13 @@ llm-use and llm-ask talk to these endpoints when the gateway is running, so they
 
 ### 3.4 Dashboard
 
-GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, and usage ROI. The Queue card also lists the live task holds (task, slot, model, round and step progress, hold age) and the blocked tasks waiting in the task queue (section 5, Task holds). The page receives live updates over the /dashboard/ws WebSocket and falls back to polling /health, /admin/slots, /admin/queue, and /admin/usage every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model.
+GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, usage ROI, and the live prompt/output grid (section 3.5, Live view). The Queue card also lists the live task holds (task, slot, model, round and step progress, hold age) and the blocked tasks waiting in the task queue (section 5, Task holds). The page receives live updates over the /dashboard/ws WebSocket and falls back to polling /health, /admin/slots, /admin/queue, /admin/usage, and /admin/live every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings, and Live open by default and the detailed history charts collapsed.
+
+### 3.5 Live view
+
+The live view shows what each running model is doing right now: its current prompt and its streamed output, one column per running slot. Tracking starts when the backend accepts the request (response headers), so a failed send leaves nothing behind. For streamed requests the gateway taps the same SSE lines it reads for usage and TTFT and folds the deltas in as they arrive; for non-streamed requests the assistant text is recorded when the reply completes. A slot's entry is dropped the moment its request finishes, so the dashboard column disappears when a slot goes idle.
+
+Each slot keeps only a bounded buffer in memory: the last 16 KiB of prompt and output (UTF-8 safe truncation), plus a 400-character prompt preview that shows the start and the end with the middle trimmed. Nothing from the live view is ever written to the usage database or to logs. The prompt preview and the full prompt and output are served only to loopback clients or requests carrying the admin token, and the dashboard.live_content setting (section 4) turns the content off entirely. On /dashboard/ws, live updates are pushed as {"type": "live", "enabled": true, "slots": [...]} messages, coalesced to at most one per 100 ms so a busy stream cannot flood the socket; when live content is disabled, snapshots carry {"enabled": false, "slots": []} and no live pushes are sent.
 
 ## 4. Config
 
@@ -134,6 +141,9 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
     "task_queue_grace_s": 300,
     "task_fix_round_cap": 5
   },
+  "dashboard": {
+    "live_content": true
+  },
   "slots": [
     {"name": "slot1", "role": "general", "memory_gib": 20.0, "max_concurrency": 1, "tensor_parallel_size": 1}
   ],
@@ -157,6 +167,7 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 - gateway.task_heartbeat_expiry_s: a remote task (no local pid) must heartbeat within this many seconds or its hold expires (default 600).
 - gateway.task_queue_grace_s: a queued task keeps its place in the FIFO task queue for this many seconds after its last request, in seconds (default 300).
 - gateway.task_fix_round_cap: a task auto-releases its hold after this many completed rounds and is handed to cloud review (default 5).
+- dashboard.live_content: whether the dashboard's live view (section 3.5) serves prompt and output content. Defaults to on when gateway.host is loopback-only (127.0.0.1, ::1, localhost, or unset) and off otherwise; an explicit value overrides either way. Content is only ever held in memory, never in the database or logs, and is served only to loopback clients or admin-token holders even when on.
 
 ## 5. Queue and swap semantics
 

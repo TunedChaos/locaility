@@ -1,9 +1,12 @@
 // gateway/src/dashboard.rs
 //! GET /dashboard: a self-contained live view (zero CDN) of gateway health,
-//! slots, queue, and usage ROI. The page polls /health, /admin/slots,
-//! /admin/queue, and /admin/usage every 2 seconds. An optional admin token
-//! (stored in localStorage) is attached so the admin endpoints work when
-//! gateway.admin_token_env is configured.
+//! slots, queue, usage ROI, and the live prompt/output grid (issue #17).
+//! The page prefers live updates over /dashboard/ws (snapshot plus per-slot
+//! {"type": "live"} pushes) and falls back to polling /health, /admin/slots,
+//! /admin/queue, /admin/usage, and /admin/live every 2 seconds. An optional
+//! admin token (stored in localStorage) is attached so the admin endpoints
+//! work when gateway.admin_token_env is configured. Every card and section
+//! has a collapse toggle whose state persists per browser in localStorage.
 
 use axum::body::Body;
 use axum::http::{header, StatusCode};
@@ -44,6 +47,47 @@ const PAGE: &str = r##"<!doctype html>
   .grid.second .pill { padding: 1px 6px; }
   .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; }
   .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8b949e; margin: 0 0 12px; }
+  /* Collapsible sections (issue #17): every card/section has a header with a
+     toggle button; a .collapsed element hides its .card-body. */
+  .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .card-head h2 { margin: 0; }
+  [data-section-id].collapsed .card-head, [data-section-id].collapsed .gbar { margin-bottom: 0; }
+  [data-section-id].collapsed > .card-body { display: none; }
+  .collapse {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+    background: transparent; border: 1px solid transparent; color: #8b949e;
+    padding: 2px 8px; font-size: 12px; white-space: nowrap;
+  }
+  .collapse:hover { background: #21262d; border-color: #30363d; }
+  .collapse .chevron { display: inline-block; transition: transform .12s ease; }
+  [data-section-id].collapsed .collapse .chevron { transform: rotate(-90deg); }
+  /* Live view (issue #17): one column per running slot, wrapping into new
+     prompt+output rows once the columns no longer fit at a readable width. */
+  .live-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
+    gap: 16px;
+  }
+  .live-note { padding: 24px 0; text-align: center; }
+  .live-col {
+    background: #0d1117; border: 1px solid #30363d; border-radius: 6px;
+    padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  }
+  .live-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .live-model { font-size: 13px; font-weight: 600; color: #e6edf3; }
+  .live-slot { color: #58a6ff; }
+  .live-meta { color: #8b949e; }
+  .live-prompt { background: #161b22; border: 1px solid #21262d; border-radius: 4px; padding: 8px; }
+  .live-prompt-preview { white-space: pre-wrap; word-break: break-word; max-height: 96px; overflow: hidden; }
+  .live-prompt-full { white-space: pre-wrap; word-break: break-word; margin-top: 8px; border-top: 1px solid #21262d; padding-top: 8px; max-height: 240px; overflow-y: auto; }
+  .live-expand { margin-top: 6px; padding: 2px 8px; font-size: 12px; }
+  /* Output panel sits directly under the prompt; fixed height so long
+     streams scroll inside the column instead of stretching the grid. */
+  .live-output {
+    background: #010409; border: 1px solid #21262d; border-radius: 4px;
+    padding: 8px; height: 200px; overflow-y: auto;
+  }
+  .live-output pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   #slots, #queue, #ch-models { overflow-x: auto; }
   /* Narrow screens: tighter page and cell padding so tables fit without clipping. */
@@ -106,36 +150,76 @@ const PAGE: &str = r##"<!doctype html>
 </header>
 
 <div class="grid top">
-  <div class="card">
-    <h2>Health</h2>
-    <div class="stat" id="health"><span class="muted">loading</span></div>
+  <div class="card" data-section-id="health" data-default="open">
+    <div class="card-head">
+      <h2>Health</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-health"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-health">
+      <div class="stat" id="health"><span class="muted">loading</span></div>
+    </div>
   </div>
-  <div class="card">
-    <h2>Savings</h2>
-    <div class="chart" id="ch-savings"><span class="muted">loading</span></div>
+  <div class="card" data-section-id="savings" data-default="open">
+    <div class="card-head">
+      <h2>Savings</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-savings"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-savings">
+      <div class="chart" id="ch-savings"><span class="muted">loading</span></div>
+    </div>
   </div>
-  <div class="card">
-    <h2>Usage ROI</h2>
-    <div class="stat" id="usage"><span class="muted">loading</span></div>
+  <div class="card collapsed" data-section-id="usage" data-default="collapsed">
+    <div class="card-head">
+      <h2>Usage ROI</h2>
+      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-usage"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+    </div>
+    <div class="card-body" id="body-usage">
+      <div class="stat" id="usage"><span class="muted">loading</span></div>
+    </div>
   </div>
 </div>
+
+<section class="card" id="live-section" data-section-id="live" data-default="open" style="margin-top:16px">
+  <div class="card-head">
+    <h2>Live</h2>
+    <button type="button" class="collapse" aria-expanded="true" aria-controls="body-live"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+  </div>
+  <div class="card-body" id="body-live">
+    <div class="live-grid" id="live-grid"><div class="muted live-note">No models actively serving.</div></div>
+  </div>
+</section>
 
 <div class="grid second" style="margin-top:16px">
-  <div class="card">
-    <h2>Slots</h2>
-    <div id="slots"><span class="muted">loading</span></div>
+  <div class="card collapsed" data-section-id="slots" data-default="collapsed">
+    <div class="card-head">
+      <h2>Slots</h2>
+      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-slots"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+    </div>
+    <div class="card-body" id="body-slots">
+      <div id="slots"><span class="muted">loading</span></div>
+    </div>
   </div>
-  <div class="card">
-    <h2>Queue</h2>
-    <div id="queue"><span class="muted">loading</span></div>
+  <div class="card collapsed" data-section-id="queue" data-default="collapsed">
+    <div class="card-head">
+      <h2>Queue</h2>
+      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-queue"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+    </div>
+    <div class="card-body" id="body-queue">
+      <div id="queue"><span class="muted">loading</span></div>
+    </div>
   </div>
-  <div class="card">
-    <h2>Model performance</h2>
-    <div class="chart" id="ch-models"><span class="muted">loading</span></div>
+  <div class="card collapsed" data-section-id="models" data-default="collapsed">
+    <div class="card-head">
+      <h2>Model performance</h2>
+      <button type="button" class="collapse" aria-expanded="false" aria-controls="body-models"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+    </div>
+    <div class="card-body" id="body-models">
+      <div class="chart" id="ch-models"><span class="muted">loading</span></div>
+    </div>
   </div>
 </div>
 
-<section class="graphs">
+<section class="graphs collapsed" data-section-id="history" data-default="collapsed">
   <div class="gbar">
     <h2>History</h2>
     <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
@@ -143,11 +227,32 @@ const PAGE: &str = r##"<!doctype html>
       <summary title="Choose which ranges are shown">ranges</summary>
       <div class="popbody" id="rangeopts"></div>
     </details>
+    <button type="button" class="collapse" aria-expanded="false" aria-controls="body-history"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
   </div>
-  <div class="grid charts">
-    <div class="card wide"><h2>Local vs cloud share</h2><div class="legend" id="lg-share"></div><div class="chart" id="ch-share"></div></div>
-    <div class="card"><h2>Effort</h2><div class="chart" id="ch-effort"></div></div>
-    <div class="card"><h2>Queue and load</h2><div class="legend" id="lg-load"></div><div class="chart" id="ch-load"></div></div>
+  <div class="card-body" id="body-history">
+    <div class="grid charts">
+      <div class="card wide collapsed" data-section-id="share" data-default="collapsed">
+        <div class="card-head">
+          <h2>Local vs cloud share</h2>
+          <button type="button" class="collapse" aria-expanded="false" aria-controls="body-share"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+        </div>
+        <div class="card-body" id="body-share"><div class="legend" id="lg-share"></div><div class="chart" id="ch-share"></div></div>
+      </div>
+      <div class="card collapsed" data-section-id="effort" data-default="collapsed">
+        <div class="card-head">
+          <h2>Effort</h2>
+          <button type="button" class="collapse" aria-expanded="false" aria-controls="body-effort"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+        </div>
+        <div class="card-body" id="body-effort"><div class="chart" id="ch-effort"></div></div>
+      </div>
+      <div class="card collapsed" data-section-id="load" data-default="collapsed">
+        <div class="card-head">
+          <h2>Queue and load</h2>
+          <button type="button" class="collapse" aria-expanded="false" aria-controls="body-load"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Expand</span></button>
+        </div>
+        <div class="card-body" id="body-load"><div class="legend" id="lg-load"></div><div class="chart" id="ch-load"></div></div>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -304,17 +409,122 @@ function renderQueue(q) {
   $("queue").innerHTML = html;
 }
 
+// ---- Live view (issue #17): one column per running slot, prompt on top and
+// output directly below it. Columns are keyed by slot name and updated in
+// place, so streaming output and the user's scroll position survive refreshes.
+const liveCols = new Map();
+
+function liveNote(grid, msg) {
+  liveCols.clear();
+  grid.innerHTML = '<div class="muted live-note">' + esc(msg) + "</div>";
+}
+
+function renderLive(live) {
+  const grid = $("live-grid");
+  if (!live || live.__error !== undefined) {
+    const msg = live && live.__error === 403
+      ? "Live content disabled or restricted."
+      : "Live view unavailable.";
+    liveNote(grid, msg);
+    return;
+  }
+  if (live.enabled === false) {
+    liveNote(grid, "Live content disabled or restricted.");
+    return;
+  }
+  const slots = live.slots || [];
+  if (!slots.length) {
+    liveNote(grid, "No models actively serving.");
+    return;
+  }
+  // Drop the placeholder note once the first column is about to arrive.
+  if (!grid.querySelector(".live-col")) grid.innerHTML = "";
+  const seen = new Set();
+  for (const s of slots) {
+    if (!s || !s.slot) continue;
+    seen.add(s.slot);
+    if (!liveCols.has(s.slot)) liveCols.set(s.slot, createLiveCol(s.slot));
+    updateLiveCol(liveCols.get(s.slot), s);
+  }
+  // Columns are removed when their slot goes idle.
+  for (const [name, entry] of liveCols) {
+    if (!seen.has(name)) { entry.col.remove(); liveCols.delete(name); }
+  }
+}
+
+function createLiveCol(name) {
+  const col = document.createElement("div");
+  col.className = "live-col";
+  col.dataset.slot = name;
+  col.innerHTML =
+    '<div class="live-head"></div>' +
+    '<div class="live-prompt">' +
+      '<div class="live-prompt-preview"></div>' +
+      '<button type="button" class="live-expand" aria-expanded="false">Expand</button>' +
+      '<div class="live-prompt-full" hidden></div>' +
+    "</div>" +
+    '<div class="live-output"><pre></pre></div>';
+  $("live-grid").appendChild(col);
+  const out = col.querySelector(".live-output");
+  // Remember whether the reader is parked at the bottom; scrolling up pauses
+  // the auto-scroll so new output never yanks them away.
+  out.addEventListener("scroll", () => {
+    out.dataset.userPinned =
+      out.scrollHeight - out.scrollTop - out.clientHeight < 24 ? "1" : "0";
+  });
+  const btn = col.querySelector(".live-expand");
+  const full = col.querySelector(".live-prompt-full");
+  btn.addEventListener("click", () => {
+    const open = full.hidden;
+    full.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.textContent = open ? "Collapse" : "Expand";
+  });
+  return {
+    col: col,
+    head: col.querySelector(".live-head"),
+    preview: col.querySelector(".live-prompt-preview"),
+    full: full,
+    out: out,
+    outPre: col.querySelector(".live-output pre"),
+  };
+}
+
+function updateLiveCol(e, s) {
+  let step = "";
+  if (s.step !== null && s.step !== undefined) {
+    step = "step " + s.step + (s.steps_declared ? "/" + s.steps_declared : "");
+  }
+  const bits = [
+    '<span class="live-model">' + esc(s.model || "-") + "</span>",
+    '<span class="live-slot">' + esc(s.slot) + "</span>",
+  ];
+  if (s.task) bits.push('<span class="live-meta">' + esc(s.task) + "</span>");
+  if (step) bits.push('<span class="live-meta">' + esc(step) + "</span>");
+  if (s.round > 0) bits.push('<span class="live-meta">r' + s.round + "</span>");
+  bits.push('<span class="live-meta">' + (num(s.elapsed_ms, 0) / 1000).toFixed(1) + "s</span>");
+  bits.push('<span class="live-meta">' + num(s.tok_per_s, 0).toFixed(1) + " tok/s</span>");
+  e.head.innerHTML = bits.join("");
+  e.preview.textContent = s.prompt_preview || "";
+  e.full.textContent = s.prompt || "";
+  const pinned = e.out.dataset.userPinned !== "0";
+  e.outPre.textContent = s.output || "";
+  if (pinned) e.out.scrollTop = e.out.scrollHeight;
+}
+
 async function refresh() {
-  const [health, slots, queue, usage] = await Promise.all([
+  const [health, slots, queue, usage, live] = await Promise.all([
     getJSON("/health"),
     getJSON("/admin/slots"),
     getJSON("/admin/queue"),
     getJSON("/admin/usage"),
+    getJSON("/admin/live"),
   ]);
   renderHealth(health);
   renderSlots(slots, (queue && queue.reserve_waiting) || []);
   renderQueue(queue);
   renderUsage(usage);
+  renderLive(live);
 }
 
 function initToken() {
@@ -349,6 +559,7 @@ function applySnapshot(m) {
   renderSlots(m.slots || {}, (m.queue && m.queue.reserve_waiting) || []);
   renderQueue(m.queue || {});
   renderUsage(m.usage || {});
+  renderLive(m.live);
 }
 function scheduleReconnect() {
   if (retryTimer !== null || document.hidden) return;
@@ -382,6 +593,8 @@ function connect() {
       stopPolling();
       applySnapshot(m);
       historyTick(false);
+    } else if (m.type === "live") {
+      renderLive(m);
     } else if (m.type === "error") {
       sock.close();
     }
@@ -704,7 +917,47 @@ if (typeof ResizeObserver !== "undefined") {
   window.addEventListener("resize", scheduleChartResize);
 }
 
+// ---- Collapsible sections (issue #17): every [data-section-id] card and
+// section gets a toggle in its header. The collapsed state persists per
+// browser in localStorage; sections with no saved state start from their
+// data-default attribute (Health, Savings, and Live open; the rest closed).
+const COLLAPSE_KEY = "locaility.dashboard.collapsed";
+
+function applyCollapsed(el, btn, body, collapsed) {
+  el.classList.toggle("collapsed", collapsed);
+  btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  const label = btn.querySelector(".collapse-label");
+  if (label) label.textContent = collapsed ? "Expand" : "Collapse";
+  body.hidden = collapsed;
+}
+
+function initCollapse() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "{}") || {};
+  } catch (e) {
+    saved = {};
+  }
+  for (const el of document.querySelectorAll("[data-section-id]")) {
+    const id = el.getAttribute("data-section-id");
+    const btn = el.querySelector(".card-head .collapse, .gbar .collapse");
+    const body = el.querySelector(":scope > .card-body");
+    if (!btn || !body) continue;
+    const def = el.getAttribute("data-default") !== "collapsed";
+    applyCollapsed(el, btn, body, id in saved ? !!saved[id] : !def);
+    btn.addEventListener("click", () => {
+      const nowCollapsed = el.classList.contains("collapsed");
+      saved[id] = !nowCollapsed;
+      applyCollapsed(el, btn, body, !nowCollapsed);
+      try {
+        localStorage.setItem(COLLAPSE_KEY, JSON.stringify(saved));
+      } catch (e) {}
+    });
+  }
+}
+
 initToken();
+initCollapse();
 refresh();
 connect();
 </script>
@@ -755,5 +1008,87 @@ mod tests {
         // No external CDN references.
         assert!(!html.contains("cdn."));
         assert!(!html.contains("https://"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_has_live_section_and_fallback() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // The Live section sits near the top with Health and Savings.
+        assert!(html.contains("id=\"live-section\""));
+        assert!(html.contains("data-section-id=\"live\""));
+        assert!(html.contains("id=\"live-grid\""));
+        let live_pos = html.find("id=\"live-section\"").unwrap();
+        let health_pos = html.find("data-section-id=\"health\"").unwrap();
+        let slots_pos = html.find("data-section-id=\"slots\"").unwrap();
+        assert!(health_pos < live_pos);
+        assert!(live_pos < slots_pos);
+
+        // Rendering hooks: WS snapshot/live payloads plus the polling
+        // fallback to GET /admin/live.
+        assert!(html.contains("renderLive"));
+        assert!(html.contains("/admin/live"));
+        assert!(html.contains("renderLive(m.live)"));
+        assert!(html.contains("m.type === \"live\""));
+
+        // Column content: header stats, prompt preview with expand control,
+        // and an output panel that auto-scrolls unless the user scrolled up.
+        assert!(html.contains("prompt_preview"));
+        assert!(html.contains("tok_per_s"));
+        assert!(html.contains("elapsed_ms"));
+        assert!(html.contains("live-expand"));
+        assert!(html.contains("live-output"));
+        assert!(html.contains("scrollTop = e.out.scrollHeight"));
+        assert!(html.contains("userPinned"));
+
+        // Responsive wrapping grid and the calm placeholder states.
+        assert!(html.contains("repeat(auto-fill, minmax(min(100%, 480px), 1fr))"));
+        assert!(html.contains("No models actively serving."));
+        assert!(html.contains("Live content disabled or restricted."));
+    }
+
+    #[tokio::test]
+    async fn dashboard_sections_are_collapsible_with_persisted_state() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // Every card/section carries a data-section-id and a collapse toggle
+        // in its header with aria-expanded.
+        assert!(html.contains("data-section-id=\"health\""));
+        assert!(html.contains("data-section-id=\"savings\""));
+        assert!(html.contains("data-section-id=\"usage\""));
+        assert!(html.contains("data-section-id=\"live\""));
+        assert!(html.contains("data-section-id=\"slots\""));
+        assert!(html.contains("data-section-id=\"queue\""));
+        assert!(html.contains("data-section-id=\"models\""));
+        assert!(html.contains("data-section-id=\"history\""));
+        assert!(html.contains("data-section-id=\"share\""));
+        assert!(html.contains("data-section-id=\"effort\""));
+        assert!(html.contains("data-section-id=\"load\""));
+        assert!(html.contains("class=\"collapse\""));
+        assert!(html.contains("aria-expanded"));
+        assert!(html.contains("initCollapse"));
+        assert!(html.contains(":scope > .card-body"));
+
+        // Collapsed state persists per browser in localStorage.
+        assert!(html.contains("locaility.dashboard.collapsed"));
+        assert!(html.contains("localStorage.setItem(COLLAPSE_KEY"));
+
+        // Defaults: Health, Savings, and Live start open; secondary sections
+        // and the detailed history charts start collapsed.
+        assert!(html.contains("data-section-id=\"health\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"savings\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"live\" data-default=\"open\""));
+        assert!(html.contains("data-section-id=\"usage\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"slots\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"queue\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"models\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"history\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"share\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"effort\" data-default=\"collapsed\""));
+        assert!(html.contains("data-section-id=\"load\" data-default=\"collapsed\""));
     }
 }

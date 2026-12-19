@@ -29,6 +29,17 @@ fn default_node_timeout() -> f64 {
     900.0
 }
 
+/// The "dashboard" block (issue #17): presentation-only settings for
+/// /dashboard. All fields have defaults.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DashboardConfig {
+    /// Whether the gateway tracks and serves live prompt/output content for
+    /// running slots. None means the effective default: true only when
+    /// gateway.host is a loopback address.
+    pub live_content: Option<bool>,
+}
+
 /// Top-level config with defaults applied.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -36,6 +47,7 @@ pub struct Config {
     pub host: String,
     pub backend_port: u16,
     pub gateway: GatewayConfig,
+    pub dashboard: DashboardConfig,
     pub slots: Vec<SlotConfig>,
     /// Models keyed by name. A BTreeMap keeps /v1/models deterministic.
     pub models: BTreeMap<String, ModelSpec>,
@@ -65,6 +77,7 @@ impl Default for Config {
             host: default_host(),
             backend_port: default_backend_port(),
             gateway: GatewayConfig::default(),
+            dashboard: DashboardConfig::default(),
             slots: Vec::new(),
             models: BTreeMap::new(),
             defaults: BTreeMap::new(),
@@ -357,6 +370,8 @@ struct RawConfig {
     #[serde(default)]
     gateway: Option<GatewayConfig>,
     #[serde(default)]
+    dashboard: Option<DashboardConfig>,
+    #[serde(default)]
     slots: Option<Vec<SlotConfig>>,
     #[serde(default)]
     models: Option<Value>,
@@ -419,6 +434,7 @@ impl Config {
 
     fn from_raw(raw: RawConfig, source_path: Option<std::path::PathBuf>) -> Self {
         let gateway = raw.gateway.unwrap_or_default();
+        let dashboard = raw.dashboard.unwrap_or_default();
         let slots = raw.slots.unwrap_or_default();
         let models = normalize_models(raw.models.as_ref());
         Self {
@@ -426,6 +442,7 @@ impl Config {
             host: raw.host,
             backend_port: raw.backend_port,
             gateway,
+            dashboard,
             slots,
             models,
             defaults: raw.defaults,
@@ -451,6 +468,27 @@ impl Config {
     pub fn model_mem(&self, model: &str) -> f64 {
         self.models.get(model).map_or(0.0, |m| m.memory_gib)
     }
+
+    /// Effective value of dashboard.live_content (issue #17): the explicit
+    /// setting when present, otherwise true only when the gateway binds to a
+    /// loopback host. Live prompt/output content is opt-out for loopback-only
+    /// setups and opt-in once the gateway is reachable from the network.
+    pub fn dashboard_live_content_enabled(&self) -> bool {
+        self.dashboard
+            .live_content
+            .unwrap_or_else(|| is_loopback_host(&self.gateway.host))
+    }
+}
+
+/// True when a host string is a loopback address: "localhost" (any case) or
+/// any IP literal in the loopback range (127.0.0.0/8, ::1).
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// "models" may be a map {name: {...}} or a list of {name, ...}; normalize to a
@@ -604,6 +642,58 @@ url = "http://y"
         assert_eq!(cfg.gateway.secret_guard, "redact");
         assert_eq!(cfg.gateway.cloud_input_usd_per_1m, 3.0);
         assert_eq!(cfg.gateway.cloud_output_usd_per_1m, 15.0);
+    }
+
+    #[test]
+    fn dashboard_live_content_defaults_by_host() {
+        // Loopback hosts default to enabled; network hosts default to off.
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-live-default");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, r#"{"gateway": {"port": 1}}"#).unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert!(cfg.dashboard_live_content_enabled());
+        for (host, expected) in [
+            ("127.0.0.1", true),
+            ("::1", true),
+            ("localhost", true),
+            ("LOCALHOST", true),
+            ("127.4.2.9", true),
+            ("0.0.0.0", false),
+            ("192.0.2.10", false),
+            ("", false),
+        ] {
+            let mut cfg2 = cfg.clone();
+            cfg2.gateway.host = host.to_string();
+            assert_eq!(
+                cfg2.dashboard_live_content_enabled(),
+                expected,
+                "host {host:?} default mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_dashboard_live_content_override() {
+        let dir = std::env::temp_dir().join("locaility-gateway-cfg-live-override");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"dashboard": {"live_content": false}, "gateway": {"host": "127.0.0.1"}}"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert!(!cfg.dashboard_live_content_enabled());
+        fs::write(
+            &path,
+            r#"{"dashboard": {"live_content": true}, "gateway": {"host": "0.0.0.0"}}"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert!(cfg.dashboard_live_content_enabled());
     }
 
     #[test]

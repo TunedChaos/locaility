@@ -7,9 +7,18 @@
 //! message within 5 seconds. Browser WebSocket clients cannot set an
 //! Authorization header, so the token travels in the first message instead of
 //! the URL, where it would end up in logs.
+//!
+//! The snapshot also carries a "live" payload (issue #17): the prompt and
+//! output of the slots that are running right now. It is only filled in for
+//! clients that pass live::is_live_allowed (loopback peer or valid admin
+//! token, with dashboard.live_content on); everyone else gets the fixed
+//! disabled shape. While slots are serving, live-view change notifications
+//! push {"type": "live", ...} messages, coalesced to at most one per 100ms.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -21,9 +30,13 @@ use crate::state::AppState;
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Live-view pushes are coalesced to at most one per this window, so a busy
+/// stream cannot flood the socket.
+const LIVE_THROTTLE: Duration = Duration::from_millis(100);
 
 /// The live state the dashboard shows, in the same shapes as the REST endpoints.
-pub(crate) async fn snapshot(state: &AppState) -> String {
+/// `live` is the pre-built live-view payload (see [`live_payload`]).
+pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
     let (slots_n, idle, rates) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         (
@@ -57,8 +70,20 @@ pub(crate) async fn snapshot(state: &AppState) -> String {
         "holds": holds,
         "task_queue": task_queue,
         "usage": usage,
+        "live": live,
     })
     .to_string()
+}
+
+/// The live-view payload for one client (issue #17): prompt and output
+/// content only when `allowed` (live::is_live_allowed passed); otherwise a
+/// fixed disabled shape that leaks nothing.
+pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
+    if allowed {
+        json!({"enabled": true, "slots": state.live.snapshot()})
+    } else {
+        json!({"enabled": false, "slots": []})
+    }
 }
 
 /// Upgrade handler. A request that already carries a valid bearer header is
@@ -66,15 +91,30 @@ pub(crate) async fn snapshot(state: &AppState) -> String {
 pub async fn handle(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let pre_authed =
-        !crate::admin::token_required(&state) || crate::admin::authorized(&state, &headers);
-    ws.on_upgrade(move |socket| serve(socket, state, pre_authed))
-        .into_response()
+    let has_token = crate::admin::has_valid_admin_token(&state, &headers);
+    let pre_authed = !crate::admin::token_required(&state) || has_token;
+    ws.on_upgrade(move |socket| {
+        serve(
+            socket,
+            state,
+            pre_authed,
+            has_token,
+            peer.0.ip().is_loopback(),
+        )
+    })
+    .into_response()
 }
 
-async fn serve(mut socket: WebSocket, state: AppState, pre_authed: bool) {
+async fn serve(
+    mut socket: WebSocket,
+    state: AppState,
+    pre_authed: bool,
+    mut has_token: bool,
+    peer_loopback: bool,
+) {
     if !pre_authed {
         let ok = match tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await {
             Ok(Some(Ok(Message::Text(t)))) => {
@@ -101,8 +141,19 @@ async fn serve(mut socket: WebSocket, state: AppState, pre_authed: bool) {
             let _ = socket.send(Message::Close(None)).await;
             return;
         }
+        has_token = true;
     }
-    let mut last = snapshot(&state).await;
+    // Live view (issue #17): decide once per connection whether this client
+    // may see prompt/output content, then subscribe to change notifications.
+    let enabled = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .dashboard_live_content_enabled();
+    let live_allowed = crate::live::is_live_allowed(enabled, peer_loopback, has_token);
+    let mut live_rx = state.live.subscribe();
+    let mut live_dirty = false;
+    let mut last = snapshot(&state, live_payload(&state, live_allowed)).await;
     if socket
         .send(Message::Text(last.clone().into()))
         .await
@@ -112,6 +163,8 @@ async fn serve(mut socket: WebSocket, state: AppState, pre_authed: bool) {
     }
     let mut tick = tokio::time::interval(CHECK_EVERY);
     tick.tick().await;
+    let mut live_tick = tokio::time::interval(LIVE_THROTTLE);
+    live_tick.tick().await;
     let mut since_beat = Duration::ZERO;
     loop {
         tokio::select! {
@@ -125,7 +178,7 @@ async fn serve(mut socket: WebSocket, state: AppState, pre_authed: bool) {
                 }
             }
             _ = tick.tick() => {
-                let now = snapshot(&state).await;
+                let now = snapshot(&state, live_payload(&state, live_allowed)).await;
                 since_beat += CHECK_EVERY;
                 if now != last {
                     last = now;
@@ -135,6 +188,23 @@ async fn serve(mut socket: WebSocket, state: AppState, pre_authed: bool) {
                     since_beat = Duration::ZERO;
                     let beat = json!({"type": "heartbeat"}).to_string();
                     if socket.send(Message::Text(beat.into())).await.is_err() { return; }
+                }
+            }
+            // A slot started, streamed, or finished: mark the live view dirty.
+            // The throttled tick below pushes it at most every LIVE_THROTTLE.
+            live = live_rx.recv(), if live_allowed => {
+                if live.is_ok() {
+                    live_dirty = true;
+                }
+            }
+            _ = live_tick.tick(), if live_allowed => {
+                if live_dirty {
+                    live_dirty = false;
+                    let mut msg = live_payload(&state, true);
+                    if let Some(obj) = msg.as_object_mut() {
+                        obj.insert("type".to_string(), json!("live"));
+                    }
+                    if socket.send(Message::Text(msg.to_string().into())).await.is_err() { return; }
                 }
             }
         }

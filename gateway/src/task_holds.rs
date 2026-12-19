@@ -224,6 +224,18 @@ impl TaskHolds {
         self.delete_matching("WHERE task_id = ?1", &[&task])
     }
 
+    /// The current fix-round count of a task's hold on `slot` (issue #16),
+    /// for the live dashboard view. None when the task holds nothing there.
+    pub(crate) fn rounds_for(&self, task: &str, slot: &str) -> Option<i64> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT rounds FROM task_holds WHERE task_id = ?1 AND slot_name = ?2",
+            params![task, slot],
+            |row| row.get(0),
+        )
+        .ok()
+    }
+
     /// Release every hold (bare `llm-use down`); returns the freed pairs.
     pub(crate) fn release_all_sync(&self) -> Result<Vec<(String, String)>, String> {
         self.delete_matching("", &[])

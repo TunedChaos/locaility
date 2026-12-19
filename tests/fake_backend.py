@@ -26,6 +26,14 @@ class _QuietServer(ThreadingHTTPServer):
 
 
 _SLEEP_RE = re.compile(r"sleep:(\d+)")
+# Opt-in stagger for streamed chunks ("chunkgap:<ms>" in the prompt): each
+# SSE piece is flushed with a pause after it, so tests can observe partial
+# output while the stream is still open (live view, issue #17).
+_CHUNKGAP_RE = re.compile(r"chunkgap:(\d+)")
+# Opt-in delay for non-streamed replies ("bodygap:<ms>" in the prompt): the
+# response headers go out immediately, then the body waits, so tests can
+# observe the gateway's live slot while the reply is still in flight.
+_BODYGAP_RE = re.compile(r"bodygap:(\d+)")
 
 _CHUNK_FIELDS = ("id", "object", "model", "choices")
 
@@ -144,32 +152,47 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _chat_plain(self, model, content):
         prompt_tokens = len(content.split())
-        self._send_json(
-            200,
-            {
-                "id": "fake",
-                "object": "chat.completion",
-                "model": model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": "echo: " + content},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": _usage(prompt_tokens, 3),
-            },
-        )
+        payload_obj = {
+            "id": "fake",
+            "object": "chat.completion",
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "echo: " + content},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": _usage(prompt_tokens, 3),
+        }
+        gap_match = _BODYGAP_RE.search(content or "")
+        if not gap_match:
+            self._send_json(200, payload_obj)
+            return
+        # Headers first, then a pause, then the body: the gateway starts live
+        # tracking when the backend accepts the request (response headers),
+        # so tests can watch the slot while the reply is still in flight.
+        payload = json.dumps(payload_obj).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        time.sleep(int(gap_match.group(1)) / 1000.0)
+        self.wfile.write(payload)
 
     def _chat_stream(self, model, content):
         prompt_tokens = len(content.split())
         pieces = ["echo: ", content[:3], content[3:6], content[6:]]
+        gap_match = _CHUNKGAP_RE.search(content or "")
+        gap_s = int(gap_match.group(1)) / 1000.0 if gap_match else 0.0
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         try:
             for i, piece in enumerate(pieces):
+                if gap_s and i > 0:
+                    time.sleep(gap_s)
                 chunk = {
                     "id": "fake",
                     "object": "chat.completion.chunk",
