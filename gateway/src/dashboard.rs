@@ -45,11 +45,11 @@ const PAGE: &str = r##"<!doctype html>
   /* Narrower Slots and Queue cards: tighter cell padding and slightly smaller table text so no column is cut off. */
   .grid.second th, .grid.second td { padding: 6px 5px; font-size: 12px; }
   .grid.second .pill { padding: 1px 6px; }
-  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; min-width: 0; }
   .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8b949e; margin: 0 0 12px; }
   /* Collapsible sections (issue #17): every card/section has a header with a
      toggle button; a .collapsed element hides its .card-body. */
-  .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
   .card-head h2 { margin: 0; }
   [data-section-id].collapsed .card-head, [data-section-id].collapsed .gbar { margin-bottom: 0; }
   [data-section-id].collapsed > .card-body { display: none; }
@@ -89,7 +89,12 @@ const PAGE: &str = r##"<!doctype html>
   }
   .live-output pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  #slots, #queue, #ch-models { overflow-x: auto; }
+  #slots, #queue, #ch-models, #monitor-procs, #monitor-events { overflow-x: auto; }
+  #body-monitor, #body-energy { display: flex; flex-direction: column; gap: 12px; }
+  .mon-summary { font-size: 12px; line-height: 1.5; white-space: normal; word-break: break-word; margin-bottom: 6px; }
+  .mon-scroll { max-height: 300px; overflow: auto; border-top: 1px solid #21262d; }
+  .mon-scroll thead th { position: sticky; top: 0; background: #161b22; z-index: 1; }
+  #monitor-events td:last-child { white-space: normal; word-break: break-word; }
   /* Narrow screens: tighter page and cell padding so tables fit without clipping. */
   @media (max-width: 560px) {
     body { padding: 12px; }
@@ -1183,12 +1188,14 @@ function renderMonitor(m) {
     '</td><td class="num">' + fmtMon(x.ram_used_gib) + '</td><td class="num">' + fmtMon(x.vram_used_gib) +
     '</td><td class="num">' + fmtMon(x.gpu_power_w, " W", 0) + "</td></tr>").join("");
   const peak = w.peak || {};
-  setHTMLIfChanged($("monitor-forensics"),
-    '<table><thead><tr><th colspan="5">window ' + fmtTime(w.from, "1h") + " - " + fmtTime(w.to, "1h") +
+  const summary = "window " + fmtTime(w.from, "1h") + " - " + fmtTime(w.to, "1h") +
     " | peaks: ram " + fmtMon(peak.max_ram_used_gib) + " GiB, swap " + fmtMon(peak.max_swap_used_gib) +
     " GiB, vram " + fmtMon(peak.max_vram_used_gib) + " GiB, cpu " + fmtMon(peak.max_cpu_pct, "%", 0) +
-    "%, gpu " + fmtMon(peak.max_gpu_power_w, " W", 0) + "</th></tr></thead><tbody>" +
-    (rows || '<tr><td colspan="5" class="muted">no samples in window</td></tr>') + "</tbody></table>" +
+    ", gpu " + fmtMon(peak.max_gpu_power_w, " W", 0);
+  setHTMLIfChanged($("monitor-forensics"),
+    '<div class="mon-summary muted">' + esc(summary) + "</div>" +
+    '<div class="mon-scroll"><table><thead><tr><th>time</th><th class="num">cpu</th><th class="num">ram GiB</th><th class="num">vram GiB</th><th class="num">gpu</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="5" class="muted">no samples in window</td></tr>') + "</tbody></table></div>" +
     (monitorSelectedTs === null ? "" :
       '<p><button type="button" class="mon-latest">follow latest event</button></p>'));
 }
@@ -1641,5 +1648,19 @@ mod tests {
 
         // Energy sits in the default card order between monitor and history.
         assert!(html.contains("\"monitor\", \"energy\", \"history\""));
+    }
+
+    #[tokio::test]
+    async fn dashboard_monitor_layout_has_no_double_percent_and_has_headers() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        assert!(html.contains("mon-summary"));
+        assert!(html.contains("mon-scroll"));
+        assert!(html.contains(
+            "<th>time</th><th class=\"num\">cpu</th><th class=\"num\">ram GiB</th><th class=\"num\">vram GiB</th><th class=\"num\">gpu</th>"
+        ));
+        assert!(!html.contains("fmtMon(peak.max_cpu_pct, \"%\", 0) + \"%\""));
     }
 }
