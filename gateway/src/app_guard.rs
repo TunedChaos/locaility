@@ -15,6 +15,9 @@
 
 use std::path::Path;
 
+use crate::app_identity::{
+    identity_allows_profile, is_system_service_path, matches_process_name, IdentityCache,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -73,8 +76,16 @@ impl AppProfile {
         if !self.enabled || self.match_names.is_empty() {
             return None;
         }
-        let name = proc.name.to_lowercase();
-        if !self.match_names.iter().any(|m| name.contains(m)) {
+        if let Some(exe) = proc.exe_path.as_deref() {
+            if is_system_service_path(exe) {
+                return None;
+            }
+        }
+        if !self
+            .match_names
+            .iter()
+            .any(|m| matches_process_name(&proc.name, m))
+        {
             return None;
         }
         let cmdline = proc.cmdline.to_lowercase();
@@ -281,18 +292,19 @@ pub fn effective_profiles(builtin: &[AppProfile], user: Option<&Value>) -> Vec<A
 #[derive(Debug, Clone)]
 pub struct ProcInfo {
     /// Process id. Part of the scan and LOCAILITY_TEST_PROCESSES schema, but
-    /// the reserve logic keys off name/cmdline/rss, so it is not read here.
+    /// the reserve logic keys off name/cmdline/rss/exe_path, so it is not read here.
     #[allow(dead_code)]
     pub pid: u32,
     pub name: String,
     pub cmdline: String,
     pub rss_gib: f64,
+    pub exe_path: Option<String>,
 }
 
 /// Scan running processes. Linux reads /proc; other platforms return empty
 /// (the reserve gate still applies its preset reserve). Tests (and anyone
 /// else who needs determinism) set LOCAILITY_TEST_PROCESSES to a JSON array
-/// of {pid, name, cmdline, rss_gib} objects.
+/// of {pid, name, cmdline, rss_gib, exe_path?} objects.
 pub fn scan_processes() -> Vec<ProcInfo> {
     if let Ok(raw) = std::env::var("LOCAILITY_TEST_PROCESSES") {
         if let Ok(procs) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
@@ -304,6 +316,10 @@ pub fn scan_processes() -> Vec<ProcInfo> {
                         name: p.get("name")?.as_str()?.to_string(),
                         cmdline: p.get("cmdline")?.as_str()?.to_string(),
                         rss_gib: p.get("rss_gib")?.as_f64().unwrap_or(0.0),
+                        exe_path: p
+                            .get("exe_path")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
                     })
                 })
                 .collect();
@@ -371,11 +387,16 @@ fn scan_proc() -> Vec<ProcInfo> {
             .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
             .map(|pages| pages * page_kib / 1024.0 / 1024.0)
             .unwrap_or(0.0);
+        let exe_path = std::fs::read_link(format!("{base}/exe"))
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .map(|s| s.strip_suffix(" (deleted)").unwrap_or(&s).to_owned());
         out.push(ProcInfo {
             pid,
             name,
             cmdline,
             rss_gib,
+            exe_path,
         });
     }
     out
@@ -389,6 +410,14 @@ pub struct DetectedApp {
     pub phase: &'static str,
     pub ram_gib: f64,
     pub vram_gib: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_source: Option<String>,
 }
 
 /// What the app scan concluded.
@@ -429,10 +458,20 @@ impl AppAssessment {
 
 /// Assess the machine against the given process list (the pure core; the
 /// public entry points scan /proc first).
+#[cfg(test)]
 pub fn assess_with(profiles: &[AppProfile], procs: &[ProcInfo], app_aware: bool) -> AppAssessment {
+    assess_with_cache(profiles, procs, app_aware, None)
+}
+
+/// Assess with an optional persistent software-identity cache for OS reference
+/// verification and version reporting.
+pub fn assess_with_cache(
+    profiles: &[AppProfile],
+    procs: &[ProcInfo],
+    app_aware: bool,
+    mut cache: Option<&mut IdentityCache>,
+) -> AppAssessment {
     if !app_aware {
-        // App-aware reservation is off for this state config: report it as
-        // disabled with nothing detected.
         return AppAssessment {
             app_aware: false,
             ..AppAssessment::idle()
@@ -442,19 +481,35 @@ pub fn assess_with(profiles: &[AppProfile], procs: &[ProcInfo], app_aware: bool)
         return AppAssessment::idle();
     }
     let mut detected: Vec<DetectedApp> = Vec::new();
-    // One profile match per process; the first profile that matches wins
-    // (profiles are ordered, and a user override replaces its builtin).
     for proc in procs {
         for profile in profiles {
-            if let Some((phase, ram, vram)) = profile.matches(proc) {
-                detected.push(DetectedApp {
-                    name: profile.name.clone(),
-                    phase,
-                    ram_gib: ram,
-                    vram_gib: vram,
-                });
-                break;
+            let Some((phase, ram, vram)) = profile.matches(proc) else {
+                continue;
+            };
+            let identity = match (proc.exe_path.as_deref(), cache.as_deref_mut()) {
+                (Some(exe), Some(c)) => c.lookup(exe),
+                _ => None,
+            };
+            if let Some(ref id) = identity {
+                if !identity_allows_profile(id, &profile.name, &profile.match_names) {
+                    continue;
+                }
             }
+            let (version, app_name, identity_source) = match identity {
+                Some(id) => (id.version, id.app_name, Some(id.source)),
+                None => (None, None, None),
+            };
+            detected.push(DetectedApp {
+                name: profile.name.clone(),
+                phase,
+                ram_gib: ram,
+                vram_gib: vram,
+                version,
+                app_name,
+                exe_path: proc.exe_path.clone(),
+                identity_source,
+            });
+            break;
         }
     }
     if detected.is_empty() {
@@ -467,11 +522,15 @@ pub fn assess_with(profiles: &[AppProfile], procs: &[ProcInfo], app_aware: bool)
         .any(|d| d.phase == "gui_export" || d.vram_gib >= VRAM_DEFER_GIB);
     let reason = detected
         .iter()
-        .map(|d| {
-            format!(
+        .map(|d| match d.version.as_deref() {
+            Some(ver) => format!(
+                "{} ({}, v{}: +{:.1} GiB RAM, +{:.1} GiB VRAM)",
+                d.name, d.phase, ver, d.ram_gib, d.vram_gib
+            ),
+            None => format!(
                 "{} ({}: +{:.1} GiB RAM, +{:.1} GiB VRAM)",
                 d.name, d.phase, d.ram_gib, d.vram_gib
-            )
+            ),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -486,8 +545,8 @@ pub fn assess_with(profiles: &[AppProfile], procs: &[ProcInfo], app_aware: bool)
     }
 }
 
-/// Assess against a live process scan, using the state config's profiles and
-/// app_aware flag.
+/// Assess against a live process scan, using the state config's profiles,
+/// app_aware flag, and local software-identity cache.
 pub fn assess_from_state(state_dir: &Path) -> AppAssessment {
     let config: Value = std::fs::read_to_string(state_dir.join("config.json"))
         .ok()
@@ -501,7 +560,8 @@ pub fn assess_from_state(state_dir: &Path) -> AppAssessment {
     let user_profiles = res.and_then(|r| r.get("app_profiles")).cloned();
     let profiles = effective_profiles(&builtin_profiles(), user_profiles.as_ref());
     let procs = scan_processes();
-    assess_with(&profiles, &procs, app_aware)
+    let mut cache = IdentityCache::open(state_dir);
+    assess_with_cache(&profiles, &procs, app_aware, Some(&mut cache))
 }
 
 /// The same assessment for an explicit process list (used by the tests).
@@ -518,285 +578,8 @@ pub fn assess_for_test(
             name: (*name).to_string(),
             cmdline: (*cmdline).to_string(),
             rss_gib: *rss,
+            exe_path: None,
         })
         .collect();
     assess_with(profiles, &infos, app_aware)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn builtin() -> Vec<AppProfile> {
-        builtin_profiles()
-    }
-
-    fn proc<'a>(
-        pid: u32,
-        name: &'a str,
-        cmdline: &'a str,
-        rss: f64,
-    ) -> (u32, &'a str, &'a str, f64) {
-        (pid, name, cmdline, rss)
-    }
-
-    #[test]
-    fn defaults_cover_common_apps() {
-        let profiles = builtin();
-        let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
-        for expected in [
-            "blender",
-            "godot",
-            "unity",
-            "unreal",
-            "krita",
-            "gimp",
-            "davinci-resolve",
-            "houdini",
-            "obs",
-            "kdenlive",
-            "inkscape",
-            "darktable",
-        ] {
-            assert!(
-                names.contains(&expected),
-                "missing default profile {expected}"
-            );
-        }
-        let blender = profiles.iter().find(|p| p.name == "blender").unwrap();
-        assert_eq!(blender.gui_export_multiplier, 1.5);
-        assert!(blender.enabled);
-    }
-
-    #[test]
-    fn idle_when_nothing_matches() {
-        let a = assess_for_test(
-            &builtin(),
-            &[
-                proc(1, "bash", "/bin/bash", 0.1),
-                proc(2, "llama-server", "server", 1.0),
-            ],
-            true,
-        );
-        assert!(a.detected.is_empty());
-        assert_eq!(a.extra_ram_gib, 0.0);
-        assert_eq!(a.extra_vram_gib, 0.0);
-        assert!(a.max_slots_cap.is_none());
-        assert!(!a.defer_heavy_jobs);
-        assert!(a.reason.is_none());
-    }
-
-    #[test]
-    fn idle_when_process_list_empty() {
-        let a = assess_for_test(&builtin(), &[], true);
-        assert!(a.detected.is_empty());
-        assert!(a.max_slots_cap.is_none());
-    }
-
-    #[test]
-    fn active_app_uses_base_reservation() {
-        let a = assess_for_test(
-            &builtin(),
-            &[proc(1, "blender", "/usr/bin/blender", 2.0)],
-            true,
-        );
-        assert_eq!(a.detected.len(), 1);
-        assert_eq!(a.detected[0].phase, "active");
-        assert_eq!(a.detected[0].ram_gib, 4.0); // base, above the 2.0 rss
-        assert_eq!(a.detected[0].vram_gib, 2.0);
-        assert_eq!(a.max_slots_cap, Some(1));
-        assert!(!a.defer_heavy_jobs);
-        assert!(a.reason.as_deref().unwrap().starts_with("blender (active"));
-    }
-
-    #[test]
-    fn active_app_never_below_observed_rss() {
-        let a = assess_for_test(&builtin(), &[proc(1, "krita", "/usr/bin/krita", 5.5)], true);
-        // Observed RSS rounds up to whole GiB, so it never churns the
-        // dashboard snapshot with small fluctuations.
-        assert_eq!(a.detected[0].ram_gib, 6.0);
-    }
-
-    #[test]
-    fn cli_export_uses_export_numbers_without_multiplier() {
-        let a = assess_for_test(
-            &builtin(),
-            &[proc(
-                1,
-                "blender",
-                "blender -b scene.blend --render-frame 5",
-                3.0,
-            )],
-            true,
-        );
-        assert_eq!(a.detected[0].phase, "cli_export");
-        assert_eq!(a.detected[0].ram_gib, 10.0);
-        assert_eq!(a.detected[0].vram_gib, 6.0);
-    }
-
-    #[test]
-    fn gui_export_gets_the_multiplier_and_defers() {
-        let a = assess_for_test(
-            &builtin(),
-            &[proc(1, "blender", "blender --export-film out.mp4", 6.0)],
-            true,
-        );
-        assert_eq!(a.detected[0].phase, "gui_export");
-        assert_eq!(a.detected[0].ram_gib, 15.0); // 10.0 * 1.5
-        assert_eq!(a.detected[0].vram_gib, 9.0); // 6.0 * 1.5
-        assert!(a.defer_heavy_jobs);
-        assert_eq!(a.max_slots_cap, Some(0));
-    }
-
-    #[test]
-    fn godot_export_release_and_headless() {
-        let a = assess_for_test(
-            &builtin(),
-            &[proc(
-                1,
-                "godot",
-                "godot --headless --export-release Web index.html",
-                2.0,
-            )],
-            true,
-        );
-        assert_eq!(a.detected[0].phase, "cli_export");
-        assert_eq!(a.detected[0].ram_gib, 6.0);
-    }
-
-    #[test]
-    fn unity_batchmode_is_cli_export() {
-        let a = assess_for_test(
-            &builtin(),
-            &[proc(
-                1,
-                "Unity",
-                "Unity -batchmode -quit -executeMethod Build.Run",
-                9.0,
-            )],
-            true,
-        );
-        assert_eq!(a.detected[0].phase, "cli_export");
-        assert_eq!(a.detected[0].ram_gib, 16.0);
-    }
-
-    #[test]
-    fn multi_app_sums_and_reason_lists_both() {
-        let a = assess_for_test(
-            &builtin(),
-            &[
-                proc(1, "blender", "blender", 3.0),
-                proc(2, "krita", "krita", 4.0),
-            ],
-            true,
-        );
-        assert_eq!(a.detected.len(), 2);
-        // blender 4.0 + krita max(3.0, 4.0)
-        assert_eq!(a.extra_ram_gib, 8.0);
-        assert_eq!(a.extra_vram_gib, 3.0);
-        let reason = a.reason.as_deref().unwrap();
-        assert!(reason.contains("blender"));
-        assert!(reason.contains("krita"));
-    }
-
-    #[test]
-    fn app_aware_false_disables_everything() {
-        let a = assess_for_test(&builtin(), &[proc(1, "blender", "blender", 3.0)], false);
-        assert!(!a.app_aware);
-        assert!(a.detected.is_empty());
-        assert!(a.max_slots_cap.is_none());
-        assert!(a.reason.is_none());
-    }
-
-    #[test]
-    fn user_profile_overrides_builtin_by_name() {
-        let user: Value = serde_json::json!([
-            {
-                "name": "blender",
-                "match_names": ["blender"],
-                "ram_gib": 2.0,
-                "vram_gib": 1.0,
-                "export_ram_gib": 4.0,
-                "export_vram_gib": 2.0,
-                "gui_export_multiplier": 1.5,
-                "export_args": ["--render"],
-                "cli_flags": ["-b"]
-            }
-        ]);
-        let profiles = effective_profiles(&builtin(), Some(&user));
-        let blender = profiles.iter().find(|p| p.name == "blender").unwrap();
-        assert_eq!(blender.ram_gib, 2.0);
-        assert_eq!(profiles.len(), builtin().len());
-    }
-
-    #[test]
-    fn user_profile_disabled_and_added() {
-        let user: Value = serde_json::json!([
-            { "name": "blender", "enabled": false },
-            {
-                "name": "my-renderer",
-                "match_names": ["myrenderer"],
-                "ram_gib": 1.0,
-                "vram_gib": 0.5,
-                "export_ram_gib": 2.0,
-                "export_vram_gib": 1.0,
-                "gui_export_multiplier": 1.5,
-                "export_args": ["--run"],
-                "cli_flags": []
-            }
-        ]);
-        let profiles = effective_profiles(&builtin(), Some(&user));
-        let blender = profiles.iter().find(|p| p.name == "blender").unwrap();
-        assert!(!blender.enabled);
-        let mine = profiles.iter().find(|p| p.name == "my-renderer").unwrap();
-        assert!(mine.enabled);
-        let a = assess_for_test(
-            &profiles,
-            &[
-                proc(1, "blender", "blender", 3.0),
-                proc(2, "myrenderer", "myrenderer --run", 2.0),
-            ],
-            true,
-        );
-        assert_eq!(a.detected.len(), 1);
-        assert_eq!(a.detected[0].name, "my-renderer");
-    }
-
-    #[test]
-    fn malformed_user_entry_keeps_builtin() {
-        let user: Value = serde_json::json!([{ "name": 5 }]);
-        let profiles = effective_profiles(&builtin(), Some(&user));
-        assert_eq!(profiles.len(), builtin().len());
-    }
-
-    #[test]
-    fn test_env_var_scan_is_deterministic() {
-        use crate::kit::test_env::{lock_env, EnvGuard};
-        let _lock = lock_env();
-        let _g = EnvGuard::set(
-            "LOCAILITY_TEST_PROCESSES",
-            r#"[{"pid":1,"name":"blender","cmdline":"blender","rss_gib":2.0}, {"bogus": true}]"#,
-        );
-        let procs = scan_processes();
-        assert_eq!(procs.len(), 1);
-        assert_eq!(procs[0].name, "blender");
-    }
-
-    #[test]
-    fn assessment_fields_drive_cap_and_budget() {
-        // A headless (cli) export stays under the VRAM defer threshold, so it
-        // caps heavy jobs at one slot instead of deferring them entirely.
-        let a = assess_for_test(
-            &builtin(),
-            &[proc(1, "blender", "blender -b --render", 3.0)],
-            true,
-        );
-        assert_eq!(a.max_slots_cap, Some(1));
-        assert!(!a.defer_heavy_jobs);
-        assert!(a.extra_ram_gib + a.extra_vram_gib > 0.0);
-        let idle = AppAssessment::idle();
-        assert!(idle.max_slots_cap.is_none());
-        assert!(!idle.defer_heavy_jobs);
-        assert_eq!(idle.extra_ram_gib + idle.extra_vram_gib, 0.0);
-    }
 }

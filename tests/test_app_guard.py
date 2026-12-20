@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from locaility import app_guard, resources, selector  # noqa: E402
+from locaility import app_guard, app_identity, resources, selector  # noqa: E402
 
 
 def proc(pid, name, cmdline, rss):
@@ -306,6 +306,160 @@ class AppGuardEnvTests(unittest.TestCase):
         # app scan, no app-guard note is appended.
         self.assertEqual(pick["model"], "small-7b")
         self.assertNotIn("app guard", pick["reason"])
+
+
+class AppIdentityTests(unittest.TestCase):
+    """Issue #37: token-boundary matching, OS reference lookup, and disk cache."""
+
+    ENV_KEYS = ("LOCAILITY_DISABLE_PKG_LOOKUP", "XDG_DATA_DIRS")
+
+    def setUp(self):
+        self._saved = {k: os.environ.get(k) for k in self.ENV_KEYS}
+        os.environ["LOCAILITY_DISABLE_PKG_LOOKUP"] = "1"
+        self._tmp = tempfile.mkdtemp(prefix="locaility-identity-test-")
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def test_systemd_resolve_and_obsidian_do_not_false_trigger(self):
+        profiles = app_guard.builtin_profiles()
+        procs = [
+            app_guard.ProcInfo(
+                pid=1247,
+                name="systemd-resolve",
+                cmdline="/usr/lib/systemd/systemd-resolved",
+                rss_gib=0.02,
+                exe_path="/usr/lib/systemd/systemd-resolved",
+            ),
+            app_guard.ProcInfo(
+                pid=2001,
+                name="obsidian",
+                cmdline="/usr/bin/obsidian",
+                rss_gib=0.5,
+                exe_path="/usr/bin/obsidian",
+            ),
+            app_guard.ProcInfo(
+                pid=2002,
+                name="resolve",
+                cmdline="/usr/lib/systemd/systemd-resolved",
+                rss_gib=0.02,
+                exe_path="/usr/lib/systemd/systemd-resolved",
+            ),
+            app_guard.ProcInfo(
+                pid=2003,
+                name="blobs",
+                cmdline="/usr/bin/blobs",
+                rss_gib=0.1,
+                exe_path=None,
+            ),
+        ]
+        a = app_guard.assess_with(profiles, procs, True)
+        self.assertEqual(a.detected, [])
+        self.assertIsNone(a.reason)
+
+    def test_token_boundary_matches_real_binaries_and_versions(self):
+        profiles = app_guard.builtin_profiles()
+        for name, expected in (
+            ("resolve", "davinci-resolve"),
+            ("Resolve.exe", "davinci-resolve"),
+            ("obs", "obs"),
+            ("obs-studio", "obs"),
+            ("blender-4.3", "blender"),
+            ("gimp-2.10", "gimp"),
+            ("godot4", "godot"),
+        ):
+            a = app_guard.assess_with(profiles, [proc(1, name, name, 1.0)], True)
+            self.assertEqual(len(a.detected), 1, "expected match for %s" % name)
+            self.assertEqual(a.detected[0].name, expected)
+
+    def test_desktop_lookup_cache_version_and_unrelated_rejection(self):
+        apps_dir = os.path.join(self._tmp, "share", "applications")
+        os.makedirs(apps_dir, exist_ok=True)
+        blender_bin = os.path.join(self._tmp, "blender")
+        with open(blender_bin, "wb") as f:
+            f.write(b"fake-blender-bin")
+        with open(os.path.join(apps_dir, "blender.desktop"), "w", encoding="utf-8") as f:
+            f.write(
+                "[Desktop Entry]\n"
+                "Name=Blender\n"
+                "Comment=3D modeling, animation, rendering and post-production\n"
+                "Exec=%s %%f\n"
+                "Categories=Graphics;3DGraphics;\n"
+                "X-AppImage-Version=4.3.2\n" % blender_bin
+            )
+
+        fake_resolve = os.path.join(self._tmp, "resolve")
+        with open(fake_resolve, "wb") as f:
+            f.write(b"fake-dns-helper")
+        with open(os.path.join(apps_dir, "dns.desktop"), "w", encoding="utf-8") as f:
+            f.write(
+                "[Desktop Entry]\n"
+                "Name=DNS Stub Helper\n"
+                "Comment=Local network name tool\n"
+                "Exec=%s\n"
+                "Categories=Network;System;\n" % fake_resolve
+            )
+
+        os.environ["XDG_DATA_DIRS"] = os.path.join(self._tmp, "share")
+        state_dir = os.path.join(self._tmp, "state")
+        cache = app_identity.IdentityCache.open(state_dir)
+        profiles = app_guard.builtin_profiles()
+        procs = [
+            app_guard.ProcInfo(pid=10, name="blender", cmdline=blender_bin,
+                               rss_gib=2.0, exe_path=blender_bin),
+            app_guard.ProcInfo(pid=11, name="resolve", cmdline=fake_resolve,
+                               rss_gib=0.1, exe_path=fake_resolve),
+        ]
+        a = app_guard.assess_with_cache(profiles, procs, True, cache=cache)
+        self.assertEqual(len(a.detected), 1)
+        self.assertEqual(a.detected[0].name, "blender")
+        self.assertEqual(a.detected[0].version, "4.3.2")
+        self.assertEqual(a.detected[0].app_name, "Blender")
+        self.assertEqual(a.detected[0].identity_source, "desktop")
+        self.assertIn("blender (active, v4.3.2:", a.reason)
+
+        # Reload cache from disk and confirm persistence even after desktop file removed.
+        os.remove(os.path.join(apps_dir, "blender.desktop"))
+        reloaded = app_identity.IdentityCache.open(state_dir)
+        cached = reloaded.lookup(blender_bin)
+        self.assertIsNotNone(cached)
+        self.assertEqual(cached.version, "4.3.2")
+        self.assertEqual(cached.app_name, "Blender")
+
+        # Updating the binary invalidates the cached signature automatically.
+        with open(blender_bin, "wb") as f:
+            f.write(b"updated-blender-binary-with-new-size")
+        invalidated = reloaded.lookup(blender_bin)
+        self.assertIsNotNone(invalidated)
+        self.assertIsNone(invalidated.version)
+
+    def test_macos_plist_parser_extracts_name_and_version(self):
+        app_root = os.path.join(self._tmp, "Blender.app", "Contents")
+        macos_dir = os.path.join(app_root, "MacOS")
+        os.makedirs(macos_dir, exist_ok=True)
+        exe_path = os.path.join(macos_dir, "Blender")
+        with open(exe_path, "wb") as f:
+            f.write(b"macho")
+        with open(os.path.join(app_root, "Info.plist"), "w", encoding="utf-8") as f:
+            f.write(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<plist version="1.0"><dict>\n'
+                '  <key>CFBundleName</key><string>Blender</string>\n'
+                '  <key>CFBundleIdentifier</key><string>org.blenderfoundation.blender</string>\n'
+                '  <key>CFBundleShortVersionString</key><string>4.2.1</string>\n'
+                '</dict></plist>\n'
+            )
+        ident = app_identity.parse_macos_plist(exe_path)
+        self.assertIsNotNone(ident)
+        self.assertEqual(ident.app_name, "Blender")
+        self.assertEqual(ident.package, "org.blenderfoundation.blender")
+        self.assertEqual(ident.version, "4.2.1")
+        self.assertEqual(ident.source, "plist")
 
 
 if __name__ == "__main__":

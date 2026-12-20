@@ -63,3 +63,19 @@ How long a load waits is set by `resources.load_queue_timeout_s` in the state co
 - After the timeout the load fails with an error that says it waited for the resource reserve and timed out, and includes the last reserve reason.
 
 The dashboard shows current waiters in the Slots and Queue cards when the list is non-empty, and GET `/admin/queue` (and the WebSocket snapshot) reports them as `reserve_waiting`: a list of `{model, waited_s, reason}` in FIFO order. The Rust gateway and the Python backup behave the same way.
+
+## App-aware reservations and software identity cache
+
+When `resources.app_aware` is enabled (the default), LocAIlity checks running processes against built-in creative and game-dev profiles (`blender`, `godot`, `unity`, `unreal`, `krita`, `gimp`, `davinci-resolve`, `houdini`, `obs`, `kdenlive`, `inkscape`, `darktable`) plus any overrides in `resources.app_profiles`.
+
+To avoid false positives (such as Linux's `systemd-resolve` matching `davinci-resolve`, or `obsidian` matching `obs`), matching uses two layers:
+
+1. **Token-boundary process matching**: pattern matching requires an exact name or a prefix followed by a delimiter (`-`, `_`, `.`) or version digit, and excludes known system daemons (`systemd-*`, `dbus-*`, `pipewire`, etc.) and system service paths (`/usr/lib/systemd/`, `/sbin/`, `/usr/sbin/`).
+2. **Automatic OS reference lookup with caching**: when a candidate process has an executable path (from `/proc/<pid>/exe` on Linux), LocAIlity resolves the software's name, package, version, summary, and desktop categories automatically from local OS reference materials:
+   - Freedesktop `.desktop` entries (`XDG_DATA_DIRS`, `~/.local/share/applications`, `/usr/share/applications`)
+   - Package manager metadata (`pacman`, `dpkg`/`dpkg-query`, `rpm`) on Linux
+   - macOS bundle `Contents/Info.plist` (`CFBundleName`, `CFBundleIdentifier`, `CFBundleShortVersionString`)
+
+Resolved metadata is cached in `<state-dir>/app-identity-cache.json`, keyed by `(exe_path, mtime_ns, size)` (capped at 512 entries), so repeat scans are instant and invalidate automatically when an app updates. If the resolved identity belongs to a system service or an unrelated application, the candidate match is rejected; when a version is found, it is included in `app_assessment.detected` and the reservation reason (for example `blender (active, v4.3.2: +4.0 GiB RAM, +2.0 GiB VRAM)`).
+
+Set `LOCAILITY_DISABLE_PKG_LOOKUP=1` to skip package-manager subprocess queries (useful in restricted or deterministic test environments).

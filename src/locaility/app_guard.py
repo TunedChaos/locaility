@@ -22,7 +22,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
-from locaility import paths
+from locaility import app_identity, paths
 
 # How much extra VRAM counts as "serious": at or above this a GUI export defers
 # heavy jobs (and caps slots) because loading a model would compete with the
@@ -38,7 +38,7 @@ class AppProfile:
 
     name: str
     enabled: bool = True
-    # Lowercase substrings matched against the process name.
+    # Lowercase token-boundary prefixes matched against the process name.
     match_names: List[str] = field(default_factory=list)
     ram_gib: float = 0.0
     vram_gib: float = 0.0
@@ -53,11 +53,12 @@ class AppProfile:
 
     def matches(self, proc):
         """Match against one process. Returns (phase, ram_gib, vram_gib) or
-        None when the process name holds none of the profile's match_names."""
+        None when the process does not match or is a system service."""
         if not self.enabled or not self.match_names:
             return None
-        name = proc.name.lower()
-        if not any(m in name for m in self.match_names):
+        if proc.exe_path and app_identity.is_system_service_path(proc.exe_path):
+            return None
+        if not any(app_identity.matches_process_name(proc.name, m) for m in self.match_names):
             return None
         cmdline = proc.cmdline.lower()
         is_export = bool(self.export_args) and any(tok in cmdline for tok in self.export_args)
@@ -206,6 +207,7 @@ class ProcInfo:
     name: str
     cmdline: str
     rss_gib: float
+    exe_path: Optional[str] = None
 
 
 def scan_processes():
@@ -234,8 +236,10 @@ def scan_processes():
                 rss = p.get("rss_gib")
                 if isinstance(rss, bool) or not isinstance(rss, (int, float)):
                     rss = 0.0
+                exe_raw = p.get("exe_path")
+                exe_path = exe_raw if isinstance(exe_raw, str) and exe_raw else None
                 out.append(ProcInfo(pid=int(pid), name=name, cmdline=cmdline,
-                                    rss_gib=float(rss)))
+                                    rss_gib=float(rss), exe_path=exe_path))
             return out
     if sys.platform.startswith("linux"):
         return _scan_proc()
@@ -292,7 +296,17 @@ def _scan_proc():
             rss_gib = pages * page_kib / 1024.0 / 1024.0
         except (OSError, ValueError, IndexError):
             pass
-        out.append(ProcInfo(pid=pid, name=name, cmdline=cmdline, rss_gib=rss_gib))
+        exe_path = None
+        try:
+            target = os.readlink(base + "/exe")
+            if target.endswith(" (deleted)"):
+                target = target[:-len(" (deleted)")]
+            if target:
+                exe_path = target
+        except OSError:
+            pass
+        out.append(ProcInfo(pid=pid, name=name, cmdline=cmdline,
+                            rss_gib=rss_gib, exe_path=exe_path))
     return out
 
 
@@ -305,6 +319,27 @@ class DetectedApp:
     phase: str
     ram_gib: float
     vram_gib: float
+    version: Optional[str] = None
+    app_name: Optional[str] = None
+    exe_path: Optional[str] = None
+    identity_source: Optional[str] = None
+
+    def to_dict(self):
+        out = {
+            "name": self.name,
+            "phase": self.phase,
+            "ram_gib": self.ram_gib,
+            "vram_gib": self.vram_gib,
+        }
+        if self.version is not None:
+            out["version"] = self.version
+        if self.app_name is not None:
+            out["app_name"] = self.app_name
+        if self.exe_path is not None:
+            out["exe_path"] = self.exe_path
+        if self.identity_source is not None:
+            out["identity_source"] = self.identity_source
+        return out
 
 
 @dataclass
@@ -338,9 +373,7 @@ class AppAssessment:
         return {
             "app_aware": self.app_aware,
             "reason": self.reason,
-            "detected": [{"name": d.name, "phase": d.phase,
-                          "ram_gib": d.ram_gib, "vram_gib": d.vram_gib}
-                         for d in self.detected],
+            "detected": [d.to_dict() for d in self.detected],
             "extra_ram_gib": self.extra_ram_gib,
             "extra_vram_gib": self.extra_vram_gib,
             "max_slots_cap": self.max_slots_cap,
@@ -351,6 +384,12 @@ class AppAssessment:
 def assess_with(profiles, procs, app_aware):
     """Assess the machine against the given process list (the pure core; the
     public entry points scan /proc first)."""
+    return assess_with_cache(profiles, procs, app_aware, cache=None)
+
+
+def assess_with_cache(profiles, procs, app_aware, cache=None):
+    """Assess with an optional persistent IdentityCache for OS reference
+    verification and version reporting."""
     if not app_aware:
         # App-aware reservation is off for this state config: report it as
         # disabled with nothing detected.
@@ -363,20 +402,40 @@ def assess_with(profiles, procs, app_aware):
     for proc in procs:
         for profile in profiles:
             m = profile.matches(proc)
-            if m is not None:
-                phase, ram, vram = m
-                detected.append(DetectedApp(name=profile.name, phase=phase,
-                                            ram_gib=ram, vram_gib=vram))
-                break
+            if m is None:
+                continue
+            identity = cache.lookup(proc.exe_path) if (cache is not None and proc.exe_path) else None
+            if identity is not None and not app_identity.identity_allows_profile(
+                identity, profile.name, profile.match_names
+            ):
+                continue
+            phase, ram, vram = m
+            detected.append(DetectedApp(
+                name=profile.name,
+                phase=phase,
+                ram_gib=ram,
+                vram_gib=vram,
+                version=identity.version if identity is not None else None,
+                app_name=identity.app_name if identity is not None else None,
+                exe_path=proc.exe_path,
+                identity_source=identity.source if identity is not None else None,
+            ))
+            break
     if not detected:
         return AppAssessment.idle()
     extra_ram = sum(d.ram_gib for d in detected)
     extra_vram = sum(d.vram_gib for d in detected)
     defer_heavy = any(d.phase == "gui_export" or d.vram_gib >= VRAM_DEFER_GIB
                       for d in detected)
-    reason = ", ".join(
-        "%s (%s: +%.1f GiB RAM, +%.1f GiB VRAM)" % (d.name, d.phase, d.ram_gib, d.vram_gib)
-        for d in detected)
+    parts = []
+    for d in detected:
+        if d.version:
+            parts.append("%s (%s, v%s: +%.1f GiB RAM, +%.1f GiB VRAM)"
+                         % (d.name, d.phase, d.version, d.ram_gib, d.vram_gib))
+        else:
+            parts.append("%s (%s: +%.1f GiB RAM, +%.1f GiB VRAM)"
+                         % (d.name, d.phase, d.ram_gib, d.vram_gib))
+    reason = ", ".join(parts)
     return AppAssessment(
         app_aware=True,
         detected=detected,
@@ -389,8 +448,8 @@ def assess_with(profiles, procs, app_aware):
 
 
 def assess_from_state(state_dir=None):
-    """Assess against a live process scan, using the state config's profiles
-    and app_aware flag."""
+    """Assess against a live process scan, using the state config's profiles,
+    app_aware flag, and local software-identity cache."""
     directory = state_dir if state_dir is not None else paths.state_dir()
     try:
         with open(os.path.join(directory, "config.json"), encoding="utf-8") as f:
@@ -407,4 +466,5 @@ def assess_from_state(state_dir=None):
             app_aware = v
         user_profiles = res.get("app_profiles")
     profiles = effective_profiles(builtin_profiles(), user_profiles)
-    return assess_with(profiles, scan_processes(), app_aware)
+    cache = app_identity.IdentityCache.open(directory)
+    return assess_with_cache(profiles, scan_processes(), app_aware, cache=cache)

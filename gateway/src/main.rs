@@ -6,6 +6,9 @@
 
 mod admin;
 mod app_guard;
+#[cfg(test)]
+mod app_guard_tests;
+mod app_identity;
 mod bench;
 mod cli_ask;
 mod cli_install;
