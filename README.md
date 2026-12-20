@@ -112,7 +112,7 @@ Usable for hardware detection, capacity planning, rule installation, model manag
 
 ## Branches
 
-- `main`: stable releases (CI-verified).
+- `main`: stable releases (CI-verified). Passing pushes automatically publish a source-only GitHub Release (`v<VERSION>`) with generated release notes and no binary artifacts.
 - `dev`: integration branch with upcoming changes ready for testing before promotion to `main`.
 - `feat/*`, `fix/*`, and other semantic branches: work in progress published during development so anyone can follow along or test early builds.
 
