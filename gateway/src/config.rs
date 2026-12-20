@@ -35,6 +35,19 @@ pub struct NodeConfig {
     /// rotation. None falls back to `token_env`.
     #[serde(default)]
     pub signing_key_env: Option<String>,
+    /// Free-form labels used by tag pins ("tag:<tag>" in a model pin).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Relative capacity share for weighted dispatch. 1.0 is neutral; 0 is
+    /// treated as 1.0 so a missing value never starves a node.
+    #[serde(default = "default_node_weight")]
+    pub weight: f64,
+    /// Static tie-breaker: higher priority wins when load ratios tie.
+    #[serde(default)]
+    pub priority: i32,
+    /// Disabled nodes are excluded from placement and dispatch entirely.
+    #[serde(default = "default_node_enabled")]
+    pub enabled: bool,
 }
 
 fn default_node_token_env() -> String {
@@ -43,6 +56,55 @@ fn default_node_token_env() -> String {
 
 fn default_node_timeout() -> f64 {
     900.0
+}
+
+fn default_node_weight() -> f64 {
+    1.0
+}
+
+fn default_node_enabled() -> bool {
+    true
+}
+
+/// The "discovery" block: how the coordinator learns about nodes (issue #1).
+/// mode "static" (default) uses only the "nodes" map; "file" loads a JSON
+/// array of node entries from `file`; "env" reads node entries from `env_var`.
+/// Seeds are probed for health; `refresh_s` controls background refresh.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct DiscoveryConfig {
+    /// "static" (default), "file", or "env".
+    pub mode: String,
+    /// Path to a JSON file: {"nodes": {name: NodeConfig}} or a bare array of
+    /// {name, ...} entries. Only used when mode is "file".
+    pub file: Option<String>,
+    /// Env var holding JSON in the same shapes as `file`. Only used when mode
+    /// is "env".
+    pub env_var: Option<String>,
+    /// Seed URLs probed for liveness before scheduling against them.
+    pub seeds: Vec<String>,
+    /// Background refresh interval in seconds; 0 or less disables refresh.
+    pub refresh_s: f64,
+}
+
+impl Default for DiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_discovery_mode(),
+            file: None,
+            env_var: None,
+            seeds: Vec::new(),
+            refresh_s: 0.0,
+        }
+    }
+}
+
+fn default_discovery_mode() -> String {
+    "static".to_string()
+}
+
+fn default_replica_policy() -> String {
+    "spread".to_string()
 }
 
 /// The "dashboard" block (issue #17): presentation-only settings for
@@ -93,6 +155,8 @@ pub struct Config {
     pub tensor_split: Option<Value>,
     pub default_model: Option<String>,
     pub nodes: BTreeMap<String, NodeConfig>,
+    /// Node discovery settings (issue #1); default mode "static".
+    pub discovery: DiscoveryConfig,
     /// Path the config was read from, kept for /admin/reload.
     pub source_path: Option<std::path::PathBuf>,
 }
@@ -122,6 +186,7 @@ impl Default for Config {
             tensor_split: None,
             default_model: None,
             nodes: BTreeMap::new(),
+            discovery: DiscoveryConfig::default(),
             source_path: None,
         }
     }
@@ -377,6 +442,11 @@ pub struct ModelSpec {
     /// Maximum concurrent loaded replicas for this model (default 1).
     #[serde(default = "default_max_replicas")]
     pub max_replicas: usize,
+    /// Replica placement policy when scaling out across nodes: "spread"
+    /// (default, prefer the least-loaded node), "pack" (prefer the node that
+    /// already runs a replica), "prefer_local" (local node first).
+    #[serde(default = "default_replica_policy")]
+    pub replica_policy: String,
     /// The complete raw entry, kept for change detection on reload.
     #[serde(skip)]
     pub raw: Value,
@@ -407,6 +477,7 @@ impl Default for ModelSpec {
             fail_load: false,
             pin: None,
             max_replicas: default_max_replicas(),
+            replica_policy: default_replica_policy(),
             raw: Value::Null,
         }
     }
@@ -459,6 +530,8 @@ struct RawConfig {
     default_model: Option<String>,
     #[serde(default)]
     nodes: BTreeMap<String, NodeConfig>,
+    #[serde(default)]
+    discovery: Option<DiscoveryConfig>,
 }
 
 fn default_runtime() -> String {
@@ -489,6 +562,7 @@ impl Config {
     fn from_raw(raw: RawConfig, source_path: Option<std::path::PathBuf>) -> Self {
         let gateway = raw.gateway.unwrap_or_default();
         let dashboard = raw.dashboard.unwrap_or_default();
+        let discovery = raw.discovery.unwrap_or_default();
         let slots = raw.slots.unwrap_or_default();
         let models = normalize_models(raw.models.as_ref());
         Self {
@@ -514,6 +588,7 @@ impl Config {
             tensor_split: raw.tensor_split,
             default_model: raw.default_model,
             nodes: raw.nodes,
+            discovery,
             source_path,
         }
     }

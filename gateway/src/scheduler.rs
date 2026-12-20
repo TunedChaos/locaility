@@ -152,10 +152,13 @@ fn usable_for(slot: &Slot, task: Option<&str>) -> bool {
 }
 
 /// A slot may receive a request when its node is not marked down (issue #2)
-/// and it is not explicitly excluded. Failover retries exclude the slot that
-/// just failed so the retry lands on a healthy sibling.
+/// or disabled in the config (issue #1), and it is not explicitly excluded.
+/// Failover retries exclude the slot that just failed so the retry lands on
+/// a healthy sibling.
 pub(crate) fn placeable(st: &State, slot: &Slot, exclude: &[String]) -> bool {
-    !st.down_nodes.contains(&slot.node) && !exclude.iter().any(|s| s == &slot.name)
+    !st.down_nodes.contains(&slot.node)
+        && !st.disabled_nodes.contains(&slot.node)
+        && !exclude.iter().any(|s| s == &slot.name)
 }
 
 pub(crate) struct State {
@@ -165,6 +168,14 @@ pub(crate) struct State {
     /// Nodes marked down by the health monitor or a mid-request transport
     /// failure (issue #2). No slot on a down node may receive a request.
     pub(crate) down_nodes: HashSet<String>,
+    /// Nodes explicitly disabled in the config (issue #1). Same effect as
+    /// down nodes for placement and dispatch, but user-controlled.
+    pub(crate) disabled_nodes: HashSet<String>,
+    /// Per-node routing metadata (weight, priority, tags) mirrored from the
+    /// config so ranking never re-reads it under this mutex (issue #1).
+    /// Refreshed at construction and by sync_node_meta after reload or
+    /// discovery.
+    pub(crate) node_routing: BTreeMap<String, crate::sched_nodes::NodeRouting>,
 }
 
 pub(crate) struct Inner {
@@ -203,7 +214,10 @@ fn model_mem(cfg: &Config, model: &str) -> f64 {
     cfg.models.get(model).map_or(0.0, |m| m.memory_gib)
 }
 
-fn allowed_by_pin(slot: &Slot, spec: Option<&ModelSpec>) -> bool {
+/// A slot accepts the model when no pin is set, when a pin names the slot or
+/// its node ("node:<name>"), or when a "tag:<tag>" pin matches one of the
+/// node's configured tags (issue #1).
+fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
     let Some(pin) = spec.and_then(|m| m.pin.as_ref()) else {
         return true;
     };
@@ -220,8 +234,13 @@ fn allowed_by_pin(slot: &Slot, spec: Option<&ModelSpec>) -> bool {
         return true;
     }
     let node_pin = format!("node:{}", slot.node);
-    pins.iter()
-        .any(|&p| p == slot.name || p == node_pin.as_str())
+    let node_tags = crate::sched_nodes::node_tags(cfg, &slot.node);
+    pins.iter().any(|&p| {
+        p == slot.name
+            || p == node_pin.as_str()
+            || p.strip_prefix("tag:")
+                .is_some_and(|tag| node_tags.iter().any(|t| t == tag))
+    })
 }
 
 fn fits(slot: &Slot, mem: f64) -> bool {
@@ -229,7 +248,7 @@ fn fits(slot: &Slot, mem: f64) -> bool {
 }
 
 pub(crate) fn fits_model(cfg: &Config, slot: &Slot, model: &str) -> bool {
-    fits(slot, model_mem(cfg, model)) && allowed_by_pin(slot, cfg.models.get(model))
+    fits(slot, model_mem(cfg, model)) && allowed_by_pin(cfg, slot, cfg.models.get(model))
 }
 
 pub(crate) fn ready_slot(st: &State, model: &str) -> Option<usize> {
@@ -283,8 +302,10 @@ pub(crate) fn evictable(st: &State, slot: &Slot) -> bool {
 
 /// Smallest empty fitting slot, else the least-recently-used evictable ready
 /// slot that fits. Slots claimed by another task stay off limits; a slot the
-/// task itself holds is preferred so the task keeps its claim. Slots on down
-/// nodes and explicitly excluded slots (failover) are never chosen.
+/// task itself holds is preferred so the task keeps its claim. Empty slots
+/// are chosen by the model's replica placement policy (issue #1). Slots on
+/// down or disabled nodes and explicitly excluded slots (failover) are never
+/// chosen.
 pub(crate) fn pick_slot(
     cfg: &Config,
     st: &State,
@@ -301,19 +322,24 @@ pub(crate) fn pick_slot(
         })
         .map(|(idx, _)| idx)
         .collect();
-    // Own-claimed slots sort first, then smallest memory.
-    let own_first = |a: &usize, b: &usize| -> std::cmp::Ordering {
-        let own = |i: &usize| st.slots[*i].held_by.as_deref() == task && task.is_some();
-        own(b)
-            .cmp(&own(a))
-            .then_with(|| st.slots[*a].memory_gib.total_cmp(&st.slots[*b].memory_gib))
-    };
+    // Own-claimed slots sort first, then the model's replica placement policy
+    // (issue #1): the policy key, the node's weighted load ratio, and finally
+    // smallest memory, which keeps single-node behavior identical.
+    let policy = cfg
+        .models
+        .get(model)
+        .map_or("spread", |m| m.replica_policy.as_str());
     let empty: Vec<usize> = fits_idx
         .iter()
         .copied()
         .filter(|&idx| st.slots[idx].state == SlotState::Empty)
         .collect();
-    if let Some(idx) = empty.into_iter().min_by(own_first) {
+    if let Some(idx) = empty.into_iter().min_by(|&a, &b| {
+        let own = |i: usize| st.slots[i].held_by.as_deref() == task && task.is_some();
+        own(b).cmp(&own(a)).then_with(|| {
+            crate::sched_nodes::replica_rank(st, policy, model, &st.slots[a], &st.slots[b])
+        })
+    }) {
         return Some(idx);
     }
     let candidates: Vec<usize> = fits_idx
@@ -374,10 +400,12 @@ fn deferred_by(
     })
 }
 
-/// Hand a ready slot with free capacity (picking the least-in-flight replica,
-/// preferring one this task already holds) to the head ticket. Returns the
-/// dispatch details or None. A dispatched task claims an unclaimed slot.
-/// Slots on down nodes and excluded slots (failover) are never dispatched to.
+/// Hand a ready slot with free capacity to the head ticket, preferring one
+/// this task already holds, then the least weighted-loaded node (issue #1:
+/// node in-flight total / node weight), then higher node priority, then the
+/// least in-flight slot. Returns the dispatch details or None. A dispatched
+/// task claims an unclaimed slot. Slots on down or disabled nodes and
+/// excluded slots (failover) are never dispatched to.
 fn try_dispatch(
     st: &mut State,
     model: &str,
@@ -398,10 +426,18 @@ fn try_dispatch(
                 && placeable(st, slot, exclude)
         })
         .min_by(|(_, a), (_, b)| {
-            // Own-claimed slots first, then least in flight.
+            // Own-claimed slots first, then the node's weighted load ratio,
+            // then node priority (higher wins), then least in flight. min_by
+            // keeps the first minimum, so slot order breaks remaining ties
+            // and single-node behavior stays identical to the old rule.
             let own = |s: &Slot| s.held_by.as_deref() == task && task.is_some();
             own(b)
                 .cmp(&own(a))
+                .then_with(|| {
+                    let (ra, pa) = crate::sched_nodes::dispatch_rank(st, a);
+                    let (rb, pb) = crate::sched_nodes::dispatch_rank(st, b);
+                    ra.total_cmp(&rb).then_with(|| pa.cmp(&pb))
+                })
                 .then_with(|| a.in_flight.cmp(&b.in_flight))
         })
         .map(|(idx, _)| idx)?;
@@ -441,8 +477,9 @@ struct StartLoad {
 /// Start a load for the head ticket's model when a slot is available. Returns
 /// the load to spawn; the caller spawns it after releasing the mutex. Slots
 /// claimed by another task are never chosen; the task's own claimed slot is
-/// preferred. Slots on down nodes and excluded slots (failover) are never
-/// chosen.
+/// preferred. Scale-out replicas follow the model's replica placement policy
+/// (issue #1). Slots on down or disabled nodes and excluded slots (failover)
+/// are never chosen.
 fn try_place(
     cfg: &Config,
     st: &mut State,
@@ -480,11 +517,13 @@ fn try_place(
                     && placeable(st, s, exclude)
             })
             .min_by(|(_, a), (_, b)| {
-                // Own-claimed slots first, then smallest memory.
+                // Own-claimed slots first, then the replica placement policy
+                // (issue #1): policy key, node weighted load ratio, smallest
+                // memory last so single-node behavior is unchanged.
                 let own = |s: &Slot| s.held_by.as_deref() == task && task.is_some();
-                own(b)
-                    .cmp(&own(a))
-                    .then_with(|| a.memory_gib.total_cmp(&b.memory_gib))
+                own(b).cmp(&own(a)).then_with(|| {
+                    crate::sched_nodes::replica_rank(st, spec.replica_policy.as_str(), model, a, b)
+                })
             })
             .map(|(idx, _)| idx)?
     };
@@ -552,9 +591,10 @@ impl Drop for TicketGuard {
 
 impl Scheduler {
     pub fn new(config: Arc<RwLock<Config>>, controller: Controller) -> Self {
-        let slots = {
+        let state = {
             let cfg = config.read().unwrap_or_else(|e| e.into_inner());
-            cfg.slots
+            let slots = cfg
+                .slots
                 .iter()
                 .map(|slot| Slot {
                     name: slot.name.clone(),
@@ -572,16 +612,25 @@ impl Scheduler {
                     base_url: None,
                     held_by: None,
                 })
-                .collect()
+                .collect();
+            let mut state = State {
+                slots,
+                queues: BTreeMap::new(),
+                model_in_flight: HashMap::new(),
+                down_nodes: HashSet::new(),
+                disabled_nodes: HashSet::new(),
+                node_routing: BTreeMap::new(),
+            };
+            // Mirror the node routing metadata (issue #1) so weighted
+            // dispatch, tag pins, and replica policies see the configured
+            // weights, priorities, tags, and enabled flags from the first
+            // request on.
+            crate::sched_nodes::sync_node_meta(&cfg, &mut state);
+            state
         };
         Self {
             inner: Arc::new(Inner {
-                state: Mutex::new(State {
-                    slots,
-                    queues: BTreeMap::new(),
-                    model_in_flight: HashMap::new(),
-                    down_nodes: HashSet::new(),
-                }),
+                state: Mutex::new(state),
                 notify: Notify::new(),
                 controller,
                 cfg: config,
@@ -640,9 +689,9 @@ impl Scheduler {
             let mem = cfg.model_mem(model);
             let spec = cfg.models.get(model);
             // Fit check against the configured slots, split by health: a model
-            // that fits only on down nodes (or only on excluded slots that sit
-            // on down nodes) fails fast with node_unavailable instead of
-            // queueing behind dead nodes until the timeout (issue #2).
+            // that fits only on down or disabled nodes (or only on excluded
+            // slots that sit on them) fails fast with node_unavailable instead
+            // of queueing behind dead nodes until the timeout (issues #1, #2).
             let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut any_fit = false;
             let mut fits_elsewhere = false;
@@ -664,13 +713,16 @@ impl Scheduler {
                     base_url: None,
                     held_by: None,
                 };
-                if !(slot.memory_gib >= mem && allowed_by_pin(&tmp, spec)) {
+                if !(slot.memory_gib >= mem && allowed_by_pin(&cfg, &tmp, spec)) {
                     continue;
                 }
                 any_fit = true;
                 if placeable(&st, &tmp, exclude) {
                     fits_elsewhere = true;
-                } else if st.down_nodes.contains(&tmp.node) && !down_fit_nodes.contains(&tmp.node) {
+                } else if (st.down_nodes.contains(&tmp.node)
+                    || st.disabled_nodes.contains(&tmp.node))
+                    && !down_fit_nodes.contains(&tmp.node)
+                {
                     down_fit_nodes.push(tmp.node.clone());
                 }
             }
@@ -682,7 +734,7 @@ impl Scheduler {
             }
             if !fits_elsewhere && !down_fit_nodes.is_empty() {
                 return Err(GatewayError::node_unavailable(format!(
-                    "model '{}' fits only on down node(s): {}",
+                    "model '{}' fits only on unavailable node(s): {}",
                     model,
                     down_fit_nodes.join(", ")
                 )));

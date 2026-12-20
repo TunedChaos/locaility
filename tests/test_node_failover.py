@@ -9,10 +9,12 @@ black-box coverage docs/distributed.md section 7 promises:
 2. In-process Scheduler and proxy-helper tests against a mock controller:
    down-node placement rules, the node_unavailable fast-fail, and the
    failover helper semantics (usage rows, slot cleanup, no cascade).
-3. Live-gateway HTTP tests against a fake worker backend: probe-driven
+3. Live-gateway HTTP tests against fake worker backends (probe-driven
    /admin/nodes transitions, the X-LOCAILITY-Failover header on a
    pre-header failover, mid-stream dropout reported as an SSE error
-   event, and the dashboard WebSocket nodes snapshot key.
+   event, and the dashboard WebSocket nodes snapshot key) live in
+   tests/test_node_failover_live.py, which starts a real gateway
+   subprocess.
 
 Remote-node fixtures use RFC 5737 documentation addresses (192.0.2.x);
 local test backends use 127.0.0.1.
@@ -23,10 +25,8 @@ Run with:  python3 -m unittest tests/test_node_failover.py -v
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -39,11 +39,8 @@ for _p in (str(REPO_ROOT), SRC_DIR, str(REPO_ROOT / "tests")):
         sys.path.insert(0, _p)
 
 from tests.fake_backend import FakeBackend  # noqa: E402
-from tests.test_gateway_http import free_port, http_request  # noqa: E402
 
 from locaility import gateway, live, node_health, usage_db  # noqa: E402
-
-NODE = shutil.which("node")
 
 # RFC 5737 documentation addresses: never routable, so a node url pointing
 # here always fails its health probes (a dead node fixture).
@@ -386,6 +383,24 @@ class SchedulerFailoverTests(unittest.TestCase):
         self.assertEqual(sched.slot_node("slot1"), "worker-a")
         self.assertEqual(sched.slot_node("slot2"), "local")
         self.assertEqual(sched.slot_node("missing"), "local")
+
+    def test_excluded_slot_blocked_while_inflight_queues_then_times_out(self):
+        # Issue #2: with the only fitting slot occupied and explicitly
+        # excluded (a failover retry), the request queues and times out
+        # instead of being placed on the excluded slot.
+        sched = self._make_scheduler(
+            {"m": {"memory_gib": 40.0}},
+            slot_list=[
+                {"name": "slot1", "node": "worker-a", "memory_gib": 80.0,
+                 "max_concurrency": 1},
+            ],
+        )
+        slot1, _, _ = sched.acquire("m", 1.0)  # slot1 in flight, full
+        start = time.monotonic()
+        with self.assertRaises(gateway.QueueTimeout):
+            sched.acquire("m", 0.3, exclude=["slot1"])
+        self.assertGreaterEqual(time.monotonic() - start, 0.25)
+        sched.release(slot1)
 
 
 class ProxyHelperTests(unittest.TestCase):

@@ -3,8 +3,9 @@
 //! live config, the scheduler, the controller handle, the usage database,
 //! the startup config path, and the reusable backend HTTP client.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use bytes::Bytes;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -50,6 +51,10 @@ pub struct AppState {
     /// Per-node health monitor (issue #2): probe state for configured
     /// remote nodes, shown by /admin/nodes and the dashboard snapshot.
     pub node_health: Arc<crate::node_health::NodeHealth>,
+    /// Node names that came from a discovery source rather than the static
+    /// config (issue #1). /admin/nodes labels them with source
+    /// "discovered"; the set is rebuilt by every discovery run.
+    pub discovered_nodes: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl AppState {
@@ -81,6 +86,7 @@ impl AppState {
                 Arc::new(tracker)
             },
             node_health: Arc::new(crate::node_health::NodeHealth::new()),
+            discovered_nodes: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 }

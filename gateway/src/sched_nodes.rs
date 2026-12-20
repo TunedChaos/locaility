@@ -1,0 +1,162 @@
+// gateway/src/sched_nodes.rs
+// Node routing metadata and the load-aware ranking helpers the scheduler
+// uses (issue #1: distribute load across nodes on separate machines).
+// Lives outside scheduler.rs, which is already over the line cap: the
+// inherent impl block on Scheduler and the pub(crate) State fields keep
+// visibility unchanged. Weighted dispatch ranks candidate slots by the
+// node's weighted load ratio (node in-flight total / node weight, 0 or
+// negative weights treated as 1.0), then node priority, then slot in-flight
+// count. Replica placement policies ("spread" default, "pack",
+// "prefer_local") decide which node receives a new replica when a model
+// scales out. Single-node and loopback installs keep their exact old
+// behavior: one node means every ratio and policy key ties, so the old
+// smallest-memory / least-in-flight tie-breakers decide.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashSet};
+
+use crate::config::Config;
+use crate::scheduler::{Slot, SlotState, State};
+
+/// Per-node routing metadata mirrored into the scheduler state so ranking
+/// never re-reads the config under the state mutex. Only the fields ranking
+/// needs live here (weight, priority); tags are read straight from the config
+/// by `node_tags` for pin matching.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NodeRouting {
+    pub weight: f64,
+    pub priority: i32,
+}
+
+impl NodeRouting {
+    /// Weight <= 0 falls back to 1.0 so a missing or bogus value never
+    /// starves a node of work.
+    fn effective_weight(&self) -> f64 {
+        if self.weight > 0.0 {
+            self.weight
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Build the routing map for a fresh scheduler state from the config.
+pub(crate) fn node_routing_map(cfg: &Config) -> BTreeMap<String, NodeRouting> {
+    cfg.nodes
+        .iter()
+        .map(|(name, node)| {
+            (
+                name.clone(),
+                NodeRouting {
+                    weight: node.weight,
+                    priority: node.priority,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The configured tags of one node; empty when the node is unknown or has
+/// none. Backs "tag:<tag>" pins.
+pub(crate) fn node_tags<'a>(cfg: &'a Config, node: &str) -> &'a [String] {
+    match cfg.nodes.get(node) {
+        Some(n) => n.tags.as_slice(),
+        None => &[],
+    }
+}
+
+/// Total in-flight requests on one node, and its effective weight.
+fn node_load(st: &State, node: &str) -> f64 {
+    st.slots
+        .iter()
+        .filter(|s| s.node == node)
+        .map(|s| s.in_flight as f64)
+        .sum()
+}
+
+/// Weighted load ratio of a node: total in-flight divided by weight.
+fn load_ratio(st: &State, node: &str) -> f64 {
+    let weight = st
+        .node_routing
+        .get(node)
+        .map_or(1.0, |m| m.effective_weight());
+    node_load(st, node) / weight
+}
+
+/// Refresh the node routing map and the disabled-node set from the live
+/// config. Called at construction, after /admin/reload, and after discovery
+/// so weight, priority, tags, and enabled changes take effect without a
+/// restart.
+pub(crate) fn sync_node_meta(cfg: &Config, st: &mut State) {
+    st.node_routing = node_routing_map(cfg);
+    st.disabled_nodes = cfg
+        .nodes
+        .iter()
+        .filter(|(_, node)| !node.enabled)
+        .map(|(name, _)| name.clone())
+        .collect::<HashSet<String>>();
+}
+
+/// Dispatch rank of one candidate slot (issue #1): lower sorts first. The
+/// node's weighted load ratio comes first, then the node priority negated so
+/// higher priority wins ties. Slot in-flight count and slot order stay as
+/// the later tie-breakers in try_dispatch, which keeps single-node behavior
+/// identical to the old least-in-flight rule.
+pub(crate) fn dispatch_rank(st: &State, slot: &Slot) -> (f64, i32) {
+    let priority = st.node_routing.get(&slot.node).map_or(0, |m| m.priority);
+    (load_ratio(st, &slot.node), -priority)
+}
+
+/// True when the node already runs a replica of the model (a Ready or
+/// Loading slot carrying it).
+fn node_has_replica(st: &State, model: &str, node: &str) -> bool {
+    st.slots.iter().any(|s| {
+        s.node == node
+            && s.model.as_deref() == Some(model)
+            && (s.state == SlotState::Ready || s.state == SlotState::Loading)
+    })
+}
+
+/// Replica placement comparator (issue #1): lower sorts first. Own-claimed
+/// slots stay first; the callers apply that before this. `policy` is the
+/// model's replica_policy:
+/// - "spread" (default): prefer nodes without an existing replica, then the
+///   least loaded node.
+/// - "pack": prefer the node that already runs a replica, then the least
+///   loaded node.
+/// - "prefer_local": prefer the local node, then the least loaded node.
+///
+/// Unknown policy strings fall back to spread. Memory size is the final
+/// tie-breaker so single-node installs keep the old smallest-memory choice.
+pub(crate) fn replica_rank(st: &State, policy: &str, model: &str, a: &Slot, b: &Slot) -> Ordering {
+    let has_replica = |node: &str| node_has_replica(st, model, node);
+    let key = match policy {
+        "pack" => (has_replica(&a.node), has_replica(&b.node)),
+        "prefer_local" => (a.node == "local", b.node == "local"),
+        _ => (!has_replica(&a.node), !has_replica(&b.node)),
+    };
+    key.1
+        .cmp(&key.0)
+        .then_with(|| load_ratio(st, &a.node).total_cmp(&load_ratio(st, &b.node)))
+        .then_with(|| a.memory_gib.total_cmp(&b.memory_gib))
+}
+
+/// Scheduler methods for node routing (issue #1). Inherent impl block: the
+/// fields involved are pub(crate), same crate.
+impl crate::scheduler::Scheduler {
+    /// Refresh node routing metadata and the disabled-node set from the live
+    /// config so routing changes take effect without a restart, then wake
+    /// waiters so queued requests re-rank immediately.
+    pub fn sync_node_meta(&self) {
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        sync_node_meta(&cfg, &mut st);
+        drop(st);
+        drop(cfg);
+        self.inner.notify.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+#[path = "sched_nodes_tests.rs"]
+mod tests;

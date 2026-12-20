@@ -203,13 +203,64 @@ pub async fn slots(State(state): State<AppState>, headers: HeaderMap) -> Respons
 }
 
 /// GET /admin/nodes: health state of every configured remote node (issue
-/// #2). Same admin auth as /admin/slots.
+/// #2) plus the routing metadata (tags, weight, priority, enabled) and the
+/// discovery source label ("static" or "discovered") from issue #1. Same
+/// admin auth as /admin/slots.
 pub async fn nodes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     require_admin!(state, headers);
-    json_response(
-        StatusCode::OK,
-        &json!({"nodes": state.node_health.snapshot(&state.scheduler.health_slot_pairs())}),
-    )
+    let mut entries = state
+        .node_health
+        .snapshot(&state.scheduler.health_slot_pairs());
+    let discovered = crate::node_discovery::discovered_names(&state);
+    let nodes = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .nodes
+        .clone();
+    for entry in &mut entries {
+        let name = entry["name"].as_str().unwrap_or_default().to_string();
+        entry["source"] = json!(if discovered.contains(name.as_str()) {
+            "discovered"
+        } else {
+            "static"
+        });
+        if let Some(node) = nodes.get(name.as_str()) {
+            entry["tags"] = json!(node.tags);
+            entry["weight"] = json!(node.weight);
+            entry["priority"] = json!(node.priority);
+            entry["enabled"] = json!(node.enabled);
+        }
+    }
+    json_response(StatusCode::OK, &json!({"nodes": entries}))
+}
+
+/// POST /admin/nodes/discover: run a discovery pass now (issue #1): merge
+/// nodes from the configured source into the live config, refresh the
+/// scheduler's routing metadata and the health monitor, then probe the
+/// configured seeds so the response carries current liveness. Same admin
+/// auth as /admin/nodes. Discovery failures are 400s; a broken source never
+/// takes the gateway down.
+pub async fn nodes_discover(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    require_admin!(state, headers);
+    match crate::node_discovery::discover_into(&state) {
+        Ok(outcome) => {
+            let probes = crate::node_discovery::probe_seeds(&state).await;
+            json_response(
+                StatusCode::OK,
+                &json!({
+                    "discovery": outcome.to_json(),
+                    "seeds": probes.iter().map(|p| json!({
+                        "seed": p.seed,
+                        "node": p.node,
+                        "ok": p.ok,
+                        "error": p.error,
+                    })).collect::<Vec<_>>(),
+                }),
+            )
+        }
+        Err(e) => GatewayError::invalid_request(e).into_response(),
+    }
 }
 
 /// GET /admin/resources: the reserve preset, the resolved reserves, and the
@@ -527,6 +578,7 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
         cfg.threads = new.threads;
         cfg.load_timeout = new.load_timeout;
         cfg.nodes = new.nodes;
+        cfg.discovery = new.discovery;
         cfg.gateway.queue_timeout_s = new.gateway.queue_timeout_s;
         cfg.gateway.max_queue = new.gateway.max_queue;
         cfg.gateway.load_timeout_s = new.gateway.load_timeout_s;
@@ -556,6 +608,24 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
         .nodes
         .clone();
     state.node_health.sync_config(&nodes);
+    // Issue #1: the reload may have changed the discovery settings. When the
+    // new mode is not "static", re-run discovery (merges nodes, refreshes the
+    // scheduler's routing metadata, re-syncs the health monitor); otherwise
+    // just refresh the mirrored node routing from the copied config.
+    let discovery_mode = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .discovery
+        .mode
+        .clone();
+    if discovery_mode != "static" {
+        if let Err(e) = crate::node_discovery::discover_into(&state) {
+            eprintln!("locaility-gateway: post-reload discovery failed: {e}");
+        }
+    } else {
+        state.scheduler.sync_node_meta();
+    }
     state.controller.reset().await;
     state.scheduler.wake();
     json_response(StatusCode::OK, &result)

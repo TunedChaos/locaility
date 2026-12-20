@@ -274,6 +274,12 @@ class SchedulerFailover:
     the methods follow the same rules as the Scheduler impl block in
     gateway/src/node_health.rs."""
 
+    #: Nodes disabled in config ("enabled": false, issue #1): like down
+    #: nodes, their slots never receive new work. Class default so the mixin
+    #: works even when the owner has not initialized it; gateway.Scheduler
+    #: replaces it with a per-instance set via sync_node_meta().
+    disabled_nodes = frozenset()
+
     # -- health-driven state (issue #2) -------------------------------------
 
     def slot_node(self, slot_name: str) -> str:
@@ -336,20 +342,22 @@ class SchedulerFailover:
     # -- placement helpers (issue #2) ----------------------------------------
 
     def _placeable(self, slot: Dict[str, Any], exclude) -> bool:
-        """True when a slot may receive new work (issue #2): it is not on a
-        down node and it is not explicitly excluded. Failover retries
-        exclude the slot that just failed on top of its node being marked
-        down."""
+        """True when a slot may receive new work (issues #1 and #2): it is
+        not on a down node, not on a disabled node ("enabled": false), and
+        not explicitly excluded. Failover retries exclude the slot that just
+        failed on top of its node being marked down."""
         return (
             slot["node"] not in self.down_nodes
+            and slot["node"] not in self.disabled_nodes
             and slot["name"] not in set(exclude or ())
         )
 
     def _fits_anywhere(self, model: str, exclude=()) -> Tuple[bool, List[str]]:
-        """(any_fit, down_fit_nodes) for the fit pre-check in acquire(): a
-        model that fits only on down nodes (or only on excluded slots that
-        sit on down nodes) fails fast with node_unavailable instead of
-        queueing behind dead nodes until the timeout (issue #2)."""
+        """(any_fit, unavailable_fit_nodes) for the fit pre-check in
+        acquire(): a model that fits only on down or disabled nodes (or only
+        on excluded slots that sit on such nodes) fails fast with
+        node_unavailable instead of queueing behind dead nodes until the
+        timeout (issues #1 and #2)."""
         any_fit = False
         fits_elsewhere = False
         down_fit_nodes: List[str] = []
@@ -360,7 +368,7 @@ class SchedulerFailover:
             if self._placeable(slot, exclude):
                 fits_elsewhere = True
             elif (
-                slot["node"] in self.down_nodes
+                (slot["node"] in self.down_nodes or slot["node"] in self.disabled_nodes)
                 and slot["node"] not in down_fit_nodes
             ):
                 down_fit_nodes.append(slot["node"])

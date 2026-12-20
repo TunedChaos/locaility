@@ -304,10 +304,17 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
                                        struct.pack("ii", 1, 0))
-            self.connection.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         self.close_connection = True
+        # Close the connection so the linger-0 timeout emits a TCP RST.
+        # shutdown() is deliberately not used: it sends a clean FIN, which
+        # the peer reads as EOF instead of a dropout. The handler teardown
+        # flushes wfile before closing it, so wfile/rfile are left open here.
+        try:
+            self.connection.close()
+        except OSError:
+            pass
 
     def _sse_event(self, obj):
         self.wfile.write(b"data: " + json.dumps(obj).encode("utf-8") + b"\n\n")

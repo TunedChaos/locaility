@@ -34,12 +34,13 @@ When one machine has 2, 3, 4, or 8 GPUs (homogeneous or mixed):
 
 Both the Python reference gateway (`src/locaility/gateway.py`) and the Rust production gateway (`gateway/src/scheduler.rs`) now share these rules:
 
-- **Pinning (`models.<name>.pin`)**: accepts either a single slot name (`"slot1"`) or a list (`["slot1", "slot2"]`). Entries prefixed with `node:` (for example `"node:workstation"`) match any slot whose `node` equals that name.
-- **Least-in-flight dispatch**: when a model is `ready` in multiple slots with free concurrency (`in_flight < max_concurrency`), the scheduler picks the ready slot with the lowest `in_flight` count (ties broken by slot order), spreading concurrent requests evenly across GPUs/nodes.
+- **Pinning (`models.<name>.pin`)**: accepts either a single slot name (`"slot1"`) or a list (`["slot1", "slot2"]`). Entries prefixed with `node:` (for example `"node:workstation"`) match any slot whose `node` equals that name, and `tag:` entries (for example `"tag:fast"`) match any slot whose node carries that tag in its `nodes.<name>.tags` list. List entries are OR-ed: a slot accepts the model when any pin matches.
+- **Weighted least-load dispatch**: when a model is `ready` in multiple slots with free concurrency (`in_flight < max_concurrency`), the scheduler ranks candidates by weighted load ratio: `slot in_flight / (max_concurrency * node weight)`, where weight comes from `nodes.<name>.weight` (0 or negative weights treated as 1.0, unknown nodes get the neutral 1.0). Ties break by node `priority` (higher wins), then raw slot `in_flight`, then slot order. A single node makes every ratio tie, so single-machine behavior stays identical to the old least-in-flight rule.
 - **Opt-in replica scale-out (`models.<name>.max_replicas`, default `1`)**:
   - Default `1` preserves single-instance behavior: a loaded model serves from one slot and does not consume additional slots.
   - When `max_replicas > 1`, if all currently ready slots for that model are saturated (`in_flight >= max_concurrency`) and an **empty** fitting slot is available, the scheduler loads an additional replica into that empty slot (up to `max_replicas`).
   - Scale-out never evicts another model's warm slot; it only expands into idle/empty capacity.
+  - **Replica placement policy (`models.<name>.replica_policy`, default `"spread"`)** decides which node receives a new replica: `"spread"` prefers nodes without an existing replica of the model, then the least loaded node; `"pack"` prefers the node that already runs one (keeps replicas concentrated); `"prefer_local"` prefers the `local` node first, then the least loaded. Unknown policy strings fall back to `"spread"`. Node load is measured as total in-flight divided by weight.
 
 ## 4. Networked Multi-Node Setup (Mode A)
 
@@ -141,6 +142,114 @@ Authentication failures return a clear JSON error (`{"error": {"message": "...",
 
 1. Remove the node's entry from `nodes` on the coordinator (and any slot that references it), then reload.
 2. On the worker, clear or rotate its token and restart, or simply stop `locaility-node`. Any coordinator still presenting the old token gets a `401` with `invalid bearer token` logged to the worker's stderr.
+
+### Step C (optional): let discovery find the nodes for you
+
+Hard-coding machine names in `config.json` works, but for larger pools it is easier to keep the node list in a separate source the coordinator reads at startup, on demand, or on a refresh interval. Both gateways (Rust default and Python backup) implement identical behavior in `gateway/src/node_discovery.rs` and `src/locaility/node_discovery.py`.
+
+Add a `discovery` block to the coordinator's `config.json`:
+
+```json
+{
+  "discovery": {
+    "mode": "file",
+    "file": "/etc/locaility/nodes.json",
+    "seeds": ["worker-a", "worker-b"],
+    "refresh_s": 60
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `discovery.mode` | `"static"` | `"static"` (no discovery; the `nodes` map is used as-is), `"file"` (JSON file), or `"env"` (JSON in an environment variable) |
+| `discovery.file` | unset | Path to the discovery JSON file (required when `mode` is `"file"`) |
+| `discovery.env_var` | unset | Environment variable holding the discovery JSON (required when `mode` is `"env"`) |
+| `discovery.seeds` | `[]` | Node names or URLs probed for liveness at startup and on every `POST /admin/nodes/discover` |
+| `discovery.refresh_s` | `0` | Seconds between background re-merge passes; `0` disables the refresh loop (a 0.25s floor is applied when set) |
+
+The file (or env var value) accepts either shape:
+
+```json
+{
+  "nodes": {
+    "worker-a": { "url": "http://198.51.100.20:18770", "tags": ["fast"], "weight": 3.0, "priority": 5 },
+    "worker-b": { "url": "http://198.51.100.11:18770" }
+  }
+}
+```
+
+or a bare array of `{name, ...}` entries:
+
+```json
+[
+  { "name": "worker-a", "url": "http://198.51.100.20:18770", "tags": ["fast"], "weight": 3.0 },
+  { "name": "worker-b", "url": "http://198.51.100.11:18770" }
+]
+```
+
+Merge rules:
+
+- Discovered nodes merge into the live config's `nodes` map, so the scheduler, health monitor, and controller see them without further plumbing.
+- **Static config wins on name collision**: a node already present under `nodes` keeps its entry (url, token, transport settings) and the discovered entry is dropped, reported as `overridden`. Only genuinely new names are reported as `added`.
+- Malformed entries are rejected with a clear error naming the node; a broken source never takes the gateway down (startup and refresh log the error and keep serving the static config; `POST /admin/nodes/discover` answers `400`).
+- `discovery.mode` left at `"static"` (the default) is a complete no-op, so single-machine installs are untouched.
+
+### Step D (optional): tune routing with node fields
+
+Every `nodes.<name>` entry (static or discovered) accepts these routing fields on top of the transport fields in the node authentication section:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `url` | required | Coordinator-reachable base URL of the worker (`http` on a non-loopback host needs `allow_plaintext: true`; see section 6) |
+| `token_env` | `"LOCAILITY_NODE_TOKEN"` | Environment variable holding the bearer token (comma-separated list allowed for rotation) |
+| `timeout_s` | `900` | Per-request timeout in seconds for load/unload and inference proxying |
+| `tags` | `[]` | Tags used by `"tag:<tag>"` model pins |
+| `weight` | `1.0` | Share of dispatch load; higher weight receives more concurrent requests (0 or negative falls back to 1.0) |
+| `priority` | `0` | Tie-breaker: higher priority wins when weighted load ratios are equal |
+| `enabled` | `true` | `false` removes the node from placement and dispatch entirely (existing warm slots keep serving until unloaded) |
+| `node_id` | unset | Optional worker identity echoed back and verified (see node authentication) |
+| `allow_plaintext` | `false` | Opt-in for plain http on a non-loopback URL |
+| `ca_cert` | unset | Custom CA bundle path for self-signed or internal-CA https URLs |
+| `signing_key_env` | unset | Environment variable holding the HMAC request-signing key(s) |
+
+Weights and priorities take effect on `/admin/reload` and after discovery without a restart. `enabled: false` is the drain switch: the node stops receiving new placements, a model that fits only on disabled or down nodes fails fast with `503` / `node_unavailable`, and re-enabling the node restores placement after a reload.
+
+### Admin endpoints for discovery and routing
+
+- **`POST /admin/nodes/discover`** (same admin auth as `/admin/nodes`): runs one discovery pass now (merge the source, refresh routing metadata and the health monitor), then probes the configured `seeds` for liveness. Responds `200` with:
+
+  ```json
+  {
+    "discovery": { "mode": "file", "added": ["worker-c"], "overridden": [], "total_nodes": 3 },
+    "seeds": [ { "seed": "worker-a", "node": "worker-a", "ok": true, "error": null } ]
+  }
+  ```
+
+  A broken source answers `400` with the parse error; the gateway keeps serving. Seed results feed the same failure thresholds as the background health loop (`gateway.node_failure_threshold`), so a probed-dead node is marked down immediately.
+
+- **`GET /admin/nodes`** (enriched): every configured remote node's health snapshot (state, failure count, last error, timestamps, slots) plus `source` (`"static"` or `"discovered"`), `tags`, `weight`, `priority`, and `enabled` with config defaults for missing fields.
+
+### Second-machine worker checklist
+
+End-to-end, adding one more machine to the pool:
+
+1. **Worker machine**: generate a token (`openssl rand -hex 32`), write it to a `0600` environment file, and start the agent with a reachable bind address:
+   ```sh
+   locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20 \
+     --signing-key-env LOCAILITY_NODE_SIGNING_KEY
+   ```
+2. **Network path**: prefer Tailscale or WireGuard (encrypted, no firewall holes). On a raw LAN, open the worker port in the host firewall only for the coordinator's address (for example `ufw allow from 198.51.100.10 to any port 18770`), and never expose the worker port to the whole internet.
+3. **Transport**: either bearer + HMAC signing (keys in env vars only, rotation via comma-separated lists), or TLS with `ca_cert` for internal-CA certificates, or plain http with `"allow_plaintext": true` on a trusted link only (section 6 has the hardened example).
+4. **Coordinator**: add the node to `nodes` (or to the discovery source), export the same `LOCAILITY_NODE_TOKEN` (and signing key variable), and point a slot at it with `"node": "worker-a"`.
+5. **Verify**: `POST /admin/nodes/discover` (if discovery is on) or `/admin/reload`, confirm the node shows `state: healthy` in `GET /admin/nodes`, then load a model into the slot and check `X-LOCAILITY-Slot` on a test request.
+6. **Spread load**: set `weight`/`priority` for uneven hardware, `tags` plus `"pin": ["tag:<tag>"]` for capability routing, `replica_policy` on multi-replica models, and `enabled: false` to drain a node before maintenance.
+
+### Backward compatibility and migration
+
+- Nothing changes for single-machine or loopback installs: `discovery.mode` defaults to `"static"`, every node field has a default, weights of 1.0 and priority 0 make dispatch fall back to the old least-in-flight order, and `replica_policy: "spread"` keeps the old placement choice on one node.
+- Migrating an existing static `nodes` map to discovery is incremental: move entries into the discovery file one at a time; static entries keep winning on collision until you remove them from `config.json`.
+- The enriched `/admin/nodes` fields and the discovery endpoints are additive; existing dashboard and CLI consumers keep working.
 
 ## 5. Mode B Config Hooks (Cross-Node Sharding)
 
@@ -272,7 +381,7 @@ The failed attempt is recorded in the usage log with the failure outcome and the
 
 ### Observability
 
-- `GET /admin/nodes` (same admin auth as `/admin/slots`) returns the health state of every configured remote node: name, url, state (`healthy` or `down`), consecutive failure count, last error, last success and check timestamps, and the slots that live on each node.
+- `GET /admin/nodes` (same admin auth as `/admin/slots`) returns the health state of every configured remote node: name, url, state (`healthy` or `down`), consecutive failure count, last error, last success and check timestamps, the slots that live on each node, plus the routing metadata and discovery source label (`source`, `tags`, `weight`, `priority`, `enabled`; see section 4).
 - The dashboard has a Nodes card that updates live (with a polling fallback). A single-machine install with no remote nodes shows one muted "no remote nodes configured" line instead of a table.
 - The dashboard WebSocket snapshot carries a `nodes` key next to `slots`, `queue`, and `usage`.
 
@@ -283,7 +392,7 @@ The failed attempt is recorded in the usage log with the failure outcome and the
 Run everything without GPUs or multiple machines:
 
 ```sh
-python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py tests/test_node_transport.py tests/test_node_failover.py -v
+python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py tests/test_node_transport.py tests/test_node_failover.py tests/test_node_failover_live.py tests/test_distributed_routing.py tests/test_distributed_scheduling.py tests/test_distributed_routing_live.py -v
 cargo test --manifest-path gateway/Cargo.toml --lib
 cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 ```
@@ -299,7 +408,9 @@ cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
 
 `tests/test_node_transport.py` covers transport security (issue #5): SHA-256/HMAC test vectors (RFC 4231), the canonical request format, nonce generation, sign/verify round trips, tampered-body/wrong-key/stale-timestamp/replay rejection, signing-key rotation, the replay cache bounds, node URL transport validation, `default_require_signed` defaults, `normalize_nodes` transport fields, and a live local worker that accepts signed coordinator requests (including the real `NodeClient`), rejects unsigned and tampered ones with 401, and keeps `/health` unauthenticated. The Rust equivalents live in `gateway/src/node_transport.rs` and share the same vectors for parity.
 
-`tests/test_node_failover.py` covers node health and mid-request failover (issue #2) against a live local gateway and fake workers: probe threshold down and recovery, the `node_unavailable` fast-fail when a model only fits on a down node, pre-header failover to a healthy sibling with the `X-LOCAILITY-Failover` header, mid-stream dropout reported as an SSE error event, and the `/admin/nodes` plus dashboard WebSocket snapshot transitions. The Rust equivalents live in `gateway/src/node_health.rs`, `gateway/src/node_failover.rs`, and `gateway/src/node_health_tests.rs`.
+`tests/test_node_failover.py` covers node health and mid-request failover (issue #2) in-process: probe threshold down and recovery, down-node placement and exclude rules, the `node_unavailable` fast-fail, and the proxy failover helpers (usage rows, slot cleanup, no cascade). `tests/test_node_failover_live.py` covers the same behaviors against a live local gateway and fake workers: probe-driven down and recovery on `/admin/nodes`, the `node_unavailable` fast-fail when a model only fits on a down node, pre-header failover to a healthy sibling with the `X-LOCAILITY-Failover` header, mid-stream dropout reported as an SSE error event, and the `/admin/nodes` plus dashboard WebSocket snapshot transitions. The Rust equivalents live in `gateway/src/node_health.rs`, `gateway/src/node_failover.rs`, and `gateway/src/node_health_tests.rs`.
+
+`tests/test_distributed_routing.py` covers node discovery and routing metadata (issue #1, Python parity of Pass A) in-process: both discovery document shapes, file and env sources, static-wins collision merging, the enriched `/admin/nodes` helper fields, seed probing (healthy, dead, and unmatched seeds), startup discovery, and the background refresh loop. `tests/test_distributed_scheduling.py` covers the scheduler side through `acquire()`: weighted dispatch prefers higher-weight nodes on equal in-flight load, tie-breaks by raw in-flight then priority then slot order, `enabled: false` nodes are excluded from placement and dispatch, `"tag:<tag>"` pin matching (OR semantics with slot and `node:` pins), and `replica_policy` spread/pack/prefer_local placement choices. `tests/test_distributed_routing_live.py` runs the same discovery flow against a real gateway subprocess: startup discovery merges and probes seeds before the first request, `POST /admin/nodes/discover` reports overridden-not-added names with seed results, and static entries keep their url and weight while winning collisions. Shared fixtures live in `tests/distributed_support.py` (not collected by `unittest discover`). The Rust equivalents live in `gateway/src/node_discovery.rs`, `gateway/src/node_discovery_tests.rs`, `gateway/src/sched_nodes.rs`, and `gateway/src/sched_nodes_tests.rs`.
 
 And on a host without `HTTP_PROXY` intercepting `127.0.0.1`, run the black-box HTTP conformance suite against both gateways:
 

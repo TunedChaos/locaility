@@ -213,3 +213,98 @@ fn node_health_keys_default_and_parse() {
     assert_eq!(cfg.gateway.node_health_timeout_s, 1.5);
     assert_eq!(cfg.gateway.node_failure_threshold, 3);
 }
+
+#[test]
+fn node_routing_fields_default_and_parse() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-node-routing");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    // Defaults: neutral weight, zero priority, enabled, no tags.
+    fs::write(
+        &path,
+        r#"{"nodes": {"w1": {"url": "http://192.0.2.10:8080"}}}"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    let node = &cfg.nodes["w1"];
+    assert!(node.tags.is_empty());
+    assert_eq!(node.weight, 1.0);
+    assert_eq!(node.priority, 0);
+    assert!(node.enabled);
+    // Explicit values parse.
+    fs::write(
+        &path,
+        r#"{
+            "nodes": {
+                "w1": {"url": "http://192.0.2.10:8080", "tags": ["gpu", "fast"], "weight": 2.5, "priority": 5, "enabled": false}
+            }
+        }"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    let node = &cfg.nodes["w1"];
+    assert_eq!(node.tags, vec!["gpu".to_string(), "fast".to_string()]);
+    assert_eq!(node.weight, 2.5);
+    assert_eq!(node.priority, 5);
+    assert!(!node.enabled);
+}
+
+#[test]
+fn discovery_defaults_and_parse() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-discovery");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    // Defaults: static mode, no source, no seeds, no refresh.
+    fs::write(&path, r#"{"gateway": {"port": 1}}"#).unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.discovery.mode, "static");
+    assert_eq!(cfg.discovery.file, None);
+    assert_eq!(cfg.discovery.env_var, None);
+    assert!(cfg.discovery.seeds.is_empty());
+    assert_eq!(cfg.discovery.refresh_s, 0.0);
+    // Explicit values parse.
+    fs::write(
+        &path,
+        r#"{
+            "discovery": {
+                "mode": "file",
+                "file": "/etc/locaility/nodes.json",
+                "seeds": ["192.0.2.10:8080", "worker-b"],
+                "refresh_s": 60.0
+            }
+        }"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.discovery.mode, "file");
+    assert_eq!(
+        cfg.discovery.file.as_deref(),
+        Some("/etc/locaility/nodes.json")
+    );
+    assert_eq!(cfg.discovery.env_var, None);
+    assert_eq!(
+        cfg.discovery.seeds,
+        vec!["192.0.2.10:8080".to_string(), "worker-b".to_string()]
+    );
+    assert_eq!(cfg.discovery.refresh_s, 60.0);
+}
+
+#[test]
+fn replica_policy_defaults_and_parse() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-replica-policy");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(&path, r#"{"models": {"m1": {"memory_gib": 8}}}"#).unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.models["m1"].replica_policy, "spread");
+    fs::write(
+        &path,
+        r#"{"models": {"m1": {"memory_gib": 8, "replica_policy": "pack"}}}"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.models["m1"].replica_policy, "pack");
+}
