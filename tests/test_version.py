@@ -1,3 +1,4 @@
+# tests/test_version.py
 """Version file, version commands, update behavior, and the daily update check."""
 import json
 import os
@@ -140,6 +141,87 @@ class VersionCommandTest(StateMixin, unittest.TestCase):
         self.assertEqual(code, 0)
         code, out = self.cli("rules", "check", "--platform", "agents-md", "--project", proj)
         self.assertEqual(code, 0, out)
+
+
+class CheckVersionScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="locaility-check-version-")
+        self.env = dict(os.environ, LOCAILITY_ROOT=self.tmp)
+        os.makedirs(os.path.join(self.tmp, "scripts"), exist_ok=True)
+        shutil.copy2(os.path.join(ROOT, "scripts", "bump-version"),
+                     os.path.join(self.tmp, "scripts", "bump-version"))
+        subprocess.run(["git", "init", self.tmp], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.tmp, "config", "user.email", "test@example.com"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.tmp, "config", "user.name", "Test User"], check=True, capture_output=True)
+        self._write_files("0.1.0")
+        subprocess.run(["git", "-C", self.tmp, "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-m", "init (0.1.0)"], check=True, capture_output=True)
+        self.init_sha = subprocess.check_output(
+            ["git", "-C", self.tmp, "rev-parse", "HEAD"], text=True
+        ).strip()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_files(self, ver):
+        os.makedirs(os.path.join(self.tmp, "gateway"), exist_ok=True)
+        os.makedirs(os.path.join(self.tmp, "src", "locaility"), exist_ok=True)
+        with open(os.path.join(self.tmp, "VERSION"), "w", encoding="utf-8") as f:
+            f.write(ver + "\n")
+        with open(os.path.join(self.tmp, "gateway", "Cargo.toml"), "w", encoding="utf-8") as f:
+            f.write(f'[package]\nname = "locaility-gateway"\nversion = "{ver}"\n')
+        with open(os.path.join(self.tmp, "gateway", "Cargo.lock"), "w", encoding="utf-8") as f:
+            f.write(f'[[package]]\nname = "locaility-gateway"\nversion = "{ver}"\n')
+        with open(os.path.join(self.tmp, "src", "locaility", "gateway.py"), "w", encoding="utf-8") as f:
+            f.write(f'VERSION = "{ver}"\n')
+
+    def run_check(self, *args):
+        script = os.path.join(ROOT, "scripts", "check-version")
+        return subprocess.run([sys.executable, script] + list(args),
+                              capture_output=True, text=True, env=self.env)
+
+    def test_check_version_fails_when_not_increased(self):
+        rc = self.run_check("HEAD")
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn("was not increased since HEAD", rc.stdout)
+
+    def test_check_version_increased(self):
+        self._write_files("0.1.1")
+        rc = self.run_check("HEAD")
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        self.assertIn("version increased: 0.1.0 -> 0.1.1", rc.stdout)
+
+    def test_check_version_each_commit_permits_intermediate_wip(self):
+        with open(os.path.join(self.tmp, "wip.txt"), "w") as f:
+            f.write("wip\n")
+        subprocess.run(["git", "-C", self.tmp, "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-m", "wip commit"], check=True, capture_output=True)
+
+        self._write_files("0.1.1")
+        subprocess.run(["git", "-C", self.tmp, "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-m", "bump to 0.1.1"], check=True, capture_output=True)
+
+        rc = self.run_check("--each-commit", self.init_sha)
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        self.assertIn("version increased: 0.1.0 -> 0.1.1", rc.stdout)
+
+    def test_check_version_each_commit_fails_when_lowered(self):
+        self._write_files("0.2.0")
+        subprocess.run(["git", "-C", self.tmp, "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-m", "bump 0.2.0"], check=True, capture_output=True)
+
+        self._write_files("0.1.0")
+        subprocess.run(["git", "-C", self.tmp, "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", self.tmp, "commit", "-m", "lower to 0.1.0"], check=True, capture_output=True)
+
+        rc = self.run_check("--each-commit", self.init_sha)
+        self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
+        self.assertIn("lowered VERSION", rc.stdout)
+
+    def test_check_version_skips_when_base_not_found(self):
+        rc = self.run_check("nonexistent-rev-000000")
+        self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+        self.assertIn("not found; skipping the increase check", rc.stdout)
 
 
 if __name__ == "__main__":

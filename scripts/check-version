@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
+# scripts/check-version
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Fail unless VERSION is in sync and increased on every commit since BASE.
+"""Fail unless VERSION is in sync and increased since BASE.
 
   scripts/check-version [BASE]
 
-BASE defaults to HEAD~1. CI passes the previous commit on main (push) or the
-pull request base. For a multi-commit push, every first-parent commit in
-BASE..HEAD must increase VERSION strictly above every parent that has a
-VERSION file. If BASE has no VERSION file yet, any valid VERSION passes.
+BASE defaults to HEAD~1. CI passes the previous commit on main or dev (push) or the
+pull request base. For a multi-commit push, no commit in BASE..HEAD may lower
+VERSION below its parent(s), and the final commit at HEAD must strictly increase
+VERSION above BASE. If BASE has no VERSION file yet, any valid VERSION passes.
 Read-only: it never writes files.
 """
 import os
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.environ.get("LOCAILITY_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def git(*args):
@@ -86,15 +87,8 @@ def main(argv):
             pver, praw = version_at(parent)
             if pver is None:
                 continue
-            if cur <= pver:
-                # A merge commit may carry the higher parent version unchanged, as long
-                # as it never lowers VERSION and never takes a version from outside its
-                # parents. Normal commits must still bump.
-                if len(parents) > 1 and cur == pver and cur >= max(
-                    v for v in (version_at(x)[0] for x in parents) if v is not None
-                ):
-                    continue
-                print("commit %s kept VERSION %s (parent %s was %s); bump VERSION on every commit"
+            if cur < pver:
+                print("commit %s lowered VERSION %s (parent %s was %s)"
                       % (sha[:7], cur_raw, parent[:7], praw))
                 return 1
 
