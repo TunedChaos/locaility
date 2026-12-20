@@ -205,14 +205,17 @@ def _extract_exec_command(value: str) -> Optional[str]:
     except ValueError:
         tokens = value.split()
     for token in tokens:
-        if not token or token.startswith("%") or token.startswith("-"):
+        if not token:
             continue
-        base = _base_name(token).lower()
+        cleaned = token.strip('"\'')
+        if not cleaned or cleaned.startswith("%") or cleaned.startswith("-"):
+            continue
+        base = _base_name(cleaned).lower()
         if base in SHELL_WRAPPERS:
             continue
-        if "=" in _base_name(token):
+        if "=" in _base_name(cleaned):
             continue
-        return token
+        return cleaned
     return None
 
 

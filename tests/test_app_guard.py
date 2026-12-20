@@ -507,6 +507,16 @@ class AppIdentityTests(unittest.TestCase):
     def test_extract_exec_command_skips_env_and_keeps_quoted_paths(self):
         cmd = app_identity._extract_exec_command('env FOO=bar "/usr/bin/my app" --flag')
         self.assertEqual(cmd, "/usr/bin/my app")
+        # Ensure stripping quotes works on both POSIX and NT mode (shlex.split posix=False)
+        orig_os_name = os.name
+        try:
+            os.name = "nt"
+            nt_cmd = app_identity._extract_exec_command('env FOO=bar "/usr/bin/my app" --flag')
+            self.assertEqual(nt_cmd, "/usr/bin/my app")
+            win_cmd = app_identity._extract_exec_command(r'env FOO=bar "C:\Program Files\my app.exe" --flag')
+            self.assertEqual(win_cmd, r"C:\Program Files\my app.exe")
+        finally:
+            os.name = orig_os_name
 
     def test_default_desktop_dirs_split_on_os_pathsep(self):
         share_dir = os.path.join(self._tmp, "share")
