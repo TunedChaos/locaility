@@ -1,4 +1,5 @@
 // tests/ws_client.mjs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
 
 // Minimal WebSocket test client for the dashboard socket (Node 22+ global WebSocket).
@@ -23,11 +24,6 @@ process.stdin.on("data", (data) => {
     clearTimeout(timer);
     done(0);
   }
-});
-process.stdin.on("end", () => {
-  try { ws.close(); } catch {}
-  clearTimeout(timer);
-  done(0);
 });
 
 ws.onopen = () => { if (token) ws.send(JSON.stringify({ token })); };
