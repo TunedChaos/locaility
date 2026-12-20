@@ -24,11 +24,6 @@ process.stdin.on("data", (data) => {
     done(0);
   }
 });
-process.stdin.on("end", () => {
-  try { ws.close(); } catch {}
-  clearTimeout(timer);
-  done(0);
-});
 
 ws.onopen = () => { if (token) ws.send(JSON.stringify({ token })); };
 ws.onmessage = (ev) => {
