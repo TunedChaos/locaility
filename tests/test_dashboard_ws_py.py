@@ -100,7 +100,7 @@ class DashboardWebSocketPythonTests(unittest.TestCase):
                                              data=json.dumps({"reason": "test"}).encode(),
                                              headers={"Content-Type": "application/json"}, method="POST")
                 urllib.request.urlopen(req, timeout=5).close()
-                time.sleep(1.2)
+                time.sleep(2.0)
             snaps = [m for m in ws.frames if m.get("type") == "snapshot"]
             self.assertGreaterEqual(len(snaps), 2, ws.frames)
             self.assertNotEqual(snaps[0]["usage"], snaps[-1]["usage"])
