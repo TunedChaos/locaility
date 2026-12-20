@@ -27,6 +27,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -643,3 +644,23 @@ class ProxyHelperTests(unittest.TestCase):
         # the failed node is down, but the retry's node is untouched
         self.assertTrue(self.node_health.is_node_down("worker-a"))
         self.assertFalse(self.node_health.is_node_down("worker-b"))
+
+
+class NodeHealthLoopThreadTests(unittest.TestCase):
+    def test_stop_event_does_not_shadow_thread_stop(self):
+        # Python 3.9's Thread.join() calls self._stop(); storing an Event on
+        # self._stop raises TypeError: 'Event' object is not callable.
+        health = node_health.NodeHealth()
+        loop = node_health.NodeHealthLoop(
+            config_path=None,
+            cfg_getter=lambda: {"gateway": {"node_health_interval_s": 0}},
+            scheduler=None,
+            health=health,
+        )
+        self.assertIsInstance(loop.stop_event, threading.Event)
+        self.assertNotIsInstance(getattr(loop, "_stop", None), threading.Event)
+        self.assertTrue(callable(getattr(loop, "_stop", lambda: None)))
+        loop.start()
+        loop.stop()
+        loop.join(timeout=5)
+        self.assertFalse(loop.is_alive())

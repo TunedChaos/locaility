@@ -200,10 +200,10 @@ class NodeHealthLoop(threading.Thread):
         self.cfg_getter = cfg_getter
         self.scheduler = scheduler
         self.health = health
-        self._stop = threading.Event()
+        self.stop_event = threading.Event()
 
     def stop(self):
-        self._stop.set()
+        self.stop_event.set()
 
     def _read_cfg(self) -> Optional[Dict[str, Any]]:
         """Fresh config from disk when a path is known, else the live cfg.
@@ -221,7 +221,7 @@ class NodeHealthLoop(threading.Thread):
             return None
 
     def run(self):
-        while not self._stop.is_set():
+        while not self.stop_event.is_set():
             cfg = self._read_cfg()
             interval_s = 0.0
             timeout_s = 3.0
@@ -236,7 +236,7 @@ class NodeHealthLoop(threading.Thread):
             # Polling disabled (interval <= 0): idle instead of busy-spinning;
             # /admin/reload can turn polling back on.
             sleep_s = interval_s if interval_s > 0 else 30.0
-            self._stop.wait(max(PROBE_SLEEP_MIN_S, sleep_s))
+            self.stop_event.wait(max(PROBE_SLEEP_MIN_S, sleep_s))
 
     def _probe_cycle(self, cfg: Dict[str, Any], timeout_s: float, threshold: int):
         node_map = nodes.normalize_nodes(cfg)
@@ -244,7 +244,7 @@ class NodeHealthLoop(threading.Thread):
         for name, node in remote:
             self.health.ensure_node(name, node["url"])
         for name, node in remote:
-            if self._stop.is_set():
+            if self.stop_event.is_set():
                 return
             try:
                 probe_node(name, node, timeout_s)

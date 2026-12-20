@@ -32,6 +32,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -648,6 +649,19 @@ class DiscoveryRefreshLoopTests(unittest.TestCase):
             loop.stop()
             loop.join(timeout=5)
         self.assertIn("discovery refresh failed", err.getvalue())
+        self.assertFalse(loop.is_alive())
+
+    def test_stop_event_does_not_shadow_thread_stop(self):
+        # Python 3.9's Thread.join() calls self._stop(); storing an Event on
+        # self._stop raises TypeError: 'Event' object is not callable.
+        server = _FakeServer({"discovery": {"mode": "static", "refresh_s": 0}})
+        loop = node_discovery.DiscoveryRefreshLoop(server)
+        self.assertIsInstance(loop.stop_event, threading.Event)
+        self.assertNotIsInstance(getattr(loop, "_stop", None), threading.Event)
+        self.assertTrue(callable(getattr(loop, "_stop", lambda: None)))
+        loop.start()
+        loop.stop()
+        loop.join(timeout=5)
         self.assertFalse(loop.is_alive())
 
 if __name__ == "__main__":

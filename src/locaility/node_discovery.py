@@ -349,19 +349,19 @@ class DiscoveryRefreshLoop(threading.Thread):
         # type: (Any) -> None
         super().__init__(daemon=True, name="locaility-discovery-refresh")
         self._server = server
-        self._stop = threading.Event()
+        self.stop_event = threading.Event()
 
     def stop(self):
         # type: () -> None
-        self._stop.set()
+        self.stop_event.set()
 
     def run(self):
         # type: () -> None
-        while not self._stop.is_set():
+        while not self.stop_event.is_set():
             cfg = self._server.cfg
             interval_s = float((cfg.get("discovery") or {}).get("refresh_s") or 0)
-            self._stop.wait(max(MIN_REFRESH_S, interval_s))
-            if self._stop.is_set():
+            self.stop_event.wait(max(MIN_REFRESH_S, interval_s))
+            if self.stop_event.is_set():
                 break
             try:
                 outcome = discover_into(self._server)
