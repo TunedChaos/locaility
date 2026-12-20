@@ -26,11 +26,12 @@ const USAGE: &str = "llm-use: load, unload, and inspect local models within the 
   llm-use up | down [opts]         start the backend (and gateway if enabled) | release holds, unload everything, stop backends
   llm-use run [opts] -- CMD...     unload models, run CMD niced, save output to log file
   llm-use top [--once] [--interval N]  live terminal view of gateway health, slots, queue, usage
+  llm-use wait [opts]              block until a gateway event matches (--for open|idle|ready|drained|done|completed|failed|TYPES --model --node --task --timeout SECS --since SEQ --no-immediate --stream --json --on-event CMD)
   llm-use gateway start|stop|status";
 
 const COMMANDS: &[&str] = &[
-    "list", "status", "pick", "load", "unload", "release", "up", "down", "run", "top", "gateway",
-    "-h", "--help", "help",
+    "list", "status", "pick", "load", "unload", "release", "up", "down", "run", "top", "wait",
+    "gateway", "-h", "--help", "help",
 ];
 
 pub fn gateway_url(cfg: &Config) -> String {
@@ -178,7 +179,7 @@ fn pick_slot<'a>(
     Ok((chosen, assignments.get(&chosen.name).cloned()))
 }
 
-fn take_opt(argv: &mut Vec<String>, flag: &str) -> Result<Option<String>, String> {
+pub(crate) fn take_opt(argv: &mut Vec<String>, flag: &str) -> Result<Option<String>, String> {
     if let Some(pos) = argv.iter().position(|a| a == flag) {
         if pos + 1 >= argv.len() {
             return Err(format!("{flag} needs a value"));
@@ -692,6 +693,7 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             0
         }
         "top" => crate::cli_top::cmd_top(&argv[1..], &cfg).await,
+        "wait" => crate::cli_wait::cmd_wait(&argv[1..], &cfg, slot).await,
         "gateway" => {
             let sub = argv.get(1).map(String::as_str).unwrap_or("status");
             match sub {

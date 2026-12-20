@@ -1,12 +1,13 @@
 //! GET /dashboard/ws: live dashboard updates over WebSocket.
 //!
 //! The server pushes a snapshot of health, slots, queue, and usage whenever
-//! the snapshot changes (checked once per second) and a light heartbeat every
-//! 15 seconds. Auth matches the admin endpoints: when an admin token is
-//! configured, the client must send {"token": "..."} as its first text
-//! message within 5 seconds. Browser WebSocket clients cannot set an
-//! Authorization header, so the token travels in the first message instead of
-//! the URL, where it would end up in logs.
+//! the snapshot changes (checked once per second, and immediately when the
+//! gateway event bus reports a task lifecycle or slot event, issue #34) and a
+//! light heartbeat every 15 seconds. Auth matches the admin endpoints: when an
+//! admin token is configured, the client must send {"token": "..."} as its
+//! first text message within 5 seconds. Browser WebSocket clients cannot set
+//! an Authorization header, so the token travels in the first message instead
+//! of the URL, where it would end up in logs.
 //!
 //! The snapshot also carries a "live" payload (issue #17): the prompt and
 //! output of the slots that are running right now. It is only filled in for
@@ -33,6 +34,9 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Live-view pushes are coalesced to at most one per this window, so a busy
 /// stream cannot flood the socket.
 const LIVE_THROTTLE: Duration = Duration::from_millis(100);
+/// Event-bus wake-ups are coalesced to at most one snapshot push per this
+/// window, so a burst of task events cannot spin the socket (issue #34).
+const BUS_THROTTLE: Duration = Duration::from_millis(250);
 
 /// The live state the dashboard shows, in the same shapes as the REST endpoints.
 /// `live` is the pre-built live-view payload (see [`live_payload`]).
@@ -89,6 +93,28 @@ pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
     } else {
         json!({"enabled": false, "slots": []})
     }
+}
+
+/// Push the snapshot when it changed since the last push, resetting
+/// `since_beat` so the heartbeat waits a full window after a real update.
+/// Returns false when the socket write failed (connection gone).
+async fn push_if_changed(
+    socket: &mut WebSocket,
+    state: &AppState,
+    live_allowed: bool,
+    last: &mut String,
+    since_beat: &mut Duration,
+) -> bool {
+    let now = snapshot(state, live_payload(state, live_allowed)).await;
+    if now == *last {
+        return true;
+    }
+    *last = now;
+    *since_beat = Duration::ZERO;
+    socket
+        .send(Message::Text(last.clone().into()))
+        .await
+        .is_ok()
 }
 
 /// Upgrade handler. A request that already carries a valid bearer header is
@@ -170,6 +196,12 @@ async fn serve(
     tick.tick().await;
     let mut live_tick = tokio::time::interval(LIVE_THROTTLE);
     live_tick.tick().await;
+    // Event bus wake (issue #34): task lifecycle and slot events push the
+    // snapshot immediately instead of waiting for the next 1s tick.
+    let mut bus_rx = state.events.subscribe();
+    let mut bus_tick = tokio::time::interval(BUS_THROTTLE);
+    bus_tick.tick().await;
+    let mut bus_dirty = false;
     let mut since_beat = Duration::ZERO;
     loop {
         tokio::select! {
@@ -183,16 +215,26 @@ async fn serve(
                 }
             }
             _ = tick.tick() => {
-                let now = snapshot(&state, live_payload(&state, live_allowed)).await;
                 since_beat += CHECK_EVERY;
-                if now != last {
-                    last = now;
-                    since_beat = Duration::ZERO;
-                    if socket.send(Message::Text(last.clone().into())).await.is_err() { return; }
-                } else if since_beat >= HEARTBEAT_EVERY {
+                if !push_if_changed(&mut socket, &state, live_allowed, &mut last, &mut since_beat).await {
+                    return;
+                }
+                if since_beat >= HEARTBEAT_EVERY {
                     since_beat = Duration::ZERO;
                     let beat = json!({"type": "heartbeat"}).to_string();
                     if socket.send(Message::Text(beat.into())).await.is_err() { return; }
+                }
+            }
+            // A task started, completed, or failed (issue #34): mark the
+            // snapshot dirty. The throttled tick below pushes it at most
+            // every BUS_THROTTLE, so a burst of events cannot spin the socket.
+            _ = bus_rx.recv() => {
+                bus_dirty = true;
+            }
+            _ = bus_tick.tick(), if bus_dirty => {
+                bus_dirty = false;
+                if !push_if_changed(&mut socket, &state, live_allowed, &mut last, &mut since_beat).await {
+                    return;
                 }
             }
             // A slot started, streamed, or finished: mark the live view dirty.

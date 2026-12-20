@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use crate::clock;
 use crate::config::{Config, NodeConfig};
+use crate::events::{NODE_DOWN, NODE_UP};
 use crate::http_client::http_json_ca;
 use crate::node_auth::verify_worker_identity;
 use crate::node_transport::{coordinator_headers, validate_node_transport_url};
@@ -312,8 +313,9 @@ impl Scheduler {
     /// (held_by) survive: the claim outlives the node.
     pub fn mark_node_down(&self, node: &str) {
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.down_nodes.insert(node.to_string());
-        for slot in &mut st.slots {
+        let first = st.down_nodes.insert(node.to_string());
+        let mut emptied: Vec<usize> = Vec::new();
+        for (idx, slot) in st.slots.iter_mut().enumerate() {
             if slot.node != node || slot.in_flight > 0 || slot.state == SlotState::Empty {
                 continue;
             }
@@ -322,6 +324,16 @@ impl Scheduler {
             slot.api_model = None;
             slot.base_url = None;
             slot.loaded_at = None;
+            emptied.push(idx);
+        }
+        if first {
+            // Issue #34: the node just went down.
+            crate::events_sched::emit_node(&self.inner, &st, NODE_DOWN, node, json!({}));
+        }
+        for idx in emptied {
+            // Issue #34: each emptied slot is placeable again.
+            let slot = &st.slots[idx];
+            crate::events_sched::emit_slot_open(&self.inner, &st, slot);
         }
         drop(st);
         self.inner.notify.notify_waiters();
@@ -332,6 +344,10 @@ impl Scheduler {
     pub fn mark_node_up(&self, node: &str) {
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let changed = st.down_nodes.remove(node);
+        if changed {
+            // Issue #34: the node is placeable again.
+            crate::events_sched::emit_node(&self.inner, &st, NODE_UP, node, json!({}));
+        }
         drop(st);
         if changed {
             self.inner.notify.notify_waiters();
@@ -349,15 +365,31 @@ impl Scheduler {
         let Some(idx) = slot_by_name(&st, slot_name) else {
             return;
         };
-        let slot = &mut st.slots[idx];
-        if slot.in_flight == 0 {
-            slot.state = SlotState::Empty;
-            slot.model = None;
-            slot.api_model = None;
-            slot.base_url = None;
-            slot.loaded_at = None;
+        {
+            let slot = &mut st.slots[idx];
+            if slot.in_flight == 0 {
+                slot.state = SlotState::Empty;
+                slot.model = None;
+                slot.api_model = None;
+                slot.base_url = None;
+                slot.loaded_at = None;
+            } else {
+                slot.state = SlotState::Error;
+            }
+        }
+        // Issue #34: report the invalidated slot; an Error slot emits again
+        // when release() finally empties it.
+        let slot = &st.slots[idx];
+        if slot.state == SlotState::Empty {
+            crate::events_sched::emit_slot_open(&self.inner, &st, slot);
         } else {
-            slot.state = SlotState::Error;
+            crate::events_sched::emit_slot(
+                &self.inner,
+                &st,
+                crate::events_sched::SLOT_ERROR,
+                slot,
+                json!({}),
+            );
         }
         drop(st);
         self.inner.notify.notify_waiters();

@@ -24,7 +24,8 @@ const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print 
 
   llm-ask MODEL|auto[:TASK] [-s system|@file] [-f file]... [-t max_tokens] [--temp X] [--json]
           [--task TASK] [--tier small|medium|large] [--allow-swap] [--agent NAME]
-          [--show-thinking] [--tag label] [--down] [--then MODEL \"instruction\"]... \"prompt\"
+          [--show-thinking] [--tag label] [--down] [--notify-url URL] [--on-done CMD]
+          [--then MODEL \"instruction\"]... \"prompt\"
   llm-ask chain SPEC.json [options] [\"task input\"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
   llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
@@ -32,7 +33,13 @@ const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print 
 
 --agent NAME tags requests as the calling agent (X-LOCAILITY-Agent header and
 the direct usage record); it falls back to LOCAILITY_AGENT, then llm-ask.
-Empty names fall back to the default.";
+Empty names fall back to the default.
+
+--notify-url URL asks the gateway (issue #34) to POST the task outcome event
+(task.completed / task.failed) to this URL when each round of this invocation
+finishes (one per chain step); plaintext is allowed for loopback hosts only.
+--on-done CMD runs a shell command after the last step with
+LOCAILITY_TASK_STATUS (ok/error), LOCAILITY_MODEL, and LOCAILITY_TASK_ID set.";
 
 pub fn split_think(text: &str) -> (String, String) {
     let mut work = text.to_string();
@@ -121,25 +128,29 @@ fn task_headers(task_id: &str, steps_total: usize, step: usize) -> Vec<(&'static
     ]
 }
 
-struct AskOpts {
-    target: String,
-    prompt: Option<String>,
-    system: Option<String>,
-    files: Vec<String>,
-    max_tokens: u64,
-    temp: Option<f64>,
-    json_mode: bool,
-    show_thinking: bool,
-    tag: Option<String>,
-    task: Option<String>,
-    tier: Option<Tier>,
-    agent: Option<String>,
-    allow_swap: bool,
-    down: bool,
-    then_steps: Vec<(String, String)>,
+pub(crate) struct AskOpts {
+    pub(crate) target: String,
+    pub(crate) prompt: Option<String>,
+    pub(crate) system: Option<String>,
+    pub(crate) files: Vec<String>,
+    pub(crate) max_tokens: u64,
+    pub(crate) temp: Option<f64>,
+    pub(crate) json_mode: bool,
+    pub(crate) show_thinking: bool,
+    pub(crate) tag: Option<String>,
+    pub(crate) task: Option<String>,
+    pub(crate) tier: Option<Tier>,
+    pub(crate) agent: Option<String>,
+    pub(crate) allow_swap: bool,
+    pub(crate) down: bool,
+    /// One-shot callback URL for gateway task-outcome events (issue #34).
+    pub(crate) notify_url: Option<String>,
+    /// Shell command run after the last step (issue #34).
+    pub(crate) on_done: Option<String>,
+    pub(crate) then_steps: Vec<(String, String)>,
 }
 
-fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
+pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
     let mut pos = Vec::new();
     let mut opts = AskOpts {
         target: String::new(),
@@ -156,6 +167,8 @@ fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         agent: None,
         allow_swap: false,
         down: false,
+        notify_url: None,
+        on_done: None,
         then_steps: Vec::new(),
     };
     let mut i = 0;
@@ -212,6 +225,19 @@ fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
             "--json" => opts.json_mode = true,
             "--show-thinking" => opts.show_thinking = true,
             "--down" => opts.down = true,
+            "--notify-url" => {
+                let u = argv.get(i + 1).ok_or("--notify-url needs a value")?;
+                let u = u.trim();
+                if u.is_empty() {
+                    return Err("--notify-url needs a value".into());
+                }
+                opts.notify_url = Some(u.to_string());
+                i += 1;
+            }
+            "--on-done" => {
+                opts.on_done = Some(argv.get(i + 1).ok_or("--on-done needs a value")?.clone());
+                i += 1;
+            }
             "--then" => {
                 let m = argv
                     .get(i + 1)
@@ -351,6 +377,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     };
     let rt = NativeRuntime::new(cfg.clone(), default_state_dir.clone());
     let gw = cli_use::gateway_is_up(&cfg).await;
+    if !gw && opts.notify_url.is_some() {
+        eprintln!("llm-ask: --notify-url ignored: gateway is not up");
+    }
 
     let (steps, task_input) = if is_chain {
         let Ok(raw) = read_text(&opts.target, "chain spec") else {
@@ -438,6 +467,8 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
 
     let mut outputs: Vec<String> = Vec::new();
     let mut last_reasoning = String::new();
+    // Last resolved model of the invocation, for the --on-done hook (issue #34).
+    let mut last_model = String::new();
     // Issue #16: one task id for the whole invocation so a chain keeps the
     // same slot claim across its steps; the gateway releases it when the
     // declared steps are done (or the fix-round cap is reached).
@@ -480,6 +511,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     break 'run 3;
                 }
             };
+            last_model = resolved_model.clone();
             let (endpoint, api_model) = if gw {
                 (cli_use::gateway_url(&cfg), resolved_model.clone())
             } else {
@@ -525,6 +557,11 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             if gw {
                 hdrs.extend(task_headers(&task_id, steps.len(), i + 1));
+                // Issue #34: the gateway posts the task outcome event to the
+                // one-shot callback URL when this round finishes.
+                if let Some(url) = &opts.notify_url {
+                    hdrs.push(("X-LOCAILITY-Callback-Url", url.clone()));
+                }
             }
             let t0 = Instant::now();
             let url = format!("{endpoint}/v1/chat/completions");
@@ -632,7 +669,46 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         }
         rt.down();
     }
+    // Issue #34: local completion hook, best-effort and never affecting the
+    // exit code.
+    if let Some(hook) = opts.on_done.as_deref() {
+        run_on_done(hook, code, &last_model, &task_id);
+    }
     code
+}
+
+/// Run the --on-done shell command after the invocation finishes (issue
+/// #34): `sh -c` on Unix, `cmd /C` on Windows, with the task status, model,
+/// and task id in the environment. A hook failure is logged, never fatal.
+fn run_on_done(hook: &str, code: i32, model: &str, task_id: &str) {
+    #[cfg(unix)]
+    let mut c = {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg(hook);
+        cmd
+    };
+    #[cfg(windows)]
+    let mut c = {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.arg("/C").raw_arg(format!("\"{hook}\""));
+        cmd
+    };
+    c.env(
+        "LOCAILITY_TASK_STATUS",
+        if code == 0 { "ok" } else { "error" },
+    )
+    .env("LOCAILITY_MODEL", model)
+    .env("LOCAILITY_TASK_ID", task_id);
+    match c.spawn() {
+        Ok(mut child) => {
+            if let Ok(st) = child.wait() {
+                if !st.success() {
+                    eprintln!("llm-ask: --on-done hook exited {st}");
+                }
+            }
+        }
+        Err(e) => eprintln!("llm-ask: --on-done hook failed to start: {e}"),
+    }
 }
 
 pub struct SingleAskParams {

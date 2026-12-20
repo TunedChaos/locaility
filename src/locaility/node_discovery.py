@@ -22,7 +22,7 @@ import sys
 import threading
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from . import node_health
+from . import events as events_mod, node_health
 from .nodes import normalize_nodes
 
 #: Smallest accepted refresh interval (mirrors the Rust 0.25s floor).
@@ -224,14 +224,15 @@ def merge_nodes(static_nodes, discovered):
     return dict(sorted(merged.items())), added, overridden
 
 
-def discover_into(server):
-    # type: (Any) -> Dict[str, Any]
+def discover_into(server, events=None):
+    # type: (Any, Optional[Any]) -> Dict[str, Any]
     """Run one discovery pass: read the source, merge into the live config's
     "nodes" map, refresh the scheduler's node routing and the health monitor,
     and record which nodes were discovered (for the source label in
     /admin/nodes). Raises ValueError on a broken source; callers decide
     whether that is a 400 (POST /admin/nodes/discover) or a log line
-    (startup, refresh loop). Seeds are not probed here; see probe_seeds."""
+    (startup, refresh loop). Seeds are not probed here; see probe_seeds.
+    ``events`` (default: the server's bus) announces node.discovered."""
     cfg = server.cfg
     mode = (cfg.get("discovery") or {}).get("mode") or "static"
     discovered = discover_from_config(cfg)
@@ -244,6 +245,10 @@ def discover_into(server):
     monitor = getattr(server, "node_health", None)
     if monitor is not None:
         monitor.sync_config(cfg)
+    if events is None:
+        events = getattr(server, "events", None)
+    for name in added:  # issue #34: announce each newly discovered node
+        node_health.emit_node_event(events, events_mod.NODE_DISCOVERED, name)
     outcome = DiscoveryOutcome(mode, added, overridden, len(merged))
     return outcome.to_json()
 
@@ -261,15 +266,16 @@ def _match_seed(node_map, seed):
     return None
 
 
-def probe_seeds(server):
-    # type: (Any) -> List[Dict[str, Any]]
+def probe_seeds(server, events=None):
+    # type: (Any, Optional[Any]) -> List[Dict[str, Any]]
     """Probe each configured seed for liveness so the coordinator knows which
     nodes are alive before routing work to them. A seed matches a node by
     name or URL (trailing slashes trimmed); unmatched seeds are reported
     without probing. Results feed the health monitor's failure counters with
     the configured threshold, exactly like a background probe cycle, and
     down/up transitions drive the scheduler's failover state. Returns one
-    {"seed", "node", "ok", "error"} dict per seed."""
+    {"seed", "node", "ok", "error"} dict per seed. ``events`` (default: the
+    server's bus) announces node.down/node.up transitions."""
     cfg = server.cfg
     seeds = (cfg.get("discovery") or {}).get("seeds") or []
     gw = cfg.get("gateway") or {}
@@ -277,6 +283,8 @@ def probe_seeds(server):
     threshold = int(gw.get("node_failure_threshold", 2) or 0)
     monitor = getattr(server, "node_health", None)
     scheduler = getattr(server, "scheduler", None)
+    if events is None:
+        events = getattr(server, "events", None)
     results = []  # type: List[Dict[str, Any]]
     if monitor is None:
         return results
@@ -298,11 +306,15 @@ def probe_seeds(server):
             if monitor.record_probe_failure(name, str(exc), threshold):
                 if scheduler is not None:
                     scheduler.mark_node_down(name)
+                node_health.emit_node_event(  # issue #34
+                    events, events_mod.NODE_DOWN, name, {"reason": str(exc)})
             results.append(result)
             continue
         if monitor.record_probe_ok(name):
             if scheduler is not None:
                 scheduler.mark_node_up(name)
+            node_health.emit_node_event(  # issue #34
+                events, events_mod.NODE_UP, name)
         result["ok"] = True
         results.append(result)
     return results

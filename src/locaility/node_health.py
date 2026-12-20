@@ -25,10 +25,22 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import nodes
+from . import events as events_mod, nodes
 
 FORWARD_TIMEOUT_S = 3600.0
 PROBE_SLEEP_MIN_S = 0.25
+
+
+def emit_node_event(events, event_type, node, detail=None):
+    """Announce one node lifecycle event on the bus (issue #34). Shared by the
+    health loop and node discovery; best effort, event delivery must never
+    break probing or scheduling, so a missing bus or a bus error is silent."""
+    if events is None:
+        return
+    try:
+        events.emit(event_type, node=node, detail=detail)
+    except Exception:
+        pass
 
 
 def now_iso() -> str:
@@ -194,12 +206,14 @@ class NodeHealthLoop(threading.Thread):
     threshold, node list) take effect without a restart. Remote nodes only:
     the implicit "local" node is never probed."""
 
-    def __init__(self, config_path: Optional[str], cfg_getter, scheduler, health):
+    def __init__(self, config_path: Optional[str], cfg_getter, scheduler, health,
+                 events=None):
         super().__init__(daemon=True, name="locaility-node-health")
         self.config_path = config_path
         self.cfg_getter = cfg_getter
         self.scheduler = scheduler
         self.health = health
+        self.events = events  # optional EventBus; announces node.down/up (issue #34)
         self.stop_event = threading.Event()
 
     def stop(self):
@@ -251,6 +265,8 @@ class NodeHealthLoop(threading.Thread):
             except Exception as exc:
                 if self.health.record_probe_failure(name, str(exc), threshold):
                     self.scheduler.mark_node_down(name)
+                    emit_node_event(self.events, events_mod.NODE_DOWN, name,
+                                    {"reason": str(exc)})  # issue #34
                     print(
                         "locaility-gateway: node '%s' marked down (%s)" % (name, exc),
                         file=sys.stderr,
@@ -259,6 +275,7 @@ class NodeHealthLoop(threading.Thread):
             else:
                 if self.health.record_probe_ok(name):
                     self.scheduler.mark_node_up(name)
+                    emit_node_event(self.events, events_mod.NODE_UP, name)  # issue #34
                     print(
                         "locaility-gateway: node '%s' recovered (healthy)" % name,
                         file=sys.stderr,

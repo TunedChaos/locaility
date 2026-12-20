@@ -5,6 +5,7 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::header::HeaderValue;
@@ -16,6 +17,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::config::{Config, ModelSpec, SlotConfig};
+use crate::events::{EventBus, EventFields, NODE_DRAINING, NODE_READY};
 use crate::node_auth::{check_bearer_reason, parse_tokens};
 use crate::node_transport::{self, ReplayCache};
 use crate::runtime::{self, NativeRuntime};
@@ -24,8 +26,11 @@ const DEFAULT_PORT: u16 = 18770;
 const DEFAULT_TOKEN_ENV: &str = "LOCAILITY_NODE_TOKEN";
 const NODE_ID_ENV: &str = "LOCAILITY_NODE_ID";
 const NODE_ID_HEADER: &str = "x-locaility-node-id";
+/// Grace period between the node.draining announcement and process exit, so
+/// the worker event pusher can forward the draining event to the coordinator.
+const DRAIN_FLUSH: Duration = Duration::from_millis(250);
 
-const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--allow-insecure-lan]
+const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-insecure-lan]
 
 Options:
   --host HOST            bind host (default 127.0.0.1)
@@ -35,6 +40,7 @@ Options:
   --state-dir DIR        state directory (default: $LOCAILITY_STATE or ~/.local/state/locaility)
   --token-env VAR        env var holding bearer token(s); comma-separated for rotation (default LOCAILITY_NODE_TOKEN)
   --node-id ID           stable worker identity echoed to the coordinator (default: $LOCAILITY_NODE_ID)
+  --coordinator-event-url URL  push lifecycle events to this coordinator URL (overrides config gateway.coordinator_event_url)
   --allow-insecure-lan   allow non-loopback bind without token
   --require-signed       reject requests without a valid HMAC signature
   --allow-unsigned       accept unsigned requests (conflicts with --require-signed)
@@ -51,6 +57,7 @@ pub struct NodeArgs {
     pub state_dir: Option<PathBuf>,
     pub token_env: String,
     pub node_id: Option<String>,
+    pub coordinator_event_url: Option<String>,
     pub allow_insecure_lan: bool,
     pub require_signed: bool,
     pub allow_unsigned: bool,
@@ -67,6 +74,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         state_dir: None,
         token_env: DEFAULT_TOKEN_ENV.to_string(),
         node_id: None,
+        coordinator_event_url: None,
         allow_insecure_lan: false,
         require_signed: false,
         allow_unsigned: false,
@@ -111,6 +119,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
             "--state-dir" => args.state_dir = Some(PathBuf::from(value()?)),
             "--token-env" => args.token_env = value()?,
             "--node-id" => args.node_id = Some(value()?),
+            "--coordinator-event-url" => args.coordinator_event_url = Some(value()?),
             "--signing-key-env" => args.signing_key_env = Some(value()?),
             "--max-skew-s" => {
                 args.max_skew_s = value()?
@@ -190,7 +199,7 @@ pub fn rewrite_advertise_url(url: &str, advertise_host: Option<&str>) -> String 
 }
 
 #[derive(Clone)]
-struct NodeState {
+pub(crate) struct NodeState {
     rt: Arc<Mutex<NativeRuntime>>,
     expected_token: Option<String>,
     advertise_host: Option<String>,
@@ -201,6 +210,36 @@ struct NodeState {
     signing_key: String,
     max_skew_s: i64,
     replay: Arc<Mutex<ReplayCache>>,
+    /// Local event bus (issue #34): node lifecycle events, the worker-mode
+    /// event surface (/events, /events/ws, /events/wait), and the optional
+    /// push to the coordinator.
+    pub(crate) events: Arc<EventBus>,
+}
+
+/// Build a NodeState for tests: a default runtime, the given event bus, and
+/// optional bearer/signing keys. Tests that need a different config mutate
+/// `rt` through the state they hold.
+#[cfg(test)]
+pub(crate) fn test_state(
+    events: Arc<EventBus>,
+    token: Option<&str>,
+    node_id: Option<&str>,
+) -> NodeState {
+    let token = token.filter(|t| !t.is_empty()).map(str::to_string);
+    NodeState {
+        rt: Arc::new(Mutex::new(NativeRuntime::new(
+            Config::default(),
+            std::env::temp_dir(),
+        ))),
+        expected_token: token.clone(),
+        advertise_host: None,
+        node_id: node_id.filter(|s| !s.is_empty()).map(str::to_string),
+        require_signed: false,
+        signing_key: token.unwrap_or_default(),
+        max_skew_s: node_transport::DEFAULT_MAX_SKEW_S,
+        replay: Arc::new(Mutex::new(ReplayCache::new())),
+        events,
+    }
 }
 
 fn json_reply(status: StatusCode, body: Value) -> Response {
@@ -235,7 +274,7 @@ fn reply(state: &NodeState, status: StatusCode, body: Value) -> Response {
     resp
 }
 
-fn unauthorized(state: &NodeState, headers: &HeaderMap, path: &str) -> Option<Response> {
+pub(crate) fn unauthorized(state: &NodeState, headers: &HeaderMap, path: &str) -> Option<Response> {
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
     match check_bearer_reason(auth, state.expected_token.as_deref()) {
         Ok(()) => None,
@@ -258,7 +297,7 @@ const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// Some(response) when the request must be rejected, None when it may proceed.
 /// `body` is the exact request bytes (empty for bodyless endpoints). Logs the
 /// endpoint path and reason only; never keys, nonces, or signature values.
-async fn signature_guard(
+pub(crate) async fn signature_guard(
     state: &NodeState,
     method: &str,
     uri: &axum::http::Uri,
@@ -612,16 +651,39 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     let advertise_host = args
         .advertise_host
         .or_else(|| (!is_loopback_host(&args.host)).then(|| args.host.clone()));
+    // Event bus (issue #34): the worker-mode event surface plus the optional
+    // signed push of lifecycle events to the coordinator.
+    let events = Arc::new(EventBus::new());
+    let coordinator_url = args
+        .coordinator_event_url
+        .or_else(|| cfg.gateway.coordinator_event_url.clone());
+    if let Some(url) = coordinator_url.as_deref() {
+        if let Err(e) = node_transport::validate_node_transport_url(url, args.allow_insecure_lan) {
+            eprintln!("locaility-node: {e}");
+            return 2;
+        }
+    }
+    let node_id = args.node_id.filter(|s| !s.is_empty());
     let state = NodeState {
         rt: Arc::new(Mutex::new(NativeRuntime::new(cfg, state_dir))),
         expected_token,
         advertise_host,
-        node_id: args.node_id.filter(|s| !s.is_empty()),
+        node_id: node_id.clone(),
         require_signed,
         signing_key,
         max_skew_s: args.max_skew_s,
         replay: Arc::new(Mutex::new(ReplayCache::new())),
+        events: Arc::clone(&events),
     };
+    // Worker-mode event pusher (issue #34): forward matching bus events to
+    // the coordinator, signed with the first configured signing key.
+    if let Some(url) = coordinator_url {
+        let push_key = parse_tokens(state.signing_key.as_str())
+            .into_iter()
+            .next()
+            .filter(|k| !k.is_empty());
+        crate::events_io::spawn_worker_event_pusher(Arc::clone(&events), url, push_key);
+    }
     let app = Router::new()
         .route("/health", get(health))
         .route("/hardware", get(hardware_info))
@@ -629,6 +691,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         .route("/load", post(load_slot))
         .route("/unload", post(unload_slot))
         .route("/down", post(down_all))
+        .route("/events", get(crate::events_node::node_events_sse))
+        .route("/events/ws", get(crate::events_node::node_events_ws))
+        .route("/events/wait", get(crate::events_node::node_events_wait))
         .with_state(state);
 
     let listener = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
@@ -645,7 +710,24 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         "locaility-node listening on http://{}:{}",
         args.host, args.port
     );
-    if let Err(e) = axum::serve(listener, app).await {
+    // Announce readiness on the bus (issue #34); the pusher forwards it when
+    // a coordinator URL is configured.
+    events.emit_fields(
+        NODE_READY,
+        EventFields::new().node(node_id),
+        json!({"host": args.host, "port": args.port}),
+    );
+    // Graceful shutdown (issue #34): announce draining, give the event pusher
+    // a short flush window, then let the server drain open connections.
+    let shutdown_events = Arc::clone(&events);
+    if let Err(e) = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            crate::shutdown_signal().await;
+            shutdown_events.emit(NODE_DRAINING, json!({}));
+            tokio::time::sleep(DRAIN_FLUSH).await;
+        })
+        .await
+    {
         eprintln!("locaility-node: server error: {e}");
         return 1;
     }

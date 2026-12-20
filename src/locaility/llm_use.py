@@ -10,13 +10,17 @@
   llm-use up                      start the backend (and gateway if enabled)
   llm-use down [--task ID]        release task holds (all, or just --task ID), unload everything, stop backends
   llm-use run [opts] -- CMD...     unload models, run CMD niced, save output to log file
+  llm-use wait [opts]              block until a gateway event matches (see docs/events.md)
   llm-use gateway start|stop|status
 
 With the gateway running, load and unload go through its admin API, so they wait for in-flight
 requests and agree with the gateway's queue. Without it, a lock serializes agents. Models that are
 not downloaded yet are refused unless --allow-download is given (ask the user first).
 Run "llm-use down" when your work is done.
-Exit codes: 0 ok, 2 usage or unknown model or slot, 3 not downloaded, 4 lock timeout, 5 server error, 6 timeout.
+"wait" is the event-driven replacement for polling: it blocks until a gateway event
+matches (--for open|idle|ready|drained|done|failed or a concrete type), with --stream to
+follow the live event stream. See docs/events.md.
+Exit codes: 0 ok, 2 usage or unknown model or slot, 3 not downloaded, 4 lock timeout, 5 server error, 6 timeout, 124 event wait timeout.
 """
 import contextlib
 import json
@@ -27,7 +31,7 @@ import sys
 import time
 import urllib.error
 
-from . import error_slice, gwclient, paths, selector
+from . import error_slice, gwclient, paths, selector, wait_client
 from .runtime import RuntimeFailure, get_runtime, is_downloaded
 from .slots import PlacementError, slot_list
 
@@ -36,7 +40,7 @@ try:
 except ImportError:  # native Windows: no lock (use WSL)
     fcntl = None
 
-COMMANDS = ("list", "status", "pick", "load", "unload", "release", "up", "down", "run", "gateway", "-h", "--help", "help")
+COMMANDS = ("list", "status", "pick", "load", "unload", "release", "up", "down", "run", "wait", "gateway", "-h", "--help", "help")
 RUN_USAGE = """llm-use run: run a resource-intensive command with models unloaded and logs captured.
 
   llm-use run [--log PATH] [--keep-loaded] [--nice N] [--tail N]
@@ -356,7 +360,6 @@ def cmd_run(argv):
     return res["exit_code"]
 
 
-
 def cmd_top(argv, cfg):
     once = "--once" in argv
     interval = 2.0
@@ -394,6 +397,8 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "run":
         return cmd_run(argv[1:])
+    if argv and argv[0] == "wait":
+        return wait_client.cmd_wait(argv[1:])
     allow = "--allow-download" in argv
     argv = [a for a in argv if a != "--allow-download"]
     if not argv or argv[0] in ("-h", "--help", "help"):

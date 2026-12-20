@@ -2,7 +2,8 @@
 
   llm-ask MODEL|auto[:TASK] [-s system|@file] [-f file]... [-t max_tokens] [--temp X] [--json]
           [--task TASK] [--tier small|medium|large] [--allow-swap] [--agent NAME]
-          [--show-thinking] [--tag label] [--down] [--then MODEL "instruction"]... "prompt"
+          [--show-thinking] [--tag label] [--down] [--notify-url URL] [--on-done CMD]
+          [--then MODEL "instruction"]... "prompt"
   llm-ask chain SPEC.json [options] ["task input"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
   llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
@@ -11,6 +12,12 @@
 --agent NAME tags requests as the calling agent (X-LOCAILITY-Agent header and
 the direct usage record); it falls back to LOCAILITY_AGENT, then llm-ask.
 Empty names fall back to the default.
+
+--notify-url URL asks the gateway (issue #34) to POST the task outcome event
+(task.completed / task.failed) to this URL when each round of this invocation
+finishes (one per chain step).
+--on-done CMD runs a shell command after the last step with
+LOCAILITY_TASK_STATUS (ok/error), LOCAILITY_MODEL, and LOCAILITY_TASK_ID set.
 
 When the gateway is running, requests go through it (queued, and the gateway logs usage).
 Otherwise the model is loaded through llm-use (within the slot budget, locked). The server is only
@@ -27,6 +34,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -107,6 +115,11 @@ class Session:
         # One task id for the whole invocation (issue #16): a chain shares it
         # across its steps so the gateway holds one slot claim for the task.
         self.task_id = "ask-%d-%d" % (os.getpid(), time.time_ns())
+        # Issue #34: one-shot callback URL the gateway posts task-outcome
+        # events to (X-LOCAILITY-Callback-Url), and the last model this
+        # session ran (exported to the --on-done hook).
+        self.notify_url = None
+        self.last_model = ""
 
     def load(self, model):
         if self.gateway:
@@ -152,6 +165,10 @@ class Session:
                         "X-LOCAILITY-Task-Step": str(step)}
         if tag:
             self.headers["X-LOCAILITY-Tag"] = tag
+        # Issue #34: the gateway posts the task-outcome event to this one-shot
+        # URL when the round finishes (gateway path only, mirroring cli_ask.rs).
+        if self.notify_url and self.gateway:
+            self.headers["X-LOCAILITY-Callback-Url"] = self.notify_url
         t0 = time.time()
         res = self.post(body)
         seconds = time.time() - t0
@@ -231,6 +248,7 @@ def run_steps(session, steps, args, task_input):
             allow_swap=getattr(args, "allow_swap", False),
         )
         resolved_models.append(model_name)
+        session.last_model = model_name  # exported to the --on-done hook (issue #34)
         prompt_text = first if i == 0 else (
             "Original request:\n%s\n\nPrevious step outputs:\n%s\nYour instruction for this step:\n%s"
             % (first, "".join("## Step %d (%s)\n%s\n\n" % (j + 1, resolved_models[j], o) for j, o in enumerate(outputs)), st["prompt"])
@@ -463,8 +481,28 @@ def build_parser():
                                     "falls back to LOCAILITY_AGENT, then llm-ask; empty uses the default")
     ap.add_argument("--allow-swap", action="store_true", help="allow auto selection to swap an occupied slot")
     ap.add_argument("--down", action="store_true", help="stop the model server after the call or chain")
+    ap.add_argument("--notify-url", help="gateway posts the task outcome event (task.completed/task.failed) "
+                                         "to this URL when each round finishes (issue #34)")
+    ap.add_argument("--on-done", help="shell command run after the last step with LOCAILITY_TASK_STATUS "
+                                      "(ok/error), LOCAILITY_MODEL, and LOCAILITY_TASK_ID set (issue #34)")
     ap.add_argument("--then", nargs=2, action="append", default=[], metavar=("MODEL", "INSTRUCTION"))
     return ap
+
+
+def run_on_done(hook, code, session):
+    """Run the --on-done shell command after the invocation finishes (issue
+    #34): sh -c with LOCAILITY_TASK_STATUS (ok/error), LOCAILITY_MODEL, and
+    LOCAILITY_TASK_ID in the environment. A hook failure is logged, never fatal."""
+    env = dict(os.environ)
+    env["LOCAILITY_TASK_STATUS"] = "ok" if code == 0 else "error"
+    env["LOCAILITY_MODEL"] = session.last_model
+    env["LOCAILITY_TASK_ID"] = session.task_id
+    try:
+        proc = subprocess.run(["sh", "-c", hook], env=env, stdout=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            warn("--on-done hook exited %d" % proc.returncode)
+    except Exception as e:
+        warn("--on-done hook failed to start: %s" % e)
 
 
 def main(argv=None):
@@ -475,6 +513,7 @@ def main(argv=None):
         return cmd_cloud(argv[1:])
     session = None
     args = None
+    code = 0
     try:
         if argv and argv[0] == "usage":
             up = argparse.ArgumentParser(prog="llm-ask usage")
@@ -488,6 +527,8 @@ def main(argv=None):
             raise AskError("--then cannot be combined with a chain spec", 2)
         # Issue #19: tag requests with the calling agent (flag, env, or default).
         session = Session(resolve_agent(args.agent, "llm-ask"))
+        # Issue #34: gateway posts task-outcome events to this one-shot URL.
+        session.notify_url = args.notify_url
         if chain:
             steps, task_input = load_spec(args.target), read_prompt(args.prompt, required=False)
         else:
@@ -495,23 +536,26 @@ def main(argv=None):
             steps += [{"model": m, "prompt": ins} for m, ins in args.then]
             task_input = None
         print(run_steps(session, steps, args, task_input))
-        return 0
     except AskError as e:
         warn(str(e))
-        return e.code
+        code = e.code
     except paths.ConfigError as e:
         warn(str(e))
-        return 2
+        code = 2
     except KeyboardInterrupt:
-        return 130
+        code = 130
     except BrokenPipeError:
-        return 0
+        code = 0
     finally:
         if session is not None and args is not None and args.down:
             try:
                 llm_use.main(["down"])
             except Exception as e:
                 warn("could not stop the server: %s" % e)
+    # Issue #34: local completion hook, best-effort, never affects the exit code.
+    if session is not None and args is not None and args.on_done:
+        run_on_done(args.on_done, code, session)
+    return code
 
 
 if __name__ == "__main__":

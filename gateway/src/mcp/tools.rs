@@ -1,6 +1,6 @@
 // gateway/src/mcp/tools.rs
-//! The nine core runtime MCP tools: status, list, pick, run, ask, unload, skip,
-//! usage, log-errors.
+//! The ten core runtime MCP tools: status, list, pick, run, ask, unload, skip,
+//! usage, log-errors, and wait.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -129,6 +129,24 @@ pub(super) fn definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Log file path (default <state-dir>/logs/last-run.log)."}
+                }
+            }
+        },
+        {
+            "name": "locaility_wait",
+            "description": "Block until a gateway event matches the filter (event types, model, slot, node, task id) or the server-side wait timeout expires. Returns the matched event JSON, or a timeout notice. Use instead of polling for task completion (issue #34).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "for": {"type": "array", "items": {"type": "string"}, "description": "Event types to wait for (e.g. task.completed, task.failed). Empty waits for the gateway default (slot open/idle, queue drained)."},
+                    "types": {"type": "string", "description": "Comma-separated event types; alternative to `for`."},
+                    "model": {"type": "string", "description": "Only match events for this model."},
+                    "slot": {"type": "string", "description": "Only match events for this slot."},
+                    "node": {"type": "string", "description": "Only match events from this node."},
+                    "task_id": {"type": "string", "description": "Only match events for this task id."},
+                    "since": {"type": "integer", "description": "Only match events after this sequence number."},
+                    "timeout_s": {"type": "number", "description": "Server-side wait timeout in seconds (default 60, clamped server-side)."},
+                    "immediate": {"type": "boolean", "description": "Check current state before waiting (default true)."}
                 }
             }
         }
@@ -436,7 +454,7 @@ fn call_log_errors(args: &Value, state_dir: &Path) -> Value {
     )
 }
 
-/// Dispatch one of the nine core tools. Returns None when `name` belongs to another
+/// Dispatch one of the ten core tools. Returns None when `name` belongs to another
 /// module (the finder tools), so the caller can try those before giving up.
 pub(super) async fn call(
     name: &str,
@@ -542,7 +560,74 @@ pub(super) async fn call(
             let report = db.report(Some((now - days * 86_400) as f64), "model").await;
             tool_ok(report.to_string())
         }
+        "locaility_wait" => call_wait(args, state_dir).await,
         _ => return None,
     };
     Some(res)
+}
+
+/// Block on GET /events/wait until a matching event arrives or the server-side
+/// wait times out (issue #34). Returns the matched event JSON, or a timeout
+/// notice. Replaces client-side polling for task completion.
+async fn call_wait(args: &Value, state_dir: &Path) -> Value {
+    let cfg = match Config::load(&state_dir.join("config.json")) {
+        Ok(c) => c,
+        Err(e) => return tool_err(e),
+    };
+    if !gateway_is_up(&cfg).await {
+        return tool_err("gateway is not up; start it with llm-use".to_string());
+    }
+    // `for` (array) and `types` (string or array) both feed the type filter.
+    let mut types: Vec<String> = Vec::new();
+    for key in ["for", "types"] {
+        match args.get(key) {
+            Some(Value::Array(items)) => {
+                types.extend(items.iter().filter_map(Value::as_str).map(str::to_string))
+            }
+            Some(Value::String(s)) => types.extend(
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string),
+            ),
+            _ => {}
+        }
+    }
+    let mut query: Vec<String> = Vec::new();
+    if !types.is_empty() {
+        query.push(format!(
+            "types={}",
+            http_client::url_encode_component(&types.join(","))
+        ));
+    }
+    for (key, val) in [
+        ("model", args.get("model")),
+        ("slot", args.get("slot")),
+        ("node", args.get("node")),
+        ("task_id", args.get("task_id")),
+    ] {
+        if let Some(v) = val.and_then(Value::as_str) {
+            query.push(format!("{key}={}", http_client::url_encode_component(v)));
+        }
+    }
+    if let Some(seq) = args.get("since").and_then(Value::as_u64) {
+        query.push(format!("since={seq}"));
+    }
+    let timeout = args
+        .get("timeout_s")
+        .and_then(Value::as_f64)
+        .unwrap_or(60.0);
+    query.push(format!("timeout_s={timeout}"));
+    let immediate = args
+        .get("immediate")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    query.push(format!("immediate={immediate}"));
+    let url = format!("{}/events/wait?{}", gateway_url(&cfg), query.join("&"));
+    // Wait past the server-side timeout so its JSON reply always arrives.
+    match http_client::get_json(&url, &admin_headers(&cfg), timeout + 10.0).await {
+        Ok((code, body)) if (200..300).contains(&code) => tool_ok(body.to_string()),
+        Ok((code, _)) => tool_err(format!("gateway wait returned HTTP {code}")),
+        Err(e) => tool_err(format!("wait failed: {e}")),
+    }
 }

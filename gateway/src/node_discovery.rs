@@ -184,6 +184,16 @@ pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
         names.extend(added.iter().cloned());
     }
     state.scheduler.sync_node_meta();
+    if !added.is_empty() {
+        // Issue #34: new nodes joined the pool (names only, never creds).
+        let st = state
+            .scheduler
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::events_sched::emit_discovered(&state.scheduler.inner, &st, &added);
+    }
     let nodes = state
         .config
         .read()

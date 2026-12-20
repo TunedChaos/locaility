@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One remote worker node entry in "nodes" (docs/distributed.md).
@@ -63,6 +63,46 @@ fn default_node_weight() -> f64 {
 }
 
 fn default_node_enabled() -> bool {
+    true
+}
+
+/// One outbound webhook (issue #34): a URL that receives gateway events as
+/// JSON POSTs. `events` lists the event types (or short aliases like "open",
+/// "done") and wildcard prefixes like "slot.*" the webhook subscribes to; an
+/// empty list means every event. `token_env` and `signing_key_env` name env
+/// vars whose values authenticate the request; the values themselves are
+/// never stored in the config or echoed by the API.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WebhookConfig {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub token_env: Option<String>,
+    #[serde(default)]
+    pub signing_key_env: Option<String>,
+    #[serde(default)]
+    pub allow_plaintext: bool,
+    #[serde(default)]
+    pub ca_cert: Option<String>,
+    #[serde(default = "default_webhook_timeout")]
+    pub timeout_s: f64,
+    #[serde(default = "default_webhook_cooldown")]
+    pub cooldown_ms: u64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_webhook_timeout() -> f64 {
+    5.0
+}
+
+fn default_webhook_cooldown() -> u64 {
+    250
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -157,6 +197,8 @@ pub struct Config {
     pub nodes: BTreeMap<String, NodeConfig>,
     /// Node discovery settings (issue #1); default mode "static".
     pub discovery: DiscoveryConfig,
+    /// Static outbound webhooks (issue #34), loaded at startup.
+    pub webhooks: Vec<WebhookConfig>,
     /// Path the config was read from, kept for /admin/reload.
     pub source_path: Option<std::path::PathBuf>,
 }
@@ -187,6 +229,7 @@ impl Default for Config {
             default_model: None,
             nodes: BTreeMap::new(),
             discovery: DiscoveryConfig::default(),
+            webhooks: Vec::new(),
             source_path: None,
         }
     }
@@ -251,6 +294,19 @@ pub struct GatewayConfig {
     /// Consecutive probe failures before a node is marked down.
     #[serde(default = "default_node_failure_threshold")]
     pub node_failure_threshold: u32,
+    /// Path of the local Unix socket that streams gateway events as NDJSON
+    /// (issue #34). None or an empty/"none" value disables the socket.
+    #[serde(default)]
+    pub event_socket: Option<String>,
+    /// When set, the gateway runs in worker mode: lifecycle events are
+    /// forwarded (signed) to this coordinator URL (issue #34).
+    #[serde(default)]
+    pub coordinator_event_url: Option<String>,
+    /// Env var holding the signing key for worker-mode event pushes. The
+    /// value is read at push time and never stored or logged; unset means
+    /// pushes go unsigned (issue #34).
+    #[serde(default)]
+    pub coordinator_signing_key_env: Option<String>,
 }
 
 impl Default for GatewayConfig {
@@ -277,6 +333,9 @@ impl Default for GatewayConfig {
             node_health_interval_s: default_node_health_interval(),
             node_health_timeout_s: default_node_health_timeout(),
             node_failure_threshold: default_node_failure_threshold(),
+            event_socket: None,
+            coordinator_event_url: None,
+            coordinator_signing_key_env: None,
         }
     }
 }
@@ -532,6 +591,8 @@ struct RawConfig {
     nodes: BTreeMap<String, NodeConfig>,
     #[serde(default)]
     discovery: Option<DiscoveryConfig>,
+    #[serde(default)]
+    webhooks: Vec<WebhookConfig>,
 }
 
 fn default_runtime() -> String {
@@ -589,6 +650,7 @@ impl Config {
             default_model: raw.default_model,
             nodes: raw.nodes,
             discovery,
+            webhooks: raw.webhooks,
             source_path,
         }
     }

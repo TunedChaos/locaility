@@ -230,6 +230,10 @@ Weights and priorities take effect on `/admin/reload` and after discovery withou
 
 - **`GET /admin/nodes`** (enriched): every configured remote node's health snapshot (state, failure count, last error, timestamps, slots) plus `source` (`"static"` or `"discovered"`), `tags`, `weight`, `priority`, and `enabled` with config defaults for missing fields.
 
+### Worker event forwarding
+
+Workers can push their lifecycle events to the coordinator so one place sees the whole pool: `slot.*` and `task.*` events, plus `node.ready` and `node.draining`. Enable it per worker with `locaility-node --coordinator-event-url <url>` (this overrides the config key `gateway.coordinator_event_url`, which also works for the gateway itself, with its push key read from `gateway.coordinator_signing_key_env`). Pushes are HMAC-signed with the worker's node signing key when one is configured (same mechanism as request signing in section 6), and the coordinator verifies them against the configured node keys. The coordinator receives events at `POST /admin/nodes/events` (admin bearer or a valid node signature, same intake as the other `/admin/nodes` endpoints) and re-emits them locally, so `llm-use wait` and the `locaility_wait` MCP tool on the coordinator see worker events too. On `SIGTERM` or `SIGINT` a worker announces `node.draining` and waits a short grace period before exiting, so the coordinator can shed load from a draining node instead of failing requests on it. The full event surface (event schema, SSE/WebSocket/one-shot-wait transports, Unix socket, webhooks, and per-request callbacks) is in `docs/events.md`.
+
 ### Second-machine worker checklist
 
 End-to-end, adding one more machine to the pool:

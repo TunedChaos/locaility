@@ -18,6 +18,7 @@ mod cli_run;
 mod cli_top;
 mod cli_usage;
 mod cli_use;
+mod cli_wait;
 mod clock;
 mod config;
 mod controller;
@@ -27,6 +28,15 @@ mod doctor;
 mod energy;
 mod error;
 mod error_slice;
+mod events;
+mod events_admin;
+mod events_http;
+mod events_io;
+mod events_node;
+mod events_sched;
+#[cfg(test)]
+#[path = "events_tests.rs"]
+mod events_tests;
 mod finder;
 mod hardware;
 mod harness;
@@ -151,6 +161,23 @@ pub fn router(state: state::AppState) -> Router {
         .route("/health", get(admin::health))
         .route("/dashboard", get(dashboard::handle))
         .route("/dashboard/ws", get(dashboard_ws::handle))
+        // Event bus HTTP surface (issue #34): SSE stream, WebSocket stream,
+        // and the blocking wait endpoint.
+        .route("/events", get(events_http::events_sse))
+        .route("/events/ws", get(events_http::events_ws))
+        .route("/events/wait", get(events_http::events_wait))
+        .route(
+            "/admin/webhooks",
+            get(events_admin::webhooks_list).post(events_admin::webhook_add),
+        )
+        .route(
+            "/admin/webhooks/{id}",
+            axum::routing::delete(events_admin::webhook_remove),
+        )
+        .route(
+            "/admin/nodes/events",
+            post(events_admin::node_events_intake),
+        )
         .route("/v1/models", get(admin::models))
         .route("/v1/chat/completions", post(proxy::proxy))
         .route("/v1/completions", post(proxy::proxy))
@@ -196,6 +223,36 @@ async fn shutdown_signal() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+
+/// Spawn the SIGHUP listener: every hangup signal reloads the config from
+/// disk through the same code path as POST /admin/reload, then announces the
+/// diff on the event bus (issue #34).
+#[cfg(unix)]
+fn spawn_sighup_reload(state: state::AppState) -> tokio::task::JoinHandle<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+    tokio::spawn(async move {
+        let Ok(mut hup) = signal(SignalKind::hangup()) else {
+            return;
+        };
+        loop {
+            if hup.recv().await.is_none() {
+                break;
+            }
+            match admin::reload_from_disk(&state).await {
+                Ok(diff) => {
+                    eprintln!("locaility-gateway: SIGHUP config reload: {diff}");
+                    state.events.emit(events::GATEWAY_RELOADED, diff);
+                }
+                Err(e) => eprintln!("locaility-gateway: SIGHUP config reload failed: {e}"),
+            }
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn spawn_sighup_reload(_state: state::AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(std::future::pending::<()>())
 }
 
 /// Multi-call dispatch by executable basename (argv[0]) or explicit
@@ -367,7 +424,7 @@ async fn run_gateway(args_vec: Vec<String>) {
     }
     let cfg = Arc::new(RwLock::new(cfg));
     let controller =
-        controller::Controller::from_config(cfg.clone(), Some(&config_path), state_dir);
+        controller::Controller::from_config(cfg.clone(), Some(&config_path), state_dir.clone());
     let scheduler = scheduler::Scheduler::new(cfg.clone(), controller.clone());
     // Re-apply holds that survived the restart. Holds whose owner crashed are
     // kept until the reaper's sweep expires them, so the slot is not handed to
@@ -391,6 +448,9 @@ async fn run_gateway(args_vec: Vec<String>) {
         task_holds.clone(),
         Some(config_path),
     );
+    // Wire the scheduler emission points to the event bus (issue #34). Tests
+    // never attach, so unit-test emissions stay no-ops.
+    scheduler.attach_events(app_state.events.clone());
     // Node discovery (issue #1): merge nodes from the configured source into
     // the live config before the first request is served. Static mode is a
     // no-op, so single-machine installs are unchanged. Best-effort: a broken
@@ -433,6 +493,45 @@ async fn run_gateway(args_vec: Vec<String>) {
     history::spawn_sampler(app_state.clone());
     monitor::spawn_sampler(app_state.clone());
     energy::spawn_sampler(app_state.clone());
+    // Event bus fan-out (issue #34): webhook dispatcher, optional NDJSON unix
+    // socket, and the worker-mode pusher when coordinator_event_url is set.
+    // Each is best-effort; a failure to start one is logged and the others
+    // keep running.
+    let webhook_dispatcher =
+        events_io::spawn_webhook_dispatcher(app_state.events.clone(), app_state.webhooks.clone());
+    let event_socket = app_state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .gateway
+        .event_socket
+        .clone();
+    // None means the default <state-dir>/events.sock; an empty string or
+    // "none" disables the socket entirely (issue #34).
+    let event_socket_path: Option<PathBuf> = match event_socket.as_deref() {
+        Some("") | Some("none") => None,
+        Some(p) => Some(PathBuf::from(p)),
+        None => Some(state_dir.join("events.sock")),
+    };
+    let event_socket_task = event_socket_path
+        .as_deref()
+        .and_then(|p| events_io::spawn_unix_socket(app_state.events.clone(), p));
+    let (coordinator_url, coordinator_key_env) = {
+        let cfg = app_state.config.read().unwrap_or_else(|e| e.into_inner());
+        (
+            cfg.gateway.coordinator_event_url.clone(),
+            cfg.gateway.coordinator_signing_key_env.clone(),
+        )
+    };
+    if let Some(url) = coordinator_url {
+        // The signing key lives in an env var, read now and never stored.
+        let signing_key = coordinator_key_env
+            .as_deref()
+            .and_then(|env| std::env::var(env).ok())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        events_io::spawn_worker_event_pusher(app_state.events.clone(), url, signing_key);
+    }
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,
@@ -442,11 +541,18 @@ async fn run_gateway(args_vec: Vec<String>) {
         }
     };
     eprintln!("locaility-gateway listening on http://{host}:{port}");
+    app_state.events.emit(
+        events::GATEWAY_READY,
+        serde_json::json!({"host": host, "port": port}),
+    );
+    // SIGHUP reloads the config from disk (issue #34); ctrl_c and SIGTERM
+    // still mean shutdown via shutdown_signal below.
+    let sighup_task = spawn_sighup_reload(app_state.clone());
     // ConnectInfo gives handlers the peer address, which the live-content
     // access rules need to tell loopback clients from network ones.
     if let Err(e) = axum::serve(
         listener,
-        router(app_state).into_make_service_with_connect_info::<SocketAddr>(),
+        router(app_state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await
@@ -454,11 +560,38 @@ async fn run_gateway(args_vec: Vec<String>) {
         eprintln!("locaility-gateway: server error: {e}");
         std::process::exit(1);
     }
+    // Node-mode coordination is winding down: announce draining before the
+    // final stopping event so subscribers can tell the two apart (issue #34).
+    let has_nodes = !app_state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .nodes
+        .is_empty();
+    if has_nodes {
+        app_state
+            .events
+            .emit(events::NODE_DRAINING, serde_json::json!({}));
+    }
+    app_state
+        .events
+        .emit(events::GATEWAY_STOPPING, serde_json::json!({}));
+    // Give the webhook dispatcher a brief window to finish in-flight POSTs
+    // before aborting it (issue #34).
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     reaper.abort();
     node_health_task.abort();
     if let Some(handle) = discovery_refresh {
         handle.abort();
     }
+    webhook_dispatcher.abort();
+    if let Some(handle) = event_socket_task {
+        handle.abort();
+    }
+    if let Some(p) = event_socket_path {
+        let _ = std::fs::remove_file(p);
+    }
+    sighup_task.abort();
 }
 
 #[cfg(test)]

@@ -32,13 +32,17 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
-    from . import live, node_discovery, node_health, protocols, sched_nodes, secrets, selector
+    from . import events as events_mod
+    from . import events_http, live, node_discovery, node_health, protocols
+    from . import sched_nodes, secrets, selector
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
-    import live, node_discovery, node_health, protocols, sched_nodes, secrets, selector  # type: ignore
+    import events as events_mod  # type: ignore
+    import events_http, live, node_discovery, node_health, protocols  # type: ignore
+    import sched_nodes, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.34"
+VERSION = "0.6.35"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -67,6 +71,14 @@ GATEWAY_DEFAULTS = {
     "node_health_interval_s": 5.0,
     "node_health_timeout_s": 3.0,
     "node_failure_threshold": 2,
+    # Event bus plumbing (issue #34): Unix socket path for local NDJSON event
+    # consumers ("none" disables), the coordinator event URL for node-style
+    # pushes, and the worker credential env var names accepted on
+    # /admin/nodes/events.
+    "event_socket": None,
+    "coordinator_event_url": "",
+    "worker_token_env": "LOCAILITY_NODE_TOKEN",
+    "worker_signing_key_env": "LOCAILITY_NODE_SIGNING_KEY",
 }
 
 
@@ -167,6 +179,11 @@ def load_gateway_config(path):
         "seeds": discovery.get("seeds") or [],
         "refresh_s": discovery.get("refresh_s") or 0.0,
     }
+    # Event webhooks (issue #34): static hook registrations, top level like
+    # nodes/discovery; anything non-list is ignored (the registry validates
+    # each hook and rejects bad transports at add time).
+    hooks = cfg.get("webhooks")
+    cfg["webhooks"] = hooks if isinstance(hooks, list) else []
     # The dashboard block (issue #17): presentation-only settings, all optional.
     # live.py falls back to the loopback-host default when live_content is unset.
     cfg.setdefault("dashboard", {})
@@ -424,6 +441,7 @@ class Scheduler(node_health.SchedulerFailover):
         self.controller = controller
         self.usage = usage
         self.task_holds = None  # TaskHolds instance, wired by the server (issue #16)
+        self.events = None  # EventBus instance, wired by the server (issue #34)
         # Nodes marked down by the health monitor or a mid-request transport
         # failure (issue #2). No slot on a down node may receive a request.
         self.down_nodes = set()
@@ -467,6 +485,17 @@ class Scheduler(node_health.SchedulerFailover):
         with self.cond:
             self.node_routing, self.disabled_nodes = sched_nodes.sync_node_meta(self.cfg)
             self.cond.notify_all()
+
+    def _emit(self, event_type, slot=None, model=None, node=None, task_id=None):
+        """Emit one bus event when the bus is wired (issue #34). Best effort:
+        event delivery must never break scheduling, so failures are dropped."""
+        bus = self.events
+        if bus is None:
+            return
+        try:
+            bus.emit(event_type, slot=slot, model=model, node=node, task_id=task_id)
+        except Exception:
+            pass
 
     # -- helpers; caller holds self.cond ----------------------------------
 
@@ -617,6 +646,9 @@ class Scheduler(node_health.SchedulerFailover):
                 queue.remove(ticket)
             except ValueError:
                 pass
+            else:
+                if not queue:  # issue #34: no waiters left for this model
+                    self._emit("queue.drained", model=ticket.model)
 
     def _fail_model_waiters(self, model, error):
         queue = self.queues.get(model)
@@ -624,6 +656,7 @@ class Scheduler(node_health.SchedulerFailover):
             return
         while queue:
             queue.popleft().error = error
+        self._emit("queue.drained", model=model)  # issue #34
 
     def _try_dispatch(self, ticket, queue, exclude=()):
         """Return (slot_name, base_url, queue_ms) or None. Caller holds lock.
@@ -661,6 +694,8 @@ class Scheduler(node_health.SchedulerFailover):
         slot["last_used"] = time.time()
         if queue and queue[0] is ticket:
             queue.popleft()
+            if not queue:  # issue #34: last waiter left, queue is drained
+                self._emit("queue.drained", model=model)
         queue_ms = int((time.monotonic() - ticket.arrival) * 1000)
         return (slot["name"], slot["base_url"], queue_ms)
 
@@ -733,6 +768,8 @@ class Scheduler(node_health.SchedulerFailover):
         slot["model"] = model
         self.cond.notify_all()
         self.cond.release()
+        self._emit("slot.loading", slot=slot["name"], model=model,
+                   node=slot.get("node"))  # issue #34
         error = None
         base_url = None
         try:
@@ -748,6 +785,8 @@ class Scheduler(node_health.SchedulerFailover):
         if error is None:
             slot["state"] = "ready"
             slot["base_url"] = base_url
+            self._emit("slot.ready", slot=slot["name"], model=model,
+                       node=slot.get("node"))  # issue #34
         else:
             # spec 5.6: state error, then empty; waiters get 502.
             slot["state"] = "error"
@@ -758,6 +797,8 @@ class Scheduler(node_health.SchedulerFailover):
                 LoadFailed("backend failed to load model %r: %s" % (model, error)),
             )
             slot["state"] = "empty"
+            self._emit("slot.error", slot=slot["name"], model=model,
+                       node=slot.get("node"))  # issue #34
         self.cond.notify_all()
 
     def _do_unload(self, slot):
@@ -775,6 +816,8 @@ class Scheduler(node_health.SchedulerFailover):
         slot["base_url"] = None
         slot["state"] = "empty"
         self.cond.notify_all()
+        self._emit("slot.open", slot=slot["name"], model=model,
+                   node=slot.get("node"))  # issue #34: capacity is free again
 
     # -- public API ---------------------------------------------------------
 
@@ -822,7 +865,11 @@ class Scheduler(node_health.SchedulerFailover):
                     "queue for model %r holds %d requests (max %d)"
                     % (model, len(queue), max_queue)
                 )
+            was_empty = not queue
             queue.append(ticket)
+            if was_empty:  # issue #34: first waiter means the queue is live
+                self._emit("queue.enqueued", model=model,
+                           task_id=task.id if task is not None else None)
             deadline = time.monotonic() + float(timeout)
             try:
                 while True:
@@ -876,6 +923,8 @@ class Scheduler(node_health.SchedulerFailover):
             slot = self.slots.get(slot_name)
             if slot is not None and slot["held_by_task"] == task_id:
                 slot["held_by_task"] = None
+                self._emit("task.hold.released", slot=slot_name,
+                           task_id=task_id)  # issue #34
             self.cond.notify_all()
 
     def restore_holds(self, pairs):
@@ -913,6 +962,12 @@ class Scheduler(node_health.SchedulerFailover):
                 slot["state"] = "empty"
                 slot["model"] = None
                 slot["base_url"] = None
+                self._emit("slot.open", slot=slot["name"], model=model,
+                           node=slot.get("node"))  # issue #34
+            if (model is not None and slot["in_flight"] == 0
+                    and slot["state"] == "ready"):
+                self._emit("slot.idle", slot=slot["name"], model=model,
+                           node=slot.get("node"))  # issue #34: loaded, no work
             if model is not None:
                 self.model_in_flight[model] = max(
                     0, self.model_in_flight.get(model, 0) - 1
@@ -1366,6 +1421,24 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return False
         return _check_bearer(self.headers.get("Authorization"), expected)
 
+    # -- event stream auth helpers (issue #34) ------------------------------
+
+    def _events_auth_ok(self):
+        """Quiet admin check for the event streams: True when no admin token
+        is configured (open on loopback, like _admin_authorized), else when
+        the caller supplied the token. Never sends a response."""
+        token_env = self.server.cfg["gateway"]["admin_token_env"]
+        expected = (os.environ.get(token_env) or "").strip()
+        if not expected:
+            return True
+        return _check_bearer(self.headers.get("Authorization"), expected)
+
+    def _events_expected_token(self):
+        """The configured admin token for dashboard-style first-message WS
+        auth, or None when no token is configured."""
+        token_env = self.server.cfg["gateway"]["admin_token_env"]
+        return (os.environ.get(token_env) or "").strip() or None
+
     def _peer_is_loopback(self):
         """True when the client connected from a loopback address."""
         return live.is_loopback_host(self.client_address[0])
@@ -1490,6 +1563,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
                                                         "type": "invalid_request_error"}})
                     else:
                         self._send_json(200, payload)
+            elif path == "/events":
+                events_http.handle_events_sse(self, self.server.events, query)
+            elif path == "/events/ws":
+                events_http.handle_events_ws(
+                    self, self.server.events, query,
+                    self._events_auth_ok, self._events_expected_token())
+            elif path == "/events/wait":
+                events_http.handle_events_wait(
+                    self, self.server.events, self.server.scheduler, query)
+            elif path == "/admin/webhooks":
+                if self._admin_authorized():
+                    events_http.handle_webhooks_list(self, self.server.webhooks)
             else:
                 self._send_json(404, {"error": {"message": "not found: %s" % path,
                                                 "type": "invalid_request_error",
@@ -1530,6 +1615,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif path.startswith("/admin/tasks/"):
                 if self._admin_authorized():
                     self._task_action(path)
+            elif path == "/admin/webhooks":
+                if self._admin_authorized():
+                    events_http.handle_webhooks_add(self, self.server.webhooks)
+            elif path == "/admin/nodes/events":
+                self._node_events_intake()
             else:
                 self._send_json(404, {"error": {"message": "not found: %s" % path,
                                                 "type": "invalid_request_error",
@@ -1538,6 +1628,61 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_error(exc)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
+
+    def do_DELETE(self):
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            if path.startswith("/admin/webhooks/"):
+                if self._admin_authorized():
+                    hook_id = urllib.parse.unquote(
+                        path[len("/admin/webhooks/"):])
+                    events_http.handle_webhooks_remove(
+                        self, self.server.webhooks, hook_id)
+            else:
+                self._send_json(404, {"error": {"message": "not found: %s" % path,
+                                                "type": "invalid_request_error",
+                                                "code": "not_found"}})
+        except GatewayError as exc:
+            self._send_error(exc)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def _node_events_intake(self):
+        """POST /admin/nodes/events (issue #34): a worker reports its node
+        lifecycle. The admin credential gets through like /admin/slots; when
+        a worker token env is configured, a worker bearer or HMAC is also
+        accepted. The scheduler (with the failover mixin) receives the
+        down/up marking target."""
+        gw_cfg = self.server.cfg["gateway"]
+        raw, body = self._read_json()
+        if not self._events_auth_ok():
+            token_env = (gw_cfg.get("worker_token_env") or "").strip()
+            if not token_env or not events_http.worker_node_authorized(
+                    self, gw_cfg, raw):
+                return
+        try:
+            events_http.handle_node_events_intake(
+                self, self.server.events, self.server.scheduler, body)
+        except GatewayError as exc:
+            self._send_error(exc)
+
+    def _task_done_event(self, task_req, record, status):
+        """Emit task.completed/task.failed for a task request (issue #34) and
+        fire its one-shot X-LOCAILITY-Callback-Url when set. Never raises:
+        event delivery must not break the request path."""
+        if task_req is None or self.server.events is None:
+            return
+        etype = (events_mod.TASK_COMPLETED if status < 400
+                 else events_mod.TASK_FAILED)
+        try:
+            event = self.server.events.emit(
+                etype, slot=record.get("slot"), model=record.get("model"),
+                task_id=task_req.id)
+            callback = self.headers.get("X-LOCAILITY-Callback-Url")
+            if callback:
+                events_mod.dispatch_one_shot_callback(callback, event)
+        except Exception:
+            pass
 
     # -- OpenAI-compatible endpoints ------------------------------------------
 
@@ -1614,6 +1759,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         inference_started = time.monotonic()
         record["slot"] = slot_name
         record["queue_ms"] = queue_ms
+        if task is not None:  # issue #34: the task is running on a slot now
+            self.server.events.emit(events_mod.TASK_STARTED, slot=slot_name,
+                                    model=model, task_id=task)
         try:
             self._forward(raw, body, path, base_url, stream, record, inference_started,
                           redacted_count, task_req)
@@ -1696,6 +1844,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         try:
             record["status"] = resp.status
             record["outcome"] = "ok" if resp.status < 400 else "backend_error"
+            self._task_done_event(task_req, record, resp.status)  # issue #34
             self.send_response(resp.status)
             for name, value in resp.getheaders():
                 if name.lower() not in _HOP_BY_HOP:
@@ -1836,6 +1985,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         inference_started = time.monotonic()
         record["slot"] = slot_name
         record["queue_ms"] = queue_ms
+        if task is not None:  # issue #34: the task is running on a slot now
+            self.server.events.emit(events_mod.TASK_STARTED, slot=slot_name,
+                                    model=model, task_id=task)
         tracked = False  # live view (issue #17); set once the body is ready
         try:
             api_model = self.server.scheduler.controller.api_model(model)
@@ -1896,6 +2048,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             try:
                 record["status"] = resp.status
                 record["outcome"] = "ok" if resp.status < 400 else "backend_error"
+                self._task_done_event(task_req, record, resp.status)  # issue #34
                 if resp.status >= 400:
                     payload = resp.read()
                     self._finish_usage(record, inference_started)
@@ -2405,6 +2558,14 @@ class GatewayServer(ThreadingHTTPServer):
         # discovery source (static collisions are not "discovered"), for the
         # /admin/nodes source label. Managed by node_discovery.discover_into.
         self.discovered_nodes = set()
+        # Event bus plumbing (issue #34): the bus fans out slot/queue/task and
+        # node events to SSE/WS/wait consumers, webhooks, and the Unix socket.
+        # main() starts the dispatcher and socket server and stops them on
+        # shutdown; the scheduler emits through bus via Scheduler._emit.
+        self.events = events_mod.EventBus()
+        self.webhooks = events_mod.WebhookRegistry(static_hooks=cfg.get("webhooks") or [])
+        self.event_dispatcher = None
+        self.event_socket_server = None
         dash = cfg.get("dashboard") if isinstance(cfg, dict) else None
         if isinstance(dash, dict) and dash.get("live_max_lines") is not None:
             self.live.set_max_lines(dash.get("live_max_lines"))
@@ -2562,12 +2723,37 @@ def main(argv=None):
     reaper = TaskReaper(scheduler, holds, gw_cfg.get("idle_check_interval_s", 30))
     reaper.start()
 
+    # Event bus plumbing (issue #34): the scheduler emits slot/queue/task
+    # transitions through this bus; the dispatcher delivers due webhooks and
+    # the unix socket streams NDJSON to local consumers ("none" or "" in
+    # gateway.event_socket disables the socket).
+    scheduler.events = server.events
+    server.event_dispatcher = events_mod.WebhookDispatcher(
+        server.events, server.webhooks)
+    server.event_dispatcher.start()
+    raw_sock = gw_cfg.get("event_socket")
+    if raw_sock is None:
+        sock_path = os.path.join(state_dir, "events.sock")
+    else:
+        sock_path = str(raw_sock).strip()
+    if sock_path and sock_path.lower() != "none":
+        try:
+            server.event_socket_server = events_mod.UnixEventSocketServer(
+                server.events, sock_path)
+            server.event_socket_server.start()
+        except OSError as exc:
+            sys.stderr.write(
+                "locaility-gateway: event socket %s unavailable: %s\n"
+                % (sock_path, exc))
+            server.event_socket_server = None
+
     # Node health monitor (issue #2): probes remote nodes and drives the
     # scheduler's down-node failover. Re-reads the config each cycle, so
     # /admin/reload changes (interval, threshold, node list) take effect
     # without a restart. Stopped with the reaper on shutdown.
     node_health_loop = node_health.NodeHealthLoop(
-        config_path, lambda: cfg, scheduler, server.node_health
+        config_path, lambda: cfg, scheduler, server.node_health,
+        events=server.events  # issue #34: announce node.down/up on the bus
     )
     node_health_loop.start()
 
@@ -2581,11 +2767,25 @@ def main(argv=None):
         discovery_loop = None  # discovery is optional; the gateway still serves
 
     def shutdown(signum, frame):
+        server.events.emit(events_mod.GATEWAY_STOPPING)  # issue #34
         threading.Thread(target=server.shutdown, daemon=True).start()
+
+    def reload_config(signum, frame):
+        """SIGHUP (issue #34): re-read the config and announce gateway.reloaded."""
+        try:
+            server.reload()
+        except Exception as exc:
+            sys.stderr.write("locaility-gateway: SIGHUP reload failed: %s\n" % exc)
+            return
+        server.events.emit(events_mod.GATEWAY_RELOADED)
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, reload_config)
 
+    server.events.emit(events_mod.GATEWAY_READY,
+                       detail={"host": host, "port": port, "version": VERSION})
     print("locaility gateway listening on http://%s:%d" % (host, port), flush=True)
     try:
         server.serve_forever(poll_interval=0.2)
@@ -2598,6 +2798,10 @@ def main(argv=None):
             monitor_sampler.stop()
         if energy_sampler is not None:
             energy_sampler.stop()
+        if server.event_dispatcher is not None:
+            server.event_dispatcher.stop()
+        if server.event_socket_server is not None:
+            server.event_socket_server.stop()
         holds.close()
         server.server_close()
     return 0

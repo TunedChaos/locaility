@@ -26,10 +26,11 @@ use axum::response::{IntoResponse, Response};
 use bytes::{Bytes, BytesMut};
 use futures_util::{stream, Stream};
 use http_body_util::{BodyExt, Full};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::clock;
 use crate::error::GatewayError;
+use crate::events::{self, EventFields};
 use crate::node_failover;
 use crate::state::AppState;
 use crate::usage::{UsageDb, UsageRecord};
@@ -80,12 +81,30 @@ pub async fn proxy(
     let stream = json_truthy(body_json.get("stream"));
     let mut record = init_usage_record(&headers, &body_json, &model, &path, stream);
     let task_req = extract_task_request(&headers);
+    // Issue #34: every proxied request gets a unique request id and an
+    // optional one-shot callback URL for task-outcome notifications.
+    let request_id = new_request_id();
+    let callback_url = extract_callback_url(&headers);
 
     let (dispatch, _guard, inference_started) =
         match acquire_dispatch(&state, &model, &mut record, task_req.as_ref()).await {
             Ok(triple) => triple,
             Err(resp) => return resp,
         };
+
+    // Task lifecycle (issue #34): the slot is held and execution begins.
+    let (free, queued) = scheduler_counts(&state.scheduler);
+    state.events.emit_fields(
+        events::TASK_STARTED,
+        EventFields::new()
+            .slot(Some(dispatch.slot_name.clone()))
+            .node(Some(state.scheduler.slot_node(&dispatch.slot_name)))
+            .model(Some(model.as_str()))
+            .task(record.task_id.clone())
+            .request(Some(request_id.as_str()))
+            .counts(free, queued),
+        json!({ "endpoint": path, "stream": stream }),
+    );
 
     // A hook runtime may serve the model under a different name; rewrite the
     // "model" field so the backend sees the name it knows (spec 3.1).
@@ -118,7 +137,19 @@ pub async fn proxy(
         .await
         {
             Ok(sent) => sent,
-            Err(err_resp) => return err_resp,
+            Err(err_resp) => {
+                let node = state.scheduler.slot_node(&dispatch.slot_name);
+                emit_task_outcome(
+                    &state.events,
+                    &state.scheduler,
+                    &record,
+                    Some(&node),
+                    &request_id,
+                    callback_url.as_deref(),
+                    true,
+                );
+                return err_resp;
+            }
         };
     let live_req_id = live_prompt
         .map(|prompt_text| start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text));
@@ -153,7 +184,8 @@ pub async fn proxy(
             record,
             inference_started,
             live_req_id,
-        );
+        )
+        .with_task_events(request_id.clone(), callback_url);
         // Live view (issue #17): tap the same lines the usage scanner reads.
         let live = live_enabled(&state).then(|| state.live.clone());
         let mut live_tokens = 0u64;
@@ -193,6 +225,9 @@ pub async fn proxy(
                         if stream_failed {
                             return Poll::Ready(None);
                         }
+                        // A mid-stream drop is a failure regardless of the
+                        // failover outcome: emit task.failed at finalize.
+                        finalizer.mark_failed();
                         if node_failover::failover_applies(&state, &finalizer.slot_name) {
                             stream_failed = true;
                             finalizer.finalize();
@@ -256,6 +291,16 @@ pub async fn proxy(
             if let Some(id) = live_req_id {
                 state.live.remove_slot_if(&dispatch.slot_name, Some(id));
             }
+            let node = state.scheduler.slot_node(&dispatch.slot_name);
+            emit_task_outcome(
+                &state.events,
+                &state.scheduler,
+                &record,
+                Some(&node),
+                &request_id,
+                callback_url.as_deref(),
+                true,
+            );
             return err_resp;
         }
     };
@@ -278,6 +323,18 @@ pub async fn proxy(
     absorb_usage(&payload, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
     let task_id = record.task_id.clone();
+    // Task lifecycle (issue #34): terminal event before the usage row is
+    // appended, so a coordinator woken by the callback can read /admin/usage.
+    let node = state.scheduler.slot_node(&dispatch.slot_name);
+    emit_task_outcome(
+        &state.events,
+        &state.scheduler,
+        &record,
+        Some(&node),
+        &request_id,
+        callback_url.as_deref(),
+        record.status.is_some_and(|s| s >= 400),
+    );
     state.usage.append_record(record).await;
     // Live view (issue #17): finalize before releasing the slot so the next
     // queued turn cannot race with this request's completion.
@@ -370,6 +427,95 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+/// The one-shot callback URL from the X-LOCAILITY-Callback-Url header:
+/// trimmed, and None when absent or empty. The URL is validated at dispatch
+/// time (plaintext allowed for loopback only), never logged.
+fn extract_callback_url(headers: &HeaderMap) -> Option<String> {
+    let url = header_str(headers, "X-LOCAILITY-Callback-Url")?;
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+/// Process-wide request id counter: unique per gateway process together with
+/// the millisecond timestamp prefix. No external crate needed (issue #34).
+static REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A unique request id for one proxied request: `req-<ms>-<counter>`.
+fn new_request_id() -> String {
+    let seq = REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("req-{ms}-{seq}")
+}
+
+/// (free_slots, queued) scheduler counts for event attachment (issue #34).
+fn scheduler_counts(scheduler: &crate::scheduler::Scheduler) -> (usize, usize) {
+    let free = scheduler
+        .snapshot_slots()
+        .iter()
+        .filter(|slot| slot.get("state").and_then(Value::as_str) == Some("empty"))
+        .count();
+    (free, scheduler.total_queued())
+}
+
+/// Fire the one-shot callback on a spawned task so the inference reply is
+/// never blocked (issue #34). Without a runtime handle (stream teardown
+/// during shutdown) the event stays on the bus for replay instead.
+fn spawn_callback(url: String, event: events::GatewayEvent) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        crate::events_io::dispatch_one_shot_callback(&url, &event).await;
+    });
+}
+
+/// Emit the terminal task event for one request (issue #34): task.completed
+/// when it finished ok, task.failed otherwise, then fire the one-shot
+/// callback when the request carried X-LOCAILITY-Callback-Url. The event
+/// carries the token counts and latency for the coordinator's wait/notify.
+fn emit_task_outcome(
+    events: &std::sync::Arc<crate::events::EventBus>,
+    scheduler: &crate::scheduler::Scheduler,
+    record: &UsageRecord,
+    node: Option<&str>,
+    request_id: &str,
+    callback_url: Option<&str>,
+    failed: bool,
+) {
+    let (free, queued) = scheduler_counts(scheduler);
+    let event_type = if failed {
+        events::TASK_FAILED
+    } else {
+        events::TASK_COMPLETED
+    };
+    let event = events.emit_fields(
+        event_type,
+        EventFields::new()
+            .slot(record.slot.clone())
+            .node(node)
+            .model(record.model.clone())
+            .task(record.task_id.clone())
+            .request(Some(request_id))
+            .counts(free, queued),
+        json!({
+            "status": record.status,
+            "outcome": record.outcome,
+            "prompt_tokens": record.prompt_tokens,
+            "completion_tokens": record.completion_tokens,
+            "latency_ms": record.latency_ms,
+        }),
+    );
+    if let Some(url) = callback_url {
+        spawn_callback(url.to_string(), event);
+    }
 }
 
 /// JSON truthiness, matching Python's `bool(body.get("stream"))`.
@@ -816,16 +962,30 @@ pub(crate) async fn finalize_task_hold(state: &AppState, task: &str, slot: &str)
 
 /// Writes the usage row and releases the slot exactly once, when a streamed
 /// reply ends, fails, or is dropped because the client went away (spec 5.8).
+/// Also emits the terminal task event and fires the one-shot callback (issue
+/// #34); finalize runs in sync context (Drop and the stream poll), so the
+/// callback is spawned through the current runtime handle when there is one.
 pub(crate) struct StreamFinalizer {
     usage: std::sync::Arc<UsageDb>,
     scheduler: crate::scheduler::Scheduler,
     task_holds: crate::task_holds::TaskHolds,
+    /// Event bus for the terminal task event (issue #34).
+    events: std::sync::Arc<crate::events::EventBus>,
     /// Live view tracker (issue #17): the finished stream is marked done
     /// (with frozen elapsed/rate) before the slot is released so back-to-back
     /// turns update the column in place instead of flashing.
     live: std::sync::Arc<crate::live::LiveTracker>,
     live_req_id: Option<u64>,
     pub(crate) slot_name: String,
+    /// Node serving the slot, captured at construction (issue #34).
+    node: String,
+    /// Request id of the streamed request (issue #34).
+    request_id: String,
+    /// One-shot callback URL from the request headers (issue #34).
+    callback_url: Option<String>,
+    /// Set when the stream died mid-flight: the terminal event is
+    /// task.failed even though the reply headers were already 200.
+    failed: bool,
     /// Mutable while the stream runs: the translating stream wrapper copies
     /// prompt/completion token counts into it as chunks pass through.
     pub(crate) record: UsageRecord,
@@ -841,17 +1001,44 @@ impl StreamFinalizer {
         started: Instant,
         live_req_id: Option<u64>,
     ) -> Self {
+        let node = state.scheduler.slot_node(&slot_name);
         Self {
             usage: std::sync::Arc::clone(&state.usage),
             scheduler: state.scheduler.clone(),
             task_holds: state.task_holds.clone(),
+            events: std::sync::Arc::clone(&state.events),
             live: std::sync::Arc::clone(&state.live),
             live_req_id,
             slot_name,
+            node,
+            // Protocol adapters do not carry the task headers; they still get
+            // a terminal event with a fresh request id and no callback.
+            request_id: new_request_id(),
+            callback_url: None,
+            failed: false,
             record,
             started,
             finalized: false,
         }
+    }
+
+    /// Attach the request id and one-shot callback URL captured in
+    /// [`crate::proxy::proxy`] so the terminal event matches task.started and
+    /// the coordinator gets its notification (issue #34).
+    pub(crate) fn with_task_events(
+        mut self,
+        request_id: String,
+        callback_url: Option<String>,
+    ) -> Self {
+        self.request_id = request_id;
+        self.callback_url = callback_url;
+        self
+    }
+
+    /// Mark the stream as failed before [`StreamFinalizer::finalize`] so the
+    /// terminal event is task.failed (issue #34).
+    pub(crate) fn mark_failed(&mut self) {
+        self.failed = true;
     }
 
     pub(crate) fn finalize(&mut self) {
@@ -875,6 +1062,17 @@ impl StreamFinalizer {
                 self.scheduler.release_task_hold(&released);
             }
         }
+        // Task lifecycle (issue #34): terminal event + one-shot callback.
+        let failed = self.failed || self.record.status.is_some_and(|status| status >= 400);
+        emit_task_outcome(
+            &self.events,
+            &self.scheduler,
+            &self.record,
+            Some(&self.node),
+            &self.request_id,
+            self.callback_url.as_deref(),
+            failed,
+        );
     }
 }
 

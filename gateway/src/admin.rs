@@ -557,16 +557,14 @@ pub fn diff_configs(old: &Config, new: &Config) -> Value {
     json!({"added": added, "removed": removed, "changed": changed, "restart_needed": restart_needed})
 }
 
-pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    require_admin!(state, headers);
+/// Reload the config from disk, apply it to live state, and re-sync the
+/// subsystems that mirror config values. Returns the diff summary. Shared by
+/// POST /admin/reload and the SIGHUP handler (issue #34).
+pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> {
     let Some(path) = state.config_path.clone() else {
-        return GatewayError::invalid_request("gateway was started without a config file")
-            .into_response();
+        return Err("gateway was started without a config file".to_string());
     };
-    let new = match Config::load(&path) {
-        Ok(c) => c,
-        Err(e) => return GatewayError::invalid_request(e).into_response(),
-    };
+    let new = Config::load(&path)?;
     let result = {
         let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
         let result = diff_configs(&cfg, &new);
@@ -620,7 +618,7 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
         .mode
         .clone();
     if discovery_mode != "static" {
-        if let Err(e) = crate::node_discovery::discover_into(&state) {
+        if let Err(e) = crate::node_discovery::discover_into(state) {
             eprintln!("locaility-gateway: post-reload discovery failed: {e}");
         }
     } else {
@@ -628,7 +626,15 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
     }
     state.controller.reset().await;
     state.scheduler.wake();
-    json_response(StatusCode::OK, &result)
+    Ok(result)
+}
+
+pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    require_admin!(state, headers);
+    match reload_from_disk(&state).await {
+        Ok(result) => json_response(StatusCode::OK, &result),
+        Err(e) => GatewayError::invalid_request(e).into_response(),
+    }
 }
 
 #[cfg(test)]

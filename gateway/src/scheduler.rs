@@ -30,6 +30,7 @@ use crate::clock;
 use crate::config::{Config, ModelSpec};
 use crate::controller::Controller;
 use crate::error::GatewayError;
+use crate::events::EventBus;
 
 /// Admin operations wait this long for a slot to go idle (ADMIN_WAIT_S).
 pub(crate) const ADMIN_WAIT_S: Duration = Duration::from_secs(120);
@@ -185,6 +186,10 @@ pub(crate) struct Inner {
     pub(crate) cfg: Arc<RwLock<Config>>,
     /// Serializes admin load/unload operations (the reference _admin_lock).
     pub(crate) admin_lock: tokio::sync::Mutex<()>,
+    /// The event bus (issue #34), attached after construction via
+    /// `Scheduler::attach_events`. None until attached (and never in unit
+    /// tests), so every emission is a no-op without it.
+    pub(crate) events: Mutex<Option<Arc<EventBus>>>,
 }
 
 /// What a successful acquire hands back to the proxy.
@@ -581,9 +586,14 @@ impl Drop for TicketGuard {
     fn drop(&mut self) {
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(queue) = st.queues.get_mut(&self.model) {
+            let before = queue.len();
             queue.retain(|ticket| ticket.id != self.ticket_id);
             if queue.is_empty() {
                 st.queues.remove(&self.model);
+                if before > 0 {
+                    // Issue #34: disconnect or error path emptied the queue.
+                    crate::events_sched::emit_queue_drained(&self.inner, &st, &self.model);
+                }
             }
         }
     }
@@ -635,6 +645,7 @@ impl Scheduler {
                 controller,
                 cfg: config,
                 admin_lock: tokio::sync::Mutex::new(()),
+                events: Mutex::new(None),
             }),
         }
     }
@@ -760,6 +771,8 @@ impl Scheduler {
                 arrival,
                 error: None,
             });
+            // Issue #34: a new waiter joins the FIFO.
+            crate::events_sched::emit_enqueued(&self.inner, &st, model);
             tokio::time::Instant::now() + std::time::Duration::from_secs_f64(timeout)
         };
         // From here on the guard removes the ticket on every exit path,
@@ -802,11 +815,26 @@ impl Scheduler {
                     // the reference's `queue[0] is ticket` gate.
                     let head_arrival = queue[0].arrival;
                     match try_dispatch(&mut st, model, ticket_id, head_arrival, task, exclude) {
-                        Some(dispatch) => Outcome::Dispatched(dispatch),
-                        None => Outcome::Retry(
-                            try_place(&cfg, &mut st, model, head_arrival, task, exclude)
-                                .map(Box::new),
-                        ),
+                        Some(dispatch) => {
+                            // The pop may have emptied the queue (issue #34).
+                            if st.queues.get(model).is_some_and(VecDeque::is_empty) {
+                                crate::events_sched::emit_queue_drained(&self.inner, &st, model);
+                            }
+                            Outcome::Dispatched(dispatch)
+                        }
+                        None => {
+                            let start =
+                                try_place(&cfg, &mut st, model, head_arrival, task, exclude);
+                            if let Some(start) = &start {
+                                // try_place marked the slot Loading (issue #34).
+                                crate::events_sched::emit_slot_loading(
+                                    &self.inner,
+                                    &st,
+                                    &st.slots[start.slot_idx],
+                                );
+                            }
+                            Outcome::Retry(start.map(Box::new))
+                        }
                     }
                 } else {
                     Outcome::Retry(None)
@@ -846,6 +874,9 @@ impl Scheduler {
         st.slots[idx].state = SlotState::Empty;
         st.slots[idx].model = None;
         st.slots[idx].loaded_at = None;
+        // Issue #34: the slot is placeable again.
+        let slot = &st.slots[idx];
+        crate::events_sched::emit_slot_open(&self.inner, &st, slot);
     }
 
     /// Wake every waiter so it re-checks placement (used after a reload).
@@ -877,6 +908,17 @@ impl Scheduler {
                 slot.api_model = None;
                 slot.base_url = None;
                 slot.loaded_at = None;
+            }
+        }
+        // Issue #34: report what the release just settled into.
+        {
+            let slot = &st.slots[idx];
+            if slot.in_flight == 0 {
+                match slot.state {
+                    SlotState::Ready => crate::events_sched::emit_slot_idle(&self.inner, &st, slot),
+                    SlotState::Empty => crate::events_sched::emit_slot_open(&self.inner, &st, slot),
+                    _ => {}
+                }
             }
         }
         if let Some(model) = model {
@@ -912,6 +954,10 @@ impl Scheduler {
                 slot.held_by = None;
                 freed.push((slot.name.clone(), slot.model.clone()));
             }
+        }
+        if !freed.is_empty() {
+            // Issue #34: claims dropped, slots placeable for other tasks.
+            crate::events_sched::emit_hold_released(&self.inner, &st, task, &freed);
         }
         drop(st);
         self.inner.notify.notify_waiters();

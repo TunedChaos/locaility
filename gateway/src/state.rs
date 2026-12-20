@@ -55,6 +55,13 @@ pub struct AppState {
     /// config (issue #1). /admin/nodes labels them with source
     /// "discovered"; the set is rebuilt by every discovery run.
     pub discovered_nodes: Arc<Mutex<BTreeSet<String>>>,
+    /// The gateway event bus (issue #34): ring buffer + broadcast channel of
+    /// lifecycle events consumed by /events, /events/ws, webhooks, and the
+    /// Unix socket stream.
+    pub events: Arc<crate::events::EventBus>,
+    /// Outbound webhook registry (issue #34): static webhooks from the
+    /// config plus runtime additions via POST /admin/webhooks.
+    pub webhooks: Arc<crate::events_io::WebhookRegistry>,
 }
 
 impl AppState {
@@ -71,6 +78,11 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .dashboard
             .live_max_lines();
+        let static_webhooks = config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .webhooks
+            .clone();
         Self {
             config,
             scheduler,
@@ -87,6 +99,8 @@ impl AppState {
             },
             node_health: Arc::new(crate::node_health::NodeHealth::new()),
             discovered_nodes: Arc::new(Mutex::new(BTreeSet::new())),
+            events: Arc::new(crate::events::EventBus::new()),
+            webhooks: Arc::new(crate::events_io::WebhookRegistry::new(static_webhooks)),
         }
     }
 }

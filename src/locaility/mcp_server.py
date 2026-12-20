@@ -11,8 +11,9 @@ import json
 import os
 import sys
 import unittest
+import urllib.error
 
-from . import error_slice, gwclient, llm_ask, llm_use, paths, selector, usage_db, version
+from . import error_slice, gwclient, llm_ask, llm_use, paths, selector, usage_db, version, wait_client
 from .runtime import get_runtime, is_downloaded
 from .slots import slot_list
 
@@ -153,6 +154,24 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "locaility_wait",
+        "description": "Block until a gateway event matches the filter (event types, model, slot, node, task id) or the server-side wait timeout expires. Returns the matched event JSON, or a timeout notice. Use instead of polling for task completion (issue #34).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "for": {"type": "array", "items": {"type": "string"}, "description": "Event types to wait for (e.g. task.completed, task.failed). Empty waits for the gateway default (slot open/idle, queue drained)."},
+                "types": {"type": "string", "description": "Comma-separated event types; alternative to `for`."},
+                "model": {"type": "string", "description": "Only match events for this model."},
+                "slot": {"type": "string", "description": "Only match events for this slot."},
+                "node": {"type": "string", "description": "Only match events from this node."},
+                "task_id": {"type": "string", "description": "Only match events for this task id."},
+                "since": {"type": "integer", "description": "Only match events after this sequence number."},
+                "timeout_s": {"type": "number", "description": "Server-side wait timeout in seconds (default 60, clamped server-side)."},
+                "immediate": {"type": "boolean", "description": "Check current state before waiting (default true)."},
+            },
+        },
+    },
 ]
 
 
@@ -162,6 +181,45 @@ def _ok(text):
 
 def _err(text):
     return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def _tool_wait(args):
+    """locaility_wait (issue #34): block on GET /events/wait until a matching
+    event arrives or the server-side wait times out; returns the wait payload.
+    Replaces client-side polling for task completion. Mirrors call_wait in
+    gateway/src/mcp/tools.rs."""
+    cfg = paths.load_config()
+    if not gwclient.is_up(cfg):
+        return _err("gateway is not up; start it with llm-use")
+    # `for` (array) and `types` (string or array) both feed the type filter.
+    types = []
+    for key in ("for", "types"):
+        val = args.get(key)
+        if isinstance(val, list):
+            types.extend(t for t in val if isinstance(t, str) and t.strip())
+        elif isinstance(val, str):
+            types.extend(p.strip() for p in val.split(",") if p.strip())
+    timeout = args.get("timeout_s")
+    opts = {
+        "types": types,
+        "model": args.get("model"),
+        "slot": args.get("slot"),
+        "node": args.get("node"),
+        "task": args.get("task_id"),
+        "since": args.get("since"),
+        "timeout": float(timeout) if timeout is not None else 60.0,
+        "immediate": bool(args.get("immediate", True)),
+    }
+    query = wait_client.wait_query(opts, wait=True)
+    # Wait past the server-side timeout so its JSON reply always arrives.
+    try:
+        payload = gwclient.request(cfg, "/events/wait?" + query, timeout=opts["timeout"] + 10.0)
+    except urllib.error.HTTPError as e:
+        e.close()
+        return _err("gateway wait returned HTTP %d" % e.code)
+    except Exception as e:
+        return _err("wait failed: %s" % e)
+    return _ok(json.dumps(payload))
 
 
 def _call_tool(name, args):
@@ -326,6 +384,9 @@ def _call_tool(name, args):
         return _ok(json.dumps({
             "path": path, "error_lines": len(errors), "errors": "\n".join(errors),
         }))
+
+    if name == "locaility_wait":
+        return _tool_wait(args)
 
     return _err("unknown tool: %s" % name)
 

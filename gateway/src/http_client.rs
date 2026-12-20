@@ -352,6 +352,21 @@ async fn http_json_curl(
     .map_err(|e| format!("curl task failed: {e}"))?
 }
 
+/// Percent-encode a string for use in a URL query component (RFC 3986):
+/// unreserved characters pass through, everything else becomes %XX.
+pub fn url_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for byte in s.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// Build standard bearer headers if an env var is non-empty. When the env var
 /// holds a comma-separated token list (rotation), only the FIRST non-empty
 /// token is sent as the outgoing bearer; the worker accepts any of them.

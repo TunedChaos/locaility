@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, MutexGuard};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::config::ModelSpec;
 use crate::error::GatewayError;
@@ -81,13 +81,18 @@ impl Scheduler {
             };
             let (previous, slot_name) = {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                let slot = &mut st.slots[idx];
-                let previous = slot.model.clone();
-                slot.state = SlotState::Loading;
-                slot.model = Some(model.to_string());
-                slot.api_model = None;
-                slot.base_url = None;
-                (previous, slot.name.clone())
+                let previous;
+                {
+                    let slot = &mut st.slots[idx];
+                    previous = slot.model.clone();
+                    slot.state = SlotState::Loading;
+                    slot.model = Some(model.to_string());
+                    slot.api_model = None;
+                    slot.base_url = None;
+                }
+                // Issue #34: the admin load starts here.
+                crate::events_sched::emit_slot_loading(&self.inner, &st, &st.slots[idx]);
+                (previous, st.slots[idx].name.clone())
             };
             let handle = tokio::spawn(run_load(
                 Arc::clone(&self.inner),
@@ -316,17 +321,36 @@ pub(crate) async fn run_load(
         let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
         match (error, outcome) {
             (None, Some(loaded)) => {
-                let slot = &mut st.slots[slot_idx];
-                slot.state = SlotState::Ready;
-                slot.base_url = Some(loaded.base_url);
-                slot.api_model = loaded.api_model;
-                slot.loaded_at = Some(epoch_now());
+                {
+                    let slot = &mut st.slots[slot_idx];
+                    slot.state = SlotState::Ready;
+                    slot.base_url = Some(loaded.base_url);
+                    slot.api_model = loaded.api_model;
+                    slot.loaded_at = Some(epoch_now());
+                }
+                // Issue #34: the load finished, the slot is ready.
+                crate::events_sched::emit_slot_ready(&inner, &st, &st.slots[slot_idx]);
             }
             (err, _) => {
                 // spec 5.6: state error, then empty; waiters get 502.
                 {
+                    st.slots[slot_idx].state = SlotState::Error;
+                    // Issue #34: report the failure while the model is
+                    // still on the slot, then clear it.
+                    let detail = json!({
+                        "error": err.as_ref().map_or_else(
+                            || "unknown error".to_string(),
+                            |e| e.to_string(),
+                        )
+                    });
+                    crate::events_sched::emit_slot(
+                        &inner,
+                        &st,
+                        crate::events_sched::SLOT_ERROR,
+                        &st.slots[slot_idx],
+                        detail,
+                    );
                     let slot = &mut st.slots[slot_idx];
-                    slot.state = SlotState::Error;
                     slot.model = None;
                     slot.base_url = None;
                     slot.api_model = None;
@@ -342,6 +366,9 @@ pub(crate) async fn run_load(
                     )),
                 );
                 st.slots[slot_idx].state = SlotState::Empty;
+                // Issue #34: the failed slot is empty and placeable again.
+                let slot = &st.slots[slot_idx];
+                crate::events_sched::emit_slot_open(&inner, &st, slot);
             }
         }
     }
@@ -360,12 +387,16 @@ pub(crate) async fn run_unload(
     }
     {
         let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = &mut st.slots[slot_idx];
-        slot.model = None;
-        slot.base_url = None;
-        slot.api_model = None;
-        slot.state = SlotState::Empty;
-        slot.loaded_at = None;
+        {
+            let slot = &mut st.slots[slot_idx];
+            slot.model = None;
+            slot.base_url = None;
+            slot.api_model = None;
+            slot.state = SlotState::Empty;
+            slot.loaded_at = None;
+        }
+        // Issue #34: the slot is empty and placeable again.
+        crate::events_sched::emit_slot_open(&inner, &st, &st.slots[slot_idx]);
     }
     inner.notify.notify_waiters();
 }

@@ -11,13 +11,14 @@ import hmac
 import ipaddress
 import json
 import os
+import signal
 import sys
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 
-from . import hardware, paths, runtime
+from . import events as events_mod, events_http, hardware, paths, runtime
 from .node_transport import (
     DEFAULT_MAX_SKEW_S,
     ReplayCache,
@@ -365,6 +366,17 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
             return self._send_json(200, svc.handle_hardware())
         if path == "/slots":
             return self._send_json(200, svc.handle_slots())
+        if path == "/events" or path == "/events/wait":
+            # Event bus surface (issue #34): SSE stream and long-poll wait.
+            # The worker has no scheduler, so /events/wait passes sched=None.
+            bus = getattr(self.server, "events", None)
+            if bus is None:
+                return self._send_json(503, {"error": {
+                    "message": "event bus unavailable", "code": "unavailable"}})
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if path == "/events":
+                return events_http.handle_events_sse(self, bus, query)
+            return events_http.handle_events_wait(self, bus, None, query)
         self._send_json(404, {"error": {"message": "not found", "code": "not_found"}})
 
     def do_POST(self):
@@ -405,6 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--allow-unsigned", action="store_true", help="accept unsigned requests (conflicts with --require-signed)")
     ap.add_argument("--signing-key-env", help="env var holding HMAC signing key(s); comma-separated for rotation (default: token-env)")
     ap.add_argument("--max-skew-s", type=int, default=DEFAULT_MAX_SKEW_S, help="max clock skew for signatures in seconds (default %d)" % DEFAULT_MAX_SKEW_S)
+    ap.add_argument("--coordinator-event-url", default="", help="coordinator base URL to push node/slot/task events to; enables the worker event pusher (issue #34)")
     return ap
 
 
@@ -453,12 +466,37 @@ def main(argv: Optional[List[str]] = None) -> int:
     server.signing_keys = signing_keys  # type: ignore[attr-defined]
     server.max_skew_s = args.max_skew_s  # type: ignore[attr-defined]
     server.replay_cache = ReplayCache()  # type: ignore[attr-defined]
+    # Event bus plumbing (issue #34): the local bus backs GET /events and
+    # /events/wait; when a coordinator event URL is set, a pusher forwards
+    # node/slot/task events to the coordinator's /admin/nodes/events.
+    server.events = events_mod.EventBus()  # type: ignore[attr-defined]
+    pusher = None
+    coordinator_url = (args.coordinator_event_url or "").strip()
+    if coordinator_url:
+        pusher = events_mod.WorkerEventPusher(
+            server.events, coordinator_url, node_id or "",
+            token_env=args.token_env, signing_key_env=key_env)
+        pusher.start()
+
+    def _on_signal(signum, frame):
+        """SIGTERM/SIGINT (issue #34): announce node.draining, then stop."""
+        try:
+            server.events.emit(events_mod.NODE_DRAINING, node=node_id)
+        except Exception:
+            pass
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    server.events.emit(events_mod.NODE_READY, node=node_id)  # issue #34
     print("locaility-node listening on http://%s:%d" % (args.host, args.port), flush=True)
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if pusher is not None:
+            pusher.stop()
         server.server_close()
     return 0
 
