@@ -109,7 +109,7 @@ pub fn is_system_daemon_name(proc_name: &str) -> bool {
 }
 
 pub fn is_system_service_path(exe_path: &str) -> bool {
-    let lower = exe_path.to_lowercase();
+    let lower = exe_path.replace('\\', "/").to_lowercase();
     if SYSTEM_SERVICE_PATH_MARKERS
         .iter()
         .any(|m| lower.contains(m))
@@ -321,8 +321,8 @@ fn lookup_desktop(exe_path: &str, desktop_dirs: &[PathBuf]) -> Option<SoftwareId
 fn default_desktop_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(xdg) = std::env::var("XDG_DATA_DIRS") {
-        for entry in xdg.split(':').filter(|e| !e.is_empty()) {
-            dirs.push(PathBuf::from(entry).join("applications"));
+        for entry in std::env::split_paths(&xdg).filter(|e| !e.as_os_str().is_empty()) {
+            dirs.push(entry.join("applications"));
         }
     }
     if let Ok(home) = std::env::var("HOME") {
@@ -347,9 +347,13 @@ fn extract_plist_string(content: &str, key: &str) -> Option<String> {
 }
 
 pub fn parse_macos_plist(exe_path: &str) -> Option<SoftwareIdentity> {
+    // Normalize backslashes so Windows paths (e.g. C:\...) match the marker;
+    // the replacement is 1:1, so indices stay valid for slicing exe_path.
+    let norm = exe_path.replace('\\', "/");
     let marker = ".app/Contents/MacOS/";
-    let idx = exe_path.find(marker)?;
-    let plist_path = PathBuf::from(&exe_path[..idx + ".app".len()]).join("Contents/Info.plist");
+    let idx = norm.find(marker)?;
+    let app_root = &exe_path[..idx + ".app".len()];
+    let plist_path = PathBuf::from(app_root).join("Contents").join("Info.plist");
     let content = fs::read_to_string(plist_path).ok()?;
     let (mtime_ns, size) = file_signature(Path::new(exe_path)).unwrap_or((0, 0));
     Some(SoftwareIdentity {

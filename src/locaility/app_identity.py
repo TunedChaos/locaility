@@ -67,6 +67,11 @@ def _opt_str(value: object) -> Optional[str]:
     return text or None
 
 
+def _base_name(path: str) -> str:
+    """Return the final path component, handling '/' and '\\' on any OS."""
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def _file_signature(exe_path: str) -> Optional[Tuple[int, int]]:
     try:
         st = os.stat(exe_path)
@@ -133,11 +138,12 @@ def is_system_daemon_name(proc_name: str) -> bool:
 def is_system_service_path(exe_path: str) -> bool:
     if not exe_path:
         return False
-    if any(marker in exe_path for marker in SYSTEM_PATH_MARKERS):
+    normalized = exe_path.replace("\\", "/")
+    if any(marker in normalized for marker in SYSTEM_PATH_MARKERS):
         return True
-    if exe_path.startswith("/sbin/") or exe_path.startswith("/usr/sbin/"):
+    if normalized.startswith("/sbin/") or normalized.startswith("/usr/sbin/"):
         return True
-    return os.path.basename(exe_path).startswith("systemd-")
+    return _base_name(normalized).startswith("systemd-")
 
 
 def matches_process_name(proc_name: str, pattern: str) -> bool:
@@ -195,16 +201,16 @@ def identity_allows_profile(
 
 def _extract_exec_command(value: str) -> Optional[str]:
     try:
-        tokens = shlex.split(value, comments=False, posix=True)
+        tokens = shlex.split(value, comments=False, posix=(os.name != "nt"))
     except ValueError:
         tokens = value.split()
     for token in tokens:
         if not token or token.startswith("%") or token.startswith("-"):
             continue
-        base = os.path.basename(token).lower()
+        base = _base_name(token).lower()
         if base in SHELL_WRAPPERS:
             continue
-        if "=" in os.path.basename(token):
+        if "=" in _base_name(token):
             continue
         return token
     return None
@@ -215,7 +221,7 @@ def _exec_matches(exec_cmd: Optional[str], target_exe: str, target_base: str) ->
         return False
     if exec_cmd == target_exe:
         return True
-    return os.path.basename(exec_cmd) == target_base
+    return _base_name(exec_cmd).lower() == target_base.lower()
 
 
 def parse_desktop_file(
@@ -280,7 +286,7 @@ def parse_desktop_file(
 def _default_desktop_dirs() -> List[str]:
     dirs: List[str] = []
     xdg = os.environ.get("XDG_DATA_DIRS", "")
-    for entry in xdg.split(":"):
+    for entry in xdg.split(os.pathsep):
         if entry:
             dirs.append(os.path.join(entry, "applications"))
     home = os.environ.get("HOME", "")
@@ -292,7 +298,7 @@ def _default_desktop_dirs() -> List[str]:
 
 
 def _lookup_desktop(exe_path: str, desktop_dirs: Sequence[str]) -> Optional[SoftwareIdentity]:
-    target_base = os.path.basename(exe_path)
+    target_base = _base_name(exe_path)
     for directory in desktop_dirs:
         try:
             entries = sorted(os.listdir(directory))
@@ -310,11 +316,14 @@ def _lookup_desktop(exe_path: str, desktop_dirs: Sequence[str]) -> Optional[Soft
 
 
 def parse_macos_plist(exe_path: str) -> Optional[SoftwareIdentity]:
+    # Normalize backslashes so Windows paths (e.g. C:\...) match the marker.
+    norm = exe_path.replace("\\", "/")
     marker = ".app/Contents/MacOS/"
-    idx = exe_path.find(marker)
+    idx = norm.find(marker)
     if idx < 0:
         return None
-    plist_path = os.path.join(exe_path[:idx + len(".app")], "Contents", "Info.plist")
+    app_root = exe_path[: idx + len(".app")]
+    plist_path = os.path.join(app_root, "Contents", "Info.plist")
     try:
         with open(plist_path, "rb") as handle:
             data = plistlib.load(handle)

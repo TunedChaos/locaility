@@ -422,18 +422,50 @@ fn desktop_lookup_and_cache_detect_version_and_reject_unrelated_apps() {
 #[test]
 fn macos_plist_parser_extracts_name_and_version() {
     let root = temp_dir("plist");
-    let macos = root.join("Blender.app/Contents/MacOS");
+    let macos = root.join("Blender.app").join("Contents").join("MacOS");
     fs::create_dir_all(&macos).unwrap();
     let exe = macos.join("Blender");
     fs::write(&exe, b"bin").unwrap();
     fs::write(
-        root.join("Blender.app/Contents/Info.plist"),
+        root.join("Blender.app").join("Contents").join("Info.plist"),
         "<plist><dict><key>CFBundleName</key><string>Blender</string><key>CFBundleIdentifier</key><string>org.blenderfoundation.blender</string><key>CFBundleShortVersionString</key><string>4.3.2</string></dict></plist>",
     )
     .unwrap();
     let id = parse_macos_plist(&exe.to_string_lossy()).expect("plist parsed");
     assert_eq!(id.app_name.as_deref(), Some("Blender"));
     assert_eq!(id.package.as_deref(), Some("org.blenderfoundation.blender"));
+    assert_eq!(id.version.as_deref(), Some("4.3.2"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn windows_style_paths_are_normalized() {
+    // Backslashes are normalized before marker checks so Windows-style paths
+    // still match systemd service markers.
+    assert!(is_system_service_path(r"C:\opt\usr\lib\systemd\helper"));
+    assert!(!is_system_service_path(r"C:\Users\me\apps\obs.exe"));
+}
+
+#[test]
+fn macos_plist_resolves_with_mixed_separators() {
+    let root = temp_dir("plist-mixed");
+    let macos = root.join("Blender.app").join("Contents").join("MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    let exe = macos.join("Blender");
+    fs::write(&exe, b"bin").unwrap();
+    fs::write(
+        root.join("Blender.app").join("Contents").join("Info.plist"),
+        "<plist><dict><key>CFBundleName</key><string>Blender</string><key>CFBundleShortVersionString</key><string>4.3.2</string></dict></plist>",
+    )
+    .unwrap();
+    // Windows-style tail: backslashes after `.app` must still resolve via
+    // normalization, with app_dir sliced from the original path.
+    let mixed = exe
+        .to_string_lossy()
+        .replace("/Contents", "\\Contents")
+        .replace("/MacOS", "\\MacOS");
+    let id = parse_macos_plist(&mixed).expect("mixed-separator plist parsed");
+    assert_eq!(id.app_name.as_deref(), Some("Blender"));
     assert_eq!(id.version.as_deref(), Some("4.3.2"));
     let _ = fs::remove_dir_all(&root);
 }

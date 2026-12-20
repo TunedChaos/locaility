@@ -461,6 +461,60 @@ class AppIdentityTests(unittest.TestCase):
         self.assertEqual(ident.version, "4.2.1")
         self.assertEqual(ident.source, "plist")
 
+    def test_base_name_handles_both_separators_on_any_os(self):
+        self.assertEqual(app_identity._base_name(r"C:\Program Files\App\app.exe"), "app.exe")
+        self.assertEqual(app_identity._base_name("/usr/bin/firefox"), "firefox")
+        self.assertEqual(app_identity._base_name(r"C:\Users\me"), "me")
+        self.assertEqual(app_identity._base_name("plain"), "plain")
+
+    def test_system_service_path_normalizes_backslashes(self):
+        self.assertTrue(app_identity.is_system_service_path(r"C:\opt\usr\lib\systemd\helper"))
+        self.assertFalse(app_identity.is_system_service_path(r"C:\Users\me\apps\obs.exe"))
+
+    def test_macos_plist_resolves_with_mixed_separators(self):
+        app_root = os.path.join(self._tmp, "Blender.app", "Contents")
+        macos_dir = os.path.join(app_root, "MacOS")
+        os.makedirs(macos_dir, exist_ok=True)
+        exe_path = os.path.join(macos_dir, "Blender")
+        with open(exe_path, "wb") as f:
+            f.write(b"macho")
+        with open(os.path.join(app_root, "Info.plist"), "w", encoding="utf-8") as f:
+            f.write(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<plist version="1.0"><dict>\n'
+                '  <key>CFBundleName</key><string>Blender</string>\n'
+                '  <key>CFBundleShortVersionString</key><string>4.2.1</string>\n'
+                '</dict></plist>\n'
+            )
+        # Windows-style tail (backslashes after .app) must still resolve: the
+        # marker is found via normalization and app_dir is sliced from the
+        # original path so os.path.join builds a valid plist path.
+        mixed = exe_path.replace("/Contents", "\\Contents").replace("/MacOS", "\\MacOS")
+        ident = app_identity.parse_macos_plist(mixed)
+        self.assertIsNotNone(ident)
+        self.assertEqual(ident.app_name, "Blender")
+        self.assertEqual(ident.version, "4.2.1")
+        self.assertEqual(ident.exe_path, mixed)
+        self.assertIsNone(app_identity.parse_macos_plist(r"C:\Windows\notepad.exe"))
+
+    def test_exec_matches_compares_base_names_case_insensitively(self):
+        self.assertTrue(
+            app_identity._exec_matches(r"C:\Apps\App.EXE", r"C:\apps\app.exe", "app.exe")
+        )
+        self.assertFalse(app_identity._exec_matches("other.exe", r"C:\apps\app.exe", "app.exe"))
+        self.assertFalse(app_identity._exec_matches(None, r"C:\apps\app.exe", "app.exe"))
+
+    def test_extract_exec_command_skips_env_and_keeps_quoted_paths(self):
+        cmd = app_identity._extract_exec_command('env FOO=bar "/usr/bin/my app" --flag')
+        self.assertEqual(cmd, "/usr/bin/my app")
+
+    def test_default_desktop_dirs_split_on_os_pathsep(self):
+        share_dir = os.path.join(self._tmp, "share")
+        os.environ["XDG_DATA_DIRS"] = os.pathsep.join([share_dir, "/usr/share"])
+        dirs = app_identity._default_desktop_dirs()
+        self.assertIn(os.path.join(share_dir, "applications"), dirs)
+        self.assertIn("/usr/share/applications", dirs)
+
 
 if __name__ == "__main__":
     unittest.main()
