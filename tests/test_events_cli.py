@@ -139,6 +139,19 @@ class WaitParsingTests(unittest.TestCase):
         self.assertEqual(wait_client.wait_query(wait_opts(types=["open"]), False), "types=open")
 
 
+def _make_hook_cmd(target_file, mode, *env_keys, sep="|"):
+    """Build a cross-platform (Windows/macOS/Linux) python inline command to write
+    or append environment variables to a file."""
+    nl_suffix = " + '\\\\n'" if mode == "a" else ""
+    keys_list = list(env_keys)
+    cmd_body = (
+        f"import os, sys; "
+        f"open(sys.argv[1], {mode!r}, encoding='utf-8').write("
+        f"{sep!r}.join(os.environ.get(k, '') for k in {keys_list!r}){nl_suffix})"
+    )
+    return f'"{sys.executable}" -c "{cmd_body}" "{target_file}"'
+
+
 class WaitOnceTests(unittest.TestCase):
     def _run(self, argv):
         out = io.StringIO()
@@ -148,8 +161,8 @@ class WaitOnceTests(unittest.TestCase):
 
     def test_match_exit_zero_and_on_event(self):
         hook = os.path.join(_STATE, "hook.txt")
-        code, out = self._run(["--for", "open", "--task", "t1", "--on-event",
-                               'printf "%s" "$LOCAILITY_EVENT_TYPE|$LOCAILITY_EVENT_JSON" > ' + hook])
+        hook_cmd = _make_hook_cmd(hook, "w", "LOCAILITY_EVENT_TYPE", "LOCAILITY_EVENT_JSON")
+        code, out = self._run(["--for", "open", "--task", "t1", "--on-event", hook_cmd])
         self.assertEqual(code, 0)
         self.assertIn("matched slot.open (seq 3)", out)
         with open(hook, encoding="utf-8") as f:
@@ -173,10 +186,10 @@ class WaitOnceTests(unittest.TestCase):
 class WaitStreamTests(unittest.TestCase):
     def test_stream_prints_events_and_fires_hook(self):
         hook = os.path.join(_STATE, "stream.txt")
+        hook_cmd = _make_hook_cmd(hook, "a", "LOCAILITY_EVENT_TYPE")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = wait_client.cmd_wait(["--stream", "--on-event",
-                                         'echo "$LOCAILITY_EVENT_TYPE" >> ' + hook])
+            code = wait_client.cmd_wait(["--stream", "--on-event", hook_cmd])
         self.assertEqual(code, 0)
         lines = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual([e["type"] for e in lines], ["slot.open", "queue.drained"])
@@ -207,8 +220,7 @@ class LlmAskCallbackTests(unittest.TestCase):
 
     def test_on_done_env_on_success_and_failure(self):
         hook_file = os.path.join(_STATE, "done.txt")
-        hook = ('printf "%s|%s|%s" "$LOCAILITY_TASK_STATUS" "$LOCAILITY_MODEL" '
-                '"$LOCAILITY_TASK_ID" > ' + hook_file)
+        hook = _make_hook_cmd(hook_file, "w", "LOCAILITY_TASK_STATUS", "LOCAILITY_MODEL", "LOCAILITY_TASK_ID")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = llm_ask.main(["qwen4-test", "--on-done", hook, "hello"])

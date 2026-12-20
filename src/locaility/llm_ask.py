@@ -498,7 +498,7 @@ def run_on_done(hook, code, session):
     env["LOCAILITY_MODEL"] = session.last_model
     env["LOCAILITY_TASK_ID"] = session.task_id
     try:
-        proc = subprocess.run(["sh", "-c", hook], env=env, stdout=subprocess.DEVNULL)
+        proc = subprocess.run(hook, shell=True, env=env, stdout=subprocess.DEVNULL)
         if proc.returncode != 0:
             warn("--on-done hook exited %d" % proc.returncode)
     except Exception as e:

@@ -151,13 +151,18 @@ fn run_on_event(cmd: &str, event: &Value) {
         .unwrap_or_default()
         .to_string();
     #[cfg(unix)]
-    let mut command = std::process::Command::new("sh");
-    #[cfg(unix)]
-    command.arg("-c").arg(cmd);
+    let mut command = {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(cmd);
+        c
+    };
     #[cfg(windows)]
-    let mut command = std::process::Command::new("cmd");
-    #[cfg(windows)]
-    command.arg("/C").arg(cmd);
+    let mut command = {
+        let mut c = std::process::Command::new("cmd");
+        use std::os::windows::process::CommandExt;
+        c.arg("/C").raw_arg(format!("\"{cmd}\""));
+        c
+    };
     command
         .env("LOCAILITY_EVENT_JSON", event.to_string())
         .env("LOCAILITY_EVENT_TYPE", event_type);
