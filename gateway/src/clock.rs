@@ -88,14 +88,15 @@ fn local_secs_of_day(_epoch: i64) -> Option<i64> {
     // Ask the system date tool, which honors TZ and /etc/localtime, so no
     // extra crate or libc struct layout is needed.
     let out = std::process::Command::new("date")
-        .arg("+%H %M")
+        .arg("+%H %M %S")
         .output()
         .ok()?;
     let text = String::from_utf8(out.stdout).ok()?;
     let mut parts = text.split_whitespace();
     let hh: i64 = parts.next()?.parse().ok()?;
     let mm: i64 = parts.next()?.parse().ok()?;
-    Some(hh * 3600 + mm * 60)
+    let ss: i64 = parts.next()?.parse().ok()?;
+    Some(hh * 3600 + mm * 60 + ss)
 }
 
 #[cfg(windows)]
@@ -118,7 +119,7 @@ fn local_secs_of_day(_epoch: i64) -> Option<i64> {
     let mut st = SystemTimeWin::default();
     // SAFETY: GetLocalTime only writes into the SYSTEMTIME struct we pass.
     unsafe { GetLocalTime(&mut st) };
-    Some(i64::from(st.hour) * 3600 + i64::from(st.minute) * 60)
+    Some(i64::from(st.hour) * 3600 + i64::from(st.minute) * 60 + i64::from(st.second))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -332,5 +333,17 @@ mod tests {
     fn known_epoch_values() {
         assert_eq!(epoch_to_utc_iso(0), "1970-01-01T00:00:00+00:00");
         assert_eq!(epoch_to_utc_iso(1_700_000_000), "2023-11-14T22:13:20+00:00");
+    }
+
+    #[test]
+    fn local_utc_offset_is_valid() {
+        if let Some(offset) = local_utc_offset_secs() {
+            assert_eq!(
+                offset % 60,
+                0,
+                "offset {} should be multiple of 60s",
+                offset
+            );
+        }
     }
 }
