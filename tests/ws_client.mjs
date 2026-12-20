@@ -6,10 +6,29 @@ import fs from "node:fs";
 const [url, token, waitMs] = process.argv.slice(2);
 const out = [];
 const ws = new WebSocket(url);
-const done = (code) => { console.log(JSON.stringify(out)); process.exit(code); };
+let finished = false;
+const done = (code) => {
+  if (finished) return;
+  finished = true;
+  console.log(JSON.stringify(out));
+  process.exit(code);
+};
 const timer = setTimeout(() => { try { ws.close(); } catch {} done(0); }, Number(waitMs || 2500));
 process.on("SIGTERM", () => { try { ws.close(); } catch {} done(0); });
 process.on("SIGINT", () => { try { ws.close(); } catch {} done(0); });
+
+process.stdin.on("data", (data) => {
+  if (data.toString().includes("exit")) {
+    try { ws.close(); } catch {}
+    clearTimeout(timer);
+    done(0);
+  }
+});
+process.stdin.on("end", () => {
+  try { ws.close(); } catch {}
+  clearTimeout(timer);
+  done(0);
+});
 
 ws.onopen = () => { if (token) ws.send(JSON.stringify({ token })); };
 ws.onmessage = (ev) => {
