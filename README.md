@@ -1,4 +1,16 @@
-[![CI](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/flyingmongoose/locaility?include_prereleases&sort=semver&label=release)](https://github.com/flyingmongoose/locaility/releases)
+[![CI (main)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml?query=branch%3Amain)
+[![CI (dev)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml?query=branch%3Adev)
+[![Release workflow](https://github.com/flyingmongoose/locaility/actions/workflows/release.yml/badge.svg)](https://github.com/flyingmongoose/locaility/actions/workflows/release.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/flyingmongoose/locaility/main)](https://github.com/flyingmongoose/locaility/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/flyingmongoose/locaility)](https://github.com/flyingmongoose/locaility/issues)
+[![GitHub Stars](https://img.shields.io/github/stars/flyingmongoose/locaility?style=flat)](https://github.com/flyingmongoose/locaility/stargazers)
+
+[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange?logo=rust)](gateway/Cargo.toml)
+[![Python 3.9+ (stdlib)](https://img.shields.io/badge/python-3.9%2B%20(stdlib)-3776AB?logo=python&logoColor=white)](src/locaility)
+[![Platforms: Linux | macOS | Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](INSTALL.md)
+[![Code License: AGPL-3.0-or-later](https://img.shields.io/badge/code%20license-AGPL--3.0--or--later-blue)](LICENSE)
+[![Rules & Docs License: Apache-2.0](https://img.shields.io/badge/rules%20%26%20docs-Apache--2.0-blue)](LICENSE-APACHE)
 
 # LocAIlity
 
