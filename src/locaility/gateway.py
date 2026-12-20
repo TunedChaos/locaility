@@ -42,7 +42,7 @@ except ImportError:
     import sched_nodes, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.36"
+VERSION = "0.6.37"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 

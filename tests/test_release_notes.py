@@ -61,9 +61,42 @@ class ReleaseNotesTests(unittest.TestCase):
     def test_format_line_links(self):
         sha = "e" * 40
         line = mod.format_line(make_commit(sha, "feat: thing", "Closes #3"), "o/r")
-        self.assertTrue(line.startswith("- feat: thing (["))
+        self.assertTrue(line.startswith("- **feat: thing** (["))
         self.assertIn("https://github.com/o/r/commit/" + sha, line)
         self.assertIn("[#3](https://github.com/o/r/issues/3)", line)
+
+    def test_format_line_bolds_and_cleans_headline(self):
+        sha = "a" * 40
+        commit = make_commit(sha, "feat: add widget (0.6.35) (#37)", "Closes #37")
+        line = mod.format_line(commit, "o/r")
+        self.assertTrue(line.startswith("- **feat: add widget** (["))
+        self.assertNotIn("(0.6.35)", line)
+        # The bare (#37) must not be duplicated on the line; only the link form.
+        self.assertEqual(line.count("#37"), 1)
+        self.assertIn("[#37](https://github.com/o/r/issues/37)", line)
+
+    def test_clean_headline(self):
+        self.assertEqual(mod.clean_headline("feat: x (0.6.35)"), "feat: x")
+        self.assertEqual(mod.clean_headline("fix: y (#37)"), "fix: y")
+        self.assertEqual(mod.clean_headline("fix: z (#35, #36)"), "fix: z")
+        # Normal parenthetical text is left intact; em/en dashes become ASCII hyphens.
+        self.assertEqual(mod.clean_headline("feat(scope): keep (note) here"), "feat(scope): keep (note) here")
+        self.assertEqual(mod.clean_headline("feat: a " + EM_DASH + " b " + EN_DASH + " c"), "feat: a - b - c")
+        self.assertEqual(mod.clean_headline("chore: plain"), "chore: plain")
+
+    def test_extract_issues_from_full_urls(self):
+        body = "See https://github.com/o/r/issues/42 and https://github.com/o/r/issues/7"
+        self.assertEqual(mod.extract_issues("chore: x", body), [7, 42])
+
+    def test_extract_issues_mixes_hashes_and_urls(self):
+        subject = "feat: thing (#3) fixes https://github.com/o/r/issues/9"
+        self.assertEqual(mod.extract_issues(subject, ""), [3, 9])
+
+    def test_extract_issues_repo_arg_optional(self):
+        # The optional repo argument filters full URLs to the matching repo.
+        self.assertEqual(mod.extract_issues("feat: x (#5)", "", "o/r"), [5])
+        body = "Upstream https://github.com/other/project/issues/99 and https://github.com/o/r/issues/12"
+        self.assertEqual(mod.extract_issues("chore: x", body, "o/r"), [12])
 
     def test_render_section_order_and_links(self):
         commits = [
@@ -110,6 +143,80 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("https://github.com/o/r/compare/v1.0.0...v1.1.0", text)
         self.assertNotIn("### Features", text)
 
+    def test_render_associated_issues_with_titles(self):
+        commits = [make_commit("a" * 40, "feat(core): add widget", "Closes #5")]
+        titles = {5: "Event-driven gateway announcements"}
+        text = mod.render(commits, "o/r", "v1.1.0", "v1.0.0", issue_titles=titles)
+        self.assertIn("### Associated Issues", text)
+        self.assertIn(
+            "- [#5](https://github.com/o/r/issues/5): Event-driven gateway announcements",
+            text,
+        )
+        # Section comes after the grouped changes and before Full Changelog.
+        i_feat = text.index("### Features")
+        i_assoc = text.index("### Associated Issues")
+        i_changelog = text.index("**Full Changelog**")
+        self.assertLess(i_feat, i_assoc)
+        self.assertLess(i_assoc, i_changelog)
+        self.assertNotIn(EM_DASH, text)
+        self.assertNotIn(EN_DASH, text)
+
+    def test_render_associated_issues_without_titles(self):
+        commits = [make_commit("a" * 40, "fix: repair crash", "Closes #9")]
+        text = mod.render(commits, "o/r", "v1.1.0", "v1.0.0")
+        self.assertIn("### Associated Issues", text)
+        self.assertIn("- [#9](https://github.com/o/r/issues/9)\n", text)
+        self.assertNotIn("- [#9](https://github.com/o/r/issues/9): ", text)
+
+    def test_render_extra_issues_from_merge_commits(self):
+        commits = [make_commit("a" * 40, "feat: add widget", "")]
+        text = mod.render(commits, "o/r", "v1.1.0", "v1.0.0", extra_issues=[12, 5])
+        self.assertIn("### Associated Issues", text)
+        self.assertIn("[#5](https://github.com/o/r/issues/5)", text)
+        self.assertIn("[#12](https://github.com/o/r/issues/12)", text)
+        # Sorted order in the section.
+        self.assertLess(text.index("[#5]"), text.index("[#12]"))
+
+    def test_render_no_associated_section_without_issues(self):
+        commits = [make_commit("a" * 40, "feat: add widget", "")]
+        text = mod.render(commits, "o/r", "v1.1.0", "v1.0.0")
+        self.assertNotIn("### Associated Issues", text)
+
+    def test_format_title_empty_commits(self):
+        self.assertEqual(mod.format_title("v1.1.0", []), "v1.1.0")
+
+    def test_format_title_single_commit(self):
+        commits = [make_commit("a" * 40, "feat(core): add widget (#5)", "")]
+        self.assertEqual(mod.format_title("v1.1.0", commits), "v1.1.0: feat(core): add widget")
+
+    def test_format_title_prefers_feat_over_fix(self):
+        commits = [
+            make_commit("a" * 40, "fix: repair crash", ""),
+            make_commit("b" * 40, "feat: add widget", ""),
+        ]
+        self.assertEqual(mod.format_title("v1.1.0", commits), "v1.1.0: feat: add widget (+1 more)")
+
+    def test_format_title_falls_back_to_first_commit(self):
+        commits = [make_commit("a" * 40, "docs: update readme", "")]
+        self.assertEqual(mod.format_title("v1.1.0", commits), "v1.1.0: docs: update readme")
+
+    def test_format_title_truncates_cleanly(self):
+        long_headline = "feat: " + ("word " * 60).strip()
+        commits = [make_commit("a" * 40, long_headline, ""), make_commit("b" * 40, "fix: other", "")]
+        title = mod.format_title("v1.1.0", commits, max_len=60)
+        self.assertLessEqual(len(title), 60)
+        self.assertTrue(title.endswith("(+1 more)"))
+        self.assertIn("...", title)
+        self.assertNotIn(EM_DASH, title)
+        self.assertNotIn(EN_DASH, title)
+
+    def test_format_title_strips_dashes(self):
+        commits = [make_commit("a" * 40, "feat: add " + EM_DASH + " widget " + EN_DASH + " now", "")]
+        title = mod.format_title("v1.1.0", commits)
+        self.assertNotIn(EM_DASH, title)
+        self.assertNotIn(EN_DASH, title)
+        self.assertIn("-", title)
+
 
 class ReleaseNotesGitTests(unittest.TestCase):
     def git(self, cwd, *args):
@@ -152,6 +259,74 @@ class ReleaseNotesGitTests(unittest.TestCase):
     def test_main_rejects_empty_repo(self):
         rc = mod.main(["--repo", " ", "--tag", "v1.1.0"])
         self.assertEqual(rc, 1)
+
+    def _init_repo(self, root):
+        self.git(root, "init")
+        self.git(root, "config", "user.name", "Test")
+        self.git(root, "config", "user.email", "test@example.invalid")
+        self.git(root, "config", "commit.gpgsign", "false")
+
+    def test_main_writes_title_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._init_repo(root)
+            self.git(root, "commit", "--allow-empty", "-m", "chore: init")
+            self.git(root, "tag", "v1.0.0")
+            self.git(root, "commit", "--allow-empty", "-m", "feat: solo feature")
+            self.git(root, "tag", "v1.1.0")
+            title_path = os.path.join(root, "TITLE")
+            rc = mod.main(["--repo", "o/r", "--tag", "v1.1.0", "--root", root, "--title-out", title_path])
+            self.assertEqual(rc, 0)
+            with open(title_path, "r", encoding="utf-8") as handle:
+                title = handle.read()
+            self.assertEqual(title, "v1.1.0: feat: solo feature\n")
+            self.assertNotIn(EM_DASH, title)
+            self.assertNotIn(EN_DASH, title)
+
+    def test_main_title_reflects_more_than_one_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._init_repo(root)
+            self.git(root, "commit", "--allow-empty", "-m", "chore: init")
+            self.git(root, "tag", "v1.0.0")
+            self.git(root, "commit", "--allow-empty", "-m", "fix: repair z")
+            self.git(root, "commit", "--allow-empty", "-m", "feat: add y")
+            self.git(root, "tag", "v1.1.0")
+            title_path = os.path.join(root, "TITLE")
+            rc = mod.main(["--repo", "o/r", "--tag", "v1.1.0", "--root", root, "--title-out", title_path])
+            self.assertEqual(rc, 0)
+            with open(title_path, "r", encoding="utf-8") as handle:
+                title = handle.read()
+            self.assertEqual(title, "v1.1.0: feat: add y (+1 more)\n")
+
+    def test_merge_commit_issues_collected(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._init_repo(root)
+            self.git(root, "commit", "--allow-empty", "-m", "chore: init")
+            self.git(root, "tag", "v1.0.0")
+            self.git(root, "checkout", "-b", "feature")
+            self.git(root, "commit", "--allow-empty", "-m", "feat: unrelated work")
+            self.git(root, "checkout", "-")
+            self.git(
+                root,
+                "merge",
+                "--no-ff",
+                "-m",
+                "Merge pull request #21 from feature",
+                "feature",
+            )
+            self.git(root, "tag", "v1.1.0")
+            prev = mod.detect_prev_tag(root, "v1.1.0")
+            self.assertEqual(prev, "v1.0.0")
+            merge_issues = mod.collect_merge_issues(root, "v1.1.0", prev)
+            self.assertIn(21, merge_issues)
+            out_path = os.path.join(root, "RELEASE_NOTES.md")
+            rc = mod.main(["--repo", "o/r", "--tag", "v1.1.0", "--root", root, "--out", out_path])
+            self.assertEqual(rc, 0)
+            with open(out_path, "r", encoding="utf-8") as handle:
+                text = handle.read()
+            self.assertIn("### Associated Issues", text)
+            self.assertIn("[#21](https://github.com/o/r/issues/21)", text)
+            self.assertNotIn(EM_DASH, text)
+            self.assertNotIn(EN_DASH, text)
 
 
 if __name__ == "__main__":

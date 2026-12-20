@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  issues: read
 
 concurrency:
   group: release-${{ github.event.workflow_run.head_sha }}
@@ -49,13 +50,16 @@ jobs:
             exit 0
           fi
           NOTES_FILE="$(mktemp)"
-          trap 'rm -f "$NOTES_FILE"' EXIT
+          TITLE_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE" "$TITLE_FILE"' EXIT
           python3 scripts/release-notes.py \
             --repo "${GITHUB_REPOSITORY}" \
             --tag "$TAG" \
             --head "$HEAD_SHA" \
-            --out "$NOTES_FILE"
+            --fetch-issues \
+            --out "$NOTES_FILE" \
+            --title-out "$TITLE_FILE"
           gh release create "$TAG" \
             --target "$HEAD_SHA" \
-            --title "$TAG" \
+            --title "$(tr -d '\r\n' < "$TITLE_FILE")" \
             --notes-file "$NOTES_FILE"
