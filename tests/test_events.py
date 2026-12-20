@@ -288,8 +288,18 @@ class UnixEventSocketTests(unittest.TestCase):
                 pass
         os.rmdir(self.tmp)
 
-    def _connect(self):
-        self.assertTrue(_wait_until(lambda: os.path.exists(self.sock_path)))
+    def _connect(self, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if os.path.exists(self.sock_path):
+                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    client.connect(self.sock_path)
+                    return client
+                except OSError:
+                    client.close()
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(self.sock_path), "socket file never appeared")
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         client.connect(self.sock_path)
         return client

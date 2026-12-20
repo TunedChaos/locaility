@@ -690,6 +690,7 @@ fn run_on_done(hook: &str, code: i32, model: &str, task_id: &str) {
     #[cfg(windows)]
     let mut c = {
         let mut cmd = std::process::Command::new("cmd");
+        use std::os::windows::process::CommandExt;
         cmd.arg("/C").raw_arg(format!("\"{hook}\""));
         cmd
     };

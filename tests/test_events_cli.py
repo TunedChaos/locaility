@@ -142,7 +142,7 @@ class WaitParsingTests(unittest.TestCase):
 def _make_hook_cmd(target_file, mode, *env_keys, sep="|"):
     """Build a cross-platform (Windows/macOS/Linux) python inline command to write
     or append environment variables to a file."""
-    nl_suffix = " + '\\\\n'" if mode == "a" else ""
+    nl_suffix = " + chr(10)" if mode == "a" else ""
     keys_list = list(env_keys)
     cmd_body = (
         f"import os, sys; "

@@ -14,7 +14,9 @@ use axum::routing::post;
 use axum::Router;
 use bytes::Bytes;
 use serde_json::{json, Value};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 use crate::config::WebhookConfig;
@@ -351,4 +353,13 @@ async fn unix_socket_replaces_stale_file() {
     let stream = UnixStream::connect(&path).await.expect("connect");
     drop(stream);
     handle.abort();
+}
+
+#[cfg(not(unix))]
+#[test]
+fn unix_socket_returns_none_on_non_unix() {
+    let bus = Arc::new(EventBus::new());
+    let dir = temp_dir("unix-non-unix");
+    let path = dir.join("events.sock");
+    assert!(spawn_unix_socket(bus, &path).is_none());
 }
