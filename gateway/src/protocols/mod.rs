@@ -19,6 +19,7 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 
 use crate::error::GatewayError;
+use crate::node_failover;
 use crate::proxy;
 use crate::scheduler::Dispatch;
 use crate::state::AppState;
@@ -145,28 +146,41 @@ pub(crate) async fn run_translated_chat(
     // backend post; tracking starts only once the backend accepted it.
     let live_prompt =
         proxy::live_enabled(state).then(|| String::from_utf8_lossy(&raw).into_owned());
-    let resp = match proxy::send_backend_post(
-        state,
-        proxy::BackendRoute {
-            dispatch: &dispatch,
-            path: CHAT_PATH,
-        },
-        raw,
-        headers,
-        stream,
-        &mut record,
-        inference_started,
-    )
-    .await
-    {
-        Ok(resp) => resp,
-        Err(resp) => return resp,
-    };
+    // Issue #2: a transport failure from a configured remote node marks the
+    // node down and retries the request once on a healthy sibling; the local
+    // backend keeps the plain 502 behavior.
+    let (resp, mut dispatch, inference_started, failed_over_slot) =
+        match node_failover::send_with_failover(
+            state,
+            &dispatch,
+            &mut record,
+            task_req.as_ref(),
+            &model,
+            CHAT_PATH,
+            &raw,
+            headers,
+            stream,
+            inference_started,
+        )
+        .await
+        {
+            Ok(sent) => sent,
+            Err(err_resp) => return err_resp,
+        };
     let live_req_id = live_prompt.map(|prompt_text| {
         proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text)
     });
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    // Issue #2: the client can see a request that failed over to a sibling
+    // slot after its first node died mid-request.
+    if let Some(ref slot) = failed_over_slot {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Failover",
+            HeaderValue::from_str(&format!("{slot}->{}", dispatch.slot_name))
+                .unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+    }
     // Translated replies have different byte lengths than the upstream OpenAI
     // response; drop upstream Content-Length so hyper frames the new body cleanly.
     resp_headers.remove(axum::http::header::CONTENT_LENGTH);
@@ -197,6 +211,9 @@ pub(crate) async fn run_translated_chat(
         // Live view (issue #17): tap the backend SSE payloads (pre-translation,
         // so the deltas are plain OpenAI chunks) as they are consumed.
         let live = proxy::live_enabled(state).then(|| state.live.clone());
+        // Issue #2: the stream wrapper needs the failover state (scheduler,
+        // node health, config) after the handler returns, so it owns a clone.
+        let failover_state = AppState::clone(state);
         let mut live_tokens = 0u64;
         let mut buf = BytesMut::new();
         let mut finished = false;
@@ -248,9 +265,31 @@ pub(crate) async fn run_translated_chat(
                         return std::task::Poll::Ready(Some(Ok(Bytes::from(events))));
                     }
                 }
-                std::task::Poll::Ready(Some(Err(err))) => {
+                std::task::Poll::Ready(Some(Err(_err))) => {
+                    // Issue #2: the backend died mid-stream. A slot on a
+                    // configured remote node marks the node down and
+                    // invalidates the slot so a healthy sibling takes over;
+                    // the client already holds the 200 header, so emit an SSE
+                    // error event before closing. The local slot keeps the
+                    // raw error passthrough.
+                    if node_failover::failover_applies(&failover_state, &finalizer.slot_name) {
+                        finalizer.finalize();
+                        node_failover::mark_failed_slot(
+                            &failover_state,
+                            &finalizer.slot_name,
+                            "mid-stream failure",
+                        );
+                        finished = true;
+                        return std::task::Poll::Ready(Some(Ok(Bytes::from(
+                            node_failover::stream_error_event(&format!(
+                                "node '{}' dropped mid-stream while serving '{}'",
+                                failover_state.scheduler.slot_node(&finalizer.slot_name),
+                                model
+                            )),
+                        ))));
+                    }
                     finalizer.finalize();
-                    return std::task::Poll::Ready(Some(Err(err)));
+                    return std::task::Poll::Ready(Some(Err(_err)));
                 }
                 std::task::Poll::Ready(None) => {
                     // The backend ended without a "[DONE]" sentinel: still
@@ -279,13 +318,43 @@ pub(crate) async fn run_translated_chat(
     }
 
     // Non-stream: buffer the whole reply, translate it, log usage before the
-    // client sees it, release the slot, then send the bytes (spec 3.1).
-    let payload = match resp.into_body().collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(_) => {
-            return backend_unreachable(state, &mut record, &dispatch, inference_started).await
-        }
+    // client sees it, release the slot, then send the bytes (spec 3.1). Issue
+    // #2: a connection that dies mid-response retries once on a healthy
+    // sibling; the client holds no bytes of the failed body yet.
+    let (payload, collect_failed_slot) = match node_failover::collect_or_failover(
+        state,
+        resp,
+        &mut dispatch,
+        &mut record,
+        task_req.as_ref(),
+        &model,
+        CHAT_PATH,
+        &raw,
+        headers,
+        inference_started,
+        failed_over_slot.is_none(),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(err_resp) => return err_resp,
     };
+    // Issue #2: the body collect failed over to a sibling slot, so the
+    // dispatch now points at the retry; refresh the slot/queue headers and
+    // stamp the failover so the client sees which slot served the reply.
+    if let Some(ref failed_slot) = collect_failed_slot {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Slot",
+            HeaderValue::from_str(&dispatch.slot_name)
+                .unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+        let _ = resp_headers.insert("X-LOCAILITY-Queue-Ms", HeaderValue::from(dispatch.queue_ms));
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Failover",
+            HeaderValue::from_str(&format!("{failed_slot}->{}", dispatch.slot_name))
+                .unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+    }
     let openai_json: Value = match serde_json::from_slice(&payload) {
         Ok(value) => value,
         Err(_) => {
@@ -324,8 +393,10 @@ pub(crate) async fn run_translated_chat(
     resp
 }
 
-/// The backend reply could not be collected or parsed: record a 502, release
-/// the slot, and answer with the backend_error body (spec 3.1).
+/// The backend reply could not be parsed: record a 502, release the slot,
+/// and answer with the backend_error body (spec 3.1). A transport failure
+/// while collecting the body goes through node_failover::collect_or_failover
+/// instead, which also mirrors the live-view cleanup.
 async fn backend_unreachable(
     state: &AppState,
     record: &mut UsageRecord,
@@ -337,6 +408,8 @@ async fn backend_unreachable(
     record.latency_ms = Some(started.elapsed().as_millis() as i64);
     state.usage.append(record.clone()).await;
     state.scheduler.release(&dispatch.slot_name);
+    // Live view (issue #17): drop the slot entry if this request was tracked.
+    state.live.remove_slot(&dispatch.slot_name);
     GatewayError::backend_error(format!(
         "backend at {} could not be reached",
         dispatch.base_url

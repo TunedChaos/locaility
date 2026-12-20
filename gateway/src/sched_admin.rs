@@ -125,8 +125,9 @@ impl Scheduler {
         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
         let mem = cfg.model_mem(model);
         // Admin loads carry no task: slots claimed by tasks stay off limits
-        // for the normal placement choice.
-        if let Some(idx) = pick_slot(&cfg, st, model, None) {
+        // for the normal placement choice. Slots on down nodes are skipped
+        // too; an explicit --slot still targets them (operator override).
+        if let Some(idx) = pick_slot(&cfg, st, model, None, &[]) {
             return Ok(idx);
         }
         let fitting: Vec<usize> = st
