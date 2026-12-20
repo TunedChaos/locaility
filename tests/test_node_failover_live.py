@@ -184,26 +184,34 @@ class LiveNodeFailoverTests(unittest.TestCase):
         cfg = _dead_node_cfg()
         gw = _LiveGateway(cfg)
         frames = []
+        ready_file = os.path.join(gw.tmp, "ws_ready")
 
         def collect():
+            env = dict(os.environ, WS_READY_FILE=ready_file)
             args = [NODE, str(REPO_ROOT / "tests" / "ws_client.mjs"),
                     "ws://127.0.0.1:%d/dashboard/ws" % gw.port, "", "9000"]
             out = subprocess.run(args, capture_output=True, text=True,
-                                 timeout=30)
+                                 timeout=30, env=env)
             frames.extend(json.loads(out.stdout or "[]"))
 
         thread = threading.Thread(target=collect)
         thread.start()
         live = None
         try:
+            # Wait for the WebSocket client to connect and receive its initial frame
+            # before driving transitions, so slow process launch on CI never misses
+            # the down state.
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not os.path.exists(ready_file):
+                time.sleep(0.05)
             gw.wait_node_state("worker-a", "down")
             # Hold the down state past one 1s WS check so its frame lands.
-            time.sleep(1.5)
+            time.sleep(2.0)
             live = FakeBackend().start()
             cfg["nodes"]["worker-a"]["url"] = live.url
             gw.rewrite(cfg)
             gw.wait_node_state("worker-a", "healthy")
-            time.sleep(1.5)  # let the WS loop push the recovered snapshot
+            time.sleep(2.0)  # let the WS loop push the recovered snapshot
         finally:
             # Join the collector while the live backend is still up: the fast
             # probes would otherwise re-mark the node down and push a trailing
