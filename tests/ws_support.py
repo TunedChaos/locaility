@@ -104,7 +104,6 @@ class WsSession:
                 try:
                     self.proc.stdin.write("exit\n")
                     self.proc.stdin.flush()
-                    self.proc.stdin.close()
                 except (BrokenPipeError, OSError):
                     pass
             try:
