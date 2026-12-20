@@ -48,6 +48,10 @@ fn node_cfg(url: &str) -> NodeConfig {
         allow_plaintext: false,
         ca_cert: None,
         signing_key_env: None,
+        tags: Vec::new(),
+        weight: 1.0,
+        priority: 0,
+        enabled: true,
     }
 }
 

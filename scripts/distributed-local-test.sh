@@ -12,6 +12,11 @@
 #
 # It loads the model into both slots through the coordinator, sends requests,
 # and checks that both slots served some of them (X-LOCAILITY-Slot header).
+# It then verifies the enriched /admin/nodes snapshot (routing metadata) and
+# the static-mode /admin/nodes/discover no-op. With
+# LOCAILITY_DIST_TEST_DISCOVERY=1 it additionally restarts the coordinator in
+# file-discovery mode (no static nodes), runs a discovery pass, and checks the
+# discovered source labels, tags, weights, and seed probes.
 # Not run in CI.
 #
 # Usage: LOCAILITY_DIST_TEST_MODEL=/path/model.gguf scripts/distributed-local-test.sh
@@ -101,6 +106,7 @@ LOCAILITY_STATE="$WORK/cpu" nice -n 19 "$BIN" node --host 127.0.0.1 --port $CPU_
   --config "$WORK/cpu/config.json" --state-dir "$WORK/cpu" --token-env LOCAILITY_DIST_TEST_TOKEN >"$WORK/cpu/node.log" 2>&1 &
 PIDS="$PIDS $!"
 LOCAILITY_STATE="$WORK/gw" nice -n 19 "$BIN" --config "$WORK/gw/config.json" --state-dir "$WORK/gw" >"$WORK/gw/gw.log" 2>&1 &
+GW_PID=$!
 PIDS="$PIDS $!"
 
 wait_http() {
@@ -171,6 +177,160 @@ except Exception as e:
 PY
 
 fail=0
+
+echo "== Nodes snapshot (routing metadata)"
+curl -s "http://127.0.0.1:$GW_PORT/admin/nodes" > "$WORK/nodes.json"
+python3 - "$WORK/nodes.json" <<'PY'
+import json, sys
+try:
+    nodes = {n["name"]: n for n in json.load(open(sys.argv[1]))["nodes"]}
+except Exception as e:
+    print("FAIL: /admin/nodes unreadable:", e)
+    sys.exit(1)
+fail = 0
+for name in ("gpu-node", "cpu-node"):
+    n = nodes.get(name)
+    if n is None:
+        print("FAIL: node %s missing from /admin/nodes" % name)
+        fail = 1
+        continue
+    for key, want in (("source", "static"), ("enabled", True),
+                      ("priority", 0), ("weight", 1.0), ("tags", [])):
+        got = n.get(key)
+        if got != want:
+            print("FAIL: %s.%s is %r, want %r" % (name, key, got, want))
+            fail = 1
+if not fail:
+    print("ok: /admin/nodes shows routing metadata for both nodes")
+sys.exit(1 if fail else 0)
+PY
+[ $? = 0 ] || fail=1
+
+echo "== Discover endpoint (static mode is a no-op)"
+code=$(curl -s -o "$WORK/discover-static.json" -w '%{http_code}' \
+  -X POST "http://127.0.0.1:$GW_PORT/admin/nodes/discover")
+python3 - "$WORK/discover-static.json" "$code" <<'PY'
+import json, sys
+code, path = sys.argv[2], sys.argv[1]
+if code != "200":
+    print("FAIL: /admin/nodes/discover returned HTTP %s" % code)
+    sys.exit(1)
+d = json.load(open(path))["discovery"]
+want = {"mode": "static", "added": [], "overridden": [], "total_nodes": 2}
+if d != want:
+    print("FAIL: static discover outcome is %r, want %r" % (d, want))
+    sys.exit(1)
+print("ok: static-mode discover changed nothing and reports both nodes")
+PY
+[ $? = 0 ] || fail=1
+
+# Opt-in discovery phase: restart the coordinator without static nodes and a
+# file discovery source, then check the merge, seed probes, and source labels.
+# The nodes keep running, so the restarted coordinator only re-tests routing.
+if [ "${LOCAILITY_DIST_TEST_DISCOVERY:-}" = "1" ]; then
+  echo "== Discovery mode (opt-in restart)"
+  cat > "$WORK/discovery.json" <<EOF
+{
+  "nodes": {
+    "gpu-node": {"url": "http://127.0.0.1:$GPU_NODE_PORT", "token_env": "LOCAILITY_DIST_TEST_TOKEN", "tags": ["gpu"], "weight": 2},
+    "cpu-node": {"url": "http://127.0.0.1:$CPU_NODE_PORT", "token_env": "LOCAILITY_DIST_TEST_TOKEN", "tags": ["cpu"]}
+  }
+}
+EOF
+  cat > "$WORK/gw/config-discovery.json" <<EOF
+{
+  "runtime": "llamacpp",
+  "backend_port": 18986,
+  "gateway": {"host": "127.0.0.1", "port": $GW_PORT},
+  "discovery": {"mode": "file", "file": "$WORK/discovery.json", "seeds": ["gpu-node", "cpu-node"]},
+  "slots": [
+    {"name": "gpu", "node": "gpu-node", "role": "general", "memory_gib": 4, "max_concurrency": 1},
+    {"name": "cpu", "node": "cpu-node", "role": "general", "memory_gib": 4, "max_concurrency": 1}
+  ],
+  "models": {"small": {"source": "$MODEL", "memory_gib": $SIZE_GIB, "context": 2048, "max_replicas": 2}}
+}
+EOF
+  kill $GW_PID 2>/dev/null
+  wait $GW_PID 2>/dev/null
+  i=0
+  while (exec 3<>"/dev/tcp/127.0.0.1/$GW_PORT") 2>/dev/null; do
+    sleep 0.5
+    i=$((i + 1))
+    if [ $i -gt 20 ]; then
+      echo "FAIL: port $GW_PORT was not released after stopping the coordinator"
+      fail=1
+      break
+    fi
+  done
+  if [ $fail = 0 ]; then
+    LOCAILITY_STATE="$WORK/gw" nice -n 19 "$BIN" --config "$WORK/gw/config-discovery.json" \
+      --state-dir "$WORK/gw" >"$WORK/gw/gw-discovery.log" 2>&1 &
+    GW_PID=$!
+    PIDS="$PIDS $GW_PID"
+    wait_http "http://127.0.0.1:$GW_PORT/health" || {
+      echo "FAIL: discovery-mode coordinator did not start"
+      cat "$WORK/gw/gw-discovery.log"
+      fail=1
+    }
+  fi
+  if [ $fail = 0 ]; then
+    code=$(curl -s -o "$WORK/discover.json" -w '%{http_code}' -X POST \
+      "http://127.0.0.1:$GW_PORT/admin/nodes/discover")
+    python3 - "$WORK/discover.json" "$code" <<'PY'
+import json, sys
+code, path = sys.argv[2], sys.argv[1]
+if code != "200":
+    print("FAIL: /admin/nodes/discover returned HTTP %s" % code)
+    sys.exit(1)
+payload = json.load(open(path))
+d = payload.get("discovery", {})
+# Startup discovery already merged both names; this pass re-merges the same
+# source, so everything is overridden and nothing is added.
+if (d.get("mode") != "file" or d.get("added")
+        or sorted(d.get("overridden", [])) != ["cpu-node", "gpu-node"]
+        or d.get("total_nodes") != 2):
+    print("FAIL: discovery outcome is %r" % d)
+    sys.exit(1)
+seeds = {s["seed"]: s for s in payload.get("seeds", [])}
+if sorted(seeds) != ["cpu-node", "gpu-node"] or not all(s["ok"] for s in seeds.values()):
+    print("FAIL: seed probes are %r" % seeds)
+    sys.exit(1)
+print("ok: file discovery merged both nodes and both seeds probed healthy")
+PY
+    [ $? = 0 ] || fail=1
+  fi
+  if [ $fail = 0 ]; then
+    curl -s "http://127.0.0.1:$GW_PORT/admin/nodes" > "$WORK/nodes-discovery.json"
+    python3 - "$WORK/nodes-discovery.json" <<'PY'
+import json, sys
+try:
+    nodes = {n["name"]: n for n in json.load(open(sys.argv[1]))["nodes"]}
+except Exception as e:
+    print("FAIL: /admin/nodes unreadable:", e)
+    sys.exit(1)
+fail = 0
+if set(nodes) != {"gpu-node", "cpu-node"}:
+    print("FAIL: unexpected node set %r" % sorted(nodes))
+    fail = 1
+for name, tag, weight in (("gpu-node", "gpu", 2.0), ("cpu-node", "cpu", 1.0)):
+    n = nodes.get(name, {})
+    if n.get("source") != "discovered":
+        print("FAIL: %s source is %r, want 'discovered'" % (name, n.get("source")))
+        fail = 1
+    if n.get("tags") != [tag]:
+        print("FAIL: %s tags are %r, want [%r]" % (name, n.get("tags"), tag))
+        fail = 1
+    if n.get("weight") != weight:
+        print("FAIL: %s weight is %r, want %r" % (name, n.get("weight"), weight))
+        fail = 1
+if not fail:
+    print("ok: /admin/nodes labels both nodes discovered with tags and weights")
+sys.exit(1 if fail else 0)
+PY
+    [ $? = 0 ] || fail=1
+  fi
+fi
+
 case " $SEEN " in *" gpu "*) echo "ok: gpu slot served requests";; *) echo "FAIL: gpu slot served nothing"; fail=1;; esac
 case " $SEEN " in *" cpu "*) echo "ok: cpu slot served requests";; *) echo "FAIL: cpu slot served nothing"; fail=1;; esac
 [ $fail = 0 ] && echo "PASS: both nodes served requests through the coordinator" || echo "FAIL"

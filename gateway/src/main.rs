@@ -35,6 +35,7 @@ mod mcp;
 mod monitor;
 mod node;
 mod node_auth;
+mod node_discovery;
 mod node_failover;
 mod node_health;
 mod node_transport;
@@ -47,6 +48,7 @@ mod resources;
 mod rules;
 mod runtime;
 mod sched_admin;
+mod sched_nodes;
 mod scheduler;
 mod secrets;
 mod selector;
@@ -154,6 +156,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/responses", post(protocols::responses::handle))
         .route("/admin/slots", get(admin::slots))
         .route("/admin/nodes", get(admin::nodes))
+        .route("/admin/nodes/discover", post(admin::nodes_discover))
         .route("/admin/resources", get(admin::resources))
         .route("/admin/live", get(admin::live))
         .route("/admin/queue", get(admin::queue))
@@ -385,6 +388,22 @@ async fn run_gateway(args_vec: Vec<String>) {
         task_holds.clone(),
         Some(config_path),
     );
+    // Node discovery (issue #1): merge nodes from the configured source into
+    // the live config before the first request is served. Static mode is a
+    // no-op, so single-machine installs are unchanged. Best-effort: a broken
+    // source is logged and the static config keeps serving.
+    node_discovery::run_startup(&app_state);
+    // Probe the configured seeds once so the first requests see current
+    // liveness (issue #1); failures feed the same thresholds as the background
+    // health loop below.
+    let seed_probes = node_discovery::probe_seeds(&app_state).await;
+    if !seed_probes.is_empty() {
+        let healthy = seed_probes.iter().filter(|p| p.ok).count();
+        eprintln!(
+            "locaility-gateway: discovery seeds: {healthy}/{} healthy",
+            seed_probes.len()
+        );
+    }
     let reaper = reaper::spawn(cfg.clone(), scheduler.clone(), task_holds);
     // Node health monitor (issue #2): probes remote nodes and drives the
     // scheduler's down-node failover. Aborted with the reaper on shutdown.
@@ -393,6 +412,20 @@ async fn run_gateway(args_vec: Vec<String>) {
         scheduler.clone(),
         app_state.node_health.clone(),
     );
+    // Optional background discovery refresh (issue #1): re-merge the source
+    // on an interval when discovery.refresh_s > 0. Aborted on shutdown.
+    let discovery_refresh = if app_state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .discovery
+        .refresh_s
+        > 0.0
+    {
+        Some(node_discovery::spawn_refresh(app_state.clone()))
+    } else {
+        None
+    };
     // UsageDb::new already applied the additive history migration.
     history::spawn_sampler(app_state.clone());
     monitor::spawn_sampler(app_state.clone());
@@ -420,6 +453,9 @@ async fn run_gateway(args_vec: Vec<String>) {
     }
     reaper.abort();
     node_health_task.abort();
+    if let Some(handle) = discovery_refresh {
+        handle.abort();
+    }
 }
 
 #[cfg(test)]

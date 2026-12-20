@@ -25,19 +25,20 @@ import re
 import signal
 import socket
 import socketserver
+import sys
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
-    from . import live, node_health, protocols, secrets, selector
+    from . import live, node_discovery, node_health, protocols, sched_nodes, secrets, selector
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
-    import live, node_health, protocols, secrets, selector  # type: ignore
+    import live, node_discovery, node_health, protocols, sched_nodes, secrets, selector  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.21"
+VERSION = "0.6.22"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -117,10 +118,11 @@ class TooLarge(GatewayError):
 
 
 class NodeUnavailable(GatewayError):
-    """A model fits only on nodes already marked down (issue #2). The
-    request would only queue behind dead nodes until the timeout, so it
-    fails immediately. Like the Rust gateway's node_unavailable error, the
-    type is "server_error" rather than the base "gateway"."""
+    """A model fits only on nodes already marked down or disabled in config
+    (issues #1 and #2). The request would only queue behind dead nodes until
+    the timeout, so it fails immediately. Like the Rust gateway's
+    node_unavailable error, the type is "server_error" rather than the base
+    "gateway"."""
 
     status = 503
     code = "node_unavailable"
@@ -150,6 +152,21 @@ def load_gateway_config(path):
     cfg.setdefault("runtime", "static")
     cfg.setdefault("slots", [])
     cfg.setdefault("models", {})
+    cfg.setdefault("nodes", {})
+    # Node discovery (issue #1): where the coordinator learns about nodes
+    # beyond the static config. Mirrors DiscoveryConfig in
+    # gateway/src/config.rs; mode "static" (the default) is a no-op, so
+    # single-machine installs are untouched.
+    discovery = cfg.get("discovery")
+    if not isinstance(discovery, dict):
+        discovery = {}
+    cfg["discovery"] = {
+        "mode": discovery.get("mode") or "static",
+        "file": discovery.get("file"),
+        "env_var": discovery.get("env_var"),
+        "seeds": discovery.get("seeds") or [],
+        "refresh_s": discovery.get("refresh_s") or 0.0,
+    }
     # The dashboard block (issue #17): presentation-only settings, all optional.
     # live.py falls back to the loopback-host default when live_content is unset.
     cfg.setdefault("dashboard", {})
@@ -410,6 +427,13 @@ class Scheduler(node_health.SchedulerFailover):
         # Nodes marked down by the health monitor or a mid-request transport
         # failure (issue #2). No slot on a down node may receive a request.
         self.down_nodes = set()
+        # Nodes disabled in config ("enabled": false, issue #1): like down
+        # nodes, their slots never receive new work.
+        self.disabled_nodes = set()
+        # Per-node routing metadata (weight, priority) mirrored from the raw
+        # config so dispatch ranking never re-reads cfg under the slot lock
+        # (issue #1). Rebuilt by sync_node_meta().
+        self.node_routing = {}
         self.cond = threading.Condition()
         self.slots = collections.OrderedDict()
         for slot_cfg in cfg.get("slots", []):
@@ -430,6 +454,19 @@ class Scheduler(node_health.SchedulerFailover):
         self.queues = {}  # model -> deque of Ticket
         self.model_in_flight = {}  # model -> int
         self._admin_lock = threading.Lock()
+        self.sync_node_meta()
+
+    def sync_node_meta(self):
+        """Mirror the config's per-node routing metadata (tags, weight,
+        priority, enabled) into the scheduler (issue #1): rebuilds the
+        node_routing map and the disabled_nodes set, then wakes waiters so
+        queued requests re-rank immediately. Reads the raw "nodes" map, not
+        nodes.normalize_nodes, which drops those fields. Called at
+        construction, after /admin/reload, and after discovery, so routing
+        changes take effect without a restart."""
+        with self.cond:
+            self.node_routing, self.disabled_nodes = sched_nodes.sync_node_meta(self.cfg)
+            self.cond.notify_all()
 
     # -- helpers; caller holds self.cond ----------------------------------
 
@@ -437,13 +474,25 @@ class Scheduler(node_health.SchedulerFailover):
         return float((self.cfg["models"].get(model) or {}).get("memory_gib", 0))
 
     def _allowed_by_pin(self, slot, model):
+        """A slot accepts the model when no pin is set, when a pin names the
+        slot or its node ("node:<name>"), or when a "tag:<tag>" pin matches
+        one of the node's configured tags (issue #1)."""
         pin = (self.cfg["models"].get(model) or {}).get("pin")
         if not pin:
             return True
         pins = [pin] if isinstance(pin, str) else [str(p) for p in pin if p]
         if not pins:
             return True
-        return slot["name"] in pins or ("node:" + slot.get("node", "local")) in pins
+        node = slot.get("node", "local")
+        node_tags = sched_nodes.node_tags(self.cfg.get("nodes") or {}, node)
+        for p in pins:
+            if p == slot["name"] or p == "node:" + node:
+                return True
+            if p.startswith("tag:"):
+                tag = p[len("tag:"):]
+                if tag and tag in node_tags:
+                    return True
+        return False
 
     def _max_replicas(self, model):
         raw = (self.cfg["models"].get(model) or {}).get("max_replicas", 1)
@@ -496,14 +545,33 @@ class Scheduler(node_health.SchedulerFailover):
     def _pick_slot(self, model, task=None, exclude=()):
         """Smallest empty fitting slot, else least-recently-used evictable.
         Slots claimed by another task are never candidates (issue #16), and
-        slots on down nodes or explicitly excluded are invisible (issue #2)."""
+        slots on down, disabled, or explicitly excluded nodes are invisible
+        (issues #1 and #2). Empty slots are chosen by the model's replica
+        placement policy (issue #1): own-claimed first, then the policy key,
+        the node's weighted load ratio, and finally smallest memory, which
+        keeps single-node behavior identical."""
         task_id = task.id if task is not None else None
         fits = [slot for slot in self.slots.values()
                 if self._fits(slot, model) and self._free_for(slot, task_id)
                 and self._placeable(slot, exclude)]
+        policy = (self.cfg["models"].get(model) or {}).get("replica_policy") or "spread"
+
+        def own_first(slot):
+            # Own-claimed slots sort first so the task keeps its claim
+            # (issue #16); unclaimed slots never sort first.
+            return 0 if (task_id is not None and slot["held_by_task"] == task_id) else 1
+
         empty = [slot for slot in fits if slot["state"] == "empty"]
         if empty:
-            return min(empty, key=lambda slot: slot["memory_gib"])
+            return min(
+                empty,
+                key=lambda slot: (
+                    own_first(slot),
+                    sched_nodes.replica_rank(
+                        self.node_routing, self.slots.values(), policy, model, slot
+                    ),
+                ),
+            )
         candidates = [
             slot
             for slot in fits
@@ -513,7 +581,11 @@ class Scheduler(node_health.SchedulerFailover):
             return None
         return min(
             candidates,
-            key=lambda slot: (slot["last_used"] is None, slot["last_used"] or 0.0),
+            key=lambda slot: (
+                own_first(slot),
+                slot["last_used"] is None,
+                slot["last_used"] or 0.0,
+            ),
         )
 
     def _waiting_for_placement(self, model):
@@ -570,7 +642,20 @@ class Scheduler(node_health.SchedulerFailover):
         ]
         if not ready_free:
             return None
-        slot = min(ready_free, key=lambda s: s["in_flight"])
+        task_id = ticket.task_id()
+        # Weighted dispatch (issue #1): own-claimed slots first, then the
+        # node's weighted load ratio, then node priority (higher wins), then
+        # least in flight. min keeps the first minimum, so slot order breaks
+        # remaining ties and single-node behavior stays identical to the old
+        # least-in-flight rule.
+        slot = min(
+            ready_free,
+            key=lambda s: (
+                0 if (task_id is not None and s["held_by_task"] == task_id) else 1,
+                sched_nodes.dispatch_rank(self.node_routing, s),
+                s["in_flight"],
+            ),
+        )
         slot["in_flight"] += 1
         self.model_in_flight[model] = self.model_in_flight.get(model, 0) + 1
         slot["last_used"] = time.time()
@@ -609,7 +694,19 @@ class Scheduler(node_health.SchedulerFailover):
             ]
             if not empty:
                 return False
-            slot = min(empty, key=lambda s: s["memory_gib"])
+            # Replica placement policy (issue #1): own-claimed first, then
+            # the policy key, the node's weighted load ratio, and smallest
+            # memory last, so single-node behavior is unchanged.
+            policy = (self.cfg["models"].get(model) or {}).get("replica_policy") or "spread"
+            slot = min(
+                empty,
+                key=lambda s: (
+                    0 if (task_id is not None and s["held_by_task"] == task_id) else 1,
+                    sched_nodes.replica_rank(
+                        self.node_routing, self.slots.values(), policy, model, s
+                    ),
+                ),
+            )
         if slot is None:
             return False
         if self._deferred_by(head_ticket, slot):
@@ -693,17 +790,18 @@ class Scheduler(node_health.SchedulerFailover):
         the way while a healthy sibling is looked for, issue #2).
 
         When every slot that fits the model sits on a node already marked
-        down (issue #2), the call fails immediately with 503
-        node_unavailable instead of waiting out the queue timeout: the
-        request would only time out behind dead nodes."""
+        down or disabled in config (issues #1 and #2), the call fails
+        immediately with 503 node_unavailable instead of waiting out the
+        queue timeout: the request would only time out behind dead nodes."""
         if model not in self.cfg["models"]:
             raise UnknownModel("unknown model %r" % model)
         mem = self._model_mem(model)
         with self.cond:
             # Fit check against the configured slots, split by health: a
-            # model that fits only on down nodes (or only on excluded slots
-            # that sit on down nodes) fails fast with node_unavailable
-            # instead of queueing behind dead nodes (issue #2).
+            # model that fits only on down or disabled nodes (or only on
+            # excluded slots that sit on such nodes) fails fast with
+            # node_unavailable instead of queueing behind dead nodes
+            # (issues #1 and #2).
             any_fit, down_fit_nodes = self._fits_anywhere(model, exclude)
         if not any_fit:
             raise TooLarge(
@@ -711,7 +809,7 @@ class Scheduler(node_health.SchedulerFailover):
             )
         if down_fit_nodes:
             raise NodeUnavailable(
-                "model %r fits only on down node(s): %s"
+                "model %r fits only on unavailable node(s): %s"
                 % (model, ", ".join(down_fit_nodes))
             )
         max_queue = int(self.cfg["gateway"]["max_queue"])
@@ -1334,8 +1432,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self._send_json(200, {"slots": self.server.scheduler.snapshot_slots()})
             elif path == "/admin/nodes":
                 if self._admin_authorized():
-                    self._send_json(200, {"nodes": self.server.node_health.snapshot(
-                        self.server.scheduler.health_slot_pairs())})
+                    self._admin_nodes()
             elif path == "/admin/live":
                 self._admin_live()
             elif path == "/admin/queue":
@@ -1424,6 +1521,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif path == "/admin/reload":
                 if self._admin_authorized():
                     self._send_json(200, self.server.reload())
+            elif path == "/admin/nodes/discover":
+                if self._admin_authorized():
+                    self._admin_nodes_discover()
             elif path == "/admin/tasks/release-all":
                 if self._admin_authorized():
                     self._tasks_release_all()
@@ -2110,6 +2210,37 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.server.live.clear_done()
         self._send_json(200, {"slots": entries})
 
+    def _admin_nodes(self):
+        """GET /admin/nodes: health state of every configured remote node
+        (issue #2) plus the routing metadata (tags, weight, priority,
+        enabled) and the discovery source label ("static" or "discovered",
+        issue #1). Same admin auth as /admin/slots."""
+        entries = self.server.node_health.snapshot(
+            self.server.scheduler.health_slot_pairs())
+        discovered = node_discovery.discovered_names(self.server)
+        nodes_cfg = self.server.cfg.get("nodes") or {}
+        for entry in entries:
+            name = entry.get("name") or ""
+            entry["source"] = "discovered" if name in discovered else "static"
+            entry.update(sched_nodes.node_admin_fields(nodes_cfg, name))
+        self._send_json(200, {"nodes": entries})
+
+    def _admin_nodes_discover(self):
+        """POST /admin/nodes/discover: run a discovery pass now (issue #1):
+        merge nodes from the configured source into the live config, refresh
+        the scheduler's routing metadata and the health monitor, then probe
+        the configured seeds for liveness. Same admin auth as /admin/nodes.
+        Discovery failures are 400s; a broken source never takes the gateway
+        down."""
+        try:
+            outcome = node_discovery.discover_into(self.server)
+        except ValueError as exc:
+            self._send_json(400, {"error": {"message": str(exc),
+                                            "type": "invalid_request_error"}})
+            return
+        probes = node_discovery.probe_seeds(self.server)
+        self._send_json(200, {"discovery": outcome, "seeds": probes})
+
     def _drain_body(self):
         """Read and discard any request body so HTTP/1.1 keep-alive stays
         in sync; the task admin routes take no meaningful body."""
@@ -2270,6 +2401,10 @@ class GatewayServer(ThreadingHTTPServer):
         # /admin/nodes + dashboard snapshot source. The background probe loop
         # (node_health.NodeHealthLoop) is started by main() and wired here.
         self.node_health = node_health.NodeHealth()
+        # Nodes added by discovery (issue #1): only the names merged from the
+        # discovery source (static collisions are not "discovered"), for the
+        # /admin/nodes source label. Managed by node_discovery.discover_into.
+        self.discovered_nodes = set()
         dash = cfg.get("dashboard") if isinstance(cfg, dict) else None
         if isinstance(dash, dict) and dash.get("live_max_lines") is not None:
             self.live.set_max_lines(dash.get("live_max_lines"))
@@ -2294,7 +2429,7 @@ class GatewayServer(ThreadingHTTPServer):
                          "node_failure_threshold"):
                 if gkey in new.get("gateway", {}):
                     self.cfg["gateway"][gkey] = new["gateway"][gkey]
-            for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard", "nodes"):
+            for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard", "nodes", "discovery"):
                 if key in new:
                     self.cfg[key] = new[key]
             sched.controller.reset()
@@ -2304,6 +2439,20 @@ class GatewayServer(ThreadingHTTPServer):
         # even with polling disabled. Mirrors admin::reload in the Rust
         # gateway.
         self.node_health.sync_config(self.cfg)
+        # Node discovery (issue #1): the reload may have changed the
+        # discovery settings. When the new mode is not "static", re-run
+        # discovery (merges nodes, refreshes the scheduler's routing
+        # metadata, re-syncs the health monitor); otherwise just refresh the
+        # mirrored node routing from the copied config.
+        if (self.cfg.get("discovery") or {}).get("mode") != "static":
+            try:
+                node_discovery.discover_into(self)
+            except ValueError as exc:
+                sys.stderr.write(
+                    "locaility-gateway: post-reload discovery failed: %s\n" % exc
+                )
+        else:
+            sched.sync_node_meta()
         old_slots = [(s["name"], float(s.get("memory_gib") or 0)) for s in self.cfg.get("slots", [])]
         new_slots = [(s["name"], float(s.get("memory_gib") or 0)) for s in new.get("slots", [])]
         return {
@@ -2354,6 +2503,22 @@ def main(argv=None):
         sampler.scheduler = scheduler
     server = GatewayServer((host, port), cfg, scheduler, usage)
     server.config_path = config_path
+
+    # Node discovery (issue #1): merge nodes from the configured source once
+    # at startup when the mode is not "static". Best effort like the Rust
+    # gateway's run_startup: a broken source is logged, never fatal, and the
+    # gateway keeps serving with whatever nodes the config already had.
+    if (cfg.get("discovery") or {}).get("mode") != "static":
+        node_discovery.run_startup(server)
+
+    # Probe the configured seeds once so the first requests see current
+    # liveness (issue #1), mirroring the Rust gateway's startup probe.
+    # Failures feed the same thresholds as the background health loop.
+    seed_probes = node_discovery.probe_seeds(server)
+    if seed_probes:
+        healthy = sum(1 for probe in seed_probes if probe["ok"])
+        print("locaility gateway: discovery seeds: %d/%d healthy"
+              % (healthy, len(seed_probes)), file=sys.stderr, flush=True)
 
     # Monitor sampler (issue #23): background CPU/RAM/VRAM samples plus
     # crash/OOM capture, mirroring monitor::spawn_sampler in the Rust
@@ -2406,6 +2571,15 @@ def main(argv=None):
     )
     node_health_loop.start()
 
+    # Node discovery refresh (issue #1): periodic re-discovery when the
+    # config sets "refresh_s" above 0. Like the health loop, errors are
+    # logged and retried on the next tick, never fatal.
+    try:
+        discovery_loop = node_discovery.DiscoveryRefreshLoop(server)
+        discovery_loop.start()
+    except Exception:
+        discovery_loop = None  # discovery is optional; the gateway still serves
+
     def shutdown(signum, frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
@@ -2417,6 +2591,8 @@ def main(argv=None):
         server.serve_forever(poll_interval=0.2)
     finally:
         node_health_loop.stop()
+        if discovery_loop is not None:
+            discovery_loop.stop()
         reaper.stop()
         if monitor_sampler is not None:
             monitor_sampler.stop()
