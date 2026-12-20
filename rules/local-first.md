@@ -40,6 +40,13 @@ In service of the goal above, this sets how far local models carry the work befo
 - Send the local draft or a diff to the cloud pass, not the whole context.
 - Never send secrets, credentials, API keys, or tokens to any model that does not need them, local or cloud.
 
+## Queue and wait for local
+
+- Always prefer the local model over a cloud model whenever a local model can do the work, even when all local slots are busy and you must queue and wait.
+- Do not take over work on a cloud model just because a slot is occupied, a model is loading, or another job is ahead in the queue. Send the request through the gateway queue and wait for the local system to finish or announce an open slot.
+- Keep the cloud model for final examination, verification, and bug fixes after the local model completes (unless using the `local-only` iteration level).
+- Fall back to a cloud model only when the local system is genuinely unavailable, fails after the local fix-round cap, or the step falls under `## Exceptions`.
+
 ## Review packet workflow
 
 - For code review, run `locaility review-packet` in the repo first. It prints one compact markdown packet: changed files with diff stats (staged, unstaged, and untracked files), the last saved run's test/clippy results from `<state-dir>/logs/last-run.log`, TODO/FIXME/unsafe markers on added lines, and optionally a local-model risk summary (`--risk`, diff bounded to 400 lines).
@@ -77,7 +84,7 @@ Skip the local pass only for:
 - Trivial one-line answers, where loading a model costs more than it saves.
 - Live calls and voice.
 - Current events or facts. Do not rely on the local model alone; supply sourced facts or verify the result.
-- A local model that is unavailable or failing. Say so, then do the work directly.
+- A local model that is unavailable or failing. Say so, then do the work directly. A busy slot or active queue is not unavailability; queue and wait instead.
 
 ## Stay within the slot budget, one download at a time
 

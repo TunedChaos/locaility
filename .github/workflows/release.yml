@@ -48,7 +48,14 @@ jobs:
             echo "Tag $TAG already exists; skipping."
             exit 0
           fi
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          python3 scripts/release-notes.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "$TAG" \
+            --head "$HEAD_SHA" \
+            --out "$NOTES_FILE"
           gh release create "$TAG" \
             --target "$HEAD_SHA" \
             --title "$TAG" \
-            --generate-notes
+            --notes-file "$NOTES_FILE"
