@@ -1,3 +1,5 @@
+# tests/test_version_entrypoints.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Every entry point prints the one VERSION value, in Rust and the Python backup."""
 import os
 import subprocess
@@ -25,7 +27,7 @@ class VersionEntryPointTests(unittest.TestCase):
         self.assertTrue(out.startswith("locaility %s (installed: " % VERSION), "%s: %r" % (label, out))
 
     def test_python_backup_entry_points(self):
-        env = dict(os.environ, LOCAILITY_FORCE_PYTHON="1")
+        env = dict(os.environ, LOCAILITY_FORCE_PYTHON="1", LOCAILITY_KIT=ROOT)
         for name in ENTRY_POINTS:
             for flag in ("--version", "-V"):
                 r = subprocess.run([sys.executable, os.path.join(ROOT, "bin", name), flag], cwd=ROOT,
@@ -46,6 +48,7 @@ class VersionEntryPointTests(unittest.TestCase):
         exe = ".exe" if sys.platform == "win32" else ""
         target = os.path.join(tmp, "locaility-gateway" + exe)
         shutil.copy2(rust, target)
+        env = dict(os.environ, LOCAILITY_KIT=ROOT)
         for name in ENTRY_POINTS + ["locaility-mcp", "locaility-node"]:
             link = os.path.join(tmp, name + exe)
             if name != "locaility-gateway":
@@ -53,7 +56,7 @@ class VersionEntryPointTests(unittest.TestCase):
                     os.symlink(target, link)
                 except (OSError, NotImplementedError):
                     shutil.copy2(rust, link)
-            r = subprocess.run([link, "--version"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+            r = subprocess.run([link, "--version"], cwd=ROOT, capture_output=True, text=True, timeout=30, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self._check(r.stdout.strip(), "rust %s" % name)
 
