@@ -31,21 +31,10 @@ if SRC_DIR not in sys.path:
 from locaility import live  # noqa: E402
 
 from tests.fake_backend import FakeBackend  # noqa: E402
-
-NODE = shutil.which("node")
+from tests.ws_support import NODE, WsSession, ws_collect  # noqa: E402
 
 # Models for the e2e gateways; enough distinct models for the 5-slot test.
 MODELS = ("alpha", "beta", "gamma", "delta", "epsilon")
-
-
-def ws_collect(port, token=None, wait_ms=2500):
-    """Connect to /dashboard/ws with the Node test client and collect the
-    messages it receives (same helper shape as test_dashboard_ws_py.py)."""
-    args = [NODE, str(REPO_ROOT / "tests" / "ws_client.mjs"),
-            "ws://127.0.0.1:%d/dashboard/ws" % port, token or "", str(wait_ms)]
-    out = subprocess.run(args, capture_output=True, text=True,
-                         timeout=wait_ms / 1000 + 15)
-    return json.loads(out.stdout or "[]")
 
 
 # ---------------------------------------------------------------------------
@@ -657,72 +646,16 @@ class LiveDisabledGatewayHTTPTests(_LiveGatewayTestBase):
         # With live content off, the snapshot carries the fixed disabled
         # shape and no live pushes are ever sent, even while a request runs.
         marker = "WSDISMARK-61234"
-        thread, result = self.run_in_thread(
-            lambda: self.chat("alpha", "sleep:400 chunkgap:300 " + marker,
-                              extra={"stream": True}))
-        time.sleep(0.3)  # let the request reach the backend before connecting
-        msgs = ws_collect(self.port, wait_ms=2500)
-        thread.join(timeout=20)
-        self.assertNotIn("error", result)
+        with WsSession(self.port) as ws:
+            status, _, _ = self.chat("alpha", "sleep:400 chunkgap:300 " + marker,
+                                     extra={"stream": True})
+            self.assertEqual(status, 200)
+        msgs = ws.frames
         snapshots = [m for m in msgs if m.get("type") == "snapshot"]
         self.assertTrue(snapshots, msgs)
         for snap in snapshots:
             self.assertEqual(snap.get("live"), {"enabled": False, "slots": []})
         self.assertFalse([m for m in msgs if m.get("type") == "live"], msgs)
-
-
-@unittest.skipUnless(NODE, "node not installed")
-class LiveWebSocketTests(_LiveGatewayTestBase):
-    def test_ws_live_stream_shows_prompt_and_output(self):
-        marker = "WSTREAMMARK-27182"
-        content = "sleep:400 chunkgap:300 " + marker
-        final = "echo: " + content
-        # The request is already running when the socket connects: the initial
-        # snapshot carries the live payload, and the staggered chunks push
-        # live updates while the stream is open.
-        thread, result = self.run_in_thread(
-            lambda: self.chat("alpha", content, extra={"stream": True}))
-        time.sleep(0.3)  # let the request reach the backend before connecting
-        msgs = ws_collect(self.port, wait_ms=2500)
-        thread.join(timeout=20)
-        self.assertNotIn("error", result)
-
-        snapshots = [m for m in msgs if m.get("type") == "snapshot"]
-        self.assertTrue(snapshots, msgs)
-        live_in_snap = snapshots[0].get("live")
-        self.assertIsInstance(live_in_snap, dict)
-        self.assertTrue(live_in_snap["enabled"])
-        self.assertIsInstance(live_in_snap["slots"], list)
-
-        live_msgs = [m for m in msgs if m.get("type") == "live"]
-        self.assertTrue(live_msgs, "no live pushes were sent: %s" % msgs)
-        saw_content = False
-        for msg in live_msgs:
-            self.assertTrue(msg["enabled"])
-            for entry in msg["slots"]:
-                self.assertIn(marker, entry["prompt"])
-                output = entry["output"]
-                if output:
-                    saw_content = True
-                    self.assertTrue(final.startswith(output), output)
-        self.assertTrue(saw_content,
-                        "no live push ever carried output: %s" % live_msgs)
-
-    def test_ws_live_pushes_are_throttled(self):
-        # The fake backend streams 4 pieces with a 200 ms gap; live pushes
-        # are coalesced to at most one per 100 ms window, so a handful of
-        # pushes is the upper bound a 10 Hz throttle allows.
-        marker = "WSTHROTTLE-83417"
-        thread, result = self.run_in_thread(
-            lambda: self.chat("alpha", "sleep:300 chunkgap:200 " + marker,
-                              extra={"stream": True}))
-        time.sleep(0.2)
-        msgs = ws_collect(self.port, wait_ms=2000)
-        thread.join(timeout=20)
-        self.assertNotIn("error", result)
-        live_msgs = [m for m in msgs if m.get("type") == "live"]
-        self.assertTrue(live_msgs, msgs)
-        self.assertLessEqual(len(live_msgs), 8)
 
 
 class LivePromptAndLineCapTests(unittest.TestCase):

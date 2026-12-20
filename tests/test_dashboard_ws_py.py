@@ -24,16 +24,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_gateway_http import REPO_ROOT, SRC_DIR, free_port, http_request  # noqa: E402
+from tests.ws_support import NODE, WsSession, ws_collect  # noqa: E402
 
-NODE = shutil.which("node")
 VERSION = (REPO_ROOT / "VERSION").read_text().strip()
-
-
-def ws_collect(port, token=None, wait_ms=2500):
-    args = [NODE, str(REPO_ROOT / "tests" / "ws_client.mjs"), "ws://127.0.0.1:%d/dashboard/ws" % port,
-            token or "", str(wait_ms)]
-    out = subprocess.run(args, capture_output=True, text=True, timeout=wait_ms / 1000 + 15)
-    return json.loads(out.stdout or "[]")
 
 
 class Gateway:
@@ -102,17 +95,14 @@ class DashboardWebSocketPythonTests(unittest.TestCase):
     def test_usage_change_is_pushed(self):
         gw = Gateway()
         try:
-            result = {}
-            t = threading.Thread(target=lambda: result.setdefault("msgs", ws_collect(gw.port, None, 3500)))
-            t.start()
-            time.sleep(1.2)
-            req = urllib.request.Request("http://127.0.0.1:%d/admin/usage/skip" % gw.port,
-                                         data=json.dumps({"reason": "test"}).encode(),
-                                         headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(req, timeout=5).close()
-            t.join(timeout=20)
-            snaps = [m for m in result["msgs"] if m.get("type") == "snapshot"]
-            self.assertGreaterEqual(len(snaps), 2, result["msgs"])
+            with WsSession(gw.port) as ws:
+                req = urllib.request.Request("http://127.0.0.1:%d/admin/usage/skip" % gw.port,
+                                             data=json.dumps({"reason": "test"}).encode(),
+                                             headers={"Content-Type": "application/json"}, method="POST")
+                urllib.request.urlopen(req, timeout=5).close()
+                time.sleep(1.2)
+            snaps = [m for m in ws.frames if m.get("type") == "snapshot"]
+            self.assertGreaterEqual(len(snaps), 2, ws.frames)
             self.assertNotEqual(snaps[0]["usage"], snaps[-1]["usage"])
         finally:
             gw.stop()

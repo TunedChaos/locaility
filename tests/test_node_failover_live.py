@@ -38,8 +38,7 @@ for _p in (str(REPO_ROOT), SRC_DIR):
 
 from tests.fake_backend import FakeBackend  # noqa: E402
 from tests.test_gateway_http import free_port, http_request  # noqa: E402
-
-NODE = shutil.which("node")
+from tests.ws_support import NODE, WsSession  # noqa: E402
 
 
 class _LiveGateway:
@@ -183,40 +182,19 @@ class LiveNodeFailoverTests(unittest.TestCase):
     def test_ws_nodes_snapshot_transitions(self):
         cfg = _dead_node_cfg()
         gw = _LiveGateway(cfg)
-        frames = []
-        ready_file = os.path.join(gw.tmp, "ws_ready")
-
-        def collect():
-            env = dict(os.environ, WS_READY_FILE=ready_file)
-            args = [NODE, str(REPO_ROOT / "tests" / "ws_client.mjs"),
-                    "ws://127.0.0.1:%d/dashboard/ws" % gw.port, "", "9000"]
-            out = subprocess.run(args, capture_output=True, text=True,
-                                 timeout=30, env=env)
-            frames.extend(json.loads(out.stdout or "[]"))
-
-        thread = threading.Thread(target=collect)
-        thread.start()
         live = None
         try:
-            # Wait for the WebSocket client to connect and receive its initial frame
-            # before driving transitions, so slow process launch on CI never misses
-            # the down state.
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline and not os.path.exists(ready_file):
-                time.sleep(0.05)
-            gw.wait_node_state("worker-a", "down")
-            # Hold the down state past one 1s WS check so its frame lands.
-            time.sleep(2.0)
-            live = FakeBackend().start()
-            cfg["nodes"]["worker-a"]["url"] = live.url
-            gw.rewrite(cfg)
-            gw.wait_node_state("worker-a", "healthy")
-            time.sleep(2.0)  # let the WS loop push the recovered snapshot
+            with WsSession(gw.port, wait_ms=15000) as ws:
+                gw.wait_node_state("worker-a", "down")
+                # Hold the down state past one 1s WS check so its frame lands.
+                time.sleep(2.0)
+                live = FakeBackend().start()
+                cfg["nodes"]["worker-a"]["url"] = live.url
+                gw.rewrite(cfg)
+                gw.wait_node_state("worker-a", "healthy")
+                time.sleep(2.0)  # let the WS loop push the recovered snapshot
+            frames = ws.frames
         finally:
-            # Join the collector while the live backend is still up: the fast
-            # probes would otherwise re-mark the node down and push a trailing
-            # 'down' snapshot after the recovery frame.
-            thread.join(timeout=35)
             if live is not None:
                 live.stop()
             gw.stop()
