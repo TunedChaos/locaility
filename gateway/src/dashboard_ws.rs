@@ -41,11 +41,12 @@ const BUS_THROTTLE: Duration = Duration::from_millis(250);
 /// The live state the dashboard shows, in the same shapes as the REST endpoints.
 /// `live` is the pre-built live-view payload (see [`live_payload`]).
 pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
-    let (slots_n, idle, rates) = {
+    let (slots_n, idle, nodes_n, rates) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         (
             cfg.slots.len(),
             cfg.gateway.idle_timeout_s,
+            cfg.nodes.len(),
             (
                 cfg.gateway.cloud_input_usd_per_1m,
                 cfg.gateway.cloud_output_usd_per_1m,
@@ -60,14 +61,17 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
     // as GET /admin/queue so the dashboard Queue card can show them.
     let holds = state.task_holds.list_holds().await.unwrap_or_default();
     let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
+    let (queued, running) = state.scheduler.queued_and_running();
     json!({
         "type": "snapshot",
         "health": {
             "status": "ok",
             "version": crate::kit::VERSION,
             "slots": slots_n,
-            "queued": state.scheduler.total_queued(),
+            "queued": queued,
+            "running": running,
             "idle_timeout_s": idle,
+            "nodes": nodes_n,
         },
         "slots": {"slots": state.scheduler.snapshot_slots()},
         "queue": state.scheduler.snapshot_queue(),

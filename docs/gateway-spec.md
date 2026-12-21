@@ -82,7 +82,7 @@ Backend status codes and bodies are otherwise passed through unchanged.
 
 ### 3.2 Health
 
-GET /health returns 200 {"status": "ok", "version": str, "slots": int, "queued": int}.
+GET /health returns 200 {"status": "ok", "version": str, "slots": int, "queued": int, "running": int, "idle_timeout_s": int, "nodes": int}. queued counts waiting requests only (never dispatched ones); running counts in-flight requests across all slots; idle_timeout_s is the gateway-level idle auto-unload timeout; nodes is the number of configured remote nodes. The /dashboard/ws snapshot carries the same health fields (section 3.4).
 
 ### 3.3 Admin
 
@@ -107,7 +107,7 @@ llm-use and llm-ask talk to these endpoints when the gateway is running, so they
 
 ### 3.4 Dashboard
 
-GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, usage ROI, and the live prompt/output grid (section 3.5, Live view). The Queue card also lists the live task holds (task, slot, model, round and step progress, hold age) and the blocked tasks waiting in the task queue (section 5, Task holds). A Nodes card shows the health state of every configured remote node (state, url, slots, consecutive failures, last error; docs/distributed.md, node health and failover), and reads "no remote nodes configured" when none are set. The page receives live updates over the /dashboard/ws WebSocket (the snapshot carries a nodes key) and falls back to polling /health, /admin/slots, /admin/nodes, /admin/queue, /admin/usage, and /admin/live every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings, and Live open by default and the detailed history charts collapsed.
+GET /dashboard serves a self-contained HTML page (no CDN, no external assets) with the gateway's live state: health, slots, queue, usage ROI, and the live prompt/output grid (section 3.5, Live view). The Health card shows slots, queued (waiting requests only), running (in-flight requests), and the idle timeout, plus the node count only when at least one remote node is configured. The Queue card also lists the live task holds (task, slot, model, round and step progress, hold age) and the blocked tasks waiting in the task queue (section 5, Task holds). A Nodes card shows the health state of every configured remote node (state, url, slots, consecutive failures, last error; docs/distributed.md, node health and failover), and reads "no remote nodes configured" when none are set. The page receives live updates over the /dashboard/ws WebSocket (the snapshot carries a nodes key) and falls back to polling /health, /admin/slots, /admin/nodes, /admin/queue, /admin/usage, and /admin/live every 2 seconds. History graphs read GET /admin/history (see docs/dashboard.md). The ROI figure multiplies the usage table's token totals by gateway.cloud_input_usd_per_1m and gateway.cloud_output_usd_per_1m to show what the same local token volume would cost through a cloud model. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings, and Live open by default and the detailed history charts collapsed.
 
 ### 3.5 Live view
 

@@ -191,6 +191,11 @@ class GatewayHTTPTest(unittest.TestCase):
             return [content for _, _, content in calls]
         return [content for _, m, content in calls if m == model]
 
+    def health(self):
+        status, _, body = self.get("/health")
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
     def wait_until(self, predicate, timeout=5.0, interval=0.02):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -221,7 +226,44 @@ class GatewayHTTPTest(unittest.TestCase):
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["slots"], 1)
         self.assertEqual(data["queued"], 0)
+        self.assertEqual(data["running"], 0)
+        self.assertEqual(data["idle_timeout_s"], 900)
+        self.assertEqual(data["nodes"], 0)
         self.assertIn("version", data)
+
+    def test_health_running_and_queued(self):
+        # queued counts waiting requests only, running counts in-flight ones.
+        # One request in flight on the single-concurrency slot ("bodygap"
+        # keeps the fake backend's reply open while the slot is busy).
+        first, first_result = self.run_in_thread(
+            lambda: self.chat("alpha", "bodygap:1200"))
+        self.assertTrue(
+            self.wait_until(lambda: self.health()["running"] == 1),
+            "first request never reached the slot",
+        )
+        health = self.health()
+        self.assertEqual(health["running"], 1)
+        self.assertEqual(health["queued"], 0)
+
+        # A second request waits for the busy slot: running stays 1, queued 1.
+        second, second_result = self.run_in_thread(
+            lambda: self.chat("alpha", "second request"))
+        self.assertTrue(
+            self.wait_until(lambda: self.health()["queued"] == 1),
+            "second request never queued",
+        )
+        health = self.health()
+        self.assertEqual(health["running"], 1)
+        self.assertEqual(health["queued"], 1)
+
+        # Both finish successfully: nothing in flight, nothing waiting.
+        first.join(timeout=10)
+        second.join(timeout=10)
+        self.assertNotIn("error", first_result)
+        self.assertNotIn("error", second_result)
+        health = self.health()
+        self.assertEqual(health["running"], 0)
+        self.assertEqual(health["queued"], 0)
 
     def test_models_lists_all(self):
         status, _, body = self.get("/v1/models")

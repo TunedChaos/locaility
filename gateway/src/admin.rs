@@ -163,14 +163,17 @@ fn int_field(body: &Value, key: &str) -> Option<i64> {
 
 pub async fn health(State(state): State<AppState>) -> Response {
     let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+    let (queued, running) = state.scheduler.queued_and_running();
     json_response(
         StatusCode::OK,
         &json!({
             "status": "ok",
             "version": VERSION,
             "slots": cfg.slots.len(),
-            "queued": state.scheduler.total_queued(),
+            "queued": queued,
+            "running": running,
             "idle_timeout_s": cfg.gateway.idle_timeout_s,
+            "nodes": cfg.nodes.len(),
         }),
     )
 }

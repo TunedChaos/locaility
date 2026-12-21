@@ -372,10 +372,15 @@ function renderHealth(h) {
   }
   dot.className = "dot up";
   status.textContent = "v" + num(h.version, "?") + " - " + num(h.status, "?");
-  setHTMLIfChanged($("health"),
+  let stats =
     stat(num(h.slots, 0), "slots") +
     stat(num(h.queued, 0), "queued") +
-    stat(num(h.idle_timeout_s, 0) + "s", "idle timeout"));
+    stat(num(h.running, 0), "running") +
+    stat(num(h.idle_timeout_s, 0) + "s", "idle timeout");
+  // Remote nodes only matter when at least one is configured: single-machine
+  // setups keep a clean Health card.
+  if (num(h.nodes, 0) > 0) stats += stat(num(h.nodes, 0), "nodes");
+  setHTMLIfChanged($("health"), stats);
 }
 
 function stat(v, l) {
@@ -1564,6 +1569,43 @@ mod tests {
         // No external CDN references.
         assert!(!html.contains("cdn."));
         assert!(!html.contains("https://"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_health_card_renders_running_and_conditional_nodes() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // The Health card renders slots, queued, running and idle timeout in
+        // that order, then the node count only when nodes are configured.
+        let start = html
+            .find("function renderHealth(h)")
+            .expect("renderHealth present");
+        let end = html[start..].find("\n}").expect("renderHealth end");
+        let body = &html[start..start + end];
+        let slots = body
+            .find("stat(num(h.slots, 0), \"slots\")")
+            .expect("slots stat");
+        let queued = body
+            .find("stat(num(h.queued, 0), \"queued\")")
+            .expect("queued stat");
+        let running = body
+            .find("stat(num(h.running, 0), \"running\")")
+            .expect("running stat");
+        let idle = body
+            .find("stat(num(h.idle_timeout_s, 0) + \"s\", \"idle timeout\")")
+            .expect("idle timeout stat");
+        assert!(slots < queued, "slots stat comes before queued stat");
+        assert!(queued < running, "queued stat comes before running stat");
+        assert!(
+            running < idle,
+            "running stat comes before idle timeout stat"
+        );
+
+        // Conditional nodes: only rendered when num(h.nodes, 0) > 0.
+        assert!(body.contains("num(h.nodes, 0) > 0"));
+        assert!(body.contains("stat(num(h.nodes, 0), \"nodes\")"));
     }
 
     #[tokio::test]

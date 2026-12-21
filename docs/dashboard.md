@@ -2,6 +2,10 @@
 
 GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue, usage and the live prompt/output grid, plus history graphs. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings and Live open by default and the detailed history charts collapsed.
 
+## Health card
+
+The Health card shows four stats in order: slots, queued (requests waiting for a slot, never counting dispatched ones), running (requests in flight across all slots) and the idle timeout in seconds. A fifth stat, nodes (the number of configured remote nodes), appears only when at least one node is configured, so single-machine setups keep a clean card. The same fields travel in the /dashboard/ws snapshot health object and in GET /health (gateway-spec section 3.2).
+
 ## Live updates
 
 The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of health, slots, queue, usage and the live view when the page connects and again whenever that snapshot changes (checked once per second), plus a heartbeat every 15 seconds. While requests are running it also sends {"type": "live"} messages carrying the current live slots, coalesced to at most one per 100 ms so a busy stream cannot flood the socket. The page reconnects with backoff (1 s doubling to 30 s) and polls the REST endpoints every 2 seconds while the socket is down. It closes the socket and stops polling while the tab is hidden, and reconnects when the tab is visible again.

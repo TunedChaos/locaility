@@ -45,7 +45,7 @@ except ImportError:
     import slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.38"
+VERSION = "0.6.39"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1011,6 +1011,20 @@ class Scheduler(node_health.SchedulerFailover):
         with self.cond:
             return sum(len(queue) for queue in self.queues.values())
 
+    def queued_and_running(self):
+        """Atomic (queued, running) counts under a single lock so a request
+        transitioning from the queue to a slot can never appear in both."""
+        with self.cond:
+            queued = sum(len(queue) for queue in self.queues.values())
+            running = sum(slot["in_flight"] for slot in self.slots.values())
+            return (queued, running)
+
+    def total_running(self):
+        """In-flight requests across all slots (GET /health "running").
+        Complementary to total_queued: every request is either running
+        (dispatched, counted here) or waiting (queued), never both."""
+        return self.queued_and_running()[1]
+
     # -- admin operations (spec 3.3) ----------------------------------------
 
     ADMIN_WAIT_S = 120.0
@@ -1532,12 +1546,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         path, query = split.path, urllib.parse.parse_qs(split.query)
         try:
             if path == "/health":
-                self._send_json(200, {
-                    "status": "ok",
-                    "version": VERSION,
-                    "slots": len(self.server.scheduler.slots),
-                    "queued": self.server.scheduler.total_queued(),
-                })
+                self._send_json(200, self._health_payload())
             elif path == "/dashboard":
                 payload = _dashboard_page().encode("utf-8")
                 self.send_response(200)
@@ -2500,23 +2509,28 @@ class GatewayHandler(BaseHTTPRequestHandler):
         group_by = query.get("group_by", ["model"])[0]
         self._send_json(200, self.server.usage.report(since, group_by))
 
-    def _ws_snapshot(self):
-        """The /dashboard/ws snapshot, in the same shapes as the Rust gateway:
-        health (plus idle_timeout_s, as dashboard_ws.rs sends), slots, queue,
-        and the model usage report."""
-        from locaility import resources
-
+    def _health_payload(self):
         gw = self.server.cfg.get("gateway", {})
-        health = {
+        queued, running = self.server.scheduler.queued_and_running()
+        return {
             "status": "ok",
             "version": VERSION,
             "slots": len(self.server.scheduler.slots),
-            "queued": self.server.scheduler.total_queued(),
+            "queued": queued,
+            "running": running,
             "idle_timeout_s": gw.get("idle_timeout_s", 0),
+            "nodes": len(self.server.cfg.get("nodes") or {}),
         }
+
+    def _ws_snapshot(self):
+        """The /dashboard/ws snapshot, in the same shapes as the Rust gateway:
+        health (the same fields as GET /health: running, idle_timeout_s,
+        nodes), slots, queue, and the model usage report."""
+        from locaility import resources
+
         return json.dumps({
             "type": "snapshot",
-            "health": health,
+            "health": self._health_payload(),
             "slots": {"slots": self.server.scheduler.snapshot_slots()},
             "queue": self.server.scheduler.snapshot_queue(),
             # Node health (issue #2): per-node probe state and the slots that

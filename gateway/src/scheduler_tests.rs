@@ -181,6 +181,56 @@ fn held_slot_survives_unload_and_stays_reserved() {
 }
 
 #[test]
+fn running_counts_in_flight_queued_counts_waiting_only() {
+    let cfg = hold_cfg();
+    let sched = Scheduler::new(Arc::clone(&cfg), Controller::Static);
+    {
+        // One request executing in the single-concurrency slot.
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+        st.slots[0].base_url = Some("http://127.0.0.1:19999".to_string());
+        let d = try_dispatch(&mut st, "m", 0, Instant::now(), None, &[]).unwrap();
+        assert_eq!(d.slot_name, "slot1");
+    }
+    assert_eq!(sched.queued_and_running(), (0, 1));
+    assert_eq!(sched.total_queued(), 0);
+    {
+        // A second request waits for the busy slot: queued counts waiting
+        // tickets only, so it never overlaps with the running count.
+        let mut st = sched.inner.state.lock().unwrap();
+        st.queues
+            .entry("m".to_string())
+            .or_default()
+            .push_back(Ticket {
+                id: 1,
+                arrival: Instant::now(),
+                error: None,
+            });
+    }
+    assert_eq!(sched.queued_and_running(), (1, 1));
+    assert_eq!(sched.total_queued(), 1);
+    {
+        // The first request finishes and the waiting one takes the slot.
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].in_flight = 0;
+        *st.model_in_flight.get_mut("m").unwrap() -= 1;
+        let d = try_dispatch(&mut st, "m", 1, Instant::now(), None, &[]).unwrap();
+        assert_eq!(d.slot_name, "slot1");
+        assert_eq!(st.queues.get("m").map_or(0, VecDeque::len), 0);
+    }
+    assert_eq!(sched.queued_and_running(), (0, 1));
+    {
+        // Both requests are done: nothing in flight, nothing waiting.
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].in_flight = 0;
+        *st.model_in_flight.get_mut("m").unwrap() -= 1;
+    }
+    assert_eq!(sched.queued_and_running(), (0, 0));
+    assert_eq!(sched.total_queued(), 0);
+}
+
+#[test]
 fn restore_holds_reapplies_claims_after_restart() {
     let cfg = hold_cfg();
     let sched = Scheduler::new(cfg, Controller::Static);

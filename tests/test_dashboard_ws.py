@@ -72,6 +72,11 @@ class DashboardWebSocketTests(unittest.TestCase):
             for key in ("health", "slots", "queue", "usage"):
                 self.assertIn(key, snaps[0])
             self.assertEqual(snaps[0]["health"]["version"], (REPO_ROOT / "VERSION").read_text().strip())
+            health = snaps[0]["health"]
+            for key in ("slots", "queued", "running", "idle_timeout_s", "nodes"):
+                self.assertIn(key, health)
+            self.assertEqual(health["running"], 0)
+            self.assertEqual(health["nodes"], 0)
             status, _, body = http_request("http://127.0.0.1:%d/dashboard" % gw.port)
             self.assertEqual(status, 200)
             self.assertIn(b"/dashboard/ws", body)

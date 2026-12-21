@@ -1016,10 +1016,21 @@ impl Scheduler {
         st.queues.get(model).map_or(0, VecDeque::len)
     }
 
-    /// Total queued requests across all models (used by GET /health).
+    /// Total queued requests across all models. Only waiting tickets count: a
+    /// dispatched request is in flight, never queued.
     pub fn total_queued(&self) -> usize {
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.queues.values().map(VecDeque::len).sum()
+    }
+
+    /// Atomic `(queued, running)` counts taken under a single lock so a
+    /// request transitioning from the queue to a slot can never transiently
+    /// appear in both counts (used by GET /health and /dashboard/ws).
+    pub fn queued_and_running(&self) -> (usize, usize) {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let queued = st.queues.values().map(VecDeque::len).sum();
+        let running = st.slots.iter().map(|slot| slot.in_flight).sum();
+        (queued, running)
     }
 
     /// The JSON entries for every configured slot.
