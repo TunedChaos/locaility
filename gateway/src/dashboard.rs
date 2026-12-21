@@ -51,8 +51,10 @@ const PAGE: &str = r##"<!doctype html>
      toggle button; a .collapsed element hides its .card-body. */
   .card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
   .card-head h2 { margin: 0; }
-  [data-section-id].collapsed .card-head, [data-section-id].collapsed .gbar { margin-bottom: 0; }
-  [data-section-id].collapsed > .card-body { display: none; }
+  [data-section-id].collapsed > .card-head, [data-section-id].collapsed > .gbar { margin-bottom: 0; }
+  /* Issue #42: collapsed or hidden bodies stay hidden no matter what display
+     rule a layout class (like .card-body.stack) would otherwise apply. */
+  [data-section-id].collapsed > .card-body, .card-body[hidden] { display: none !important; }
   .collapse {
     margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
     background: transparent; border: 1px solid transparent; color: #8b949e;
@@ -60,7 +62,8 @@ const PAGE: &str = r##"<!doctype html>
   }
   .collapse:hover { background: #21262d; border-color: #30363d; }
   .collapse .chevron { display: inline-block; transition: transform .12s ease; }
-  [data-section-id].collapsed .collapse .chevron { transform: rotate(-90deg); }
+  [data-section-id].collapsed > .card-head .collapse .chevron,
+  [data-section-id].collapsed > .gbar .collapse .chevron { transform: rotate(-90deg); }
   /* Live view (issue #17): one column per running slot, wrapping into new
      prompt+output rows once the columns no longer fit at a readable width. */
   .live-grid {
@@ -90,7 +93,9 @@ const PAGE: &str = r##"<!doctype html>
   .live-output pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events { overflow-x: auto; }
-  #body-monitor, #body-energy { display: flex; flex-direction: column; gap: 12px; }
+  /* Issue #42: stacked card bodies (Usage Monitor, Energy) use a class, not
+     ID selectors, so the collapse display rules above can win. */
+  .card-body.stack { display: flex; flex-direction: column; gap: 12px; }
   .mon-summary { font-size: 12px; line-height: 1.5; white-space: normal; word-break: break-word; margin-bottom: 6px; }
   .mon-scroll { max-height: 300px; overflow: auto; border-top: 1px solid #21262d; }
   .mon-scroll thead th { position: sticky; top: 0; background: #161b22; z-index: 1; }
@@ -175,6 +180,51 @@ const PAGE: &str = r##"<!doctype html>
   .drag-handle:hover, .drag-handle:focus-visible { background: #21262d; border-color: #30363d; color: #e6edf3; }
   .dragging { opacity: .45; }
   .drop-target { outline: 2px dashed #58a6ff; outline-offset: 2px; }
+  /* Issue #42: compact toolbar above the grid with the history range picker
+     and the group creator, so charts keep their range selector even when
+     cards move out of the History group or the group is renamed or deleted. */
+  .dash-toolbar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 16px; padding: 8px 10px;
+    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+  }
+  #new-group-name {
+    background: #0d1117; border: 1px solid #30363d; color: #e6edf3;
+    border-radius: 6px; padding: 5px 8px; font: inherit; min-width: 160px;
+  }
+  /* Issue #42: generic collapsible card groups. A group is a top-level #dash
+     item with a header bar (drag handle, title, card count, rename, delete,
+     collapse) and a .group-body grid holding its member cards. */
+  .card-group {
+    min-width: 0; background: #11161d; border: 1px solid #30363d;
+    border-radius: 8px; padding: 14px;
+  }
+  .gbar.group-head { margin-bottom: 12px; }
+  .group-title {
+    font-size: 13px; text-transform: uppercase; letter-spacing: .05em;
+    color: #8b949e; margin: 0;
+  }
+  .group-rename-input {
+    background: #0d1117; border: 1px solid #388bfd; color: #e6edf3;
+    border-radius: 6px; padding: 3px 8px; font: inherit; min-width: 140px;
+  }
+  .group-rename, .group-delete { white-space: nowrap; }
+  /* Member cards lay out in a responsive grid inside the group body. */
+  .group-body {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px; align-items: start;
+  }
+  .group-body.charts { grid-template-columns: minmax(0, 1fr); }
+  .group-body > .card.wide, .group-body > .dash-full { grid-column: 1 / -1; }
+  .group-body.drop-target { outline-offset: -2px; }
+  .group-empty { padding: 18px 4px; font-size: 13px; }
+  /* Compact move-to-group select in every regular card header. */
+  .card-group-select {
+    background: #0d1117; border: 1px solid #30363d; color: #8b949e;
+    border-radius: 6px; padding: 2px 4px; font: inherit; font-size: 12px;
+    max-width: 140px;
+  }
+  .card-group-select:hover { border-color: #388bfd; color: #e6edf3; }
   /* Live panes: each pane is one header bar plus one scrollable body. */
   .live-pane { position: relative; display: flex; flex-direction: column; min-width: 0; }
   .live-pane-head {
@@ -207,8 +257,20 @@ const PAGE: &str = r##"<!doctype html>
   <span style="flex:1"></span>
   <input id="token" type="password" placeholder="admin token (optional)" autocomplete="off">
   <button id="save">save</button>
-  <button type="button" id="reset-layout" title="Restore the default card order and expand every card">Reset layout</button>
+  <button type="button" id="reset-layout" title="Restore the default card order, groups, and expand every card">Reset layout</button>
 </header>
+
+<div class="dash-toolbar">
+  <span class="muted" style="font-size:12px">History range</span>
+  <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
+  <details class="pop" id="rangepop">
+    <summary title="Choose which ranges are shown">ranges</summary>
+    <div class="popbody" id="rangeopts"></div>
+  </details>
+  <span style="flex:1"></span>
+  <input id="new-group-name" type="text" placeholder="New group name" maxlength="48" aria-label="New group name">
+  <button type="button" id="add-group" title="Create a new card group">+ New group</button>
+</div>
 
 <div class="dash" id="dash">
   <div class="card" data-section-id="health" data-default="open">
@@ -294,7 +356,7 @@ const PAGE: &str = r##"<!doctype html>
       <h2>Usage Monitor</h2>
       <button type="button" class="collapse" aria-expanded="true" aria-controls="body-monitor"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
-    <div class="card-body" id="body-monitor">
+    <div class="card-body stack" id="body-monitor">
       <div class="stat" id="monitor-stats"><span class="muted">loading</span></div>
       <div id="monitor-procs"></div>
       <div id="monitor-events"></div>
@@ -308,25 +370,22 @@ const PAGE: &str = r##"<!doctype html>
       <div class="seg" id="energy-ranges" role="group" aria-label="Energy time range" style="margin-left:auto"></div>
       <button type="button" class="collapse" aria-expanded="true" aria-controls="body-energy"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
-    <div class="card-body" id="body-energy">
+    <div class="card-body stack" id="body-energy">
       <div class="stat" id="energy-stats"><span class="muted">loading</span></div>
       <div id="energy-hint" class="muted"></div>
     </div>
   </div>
 
 
-<section class="graphs dash-full" data-section-id="history" data-default="open">
-  <div class="gbar">
-    <h2>History</h2>
-    <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
-    <details class="pop" id="rangepop">
-      <summary title="Choose which ranges are shown">ranges</summary>
-      <div class="popbody" id="rangeopts"></div>
-    </details>
+<section class="card-group graphs dash-full" data-section-id="history" data-default="open" data-group-id="history">
+  <div class="gbar group-head">
+    <h2 class="group-title">History</h2>
+    <span class="pill empty group-count">3</span>
+    <button type="button" class="head-action group-rename" title="Rename this group">Rename</button>
+    <button type="button" class="head-action group-delete" title="Delete this group; its cards move back to the dashboard">Delete</button>
     <button type="button" class="collapse" aria-expanded="true" aria-controls="body-history"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
   </div>
-  <div class="card-body" id="body-history">
-    <div class="grid charts">
+  <div class="card-body group-body grid charts" id="body-history" data-drop-group="history">
       <div class="card wide" data-section-id="share" data-default="open">
         <div class="card-head">
           <h2>Local vs cloud share</h2>
@@ -348,7 +407,6 @@ const PAGE: &str = r##"<!doctype html>
         </div>
         <div class="card-body" id="body-load"><div class="legend" id="lg-load"></div><div class="chart" id="ch-load"></div></div>
       </div>
-    </div>
   </div>
 </section>
 
@@ -1499,13 +1557,22 @@ if (typeof ResizeObserver !== "undefined") {
 }
 
 
-// ---- Card layout (drag to rearrange) ----
-// Native HTML5 drag and drop from a handle in each card header. Cards move as
-// nodes, so their content, scroll position, and collapse state survive.
+// ---- Card layout, groups, and collapse (drag to rearrange) ----
+// Native HTML5 drag and drop from a handle in each card or group header. Cards
+// move as nodes, so their content, scroll position, and collapse state survive.
+// Issue #42: cards can also live inside generic collapsible groups. The group
+// model persists in GROUPS_KEY and is restored on load; Reset layout returns
+// everything to the defaults.
 const LAYOUT_KEY = "locaility.dashboard.layout";
 const CHART_ORDER_KEY = "locaility.dashboard.chartlayout";
-const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "models", "monitor", "energy", "history"];
+const GROUPS_KEY = "locaility.dashboard.groups";
+const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "nodes", "models", "monitor", "energy", "history"];
 const DEFAULT_CHARTS = ["share", "effort", "load"];
+
+const dash = $("dash");
+const groups = new Map(); // group id -> { id, el, body, titleEl, countEl, emptyEl }
+let dragEl = null;
+let groupSeq = 0;
 
 function readOrder(key) {
   try { const v = JSON.parse(localStorage.getItem(key) || "null"); return Array.isArray(v) ? v : null; } catch (e) { return null; }
@@ -1523,89 +1590,521 @@ function applyOrder(container, order) {
   for (const id of ids) container.appendChild(map.get(id));
 }
 
-function moveCard(card, dir) {
-  const parent = card.parentElement;
-  const sibs = [...parent.children].filter(el => el.dataset && el.dataset.sectionId);
-  const i = sibs.indexOf(card);
-  const j = i + dir;
-  if (j < 0 || j >= sibs.length) return;
-  if (dir < 0) parent.insertBefore(card, sibs[j]);
-  else parent.insertBefore(sibs[j], card);
-  saveOrder(parent.id === "dash" ? LAYOUT_KEY : CHART_ORDER_KEY, parent);
-  const h = card.querySelector(".drag-handle");
-  if (h) h.focus();
+function findCard(id) { return dash.querySelector('[data-section-id="' + id + '"]'); }
+function groupSection(id) { return dash.querySelector('[data-group-id="' + id + '"]'); }
+function groupBody(id) {
+  const sec = groupSection(id);
+  return sec ? sec.querySelector(":scope > .group-body") : null;
+}
+// The group a card currently belongs to ("", i.e. top level, when ungrouped).
+function groupOf(el) {
+  let p = el.parentElement;
+  while (p && p !== dash) {
+    if (p.classList && p.classList.contains("group-body")) return p.dataset.dropGroup || "";
+    p = p.parentElement;
+  }
+  return "";
+}
+function childIds(container) {
+  return [...container.children].map(el => el.dataset.sectionId).filter(Boolean);
 }
 
-function initLayout() {
-  const dash = $("dash");
-  const charts = document.querySelector(".grid.charts");
-  applyOrder(dash, readOrder(LAYOUT_KEY) || DEFAULT_ORDER);
-  applyOrder(charts, readOrder(CHART_ORDER_KEY) || DEFAULT_CHARTS);
-  let dragCard = null;
-  for (const card of document.querySelectorAll("[data-section-id]")) {
-    const head = card.querySelector(":scope > .card-head, :scope > .gbar");
-    if (!head || head.querySelector(".drag-handle")) continue;
+// Persist the whole layout: top-level order (cards and groups), each group's
+// title and member cards, plus the legacy per-container order keys so older
+// saved layouts keep working.
+function saveGroups() {
+  const order = [];
+  const gs = [];
+  for (const el of dash.children) {
+    const sid = el.dataset.sectionId;
+    if (sid) order.push(sid);
+    const gid = el.dataset.groupId;
+    if (gid) {
+      const g = groups.get(gid);
+      const body = el.querySelector(":scope > .group-body");
+      gs.push({ id: gid, title: g ? g.titleEl.textContent.trim() : "Group", cards: body ? childIds(body) : [] });
+    }
+  }
+  try { localStorage.setItem(GROUPS_KEY, JSON.stringify({ groups: gs, order: order })); } catch (e) {}
+  saveOrder(LAYOUT_KEY, dash);
+  const hb = groupBody("history");
+  if (hb) saveOrder(CHART_ORDER_KEY, hb);
+}
+// Any layout mutation funnels through persist(): save, refresh counts and
+// selects, then redraw charts at their new widths.
+function persist() {
+  saveGroups();
+  refreshGroupUi();
+  scheduleChartResize();
+}
+
+function clearDropTargets() {
+  for (const el of document.querySelectorAll(".drop-target")) el.classList.remove("drop-target");
+}
+
+function isGroupEl(el) {
+  return Boolean(el && el.dataset && el.dataset.groupId);
+}
+
+// Keyboard reorder within the current container (arrow keys on the handle).
+function moveItem(el, dir) {
+  const parent = el.parentElement;
+  if (!parent) return;
+  const sibs = [...parent.children].filter(x => x.dataset && x.dataset.sectionId);
+  const i = sibs.indexOf(el);
+  const j = i + dir;
+  if (j < 0 || j >= sibs.length) return;
+  if (dir < 0) parent.insertBefore(el, sibs[j]);
+  else parent.insertBefore(sibs[j], el);
+  const h = el.querySelector(":scope > .card-head .drag-handle, :scope > .gbar .drag-handle");
+  if (h) h.focus();
+  persist();
+}
+
+function refreshGroupUi() {
+  for (const g of groups.values()) {
+    const n = [...g.body.children].filter(el => el.classList && el.classList.contains("card")).length;
+    g.countEl.textContent = String(n);
+    g.countEl.classList.toggle("empty", n === 0);
+    g.emptyEl.hidden = n > 0;
+  }
+  syncSelects();
+}
+
+// Keep every card's move-to-group select in sync with the current model:
+// options mirror current groups (adding new ones, dropping deleted ones,
+// updating renamed titles) and the value matches the card's actual group.
+function syncSelects() {
+  const opts = [{ v: "", t: "Ungrouped" }];
+  for (const [gid, g] of groups.entries()) {
+    opts.push({ v: gid, t: g.titleEl.textContent.trim() || "Group" });
+  }
+  for (const sel of dash.querySelectorAll(".card-group-select")) {
+    const card = findCard(sel.dataset.cardId);
+    if (!card) continue;
+    sel.innerHTML = "";
+    for (const o of opts) {
+      const op = document.createElement("option");
+      op.value = o.v;
+      op.textContent = o.t;
+      sel.appendChild(op);
+    }
+    sel.value = groupOf(card);
+  }
+}
+
+function makeGroupSelect(id) {
+  const sel = document.createElement("select");
+  sel.className = "card-group-select";
+  sel.dataset.cardId = id;
+  sel.setAttribute("aria-label", "Move " + id + " to group");
+  sel.addEventListener("change", () => {
+    const c = findCard(sel.dataset.cardId);
+    if (!c) return;
+    const gid = sel.value;
+    if (gid && groups.has(gid)) groups.get(gid).body.appendChild(c);
+    else dash.appendChild(c);
+    persist();
+  });
+  return sel;
+}
+
+// ---- Groups (issue #42): generic collapsible card groups ----
+// A group is a top-level #dash item: a header bar (drag handle, title, card
+// count, rename, delete, collapse) plus a .group-body grid holding its member
+// cards. Groups are created, renamed, deleted, and reordered like any card.
+function nextGroupId() {
+  groupSeq += 1;
+  return "group-" + Date.now().toString(36) + "-" + groupSeq;
+}
+
+function registerGroupElement(sec) {
+  const id = sec.dataset.groupId;
+  const bar = sec.querySelector(":scope > .gbar");
+  const body = sec.querySelector(":scope > .group-body");
+  if (!id || !bar || !body) return null;
+  let handle = bar.querySelector(".drag-handle");
+  if (!handle) {
+    handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "drag-handle";
+    handle.draggable = true;
+    handle.title = "Drag to move, or use arrow up and arrow down";
+    handle.setAttribute("aria-label", "Move " + id + " group");
+    handle.textContent = "\u2630";
+    bar.insertBefore(handle, bar.firstChild);
+  }
+  const titleEl = bar.querySelector(".group-title");
+  const countEl = bar.querySelector(".group-count");
+  const renameBtn = bar.querySelector(".group-rename");
+  const deleteBtn = bar.querySelector(".group-delete");
+  const collapseBtn = bar.querySelector(".collapse");
+  let emptyEl = body.querySelector(":scope > .group-empty");
+  if (!emptyEl) {
+    emptyEl = document.createElement("div");
+    emptyEl.className = "group-empty muted";
+    emptyEl.textContent = "Drop cards here or move a card into this group.";
+    body.appendChild(emptyEl);
+  }
+  const g = { id: id, el: sec, body: body, titleEl: titleEl, countEl: countEl, emptyEl: emptyEl };
+  groups.set(id, g);
+  bindGroupHandle(g);
+  bindGroupDrop(g);
+  if (renameBtn) renameBtn.addEventListener("click", () => startRename(g));
+  if (deleteBtn) deleteBtn.addEventListener("click", () => deleteGroup(g.id));
+  if (collapseBtn) bindCollapse(sec, collapseBtn, body);
+  return g;
+}
+
+function buildGroup(id, title, opts) {
+  opts = opts || {};
+  const sec = document.createElement("section");
+  sec.className = "card-group dash-full" + (opts.graphs ? " graphs" : "");
+  sec.dataset.sectionId = id;
+  sec.dataset.groupId = id;
+  sec.dataset.default = "open";
+  const bar = document.createElement("div");
+  bar.className = "gbar group-head";
+  const handle = document.createElement("button");
+  handle.type = "button";
+  handle.className = "drag-handle";
+  handle.draggable = true;
+  handle.title = "Drag to move, or use arrow up and arrow down";
+  handle.setAttribute("aria-label", "Move " + id + " group");
+  handle.textContent = "\u2630";
+  const titleEl = document.createElement("h2");
+  titleEl.className = "group-title";
+  titleEl.textContent = title || "Group";
+  const countEl = document.createElement("span");
+  countEl.className = "pill empty group-count";
+  countEl.textContent = "0";
+  const renameBtn = document.createElement("button");
+  renameBtn.type = "button";
+  renameBtn.className = "head-action group-rename";
+  renameBtn.title = "Rename this group";
+  renameBtn.textContent = "Rename";
+  const deleteBtn = document.createElement("button");
+  deleteBtn.type = "button";
+  deleteBtn.className = "head-action group-delete";
+  deleteBtn.title = "Delete this group; its cards move back to the dashboard";
+  deleteBtn.textContent = "Delete";
+  const collapseBtn = document.createElement("button");
+  collapseBtn.type = "button";
+  collapseBtn.className = "collapse";
+  collapseBtn.setAttribute("aria-expanded", "true");
+  collapseBtn.innerHTML = '<span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span>';
+  bar.append(handle, titleEl, countEl, renameBtn, deleteBtn, collapseBtn);
+  const body = document.createElement("div");
+  body.className = "card-body group-body" + (opts.graphs ? " grid charts" : "");
+  body.id = "body-" + id;
+  body.dataset.dropGroup = id;
+  collapseBtn.setAttribute("aria-controls", body.id);
+  const emptyEl = document.createElement("div");
+  emptyEl.className = "group-empty muted";
+  emptyEl.textContent = "Drop cards here or move a card into this group.";
+  body.appendChild(emptyEl);
+  sec.append(bar, body);
+  if (opts.before && opts.before.parentElement === dash) dash.insertBefore(sec, opts.before);
+  else dash.appendChild(sec);
+  return registerGroupElement(sec);
+}
+
+function bindGroupHandle(g) {
+  const handle = g.el.querySelector(":scope > .gbar .drag-handle");
+  handle.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") { ev.preventDefault(); moveItem(g.el, -1); }
+    if (ev.key === "ArrowDown" || ev.key === "ArrowRight") { ev.preventDefault(); moveItem(g.el, 1); }
+  });
+  handle.addEventListener("dragstart", (ev) => {
+    if (dragEl && dragEl !== g.el) dragEl.classList.remove("dragging");
+    dragEl = g.el;
+    g.el.classList.add("dragging");
+    ev.dataTransfer.effectAllowed = "move";
+    try { ev.dataTransfer.setData("text/plain", g.id); } catch (e) {}
+    if (ev.dataTransfer.setDragImage) ev.dataTransfer.setDragImage(g.el, 20, 20);
+  });
+  handle.addEventListener("dragend", () => {
+    g.el.classList.remove("dragging");
+    clearDropTargets();
+    dragEl = null;
+  });
+}
+
+function bindGroupDrop(g) {
+  // Drop a card into the group body (even when empty) or onto the group header.
+  g.body.addEventListener("dragover", (ev) => {
+    if (!dragEl || isGroupEl(dragEl) || dragEl === g.el) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = "move";
+    g.body.classList.add("drop-target");
+  });
+  g.body.addEventListener("dragleave", (ev) => {
+    if (ev.target === g.body) g.body.classList.remove("drop-target");
+  });
+  g.body.addEventListener("drop", (ev) => {
+    g.body.classList.remove("drop-target");
+    if (!dragEl || isGroupEl(dragEl)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    g.body.appendChild(dragEl);
+    persist();
+  });
+  // Dropping onto the group section itself: a group reorders among #dash
+  // children; a card moves into this group.
+  g.el.addEventListener("dragover", (ev) => {
+    if (!dragEl || dragEl === g.el) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "move";
+    g.el.classList.add("drop-target");
+  });
+  g.el.addEventListener("dragleave", (ev) => {
+    if (ev.target === g.el) g.el.classList.remove("drop-target");
+  });
+  g.el.addEventListener("drop", (ev) => {
+    g.el.classList.remove("drop-target");
+    if (!dragEl || dragEl === g.el) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (isGroupEl(dragEl)) {
+      const rect = g.el.getBoundingClientRect();
+      const after = (ev.clientY - rect.top) > rect.height / 2;
+      if (after) dash.insertBefore(dragEl, g.el.nextSibling);
+      else dash.insertBefore(dragEl, g.el);
+    } else {
+      g.body.appendChild(dragEl);
+    }
+    persist();
+  });
+}
+
+// Inline rename: Enter or blur saves, Escape cancels, empty keeps the old name.
+function startRename(g) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "group-rename-input";
+  input.maxLength = 48;
+  input.value = g.titleEl.textContent.trim();
+  input.setAttribute("aria-label", "Group name");
+  g.titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  function finish(save) {
+    if (done) return;
+    done = true;
+    const val = input.value.trim();
+    input.replaceWith(g.titleEl);
+    if (save && val && val !== g.titleEl.textContent) {
+      g.titleEl.textContent = val;
+      persist();
+    }
+  }
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+    else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+  });
+  input.addEventListener("blur", () => finish(true));
+}
+
+function deleteGroup(gid) {
+  const g = groups.get(gid);
+  if (!g) return;
+  for (const card of [...g.body.children]) {
+    if (card.classList && card.classList.contains("card")) dash.insertBefore(card, g.el);
+  }
+  g.el.remove();
+  groups.delete(gid);
+  try {
+    const c = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "{}") || {};
+    if (c[gid] !== undefined) { delete c[gid]; localStorage.setItem(COLLAPSE_KEY, JSON.stringify(c)); }
+  } catch (e) {}
+  persist();
+}
+
+function bindCardControls(card) {
+  const id = card.dataset.sectionId;
+  const head = card.querySelector(":scope > .card-head");
+  if (!head || !id) return;
+  if (!head.querySelector(".drag-handle")) {
     const handle = document.createElement("button");
     handle.type = "button";
     handle.className = "drag-handle";
     handle.draggable = true;
     handle.title = "Drag to move, or use arrow up and arrow down";
-    handle.setAttribute("aria-label", "Move " + card.dataset.sectionId + " card");
+    handle.setAttribute("aria-label", "Move " + id + " card");
     handle.textContent = "\u2630";
     head.insertBefore(handle, head.firstChild);
     handle.addEventListener("keydown", (ev) => {
-      if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") { ev.preventDefault(); moveCard(card, -1); }
-      if (ev.key === "ArrowDown" || ev.key === "ArrowRight") { ev.preventDefault(); moveCard(card, 1); }
+      if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") { ev.preventDefault(); moveItem(card, -1); }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowRight") { ev.preventDefault(); moveItem(card, 1); }
     });
     handle.addEventListener("dragstart", (ev) => {
-      dragCard = card;
+      if (dragEl && dragEl !== card) dragEl.classList.remove("dragging");
+      dragEl = card;
       card.classList.add("dragging");
       ev.dataTransfer.effectAllowed = "move";
-      try { ev.dataTransfer.setData("text/plain", card.dataset.sectionId); } catch (e) {}
-      ev.dataTransfer.setDragImage(card, 20, 20);
+      try { ev.dataTransfer.setData("text/plain", id); } catch (e) {}
+      if (ev.dataTransfer.setDragImage) ev.dataTransfer.setDragImage(card, 20, 20);
     });
     handle.addEventListener("dragend", () => {
       card.classList.remove("dragging");
-      for (const el of document.querySelectorAll(".drop-target")) el.classList.remove("drop-target");
-      dragCard = null;
-    });
-    card.addEventListener("dragover", (ev) => {
-      if (!dragCard || dragCard === card || dragCard.parentElement !== card.parentElement) return;
-      ev.preventDefault();
-      ev.dataTransfer.dropEffect = "move";
-      card.classList.add("drop-target");
-    });
-    card.addEventListener("dragleave", () => card.classList.remove("drop-target"));
-    card.addEventListener("drop", (ev) => {
-      card.classList.remove("drop-target");
-      if (!dragCard || dragCard === card || dragCard.parentElement !== card.parentElement) return;
-      ev.preventDefault();
-      const parent = card.parentElement;
-      const rect = card.getBoundingClientRect();
-      const after = (ev.clientY - rect.top) > rect.height / 2 || (ev.clientX - rect.left) > rect.width / 2;
-      if (after) parent.insertBefore(dragCard, card.nextSibling);
-      else parent.insertBefore(dragCard, card);
-      saveOrder(parent.id === "dash" ? LAYOUT_KEY : CHART_ORDER_KEY, parent);
+      clearDropTargets();
+      dragEl = null;
     });
   }
-  const reset = $("reset-layout");
-  if (reset) reset.addEventListener("click", () => {
-    try { localStorage.removeItem(LAYOUT_KEY); localStorage.removeItem(CHART_ORDER_KEY); localStorage.removeItem(COLLAPSE_KEY); } catch (e) {}
-    applyOrder(dash, DEFAULT_ORDER);
-    applyOrder(charts, DEFAULT_CHARTS);
-    for (const el of document.querySelectorAll("[data-section-id]")) {
-      const btn = el.querySelector(":scope > .card-head .collapse, :scope > .gbar .collapse");
-      const body = el.querySelector(":scope > .card-body");
-      if (btn && body) applyCollapsed(el, btn, body, false);
-    }
+  if (!head.querySelector(".card-group-select")) {
+    const sel = makeGroupSelect(id);
+    const collapseBtn = head.querySelector(":scope > .collapse");
+    if (collapseBtn) head.insertBefore(sel, collapseBtn);
+    else head.appendChild(sel);
+  }
+  card.addEventListener("dragover", (ev) => {
+    if (!dragEl || dragEl === card) return;
+    if (isGroupEl(dragEl) && card.parentElement !== dash) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = "move";
+    card.classList.add("drop-target");
+  });
+  card.addEventListener("dragleave", () => card.classList.remove("drop-target"));
+  card.addEventListener("drop", (ev) => {
+    card.classList.remove("drop-target");
+    if (!dragEl || dragEl === card) return;
+    if (isGroupEl(dragEl) && card.parentElement !== dash) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const parent = card.parentElement;
+    const rect = card.getBoundingClientRect();
+    const after = (ev.clientY - rect.top) > rect.height / 2 || (ev.clientX - rect.left) > rect.width / 2;
+    if (after) parent.insertBefore(dragEl, card.nextSibling);
+    else parent.insertBefore(dragEl, card);
+    persist();
   });
 }
 
-// ---- Collapsible sections (issue #17): every [data-section-id] card and
-// section gets a toggle in its header. The collapsed state persists per
-// browser in localStorage; sections with no saved state start from their
-// data-default attribute (Health, Savings, and Live open; the rest closed).
+function readSavedGroups() {
+  try {
+    const v = JSON.parse(localStorage.getItem(GROUPS_KEY) || "null");
+    if (v && typeof v === "object" && Array.isArray(v.groups)) return v;
+  } catch (e) {}
+  return null;
+}
+
+function restoreGroups(saved) {
+  // Register the initial History group present in HTML first, then reconcile
+  // against saved state (if any) so custom groups, renames, and deletions
+  // survive page reloads.
+  const allCards = new Map();
+  for (const card of dash.querySelectorAll(".card[data-section-id]")) {
+    allCards.set(card.dataset.sectionId, card);
+  }
+  if (!saved) {
+    const hist = groupSection("history");
+    if (hist) registerGroupElement(hist);
+    const hb = groupBody("history");
+    if (hb) applyOrder(hb, readOrder(CHART_ORDER_KEY) || DEFAULT_CHARTS);
+    applyOrder(dash, readOrder(LAYOUT_KEY) || DEFAULT_ORDER);
+    return;
+  }
+  // Move every card to top-level #dash and remove existing group wrappers
+  // before rebuilding the saved groups cleanly.
+  for (const card of allCards.values()) dash.appendChild(card);
+  for (const sec of [...dash.querySelectorAll(":scope > [data-group-id]")]) sec.remove();
+  groups.clear();
+  for (const gSpec of saved.groups) {
+    if (!gSpec || typeof gSpec.id !== "string" || !gSpec.id) continue;
+    const g = buildGroup(gSpec.id, gSpec.title || "Group", { graphs: gSpec.id === "history" });
+    if (Array.isArray(gSpec.cards)) {
+      for (const cid of gSpec.cards) {
+        const card = allCards.get(cid);
+        if (card) g.body.appendChild(card);
+      }
+    }
+  }
+  applyOrder(dash, Array.isArray(saved.order) ? saved.order : DEFAULT_ORDER);
+}
+
+function createNewGroup() {
+  const input = $("new-group-name");
+  const raw = input ? input.value.trim() : "";
+  const title = raw || ("Group " + (groups.size + 1));
+  if (input) input.value = "";
+  buildGroup(nextGroupId(), title, {});
+  persist();
+}
+
+function resetLayout() {
+  try {
+    localStorage.removeItem(LAYOUT_KEY);
+    localStorage.removeItem(CHART_ORDER_KEY);
+    localStorage.removeItem(GROUPS_KEY);
+    localStorage.removeItem(COLLAPSE_KEY);
+  } catch (e) {}
+  const allCards = new Map();
+  for (const card of dash.querySelectorAll(".card[data-section-id]")) {
+    allCards.set(card.dataset.sectionId, card);
+    dash.appendChild(card);
+  }
+  for (const sec of [...dash.querySelectorAll(":scope > [data-group-id]")]) sec.remove();
+  groups.clear();
+  const hist = buildGroup("history", "History", { graphs: true });
+  for (const cid of DEFAULT_CHARTS) {
+    const card = allCards.get(cid);
+    if (card) hist.body.appendChild(card);
+  }
+  applyOrder(dash, DEFAULT_ORDER);
+  for (const el of dash.querySelectorAll("[data-section-id]")) {
+    const btn = el.querySelector(":scope > .card-head .collapse, :scope > .gbar .collapse");
+    const body = el.querySelector(":scope > .card-body");
+    if (btn && body) applyCollapsed(el, btn, body, false);
+  }
+  refreshGroupUi();
+  scheduleChartResize();
+}
+
+function initLayout() {
+  for (const card of dash.querySelectorAll(".card[data-section-id]")) {
+    bindCardControls(card);
+  }
+  restoreGroups(readSavedGroups());
+  // Allow dropping a card onto the #dash background to ungroup it.
+  dash.addEventListener("dragover", (ev) => {
+    if (!dragEl || isGroupEl(dragEl)) return;
+    if (ev.target !== dash) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "move";
+  });
+  dash.addEventListener("drop", (ev) => {
+    if (!dragEl || isGroupEl(dragEl)) return;
+    if (ev.target !== dash) return;
+    ev.preventDefault();
+    dash.appendChild(dragEl);
+    persist();
+  });
+  const addBtn = $("add-group");
+  const nameInput = $("new-group-name");
+  if (addBtn) addBtn.addEventListener("click", createNewGroup);
+  if (nameInput) nameInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); createNewGroup(); }
+  });
+  const reset = $("reset-layout");
+  if (reset) reset.addEventListener("click", resetLayout);
+  refreshGroupUi();
+}
+
+// ---- Collapsible sections (issue #17, #42): every [data-section-id] card
+// and group gets a toggle in its header. The collapsed state persists per
+// browser in localStorage.
 const COLLAPSE_KEY = "locaility.dashboard.collapsed";
+
+function readCollapsedMap() {
+  try {
+    return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "{}") || {};
+  } catch (e) {
+    return {};
+  }
+}
 
 function applyCollapsed(el, btn, body, collapsed) {
   el.classList.toggle("collapsed", collapsed);
@@ -1615,34 +2114,35 @@ function applyCollapsed(el, btn, body, collapsed) {
   body.hidden = collapsed;
 }
 
+function bindCollapse(el, btn, body) {
+  if (!el || !btn || !body || btn.dataset.collapseBound) return;
+  btn.dataset.collapseBound = "1";
+  const id = el.getAttribute("data-section-id");
+  const saved = readCollapsedMap();
+  const def = el.getAttribute("data-default") !== "collapsed";
+  applyCollapsed(el, btn, body, id in saved ? !!saved[id] : !def);
+  btn.addEventListener("click", () => {
+    const nowCollapsed = el.classList.contains("collapsed");
+    const cur = readCollapsedMap();
+    cur[id] = !nowCollapsed;
+    applyCollapsed(el, btn, body, !nowCollapsed);
+    try {
+      localStorage.setItem(COLLAPSE_KEY, JSON.stringify(cur));
+    } catch (e) {}
+  });
+}
+
 function initCollapse() {
-  let saved = {};
-  try {
-    saved = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "{}") || {};
-  } catch (e) {
-    saved = {};
-  }
   for (const el of document.querySelectorAll("[data-section-id]")) {
-    const id = el.getAttribute("data-section-id");
-    const btn = el.querySelector(".card-head .collapse, .gbar .collapse");
+    const btn = el.querySelector(":scope > .card-head .collapse, :scope > .gbar .collapse");
     const body = el.querySelector(":scope > .card-body");
-    if (!btn || !body) continue;
-    const def = el.getAttribute("data-default") !== "collapsed";
-    applyCollapsed(el, btn, body, id in saved ? !!saved[id] : !def);
-    btn.addEventListener("click", () => {
-      const nowCollapsed = el.classList.contains("collapsed");
-      saved[id] = !nowCollapsed;
-      applyCollapsed(el, btn, body, !nowCollapsed);
-      try {
-        localStorage.setItem(COLLAPSE_KEY, JSON.stringify(saved));
-      } catch (e) {}
-    });
+    if (btn && body) bindCollapse(el, btn, body);
   }
 }
 
 initToken();
-initCollapse();
 initLayout();
+initCollapse();
 initDiscover();
 refresh();
 connect();
@@ -1929,5 +2429,33 @@ mod tests {
 
         // The nodes table scrolls horizontally inside the card.
         assert!(html.contains("#slots, #queue, #nodes, #ch-models"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_monitor_collapse_fix_and_generic_card_groups() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // Issue #42: Usage Monitor and Energy bodies use .card-body.stack
+        // rather than ID-specificity display rules so collapsing hides them.
+        assert!(!html.contains("#body-monitor, #body-energy { display: flex;"));
+        assert!(html.contains(".card-body.stack { display: flex;"));
+        assert!(html.contains("class=\"card-body stack\" id=\"body-monitor\""));
+        assert!(html.contains("class=\"card-body stack\" id=\"body-energy\""));
+        assert!(html.contains(
+            "[data-section-id].collapsed > .card-body, .card-body[hidden] { display: none !important; }"
+        ));
+
+        // Issue #42: generic collapsible card group controls and persistence.
+        assert!(html.contains("locaility.dashboard.groups"));
+        assert!(html.contains("id=\"add-group\""));
+        assert!(html.contains("id=\"new-group-name\""));
+        assert!(html.contains("class=\"card-group"));
+        assert!(html.contains("group-rename"));
+        assert!(html.contains("group-delete"));
+        assert!(html.contains("card-group-select"));
+        assert!(html.contains("data-drop-group"));
+        assert!(html.contains(":scope > .card-head .collapse, :scope > .gbar .collapse"));
     }
 }

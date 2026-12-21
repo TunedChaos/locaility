@@ -2,6 +2,18 @@
 
 GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue, usage and the live prompt/output grid, plus history graphs. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings and Live open by default and the detailed history charts collapsed.
 
+## Layout, collapse, and card groups
+
+Every dashboard card and group has a Collapse/Expand toggle in its header; collapsed state is saved per browser in `localStorage` (`locaility.dashboard.collapsed`). Stacked cards such as Usage Monitor and Energy use a `.card-body.stack` class rather than ID display overrides so collapsing hides the entire card body reliably across reloads.
+
+Cards can be arranged freely into custom collapsible groups:
+
+- **Create a group**: enter an optional name in the toolbar above the grid and click **+ New group** (or press Enter).
+- **Rename or delete a group**: click **Rename** in any group header for inline editing (Enter or blur saves, Escape cancels), or click **Delete** to remove the group and return its member cards cleanly to the main grid.
+- **Move cards between groups**: drag any card by its header handle (`drag-handle`) onto another card, onto a group body or header, or onto the main grid background to ungroup it. Each card header also provides a **Move** dropdown (`Ungrouped` or any group) for keyboard and touch accessibility. Groups themselves drag to reorder at the top level and never nest inside other groups.
+- **Persistence and reset**: group definitions, titles, card memberships, and top-level ordering persist in `localStorage` (`locaility.dashboard.groups`). Clicking **Reset layout** clears saved order, custom groups, and collapsed states, restoring the default History group (`Local vs cloud share`, `Effort`, `Queue and load`) and expanding every section.
+- **History time range bar**: the time range picker sits in the top toolbar outside the History group so charts remain controllable even if cards are moved out of the History group or the group is renamed or deleted.
+
 ## Health card
 
 The Health card shows four stats in order: slots, queued (requests waiting for a slot, never counting dispatched ones), running (requests in flight across all slots) and the idle timeout in seconds. A fifth stat, nodes (the number of configured remote nodes), appears only when at least one node is configured, so single-machine setups keep a clean card. The same fields travel in the /dashboard/ws snapshot health object and in GET /health (gateway-spec section 3.2).
