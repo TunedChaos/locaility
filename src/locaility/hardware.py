@@ -1,4 +1,5 @@
 # src/locaility/hardware.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Hardware detection and model profile selection.
 
 Parser functions are pure: they take strings and return data. Probe
@@ -498,6 +499,24 @@ def detect(models_dir: Optional[str] = None) -> Dict[str, Any]:
         "profile": profile,
         "reasons": reasons,
     }
+
+
+# Cached hardware profile (issue #27): the gateway and scheduler read this once
+# at startup to resolve each slot's default device, and re-reading it should not
+# re-run the GPU probes. Mirrors gateway/src/hardware.rs cached_profile().
+_PROFILE_CACHE = None
+
+
+def cached_profile():
+    """The detected hardware profile string, computed once and cached for the
+    life of the process. Never raises; returns "" on any detection failure."""
+    global _PROFILE_CACHE
+    if _PROFILE_CACHE is None:
+        try:
+            _PROFILE_CACHE = str(detect().get("profile") or "")
+        except Exception:
+            _PROFILE_CACHE = ""
+    return _PROFILE_CACHE
 
 
 def main(argv: Optional[List[str]] = None) -> int:

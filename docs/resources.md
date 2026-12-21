@@ -41,12 +41,12 @@ Each reserve can be a number of GiB (`3`), a string with a GiB suffix (`"25 GiB"
 
 - Planning and `llm-find`: the memory budget subtracts the VRAM reserve on GPU profiles and the RAM reserve on the CPU profile.
 - Finder disk check: when the `resources` section exists and `finder.disk_margin_gib` is not set explicitly, the margin is the larger of the default 30 GiB and the disk reserve.
-- Model load: before loading a model, the gateway checks live free memory. If free RAM minus the model size would drop below the RAM reserve, or free VRAM minus the model size would drop below the VRAM reserve on a GPU profile, the load waits for the reserve instead of being refused right away (see below). Set `LOCAILITY_SKIP_RESERVE_CHECK` to skip this check entirely.
+- Model load: before loading a model, the gateway checks live free memory against the target device. If free RAM minus the model size would drop below the RAM reserve, or free VRAM minus the model size would drop below the VRAM reserve on a GPU device, the load waits for the reserve instead of being refused right away (see below). A load whose slot is CPU-only checks the RAM reserve alone and never waits on VRAM. Set `LOCAILITY_SKIP_RESERVE_CHECK` to skip this check entirely.
 - CPU threads: when `reserved_cpu_threads` is above 0 and `server_args` does not already set threads, llama-server starts with `--threads` equal to the CPU count minus the reserve (at least 1).
 
 ## Reserve queueing
 
-A load that would break the reserve queues behind a FIFO ticket list instead of failing at once. Only the head ticket re-runs the reserve check about once per second; when resources free up and the check passes, the load proceeds and the next waiter becomes the head, so loads start in arrival order and no waiter jumps the queue. The gateway logs when a load is queued, when it starts after waiting, and when it times out.
+A load that would break the reserve queues behind a FIFO ticket list instead of failing at once. Only the head ticket re-runs the reserve check about once per second; when resources free up and the check passes, the load proceeds and the next waiter becomes the head, so loads start in arrival order and no waiter jumps the queue. GPU and CPU loads queue in separate lanes: a CPU load never waits behind a blocked GPU ticket and vice versa. The gateway logs when a load is queued, when it starts after waiting, and when it times out.
 
 How long a load waits is set by `resources.load_queue_timeout_s` in the state config, in seconds:
 
@@ -62,7 +62,32 @@ How long a load waits is set by `resources.load_queue_timeout_s` in the state co
 - `0` restores the old behavior: a refused load fails immediately with the reserve message.
 - After the timeout the load fails with an error that says it waited for the resource reserve and timed out, and includes the last reserve reason.
 
-The dashboard shows current waiters in the Slots and Queue cards when the list is non-empty, and GET `/admin/queue` (and the WebSocket snapshot) reports them as `reserve_waiting`: a list of `{model, waited_s, reason}` in FIFO order. The Rust gateway and the Python backup behave the same way.
+The dashboard shows current waiters in the Slots and Queue cards when the list is non-empty, and GET `/admin/queue` (and the WebSocket snapshot) reports them as `reserve_waiting`: a list of `{model, waited_s, reason}` merged across both device lanes in arrival order. The Rust gateway and the Python backup behave the same way.
+
+## Device targeting and per-slot idle behavior
+
+Slots and models can target a device class directly (issue #27), which pairs with the hybrid GPU + CPU layout in profiles/hybrid-gpu-cpu.md:
+
+```json
+{
+  "slots": [
+    {"name": "slot1", "role": "general", "memory_gib": 13.6},
+    {"name": "slot2", "role": "small", "memory_gib": 7.0, "device": "cpu", "keep_warm": true, "idle_timeout_s": 0}
+  ],
+  "models": {
+    "general-model": {"source": "your-org/your-model-GGUF:Q4_K_M", "memory_gib": 12.5},
+    "small-cpu-model": {"source": "your-org/your-small-GGUF:Q4_K_M", "memory_gib": 5.5, "device": "cpu"}
+  }
+}
+```
+
+- `slots[].device`: `"gpu"` or `"cpu"`. When unset, the slot follows the hardware profile: GPU profiles default to `"gpu"`, the `cpu` profile defaults to `"cpu"`. An explicit `"cpu"` slot runs on its own isolated CPU-only llama-server process with GPU visibility disabled; it is the only trigger for that isolation.
+- `models.<name>.device`: `"any"` (default), `"cpu"`, or `"gpu"`. The model only loads into slots whose effective device matches. An invalid value drops the model from the config.
+- `pin`: `"device:cpu"` or `"device:gpu"` pins a model to a device class the same way (alongside the existing `slot<N>` and `node:<name>` pins).
+- `slots[].keep_warm`: `true` keeps the slot loaded forever; the idle reaper never unloads it, regardless of any timeout.
+- `slots[].idle_timeout_s`: per-slot idle unload timeout in seconds. It overrides `gateway.idle_timeout_s` (default 900) for that slot, and `0` disables reaping for the slot. `keep_warm` wins over both.
+
+A CPU-targeted load checks only the RAM reserve (see above) and queues in the CPU reserve lane, so CPU slots never wait on VRAM headroom.
 
 ## App-aware reservations and software identity cache
 

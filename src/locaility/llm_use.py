@@ -1,3 +1,5 @@
+# src/locaility/llm_use.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """llm-use: load, unload, and inspect local models within the configured slot budget.
 
   llm-use list                     configured models, downloaded or not, where loaded, tier, tags, pick hint
@@ -31,9 +33,9 @@ import sys
 import time
 import urllib.error
 
-from . import error_slice, gwclient, paths, selector, wait_client
+from . import error_slice, gwclient, hardware, paths, selector, wait_client
 from .runtime import RuntimeFailure, get_runtime, is_downloaded
-from .slots import PlacementError, slot_list
+from .slots import PlacementError, effective_device, slot_list
 
 try:
     import fcntl
@@ -125,9 +127,14 @@ def collect_slot_snapshots(cfg, rt, gw):
         except Exception:
             pass
     held = rt.assignments() if rt.running() else {}
+    # Issue #27: standalone snapshots carry the effective device so the
+    # selector can prefer a dedicated CPU slot for small work, mirroring the
+    # gateway's /admin/slots payloads and the Rust cli_use path.
+    profile = hardware.cached_profile()
     return [{
         "name": s["name"], "memory_gib": s.get("memory_gib"),
         "model": held.get(s["name"]), "state": "ready" if held.get(s["name"]) else "empty",
+        "device": effective_device(s, profile),
     } for s in slot_list(cfg)]
 
 

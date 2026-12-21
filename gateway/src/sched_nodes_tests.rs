@@ -1,4 +1,5 @@
 // gateway/src/sched_nodes_tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Unit tests for the multi-node scheduling helpers (issue #1): the routing
 //! map, dispatch ranking, and replica placement policies. Pure functions and
 //! State-only checks; no network, no real addresses.
@@ -47,6 +48,9 @@ fn slot(name: &str, node: &str, in_flight: usize, max_conc: usize) -> Slot {
         loaded_at: None,
         base_url: None,
         held_by: None,
+        device: "gpu".to_string(),
+        keep_warm: false,
+        idle_timeout_s: None,
     }
 }
 

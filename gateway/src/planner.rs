@@ -1,10 +1,11 @@
 // gateway/src/planner.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Install-time capacity planner matching src/locaility/planner.py.
 
 use serde::Serialize;
 
 use crate::config::SlotConfig;
-use crate::hardware::{budgets, choose_profile, HardwareInfo};
+use crate::hardware::{budgets_with, choose_profile, Budgets, HardwareInfo};
 
 pub const DEFAULT_CONTEXT: usize = 32768;
 pub const OVERHEAD_GIB: f64 = 1.0;
@@ -43,6 +44,43 @@ pub struct LayoutOption {
     pub summary: String,
     pub notes: Vec<String>,
     pub recommended: bool,
+    /// Issue #27 hybrid layouts only: the memory budget of the second,
+    /// dedicated CPU slot. `None` for every single-device layout, so the
+    /// serialized shape of those options is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_slot_memory_gib: Option<f64>,
+}
+
+/// Issue #27: the hybrid layout needs at least this much spare system RAM
+/// (RAM beyond the RAM reserve) to be worth offering a dedicated CPU slot.
+pub const HYBRID_MIN_SPARE_GIB: f64 = 3.0;
+
+/// Spare system RAM in GiB beyond the configured RAM reserve: what a CPU
+/// slot can use without touching the reserve the desktop keeps free.
+pub fn spare_ram_gib(info: &HardwareInfo, reserves: &crate::resources::Reserves) -> f64 {
+    let ram_total_gib = info.ram_total_bytes as f64 / (1u64 << 30) as f64;
+    let reserve = reserves.ram.gib(ram_total_gib);
+    (ram_total_gib - reserve).max(0.0)
+}
+
+fn quant_examples(slot_memory: f64, runtime: &str, context: usize, kvf: f64) -> Vec<QuantExample> {
+    let mut examples = Vec::new();
+    for &(quant, bpw) in quants(runtime) {
+        let params = max_params_b(slot_memory, bpw, context, kvf);
+        let size = nice_size(params);
+        if size <= 0.0 {
+            continue;
+        }
+        examples.push(QuantExample {
+            quant: quant.to_string(),
+            bits_per_weight: bpw,
+            max_params_b: round1(params),
+            example_size_b: size_value(size),
+            est_memory_gib: round1(model_memory_gib(size, bpw, context, kvf)),
+            raw_size_b: size,
+        });
+    }
+    examples
 }
 
 fn round1(v: f64) -> f64 {
@@ -197,7 +235,8 @@ pub fn plan_layouts(
             &chosen
         }
     };
-    let bud = budgets(info, profile);
+    let reserves = crate::resources::load(&crate::resources::state_dir());
+    let bud = budgets_with(info, profile, &reserves);
     let runtime = profile_runtime(profile);
     let kvf = kv_factor(runtime);
     let conc = concurrency(runtime);
@@ -214,22 +253,7 @@ pub fn plan_layouts(
             (1, bud.memory_budget_gib / (n as f64))
         };
 
-        let mut examples = Vec::new();
-        for &(quant, bpw) in quants(runtime) {
-            let params = max_params_b(slot_memory, bpw, context, kvf);
-            let size = nice_size(params);
-            if size <= 0.0 {
-                continue;
-            }
-            examples.push(QuantExample {
-                quant: quant.to_string(),
-                bits_per_weight: bpw,
-                max_params_b: round1(params),
-                example_size_b: size_value(size),
-                est_memory_gib: round1(model_memory_gib(size, bpw, context, kvf)),
-                raw_size_b: size,
-            });
-        }
+        let examples = quant_examples(slot_memory, runtime, context, kvf);
         if examples.is_empty() {
             continue;
         }
@@ -270,9 +294,88 @@ pub fn plan_layouts(
             summary: sum,
             notes,
             recommended: n == 1,
+            cpu_slot_memory_gib: None,
         });
     }
+    if let Some(hybrid) = hybrid_option(info, profile, context, &bud, &reserves) {
+        options.push(hybrid);
+    }
     options
+}
+
+/// Issue #27: the opt-in hybrid layout for llamacpp GPU profiles: one large
+/// GPU slot keeps the full GPU budget while a small dedicated CPU slot
+/// (sized from the spare RAM headroom beyond the RAM reserve) takes small,
+/// triage-style tasks without ever evicting the warm GPU model. Only offered
+/// when at least `HYBRID_MIN_SPARE_GIB` of spare RAM remains; CPU-only and
+/// vllm/mlx profiles keep their existing layouts.
+fn hybrid_option(
+    info: &HardwareInfo,
+    profile: &str,
+    context: usize,
+    bud: &Budgets,
+    reserves: &crate::resources::Reserves,
+) -> Option<LayoutOption> {
+    let runtime = profile_runtime(profile);
+    if runtime != "llamacpp" || profile == "cpu" {
+        return None;
+    }
+    let spare = spare_ram_gib(info, reserves);
+    if spare < HYBRID_MIN_SPARE_GIB {
+        return None;
+    }
+    let kvf = kv_factor(runtime);
+    let conc = concurrency(runtime);
+    // Leave one GiB of OS headroom on top of the reserve for the CPU slot.
+    let cpu_mem = round1((spare - OVERHEAD_GIB).max(0.5));
+    let examples = quant_examples(bud.memory_budget_gib, runtime, context, kvf);
+    if examples.is_empty() {
+        return None;
+    }
+    let biggest = first_max_example(&examples);
+    let mut notes = vec![
+        "The CPU slot (device: cpu) runs small models on their own CPU-only llama-server; it never evicts the GPU model.".to_string(),
+    ];
+    // Disk check covers both sides: the largest GPU example plus the largest
+    // typical CPU-slot example (Q4_K_M, the common small-model quant).
+    let (cpu_quant, cpu_bpw) = ("Q4_K_M", 4.85);
+    let cpu_size = nice_size(max_params_b(cpu_mem, cpu_bpw, context, kvf));
+    if cpu_size > 0.0 {
+        notes.push(format!(
+            "CPU slot example: about {}B at {} (~{:.1} GiB of RAM).",
+            size_str(cpu_size),
+            cpu_quant,
+            model_memory_gib(cpu_size, cpu_bpw, context, kvf)
+        ));
+    }
+    let mut needed = weight_gib(biggest.raw_size_b, biggest.bits_per_weight);
+    if cpu_size > 0.0 {
+        needed += weight_gib(cpu_size, cpu_bpw);
+    }
+    if needed > bud.disk_budget_gib {
+        notes.push(format!(
+            "Storing the largest GPU and CPU examples together needs about {needed:.0} GiB of disk, above the {:.0} GiB disk budget.",
+            bud.disk_budget_gib
+        ));
+    }
+    let mut sum = summary(1, bud.memory_budget_gib, context, &examples);
+    sum.push_str(&format!(", plus a {cpu_mem:.1} GiB dedicated CPU slot"));
+    Some(LayoutOption {
+        id: "1-hybrid".to_string(),
+        name: "1 large GPU model + 1 small CPU model".to_string(),
+        slots: 2,
+        slot_memory_gib: round1(bud.memory_budget_gib),
+        tensor_parallel_size: 1,
+        max_concurrency: conc,
+        context,
+        runtime: runtime.to_string(),
+        profile: profile.to_string(),
+        examples,
+        summary: sum,
+        notes,
+        recommended: false,
+        cpu_slot_memory_gib: Some(cpu_mem),
+    })
 }
 
 pub fn default_roles(n: usize) -> Vec<String> {
@@ -289,16 +392,33 @@ pub fn default_roles(n: usize) -> Vec<String> {
 }
 
 pub fn build_slots(option: &LayoutOption) -> Vec<SlotConfig> {
-    default_roles(option.slots)
+    // Issue #27: the hybrid layout pairs the general GPU slot with a small
+    // dedicated CPU slot that is kept warm and never reaped.
+    let hybrid = option.cpu_slot_memory_gib.is_some();
+    let roles: Vec<String> = if hybrid {
+        vec!["general".to_string(), "small".to_string()]
+    } else {
+        default_roles(option.slots)
+    };
+    roles
         .into_iter()
         .enumerate()
-        .map(|(i, role)| SlotConfig {
-            name: format!("slot{}", i + 1),
-            role,
-            memory_gib: option.slot_memory_gib,
-            max_concurrency: option.max_concurrency,
-            tensor_parallel_size: option.tensor_parallel_size,
-            ..SlotConfig::default()
+        .map(|(i, role)| {
+            let cpu = hybrid && i == 1;
+            SlotConfig {
+                name: format!("slot{}", i + 1),
+                role,
+                memory_gib: if cpu {
+                    option.cpu_slot_memory_gib.unwrap_or(option.slot_memory_gib)
+                } else {
+                    option.slot_memory_gib
+                },
+                max_concurrency: option.max_concurrency,
+                tensor_parallel_size: if cpu { 1 } else { option.tensor_parallel_size },
+                device: if cpu { Some("cpu".to_string()) } else { None },
+                keep_warm: cpu,
+                ..SlotConfig::default()
+            }
         })
         .collect()
 }
@@ -370,16 +490,16 @@ pub fn format_options(options: &[LayoutOption]) -> String {
 mod tests {
     use super::*;
     use crate::hardware::{GpuInfo, GIB};
+    use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
 
-    #[test]
-    fn plans_single_gpu_layouts_and_slots() {
-        let info = HardwareInfo {
+    fn test_info(ram_total_gib: u64) -> HardwareInfo {
+        HardwareInfo {
             os: "linux".into(),
             arch: "x86_64".into(),
             cpu: "Ryzen".into(),
             cpu_count: 16,
-            ram_total_bytes: 64 * GIB,
-            ram_available_bytes: 48 * GIB,
+            ram_total_bytes: ram_total_gib * GIB,
+            ram_available_bytes: (ram_total_gib.saturating_sub(16)) * GIB,
             gpus: vec![GpuInfo {
                 vendor: "amd".into(),
                 index: 0,
@@ -393,14 +513,69 @@ mod tests {
             models_dir: None,
             profile: "llamacpp-single".into(),
             reasons: Vec::new(),
-        };
+        }
+    }
+
+    /// Pin the state dir so planner tests see the default reserves regardless
+    /// of the host's real config.
+    fn state_guard() -> (std::sync::MutexGuard<'static, ()>, EnvGuard) {
+        let lock = lock_env();
+        let dir = unique_temp_dir("locaility-planner-test");
+        let guard = EnvGuard::set("LOCAILITY_STATE", &dir);
+        (lock, guard)
+    }
+
+    #[test]
+    fn plans_single_gpu_layouts_and_slots() {
+        let (_l, _s) = state_guard();
+        let info = test_info(64);
         let opts = plan_layouts(&info, None, DEFAULT_CONTEXT);
-        assert_eq!(opts.len(), 4);
+        // 1..4 slot layouts plus the opt-in hybrid layout (issue #27).
+        assert_eq!(opts.len(), 5);
         assert_eq!(opts[0].id, "1");
         assert!(opts[0].recommended);
         let slots = build_slots(&opts[1]);
         assert_eq!(slots.len(), 2);
         assert_eq!(slots[0].role, "general");
         assert_eq!(slots[1].role, "code");
+        // Non-hybrid layouts keep single-device slots.
+        assert!(opts.iter().take(4).all(|o| o.cpu_slot_memory_gib.is_none()));
+    }
+
+    #[test]
+    fn hybrid_layout_adds_dedicated_cpu_slot() {
+        let (_l, _s) = state_guard();
+        let info = test_info(64);
+        let opts = plan_layouts(&info, Some("llamacpp-single"), DEFAULT_CONTEXT);
+        let hybrid = opts
+            .iter()
+            .find(|o| o.id == "1-hybrid")
+            .expect("hybrid option");
+        assert!(!hybrid.recommended);
+        assert_eq!(hybrid.slots, 2);
+        let slots = build_slots(hybrid);
+        assert_eq!(slots.len(), 2);
+        // Slot 1 stays the general GPU slot; slot 2 is the small CPU slot.
+        assert_eq!(slots[0].role, "general");
+        assert_eq!(slots[0].device, None);
+        assert!(!slots[0].keep_warm);
+        assert_eq!(slots[1].role, "small");
+        assert_eq!(slots[1].device.as_deref(), Some("cpu"));
+        assert!(slots[1].keep_warm);
+        // Spare RAM is 64 - max(15% * 64, 2) = 54.4 GiB; the CPU slot keeps
+        // 1 GiB of OS headroom on top of the reserve.
+        assert!((slots[1].memory_gib - 53.4).abs() < 0.05);
+        assert!(hybrid.summary.contains("dedicated CPU slot"));
+    }
+
+    #[test]
+    fn hybrid_layout_needs_spare_ram_and_gpu_profile() {
+        let (_l, _s) = state_guard();
+        // 4 GiB RAM: spare is max(0, 4 - 2) = 2 GiB, below the 3 GiB floor.
+        let opts = plan_layouts(&test_info(4), Some("llamacpp-single"), DEFAULT_CONTEXT);
+        assert!(opts.iter().all(|o| o.id != "1-hybrid"));
+        // CPU-only profiles never get the hybrid layout.
+        let opts = plan_layouts(&test_info(64), Some("cpu"), DEFAULT_CONTEXT);
+        assert!(opts.iter().all(|o| o.id != "1-hybrid"));
     }
 }

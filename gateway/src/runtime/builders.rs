@@ -1,4 +1,5 @@
 // gateway/src/runtime/builders.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pure path, INI, argv, and GPU environment builders for native runtimes.
 
 use std::path::{Path, PathBuf};
@@ -83,6 +84,56 @@ pub fn slots_or_default(cfg: &Config) -> Vec<SlotConfig> {
     }
 }
 
+/// GPU-specific INI keys stripped from dedicated CPU slot presets so global
+/// GPU defaults (such as `device = Vulkan0` or `n-gpu-layers = 99`) never leak
+/// into a CPU-only llama-server process (issue #27).
+const CPU_STRIP_INI_KEYS: &[&str] = &[
+    "device",
+    "n-gpu-layers",
+    "ngl",
+    "main-gpu",
+    "tensor-split",
+    "split-mode",
+];
+
+/// The INI block for one model in a models preset (shared by the full preset
+/// and the per-slot CPU preset, issue #27).
+fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
+    let src = m.source.as_deref().unwrap_or("");
+    let expanded = expand_home(src);
+    let is_local = src.ends_with(".gguf") || expanded.exists();
+    let src_str = if is_local && expanded.exists() {
+        expanded.to_string_lossy().to_string()
+    } else {
+        src.to_string()
+    };
+    let mut lines = vec![String::new(), format!("[{name}]")];
+    lines.push(format!(
+        "{} = {src_str}",
+        if is_local { "model" } else { "hf-repo" }
+    ));
+    if let Some(ctx) = m.context {
+        lines.push(format!("ctx-size = {ctx}"));
+    }
+    for (k, v) in &m.preset {
+        if cpu_only && CPU_STRIP_INI_KEYS.contains(&k.as_str()) {
+            continue;
+        }
+        lines.push(format!("{k} = {}", fmt_ini_value(v)));
+    }
+    lines
+}
+
+/// Slots that stay on the shared llamacpp router: every slot except those
+/// explicitly pinned to the CPU (issue #27), which get dedicated processes.
+pub(crate) fn router_slot_count(cfg: &Config) -> usize {
+    slots_or_default(cfg)
+        .iter()
+        .filter(|s| !crate::device::explicit_cpu(s))
+        .count()
+        .max(1)
+}
+
 pub fn render_models_ini(cfg: &Config) -> String {
     let slots = slots_or_default(cfg);
     let max_conc = slots
@@ -104,40 +155,51 @@ pub fn render_models_ini(cfg: &Config) -> String {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
     for (name, m) in &cfg.models {
-        let src = m.source.as_deref().unwrap_or("");
-        let expanded = expand_home(src);
-        let is_local = src.ends_with(".gguf") || expanded.exists();
-        let src_str = if is_local && expanded.exists() {
-            expanded.to_string_lossy().to_string()
-        } else {
-            src.to_string()
-        };
-        lines.push(String::new());
-        lines.push(format!("[{name}]"));
-        lines.push(format!(
-            "{} = {src_str}",
-            if is_local { "model" } else { "hf-repo" }
-        ));
-        if let Some(ctx) = m.context {
-            lines.push(format!("ctx-size = {ctx}"));
-        }
-        for (k, v) in &m.preset {
-            lines.push(format!("{k} = {}", fmt_ini_value(v)));
-        }
+        lines.extend(model_ini_section(name, m, false));
     }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// A models preset holding exactly one model, used by the dedicated CPU
+/// llama-server of a `device: "cpu"` slot (issue #27) so it can only serve
+/// the model placed in that slot. Strips GPU-specific defaults/preset keys
+/// (such as `device = Vulkan0` or `n-gpu-layers = 99`) and forces
+/// `n-gpu-layers = 0`.
+pub fn render_slot_models_ini(cfg: &Config, model_name: &str) -> String {
+    let Some(m) = cfg.models.get(model_name) else {
+        return String::new();
+    };
+    let mut lines = vec![
+        "version = 1".to_string(),
+        String::new(),
+        "[*]".to_string(),
+        "load-on-startup = false".to_string(),
+    ];
+    let mut defaults = cfg.defaults.clone();
+    for key in CPU_STRIP_INI_KEYS {
+        defaults.remove(*key);
+    }
+    defaults.insert("n-gpu-layers".to_string(), Value::from(0));
+    defaults
+        .entry("parallel".to_string())
+        .or_insert_with(|| Value::from(1));
+    for (k, v) in &defaults {
+        lines.push(format!("{k} = {}", fmt_ini_value(v)));
+    }
+    lines.extend(model_ini_section(model_name, m, true));
     lines.push(String::new());
     lines.join("\n")
 }
 
 pub fn llamacpp_argv(cfg: &Config, ini_path: &Path) -> Vec<String> {
     let bin = cfg.server_bin.as_deref().unwrap_or("llama-server");
-    let slots = slots_or_default(cfg);
     let mut argv = vec![
         bin.to_string(),
         "--models-preset".to_string(),
         ini_path.to_string_lossy().to_string(),
         "--models-max".to_string(),
-        slots.len().to_string(),
+        router_slot_count(cfg).to_string(),
         "--host".to_string(),
         cfg.host.clone(),
         "--port".to_string(),
@@ -153,6 +215,39 @@ pub fn llamacpp_argv(cfg: &Config, ini_path: &Path) -> Vec<String> {
     }
     argv.extend(cfg.server_args.iter().cloned());
     argv
+}
+
+/// argv for the dedicated CPU llama-server of a `device: "cpu"` slot
+/// (issue #27): one model, no GPU layers, explicit port. `--threads` is
+/// appended by the caller from the resource reserves.
+pub fn llamacpp_cpu_argv(cfg: &Config, ini_path: &Path, port: u16) -> Vec<String> {
+    let bin = cfg.server_bin.as_deref().unwrap_or("llama-server");
+    let mut argv = vec![
+        bin.to_string(),
+        "--models-preset".to_string(),
+        ini_path.to_string_lossy().to_string(),
+        "--models-max".to_string(),
+        "1".to_string(),
+        "--host".to_string(),
+        cfg.host.clone(),
+        "--port".to_string(),
+        port.to_string(),
+        "--n-gpu-layers".to_string(),
+        "0".to_string(),
+    ];
+    argv.extend(cfg.server_args.iter().cloned());
+    argv
+}
+
+/// Environment for a dedicated CPU llama-server (issue #27): all four GPU
+/// visibility variables empty so the process cannot touch any GPU.
+pub fn llamacpp_cpu_env() -> Vec<(String, String)> {
+    vec![
+        ("CUDA_VISIBLE_DEVICES".to_string(), String::new()),
+        ("HIP_VISIBLE_DEVICES".to_string(), String::new()),
+        ("ROCR_VISIBLE_DEVICES".to_string(), String::new()),
+        ("GGML_VK_VISIBLE_DEVICES".to_string(), String::new()),
+    ]
 }
 
 pub fn llamacpp_gpu_env(cfg: &Config) -> Vec<(String, String)> {

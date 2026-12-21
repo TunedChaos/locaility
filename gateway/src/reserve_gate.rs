@@ -10,6 +10,11 @@
 //! the gateway `queue_timeout_s`, 600 s); `0` restores the old behavior of
 //! refusing immediately. Requests that go through the gateway scheduler keep
 //! their own `queue_timeout_s` deadline, so the earliest deadline wins.
+//!
+//! Issue #27: the queue is split per device. A CPU load runs only the RAM
+//! reserve check and queues in its own FIFO lane, so it never waits behind GPU
+//! VRAM waiters (and vice versa). `waiting()` merges both lanes ordered by
+//! arrival so the admin queue snapshot stays a single list.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +38,15 @@ struct Entry {
     reason: Option<String>,
 }
 
+/// Map a device name to its queue index: 0 = GPU, 1 = CPU (issue #27).
+fn device_idx(device: &str) -> usize {
+    if device.eq_ignore_ascii_case("cpu") {
+        1
+    } else {
+        0
+    }
+}
+
 /// RAII guard that removes a waiter from the FIFO queue if the future is
 /// cancelled/dropped (for example when a scheduler deadline fires).
 struct QueueGuard<'a> {
@@ -42,16 +56,20 @@ struct QueueGuard<'a> {
 
 impl Drop for QueueGuard<'_> {
     fn drop(&mut self) {
-        let mut q = self.gate.queue.lock().unwrap_or_else(|e| e.into_inner());
-        q.retain(|e| e.id != self.id);
+        for q in &self.gate.queues {
+            let mut q = q.lock().unwrap_or_else(|e| e.into_inner());
+            q.retain(|e| e.id != self.id);
+        }
     }
 }
 
-/// The FIFO reserve queue. One process-wide instance serves the gateway
+/// The FIFO reserve queue, one lane per device (issue #27): index 0 is GPU,
+/// index 1 is CPU. Each lane is an independent FIFO, so a CPU load never waits
+/// behind GPU VRAM waiters. One process-wide instance serves the gateway
 /// scheduler, admin loads and the CLI paths; tests build their own.
 #[derive(Default)]
 pub struct ReserveGate {
-    queue: Mutex<VecDeque<Entry>>,
+    queues: [Mutex<VecDeque<Entry>>; 2],
 }
 
 impl ReserveGate {
@@ -60,20 +78,23 @@ impl ReserveGate {
     }
 
     /// Wait for the resource reserve in FIFO order with an explicit re-check interval (tests use a
-    /// short one so they do not wait a full second per attempt).
+    /// short one so they do not wait a full second per attempt). `device` picks
+    /// the FIFO lane ("cpu" or anything else, which is treated as GPU).
     pub(crate) async fn acquire_with(
         &self,
         model: &str,
         timeout_s: f64,
         poll: Duration,
+        device: &str,
         check: impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
         if !timeout_s.is_finite() || timeout_s <= 0.0 {
             return check();
         }
+        let idx = device_idx(device);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let position = {
-            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut q = self.queues[idx].lock().unwrap_or_else(|e| e.into_inner());
             let pos = q.len();
             q.push_back(Entry {
                 id,
@@ -98,14 +119,14 @@ impl ReserveGate {
             // the check, which is safe because the head stays queued while it
             // runs, so no other ticket can become the head meanwhile.
             let is_head = {
-                let q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                let q = self.queues[idx].lock().unwrap_or_else(|e| e.into_inner());
                 q.front().is_some_and(|e| e.id == id)
             };
             if is_head {
                 match check() {
                     Ok(()) => {
                         let waited = {
-                            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut q = self.queues[idx].lock().unwrap_or_else(|e| e.into_inner());
                             let since = q.iter().find(|e| e.id == id).map(|e| e.since);
                             q.retain(|e| e.id != id);
                             since.map(|s| s.elapsed())
@@ -127,7 +148,7 @@ impl ReserveGate {
                             );
                             logged_queue = true;
                         }
-                        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut q = self.queues[idx].lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(e) = q.iter_mut().find(|e| e.id == id) {
                             e.reason = Some(reason);
                         }
@@ -137,7 +158,7 @@ impl ReserveGate {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 let (waited, reason) = {
-                    let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut q = self.queues[idx].lock().unwrap_or_else(|e| e.into_inner());
                     let entry = q.iter_mut().find(|e| e.id == id);
                     match entry {
                         Some(e) => {
@@ -161,17 +182,24 @@ impl ReserveGate {
         }
     }
 
-    /// Loads currently waiting for the resource reserve, in FIFO order.
+    /// Loads currently waiting for the resource reserve, merged across both
+    /// device lanes and ordered by arrival time (issue #27).
     pub fn waiting(&self) -> Vec<Value> {
-        self.queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut entries: Vec<(Instant, String, Option<String>)> = Vec::new();
+        for q in &self.queues {
+            let q = q.lock().unwrap_or_else(|e| e.into_inner());
+            for e in q.iter() {
+                entries.push((e.since, e.model.clone(), e.reason.clone()));
+            }
+        }
+        entries.sort_by_key(|(since, _, _)| *since);
+        entries
             .iter()
-            .map(|e| {
+            .map(|(since, model, reason)| {
                 json!({
-                    "model": e.model,
-                    "waited_s": (e.since.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-                    "reason": e.reason,
+                    "model": model,
+                    "waited_s": (since.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                    "reason": reason,
                 })
             })
             .collect()
@@ -187,15 +215,18 @@ fn global() -> &'static ReserveGate {
 /// Wait for the resource reserve before loading a model of `need_gib`, then
 /// return `Ok(())`. The timeout comes from `resources.load_queue_timeout_s`
 /// in `<state_dir>/config.json`; `default_timeout_s` (the gateway
-/// `queue_timeout_s`) applies when the key is unset.
-pub async fn acquire(
+/// `queue_timeout_s`) applies when the key is unset. Device-aware (issue
+/// #27): `device` selects the FIFO reserve lane and the reserve check;
+/// "cpu" runs only the RAM check and queues in its own lane.
+pub async fn acquire_for(
     state_dir: &std::path::Path,
     model: &str,
     need_gib: Option<f64>,
     default_timeout_s: f64,
+    device: &str,
 ) -> Result<(), String> {
-    acquire_with_check(state_dir, model, default_timeout_s, POLL, || {
-        resources::check_load(state_dir, need_gib)
+    acquire_with_check(state_dir, model, default_timeout_s, POLL, device, || {
+        resources::check_load_for_device(state_dir, need_gib, device)
     })
     .await
 }
@@ -205,10 +236,13 @@ async fn acquire_with_check(
     model: &str,
     default_timeout_s: f64,
     poll: Duration,
+    device: &str,
     check: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let timeout = resources::load_queue_timeout_s(state_dir).unwrap_or(default_timeout_s);
-    global().acquire_with(model, timeout, poll, check).await
+    global()
+        .acquire_with(model, timeout, poll, device, check)
+        .await
 }
 
 /// Loads currently waiting for the resource reserve (GET /admin/queue and the
@@ -231,7 +265,7 @@ mod tests {
         let attempts = AtomicU64::new(0);
         let started = Instant::now();
         let out = gate
-            .acquire_with("m", 10.0, FAST, || {
+            .acquire_with("m", 10.0, FAST, "gpu", || {
                 let n = attempts.fetch_add(1, Ordering::SeqCst);
                 if n < 2 {
                     Err("resource reserve: simulated".to_string())
@@ -256,7 +290,7 @@ mod tests {
         let ord = Arc::clone(&order);
         let g = Arc::clone(&gate);
         let a = tokio::spawn(async move {
-            g.acquire_with("a", 30.0, FAST, || {
+            g.acquire_with("a", 30.0, FAST, "gpu", || {
                 ord.lock().unwrap().push("a".to_string());
                 if rel.load(Ordering::SeqCst) {
                     Ok(())
@@ -271,7 +305,7 @@ mod tests {
         let g = Arc::clone(&gate);
         let ord = Arc::clone(&order);
         let b = tokio::spawn(async move {
-            g.acquire_with("b", 30.0, FAST, || {
+            g.acquire_with("b", 30.0, FAST, "gpu", || {
                 ord.lock().unwrap().push("b".to_string());
                 Ok(())
             })
@@ -302,7 +336,7 @@ mod tests {
     async fn timeout_reports_wait_and_last_reason() {
         let gate = ReserveGate::new();
         let out = gate
-            .acquire_with("m", 0.1, FAST, || {
+            .acquire_with("m", 0.1, FAST, "gpu", || {
                 Err("resource reserve: loading needs about 40.0 GiB RAM".to_string())
             })
             .await;
@@ -318,7 +352,7 @@ mod tests {
         let gate = ReserveGate::new();
         let attempts = AtomicU64::new(0);
         let out = gate
-            .acquire_with("m", 0.0, FAST, || {
+            .acquire_with("m", 0.0, FAST, "gpu", || {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 Err("resource reserve: simulated".to_string())
             })
@@ -344,7 +378,7 @@ mod tests {
             r#"{"resources": {"load_queue_timeout_s": 0.1}}"#,
         )
         .unwrap();
-        let out = super::acquire_with_check(&dir, "huge-model", 600.0, FAST, || {
+        let out = super::acquire_with_check(&dir, "huge-model", 600.0, FAST, "gpu", || {
             Err("resource reserve: simulated".to_string())
         })
         .await;
@@ -363,7 +397,7 @@ mod tests {
         let rel = Arc::clone(&release);
         let g = Arc::clone(&gate);
         let task = tokio::spawn(async move {
-            g.acquire_with("big-model", 30.0, FAST, || {
+            g.acquire_with("big-model", 30.0, FAST, "gpu", || {
                 if rel.load(Ordering::SeqCst) {
                     Ok(())
                 } else {
@@ -396,7 +430,7 @@ mod tests {
         let gate = Arc::new(ReserveGate::new());
         let g1 = Arc::clone(&gate);
         let head = tokio::spawn(async move {
-            g1.acquire_with("cancelled", 30.0, FAST, || {
+            g1.acquire_with("cancelled", 30.0, FAST, "gpu", || {
                 Err("resource reserve: simulated".to_string())
             })
             .await
@@ -405,11 +439,54 @@ mod tests {
             tokio::time::sleep(FAST).await;
         }
         let g2 = Arc::clone(&gate);
-        let next =
-            tokio::spawn(async move { g2.acquire_with("next-model", 30.0, FAST, || Ok(())).await });
+        let next = tokio::spawn(async move {
+            g2.acquire_with("next-model", 30.0, FAST, "gpu", || Ok(()))
+                .await
+        });
         head.abort();
         let _ = head.await;
         assert!(next.await.unwrap().is_ok());
+        assert!(gate.waiting().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cpu_waiters_do_not_queue_behind_gpu_waiters() {
+        // Issue #27: the CPU reserve lane is independent of the GPU lane, so a
+        // CPU load completes while a GPU head waiter is still blocked.
+        let gate = Arc::new(ReserveGate::new());
+        let release = Arc::new(AtomicBool::new(false));
+        let rel = Arc::clone(&release);
+        let g = Arc::clone(&gate);
+        let gpu = tokio::spawn(async move {
+            g.acquire_with("gpu-model", 30.0, FAST, "gpu", || {
+                if rel.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err("resource reserve: simulated".to_string())
+                }
+            })
+            .await
+        });
+        // Let the GPU waiter become the head and record a few failed checks.
+        tokio::time::sleep(FAST * 3).await;
+        let g = Arc::clone(&gate);
+        let cpu = tokio::spawn(async move {
+            g.acquire_with("cpu-model", 30.0, FAST, "cpu", || Ok(()))
+                .await
+        });
+        let cpu_out = tokio::time::timeout(FAST * 20, cpu)
+            .await
+            .expect("cpu load timed out behind the gpu head")
+            .unwrap();
+        assert!(cpu_out.is_ok());
+        // The GPU head is still waiting: its lane was untouched.
+        {
+            let w = gate.waiting();
+            assert_eq!(w.len(), 1, "gpu head still queued: {w:?}");
+            assert_eq!(w[0]["model"], "gpu-model");
+        }
+        release.store(true, Ordering::SeqCst);
+        assert!(gpu.await.unwrap().is_ok());
         assert!(gate.waiting().is_empty());
     }
 }

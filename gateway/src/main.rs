@@ -22,8 +22,12 @@ mod cli_wait;
 mod clock;
 mod config;
 mod controller;
+#[cfg(test)]
+#[path = "cpu_slot_tests.rs"]
+mod cpu_slot_tests;
 mod dashboard;
 mod dashboard_ws;
+mod device;
 mod doctor;
 mod energy;
 mod error;

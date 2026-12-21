@@ -1,0 +1,394 @@
+// gateway/src/selector_tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Unit tests for swap-aware model selection, extracted from selector.rs to
+//! keep that file under the 750-line limit. Wired in via
+//! #[path = "selector_tests.rs"].
+use super::*;
+use crate::config::SlotConfig;
+use crate::kit::test_env::{lock_env, EnvGuard};
+
+/// Pin the app-guard process scan and state dir so select_model tests are
+/// deterministic regardless of what runs on the host or what the real user
+/// config says. `LOCAILITY_TEST_PROCESSES` is injected (pass "[]" for no
+/// apps) and `LOCAILITY_STATE` points at an empty temp dir so the builtin
+/// profiles and the default app_aware=true apply. Returns the guards in
+/// lock-first order so env vars restore before the lock releases (locals
+/// drop in reverse declaration order).
+fn app_test_env(
+    procs_json: &str,
+) -> (
+    std::sync::MutexGuard<'static, ()>,
+    crate::kit::test_env::EnvGuard,
+    crate::kit::test_env::EnvGuard,
+) {
+    let lock = lock_env();
+    let procs_guard = EnvGuard::set("LOCAILITY_TEST_PROCESSES", procs_json);
+    let state_dir = crate::kit::test_env::unique_temp_dir("locaility-selector-test");
+    let state_guard = EnvGuard::set("LOCAILITY_STATE", &state_dir);
+    (lock, procs_guard, state_guard)
+}
+
+fn mk_spec(source: &str, mem: f64, tags: &[&str]) -> ModelSpec {
+    ModelSpec {
+        source: Some(source.to_string()),
+        memory_gib: mem,
+        tags: tags.iter().map(|s| s.to_string()).collect(),
+        ..ModelSpec::default()
+    }
+}
+
+fn base_cfg() -> Config {
+    let mut cfg = Config {
+        slots: vec![SlotConfig {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            ..SlotConfig::default()
+        }],
+        ..Config::default()
+    };
+    cfg.models.insert(
+        "small-7b".into(),
+        mk_spec(
+            "Qwen/Qwen2.5-7B-Instruct-GGUF:Q4_K_M",
+            5.5,
+            &["triage", "summarize"],
+        ),
+    );
+    cfg.models.insert(
+        "qwen4".into(),
+        mk_spec(
+            "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS",
+            18.5,
+            &["code", "reasoning", "triage"],
+        ),
+    );
+    cfg
+}
+
+#[test]
+fn infers_tiers_from_explicit_params_name_and_memory() {
+    assert_eq!(
+        infer_tier(
+            "qwen4",
+            &mk_spec("unsloth/Qwen4-35B-A3B-GGUF:IQ4_XS", 18.0, &[])
+        ),
+        Tier::Large
+    );
+    assert_eq!(
+        infer_tier("fast", &mk_spec("org/Gemma-3-12B-GGUF:Q4_K_M", 8.0, &[])),
+        Tier::Small
+    );
+    let mut ov = mk_spec("org/Custom-70B-GGUF", 4.0, &[]);
+    ov.tier = Some("small".into());
+    assert_eq!(infer_tier("custom", &ov), Tier::Small);
+}
+
+#[test]
+fn single_slot_reuses_warm_large_model_unless_allow_swap() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        memory_gib: 20.4,
+        model: Some("qwen4".into()),
+        ready: true,
+        device: "gpu".into(),
+    }];
+    let reuse = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("triage".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(reuse.model, "qwen4");
+    assert!(!reuse.would_swap);
+
+    let swap = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("triage".into()),
+            allow_swap: true,
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(swap.model, "small-7b");
+    assert!(swap.would_swap);
+}
+
+#[test]
+fn empty_slot_after_unload_picks_small_model_for_triage() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        memory_gib: 20.4,
+        model: None,
+        ready: false,
+        device: "gpu".into(),
+    }];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("log".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pick.model, "small-7b");
+    assert_eq!(pick.tier, Tier::Small);
+    assert!(!pick.would_swap);
+}
+
+#[test]
+fn multi_slot_prefers_warm_small_for_triage_and_warm_large_for_code() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    let slots = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            model: Some("qwen4".into()),
+            ready: true,
+            device: "gpu".into(),
+        },
+        SlotSnapshot {
+            name: "slot2".into(),
+            memory_gib: 8.0,
+            model: Some("small-7b".into()),
+            ready: true,
+            device: "gpu".into(),
+        },
+    ];
+    let triage = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("triage".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(triage.model, "small-7b");
+    assert_eq!(triage.loaded_slot.as_deref(), Some("slot2"));
+    assert!(!triage.would_swap);
+
+    let code = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(code.model, "qwen4");
+    assert_eq!(code.loaded_slot.as_deref(), Some("slot1"));
+}
+
+#[test]
+fn no_apps_picks_large_model_for_code() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        memory_gib: 20.4,
+        model: None,
+        ready: false,
+        device: "gpu".into(),
+    }];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    // No heavy app: the full 20.4 GiB slot is the budget, so the 18.5 GiB
+    // large model wins and no app-guard note is added.
+    assert_eq!(pick.model, "qwen4");
+    assert!(
+        !pick.reason.contains("app guard"),
+        "unexpected: {}",
+        pick.reason
+    );
+}
+
+#[test]
+fn app_guard_budget_downsizes_and_annotates() {
+    let (_l, _p, _s) =
+        app_test_env(r#"[{"pid":1,"name":"blender","cmdline":"blender","rss_gib":2.0}]"#);
+    let cfg = base_cfg();
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        memory_gib: 20.4,
+        model: None,
+        ready: false,
+        device: "gpu".into(),
+    }];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    // Active Blender holds 2.0 GiB VRAM, so the budget drops to 18.4 GiB and
+    // the 18.5 GiB model no longer fits; the selector downsizes and the
+    // reason explains the reduction.
+    assert_eq!(pick.model, "small-7b");
+    assert!(
+        pick.reason
+            .contains("app guard: budget reduced to 18.4 GiB VRAM"),
+        "unexpected: {}",
+        pick.reason
+    );
+    assert!(
+        pick.reason.contains("blender (active"),
+        "unexpected: {}",
+        pick.reason
+    );
+}
+
+#[test]
+fn explicit_memory_budget_filters_without_app_note() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        memory_gib: 20.4,
+        model: None,
+        ready: false,
+        device: "gpu".into(),
+    }];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            memory_budget_gib: Some(10.0),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    // An explicit budget overrides the app-guard derivation: the 18.5 GiB
+    // model is filtered out, but since this budget was not derived from an
+    // app scan, no app-guard note is appended.
+    assert_eq!(pick.model, "small-7b");
+    assert!(
+        !pick.reason.contains("app guard"),
+        "unexpected: {}",
+        pick.reason
+    );
+}
+
+#[test]
+fn parse_auto_target_handles_plain_task_and_tier() {
+    assert_eq!(parse_auto_target("qwen4"), None);
+    assert_eq!(parse_auto_target("auto"), Some((None, None)));
+    assert_eq!(
+        parse_auto_target("auto:triage"),
+        Some((Some("triage".into()), None))
+    );
+    assert_eq!(
+        parse_auto_target("auto:small"),
+        Some((None, Some(Tier::Small)))
+    );
+}
+
+#[test]
+fn small_task_prefers_empty_cpu_slot_over_warm_gpu_slot() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    // Hybrid layout: a warm large GPU model plus an empty dedicated CPU
+    // slot. A triage task must route to the CPU slot and leave the warm
+    // GPU model alone (issue #27).
+    let slots = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            model: Some("qwen4".into()),
+            ready: true,
+            device: "gpu".into(),
+        },
+        SlotSnapshot {
+            name: "slot2".into(),
+            memory_gib: 8.0,
+            model: None,
+            ready: false,
+            device: "cpu".into(),
+        },
+    ];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("triage".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    // The CPU slot fits small-7b (5.5 GiB), so triage goes there instead
+    // of swapping out the warm GPU model.
+    assert_eq!(pick.model, "small-7b");
+    assert_eq!(pick.tier, Tier::Small);
+    assert!(!pick.would_swap);
+    assert!(
+        pick.reason.contains("CPU slot"),
+        "unexpected: {}",
+        pick.reason
+    );
+}
+
+#[test]
+fn large_task_ignores_cpu_slot_and_uses_gpu_slot() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    let slots = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            model: None,
+            ready: false,
+            device: "gpu".into(),
+        },
+        SlotSnapshot {
+            name: "slot2".into(),
+            memory_gib: 8.0,
+            model: None,
+            ready: false,
+            device: "cpu".into(),
+        },
+    ];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    // A code task is a Large tier: the small CPU slot must not take it.
+    assert_eq!(pick.model, "qwen4");
+    assert_eq!(pick.tier, Tier::Large);
+}

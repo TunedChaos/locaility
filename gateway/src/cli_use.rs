@@ -1,4 +1,5 @@
 // gateway/src/cli_use.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native Rust `llm-use` CLI: load, unload, status, list, up, down, and gateway control.
 
 use std::collections::BTreeMap;
@@ -212,6 +213,11 @@ pub async fn collect_slot_snapshots(
                         memory_gib: s.get("memory_gib").and_then(Value::as_f64).unwrap_or(0.0),
                         model: s.get("model").and_then(Value::as_str).map(str::to_string),
                         ready: s.get("state").and_then(Value::as_str) == Some("ready"),
+                        device: s
+                            .get("device")
+                            .and_then(Value::as_str)
+                            .unwrap_or("gpu")
+                            .to_string(),
                     })
                     .collect();
             }
@@ -227,11 +233,14 @@ pub async fn collect_slot_snapshots(
         .map(|s| {
             let model = held.get(&s.name).cloned();
             let ready = model.is_some();
+            let device =
+                crate::device::effective_device(&s, &crate::hardware::cached_profile()).to_string();
             SlotSnapshot {
                 name: s.name,
                 memory_gib: s.memory_gib,
                 model,
                 ready,
+                device,
             }
         })
         .collect()

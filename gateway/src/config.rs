@@ -1,4 +1,5 @@
 // gateway/src/config.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Load the kit config (spec 4). The file is JSON, or TOML when the path ends
 //! in ".toml". "models" may be a map {name: {...}} or a list of {name, ...}.
 //! Unknown fields are ignored; gateway block defaults mirror GATEWAY_DEFAULTS
@@ -396,16 +397,27 @@ pub struct SlotConfig {
     pub gpus: Vec<Value>,
     #[serde(default)]
     pub memory_gib: f64,
-    #[serde(default = "default_max_concurrency")]
+    #[serde(default = "default_one")]
     pub max_concurrency: usize,
-    #[serde(default = "default_tensor_parallel")]
+    #[serde(default = "default_one")]
     pub tensor_parallel_size: usize,
-    #[serde(default = "default_pipeline_parallel")]
+    #[serde(default = "default_one")]
     pub pipeline_parallel_size: usize,
     #[serde(default)]
     pub distributed_executor_backend: Option<String>,
     #[serde(default)]
     pub distributed: Option<Value>,
+    /// Device this slot serves on: "gpu" (default) or "cpu". A "cpu"
+    /// device slot runs an isolated CPU-only llama-server process.
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Keep the model loaded in this slot even when idle (never reaped).
+    #[serde(default)]
+    pub keep_warm: bool,
+    /// Per-slot idle unload timeout in seconds; 0 or absent uses the
+    /// gateway-level idle_timeout_s.
+    #[serde(default)]
+    pub idle_timeout_s: Option<u64>,
 }
 
 impl Default for SlotConfig {
@@ -416,11 +428,14 @@ impl Default for SlotConfig {
             node: None,
             gpus: Vec::new(),
             memory_gib: 0.0,
-            max_concurrency: default_max_concurrency(),
-            tensor_parallel_size: default_tensor_parallel(),
-            pipeline_parallel_size: default_pipeline_parallel(),
+            max_concurrency: default_one(),
+            tensor_parallel_size: default_one(),
+            pipeline_parallel_size: default_one(),
             distributed_executor_backend: None,
             distributed: None,
+            device: None,
+            keep_warm: false,
+            idle_timeout_s: None,
         }
     }
 }
@@ -429,20 +444,12 @@ fn default_role() -> String {
     "general".to_string()
 }
 
-fn default_max_concurrency() -> usize {
+fn default_one() -> usize {
     1
 }
 
-fn default_tensor_parallel() -> usize {
-    1
-}
-
-fn default_pipeline_parallel() -> usize {
-    1
-}
-
-fn default_max_replicas() -> usize {
-    1
+fn default_model_device() -> String {
+    "any".to_string()
 }
 
 /// One entry in "models". Extra fields are ignored. `raw` keeps the full
@@ -481,6 +488,9 @@ pub struct ModelSpec {
     pub params_b: Option<f64>,
     #[serde(default)]
     pub pick: Option<String>,
+    /// Target device for this model: 'any' (default), 'cpu', or 'gpu'.
+    #[serde(default = "default_model_device")]
+    pub device: String,
     #[serde(default)]
     pub tensor_parallel_size: Option<usize>,
     #[serde(default)]
@@ -499,7 +509,7 @@ pub struct ModelSpec {
     #[serde(default)]
     pub pin: Option<Value>,
     /// Maximum concurrent loaded replicas for this model (default 1).
-    #[serde(default = "default_max_replicas")]
+    #[serde(default = "default_one")]
     pub max_replicas: usize,
     /// Replica placement policy when scaling out across nodes: "spread"
     /// (default, prefer the least-loaded node), "pack" (prefer the node that
@@ -528,6 +538,7 @@ impl Default for ModelSpec {
             tier: None,
             params_b: None,
             pick: None,
+            device: default_model_device(),
             tensor_parallel_size: None,
             pipeline_parallel_size: None,
             distributed_executor_backend: None,
@@ -535,7 +546,7 @@ impl Default for ModelSpec {
             load_delay_ms: None,
             fail_load: false,
             pin: None,
-            max_replicas: default_max_replicas(),
+            max_replicas: default_one(),
             replica_policy: default_replica_policy(),
             raw: Value::Null,
         }
@@ -691,6 +702,9 @@ fn normalize_models(models: Option<&Value>) -> BTreeMap<String, ModelSpec> {
         Value::Object(map) => {
             for (name, spec) in map {
                 if let Ok(mut model) = serde_value_from::<ModelSpec>(spec) {
+                    if !matches!(model.device.as_str(), "any" | "cpu" | "gpu") {
+                        continue;
+                    }
                     model.raw = spec.clone();
                     out.insert(name.clone(), model);
                 }
@@ -705,6 +719,9 @@ fn normalize_models(models: Option<&Value>) -> BTreeMap<String, ModelSpec> {
                     continue;
                 };
                 if let Ok(mut model) = serde_value_from::<ModelSpec>(item) {
+                    if !matches!(model.device.as_str(), "any" | "cpu" | "gpu") {
+                        continue;
+                    }
                     model.raw = item.clone();
                     out.insert(name.to_string(), model);
                 }

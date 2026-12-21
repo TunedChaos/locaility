@@ -1,4 +1,5 @@
 # src/locaility/planner.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Install-time capacity planner.
 
 Given detected hardware, offers a few model-slot layouts that fit with
@@ -73,6 +74,10 @@ SIZE_STEPS = [
 # Slot-count candidates per profile family.
 _SINGLE_SLOT_COUNTS = [1, 2, 3, 4]
 _MULTI_SLOT_COUNTS = [1, 2, 4, 8, 16]
+
+# Issue #27: the hybrid layout needs at least this much spare system RAM
+# (RAM beyond the RAM reserve) to be worth offering a dedicated CPU slot.
+HYBRID_MIN_SPARE_GIB = 3.0
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +192,16 @@ def _gpu_budget_gib(gpu: Dict[str, Any], headroom_fraction: float = 0.15,
         return 0.0
     headroom = min(total, max(total * headroom_fraction, min_headroom_gib))
     return max(0.0, total - headroom)
+
+
+def _spare_ram_gib(info: Dict[str, Any], reserves: Dict[str, Any]) -> float:
+    """Spare system RAM in GiB beyond the configured RAM reserve: what a CPU
+    slot can use without touching the reserve the desktop keeps free (issue
+    #27, parity with spare_ram_gib in gateway/src/planner.rs)."""
+    from locaility import resources
+    ram_total_gib = (info.get("ram_total_bytes") or 0) / 2 ** 30
+    reserve = resources.reserve_gib(reserves["ram"], ram_total_gib)
+    return max(0.0, ram_total_gib - reserve)
 
 
 def _slot_counts(profile: str, gpu_count: int) -> List[int]:
@@ -400,7 +415,87 @@ def plan_layouts(
                         },
                     ],
                 })
+
+    # Issue #27: opt-in hybrid layout for llamacpp GPU profiles.
+    from locaility import resources
+    hybrid = _hybrid_option(info, profile, context, bud, resources.load())
+    if hybrid is not None:
+        options.append(hybrid)
     return options
+
+
+def _hybrid_option(
+    info: Dict[str, Any],
+    profile: str,
+    context: int,
+    bud: Dict[str, Any],
+    reserves: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Issue #27: the opt-in hybrid layout for llamacpp GPU profiles: one
+    large GPU slot keeps the full GPU budget while a small dedicated CPU
+    slot (sized from the spare RAM headroom beyond the RAM reserve) takes
+    small, triage-style tasks without ever evicting the warm GPU model.
+    Only offered when at least HYBRID_MIN_SPARE_GIB of spare RAM remains;
+    CPU-only and vllm/mlx profiles keep their existing layouts."""
+    runtime = PROFILE_RUNTIME[profile]
+    if runtime != "llamacpp" or profile == "cpu":
+        return None
+    spare = _spare_ram_gib(info, reserves)
+    if spare < HYBRID_MIN_SPARE_GIB:
+        return None
+    kvf = KV_FACTOR[runtime]
+    conc = CONCURRENCY[runtime]
+    # Leave one GiB of OS headroom on top of the reserve for the CPU slot.
+    cpu_mem = round(max(spare - OVERHEAD_GIB, 0.5), 1)
+    memory = bud["memory_budget_gib"]
+    disk_budget = bud["disk_budget_gib"]
+    examples = _examples_for_budget(memory, runtime, context, kvf)
+    if not examples:
+        return None
+    biggest = max(examples, key=lambda ex: ex["example_size_b"])
+    notes = [
+        "The CPU slot (device: cpu) runs small models on their own "
+        "CPU-only llama-server; it never evicts the GPU model."
+    ]
+    # Disk check covers both sides: the largest GPU example plus the largest
+    # typical CPU-slot example (Q4_K_M, the common small-model quant).
+    cpu_quant, cpu_bpw = "Q4_K_M", 4.85
+    cpu_size = nice_size(max_params_b(cpu_mem, cpu_bpw, context, kvf))
+    if cpu_size > 0:
+        notes.append(
+            "CPU slot example: about {}B at {} (~{:.1f} GiB of RAM).".format(
+                cpu_size, cpu_quant,
+                model_memory_gib(cpu_size, cpu_bpw, context, kvf),
+            )
+        )
+    needed = weight_gib(biggest["example_size_b"], biggest["bits_per_weight"])
+    if cpu_size > 0:
+        needed += weight_gib(cpu_size, cpu_bpw)
+    if needed > disk_budget:
+        notes.append(
+            "Storing the largest GPU and CPU examples together needs about "
+            "{:.0f} GiB of disk, above the {:.0f} GiB disk budget.".format(
+                needed, disk_budget
+            )
+        )
+    summary_text = _summary(1, memory, context, examples)
+    summary_text += ", plus a {:.1f} GiB dedicated CPU slot".format(cpu_mem)
+    return {
+        "id": "1-hybrid",
+        "name": "1 large GPU model + 1 small CPU model",
+        "slots": 2,
+        "slot_memory_gib": round(memory, 1),
+        "tensor_parallel_size": 1,
+        "max_concurrency": conc,
+        "context": context,
+        "runtime": runtime,
+        "profile": profile,
+        "examples": examples,
+        "summary": summary_text,
+        "notes": notes,
+        "recommended": False,
+        "cpu_slot_memory_gib": cpu_mem,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -422,10 +517,15 @@ def build_slots(
     """Build concrete slot dicts for ``option``.
 
     ``roles`` defaults to ``default_roles(option["slots"])``; a provided
-    list must have exactly one role per slot.
+    list must have exactly one role per slot. Issue #27: the hybrid layout
+    always pairs the general GPU slot with a small dedicated CPU slot
+    (kept warm, never reaped), regardless of any provided roles.
     """
     slots = int(option["slots"])
-    if roles is None:
+    hybrid = option.get("cpu_slot_memory_gib") is not None
+    if hybrid:
+        roles = ["general", "small"]
+    elif roles is None:
         roles = default_roles(slots)
     if len(roles) != slots:
         raise ValueError(
@@ -456,19 +556,25 @@ def build_slots(
     pp = int(option.get("pipeline_parallel_size") or 1)
     is_multi = option.get("profile") == "multi-gpu"
     per_slot_gpus = int(option["tensor_parallel_size"]) * pp
+    cpu_mem = option.get("cpu_slot_memory_gib")
     built = []
     for i, role in enumerate(roles):
+        # Issue #27: in the hybrid layout slot 2 is the dedicated CPU slot.
+        cpu = hybrid and i == 1
         entry = {
             "name": "slot{}".format(i + 1),
             "role": role,
-            "memory_gib": option["slot_memory_gib"],
+            "memory_gib": cpu_mem if cpu else option["slot_memory_gib"],
             "max_concurrency": option["max_concurrency"],
-            "tensor_parallel_size": option["tensor_parallel_size"],
+            "tensor_parallel_size": 1 if cpu else option["tensor_parallel_size"],
         }
         if is_multi:
             entry["gpus"] = list(range(i * per_slot_gpus, (i + 1) * per_slot_gpus))
         if pp > 1:
             entry["pipeline_parallel_size"] = pp
+        if cpu:
+            entry["device"] = "cpu"
+            entry["keep_warm"] = True
         built.append(entry)
     return built
 

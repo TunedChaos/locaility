@@ -1,3 +1,5 @@
+# src/locaility/resources.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """User-configurable resource reserves (parity with gateway/src/resources.rs).
 
 The ``resources`` config section keeps RAM, VRAM, CPU threads and disk free for
@@ -113,6 +115,13 @@ def check_load(need_gib):
     App-aware (issue #22): when heavy creative or game-dev apps are running
     (app_guard), the memory they hold counts as part of the load's cost, and
     the failure reason names them."""
+    return check_load_for_device(need_gib, "gpu")
+
+
+def check_load_for_device(need_gib, device):
+    """Like check_load but device-aware (issue #27): a "cpu" load runs only
+    the RAM reserve check (CPU slots never wait on VRAM headroom); any other
+    device keeps the full RAM + VRAM check."""
     if os.environ.get("LOCAILITY_SKIP_RESERVE_CHECK") is not None:
         return None
     from locaility import app_guard, hardware
@@ -131,6 +140,8 @@ def check_load(need_gib):
             return ("resource reserve: loading needs about %.1f GiB RAM%s, %.1f GiB free,"
                     " reserve %.1f GiB (resources preset %s)%s"
                     % (need, held, avail, reserve, r["preset"], app_suffix))
+    if str(device or "").strip().lower() == "cpu":
+        return None
     try:
         info = hardware.detect()
     except Exception:
@@ -218,26 +229,35 @@ def _log_reserve(msg):
     print("locaility: %s" % msg, file=sys.stderr)
 
 
+def _device_idx(device):
+    """Queue lane index: 0 = GPU, 1 = CPU (issue #27, parity with Rust)."""
+    return 1 if str(device or "").strip().lower() == "cpu" else 0
+
+
 class ReserveGate:
     """FIFO queue in front of the resource-reserve check (parity with
-    gateway/src/reserve_gate.rs). Only the head ticket re-runs the check about
-    once per second until it passes, so loads proceed in arrival order.
+    gateway/src/reserve_gate.rs). One lane per device (issue #27): index 0 is
+    GPU, index 1 is CPU, each an independent FIFO, so a CPU load never waits
+    behind GPU VRAM waiters. Only the head ticket of a lane re-runs the check
+    about once per second until it passes, so loads proceed in arrival order.
     ``timeout_s <= 0`` keeps the old behavior: check once, refuse right away."""
 
     def __init__(self):
         self._cond = threading.Condition()
-        self._queue = []  # dicts with keys: model, since, reason
+        self._queues = [[], []]  # per device: dicts with keys model, since, reason
 
-    def acquire(self, model, timeout_s, check, poll=1.0):
+    def acquire(self, model, timeout_s, check, poll=1.0, device="gpu"):
         """Wait for the resource reserve in FIFO order, then return None when
-        ``check`` passes; else the refusal reason (a string)."""
+        ``check`` passes; else the refusal reason (a string). ``device`` picks
+        the FIFO lane ("cpu" or anything else, which is treated as GPU)."""
         if not timeout_s or timeout_s <= 0:
             return check()
+        idx = _device_idx(device)
         deadline = time.monotonic() + timeout_s
         with self._cond:
             entry = {"model": model, "since": time.monotonic(), "reason": None}
-            position = len(self._queue)
-            self._queue.append(entry)
+            position = len(self._queues[idx])
+            self._queues[idx].append(entry)
         logged_queue = position > 0
         if logged_queue:
             _log_reserve("model '%s' queued for the resource reserve (position %d)"
@@ -245,7 +265,7 @@ class ReserveGate:
         try:
             while True:
                 with self._cond:
-                    is_head = bool(self._queue) and self._queue[0] is entry
+                    is_head = bool(self._queues[idx]) and self._queues[idx][0] is entry
                 if is_head:
                     # The check runs outside the lock; the head stays queued while
                     # it runs, so no other ticket can become the head meanwhile.
@@ -253,8 +273,8 @@ class ReserveGate:
                     with self._cond:
                         if reason is None:
                             waited = time.monotonic() - entry["since"]
-                            if entry in self._queue:
-                                self._queue.remove(entry)
+                            if entry in self._queues[idx]:
+                                self._queues[idx].remove(entry)
                             self._cond.notify_all()
                         else:
                             entry["reason"] = reason
@@ -272,8 +292,8 @@ class ReserveGate:
                     with self._cond:
                         waited = time.monotonic() - entry["since"]
                         reason = entry["reason"]
-                        if entry in self._queue:
-                            self._queue.remove(entry)
+                        if entry in self._queues[idx]:
+                            self._queues[idx].remove(entry)
                         self._cond.notify_all()
                     last = reason if reason else "no check attempted yet"
                     msg = ("resource reserve: '%s' waited %.0fs for the reserve and timed "
@@ -284,33 +304,38 @@ class ReserveGate:
                     self._cond.wait(min(poll, remaining))
         finally:
             with self._cond:
-                if entry in self._queue:
-                    self._queue.remove(entry)
+                if entry in self._queues[idx]:
+                    self._queues[idx].remove(entry)
                     self._cond.notify_all()
 
     def waiting(self):
-        """Loads currently waiting for the resource reserve, in FIFO order."""
+        """Loads currently waiting for the resource reserve, merged across both
+        device lanes and ordered by arrival time (issue #27)."""
         with self._cond:
             now = time.monotonic()
+            entries = [e for q in self._queues for e in q]
+            entries.sort(key=lambda e: e["since"])
             return [{"model": e["model"],
                      "waited_s": round(now - e["since"], 1),
-                     "reason": e["reason"]} for e in self._queue]
+                     "reason": e["reason"]} for e in entries]
 
 
 _GATE = ReserveGate()
 
 
-def check_load_gated(model, need_gib, poll=1.0, check=None):
+def check_load_gated(model, need_gib, poll=1.0, check=None, device="gpu"):
     """Wait for the resource reserve in FIFO order, then run check_load.
 
     The timeout comes from resources.load_queue_timeout_s in the state
     config; the gateway queue_timeout_s is the default. poll is the
-    re-check interval; check overrides check_load for deterministic tests."""
+    re-check interval; check overrides check_load for deterministic tests.
+    ``device`` selects the reserve lane and the check (issue #27): "cpu" runs
+    only the RAM check and queues in its own lane."""
     timeout = load_queue_timeout_s()
     if timeout is None:
         timeout = _default_load_queue_timeout_s()
-    fn = check if check is not None else (lambda: check_load(need_gib))
-    return _GATE.acquire(model, timeout, fn, poll=poll)
+    fn = check if check is not None else (lambda: check_load_for_device(need_gib, device))
+    return _GATE.acquire(model, timeout, fn, poll=poll, device=device)
 
 
 def reserve_waiting():

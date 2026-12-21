@@ -1,4 +1,5 @@
 # tests/test_selector.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import os
 import shutil
 import sys
@@ -99,6 +100,38 @@ class SelectorTests(unittest.TestCase):
         code = selector.select_model(cfg, slots, task="code", require_downloaded=False)
         self.assertEqual(code["model"], "qwen4")
         self.assertEqual(code["loaded_slot"], "slot1")
+
+    def test_small_task_prefers_empty_cpu_slot_over_warm_gpu_slot(self):
+        # Hybrid layout (issue #27): a warm large GPU model plus an empty
+        # dedicated CPU slot. A triage task must route to the CPU slot and
+        # leave the warm GPU model alone.
+        cfg = self._cfg()
+        slots = [
+            {"name": "slot1", "memory_gib": 20.4, "model": "qwen4",
+             "state": "ready", "device": "gpu"},
+            {"name": "slot2", "memory_gib": 8.0, "model": None,
+             "state": "empty", "device": "cpu"},
+        ]
+        pick = selector.select_model(cfg, slots, task="triage", require_downloaded=False)
+        # The CPU slot fits small-7b (5.5 GiB), so triage goes there instead
+        # of swapping out the warm GPU model.
+        self.assertEqual(pick["model"], "small-7b")
+        self.assertEqual(pick["tier"], "small")
+        self.assertFalse(pick["would_swap"])
+        self.assertIn("CPU slot", pick["reason"])
+
+    def test_large_task_ignores_cpu_slot_and_uses_gpu_slot(self):
+        # A code task is a Large tier: the small CPU slot must not take it.
+        cfg = self._cfg()
+        slots = [
+            {"name": "slot1", "memory_gib": 20.4, "model": None,
+             "state": "empty", "device": "gpu"},
+            {"name": "slot2", "memory_gib": 8.0, "model": None,
+             "state": "empty", "device": "cpu"},
+        ]
+        pick = selector.select_model(cfg, slots, task="code", require_downloaded=False)
+        self.assertEqual(pick["model"], "qwen4")
+        self.assertEqual(pick["tier"], "large")
 
     def test_parse_auto_target(self):
         self.assertIsNone(selector.parse_auto_target("qwen4"))

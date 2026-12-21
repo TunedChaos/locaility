@@ -11,3 +11,5 @@
 | [cpu](cpu.md) | no usable GPU | llama.cpp on CPU | 1 per slot |
 
 Every profile uses the same config format (see docs/gateway-spec.md, section 4): a `slots` list from the capacity planner and a `models` map. Model names in these files are placeholders, not recommendations.
+
+The planner also offers opt-in layouts that are not profiles of their own. The [hybrid GPU + CPU layout](hybrid-gpu-cpu.md) (planner option `1-hybrid`) pairs one large GPU slot with one small dedicated CPU slot on `llamacpp-single` machines with enough spare RAM; small tasks run on the CPU slot without evicting the warm GPU model.

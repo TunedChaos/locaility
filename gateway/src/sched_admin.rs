@@ -1,4 +1,5 @@
 // gateway/src/sched_admin.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Admin and reaper slot operations (spec 3.3): admin load/unload and idle
 //! auto-unload, split out of scheduler.rs to keep both files small.
 //!
@@ -16,9 +17,23 @@ use serde_json::{json, Value};
 use crate::config::ModelSpec;
 use crate::error::GatewayError;
 use crate::scheduler::{
-    epoch_now, evictable, fits_model, pick_slot, ready_slot, slot_by_name, Inner, Scheduler,
+    epoch_now, evictable, fits_model, pick_slot, ready_slot, slot_by_name, Inner, Scheduler, Slot,
     SlotState, State, ADMIN_POLL_INTERVAL, ADMIN_WAIT_S,
 };
+
+/// Whether a slot is due for idle reaping (issue #27): the slot's own
+/// `idle_timeout_s` overrides the gateway-level default, `keep_warm` slots
+/// are never reaped, and an effective timeout of 0 disables reaping for that
+/// slot.
+pub(crate) fn idle_reap_due(slot: &Slot, gateway_default: u64, now: f64) -> bool {
+    if slot.keep_warm {
+        return false;
+    }
+    let timeout = slot.idle_timeout_s.unwrap_or(gateway_default);
+    timeout > 0
+        && slot.state == SlotState::Ready
+        && slot.idle_for_s(now).is_some_and(|idle| idle >= timeout)
+}
 
 /// Load a model now, waiting until the target slot is idle. Serialized by
 /// the admin lock so two admin loads cannot race (the reference's
@@ -236,15 +251,14 @@ impl Scheduler {
         Ok(entries)
     }
 
-    /// Unload Ready slots idle for at least `idle_timeout_s` seconds (0
-    /// disables). Returns the names of the slots unloaded. Serialized with
+    /// Unload Ready slots idle for at least their effective idle timeout
+    /// (`idle_timeout_s` seconds is the gateway-level default; a slot's own
+    /// `idle_timeout_s` overrides it and `keep_warm` slots are never
+    /// reaped). Returns the names of the slots unloaded. Serialized with
     /// admin load/unload, and each slot is re-verified under the lock before
     /// it is marked Unloading, so in-flight work and queued requests are
     /// never cut off.
     pub async fn unload_idle_slots(&self, idle_timeout_s: u64) -> Vec<String> {
-        if idle_timeout_s == 0 {
-            return Vec::new();
-        }
         let _guard = self.inner.admin_lock.lock().await;
         let targets: Vec<usize> = {
             let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -253,11 +267,7 @@ impl Scheduler {
                 .iter()
                 .enumerate()
                 .filter(|(_, slot)| {
-                    slot.state == SlotState::Ready
-                        && evictable(&st, slot)
-                        && slot
-                            .idle_for_s(now)
-                            .is_some_and(|idle| idle >= idle_timeout_s)
+                    idle_reap_due(slot, idle_timeout_s, now) && evictable(&st, slot)
                 })
                 .map(|(idx, _)| idx)
                 .collect()
@@ -270,11 +280,7 @@ impl Scheduler {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 let idle_ok = {
                     let slot = &st.slots[idx];
-                    slot.state == SlotState::Ready
-                        && evictable(&st, slot)
-                        && slot
-                            .idle_for_s(epoch_now())
-                            .is_some_and(|idle| idle >= idle_timeout_s)
+                    idle_reap_due(slot, idle_timeout_s, epoch_now()) && evictable(&st, slot)
                 };
                 if !idle_ok {
                     continue;

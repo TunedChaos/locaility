@@ -1,11 +1,13 @@
 // gateway/src/runtime/mod.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native Rust backend process manager for llamacpp, vllm, sglang, and mlx.
 //! Replaces python3 -m locaility.runtime_hook on the hot path with zero Python
 //! subprocesses; LOCAILITY_RUNTIME_HOOK still overrides when explicitly set.
 
-mod builders;
+pub(crate) mod builders;
+mod cpu_slot;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -18,8 +20,9 @@ use crate::config::Config;
 use crate::http_client;
 
 pub use builders::{
-    expand_home, hf_hub_dir, is_downloaded, llamacpp_argv, llamacpp_gpu_env, mlx_argv,
-    render_models_ini, sglang_argv, slot_gpu_env, slots_or_default, vllm_argv,
+    expand_home, hf_hub_dir, is_downloaded, llamacpp_argv, llamacpp_cpu_argv, llamacpp_cpu_env,
+    llamacpp_gpu_env, mlx_argv, render_models_ini, render_slot_models_ini, sglang_argv,
+    slot_gpu_env, slots_or_default, vllm_argv,
 };
 
 #[cfg(unix)]
@@ -303,7 +306,7 @@ impl NativeRuntime {
 
     pub fn running(&self) -> bool {
         if self.cfg.runtime == "llamacpp" {
-            return self.proc_running("server");
+            return self.llamacpp_running();
         }
         slots_or_default(&self.cfg)
             .iter()
@@ -312,17 +315,7 @@ impl NativeRuntime {
 
     pub async fn healthy(&self) -> bool {
         if self.cfg.runtime == "llamacpp" {
-            let Some(port) = self.proc_port("server") else {
-                return false;
-            };
-            if !self.proc_running("server") {
-                return false;
-            }
-            let url = format!("http://{}:{port}/models", self.cfg.host);
-            return matches!(
-                http_client::get_json(&url, &[], 3.0).await,
-                Ok((200..=299, _))
-            );
+            return self.llamacpp_healthy().await;
         }
         let mut live = Vec::new();
         for s in slots_or_default(&self.cfg) {
@@ -360,68 +353,16 @@ impl NativeRuntime {
     }
 
     async fn llamacpp_statuses(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
         if !self.proc_running("server") {
-            return out;
+            return BTreeMap::new();
         }
-        let url = format!("{}/models", self.base_url());
-        let Ok((200..=299, body)) = http_client::get_json(&url, &[], 5.0).await else {
-            return out;
-        };
-        if let Some(items) = body.get("data").and_then(Value::as_array) {
-            for m in items {
-                let Some(id) = m.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let status = match m.get("status") {
-                    Some(Value::Object(obj)) => obj
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_string(),
-                    Some(Value::String(s)) => s.clone(),
-                    _ => "unknown".to_string(),
-                };
-                out.insert(id.to_string(), status);
-            }
-        }
-        out
+        self.statuses_from(&self.base_url()).await
     }
 
     pub async fn assignments(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         if self.cfg.runtime == "llamacpp" {
-            let loaded: BTreeSet<String> = self
-                .llamacpp_statuses()
-                .await
-                .into_iter()
-                .filter(|(_, st)| matches!(st.as_str(), "loaded" | "loading" | "sleeping"))
-                .map(|(k, _)| k)
-                .collect();
-            let slots_path = self.state_dir.join("slots.json");
-            let saved: Value = fs::read_to_string(&slots_path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null);
-            if let Some(map) = saved.as_object() {
-                for (slot, entry) in map {
-                    if let Some(m) = entry.get("model").and_then(Value::as_str) {
-                        if loaded.contains(m) {
-                            out.insert(slot.clone(), m.to_string());
-                        }
-                    }
-                }
-            }
-            let assigned: BTreeSet<String> = out.values().cloned().collect();
-            for m in loaded.difference(&assigned) {
-                if let Some(free) = slots_or_default(&self.cfg)
-                    .into_iter()
-                    .find(|s| !out.contains_key(&s.name))
-                {
-                    out.insert(free.name, m.clone());
-                }
-            }
-            return out;
+            return self.llamacpp_assignments().await;
         }
         for s in slots_or_default(&self.cfg) {
             let key = format!("server-{}", s.name);
@@ -486,6 +427,12 @@ impl NativeRuntime {
     pub fn down(&self) {
         if self.cfg.runtime == "llamacpp" {
             self.stop_proc("server");
+            // Issue #27: also stop every dedicated CPU slot server.
+            for s in slots_or_default(&self.cfg) {
+                if crate::device::explicit_cpu(&s) {
+                    self.stop_proc(&format!("server-{}", s.name));
+                }
+            }
         } else {
             for s in slots_or_default(&self.cfg) {
                 self.stop_proc(&format!("server-{}", s.name));
@@ -516,21 +463,39 @@ impl NativeRuntime {
             ));
         }
 
-        // Reserve gate: when the load would break the resource reserve it
-        // queues behind a FIFO list until resources free up (issue #10).
-        // `queue_timeout_s` is the default bound; `resources.load_queue_timeout_s`
-        // overrides it. Gateway requests keep their own scheduler deadline.
-        crate::reserve_gate::acquire(
+        // Issue #27: a slot explicitly pinned to the CPU (`device: "cpu"`)
+        // runs on its own llama-server process and only enforces the RAM
+        // reserve; every other slot stays on the shared GPU router. The
+        // reserve gate queues per device, so CPU loads never wait behind GPU
+        // VRAM waiters. `queue_timeout_s` is the default bound;
+        // `resources.load_queue_timeout_s` overrides it.
+        let found = slots_or_default(&self.cfg)
+            .into_iter()
+            .enumerate()
+            .find(|(_, s)| s.name == slot_name);
+        let cpu = found
+            .as_ref()
+            .is_some_and(|(_, s)| crate::device::explicit_cpu(s));
+        let gate_device = found
+            .as_ref()
+            .map(|(_, s)| crate::device::effective_device(s, &crate::hardware::cached_profile()))
+            .unwrap_or("gpu");
+        crate::reserve_gate::acquire_for(
             &self.state_dir,
             model_name,
             model.size_gib,
             self.cfg.gateway.queue_timeout_s,
+            gate_device,
         )
         .await?;
 
         if self.cfg.runtime == "llamacpp" {
+            if cpu {
+                let idx = found.as_ref().map_or(0, |(i, _)| *i);
+                return self.load_cpu_slot(model_name, slot_name, idx).await;
+            }
             self.up_llamacpp().await?;
-            let mut st = self.llamacpp_statuses().await;
+            let st = self.llamacpp_statuses().await;
             if st.get(model_name).map(String::as_str) == Some("loaded") {
                 return Ok(RuntimeTarget {
                     url: self.base_url(),
@@ -549,42 +514,17 @@ impl NativeRuntime {
                 self.stop_proc("server");
                 self.up_llamacpp().await?;
             }
-            let load_url = format!("{}/models/load", self.base_url());
-            let (code, body) =
-                http_client::post_json(&load_url, &[], &json!({"model": model_name}), 30.0).await?;
-            if code >= 400 {
-                return Err(format!("backend /models/load returned HTTP {code}: {body}"));
-            }
-            let timeout = self.cfg.load_timeout.unwrap_or(900.0);
-            let started = std::time::Instant::now();
-            let deadline = started + Duration::from_secs_f64(timeout.max(1.0));
-            while std::time::Instant::now() < deadline {
-                st = self.llamacpp_statuses().await;
-                match st.get(model_name).map(String::as_str) {
-                    Some("loaded") => {
-                        return Ok(RuntimeTarget {
-                            url: self.base_url(),
-                            api_model: Some(self.api_model(model_name)),
-                        });
-                    }
-                    Some("unloaded") if started.elapsed() > Duration::from_secs(5) => {
-                        return Err(format!(
-                            "'{model_name}' failed to load; see {}",
-                            self.state_dir.join("server.log").display()
-                        ));
-                    }
-                    _ => tokio::time::sleep(Duration::from_secs(1)).await,
-                }
-            }
-            return Err(format!("timeout loading '{model_name}'"));
+            self.wait_llamacpp_loaded(&self.base_url(), model_name, "server")
+                .await?;
+            return Ok(RuntimeTarget {
+                url: self.base_url(),
+                api_model: Some(self.api_model(model_name)),
+            });
         }
 
-        let slots = slots_or_default(&self.cfg);
-        let (idx, slot) = slots
-            .iter()
-            .enumerate()
-            .find(|(_, s)| s.name == slot_name)
-            .ok_or_else(|| format!("unknown slot '{slot_name}'"))?;
+        let Some((idx, slot)) = found else {
+            return Err(format!("unknown slot '{slot_name}'"));
+        };
         let key = format!("server-{slot_name}");
         if self.proc_running(&key)
             && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(model_name)
@@ -605,12 +545,12 @@ impl NativeRuntime {
         self.stop_proc(&key);
         let port = self.cfg.backend_port + idx as u16;
         let argv = match self.cfg.runtime.as_str() {
-            "vllm" => vllm_argv(&self.cfg, model_name, model, port, slot),
-            "sglang" => sglang_argv(&self.cfg, model_name, model, port, slot),
+            "vllm" => vllm_argv(&self.cfg, model_name, model, port, &slot),
+            "sglang" => sglang_argv(&self.cfg, model_name, model, port, &slot),
             "mlx" => mlx_argv(&self.cfg, model, port),
             other => return Err(format!("unknown runtime '{other}'")),
         };
-        let env_extra = slot_gpu_env(&self.cfg, idx, slot);
+        let env_extra = slot_gpu_env(&self.cfg, idx, &slot);
         self.spawn_proc(
             &key,
             argv,
@@ -646,6 +586,23 @@ impl NativeRuntime {
         let Some(name) = model_name else {
             return Ok(());
         };
+        // Issue #27: dedicated CPU slot servers are stopped directly; they
+        // need no HTTP unload round-trip and are never touched through the
+        // shared GPU router.
+        if let Some(s) = slots_or_default(&self.cfg)
+            .into_iter()
+            .find(|s| s.name == slot_name)
+        {
+            if crate::device::explicit_cpu(&s) {
+                let key = format!("server-{slot_name}");
+                if self.proc_running(&key)
+                    && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(name)
+                {
+                    self.stop_proc(&key);
+                }
+                return Ok(());
+            }
+        }
         let st = self.llamacpp_statuses().await;
         if !matches!(
             st.get(name).map(String::as_str),

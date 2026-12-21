@@ -1,3 +1,5 @@
+# src/locaility/runtime.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Model server control with slots.
 
 A slot is a unit of capacity from the config "slots" list (memory budget, concurrency cap,
@@ -7,7 +9,10 @@ tensor parallel size). A slot holds at most one model. Every runtime offers the 
   load (pick a slot and evict if needed), load_slot / unload_slot (exact slot), unload
 
 llamacpp: one llama-server in router mode with --models-max equal to the slot count; models load
-and unload inside it through its API.
+and unload inside it through its API. Slots with an explicit ``device: "cpu"`` (issue #27) run
+instead on their own dedicated CPU llama-server (``server-<slot>`` on ``backend_port + idx``)
+with ``--n-gpu-layers 0`` and every GPU visibility variable empty, so they never touch a GPU and
+never evict a warm model from the shared router.
 vllm, sglang, mlx: one server process per slot, on backend_port + slot index; switching the model
 in a slot restarts that slot's process. On multi-GPU machines each slot gets its own GPUs.
 No systemd, launchd, or /proc dependency: servers are child processes tracked by small state files
@@ -25,6 +30,38 @@ import urllib.parse
 import urllib.request
 
 from . import paths, slots as slotmod
+
+
+def _fmt_ini(v):
+    return ("true" if v else "false") if isinstance(v, bool) else str(v)
+
+
+_CPU_STRIP_INI_KEYS = frozenset({
+    "device", "n-gpu-layers", "ngl", "main-gpu", "tensor-split", "split-mode",
+})
+
+
+def _ini_header(defaults, parallel, cpu_only=False):
+    """The ``[*]`` section of a models preset: config defaults with ``parallel``
+    filled in when the user did not set it."""
+    defaults = {k: v for k, v in defaults.items()
+                if not (cpu_only and k in _CPU_STRIP_INI_KEYS)}
+    if cpu_only:
+        defaults["n-gpu-layers"] = 0
+    defaults.setdefault("parallel", parallel)
+    return ["%s = %s" % (k, _fmt_ini(v)) for k, v in defaults.items()]
+
+
+def _model_ini_lines(m, cpu_only=False):
+    """One ``[<model>]`` section of a models preset."""
+    src = os.path.expanduser(str(m.get("source", "")))
+    local = src.endswith(".gguf") or os.path.exists(src)
+    lines = ["", "[%s]" % m["name"], "%s = %s" % ("model" if local else "hf-repo", src)]
+    if m.get("context"):
+        lines.append("ctx-size = %s" % m["context"])
+    lines += ["%s = %s" % (k, _fmt_ini(v)) for k, v in m.get("preset", {}).items()
+              if not (cpu_only and k in _CPU_STRIP_INI_KEYS)]
+    return lines
 
 
 class RuntimeFailure(Exception):
@@ -188,7 +225,7 @@ class Runtime:
     def api_model(self, name):
         return name
 
-    def check_downloaded(self, m, allow_download):
+    def check_downloaded(self, m, allow_download, device="gpu"):
         if not (allow_download or is_downloaded(m)):
             size = m.get("size_gib")
             raise RuntimeFailure(
@@ -198,7 +235,9 @@ class Runtime:
         # Reserve gate (issue #10): a load that would break the resource reserve
         # queues behind a FIFO list until resources free up, bounded by
         # resources.load_queue_timeout_s (default: the gateway queue_timeout_s).
-        reason = resources.check_load_gated(m["name"], m.get("size_gib"))
+        # Device-aware (issue #27): "cpu" loads run only the RAM reserve check
+        # and queue in their own lane.
+        reason = resources.check_load_gated(m["name"], m.get("size_gib"), device=device)
         if reason:
             raise RuntimeFailure(reason, 6)
 
@@ -211,8 +250,13 @@ class Runtime:
         for s, mod in current.items():
             if mod == name:
                 return s
+        from locaility import hardware
+        try:
+            profile = str(hardware.detect().get("profile") or "gpu")
+        except Exception:
+            profile = "gpu"
         table = slotmod.SlotTable()
-        target, evict = slotmod.place(self.slots, m, current, table.last_used(), slot)
+        target, evict = slotmod.place(self.slots, m, current, table.last_used(), slot, profile=profile)
         if evict:
             self.unload_slot(evict, target)
         self.load_slot(name, target, allow_download=True)
@@ -234,48 +278,118 @@ class Runtime:
 
 
 class LlamaCppRouter(Runtime):
-    """llama-server router mode: presets file, --models-max = slot count, models load on demand."""
+    """llama-server router mode: presets file, --models-max = GPU slot count, models load on demand.
+    Slots with an explicit ``device: "cpu"`` run on their own dedicated CPU llama-server (issue #27)."""
     name = "llamacpp"
 
     def __init__(self, cfg):
         super().__init__(cfg)
         self.proc = Process(cfg, "server", "/models")
 
-    def write_ini(self):
-        def fmt(v):
-            return ("true" if v else "false") if isinstance(v, bool) else str(v)
-        defaults = dict(self.cfg.get("defaults", {}))
-        defaults.setdefault("parallel", max(int(s.get("max_concurrency") or 1) for s in self.slots))
-        lines = ["version = 1", "", "[*]", "load-on-startup = false"]
-        lines += ["%s = %s" % (k, fmt(v)) for k, v in defaults.items()]
-        for m in self.cfg.get("models", []):
-            src = os.path.expanduser(str(m.get("source", "")))
-            local = src.endswith(".gguf") or os.path.exists(src)
-            lines += ["", "[%s]" % m["name"], "%s = %s" % ("model" if local else "hf-repo", src)]
-            if m.get("context"):
-                lines.append("ctx-size = %s" % m["context"])
-            lines += ["%s = %s" % (k, fmt(v)) for k, v in m.get("preset", {}).items()]
-        path = paths.state_path("models.ini")
+    # ---- processes (shared GPU router + dedicated CPU slot servers)
+    def cpu_proc(self, slot):
+        return Process(self.cfg, "server-" + slot, "/models")
+
+    def cpu_slots(self):
+        return [s for s in self.slots if slotmod.explicit_cpu(s)]
+
+    def gpu_slot_count(self):
+        """Slots that stay on the shared router: every slot except those
+        explicitly pinned to the CPU, at least one (issue #27, parity with
+        router_slot_count in gateway/src/runtime/builders.rs)."""
+        return max(sum(1 for s in self.slots if not slotmod.explicit_cpu(s)), 1)
+
+    def statuses_from(self, base):
+        """Model statuses from any llama-server compatible endpoint (`base` is
+        the scheme://host:port root); shared by the router and CPU slot servers."""
+        if not base:
+            return {}
+        try:
+            data = http_json(base + "/models", timeout=5).get("data", [])
+        except Exception:
+            return {}
+        out = {}
+        for m in data:
+            st = m.get("status")
+            out[m.get("id")] = st.get("value", "unknown") if isinstance(st, dict) else str(st or "unknown")
+        return out
+
+    def wait_llamacpp_loaded(self, base, name, log_file):
+        """POST /models/load at a llama-server compatible endpoint and poll its
+        /models status until the model reports loaded; `log_file` is named on
+        failure."""
+        http_json(base + "/models/load", {"model": name}, timeout=30)
+        deadline = time.time() + float(self.cfg.get("load_timeout", 900))
+        start = time.time()
+        while time.time() < deadline:
+            s = self.statuses_from(base).get(name)
+            if s == "loaded":
+                return
+            if s == "unloaded" and time.time() - start > 5:
+                raise RuntimeFailure("'%s' failed to load; see %s" % (name, log_file), 5)
+            time.sleep(1)
+        raise RuntimeFailure("timeout loading '%s'" % name, 6)
+
+    # ---- models preset files
+    def _write_ini_file(self, name, lines):
+        path = paths.state_path(name)
         os.makedirs(paths.state_dir(), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         return path
 
+    def write_ini(self):
+        lines = ["version = 1", "", "[*]", "load-on-startup = false"]
+        lines += _ini_header(self.cfg.get("defaults", {}),
+                             max(int(s.get("max_concurrency") or 1) for s in self.slots))
+        for m in self.cfg.get("models", []):
+            lines += _model_ini_lines(m)
+        return self._write_ini_file("models.ini", lines)
+
+    def write_slot_ini(self, slot, model_name):
+        """A models preset holding exactly one model, used by the dedicated
+        CPU llama-server of a ``device: "cpu"`` slot so it can only serve the
+        model placed in that slot (issue #27). Strips GPU-only keys and forces
+        ``n-gpu-layers = 0``."""
+        lines = ["version = 1", "", "[*]", "load-on-startup = false"]
+        lines += _ini_header(self.cfg.get("defaults", {}), 1, cpu_only=True)
+        lines += _model_ini_lines(self.model(model_name), cpu_only=True)
+        return self._write_ini_file("models-%s.ini" % slot, lines)
+
+    # ---- lifecycle
     def running(self):
-        return self.proc.running()
+        if self.proc.running():
+            return True
+        return any(p.running() for p in (self.cpu_proc(s["name"]) for s in self.cpu_slots()))
 
     def healthy(self):
-        return self.proc.healthy()
+        if self.proc.running():
+            return self.proc.healthy()
+        for p in (self.cpu_proc(s["name"]) for s in self.cpu_slots()):
+            if p.running() and p.healthy():
+                return True
+        return False
 
     def base_url(self):
         return self.proc.url(self.proc.state().get("port") or self.base_port)
 
     def url_for(self, name):
-        return self.base_url() if name in self.loaded() else None
+        for s, mod in self.assignments().items():
+            if mod != name:
+                continue
+            slot = next((x for x in self.slots if x["name"] == s), None)
+            if slot is not None and slotmod.explicit_cpu(slot):
+                p = self.cpu_proc(s)
+                return p.url() if p.running() else None
+            return self.base_url()
+        if name in self.loaded():
+            return self.base_url()
+        return None
 
     def build_argv(self, ini_path):
         argv = [self.cfg.get("server_bin", "llama-server"), "--models-preset", ini_path,
-                "--models-max", str(len(self.slots)), "--host", self.host, "--port", str(self.base_port)]
+                "--models-max", str(self.gpu_slot_count()), "--host", self.host,
+                "--port", str(self.base_port)]
         rpc_workers = self.cfg.get("rpc_workers")
         if rpc_workers:
             if isinstance(rpc_workers, str):
@@ -293,6 +407,25 @@ class LlamaCppRouter(Runtime):
             if limit:
                 argv += ["--threads", str(limit)]
         return argv
+
+    def cpu_argv(self, ini_path, port):
+        """argv for the dedicated CPU llama-server of a ``device: "cpu"`` slot
+        (issue #27): one model, no GPU layers, explicit port. ``--threads`` is
+        appended by the caller from the resource reserves."""
+        argv = [self.cfg.get("server_bin", "llama-server"), "--models-preset", ini_path,
+                "--models-max", "1", "--host", self.host, "--port", str(port),
+                "--n-gpu-layers", "0"]
+        return argv + list(self.cfg.get("server_args", []))
+
+    def cpu_env(self):
+        """All four GPU visibility variables empty so the dedicated CPU
+        llama-server cannot touch any GPU (issue #27)."""
+        return {
+            "CUDA_VISIBLE_DEVICES": "",
+            "HIP_VISIBLE_DEVICES": "",
+            "ROCR_VISIBLE_DEVICES": "",
+            "GGML_VK_VISIBLE_DEVICES": "",
+        }
 
     def gpu_env(self):
         if self.cfg.get("no_gpu_pinning"):
@@ -319,30 +452,38 @@ class LlamaCppRouter(Runtime):
 
     def down(self):
         self.proc.stop()
+        # Issue #27: also stop every dedicated CPU slot server.
+        for s in self.cpu_slots():
+            self.cpu_proc(s["name"]).stop()
         slotmod.SlotTable().clear()
 
     def statuses(self):
         if not self.running():
             return {}
-        try:
-            data = http_json(self.base_url() + "/models", timeout=5).get("data", [])
-        except Exception:
-            return {}
-        out = {}
-        for m in data:
-            st = m.get("status")
-            out[m.get("id")] = st.get("value", "unknown") if isinstance(st, dict) else str(st or "unknown")
-        return out
+        return self.statuses_from(self.base_url())
 
     def loaded(self):
         return [k for k, v in self.statuses().items() if v in ("loaded", "loading", "sleeping")]
 
     def assignments(self):
+        """Slot-to-model map (issue #27): CPU slot servers report their model
+        in the process state; GPU router models come from /models plus the
+        slots.json table. CPU slots are excluded from the table mapping and
+        the free-slot fallback."""
+        out = {}
+        cpu_names = {s["name"] for s in self.cpu_slots()}
+        for s in self.cpu_slots():
+            p = self.cpu_proc(s["name"])
+            if p.running():
+                m = p.state().get("model")
+                if m:
+                    out[s["name"]] = m
         loaded = set(self.loaded())
         table = slotmod.SlotTable()
-        out = {s: m for s, m in table.assignments().items() if m in loaded}
+        out.update({s: m for s, m in table.assignments().items()
+                    if m in loaded and s not in cpu_names})
         for m in sorted(loaded - set(out.values())):  # loaded outside the kit: give it a free slot
-            free = [s["name"] for s in self.slots if s["name"] not in out]
+            free = [s["name"] for s in self.slots if s["name"] not in out and s["name"] not in cpu_names]
             if free:
                 out[free[0]] = m
         return out
@@ -356,6 +497,16 @@ class LlamaCppRouter(Runtime):
             return False
 
     def unload_slot(self, name, slot=None):
+        # Issue #27: dedicated CPU slot servers are stopped directly; they
+        # need no HTTP unload round-trip and are never touched through the
+        # shared GPU router.
+        if slot is not None:
+            s = next((x for x in self.slots if x["name"] == slot), None)
+            if s is not None and slotmod.explicit_cpu(s):
+                p = self.cpu_proc(slot)
+                if p.running() and p.state().get("model") == name:
+                    p.stop()
+                return
         if name not in self.loaded():
             return
         waited, limit = 0, int(self.cfg.get("busy_timeout", 600))
@@ -369,8 +520,42 @@ class LlamaCppRouter(Runtime):
             time.sleep(1)
         raise RuntimeFailure("model '%s' did not unload" % name, 6)
 
+    def load_cpu_slot(self, name, slot, idx, m):
+        """Ensure a dedicated CPU llama-server is up for a ``device: "cpu"``
+        slot, load the model into it, and return its URL (issue #27). The
+        server runs with no GPU layers and no visible GPU devices on a port
+        derived from the slot index, niced like every other backend."""
+        p = self.cpu_proc(slot)
+        port = self.base_port + idx
+        url = "http://%s:%d" % (self.host, port)
+        # Already serving this model: just verify it answers.
+        if p.running() and p.state().get("model") == name:
+            try:
+                http_json(url + "/v1/models", timeout=3)
+                return url
+            except Exception:
+                pass
+        p.stop()
+        ini = self.write_slot_ini(slot, name)
+        argv = self.cpu_argv(ini, port)
+        # Cap CPU threads from the resource reserves unless the user set them.
+        from locaility import resources
+        if not resources.threads_set(self.cfg.get("server_args", [])):
+            limit = resources.thread_limit(os.cpu_count() or 0, resources.load()["cpu_threads"])
+            if limit:
+                argv += ["--threads", str(limit)]
+        p.spawn(argv, port, {"model": name, "slot": slot, "device": "cpu"},
+                env_extra=self.cpu_env(), timeout=60)
+        self.wait_llamacpp_loaded(url, name, p.log_file)
+        return url
+
     def load_slot(self, name, slot, allow_download=False):
         m = self.model(name)
+        idx, s = self.slot(slot)
+        if slotmod.explicit_cpu(s):
+            # Issue #27: RAM-only reserve check, own FIFO lane, dedicated server.
+            self.check_downloaded(m, allow_download, device="cpu")
+            return self.load_cpu_slot(name, slot, idx, m)
         self.check_downloaded(m, allow_download)
         self.up()
         st = self.statuses()
@@ -382,17 +567,8 @@ class LlamaCppRouter(Runtime):
                                      "models are unloaded (llm-use unload, then retry)" % name, 5)
             self.proc.stop()
             self.up()  # rewrites models.ini with the new model
-        http_json(self.base_url() + "/models/load", {"model": name}, timeout=30)
-        deadline = time.time() + float(self.cfg.get("load_timeout", 900))
-        start = time.time()
-        while time.time() < deadline:
-            s = self.statuses().get(name)
-            if s == "loaded":
-                return self.base_url()
-            if s == "unloaded" and time.time() - start > 5:
-                raise RuntimeFailure("'%s' failed to load; see %s" % (name, self.proc.log_file), 5)
-            time.sleep(1)
-        raise RuntimeFailure("timeout loading '%s'" % name, 6)
+        self.wait_llamacpp_loaded(self.base_url(), name, self.proc.log_file)
+        return self.base_url()
 
 
 class SingleModelServer(Runtime):

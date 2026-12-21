@@ -1,9 +1,11 @@
 // gateway/src/hardware.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Hardware detection, profile selection, and memory/disk budgeting.
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -536,6 +538,16 @@ pub fn detect_info() -> Result<HardwareInfo, String> {
         }
     }
     Ok(detect(None))
+}
+
+/// The hardware profile for this process, detected once and cached. A
+/// detection error yields an empty profile, which callers treat as
+/// GPU-capable (issue #27 device defaults only steer slot placement).
+pub fn cached_profile() -> String {
+    static PROFILE: OnceLock<String> = OnceLock::new();
+    PROFILE
+        .get_or_init(|| detect_info().map(|info| info.profile).unwrap_or_default())
+        .clone()
 }
 
 /// GPU list as JSON values for the worker node's /hardware endpoint:

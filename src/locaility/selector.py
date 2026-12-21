@@ -1,4 +1,5 @@
 # src/locaility/selector.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Swap-aware per-step local model selector (mirrors gateway/src/selector.rs)."""
 
 import re
@@ -200,11 +201,21 @@ def select_model(cfg, slots, is_downloaded_fn=None, task=None, tier=None, allow_
     candidates = []
     for name, spec in pool:
         mem = float(spec.get("memory_gib") or 0.0)
-        loaded_slot = next(
-            (s.get("name") for s in slots if s.get("model") == name and s.get("state", "ready") == "ready"),
+        loaded = next(
+            (s for s in slots if s.get("model") == name and s.get("state", "ready") == "ready"),
             None,
         )
+        loaded_slot = loaded.get("name") if loaded else None
         fits_empty = any((not s.get("model")) and float(s.get("memory_gib") or 0.0) >= mem for s in slots)
+        # Issue #27: dedicated CPU slot dimensions. Slots may lack a
+        # "device" key in tests and older callers; only an explicit "cpu"
+        # counts, matching the effective-device semantics of the gateway.
+        on_cpu = bool(loaded) and loaded.get("device") == "cpu"
+        fits_cpu_empty = any(
+            s.get("device") == "cpu" and (not s.get("model"))
+            and float(s.get("memory_gib") or 0.0) >= mem
+            for s in slots
+        )
         mem_key = mem if mem > 0.0 else float(spec.get("size_gib") or 999.0)
         m_tier = infer_tier(name, spec)
         candidates.append({
@@ -215,6 +226,8 @@ def select_model(cfg, slots, is_downloaded_fn=None, task=None, tier=None, allow_
             "loaded_slot": loaded_slot,
             "fits_empty": fits_empty,
             "mem_key": mem_key,
+            "on_cpu": on_cpu,
+            "fits_cpu_empty": fits_cpu_empty,
         })
 
     cap_matched = [c for c in candidates if c["cap_score"] > 0]
@@ -248,6 +261,25 @@ def select_model(cfg, slots, is_downloaded_fn=None, task=None, tier=None, allow_
     if warm_ideal:
         best = min(warm_ideal, key=sort_key)
         return finish(best, "already loaded in %s at ideal %s tier" % (best["loaded_slot"], best["tier"]))
+
+    # Issue #27: small/triage work prefers a dedicated CPU slot (empty or
+    # already warm) over any GPU slot, so a warm large GPU model is never
+    # swapped out for a small task. Only the small tier routes here; larger
+    # tiers keep the GPU ladder below. This runs before the generic empty-slot
+    # reuse so the CPU slot wins even when a GPU slot is also empty.
+    if target_tier == "small":
+        cpu_pref = [
+            c for c in active
+            if (c["on_cpu"] or c["fits_cpu_empty"]) and c["rank"] == target_rank
+        ]
+        if cpu_pref:
+            best = min(cpu_pref, key=sort_key)
+            if best["on_cpu"]:
+                reason = "already loaded in a CPU slot at %s tier" % best["tier"]
+            else:
+                reason = ("CPU slot available for %s tier model, "
+                          "keeping the GPU slot warm" % best["tier"])
+            return finish(best, reason)
 
     empty_ideal = [c for c in active if c["fits_empty"] and c["rank"] == target_rank]
     if empty_ideal:

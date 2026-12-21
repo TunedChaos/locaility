@@ -1,4 +1,5 @@
 // gateway/src/scheduler.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Slot states and per-model FIFO queues (spec 5), a port of the Python
 //! Scheduler in src/locaility/gateway.py. Admin load/unload and idle
 //! auto-unload live in sched_admin.rs.
@@ -27,7 +28,7 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use crate::clock;
-use crate::config::{Config, ModelSpec};
+use crate::config::{Config, ModelSpec, SlotConfig};
 use crate::controller::Controller;
 use crate::error::GatewayError;
 use crate::events::EventBus;
@@ -91,6 +92,13 @@ pub(crate) struct Slot {
     /// survives unloads: the slot stays reserved for the task and other
     /// tasks never place into it, even while `model` is None.
     pub(crate) held_by: Option<String>,
+    /// Effective device this slot serves on (issue #27): "gpu" or "cpu".
+    pub(crate) device: String,
+    /// Never reap this slot's model when idle (issue #27).
+    pub(crate) keep_warm: bool,
+    /// Per-slot idle timeout override in seconds (issue #27); None uses the
+    /// gateway-level idle_timeout_s.
+    pub(crate) idle_timeout_s: Option<u64>,
 }
 
 impl Slot {
@@ -122,6 +130,8 @@ impl Slot {
             json!(self.last_used.map(|t| clock::epoch_to_utc_iso(t as i64))),
         );
         obj.insert("idle_for_s".into(), json!(self.idle_for_s(epoch_now())));
+        obj.insert("device".into(), json!(self.device));
+        obj.insert("keep_warm".into(), json!(self.keep_warm));
         if !self.gpus.is_empty() {
             obj.insert("gpus".into(), json!(self.gpus));
         }
@@ -129,6 +139,30 @@ impl Slot {
             obj.insert("held_by".into(), json!(task));
         }
         Value::Object(obj)
+    }
+}
+
+/// Build the runtime Slot view from a configured slot: resolves the
+/// effective device (issue #27) and copies keep_warm / idle_timeout_s.
+fn slot_from_cfg(slot: &SlotConfig, hardware_profile: &str) -> Slot {
+    Slot {
+        name: slot.name.clone(),
+        role: slot.role.clone(),
+        node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
+        gpus: slot.gpus.clone(),
+        memory_gib: slot.memory_gib,
+        max_concurrency: slot.max_concurrency,
+        model: None,
+        api_model: None,
+        state: SlotState::Empty,
+        in_flight: 0,
+        last_used: None,
+        loaded_at: None,
+        base_url: None,
+        held_by: None,
+        device: crate::device::effective_device(slot, hardware_profile).to_string(),
+        keep_warm: slot.keep_warm,
+        idle_timeout_s: slot.idle_timeout_s,
     }
 }
 
@@ -190,6 +224,9 @@ pub(crate) struct Inner {
     /// `Scheduler::attach_events`. None until attached (and never in unit
     /// tests), so every emission is a no-op without it.
     pub(crate) events: Mutex<Option<Arc<EventBus>>>,
+    /// Hardware profile detected once at construction (issue #27): steers
+    /// the default device for slots that do not set one explicitly.
+    pub(crate) hardware_profile: String,
 }
 
 /// What a successful acquire hands back to the proxy.
@@ -220,8 +257,9 @@ fn model_mem(cfg: &Config, model: &str) -> f64 {
 }
 
 /// A slot accepts the model when no pin is set, when a pin names the slot or
-/// its node ("node:<name>"), or when a "tag:<tag>" pin matches one of the
-/// node's configured tags (issue #1).
+/// its node ("node:<name>"), when a "device:cpu"/"device:gpu" pin matches the
+/// slot's effective device (issue #27), or when a "tag:<tag>" pin matches one
+/// of the node's configured tags (issue #1).
 fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
     let Some(pin) = spec.and_then(|m| m.pin.as_ref()) else {
         return true;
@@ -243,6 +281,7 @@ fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
     pins.iter().any(|&p| {
         p == slot.name
             || p == node_pin.as_str()
+            || crate::device::pin_targets_device(p, &slot.device)
             || p.strip_prefix("tag:")
                 .is_some_and(|tag| node_tags.iter().any(|t| t == tag))
     })
@@ -252,8 +291,14 @@ fn fits(slot: &Slot, mem: f64) -> bool {
     slot.memory_gib >= mem
 }
 
+/// A slot fits a model when it has the memory, the model's target device
+/// (issue #27: "any", "cpu", or "gpu") matches the slot's effective device,
+/// and the model's pin (if any) allows the slot.
 pub(crate) fn fits_model(cfg: &Config, slot: &Slot, model: &str) -> bool {
-    fits(slot, model_mem(cfg, model)) && allowed_by_pin(cfg, slot, cfg.models.get(model))
+    let spec = cfg.models.get(model);
+    fits(slot, model_mem(cfg, model))
+        && spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &slot.device))
+        && allowed_by_pin(cfg, slot, spec)
 }
 
 pub(crate) fn ready_slot(st: &State, model: &str) -> Option<usize> {
@@ -601,27 +646,13 @@ impl Drop for TicketGuard {
 
 impl Scheduler {
     pub fn new(config: Arc<RwLock<Config>>, controller: Controller) -> Self {
+        let hardware_profile = crate::hardware::cached_profile();
         let state = {
             let cfg = config.read().unwrap_or_else(|e| e.into_inner());
             let slots = cfg
                 .slots
                 .iter()
-                .map(|slot| Slot {
-                    name: slot.name.clone(),
-                    role: slot.role.clone(),
-                    node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
-                    gpus: slot.gpus.clone(),
-                    memory_gib: slot.memory_gib,
-                    max_concurrency: slot.max_concurrency,
-                    model: None,
-                    api_model: None,
-                    state: SlotState::Empty,
-                    in_flight: 0,
-                    last_used: None,
-                    loaded_at: None,
-                    base_url: None,
-                    held_by: None,
-                })
+                .map(|slot| slot_from_cfg(slot, &hardware_profile))
                 .collect();
             let mut state = State {
                 slots,
@@ -646,6 +677,7 @@ impl Scheduler {
                 cfg: config,
                 admin_lock: tokio::sync::Mutex::new(()),
                 events: Mutex::new(None),
+                hardware_profile,
             }),
         }
     }
@@ -708,23 +740,10 @@ impl Scheduler {
             let mut fits_elsewhere = false;
             let mut down_fit_nodes: Vec<String> = Vec::new();
             for slot in &cfg.slots {
-                let tmp = Slot {
-                    name: slot.name.clone(),
-                    role: slot.role.clone(),
-                    node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
-                    gpus: slot.gpus.clone(),
-                    memory_gib: slot.memory_gib,
-                    max_concurrency: slot.max_concurrency,
-                    model: None,
-                    api_model: None,
-                    state: SlotState::Empty,
-                    in_flight: 0,
-                    last_used: None,
-                    loaded_at: None,
-                    base_url: None,
-                    held_by: None,
-                };
-                if !(slot.memory_gib >= mem && allowed_by_pin(&cfg, &tmp, spec)) {
+                let tmp = slot_from_cfg(slot, &self.inner.hardware_profile);
+                let device_ok =
+                    spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &tmp.device));
+                if !(slot.memory_gib >= mem && device_ok && allowed_by_pin(&cfg, &tmp, spec)) {
                     continue;
                 }
                 any_fit = true;
@@ -1019,6 +1038,7 @@ impl Scheduler {
                 memory_gib: s.memory_gib,
                 model: s.model.clone(),
                 ready: s.state == SlotState::Ready,
+                device: s.device.clone(),
             })
             .collect()
     }

@@ -1,11 +1,15 @@
 # tests/test_planner.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for locaility.planner.
 
 No GPU is required: hardware info dicts are built directly here, so the
 planner is exercised against fixed fake machines.
 """
 
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -17,6 +21,31 @@ from locaility import planner  # noqa: E402
 
 GIB = 1024 * 1024 * 1024
 DISK_FREE_BYTES = 500 * GIB
+
+# Pin LOCAILITY_STATE to an empty temp dir so reserve presets (used by the
+# hybrid layout's spare-RAM check and the memory budget) are deterministic
+# regardless of the host's real config. Mirrors the Rust state_guard.
+_STATE_TMP = None
+_PREV_STATE = None
+
+
+def setUpModule():
+    global _STATE_TMP, _PREV_STATE
+    _PREV_STATE = os.environ.get("LOCAILITY_STATE")
+    _STATE_TMP = tempfile.mkdtemp(prefix="locaility-planner-test")
+    os.environ["LOCAILITY_STATE"] = _STATE_TMP
+
+
+def tearDownModule():
+    global _STATE_TMP, _PREV_STATE
+    if _STATE_TMP:
+        shutil.rmtree(_STATE_TMP, ignore_errors=True)
+        _STATE_TMP = None
+    if _PREV_STATE is None:
+        os.environ.pop("LOCAILITY_STATE", None)
+    else:
+        os.environ["LOCAILITY_STATE"] = _PREV_STATE
+    _PREV_STATE = None
 
 
 def make_gpu(index, total_mib, name="Test GPU"):
@@ -95,7 +124,10 @@ def check_common_invariants(case, options):
         largest = max(
             example["example_size_b"] for example in option["examples"]
         )
-        largest_by_slots.append((option["slots"], largest))
+        # Hybrid layouts opt in after the main ladder with a fixed slot
+        # count, so they do not participate in the slot-order check.
+        if option.get("cpu_slot_memory_gib") is None:
+            largest_by_slots.append((option["slots"], largest))
 
     # Max example size must be non-increasing as slots grow.
     for (slots_a, size_a), (slots_b, size_b) in zip(
@@ -114,7 +146,14 @@ class PlanLayoutsSingleGpuTests(unittest.TestCase):
         self.assertEqual(self.profile, "llamacpp-single")
 
     def test_option_ids(self):
-        self.assertEqual([o["id"] for o in self.options], ["1", "2", "3", "4"])
+        # 1..4 slot layouts plus the opt-in hybrid layout (issue #27).
+        self.assertEqual(
+            [o["id"] for o in self.options], ["1", "2", "3", "4", "1-hybrid"]
+        )
+        # Non-hybrid layouts keep single-device slots.
+        self.assertTrue(
+            all("cpu_slot_memory_gib" not in o for o in self.options[:4])
+        )
 
     def test_one_slot_q4_k_m_example_size_between_24_and_35(self):
         option = self.options[0]
@@ -183,8 +222,88 @@ class PlanLayoutsCpuTests(unittest.TestCase):
             self.assertEqual(option["profile"], "cpu")
             self.assertEqual(option["runtime"], "llamacpp")
 
+    def test_no_hybrid_option_for_cpu_profile(self):
+        # CPU-only machines already run on the CPU; the hybrid GPU+CPU
+        # layout never applies (issue #27).
+        self.assertTrue(
+            all("cpu_slot_memory_gib" not in o for o in self.options)
+        )
+
     def test_common_invariants(self):
         check_common_invariants(self, self.options)
+
+
+class HybridLayoutTests(unittest.TestCase):
+    """Issue #27: the opt-in 1 GPU + 1 CPU hybrid layout for llamacpp GPU
+    profiles, mirroring the Rust tests in gateway/src/planner.rs."""
+
+    def setUp(self):
+        self.options = planner.plan_layouts(
+            single_gpu_info(), "llamacpp-single", planner.DEFAULT_CONTEXT
+        )
+
+    def test_hybrid_option_shape(self):
+        hybrid = planner.choose_layout(self.options, "1-hybrid")
+        self.assertFalse(hybrid["recommended"])
+        self.assertEqual(hybrid["slots"], 2)
+        self.assertEqual(hybrid["id"], "1-hybrid")
+        self.assertIn("dedicated CPU slot", hybrid["summary"])
+        self.assertTrue(
+            any("never evicts the GPU model" in n for n in hybrid["notes"])
+        )
+
+    def test_hybrid_slots_mark_cpu_slot(self):
+        hybrid = planner.choose_layout(self.options, "1-hybrid")
+        slots = planner.build_slots(hybrid)
+        self.assertEqual(len(slots), 2)
+        # Slot 1 stays the general GPU slot; slot 2 is the small CPU slot.
+        self.assertEqual(slots[0]["role"], "general")
+        self.assertNotIn("device", slots[0])
+        self.assertFalse(slots[0].get("keep_warm"))
+        self.assertEqual(slots[1]["role"], "small")
+        self.assertEqual(slots[1]["device"], "cpu")
+        self.assertTrue(slots[1]["keep_warm"])
+        # Spare RAM is 64 - max(15% * 64, 2) = 54.4 GiB; the CPU slot keeps
+        # 1 GiB of OS headroom on top of the reserve.
+        self.assertAlmostEqual(slots[1]["memory_gib"], 53.4, delta=0.05)
+        self.assertEqual(slots[1]["tensor_parallel_size"], 1)
+
+    def test_hybrid_ignores_provided_roles(self):
+        # The hybrid pairing is fixed: general GPU + small CPU.
+        hybrid = planner.choose_layout(self.options, "1-hybrid")
+        slots = planner.build_slots(hybrid, ["chat", "batch"])
+        self.assertEqual(
+            [slot["role"] for slot in slots], ["general", "small"]
+        )
+
+    def test_hybrid_requires_spare_ram(self):
+        # 4 GiB RAM: spare is max(0, 4 - 2) = 2 GiB, below the 3 GiB floor.
+        info = make_info([make_gpu(0, 24576)], 4)
+        options = planner.plan_layouts(
+            info, "llamacpp-single", planner.DEFAULT_CONTEXT
+        )
+        self.assertTrue(options)
+        self.assertTrue(
+            all("cpu_slot_memory_gib" not in o for o in options)
+        )
+
+    def test_hybrid_never_offered_for_cpu_profile(self):
+        options = planner.plan_layouts(
+            single_gpu_info(), "cpu", planner.DEFAULT_CONTEXT
+        )
+        self.assertTrue(options)
+        self.assertTrue(
+            all("cpu_slot_memory_gib" not in o for o in options)
+        )
+
+    def test_common_invariants_include_hybrid(self):
+        check_common_invariants(self, self.options)
+
+    def test_format_options_ascii_with_hybrid(self):
+        text = planner.format_options(self.options)
+        self.assertTrue(text.isascii())
+        self.assertIn("1-hybrid", text)
+        self.assertEqual(text.count("(recommended)"), 1)
 
 
 class MemoryMathTests(unittest.TestCase):

@@ -1,4 +1,5 @@
 # src/locaility/gateway.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Reference prototype of the locaility gateway.
 
 This is a thin, single-file reference implementation of the gateway
@@ -35,14 +36,16 @@ try:
     from . import events as events_mod
     from . import events_http, live, node_discovery, node_health, protocols
     from . import sched_nodes, secrets, selector
+    from . import slots as slotmod
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
     import events as events_mod  # type: ignore
     import events_http, live, node_discovery, node_health, protocols  # type: ignore
     import sched_nodes, secrets, selector  # type: ignore
+    import slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.37"
+VERSION = "0.6.38"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -453,6 +456,11 @@ class Scheduler(node_health.SchedulerFailover):
         # (issue #1). Rebuilt by sync_node_meta().
         self.node_routing = {}
         self.cond = threading.Condition()
+        # Hardware profile detected once at startup (issue #27): steers the
+        # default device for slots that do not set one explicitly, matching
+        # gateway/src/scheduler.rs hardware_profile.
+        from locaility import hardware
+        self.hardware_profile = hardware.cached_profile()
         self.slots = collections.OrderedDict()
         for slot_cfg in cfg.get("slots", []):
             self.slots[slot_cfg["name"]] = {
@@ -462,6 +470,11 @@ class Scheduler(node_health.SchedulerFailover):
                 "gpus": list(slot_cfg.get("gpus") or []),
                 "memory_gib": float(slot_cfg.get("memory_gib", 0)),
                 "max_concurrency": int(slot_cfg.get("max_concurrency", 1)),
+                # Issue #27: effective device ("gpu"/"cpu"), keep_warm, and the
+                # per-slot idle timeout override.
+                "device": slotmod.effective_device(slot_cfg, self.hardware_profile),
+                "keep_warm": bool(slot_cfg.get("keep_warm", False)),
+                "idle_timeout_s": slot_cfg.get("idle_timeout_s"),
                 "model": None,
                 "state": "empty",
                 "in_flight": 0,
@@ -504,8 +517,9 @@ class Scheduler(node_health.SchedulerFailover):
 
     def _allowed_by_pin(self, slot, model):
         """A slot accepts the model when no pin is set, when a pin names the
-        slot or its node ("node:<name>"), or when a "tag:<tag>" pin matches
-        one of the node's configured tags (issue #1)."""
+        slot or its node ("node:<name>"), when a "device:cpu"/"device:gpu" pin
+        matches the slot's effective device (issue #27), or when a "tag:<tag>"
+        pin matches one of the node's configured tags (issue #1)."""
         pin = (self.cfg["models"].get(model) or {}).get("pin")
         if not pin:
             return True
@@ -516,6 +530,8 @@ class Scheduler(node_health.SchedulerFailover):
         node_tags = sched_nodes.node_tags(self.cfg.get("nodes") or {}, node)
         for p in pins:
             if p == slot["name"] or p == "node:" + node:
+                return True
+            if slotmod.pin_targets_device(p, slot.get("device")):
                 return True
             if p.startswith("tag:"):
                 tag = p[len("tag:"):]
@@ -531,7 +547,12 @@ class Scheduler(node_health.SchedulerFailover):
             return 1
 
     def _fits(self, slot, model):
-        return slot["memory_gib"] >= self._model_mem(model) and self._allowed_by_pin(slot, model)
+        # Issue #27: the model's target device ("any", "cpu", or "gpu") must be
+        # compatible with the slot's effective device, on top of the memory fit.
+        spec = self.cfg["models"].get(model) or {}
+        return (slot["memory_gib"] >= self._model_mem(model)
+                and slotmod.model_fits_device(spec.get("device"), slot.get("device"))
+                and self._allowed_by_pin(slot, model))
 
     def _ready_slots(self, model, exclude=()):
         return [
@@ -1005,6 +1026,11 @@ class Scheduler(node_health.SchedulerFailover):
             "model": slot["model"],
             "state": slot["state"],
             "in_flight": slot["in_flight"],
+            # Issue #27: expose the effective device and keep_warm so the
+            # dashboard and CLI can see which device a slot serves on and
+            # whether its model should stay warm.
+            "device": slot.get("device", "gpu"),
+            "keep_warm": bool(slot.get("keep_warm", False)),
             "last_used": (
                 datetime.datetime.fromtimestamp(last_used, datetime.timezone.utc).isoformat(timespec="seconds")
                 if last_used
@@ -1130,15 +1156,25 @@ class Scheduler(node_health.SchedulerFailover):
         return payload
 
     def reap_idle(self, timeout_s):
-        """Unload ready slots that have been idle for at least timeout_s seconds."""
-        if not timeout_s or timeout_s <= 0:
-            return []
-        now = time.monotonic()
+        """Unload Ready slots idle long enough (issue #27).
+
+        Mirrors idle_reap_due in gateway/src/sched_admin.rs: a slot's own
+        idle_timeout_s overrides the gateway-level default, keep_warm slots
+        are never reaped, and an effective timeout of 0 disables reaping for
+        that slot. Slots with in-flight work or requests queued for their
+        model are never touched. Returns the names of the slots unloaded."""
+        now = time.time()
         victims = []
         with self.cond:
-            for slot in self.slots:
-                if (slot["state"] == "ready" and slot["in_flight"] == 0
-                        and slot["model"] and (now - slot["last_used"]) >= timeout_s):
+            for slot in self.slots.values():
+                if slot.get("keep_warm"):
+                    continue
+                idle_timeout = slot.get("idle_timeout_s")
+                timeout = timeout_s if idle_timeout is None else idle_timeout
+                last_used = slot["last_used"]
+                if (timeout and timeout > 0 and slot["state"] == "ready"
+                        and slot["model"] and last_used is not None
+                        and (now - last_used) >= timeout and self._evictable(slot)):
                     victims.append(slot["name"])
         reaped = []
         for name in victims:
@@ -1160,7 +1196,8 @@ class Scheduler(node_health.SchedulerFailover):
 
 class TaskReaper(threading.Thread):
     """Periodically sweeps expired task holds and stale queue tickets
-    (issue #16). When a hold expires, its slot claim is cleared so waiting
+    (issue #16) and unloads Ready slots idle past the gateway timeout
+    (issue #27). When a hold expires, its slot claim is cleared so waiting
     tasks can dispatch; the sweep interval is the gateway's idle check
     interval, capped so holds are released promptly."""
 
@@ -1175,10 +1212,23 @@ class TaskReaper(threading.Thread):
         while not self.stop_event.wait(self.interval_s):
             try:
                 result = self.holds.sweep()
+                for task_id, slot_name in result.freed:
+                    self.scheduler.clear_hold(task_id, slot_name)
             except Exception:
-                continue  # a failed sweep simply retries next tick
-            for task_id, slot_name in result.freed:
-                self.scheduler.clear_hold(task_id, slot_name)
+                pass  # a failed sweep simply retries next tick
+            # Idle slot unloading runs every cycle independent of the hold
+            # sweep (parity with gateway/src/reaper.rs): the gateway timeout
+            # is re-read each cycle so /admin/reload takes effect, and 0
+            # disables it. Per-slot idle_timeout_s overrides and keep_warm
+            # are applied inside reap_idle.
+            idle_timeout_s = (self.scheduler.cfg.get("gateway") or {}).get(
+                "idle_timeout_s", 0)
+            if not idle_timeout_s or idle_timeout_s <= 0:
+                continue
+            try:
+                self.scheduler.reap_idle(idle_timeout_s)
+            except Exception:
+                pass
 
     def stop(self):
         self.stop_event.set()

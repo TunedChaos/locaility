@@ -1,3 +1,5 @@
+// gateway/src/resources.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! User-configurable resource reserves.
 //!
 //! The `resources` config section keeps RAM, VRAM, CPU threads and disk free
@@ -268,7 +270,19 @@ fn meminfo_gib(key: &str) -> Option<f64> {
 /// App-aware (issue #22): when heavy creative or game-dev apps are running
 /// (app_guard), the memory they hold counts as part of the load's cost, and
 /// the failure reason names them.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn check_load(state_dir: &std::path::Path, need_gib: Option<f64>) -> Result<(), String> {
+    check_load_for_device(state_dir, need_gib, "gpu")
+}
+
+/// Like [`check_load`] but device-aware (issue #27): a "cpu" load runs only
+/// the RAM reserve check (CPU slots never wait on VRAM headroom); any other
+/// device keeps the full RAM + VRAM check.
+pub fn check_load_for_device(
+    state_dir: &std::path::Path,
+    need_gib: Option<f64>,
+    device: &str,
+) -> Result<(), String> {
     if std::env::var_os("LOCAILITY_SKIP_RESERVE_CHECK").is_some() {
         return Ok(());
     }
@@ -296,6 +310,9 @@ pub fn check_load(state_dir: &std::path::Path, need_gib: Option<f64>) -> Result<
                 r.preset
             ));
         }
+    }
+    if device == "cpu" {
+        return Ok(());
     }
     if let Ok(info) = crate::hardware::detect_info() {
         let profile = info.profile.clone();
