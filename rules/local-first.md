@@ -54,6 +54,12 @@ In service of the goal above, this sets how far local models carry the work befo
 - Use `--base REF` to review a branch against its base, and `--out PATH` to save the packet for handing off to another agent or session.
 - If the risk summary is unavailable (no local model, gateway down), the packet says so and everything else still works; fall back to reading the targeted hunks directly.
 
+## CI failure handling
+
+- When a CI response or webhook reports a failure, do not delete, archive, or clean up the conversation, and do not remove the failure record, logs, or artifacts.
+- Use the CI failure response and logs to diagnose, fix, and verify the root cause.
+- Keep the failure conversation and failure state intact until a subsequent passing CI run confirms the failure is resolved.
+
 ## Decide local versus cloud per step
 
 This serves the goal above: minimize cloud usage without lowering final quality. It applies to any agent, coding or not.
