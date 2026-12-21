@@ -49,17 +49,24 @@ def http_request(url, method="GET", body=None, headers=None, timeout=10):
     """Return (status, headers, body_bytes). HTTPError bodies are read."""
     data = None
     req_headers = dict(headers or {})
+    req_headers.setdefault("Connection", "close")
     if body is not None:
         data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.headers, resp.read()
-    except urllib.error.HTTPError as exc:
-        body = exc.read()
-        exc.close()
-        return exc.code, exc.headers, body
+    for attempt in range(3):
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as exc:
+            body = exc.read()
+            exc.close()
+            return exc.code, exc.headers, body
+        except (ConnectionResetError, ConnectionAbortedError):
+            if attempt < 2:
+                time.sleep(0.05 * (attempt + 1))
+                continue
+            raise
 
 
 def _wait_until(predicate, timeout=5.0, interval=0.05) -> bool:

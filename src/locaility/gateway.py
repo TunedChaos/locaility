@@ -1734,9 +1734,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     self._usage_cloud()
             elif path == "/admin/reload":
                 if self._admin_authorized():
+                    self._drain_body()
                     self._send_json(200, self.server.reload())
             elif path == "/admin/nodes/discover":
                 if self._admin_authorized():
+                    self._drain_body()
                     self._admin_nodes_discover()
             elif path == "/admin/tasks/release-all":
                 if self._admin_authorized():
@@ -1761,6 +1763,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         path = urllib.parse.urlsplit(self.path).path
         try:
+            self._drain_body()
             if path.startswith("/admin/webhooks/"):
                 if self._admin_authorized():
                     hook_id = urllib.parse.unquote(
