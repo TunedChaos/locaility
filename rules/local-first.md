@@ -64,6 +64,9 @@ In service of the goal above, this sets how far local models carry the work befo
 
 This serves the goal above: minimize cloud usage without lowering final quality. It applies to any agent, coding or not.
 
+- Examine every unique prompt before executing: on every new distinct user prompt handled by a cloud agent, evaluate the prompt's task type, complexity, and required capabilities rather than carrying over the previous prompt's model choice by inertia.
+  - Pick the best local model (or multi-model chain) for that specific prompt with `llm-use pick <task>` / `llm-ask auto --task <task>` / `locaility_pick` (and check `llm-find installed` / `llm-find need <workload>` for specialized capabilities such as vision, audio, speech, or embeddings).
+  - Verify cloud model and effort fit when a cloud pass is needed: use a lighter/faster cloud model or lower effort for simple routing, checks, or subagents, reserve heavier reasoning models only for complex architecture, deep debugging, or high-stakes reviews, and switch models (or inform the user) when the active model is poorly matched to the prompt.
 - Keep the per-step check cheap: do not write out a verbose analysis of every step, because that analysis itself spends cloud tokens.
 - Step 0 -- Deterministic tools first (0 tokens): Before calling any LLM (local or cloud), use deterministic shell or code tools (`exit_code`, `rg`/`grep`, `git diff`, linters, parsers) for mechanical checks such as checking whether a log contains errors.
 - Step 1 -- Right-size the local model tier per step: Match subtask complexity to model tier (`small` ~4B-12B for log triage, error extraction, classification, formatting, short summaries; `medium` ~13B-24B for general prose and medium edits; `large` ~27B-35B+ for complex coding, debugging, reasoning, and critique). Use `llm-use pick <task>` or `llm-ask auto --task <task>` (or `locaility_pick`) so model selection is fast and swap-aware.
