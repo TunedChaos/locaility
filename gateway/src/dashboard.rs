@@ -89,7 +89,7 @@ const PAGE: &str = r##"<!doctype html>
   }
   .live-output pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  #slots, #queue, #ch-models, #monitor-procs, #monitor-events { overflow-x: auto; }
+  #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events { overflow-x: auto; }
   #body-monitor, #body-energy { display: flex; flex-direction: column; gap: 12px; }
   .mon-summary { font-size: 12px; line-height: 1.5; white-space: normal; word-break: break-word; margin-bottom: 6px; }
   .mon-scroll { max-height: 300px; overflow: auto; border-top: 1px solid #21262d; }
@@ -115,6 +115,25 @@ const PAGE: &str = r##"<!doctype html>
   .pill.loading { color: #d29922; border-color: #d2992266; }
   .pill.empty { color: #8b949e; }
   .pill.down { color: #f85149; border-color: #f8514966; }
+  /* Nodes card (issue #33): compact host summary strip, role and security
+     pills, and the compact Discover button in the card header. */
+  .node-host {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+    font-size: 12px; background: #0d1117; border: 1px solid #21262d;
+    border-radius: 6px; padding: 6px 10px;
+  }
+  .node-host strong { font-weight: 600; }
+  .node-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .pill.host { color: #58a6ff; border-color: #388bfd66; }
+  .pill.worker { color: #a371f7; border-color: #8957e566; }
+  .pill.warn { color: #d29922; border-color: #d2992266; }
+  .pill.sec { color: #39c5cf; border-color: #39c5cf66; }
+  .head-action {
+    background: #21262d; border: 1px solid #30363d; color: #e6edf3;
+    border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+  }
+  .head-action:hover { background: #30363d; }
+  .head-action:disabled { opacity: .5; cursor: default; }
   .err { color: #f85149; }
   input#token {
     background: #0d1117; border: 1px solid #30363d; color: #e6edf3;
@@ -252,6 +271,8 @@ const PAGE: &str = r##"<!doctype html>
   <div class="card" data-section-id="nodes" data-default="open">
     <div class="card-head">
       <h2>Nodes</h2>
+      <button type="button" id="nodes-discover" class="head-action" title="Run node discovery now">Discover</button>
+      <span id="nodes-discover-msg" class="muted" style="font-size:12px"></span>
       <button type="button" class="collapse" aria-expanded="true" aria-controls="body-nodes"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
     <div class="card-body" id="body-nodes">
@@ -446,34 +467,100 @@ function renderSlots(s, reserve, resources) {
   setHTMLIfChanged($("slots"), note + html);
 }
 
-// Issue #2: health state of every configured remote node. Empty list keeps
-// the single-machine dashboard clean (one muted line, no table). A null list
-// means the fetch failed.
-function renderNodes(list) {
-  if (list === null || list === undefined) {
+// Issue #33: the coordinator host summary plus the topology of every remote
+// worker node. Both null means the fetch failed. An empty list keeps the
+// single-machine dashboard compact: host strip plus one muted line, no table.
+function renderNodes(host, list) {
+  if (host === null && (list === null || list === undefined)) {
     setHTMLIfChanged($("nodes"), '<span class="muted">unavailable</span>');
     return;
   }
+  let html = host && typeof host === "object" ? nodeHostStrip(host) : "";
   if (!Array.isArray(list) || list.length === 0) {
-    setHTMLIfChanged($("nodes"), '<span class="muted">no remote nodes configured</span>');
+    html += '<div class="muted" style="margin-top:8px">no remote nodes configured</div>';
+    setHTMLIfChanged($("nodes"), html);
     return;
   }
-  let html = "<table><thead><tr><th>node</th><th>state</th><th>url</th><th>slots</th>" +
-    '<th class="num">failures</th><th>last error</th></tr></thead><tbody>';
-  for (const n of list) {
-    const cls = n.state === "down" ? "down" : "ready";
-    const slots = Array.isArray(n.slots) && n.slots.length
-      ? esc(n.slots.join(", "))
-      : '<span class="muted">none</span>';
-    html += "<tr><td>" + esc(n.name) + "</td>" +
-      '<td><span class="pill ' + cls + '">' + esc(n.state) + "</span></td>" +
-      "<td>" + esc(n.url) + "</td>" +
-      "<td>" + slots + "</td>" +
-      '<td class="num">' + num(n.consecutive_failures, 0) + "</td>" +
-      "<td>" + (n.last_error ? esc(n.last_error) : '<span class="muted">-</span>') + "</td></tr>";
-  }
+  html += "<table><thead><tr><th>node</th><th>state</th><th>allowance</th><th>models</th>" +
+    "<th>routing</th><th>security</th><th>url</th><th>health</th></tr></thead><tbody>";
+  for (const n of list) html += nodeRow(n);
   html += "</tbody></table>";
   setHTMLIfChanged($("nodes"), html);
+}
+
+// State pill shared by the host strip and the worker rows: the health
+// monitor reports "down" or "healthy", the dashboard shows "ready".
+function nodeStatePill(state) {
+  const down = state === "down";
+  return '<span class="pill ' + (down ? "down" : "ready") + '">' +
+    (down ? "down" : "ready") + "</span>";
+}
+
+// Slot allowance line shared by the host strip and the worker rows: memory,
+// in-flight vs max concurrency, and the slot names when there are any.
+function nodeAllowance(n, memDefault) {
+  let s = num(n.memory_gib, memDefault) + " GiB, " +
+    num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active";
+  if (Array.isArray(n.slots) && n.slots.length) s += ", " + esc(n.slots.join(", "));
+  return s;
+}
+
+// The compact coordinator host summary strip: role, name, state, URL, slot
+// allowance, loaded models, and the non-secret admin auth / discovery badges.
+function nodeHostStrip(host) {
+  const models = Array.isArray(host.models) && host.models.length
+    ? '<span class="muted">models: ' + esc(host.models.join(", ")) + "</span>"
+    : "";
+  const slots = Array.isArray(host.slots) && host.slots.length
+    ? '<span class="muted">slots: ' + esc(host.slots.join(", ")) + "</span>"
+    : "";
+  const auth = '<span class="pill ' + (host.admin_auth ? "ready" : "empty") + '">' +
+    (host.admin_auth ? "admin auth" : "open (localhost)") + "</span>";
+  const disc = host.discovery_mode
+    ? '<span class="pill sec">discovery: ' + esc(host.discovery_mode) + "</span>"
+    : "";
+  return '<div class="node-host">' +
+    '<span class="pill host">host</span>' +
+    "<strong>" + esc(host.name || "local") + "</strong>" +
+    nodeStatePill(host.state) +
+    '<span class="muted">' + esc(host.url || "") + "</span>" +
+    "<span>" + nodeAllowance(host, 1) + "</span>" +
+    slots + models +
+    '<span class="node-badges">' + auth + disc + "</span>" +
+    "</div>";
+}
+
+// One remote worker row: routing metadata, allowance, models, the
+// non-secret security badges, URL, and recent health.
+function nodeRow(n) {
+  const badges = [];
+  const tCls = n.transport === "https" ? "ready" : n.transport === "http" ? "warn" : "empty";
+  badges.push('<span class="pill ' + tCls + '">' + esc(n.transport || "unknown") + "</span>");
+  if (n.ca_verified) badges.push('<span class="pill sec">CA</span>');
+  badges.push(n.signed
+    ? '<span class="pill sec">signed</span>'
+    : '<span class="muted">unsigned</span>');
+  if (n.identity_pinned) badges.push('<span class="pill sec">pinned</span>');
+  const tags = Array.isArray(n.tags) && n.tags.length
+    ? ' <span class="muted">' + esc(n.tags.join(", ")) + "</span>"
+    : "";
+  const disabled = n.enabled === false ? ' <span class="pill empty">disabled</span>' : "";
+  return "<tr><td>" + esc(n.name) +
+    ' <span class="pill worker">worker</span>' +
+    ' <span class="pill ' + (n.source === "discovered" ? "ready" : "empty") + '">' +
+    esc(n.source || "static") + "</span>" +
+    disabled + "</td>" +
+    "<td>" + nodeStatePill(n.state) + "</td>" +
+    "<td>" + nodeAllowance(n, 0) + "</td>" +
+    "<td>" + (Array.isArray(n.models) && n.models.length
+      ? esc(n.models.join(", "))
+      : '<span class="muted">-</span>') + "</td>" +
+    "<td>w" + num(n.weight, 1) + " p" + num(n.priority, 0) + tags + "</td>" +
+    '<td><span class="node-badges">' + badges.join("") + "</span></td>" +
+    "<td>" + esc(n.url) + "</td>" +
+    "<td>" + num(n.consecutive_failures, 0) +
+    (n.last_error ? ' <span class="muted">' + esc(n.last_error) + "</span>"
+      : ' <span class="muted">-</span>') + "</td></tr>";
 }
 
 function renderQueue(q) {
@@ -810,7 +897,10 @@ async function refresh() {
   renderHealth(health);
   renderSlots(slots, (queue && queue.reserve_waiting) || [], resources);
   renderQueue(queue);
-  renderNodes(nodes && nodes.__error === undefined ? nodes.nodes : null);
+  renderNodes(
+    nodes && nodes.__error === undefined ? (nodes.host || null) : null,
+    nodes && nodes.__error === undefined ? nodes.nodes : null,
+  );
   renderUsage(usage);
   renderLive(live);
 }
@@ -825,6 +915,43 @@ function initToken() {
     refresh();
     if (ws) { const s = ws; ws = null; try { s.close(); } catch (e) {} }
     connect();
+  });
+}
+
+// Issue #33: run a discovery pass on demand. The button stays disabled while
+// the pass runs; the result (added/overridden counts, failed probes) or the
+// error goes in the compact status span next to the button.
+async function initDiscover() {
+  const btn = $("nodes-discover"), msg = $("nodes-discover-msg");
+  if (!btn) return;
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    msg.className = "muted";
+    msg.textContent = "discovering...";
+    try {
+      const r = await fetch("/admin/nodes/discover", {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        msg.className = "err";
+        const em = j.error && j.error.message ? j.error.message : r.status;
+        msg.textContent = "discovery failed (" + em + ")";
+      } else {
+        const d = j.discovery || {};
+        const added = (d.added || []).length;
+        const overridden = (d.overridden || []).length;
+        const failedSeeds = (j.seeds || []).filter((s) => s.ok === false).length;
+        msg.textContent = "added " + added + ", overridden " + overridden +
+          (failedSeeds ? ", " + failedSeeds + " probe(s) failed" : "");
+      }
+    } catch (e) {
+      msg.className = "err";
+      msg.textContent = "discovery failed (" + String(e && e.message || e) + ")";
+    }
+    btn.disabled = false;
+    refresh();
   });
 }
 
@@ -846,7 +973,7 @@ function applySnapshot(m) {
   renderHealth(m.health || {});
   renderSlots(m.slots || {}, (m.queue && m.queue.reserve_waiting) || [], m.resources);
   renderQueue(m.queue || {});
-  renderNodes(m.nodes || []);
+  renderNodes(m.host || null, m.nodes || []);
   renderUsage(m.usage || {});
   renderLive(m.live);
 }
@@ -1516,6 +1643,7 @@ function initCollapse() {
 initToken();
 initCollapse();
 initLayout();
+initDiscover();
 refresh();
 connect();
 </script>
@@ -1747,5 +1875,59 @@ mod tests {
             "<th>time</th><th class=\"num\">cpu</th><th class=\"num\">ram GiB</th><th class=\"num\">vram GiB</th><th class=\"num\">gpu</th>"
         ));
         assert!(!html.contains("fmtMon(peak.max_cpu_pct, \"%\", 0) + \"%\""));
+    }
+
+    #[tokio::test]
+    async fn dashboard_nodes_card_shows_topology_and_discover() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // The markers required by issue #33.
+        assert!(html.contains("nodes-discover"));
+        assert!(html.contains("/admin/nodes/discover"));
+        assert!(html.contains("renderNodes"));
+        assert!(html.contains("identity_pinned"));
+        assert!(html.contains("ca_verified"));
+
+        // renderNodes takes the host summary plus the worker list and renders
+        // a compact host strip; a single-machine install stays compact with no
+        // worker table.
+        assert!(html.contains("function renderNodes(host, list)"));
+        assert!(html.contains("function nodeHostStrip(host)"));
+        assert!(html.contains("function nodeRow(n)"));
+        assert!(html.contains("no remote nodes configured"));
+        assert!(html.contains("node-host"));
+        assert!(html.contains("node-badges"));
+
+        // Host strip badges: admin auth vs open localhost, plus discovery mode.
+        assert!(html.contains("admin auth"));
+        assert!(html.contains("open (localhost)"));
+        assert!(html.contains("discovery: "));
+
+        // Worker table columns and the non-secret security badges.
+        assert!(html.contains("<th>allowance</th>"));
+        assert!(html.contains("<th>routing</th>"));
+        assert!(html.contains("<th>security</th>"));
+        assert!(html.contains("<th>health</th>"));
+        assert!(html.contains("pill sec\">CA</span>"));
+        assert!(html.contains("pill sec\">signed</span>"));
+        assert!(html.contains("unsigned"));
+        assert!(html.contains("pill sec\">pinned</span>"));
+        assert!(html.contains("pill worker\">worker</span>"));
+        assert!(html.contains("pill empty\">disabled</span>"));
+
+        // Discover button wiring: compact header action, status span, auth'd
+        // POST, and a refresh after the pass.
+        assert!(html.contains("id=\"nodes-discover\""));
+        assert!(html.contains("id=\"nodes-discover-msg\""));
+        assert!(html.contains("class=\"head-action\""));
+        assert!(html.contains("function initDiscover()"));
+        assert!(html.contains("method: \"POST\""));
+        assert!(html.contains("headers: authHeaders()"));
+        assert!(html.contains("initDiscover();"));
+
+        // The nodes table scrolls horizontally inside the card.
+        assert!(html.contains("#slots, #queue, #nodes, #ch-models"));
     }
 }

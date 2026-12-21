@@ -35,17 +35,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from . import events as events_mod
     from . import events_http, live, node_discovery, node_health, protocols
-    from . import sanitize, sched_nodes, secrets, selector
+    from . import node_view, sanitize, sched_nodes, secrets, selector
     from . import slots as slotmod
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
     import events as events_mod  # type: ignore
     import events_http, live, node_discovery, node_health, protocols  # type: ignore
-    import sanitize, sched_nodes, secrets, selector  # type: ignore
+    import node_view, sanitize, sched_nodes, secrets, selector  # type: ignore
     import slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.42"
+VERSION = "0.6.43"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1345,15 +1345,22 @@ _DASHBOARD_HTML = """<!doctype html>
 pre{background:#1c1c1c;padding:1rem;border-radius:6px;overflow:auto}
 table{border-collapse:collapse;width:100%;margin:.5rem 0 1rem}
 th,td{border:1px solid #333;padding:.3rem .5rem;text-align:left;font-size:.85rem}
-th{background:#1c1c1c}h2{margin:1.2rem 0 .2rem}</style></head>
+th{background:#1c1c1c}h2{margin:1.2rem 0 .2rem}
+.pill{display:inline-block;padding:0 .45rem;border-radius:9px;font-size:.72rem;background:#333;margin-left:.15rem}
+.pill.ready{background:#14532d}.pill.down,.pill.warn{background:#7f1d1d}.pill.empty{background:#3f3f46;color:#aaa}
+.pill.sec{background:#1e3a5f}.pill.host{background:#3b2f63}.pill.worker{background:#374151}
+.muted{color:#9ca3af}
+button{background:#2563eb;color:#fff;border:0;border-radius:5px;padding:.15rem .6rem;cursor:pointer}
+button:disabled{background:#374151;cursor:default}</style></head>
 <body><h1>LocAIlity Gateway Dashboard</h1>
 <h2>Queue</h2>
 <h3>Held slots</h3>
 <table id="holds"><thead><tr><th>task</th><th>slot</th><th>model</th><th>rounds</th><th>steps</th><th>age_s</th></tr></thead><tbody></tbody></table>
 <h3>Queued tasks</h3>
 <table id="taskq"><thead><tr><th>task</th><th>model</th><th>wait_s</th></tr></thead><tbody></tbody></table>
-<h2>Nodes</h2>
-<table id="nodes"><thead><tr><th>node</th><th>state</th><th>url</th><th>slots</th><th>failures</th><th>last error</th></tr></thead><tbody></tbody></table>
+<h2>Nodes <button id="nodes-discover" type="button">Discover</button> <span id="nodes-discover-msg" class="muted"></span></h2>
+<div id="nodes-host" style="margin:.4rem 0"></div>
+<table id="nodes"><thead><tr><th>node</th><th>state</th><th>allowance</th><th>models</th><th>routing</th><th>security</th><th>url</th><th>health</th></tr></thead><tbody></tbody></table>
 <pre id="out">Loading...</pre>
 <script>
 function esc(v){return String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
@@ -1362,14 +1369,73 @@ function fill(id,rows,cols){
   tb.innerHTML=rows.map(function(r){return "<tr>"+cols.map(function(c){
     var v=typeof c==="function"?c(r):r[c];return "<td>"+esc(v)+"</td>";}).join("")+"</tr>";}).join("");
 }
+function num(v,d){return typeof v==="number"?v:d;}
+function statePill(state){return state==="down"?'<span class="pill down">down</span>':'<span class="pill ready">ready</span>';}
+// Slot allowance line shared by the host strip and the worker rows: memory,
+// in-flight vs max concurrency, and the slot names when there are any.
+function allowance(n,memDefault){
+  var s=num(n.memory_gib,memDefault)+" GiB, "+num(n.in_flight,0)+"/"+num(n.max_concurrency,0)+" active";
+  if(n.slots&&n.slots.length)s+=", "+esc(n.slots.join(", "));
+  return s;
+}
+// Nodes card (issue #33): the host summary strip plus one enriched row per
+// remote worker. The payload carries only non-secret booleans, so rendering
+// it leaks nothing.
+function renderNodes(n){
+  var host=n&&n.host,list=(n&&n.nodes)||[];
+  var hEl=document.getElementById("nodes-host");
+  if(host){
+    hEl.innerHTML='<span class="pill host">host</span> <strong>'+esc(host.name||"local")+"</strong> "+
+      statePill(host.state)+' <span class="muted">'+esc(host.url||"")+"</span> "+allowance(host,1)+
+      (host.slots&&host.slots.length?' <span class="muted">slots: '+esc(host.slots.join(", "))+"</span>":"")+
+      (host.models&&host.models.length?' <span class="muted">models: '+esc(host.models.join(", "))+"</span>":"")+
+      ' <span class="pill '+(host.admin_auth?"ready":"empty")+'">'+(host.admin_auth?"admin auth":"open (localhost)")+"</span>"+
+      (host.discovery_mode?' <span class="pill sec">discovery: '+esc(host.discovery_mode)+"</span>":"");
+  }else{hEl.innerHTML="";}
+  var tb=document.querySelector("#nodes tbody");
+  if(!list.length){tb.innerHTML='<tr><td colspan="8" class="muted">no remote nodes configured</td></tr>';return;}
+  tb.innerHTML=list.map(function(x){
+    var t=x.transport||"unknown";
+    var tCls=t==="https"?"ready":t==="http"?"warn":"empty";
+    var badges='<span class="pill '+tCls+'">'+esc(t)+"</span>"+
+      (x.ca_verified?' <span class="pill sec">CA</span>':"")+
+      (x.signed?' <span class="pill sec">signed</span>':' <span class="muted">unsigned</span>')+
+      (x.identity_pinned?' <span class="pill sec">pinned</span>':"");
+    var tags=(x.tags&&x.tags.length)?' <span class="muted">'+esc(x.tags.join(", "))+"</span>":"";
+    return "<tr><td>"+esc(x.name)+' <span class="pill worker">worker</span> <span class="pill '+(x.source==="discovered"?"ready":"empty")+'">'+esc(x.source||"static")+"</span>"+(x.enabled===false?' <span class="pill empty">disabled</span>':"")+"</td>"+
+      "<td>"+statePill(x.state)+"</td>"+
+      "<td>"+allowance(x,0)+"</td>"+
+      "<td>"+(x.models&&x.models.length?esc(x.models.join(", ")):'<span class="muted">-</span>')+"</td>"+
+      "<td>w"+num(x.weight,1)+" p"+num(x.priority,0)+tags+"</td>"+
+      "<td>"+badges+"</td>"+
+      "<td>"+esc(x.url||"")+"</td>"+
+      "<td>"+num(x.consecutive_failures,0)+(x.last_error?' <span class="muted">'+esc(x.last_error)+"</span>":' <span class="muted">-</span>')+"</td></tr>";
+  }).join("");
+}
+// Issue #33: run a discovery pass on demand. The button stays disabled while
+// the pass runs; the result (added/overridden counts, failed probes) or the
+// error goes in the compact status span next to the button.
+document.getElementById("nodes-discover").addEventListener("click",async function(){
+  var btn=this,msg=document.getElementById("nodes-discover-msg");
+  btn.disabled=true;msg.textContent="discovering...";
+  try{
+    var r=await fetch("/admin/nodes/discover",{method:"POST"});
+    var j=await r.json().catch(function(){return {};});
+    if(!r.ok){var em=j.error&&j.error.message?j.error.message:r.status;msg.textContent="discovery failed ("+em+")";}
+    else{var d=j.discovery||{};var added=(d.added||[]).length,over=(d.overridden||[]).length;
+      var failed=(j.seeds||[]).filter(function(s){return s.ok===false;}).length;
+      msg.textContent="added "+added+", overridden "+over+(failed?", "+failed+" probe(s) failed":"");}
+  }catch(e){msg.textContent="discovery failed ("+String(e&&e.message||e)+")";}
+  btn.disabled=false;tick();
+});
 async function tick(){
   try{
     const [h,s,q,u,n]=await Promise.all(["/health","/admin/slots","/admin/queue","/admin/usage","/admin/nodes"].map(p=>fetch(p).then(r=>r.json())));
     fill("holds",q.holds||[],["task","slot","model","rounds",function(r){return (r.steps_done==null?"?":r.steps_done)+"/"+(r.steps_declared==null?"?":r.steps_declared);},function(r){return Math.round(r.age_s||0);}]);
     fill("taskq",q.task_queue||[],["task","model",function(r){return Math.round(r.wait_s||0);}]);
-    // Node health (issue #2): per-node state and the slots that live on each.
-    fill("nodes",(n.nodes&&n.nodes.length)?n.nodes:[{name:"no remote nodes configured"}],["name","state","url",function(r){return (r.slots||[]).join(",");},"consecutive_failures",function(r){return r.last_error||"";}]);
-    document.getElementById("out").textContent=JSON.stringify({health:h,slots:s,queue:q,usage:u,nodes:n.nodes||[]},null,2);
+    // Node topology (issue #33): host summary plus enriched worker entries.
+    renderNodes(n);
+    document.getElementById("out").textContent=JSON.stringify({health:h,slots:s,queue:q,usage:u,host:n.host||null,nodes:n.nodes||[]},null,2);
   }catch(e){document.getElementById("out").textContent=String(e);}
 }
 tick(); setInterval(tick, 2000);
@@ -2439,19 +2505,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"slots": entries})
 
     def _admin_nodes(self):
-        """GET /admin/nodes: health state of every configured remote node
-        (issue #2) plus the routing metadata (tags, weight, priority,
-        enabled) and the discovery source label ("static" or "discovered",
-        issue #1). Same admin auth as /admin/slots."""
-        entries = self.server.node_health.snapshot(
-            self.server.scheduler.health_slot_pairs())
-        discovered = node_discovery.discovered_names(self.server)
-        nodes_cfg = self.server.cfg.get("nodes") or {}
-        for entry in entries:
-            name = entry.get("name") or ""
-            entry["source"] = "discovered" if name in discovered else "static"
-            entry.update(sched_nodes.node_admin_fields(nodes_cfg, name))
-        self._send_json(200, {"nodes": entries})
+        """GET /admin/nodes (issue #33): the shared node-view payload, a
+        `host` summary of the local gateway plus one enriched entry per
+        remote worker node (health state, routing metadata, slot allowance,
+        transport, and security badges). Secret material never appears: only
+        booleans say whether a node's signing key or token env var is
+        configured. Same admin auth as /admin/slots."""
+        host, entries = node_view.build_nodes_payload(self.server)
+        self._send_json(200, {"host": host, "nodes": entries})
 
     def _admin_nodes_discover(self):
         """POST /admin/nodes/discover: run a discovery pass now (issue #1):
@@ -2541,18 +2602,20 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _ws_snapshot(self):
         """The /dashboard/ws snapshot, in the same shapes as the Rust gateway:
         health (the same fields as GET /health: running, idle_timeout_s,
-        nodes), slots, queue, and the model usage report."""
+        nodes), slots, queue, the node topology (host summary plus enriched
+        worker entries, issue #33), and the model usage report."""
         from locaility import resources
 
+        # Node topology (issue #33): the local host summary plus enriched
+        # worker entries, in the same shape as GET /admin/nodes.
+        host, nodes = node_view.build_nodes_payload(self.server)
         return json.dumps({
             "type": "snapshot",
             "health": self._health_payload(),
             "slots": {"slots": self.server.scheduler.snapshot_slots()},
             "queue": self.server.scheduler.snapshot_queue(),
-            # Node health (issue #2): per-node probe state and the slots that
-            # live on each, so the dashboard Nodes card updates live.
-            "nodes": self.server.node_health.snapshot(
-                self.server.scheduler.health_slot_pairs()),
+            "host": host,
+            "nodes": nodes,
             "usage": self.server.usage.report(None, "model"),
             # Reserve preset and the app-guard assessment (issue #22). The
             # assessment quantizes app memory to whole GiB, so it only changes

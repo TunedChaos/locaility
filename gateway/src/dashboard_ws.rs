@@ -62,6 +62,9 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
     let holds = state.task_holds.list_holds().await.unwrap_or_default();
     let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
     let (queued, running) = state.scheduler.queued_and_running();
+    // Node topology (issue #33): the local host summary plus enriched worker
+    // entries, in the same shape as GET /admin/nodes.
+    let (host, nodes) = crate::node_view::build_nodes_payload(state);
     json!({
         "type": "snapshot",
         "health": {
@@ -75,7 +78,8 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         },
         "slots": {"slots": state.scheduler.snapshot_slots()},
         "queue": state.scheduler.snapshot_queue(),
-        "nodes": state.node_health.snapshot(&state.scheduler.health_slot_pairs()),
+        "host": host,
+        "nodes": nodes,
         "holds": holds,
         "task_queue": task_queue,
         "usage": usage,

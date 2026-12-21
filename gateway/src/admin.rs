@@ -205,37 +205,15 @@ pub async fn slots(State(state): State<AppState>, headers: HeaderMap) -> Respons
     )
 }
 
-/// GET /admin/nodes: health state of every configured remote node (issue
-/// #2) plus the routing metadata (tags, weight, priority, enabled) and the
-/// discovery source label ("static" or "discovered") from issue #1. Same
-/// admin auth as /admin/slots.
+/// GET /admin/nodes: the local host summary plus the health state of every
+/// configured remote node (issue #2), enriched with routing metadata (tags,
+/// weight, priority, enabled), the discovery source label ("static" or
+/// "discovered") from issue #1, and the slot allowance, transport, and
+/// security badges from issue #33. Same admin auth as /admin/slots.
 pub async fn nodes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     require_admin!(state, headers);
-    let mut entries = state
-        .node_health
-        .snapshot(&state.scheduler.health_slot_pairs());
-    let discovered = crate::node_discovery::discovered_names(&state);
-    let nodes = state
-        .config
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .nodes
-        .clone();
-    for entry in &mut entries {
-        let name = entry["name"].as_str().unwrap_or_default().to_string();
-        entry["source"] = json!(if discovered.contains(name.as_str()) {
-            "discovered"
-        } else {
-            "static"
-        });
-        if let Some(node) = nodes.get(name.as_str()) {
-            entry["tags"] = json!(node.tags);
-            entry["weight"] = json!(node.weight);
-            entry["priority"] = json!(node.priority);
-            entry["enabled"] = json!(node.enabled);
-        }
-    }
-    json_response(StatusCode::OK, &json!({"nodes": entries}))
+    let (host, entries) = crate::node_view::build_nodes_payload(&state);
+    json_response(StatusCode::OK, &json!({"host": host, "nodes": entries}))
 }
 
 /// POST /admin/nodes/discover: run a discovery pass now (issue #1): merge

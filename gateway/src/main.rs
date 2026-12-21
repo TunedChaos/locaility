@@ -56,6 +56,7 @@ mod node_discovery;
 mod node_failover;
 mod node_health;
 mod node_transport;
+mod node_view;
 mod planner;
 mod protocols;
 mod proxy;

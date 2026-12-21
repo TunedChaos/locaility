@@ -6,6 +6,16 @@ GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScr
 
 The Health card shows four stats in order: slots, queued (requests waiting for a slot, never counting dispatched ones), running (requests in flight across all slots) and the idle timeout in seconds. A fifth stat, nodes (the number of configured remote nodes), appears only when at least one node is configured, so single-machine setups keep a clean card. The same fields travel in the /dashboard/ws snapshot health object and in GET /health (gateway-spec section 3.2).
 
+## Nodes card
+
+The Nodes card renders the node topology carried by the `host` and `nodes` keys of the /dashboard/ws snapshot and GET /admin/nodes (gateway-spec section 3.3). A compact host summary strip describes the local gateway: role, name, state, URL, the slot allowance (total `memory_gib`, `in_flight`/`max_concurrency` active, slot names), the loaded models, and two non-secret badges: admin auth (on, or open on localhost) and the discovery mode.
+
+Below the strip, one row per remote worker: the node name with its role, discovery source (`static` or `discovered`) and a disabled pill; the state; the slot allowance (`memory_gib`, in-flight vs `max_concurrency`, slot names); the loaded models; the routing (`weight`, `priority`, tags); the security badges (`transport` as https, http or http-loopback, CA verified, signed or unsigned, identity pinned); the URL; and recent health (consecutive failures, last error). The security badges are non-secret booleans only: token and signing-key values never appear in the payload or on the page.
+
+With no remote nodes configured the card stays compact for single-machine setups: the host strip plus one muted "no remote nodes configured" line, no table. The worker table scrolls horizontally inside the card when it is wider than the card.
+
+The card header carries a Discover button that runs POST /admin/nodes/discover (gateway-spec section 3.3). It stays disabled while the pass runs and reports the result (added and overridden counts, failed probes) or the error in a compact status span next to it.
+
 ## Live updates
 
 The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of health, slots, queue, usage and the live view when the page connects and again whenever that snapshot changes (checked once per second), plus a heartbeat every 15 seconds. While requests are running it also sends {"type": "live"} messages carrying the current live slots, coalesced to at most one per 100 ms so a busy stream cannot flood the socket. The page reconnects with backoff (1 s doubling to 30 s) and polls the REST endpoints every 2 seconds while the socket is down. It closes the socket and stops polling while the tab is hidden, and reconnects when the tab is visible again.

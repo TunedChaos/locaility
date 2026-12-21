@@ -83,7 +83,7 @@ class DashboardWebSocketPythonTests(unittest.TestCase):
             msgs = ws_collect(gw.port)
             snaps = [m for m in msgs if m.get("type") == "snapshot"]
             self.assertTrue(snaps, msgs)
-            for key in ("health", "slots", "queue", "usage"):
+            for key in ("health", "slots", "queue", "usage", "host", "nodes"):
                 self.assertIn(key, snaps[0])
             self.assertEqual(snaps[0]["health"]["version"], VERSION)
             health = snaps[0]["health"]
@@ -91,6 +91,18 @@ class DashboardWebSocketPythonTests(unittest.TestCase):
                 self.assertIn(key, health)
             self.assertEqual(health["running"], 0)
             self.assertEqual(health["nodes"], 0)
+            # Issue #33: the snapshot carries the node-view topology. With no
+            # remote nodes configured there is only the host summary and an
+            # empty worker list; the host reports its own slot rollup.
+            host = snaps[0]["host"]
+            for key in ("name", "role", "state", "url", "slots", "memory_gib",
+                        "max_concurrency", "in_flight", "models", "admin_auth",
+                        "discovery_mode"):
+                self.assertIn(key, host)
+            self.assertEqual(host["role"], "host")
+            self.assertEqual(host["slots"], ["slot1"])
+            self.assertFalse(host["admin_auth"])
+            self.assertEqual(snaps[0]["nodes"], [])
             status, _, body = http_request("http://127.0.0.1:%d/dashboard" % gw.port)
             self.assertEqual(status, 200)
             self.assertIn(b"/dashboard/ws", body)

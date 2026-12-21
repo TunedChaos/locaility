@@ -19,6 +19,10 @@ gateway/src/node_discovery.rs and gateway/src/sched_nodes_tests.rs:
    added names; DiscoveryRefreshLoop is a daemon thread whose stop() ends it
    and which logs broken sources without dying.
 
+The GET /admin/nodes node-view payload contract (issue #33) lives in
+tests/test_admin_nodes_payload.py, kept separate to stay under the line
+limit.
+
 Remote-node fixtures use RFC 5737 documentation addresses or stopped
 fake backends (instant connection refusal).
 
@@ -663,6 +667,7 @@ class DiscoveryRefreshLoopTests(unittest.TestCase):
         loop.stop()
         loop.join(timeout=5)
         self.assertFalse(loop.is_alive())
+
 
 if __name__ == "__main__":
     unittest.main()
