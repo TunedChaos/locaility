@@ -259,6 +259,9 @@ pub struct GatewayConfig {
     /// Secret guard mode for request bodies: "redact", "block", or "off".
     #[serde(default = "default_secret_guard")]
     pub secret_guard: String,
+    /// Strip foreign reasoning/thought signature fields (issue #40).
+    #[serde(default = "default_sanitize_thought_signatures")]
+    pub sanitize_thought_signatures: bool,
     /// Cloud input price per 1M tokens, used for ROI estimates.
     #[serde(default = "default_cloud_input_usd")]
     pub cloud_input_usd_per_1m: f64,
@@ -324,6 +327,7 @@ impl Default for GatewayConfig {
             idle_timeout_s: 900,
             idle_check_interval_s: 30,
             secret_guard: default_secret_guard(),
+            sanitize_thought_signatures: default_sanitize_thought_signatures(),
             cloud_input_usd_per_1m: default_cloud_input_usd(),
             cloud_output_usd_per_1m: default_cloud_output_usd(),
             task_hold_expiry_s: default_task_hold_expiry_s(),
@@ -343,6 +347,9 @@ impl Default for GatewayConfig {
 
 fn default_secret_guard() -> String {
     "redact".to_string()
+}
+fn default_sanitize_thought_signatures() -> bool {
+    true
 }
 
 fn default_cloud_input_usd() -> f64 {

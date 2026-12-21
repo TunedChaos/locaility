@@ -65,6 +65,18 @@ pub async fn proxy(
         Ok(count) => count,
         Err(resp) => return resp,
     };
+    // Issue #40: strip foreign provider reasoning/thought signature material
+    // before forwarding so backends never see opaque provider blobs.
+    let sanitize_enabled = state
+        .config
+        .read()
+        .map(|c| c.gateway.sanitize_thought_signatures)
+        .unwrap_or(true);
+    let stripped = if sanitize_enabled {
+        crate::sanitize::sanitize_request(&mut body_json)
+    } else {
+        0
+    };
     // Remember the client's model string: raw is only re-serialized when
     // auto-target resolution actually rewrites it (identical bytes otherwise).
     let requested_model = body_json
@@ -75,7 +87,7 @@ pub async fn proxy(
         Ok(model) => model,
         Err(err) => return err.into_response(),
     };
-    if requested_model.as_deref() != Some(model.as_str()) || secrets_redacted > 0 {
+    if requested_model.as_deref() != Some(model.as_str()) || secrets_redacted > 0 || stripped > 0 {
         raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
     }
     let stream = json_truthy(body_json.get("stream"));

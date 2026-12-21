@@ -15,7 +15,7 @@ use crate::state::AppState;
 
 /// POST /v1/messages handler.
 pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let req: Value = match serde_json::from_slice::<Value>(&body) {
+    let mut req: Value = match serde_json::from_slice::<Value>(&body) {
         Ok(req) if req.is_object() => req,
         _ => {
             return anthropic_error_response(
@@ -27,6 +27,7 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
     let Some(requested_model) = protocols::requested_model(&req).map(str::to_string) else {
         return anthropic_error_response(StatusCode::BAD_REQUEST, "request body has no \"model\"");
     };
+    protocols::sanitize_request_if_enabled(&state, &mut req);
     let stream = crate::proxy::json_truthy(req.get("stream"));
     let chat_body = match translate_request(&req) {
         Ok(chat_body) => chat_body,
@@ -217,6 +218,9 @@ fn translate_assistant_content(content: &Value) -> Result<Vec<Value>, String> {
                     "function": { "name": name, "arguments": arguments },
                 }));
             }
+            // Thinking and redacted_thinking blocks carry reasoning material
+            // the backend cannot serve; skip them instead of failing (issue #40).
+            Some("thinking") | Some("redacted_thinking") => {}
             _ => text_parts.push(block_text(&block, "assistant")?),
         }
     }

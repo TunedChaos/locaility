@@ -54,6 +54,8 @@ All bodies are JSON unless noted. The gateway binds to 127.0.0.1 by default. Err
 
 Secret guard: before a request is queued or proxied, the gateway scans the body for secret-looking material (API keys, tokens, private key blocks). gateway.secret_guard controls the mode: "redact" (default, replaces detections and records the count), "block" (400 secret_detected, naming the detected kinds only, never the secret bytes), or "off".
 
+Thought signature sanitization: before a request is queued or proxied, the gateway strips foreign provider reasoning and thought signature material (opaque blobs such as thought_signature, encrypted_content, and encrypted_reasoning fields, plus Anthropic thinking/redacted_thinking blocks and Responses reasoning items in native protocol bodies) so local backends never receive provider blobs they cannot verify or replay. Plain text, thinking and summary text, and tool call structures are preserved. gateway.sanitize_thought_signatures (default true) disables this when set to false. Client guidance: when switching providers, API keys, or orchestrators mid-conversation, keep gateway.sanitize_thought_signatures enabled when routing through LocAIlity, or strip provider-bound reasoning signatures in the client before replaying conversation history to a different provider.
+
 Request headers the gateway reads (all optional):
 
 - X-LOCAILITY-Agent: agent name for usage logging. Falls back to the body "user" field, then "unknown".
@@ -138,6 +140,7 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
     "node_health_timeout_s": 3.0,
     "node_failure_threshold": 2,
     "secret_guard": "redact",
+    "sanitize_thought_signatures": true,
     "cloud_input_usd_per_1m": 3.0,
     "cloud_output_usd_per_1m": 15.0,
     "task_hold_expiry_s": 7200,
@@ -167,6 +170,7 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 - models.*.max_replicas: optional integer (default 1). When > 1 and all ready slots for the model are saturated (`in_flight >= max_concurrency`), the scheduler may load an extra replica into an empty fitting slot (without evicting other warm models).
 - gateway.idle_timeout_s: idle auto-unload timeout in seconds (default 900; 0 disables). idle_check_interval_s: how often the reaper checks slots (default 30).
 - gateway.secret_guard: "redact" (default), "block", or "off" (see section 3.1b).
+- gateway.sanitize_thought_signatures: true (default) strips foreign provider reasoning/thought signature fields from proxied request bodies (see section 3.1b); false forwards bodies unchanged.
 - gateway.cloud_input_usd_per_1m / gateway.cloud_output_usd_per_1m: cloud prices used for the ROI estimate on /dashboard (defaults 3.0 / 15.0 USD per 1M tokens). The ROI figure is what the same token volume would cost through a cloud model, from the usage table's token counts.
 - gateway.task_hold_expiry_s: safety expiry for a task hold with no activity, in seconds (default 7200). Applies to local and remote holds alike.
 - gateway.task_crash_grace_s: grace period after a local task's owner process exits before its hold is released, in seconds (default 300).

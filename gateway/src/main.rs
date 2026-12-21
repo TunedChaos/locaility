@@ -64,6 +64,7 @@ mod reserve_gate;
 mod resources;
 mod rules;
 mod runtime;
+mod sanitize;
 mod sched_admin;
 mod sched_nodes;
 mod scheduler;

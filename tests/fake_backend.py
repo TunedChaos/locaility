@@ -4,7 +4,10 @@
 Runs a small ThreadingHTTPServer on 127.0.0.1 that answers the three
 proxied endpoints with deterministic replies. Every chat-completions
 call is recorded in `.calls` as (time.time(), model, last-message
-content) so tests can assert ordering and timing.
+content) so tests can assert ordering and timing, and the full
+request body is recorded in `.bodies` (index-aligned with `.calls`)
+so tests can assert on what the gateway actually forwarded (issue #40
+sanitization checks).
 
 Transport-failure injection (issue #2 failover tests): `fail_first_post(n)`
 drops the next n chat POST connections without answering (pre-header
@@ -85,6 +88,7 @@ class FakeBackend:
 
     def __init__(self):
         self.calls = []
+        self.bodies = []
         self._lock = threading.Lock()
         self._server = None
         self._thread = None
@@ -122,17 +126,23 @@ class FakeBackend:
                 return True
             return False
 
-    def record(self, ts, model, content):
+    def record(self, ts, model, content, body=None):
         with self._lock:
             self.calls.append((ts, model, content))
+            self.bodies.append(body)
 
     def snapshot_calls(self):
         with self._lock:
             return list(self.calls)
 
+    def snapshot_bodies(self):
+        with self._lock:
+            return list(self.bodies)
+
     def clear_calls(self):
         with self._lock:
             self.calls.clear()
+            self.bodies.clear()
 
     def start(self, port=0):
         server = _QuietServer(("127.0.0.1", port), _Handler)
@@ -232,7 +242,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _chat(self, backend, body, model):
         content = self._last_content(body)
         self._maybe_sleep(content)
-        backend.record(time.time(), model, content)
+        backend.record(time.time(), model, content, body)
         if body.get("stream"):
             self._chat_stream(backend, model, content)
         else:
@@ -325,7 +335,7 @@ class _Handler(BaseHTTPRequestHandler):
         if isinstance(prompt, list):
             prompt = " ".join(str(p) for p in prompt)
         prompt = prompt or ""
-        backend.record(time.time(), model, prompt)
+        backend.record(time.time(), model, prompt, body)
         prompt_tokens = len(prompt.split())
         self._send_json(
             200,

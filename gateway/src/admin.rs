@@ -587,6 +587,7 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.gateway.idle_timeout_s = new.gateway.idle_timeout_s;
         cfg.gateway.idle_check_interval_s = new.gateway.idle_check_interval_s;
         cfg.gateway.secret_guard = new.gateway.secret_guard;
+        cfg.gateway.sanitize_thought_signatures = new.gateway.sanitize_thought_signatures;
         cfg.gateway.cloud_input_usd_per_1m = new.gateway.cloud_input_usd_per_1m;
         cfg.gateway.cloud_output_usd_per_1m = new.gateway.cloud_output_usd_per_1m;
         cfg.gateway.task_hold_expiry_s = new.gateway.task_hold_expiry_s;

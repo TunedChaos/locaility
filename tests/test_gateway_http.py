@@ -633,6 +633,135 @@ class GatewayHTTPTest(unittest.TestCase):
                       "cloud_tokens_in", "cloud_tokens_out", "cloud_cached_tokens"):
             self.assertIn(field, usage)
 
+    def test_thought_signature_sanitization_and_opt_out(self):
+        # Issue #40: foreign provider reasoning/thought signature material is
+        # stripped before the body reaches a backend, on every proxied
+        # endpoint, and gateway.sanitize_thought_signatures=false forwards
+        # bodies unchanged.
+        sig_keys = ("thought_signature", "thoughtSignature", "thought_signatures",
+                    "thoughtSignatures", "reasoning_signature", "reasoningSignature",
+                    "encrypted_reasoning", "encryptedReasoning", "signature",
+                    "encrypted_content", "encryptedContent")
+
+        def deep_keys(obj, out):
+            if isinstance(obj, dict):
+                for key, val in obj.items():
+                    out.append(key)
+                    deep_keys(val, out)
+            elif isinstance(obj, list):
+                for item in obj:
+                    deep_keys(item, out)
+
+        def forwarded_keys(index):
+            keys = []
+            deep_keys(self.fake.snapshot_bodies()[index], keys)
+            return keys
+
+        # (a) chat completions: opaque keys and the emptied wrapper go, plain
+        # text and tool call structure stay.
+        status, _, body = self.post(
+            "/v1/chat/completions",
+            body={
+                "model": "alpha",
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "calling",
+                     "thought_signature": "msg-sig",
+                     "tool_calls": [{"id": "c1", "type": "function",
+                                     "function": {"name": "get_weather",
+                                                  "arguments": "{}"}}],
+                     "extra_content": {"google": {"thought_signature": "sig"}}},
+                    {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+                ],
+                "thoughtSignature": "top-sig",
+            },
+        )
+        self.assertEqual(status, 200, body)
+        last = self.fake.snapshot_bodies()[-1]
+        for key in sig_keys:
+            self.assertNotIn(key, forwarded_keys(-1))
+        assistant = last["messages"][1]
+        self.assertEqual(assistant["content"], "calling")
+        self.assertEqual(assistant["tool_calls"][0]["function"]["name"], "get_weather")
+        self.assertNotIn("extra_content", assistant)
+        self.assertNotIn("thoughtSignature", last)
+
+        # (b) anthropic messages: thinking and redacted_thinking blocks never
+        # reach the backend; only the plain text is translated.
+        status, _, body = self.post(
+            "/v1/messages",
+            body={
+                "model": "alpha",
+                "max_tokens": 64,
+                "messages": [{"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "inner", "signature": "s"},
+                    {"type": "redacted_thinking", "data": "opaque"},
+                    {"type": "text", "text": "answer"},
+                ]}],
+            },
+        )
+        self.assertEqual(status, 200, body)
+        last = self.fake.snapshot_bodies()[-1]
+        self.assertEqual(last["messages"][0]["content"], "answer")
+        for key in sig_keys:
+            self.assertNotIn(key, forwarded_keys(-1))
+        text = json.dumps(last)
+        self.assertNotIn("inner", text)
+        self.assertNotIn("opaque", text)
+
+        # (c) responses: reasoning items (with or without readable summary)
+        # and their encrypted content never reach the backend.
+        status, _, body = self.post(
+            "/v1/responses",
+            body={
+                "model": "alpha",
+                "input": [
+                    {"type": "reasoning", "id": "r1", "encrypted_content": "blob"},
+                    {"type": "reasoning", "id": "r2",
+                     "summary": [{"type": "summary_text", "text": "plan"}],
+                     "encrypted_content": "blob2"},
+                    {"type": "message", "role": "user", "content": "hi responses"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200, body)
+        last = self.fake.snapshot_bodies()[-1]
+        self.assertEqual(
+            [m for m in last["messages"] if m.get("role") == "user"],
+            [{"role": "user", "content": "hi responses"}],
+        )
+        for key in sig_keys:
+            self.assertNotIn(key, forwarded_keys(-1))
+        text = json.dumps(last)
+        self.assertNotIn("blob", text)
+        self.assertNotIn("plan", text)
+
+        # (d) opt out: sanitize_thought_signatures=false forwards bodies
+        # unchanged, signature material and all.
+        with open(self.config_path, encoding="utf-8") as fh:
+            orig = fh.read()
+        cfg = json.loads(orig)
+        cfg["gateway"]["sanitize_thought_signatures"] = False
+        try:
+            with open(self.config_path, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh)
+            self.post("/admin/reload", {})
+            status, _, body = self.post(
+                "/v1/chat/completions",
+                body={
+                    "model": "alpha",
+                    "messages": [{"role": "assistant", "content": "kept",
+                                  "thought_signature": "msg-sig"}],
+                },
+            )
+            self.assertEqual(status, 200, body)
+            last = self.fake.snapshot_bodies()[-1]
+            self.assertEqual(last["messages"][0]["thought_signature"], "msg-sig")
+        finally:
+            with open(self.config_path, "w", encoding="utf-8") as fh:
+                fh.write(orig)
+            self.post("/admin/reload", {})
+
     # -- internals -----------------------------------------------------------
 
     def _queue_stat(self, model, key):

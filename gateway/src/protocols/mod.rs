@@ -425,6 +425,21 @@ pub(crate) fn requested_model(req: &Value) -> Option<&str> {
         .filter(|model| !model.is_empty())
 }
 
+/// Strip foreign provider reasoning/thought signature material from a native
+/// protocol request before translation, when
+/// gateway.sanitize_thought_signatures is enabled (issue #40). Shared by both
+/// adapters so the config gate lives in one place.
+pub(crate) fn sanitize_request_if_enabled(state: &AppState, req: &mut Value) {
+    let enabled = state
+        .config
+        .read()
+        .map(|c| c.gateway.sanitize_thought_signatures)
+        .unwrap_or(true);
+    if enabled {
+        crate::sanitize::sanitize_request(req);
+    }
+}
+
 /// A short unique id with the given prefix (no new crates: clock nanos plus a
 /// counter). Used for message and response ids in translated replies.
 pub(crate) fn make_id(prefix: &str) -> String {

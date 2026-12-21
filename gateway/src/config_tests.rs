@@ -115,6 +115,24 @@ fn secret_guard_and_rates_default_when_absent() {
 }
 
 #[test]
+fn sanitize_thought_signatures_defaults_true_and_parses_false() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-sanitize");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(&path, r#"{"gateway": {"port": 1}}"#).unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert!(cfg.gateway.sanitize_thought_signatures);
+    fs::write(
+        &path,
+        r#"{"gateway": {"sanitize_thought_signatures": false}}"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert!(!cfg.gateway.sanitize_thought_signatures);
+}
+
+#[test]
 fn dashboard_live_content_defaults_by_host() {
     // Loopback hosts default to enabled; network hosts default to off.
     let dir = std::env::temp_dir().join("locaility-gateway-cfg-live-default");

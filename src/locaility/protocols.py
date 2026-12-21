@@ -44,6 +44,12 @@ def _flatten_text(content):
             if isinstance(block, str):
                 parts.append(block)
             elif isinstance(block, dict):
+                # Thinking and redacted_thinking blocks carry reasoning
+                # material the backend cannot serve; skip them instead of
+                # forwarding their text (issue #40, parity with the Rust
+                # protocol adapters).
+                if block.get("type") in ("thinking", "redacted_thinking"):
+                    continue
                 if isinstance(block.get("text"), str):
                     parts.append(block["text"])
                 elif isinstance(block.get("content"), str):
@@ -180,6 +186,11 @@ def responses_to_openai(body):
             if isinstance(item, str):
                 messages.append({"role": "user", "content": item})
             elif isinstance(item, dict):
+                # Reasoning items carry encrypted content the backend cannot
+                # verify; skip them rather than failing (issue #40, parity
+                # with the Rust protocol adapters).
+                if item.get("type") == "reasoning":
+                    continue
                 role = item.get("role") or "user"
                 messages.append({"role": role, "content": _flatten_text(item.get("content"))})
     out = {

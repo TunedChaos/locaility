@@ -16,7 +16,7 @@ use crate::state::AppState;
 
 /// POST /v1/responses handler.
 pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let req: Value = match serde_json::from_slice::<Value>(&body) {
+    let mut req: Value = match serde_json::from_slice::<Value>(&body) {
         Ok(req) if req.is_object() => req,
         _ => {
             return GatewayError::invalid_request("request body is not a JSON object")
@@ -26,6 +26,7 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
     let Some(requested_model) = protocols::requested_model(&req).map(str::to_string) else {
         return GatewayError::invalid_request("request body has no \"model\"").into_response();
     };
+    protocols::sanitize_request_if_enabled(&state, &mut req);
     let stream = crate::proxy::json_truthy(req.get("stream"));
     let chat_body = match translate_request(&req) {
         Ok(chat_body) => chat_body,
@@ -101,6 +102,9 @@ fn translate_input(input: Option<&Value>) -> Result<Vec<Value>, String> {
             None | Some("message") => out.extend(translate_message_item(item)?),
             Some("function_call") => out.push(translate_function_call(item)?),
             Some("function_call_output") => out.push(translate_function_call_output(item)?),
+            // Reasoning items carry encrypted content the backend cannot
+            // verify; skip them rather than failing (issue #40).
+            Some("reasoning") => {}
             Some(other) => return Err(format!("unsupported input item type \"{other}\"")),
         }
     }

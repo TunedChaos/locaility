@@ -35,17 +35,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from . import events as events_mod
     from . import events_http, live, node_discovery, node_health, protocols
-    from . import sched_nodes, secrets, selector
+    from . import sanitize, sched_nodes, secrets, selector
     from . import slots as slotmod
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
     import events as events_mod  # type: ignore
     import events_http, live, node_discovery, node_health, protocols  # type: ignore
-    import sched_nodes, secrets, selector  # type: ignore
+    import sanitize, sched_nodes, secrets, selector  # type: ignore
     import slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.41"
+VERSION = "0.6.42"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -59,6 +59,10 @@ GATEWAY_DEFAULTS = {
     "allow_insecure_lan": False,
     "forward_auth": False,
     "secret_guard": "redact",
+    # Issue #40: strip foreign provider reasoning/thought signature material
+    # from proxied request bodies before forwarding; false forwards unchanged.
+    # Mirrors gateway.sanitize_thought_signatures in gateway/src/config.rs.
+    "sanitize_thought_signatures": True,
     "idle_timeout_s": 900,
     "idle_check_interval_s": 30,
     # Task holds (issue #16): expiry windows and the fix-round cap, matching
@@ -1759,6 +1763,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
         body, redacted_count, blocked_kinds = secrets.guard_body(body, mode)
         if blocked_kinds:
             raise SecretDetected("request blocked: detected %s" % ", ".join(blocked_kinds))
+        # Issue #40: strip foreign provider reasoning/thought signature
+        # material before forwarding so backends never see opaque provider
+        # blobs (gateway.sanitize_thought_signatures, default true).
+        if self.server.cfg["gateway"].get("sanitize_thought_signatures", True):
+            body, stripped_count = sanitize.sanitize_request(body)
+            if stripped_count > 0:
+                raw = json.dumps(body).encode("utf-8")
         if redacted_count > 0:
             raw = json.dumps(body).encode("utf-8")
         model = body.get("model")
@@ -1982,6 +1993,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
         body, redacted_count, blocked_kinds = secrets.guard_body(body, mode)
         if blocked_kinds:
             raise SecretDetected("request blocked: detected %s" % ", ".join(blocked_kinds))
+        # Issue #40: sanitize the native body before protocol translation, so
+        # reasoning/signature material never reaches the backend (mirrors
+        # sanitize_request_if_enabled in the Rust protocol adapters).
+        if self.server.cfg["gateway"].get("sanitize_thought_signatures", True):
+            body, _ = sanitize.sanitize_request(body)
         model = body.get("model")
         if not isinstance(model, str) or not model:
             raise InvalidRequest('request body has no "model"')
@@ -2651,7 +2667,7 @@ class GatewayServer(ThreadingHTTPServer):
             self.cfg["models"].update(new["models"])
             for gkey in ("secret_guard", "idle_timeout_s", "idle_check_interval_s",
                          "node_health_interval_s", "node_health_timeout_s",
-                         "node_failure_threshold"):
+                         "node_failure_threshold", "sanitize_thought_signatures"):
                 if gkey in new.get("gateway", {}):
                     self.cfg["gateway"][gkey] = new["gateway"][gkey]
             for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard", "nodes", "discovery"):
