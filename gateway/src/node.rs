@@ -7,20 +7,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
 use axum::http::header::HeaderValue;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::config::{Config, ModelSpec, SlotConfig};
+use crate::config::Config;
 use crate::events::{EventBus, EventFields, NODE_DRAINING, NODE_READY};
 use crate::node_auth::{check_bearer_reason, parse_tokens};
+use crate::node_handlers::{down_all, hardware_info, health, load_slot, slots_info, unload_slot};
 use crate::node_transport::{self, ReplayCache};
-use crate::runtime::{self, NativeRuntime};
+use crate::runtime::NativeRuntime;
 
 const DEFAULT_PORT: u16 = 18770;
 const DEFAULT_TOKEN_ENV: &str = "LOCAILITY_NODE_TOKEN";
@@ -30,7 +30,7 @@ const NODE_ID_HEADER: &str = "x-locaility-node-id";
 /// the worker event pusher can forward the draining event to the coordinator.
 const DRAIN_FLUSH: Duration = Duration::from_millis(250);
 
-const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-insecure-lan]
+const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-insecure-lan] [--allow-plaintext]
 
 Options:
   --host HOST            bind host (default 127.0.0.1)
@@ -42,6 +42,7 @@ Options:
   --node-id ID           stable worker identity echoed to the coordinator (default: $LOCAILITY_NODE_ID)
   --coordinator-event-url URL  push lifecycle events to this coordinator URL (overrides config gateway.coordinator_event_url)
   --allow-insecure-lan   allow non-loopback bind without token
+  --allow-plaintext      allow plaintext http for --coordinator-event-url on non-loopback hosts
   --require-signed       reject requests without a valid HMAC signature
   --allow-unsigned       accept unsigned requests (conflicts with --require-signed)
   --signing-key-env VAR  env var holding HMAC signing key(s); comma-separated for rotation (default: token-env)
@@ -59,6 +60,9 @@ pub struct NodeArgs {
     pub node_id: Option<String>,
     pub coordinator_event_url: Option<String>,
     pub allow_insecure_lan: bool,
+    /// Allow plaintext http for the coordinator event URL on non-loopback
+    /// hosts. Request auth stays governed by `allow_insecure_lan` alone.
+    pub allow_plaintext: bool,
     pub require_signed: bool,
     pub allow_unsigned: bool,
     pub signing_key_env: Option<String>,
@@ -76,6 +80,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         node_id: None,
         coordinator_event_url: None,
         allow_insecure_lan: false,
+        allow_plaintext: false,
         require_signed: false,
         allow_unsigned: false,
         signing_key_env: None,
@@ -91,6 +96,10 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         }
         if key == "--allow-insecure-lan" {
             args.allow_insecure_lan = true;
+            continue;
+        }
+        if key == "--allow-plaintext" {
+            args.allow_plaintext = true;
             continue;
         }
         if key == "--require-signed" {
@@ -200,9 +209,9 @@ pub fn rewrite_advertise_url(url: &str, advertise_host: Option<&str>) -> String 
 
 #[derive(Clone)]
 pub(crate) struct NodeState {
-    rt: Arc<Mutex<NativeRuntime>>,
+    pub(crate) rt: Arc<Mutex<NativeRuntime>>,
     expected_token: Option<String>,
-    advertise_host: Option<String>,
+    pub(crate) advertise_host: Option<String>,
     node_id: Option<String>,
     /// Reject requests that carry no signature headers at all.
     require_signed: bool,
@@ -242,7 +251,7 @@ pub(crate) fn test_state(
     }
 }
 
-fn json_reply(status: StatusCode, body: Value) -> Response {
+pub(crate) fn json_reply(status: StatusCode, body: Value) -> Response {
     (
         status,
         [("content-type", "application/json")],
@@ -264,7 +273,7 @@ fn with_node_id(state: &NodeState, mut body: Value) -> Value {
 
 /// Standard JSON reply that also carries the worker identity: "node_id" in the
 /// body and an "X-Locaility-Node-Id" response header when set.
-fn reply(state: &NodeState, status: StatusCode, body: Value) -> Response {
+pub(crate) fn reply(state: &NodeState, status: StatusCode, body: Value) -> Response {
     let mut resp = json_reply(status, with_node_id(state, body));
     if let Some(id) = state.node_id.as_deref().filter(|s| !s.is_empty()) {
         if let Ok(val) = HeaderValue::from_str(id) {
@@ -291,7 +300,7 @@ pub(crate) fn unauthorized(state: &NodeState, headers: &HeaderMap, path: &str) -
 
 /// Maximum accepted request body size (matches the previous Bytes extractor
 /// default limit).
-const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
 /// Verify the HMAC signature on a coordinator request (issue #5). Returns
 /// Some(response) when the request must be rejected, None when it may proceed.
@@ -342,244 +351,6 @@ pub(crate) async fn signature_guard(
             ))
         }
     }
-}
-
-async fn health(State(state): State<NodeState>) -> Response {
-    let guard = state.rt.lock().await;
-    let slots = runtime::slots_or_default(&guard.cfg);
-    reply(
-        &state,
-        StatusCode::OK,
-        json!({"status": "ok", "runtime": guard.cfg.runtime, "slots": slots.len()}),
-    )
-}
-
-async fn hardware_info(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
-    let headers = req.headers();
-    if let Some(resp) = unauthorized(&state, headers, "/hardware") {
-        return resp;
-    }
-    if let Some(resp) = signature_guard(
-        &state,
-        req.method().as_str(),
-        req.uri(),
-        headers,
-        &[],
-        "/hardware",
-    )
-    .await
-    {
-        return resp;
-    }
-    let gpus = crate::hardware::detect_gpus_json();
-    let gpu_count = gpus.len();
-    reply(
-        &state,
-        StatusCode::OK,
-        json!({
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "cpu_count": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-            "gpus": gpus,
-            "gpu_count": gpu_count,
-        }),
-    )
-}
-
-async fn slots_info(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
-    let headers = req.headers();
-    if let Some(resp) = unauthorized(&state, headers, "/slots") {
-        return resp;
-    }
-    if let Some(resp) = signature_guard(
-        &state,
-        req.method().as_str(),
-        req.uri(),
-        headers,
-        &[],
-        "/slots",
-    )
-    .await
-    {
-        return resp;
-    }
-    let guard = state.rt.lock().await;
-    let assignments = guard.assignments().await;
-    let slots: Vec<Value> = runtime::slots_or_default(&guard.cfg)
-        .into_iter()
-        .map(
-            |s| json!({"name": s.name, "role": s.role, "memory_gib": s.memory_gib, "gpus": s.gpus}),
-        )
-        .collect();
-    reply(
-        &state,
-        StatusCode::OK,
-        json!({"slots": slots, "assignments": assignments}),
-    )
-}
-
-async fn load_slot(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
-    let (parts, body) = req.into_parts();
-    let headers = &parts.headers;
-    if let Some(resp) = unauthorized(&state, headers, "/load") {
-        return resp;
-    }
-    let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
-        Ok(b) => b,
-        Err(_) => {
-            return json_reply(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error": {"message": "request body too large", "code": "invalid_request"}}),
-            );
-        }
-    };
-    if let Some(resp) = signature_guard(
-        &state,
-        parts.method.as_str(),
-        &parts.uri,
-        headers,
-        &body_bytes,
-        "/load",
-    )
-    .await
-    {
-        return resp;
-    }
-    let Ok(payload) = serde_json::from_slice::<Value>(&body_bytes) else {
-        return json_reply(
-            StatusCode::BAD_REQUEST,
-            json!({"error": {"message": "invalid JSON", "code": "invalid_request"}}),
-        );
-    };
-    let Some(model) = payload
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_reply(
-            StatusCode::BAD_REQUEST,
-            json!({"error": {"message": "load requires 'model' and 'slot'", "code": "invalid_request"}}),
-        );
-    };
-    let Some(slot) = payload
-        .get("slot")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_reply(
-            StatusCode::BAD_REQUEST,
-            json!({"error": {"message": "load requires 'model' and 'slot'", "code": "invalid_request"}}),
-        );
-    };
-    let mut guard = state.rt.lock().await;
-    if let Some(slot_val) = payload.get("slot_spec").filter(|v| v.is_object()) {
-        if !guard.cfg.slots.iter().any(|s| s.name == slot) {
-            if let Ok(mut spec) = serde_json::from_value::<SlotConfig>(slot_val.clone()) {
-                spec.name = slot.to_string();
-                guard.cfg.slots.push(spec);
-            }
-        }
-    }
-    if let Some(model_val) = payload.get("model_spec").filter(|v| v.is_object()) {
-        if !guard.cfg.models.contains_key(model) {
-            if let Ok(mut spec) = serde_json::from_value::<ModelSpec>(model_val.clone()) {
-                spec.raw = model_val.clone();
-                guard.cfg.models.insert(model.to_string(), spec);
-            }
-        }
-    }
-    match guard.load_slot(model, slot, false).await {
-        Ok(target) => {
-            let url = rewrite_advertise_url(&target.url, state.advertise_host.as_deref());
-            let api_model = target.api_model.unwrap_or_else(|| model.to_string());
-            reply(
-                &state,
-                StatusCode::OK,
-                json!({"url": url, "api_model": api_model, "model": model, "slot": slot}),
-            )
-        }
-        Err(e) => json_reply(
-            StatusCode::BAD_GATEWAY,
-            json!({"error": {"message": e, "code": "backend_error"}}),
-        ),
-    }
-}
-
-async fn unload_slot(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
-    let (parts, body) = req.into_parts();
-    let headers = &parts.headers;
-    if let Some(resp) = unauthorized(&state, headers, "/unload") {
-        return resp;
-    }
-    let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
-        Ok(b) => b,
-        Err(_) => {
-            return json_reply(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error": {"message": "request body too large", "code": "invalid_request"}}),
-            );
-        }
-    };
-    if let Some(resp) = signature_guard(
-        &state,
-        parts.method.as_str(),
-        &parts.uri,
-        headers,
-        &body_bytes,
-        "/unload",
-    )
-    .await
-    {
-        return resp;
-    }
-    let payload: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
-    let model = payload.get("model").and_then(Value::as_str);
-    let slot = payload
-        .get("slot")
-        .and_then(Value::as_str)
-        .unwrap_or("slot1");
-    let guard = state.rt.lock().await;
-    match guard.unload_slot(model, slot).await {
-        Ok(()) => reply(&state, StatusCode::OK, json!({"ok": true})),
-        Err(e) => json_reply(
-            StatusCode::BAD_GATEWAY,
-            json!({"error": {"message": e, "code": "backend_error"}}),
-        ),
-    }
-}
-
-async fn down_all(State(state): State<NodeState>, req: Request<axum::body::Body>) -> Response {
-    // Verify against the ACTUAL body bytes (may be empty or "{}"): the Python
-    // coordinator sends "{}" here, so parity requires hashing what arrived.
-    let (parts, body) = req.into_parts();
-    let headers = &parts.headers;
-    if let Some(resp) = unauthorized(&state, headers, "/down") {
-        return resp;
-    }
-    let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
-        Ok(b) => b,
-        Err(_) => {
-            return json_reply(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error": {"message": "request body too large", "code": "invalid_request"}}),
-            );
-        }
-    };
-    if let Some(resp) = signature_guard(
-        &state,
-        parts.method.as_str(),
-        &parts.uri,
-        headers,
-        &body_bytes,
-        "/down",
-    )
-    .await
-    {
-        return resp;
-    }
-    let guard = state.rt.lock().await;
-    guard.down();
-    reply(&state, StatusCode::OK, json!({"ok": true}))
 }
 
 pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
@@ -658,7 +429,13 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         .coordinator_event_url
         .or_else(|| cfg.gateway.coordinator_event_url.clone());
     if let Some(url) = coordinator_url.as_deref() {
-        if let Err(e) = node_transport::validate_node_transport_url(url, args.allow_insecure_lan) {
+        // Plaintext http on a non-loopback coordinator needs an explicit opt-in
+        // (--allow-plaintext); request auth stays governed by
+        // --allow-insecure-lan alone.
+        if let Err(e) = node_transport::validate_node_transport_url(
+            url,
+            args.allow_plaintext || args.allow_insecure_lan,
+        ) {
             eprintln!("locaility-node: {e}");
             return 2;
         }
@@ -712,18 +489,25 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     );
     // Announce readiness on the bus (issue #34); the pusher forwards it when
     // a coordinator URL is configured.
+    let shutdown_node_id = node_id.clone();
     events.emit_fields(
         NODE_READY,
         EventFields::new().node(node_id),
         json!({"host": args.host, "port": args.port}),
     );
     // Graceful shutdown (issue #34): announce draining, give the event pusher
-    // a short flush window, then let the server drain open connections.
+    // a short flush window, then let the server drain open connections. Carry
+    // the worker identity so the coordinator knows which node is draining
+    // (matching NODE_READY and the Python node agent).
     let shutdown_events = Arc::clone(&events);
     if let Err(e) = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             crate::shutdown_signal().await;
-            shutdown_events.emit(NODE_DRAINING, json!({}));
+            shutdown_events.emit_fields(
+                NODE_DRAINING,
+                EventFields::new().node(shutdown_node_id),
+                json!({}),
+            );
             tokio::time::sleep(DRAIN_FLUSH).await;
         })
         .await

@@ -54,6 +54,7 @@ mod node;
 mod node_auth;
 mod node_discovery;
 mod node_failover;
+mod node_handlers;
 mod node_health;
 mod node_transport;
 mod node_view;

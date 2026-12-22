@@ -11,8 +11,10 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import redirect_stderr
 from email.message import Message
 from http.server import ThreadingHTTPServer
+from io import StringIO
 from pathlib import Path
 from typing import Optional
 
@@ -261,6 +263,45 @@ class UrlValidationTests(unittest.TestCase):
     def test_bad_scheme_and_missing_scheme_refused(self):
         self.assertIsNotNone(nt.validate_node_transport_url("ftp://host/load", False))
         self.assertIsNotNone(nt.validate_node_transport_url("gpu-a:18770/load", False))
+
+
+class NodeAgentCoordinatorUrlTests(unittest.TestCase):
+    """The worker's --coordinator-event-url transport check: plaintext http on
+    a non-loopback coordinator needs --allow-plaintext (or --allow-insecure-
+    lan), mirroring the Rust node agent's wiring. TEST-NET addresses only."""
+
+    URL = "http://192.0.2.60:18770/events/intake"  # TEST-NET-2, never routable
+
+    def test_plaintext_coordinator_refused_without_opt_in(self):
+        reason = nt.validate_node_transport_url(self.URL, False)
+        self.assertIsNotNone(reason)
+        self.assertIn("plaintext http", reason)
+
+    def test_opt_in_wiring_accepts_with_allow_plaintext(self):
+        args = node_agent.build_parser().parse_args(
+            ["--coordinator-event-url", self.URL, "--allow-plaintext"])
+        self.assertTrue(args.allow_plaintext)
+        self.assertIsNone(nt.validate_node_transport_url(
+            args.coordinator_event_url,
+            allow_plaintext=args.allow_plaintext or args.allow_insecure_lan,
+        ))
+
+    def test_opt_in_wiring_refuses_without_either_flag(self):
+        args = node_agent.build_parser().parse_args(
+            ["--coordinator-event-url", self.URL])
+        self.assertIsNotNone(nt.validate_node_transport_url(
+            args.coordinator_event_url,
+            allow_plaintext=args.allow_plaintext or args.allow_insecure_lan,
+        ))
+
+    def test_main_exits_2_with_stderr_message(self):
+        # Loopback host so auth passes; the coordinator URL is the refusal.
+        # main() must fail before binding anything.
+        err = StringIO()
+        with redirect_stderr(err):
+            code = node_agent.main(["--coordinator-event-url", self.URL])
+        self.assertEqual(code, 2)
+        self.assertIn("plaintext http", err.getvalue())
 
 
 class RequireSignedDefaultsTests(unittest.TestCase):

@@ -25,6 +25,7 @@ from .node_transport import (
     default_require_signed,
     has_any_signature_header,
     now_unix_s,
+    validate_node_transport_url,
     verify_request_signature,
 )
 
@@ -413,6 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--token-env", default=DEFAULT_TOKEN_ENV, help="env var holding bearer token(s); comma-separated for rotation")
     ap.add_argument("--node-id", help="stable worker identity echoed to the coordinator (default: $%s)" % NODE_ID_ENV)
     ap.add_argument("--allow-insecure-lan", action="store_true", help="allow non-loopback bind without token")
+    ap.add_argument("--allow-plaintext", action="store_true", help="allow plaintext http for --coordinator-event-url on non-loopback hosts")
     ap.add_argument("--require-signed", action="store_true", help="reject requests without a valid HMAC signature")
     ap.add_argument("--allow-unsigned", action="store_true", help="accept unsigned requests (conflicts with --require-signed)")
     ap.add_argument("--signing-key-env", help="env var holding HMAC signing key(s); comma-separated for rotation (default: token-env)")
@@ -438,6 +440,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     except ValueError as exc:
         print("locaility-node: %s" % exc, file=sys.stderr)
         return 2
+    # Coordinator event URL transport check (issue #34): plaintext http on a
+    # non-loopback coordinator needs an explicit opt-in (--allow-plaintext);
+    # request auth stays governed by --allow-insecure-lan alone.
+    coordinator_url = (args.coordinator_event_url or "").strip()
+    if coordinator_url:
+        reason = validate_node_transport_url(
+            coordinator_url,
+            allow_plaintext=args.allow_plaintext or args.allow_insecure_lan,
+        )
+        if reason:
+            print("locaility-node: %s" % reason, file=sys.stderr)
+            return 2
     # Signing keys (issue #5): --signing-key-env when set and non-empty, else
     # the bearer token env. Comma-separated values support zero-downtime
     # rotation; any key may have signed a given request.
@@ -471,7 +485,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     # node/slot/task events to the coordinator's /admin/nodes/events.
     server.events = events_mod.EventBus()  # type: ignore[attr-defined]
     pusher = None
-    coordinator_url = (args.coordinator_event_url or "").strip()
     if coordinator_url:
         pusher = events_mod.WorkerEventPusher(
             server.events, coordinator_url, node_id or "",

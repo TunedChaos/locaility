@@ -22,6 +22,7 @@ use crate::events::{
 };
 use crate::events_http::{wait_replay_or_live, wait_response};
 use crate::node;
+use crate::node_transport;
 use crate::scheduler::{Scheduler, SlotState};
 use crate::state::AppState;
 
@@ -502,6 +503,51 @@ fn node_parse_args_reads_coordinator_event_url() {
     assert!(args.coordinator_event_url.is_none());
     // Unknown flags are rejected.
     assert!(node::parse_args(argv(&["--nope"]).into_iter()).is_err());
+}
+
+#[test]
+fn node_parse_args_reads_allow_plaintext() {
+    // Default: off, independently of the auth opt-out.
+    let args = node::parse_args(argv(&["--node-id", "gpu-a"]).into_iter()).expect("parse");
+    assert!(!args.allow_plaintext);
+    assert!(!args.allow_insecure_lan);
+    // The flag flips only allow_plaintext; request auth stays governed by
+    // --allow-insecure-lan alone.
+    let args = node::parse_args(argv(&["--allow-plaintext"]).into_iter()).expect("parse");
+    assert!(args.allow_plaintext);
+    assert!(!args.allow_insecure_lan);
+    // The two flags combine without interfering.
+    let args = node::parse_args(argv(&["--allow-plaintext", "--allow-insecure-lan"]).into_iter())
+        .expect("parse");
+    assert!(args.allow_plaintext);
+    assert!(args.allow_insecure_lan);
+}
+
+#[test]
+fn node_coordinator_url_plaintext_opt_in_wiring() {
+    // The wiring used in run(): plaintext http on a non-loopback coordinator
+    // URL is refused unless --allow-plaintext (or the auth opt-out) is set.
+    let url = "http://192.0.2.50:18770/events/intake";
+    let args =
+        node::parse_args(argv(&["--coordinator-event-url", url]).into_iter()).expect("parse");
+    let allow = args.allow_plaintext || args.allow_insecure_lan;
+    assert!(node_transport::validate_node_transport_url(url, allow).is_err());
+    let args =
+        node::parse_args(argv(&["--coordinator-event-url", url, "--allow-plaintext"]).into_iter())
+            .expect("parse");
+    let allow = args.allow_plaintext || args.allow_insecure_lan;
+    assert!(node_transport::validate_node_transport_url(url, allow).is_ok());
+    // Loopback and https never need the opt-in.
+    assert!(node_transport::validate_node_transport_url(
+        "http://127.0.0.1:18770/events/intake",
+        false
+    )
+    .is_ok());
+    assert!(node_transport::validate_node_transport_url(
+        "https://coord.example.test/events/intake",
+        false
+    )
+    .is_ok());
 }
 
 #[test]

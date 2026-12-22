@@ -130,6 +130,9 @@ Workers forward events to the coordinator so one place sees the whole pool:
 `slot.*` and `task.*` events plus `node.ready` and `node.draining`. Enable
 with the node agent flag `--coordinator-event-url` or the config keys
 `gateway.coordinator_event_url` and `gateway.coordinator_signing_key_env`.
+The coordinator URL must use https, or plaintext http on a loopback host; to
+push plaintext http to a non-loopback coordinator pass `--allow-plaintext`
+(the worker refuses to start without it, exit code 2).
 The coordinator receives them at `POST /admin/nodes/events` and re-emits them
 locally, so `llm-use wait` on the coordinator sees worker events too.
 

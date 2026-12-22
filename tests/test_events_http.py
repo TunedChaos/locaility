@@ -392,6 +392,21 @@ class NodeAgentCLITests(unittest.TestCase):
         args = node_agent.build_parser().parse_args([])
         self.assertEqual(args.coordinator_event_url, "")
 
+    def test_allow_plaintext_flag(self):
+        # Default: off, independently of the auth opt-out.
+        args = node_agent.build_parser().parse_args([])
+        self.assertFalse(args.allow_plaintext)
+        self.assertFalse(args.allow_insecure_lan)
+        # The flag flips only allow_plaintext.
+        args = node_agent.build_parser().parse_args(["--allow-plaintext"])
+        self.assertTrue(args.allow_plaintext)
+        self.assertFalse(args.allow_insecure_lan)
+        # The two flags combine without interfering.
+        args = node_agent.build_parser().parse_args(
+            ["--allow-plaintext", "--allow-insecure-lan"])
+        self.assertTrue(args.allow_plaintext)
+        self.assertTrue(args.allow_insecure_lan)
+
 
 if __name__ == "__main__":
     unittest.main()

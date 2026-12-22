@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -34,6 +35,35 @@ extern "C" {
 const SIGTERM: i32 = 15;
 #[cfg(unix)]
 const SIGKILL: i32 = 9;
+
+/// Process-global registry of spawned backend children. `std::mem::forget`
+/// drops the only owner that could `wait()` on a child, so a stopped backend
+/// lingers as a `<defunct>` zombie that `kill(pid, 0)` still reports as alive,
+/// making `stop_pid()` wait out its full 60s+10s timeout. Tracking every
+/// spawned child lets `reap_children()` collect exited ones so `stop_pid()`
+/// and `proc_running()` see them gone immediately.
+static SPAWNED_CHILDREN: OnceLock<Mutex<Vec<Child>>> = OnceLock::new();
+
+fn spawned_children() -> &'static Mutex<Vec<Child>> {
+    SPAWNED_CHILDREN.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Reap every tracked child that has already exited so it does not linger as
+/// a zombie. Exited children are dropped from the registry; live ones are kept.
+fn reap_children() {
+    let mut children = spawned_children().lock().unwrap_or_else(|e| e.into_inner());
+    children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+}
+
+/// Track a freshly spawned backend child so it can be reaped later instead of
+/// being forgotten (which would leave a zombie behind).
+fn track_child(child: Child) {
+    reap_children();
+    spawned_children()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(child);
+}
 
 #[derive(Debug, Clone)]
 pub struct RuntimeTarget {
@@ -88,6 +118,10 @@ pub fn pid_alive(pid: i64) -> bool {
     if pid <= 0 {
         return false;
     }
+    // Reap exited tracked children first: on Unix a zombie still answers
+    // kill(pid, 0), so without reaping, stop_pid() would wait out its full
+    // timeout for a process that is already gone.
+    reap_children();
     #[cfg(unix)]
     {
         unsafe { kill(pid as i32, 0) == 0 }
@@ -274,7 +308,7 @@ impl NativeRuntime {
                 http_client::get_json(&health_url, &[], 3.0).await,
                 Ok((200..=299, _))
             ) {
-                std::mem::forget(child);
+                track_child(child);
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -664,5 +698,34 @@ mod tests {
     fn blank_output_is_not_alive() {
         assert!(!parse_tasklist_csv_alive("", 1234));
         assert!(!parse_tasklist_csv_alive("\r\n", 1234));
+    }
+
+    /// A tracked child must be reaped when stopped: without tracking, the
+    /// zombie keeps answering kill(pid, 0) and stop_pid() waits out its full
+    /// 60s+10s timeout before giving up.
+    #[cfg(unix)]
+    #[test]
+    fn stop_pid_reaps_tracked_child_quickly() {
+        use super::{pid_alive, stop_pid, track_child};
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep 30");
+        let pid = child.id() as i64;
+        track_child(child);
+        let start = Instant::now();
+        stop_pid(pid);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "stop_pid took {elapsed:?}; zombie child was not reaped"
+        );
+        assert!(!pid_alive(pid), "child still reported alive after stop_pid");
     }
 }
