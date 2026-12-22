@@ -8,9 +8,10 @@ Every dashboard card and group has a Collapse/Expand toggle in its header; colla
 
 Cards can be arranged freely into custom collapsible groups:
 
-- **Create a group**: enter an optional name in the toolbar above the grid and click **+ New group** (or press Enter).
+- **Create a group**: enter an optional name in the toolbar above the grid and click **+ New group** (or press Enter). An unnamed group starts in inline rename mode with a "Group N" title. A dashed **Drop cards here** zone also appears inside every empty group; drag a card into it to fill the group. At the bottom of the grid a dashed placeholder reads "Drop a card here to create a new group"; dropping a card on it creates a new group already holding that card. The placeholder is never saved and never accepts group drops.
 - **Rename or delete a group**: click **Rename** in any group header for inline editing (Enter or blur saves, Escape cancels), or click **Delete** to remove the group and return its member cards cleanly to the main grid.
-- **Move cards between groups**: drag any card by its header handle (`drag-handle`) onto another card, onto a group body or header, or onto the main grid background to ungroup it. Each card header also provides a **Move** dropdown (`Ungrouped` or any group) for keyboard and touch accessibility. Groups themselves drag to reorder at the top level and never nest inside other groups.
+- **Move cards and groups**: the entire card header and group header are the drag surface (the grip is a visual cue only). Drag onto another card to reorder, onto a group body or header to group, or onto the main grid background to ungroup. Interactive children (buttons, inputs, selects, links, editable text) never start a drag, so Collapse, Rename, and Discover keep working. Groups reorder at the top level and never nest inside other groups.
+- **Keyboard moves**: focus a card's grip handle and press Arrow Up/Down/Left/Right to reorder within its group. Shift+ArrowDown moves the card into the next group (wrapping to the first), Shift+ArrowUp moves it into the previous group or ungroups it from the first. Group handles reorder groups with the plain arrows only.
 - **Persistence and reset**: group definitions, titles, card memberships, and top-level ordering persist in `localStorage` (`locaility.dashboard.groups`). Clicking **Reset layout** clears saved order, custom groups, and collapsed states, restoring the default History group (`Local vs cloud share`, `Effort`, `Queue and load`) and expanding every section.
 - **History time range bar**: the time range picker sits in the top toolbar outside the History group so charts remain controllable even if cards are moved out of the History group or the group is renamed or deleted.
 
@@ -110,7 +111,9 @@ verifies every interactive control on `/dashboard`:
   visible range guard.
 - Energy range toggles, Nodes `Discover` action, Usage Monitor forensics
   (`.mon-event` and `.mon-latest`), Live card controls (`.live-expand` and
-  `.live-jump`), card groups (create, inline rename, drag-and-drop, keyboard
+  `.live-jump`), card groups (create, inline rename, whole-header drag into
+  groups and ungrouping onto the grid, the new-group drop placeholder, the
+  interactive-child drag guard, Shift+Arrow keyboard group moves, plain-arrow
   reorder, delete), `Reset layout`, and admin token login/logout.
 - Zero `console.error`, zero uncaught `pageerror`, zero HTTP 5xx, and zero
   horizontal overflow at desktop and narrow viewports.

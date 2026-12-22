@@ -50,7 +50,14 @@ const PAGE: &str = r##"<!doctype html>
   .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8b949e; margin: 0 0 12px; }
   /* Collapsible sections (issue #17): every card/section has a header with a
      toggle button; a .collapsed element hides its .card-body. */
-  .card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  /* Issue #49: the whole card header is the drag surface, not just the grip. */
+  .card-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
+    cursor: grab;
+  }
+  .card-head:active { cursor: grabbing; }
+  .card-head button:not(.drag-handle), .group-head button:not(.drag-handle) { cursor: pointer; }
+  .group-head input { cursor: text; }
   .card-head h2 { margin: 0; }
   [data-section-id].collapsed > .card-head, [data-section-id].collapsed > .gbar { margin-bottom: 0; }
   /* Issue #42: collapsed or hidden bodies stay hidden no matter what display
@@ -174,11 +181,14 @@ const PAGE: &str = r##"<!doctype html>
   .dash > .dash-full { grid-column: 1 / -1; }
   .dash > .graphs { margin-top: 0; }
   @media (max-width: 1100px) { .dash { grid-template-columns: minmax(0, 1fr); } }
+  /* Issue #49: the grip stays as a visual cue and the keyboard handle; the
+     surrounding header carries the drag. */
   .drag-handle {
     cursor: grab; background: transparent; border: 1px solid transparent; color: #8b949e;
     padding: 2px 6px; font-size: 14px; line-height: 1; border-radius: 4px;
   }
   .drag-handle:hover, .drag-handle:focus-visible { background: #21262d; border-color: #30363d; color: #e6edf3; }
+  .drag-handle:active { cursor: grabbing; }
   .dragging { opacity: .45; }
   .drop-target { outline: 2px dashed #58a6ff; outline-offset: 2px; }
   /* Issue #42: compact toolbar above the grid with the history range picker
@@ -200,7 +210,8 @@ const PAGE: &str = r##"<!doctype html>
     min-width: 0; background: #11161d; border: 1px solid #30363d;
     border-radius: 8px; padding: 14px;
   }
-  .gbar.group-head { margin-bottom: 12px; }
+  .gbar.group-head { margin-bottom: 12px; cursor: grab; }
+  .gbar.group-head:active { cursor: grabbing; }
   .group-title {
     font-size: 13px; text-transform: uppercase; letter-spacing: .05em;
     color: #8b949e; margin: 0;
@@ -218,14 +229,22 @@ const PAGE: &str = r##"<!doctype html>
   .group-body.charts { grid-template-columns: minmax(0, 1fr); }
   .group-body > .card.wide, .group-body > .dash-full { grid-column: 1 / -1; }
   .group-body.drop-target { outline-offset: -2px; }
-  .group-empty { padding: 18px 4px; font-size: 13px; }
-  /* Compact move-to-group select in every regular card header. */
-  .card-group-select {
-    background: #0d1117; border: 1px solid #30363d; color: #8b949e;
-    border-radius: 6px; padding: 2px 4px; font: inherit; font-size: 12px;
-    max-width: 140px;
+  /* Issue #49: an empty group is a prominent dashed drop-zone card; it lights
+     up while a card is dragged over the group. */
+  .group-empty {
+    border: 1px dashed #30363d; border-radius: 8px; padding: 24px 12px;
+    text-align: center; font-size: 13px;
   }
-  .card-group-select:hover { border-color: #388bfd; color: #e6edf3; }
+  .group-body.drop-target .group-empty {
+    border-color: #58a6ff; color: #e6edf3; background: #161b22;
+  }
+  /* Issue #49: dashed placeholder at the end of the grid. Dropping a card on
+     it creates a new group containing that card. Never persisted. */
+  #new-group-drop {
+    grid-column: 1 / -1; border: 1px dashed #30363d; border-radius: 8px;
+    padding: 18px; text-align: center; font-size: 13px;
+  }
+  #new-group-drop.drop-target { border-color: #58a6ff; color: #e6edf3; background: #161b22; }
   /* Live panes: each pane is one header bar plus one scrollable body. */
   .live-pane { position: relative; display: flex; flex-direction: column; min-width: 0; }
   .live-pane-head {
@@ -411,6 +430,7 @@ const PAGE: &str = r##"<!doctype html>
   </div>
 </section>
 
+  <div id="new-group-drop" class="muted">Drop a card here to create a new group</div>
 </div>
 <footer>live updates over WebSocket (/dashboard/ws), falling back to polling every 2s</footer>
 
@@ -1591,6 +1611,10 @@ function applyOrder(container, order) {
   const ids = order.filter(id => map.has(id));
   for (const id of map.keys()) if (!ids.includes(id)) ids.push(id);
   for (const id of ids) container.appendChild(map.get(id));
+  // Issue #49: the new-group drop placeholder has no section id, so keep it
+  // pinned as the last child after any reorder.
+  const tail = container.querySelector(":scope > #new-group-drop");
+  if (tail) container.appendChild(tail);
 }
 
 function findCard(id) { return dash.querySelector('[data-section-id="' + id + '"]'); }
@@ -1633,8 +1657,8 @@ function saveGroups() {
   const hb = groupBody("history");
   if (hb) saveOrder(CHART_ORDER_KEY, hb);
 }
-// Any layout mutation funnels through persist(): save, refresh counts and
-// selects, then redraw charts at their new widths.
+// Any layout mutation funnels through persist(): save, refresh counts, then
+// redraw charts at their new widths.
 function persist() {
   saveGroups();
   refreshGroupUi();
@@ -1664,6 +1688,46 @@ function moveItem(el, dir) {
   persist();
 }
 
+// Issue #49: Shift+Arrow moves a card across groups from the keyboard.
+// Shift+ArrowDown moves into the next group (wrapping to the first); a
+// top-level card enters the next group after its position. Shift+ArrowUp
+// moves into the previous group; out of the first group it ungroups the card
+// onto #dash at the group's position.
+function groupEls() {
+  return [...dash.children].filter(isGroupEl)
+    .map(el => groups.get(el.dataset.groupId))
+    .filter(Boolean);
+}
+
+function moveCardGroup(card, dir) {
+  const gs = groupEls();
+  if (!gs.length) return;
+  const cur = groupOf(card);
+  let target = null;
+  let ungroup = false;
+  if (dir > 0) {
+    if (cur) {
+      const i = gs.findIndex(g => g.id === cur);
+      target = gs[(i + 1) % gs.length];
+    } else {
+      const kids = [...dash.children];
+      const ci = kids.indexOf(card);
+      const gi = gs.findIndex(g => kids.indexOf(g.el) > ci);
+      target = gs[gi < 0 ? 0 : gi];
+    }
+  } else if (cur) {
+    const i = gs.findIndex(g => g.id === cur);
+    if (i > 0) target = gs[i - 1];
+    else ungroup = true;
+  }
+  if (ungroup) dash.insertBefore(card, gs[0].el);
+  else if (target) target.body.appendChild(card);
+  else return;
+  const h = card.querySelector(":scope > .card-head .drag-handle, :scope > .gbar .drag-handle");
+  if (h) h.focus();
+  persist();
+}
+
 function refreshGroupUi() {
   for (const g of groups.values()) {
     const n = [...g.body.children].filter(el => el.classList && el.classList.contains("card")).length;
@@ -1671,49 +1735,48 @@ function refreshGroupUi() {
     g.countEl.classList.toggle("empty", n === 0);
     g.emptyEl.hidden = n > 0;
   }
-  syncSelects();
+  const tail = dash.querySelector(":scope > #new-group-drop");
+  if (tail && dash.lastChild !== tail) dash.appendChild(tail);
 }
 
-// Keep every card's move-to-group select in sync with the current model:
-// options mirror current groups (adding new ones, dropping deleted ones,
-// updating renamed titles) and the value matches the card's actual group.
-function syncSelects() {
-  const opts = [{ v: "", t: "Ungrouped" }];
-  for (const [gid, g] of groups.entries()) {
-    opts.push({ v: gid, t: g.titleEl.textContent.trim() || "Group" });
-  }
-  for (const sel of dash.querySelectorAll(".card-group-select")) {
-    const card = findCard(sel.dataset.cardId);
-    if (!card) continue;
-    sel.innerHTML = "";
-    for (const o of opts) {
-      const op = document.createElement("option");
-      op.value = o.v;
-      op.textContent = o.t;
-      sel.appendChild(op);
-    }
-    sel.value = groupOf(card);
-  }
+// Issue #49: the whole card/group header is the drag surface. Interactive
+// children (buttons other than the grip, inputs, selects, links, editable
+// text) never start a drag, so Collapse, Rename, Discover, and the rename
+// input keep working while dragging from the grip or header always works.
+const DRAG_BLOCK_SELECTOR = "button, input, select, textarea, a, [contenteditable]";
+
+function isDragBlocked(target) {
+  if (!target || !target.closest) return false;
+  if (target.closest(".drag-handle")) return false;
+  return Boolean(target.closest(DRAG_BLOCK_SELECTOR));
 }
 
-function makeGroupSelect(id) {
-  const sel = document.createElement("select");
-  sel.className = "card-group-select";
-  sel.dataset.cardId = id;
-  sel.setAttribute("aria-label", "Move " + id + " to group");
-  sel.addEventListener("change", () => {
-    const c = findCard(sel.dataset.cardId);
-    if (!c) return;
-    const gid = sel.value;
-    if (gid && groups.has(gid)) groups.get(gid).body.appendChild(c);
-    else dash.appendChild(c);
-    persist();
+function bindHeaderDrag(header, node, id) {
+  header.draggable = true;
+  header.addEventListener("pointerdown", (ev) => {
+    header.draggable = !isDragBlocked(ev.target);
   });
-  return sel;
+  header.addEventListener("pointerup", () => { header.draggable = true; });
+  header.addEventListener("pointercancel", () => { header.draggable = true; });
+  header.addEventListener("dragstart", (ev) => {
+    if (isDragBlocked(ev.target)) { ev.preventDefault(); return; }
+    if (dragEl && dragEl !== node) dragEl.classList.remove("dragging");
+    dragEl = node;
+    node.classList.add("dragging");
+    ev.dataTransfer.effectAllowed = "move";
+    try { ev.dataTransfer.setData("text/plain", id); } catch (e) {}
+    if (ev.dataTransfer.setDragImage) ev.dataTransfer.setDragImage(node, 20, 20);
+  });
+  header.addEventListener("dragend", () => {
+    header.draggable = true;
+    node.classList.remove("dragging");
+    clearDropTargets();
+    dragEl = null;
+  });
 }
 
 // ---- Groups (issue #42): generic collapsible card groups ----
-// A group is a top-level #dash item: a header bar (drag handle, title, card
+// A group is a top-level #dash item: a header bar (grip, title, card
 // count, rename, delete, collapse) plus a .group-body grid holding its member
 // cards. Groups are created, renamed, deleted, and reordered like any card.
 function nextGroupId() {
@@ -1731,9 +1794,8 @@ function registerGroupElement(sec) {
     handle = document.createElement("button");
     handle.type = "button";
     handle.className = "drag-handle";
-    handle.draggable = true;
-    handle.title = "Drag to move, or use arrow up and arrow down";
-    handle.setAttribute("aria-label", "Move " + id + " group");
+    handle.title = "Drag the header to move this group, or use arrow up and arrow down";
+    handle.setAttribute("aria-label", "Move " + id + " group. Arrow keys reorder; groups never nest.");
     handle.textContent = "\u2630";
     bar.insertBefore(handle, bar.firstChild);
   }
@@ -1746,11 +1808,12 @@ function registerGroupElement(sec) {
   if (!emptyEl) {
     emptyEl = document.createElement("div");
     emptyEl.className = "group-empty muted";
-    emptyEl.textContent = "Drop cards here or move a card into this group.";
+    emptyEl.textContent = "Drop cards here";
     body.appendChild(emptyEl);
   }
   const g = { id: id, el: sec, body: body, titleEl: titleEl, countEl: countEl, emptyEl: emptyEl };
   groups.set(id, g);
+  bindHeaderDrag(bar, sec, id);
   bindGroupHandle(g);
   bindGroupDrop(g);
   if (renameBtn) {
@@ -1774,9 +1837,8 @@ function buildGroup(id, title, opts) {
   const handle = document.createElement("button");
   handle.type = "button";
   handle.className = "drag-handle";
-  handle.draggable = true;
-  handle.title = "Drag to move, or use arrow up and arrow down";
-  handle.setAttribute("aria-label", "Move " + id + " group");
+  handle.title = "Drag the header to move this group, or use arrow up and arrow down";
+  handle.setAttribute("aria-label", "Move " + id + " group. Arrow keys reorder; groups never nest.");
   handle.textContent = "\u2630";
   const titleEl = document.createElement("h2");
   titleEl.className = "group-title";
@@ -1807,7 +1869,7 @@ function buildGroup(id, title, opts) {
   collapseBtn.setAttribute("aria-controls", body.id);
   const emptyEl = document.createElement("div");
   emptyEl.className = "group-empty muted";
-  emptyEl.textContent = "Drop cards here or move a card into this group.";
+  emptyEl.textContent = "Drop cards here";
   body.appendChild(emptyEl);
   sec.append(bar, body);
   if (opts.before && opts.before.parentElement === dash) dash.insertBefore(sec, opts.before);
@@ -1815,24 +1877,15 @@ function buildGroup(id, title, opts) {
   return registerGroupElement(sec);
 }
 
+// Keyboard: grip handles move the element. ArrowUp/ArrowDown reorder within
+// the current container; Shift+ArrowDown/Shift+ArrowUp move a card into the
+// next/previous group. Groups never nest, so the group handle uses plain
+// arrows only; dragging happens on the whole header (bindHeaderDrag).
 function bindGroupHandle(g) {
   const handle = g.el.querySelector(":scope > .gbar .drag-handle");
   handle.addEventListener("keydown", (ev) => {
     if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") { ev.preventDefault(); moveItem(g.el, -1); }
     if (ev.key === "ArrowDown" || ev.key === "ArrowRight") { ev.preventDefault(); moveItem(g.el, 1); }
-  });
-  handle.addEventListener("dragstart", (ev) => {
-    if (dragEl && dragEl !== g.el) dragEl.classList.remove("dragging");
-    dragEl = g.el;
-    g.el.classList.add("dragging");
-    ev.dataTransfer.effectAllowed = "move";
-    try { ev.dataTransfer.setData("text/plain", g.id); } catch (e) {}
-    if (ev.dataTransfer.setDragImage) ev.dataTransfer.setDragImage(g.el, 20, 20);
-  });
-  handle.addEventListener("dragend", () => {
-    g.el.classList.remove("dragging");
-    clearDropTargets();
-    dragEl = null;
   });
 }
 
@@ -1941,35 +1994,23 @@ function bindCardControls(card) {
     const handle = document.createElement("button");
     handle.type = "button";
     handle.className = "drag-handle";
-    handle.draggable = true;
-    handle.title = "Drag to move, or use arrow up and arrow down";
-    handle.setAttribute("aria-label", "Move " + id + " card");
+    handle.title = "Drag the header to move this card, or use arrow up and arrow down (Shift adds arrows to move between groups)";
+    handle.setAttribute("aria-label", "Move " + id + " card. Arrow keys reorder within the group, Shift plus arrow down or up moves the card to the next or previous group.");
     handle.textContent = "\u2630";
     head.insertBefore(handle, head.firstChild);
     handle.addEventListener("keydown", (ev) => {
+      if (ev.shiftKey && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+        ev.preventDefault();
+        moveCardGroup(card, ev.key === "ArrowDown" ? 1 : -1);
+        return;
+      }
       if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") { ev.preventDefault(); moveItem(card, -1); }
       if (ev.key === "ArrowDown" || ev.key === "ArrowRight") { ev.preventDefault(); moveItem(card, 1); }
     });
-    handle.addEventListener("dragstart", (ev) => {
-      if (dragEl && dragEl !== card) dragEl.classList.remove("dragging");
-      dragEl = card;
-      card.classList.add("dragging");
-      ev.dataTransfer.effectAllowed = "move";
-      try { ev.dataTransfer.setData("text/plain", id); } catch (e) {}
-      if (ev.dataTransfer.setDragImage) ev.dataTransfer.setDragImage(card, 20, 20);
-    });
-    handle.addEventListener("dragend", () => {
-      card.classList.remove("dragging");
-      clearDropTargets();
-      dragEl = null;
-    });
   }
-  if (!head.querySelector(".card-group-select")) {
-    const sel = makeGroupSelect(id);
-    const collapseBtn = head.querySelector(":scope > .collapse");
-    if (collapseBtn) head.insertBefore(sel, collapseBtn);
-    else head.appendChild(sel);
-  }
+  // Issue #49: the whole header is the drag surface; the grip stays as the
+  // visual cue and the keyboard handle.
+  bindHeaderDrag(head, card, id);
   card.addEventListener("dragover", (ev) => {
     if (!dragEl || dragEl === card) return;
     if (isGroupEl(dragEl) && card.parentElement !== dash) return;
@@ -2041,8 +2082,41 @@ function createNewGroup() {
   const raw = input ? input.value.trim() : "";
   const title = raw || ("Group " + (groups.size + 1));
   if (input) input.value = "";
-  buildGroup(nextGroupId(), title, {});
+  // Keep the new-group placeholder pinned last in #dash.
+  const g = buildGroup(nextGroupId(), title, { before: $("new-group-drop") });
+  // Issue #49: a group made without a name starts in inline rename mode so
+  // the user can type its name right away; an empty group shows the dashed
+  // "Drop cards here" drop-zone card.
+  if (g && !raw) startRename(g);
   persist();
+}
+
+// Issue #49: the dashed placeholder at the end of #dash. Dropping a card on
+// it creates a new group containing that card. Groups are never accepted
+// (groups do not nest) and the placeholder is never persisted.
+function bindNewGroupDrop() {
+  const ph = $("new-group-drop");
+  if (!ph) return;
+  ph.addEventListener("dragover", (ev) => {
+    if (!dragEl || isGroupEl(dragEl)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = "move";
+    ph.classList.add("drop-target");
+  });
+  ph.addEventListener("dragleave", () => ph.classList.remove("drop-target"));
+  ph.addEventListener("drop", (ev) => {
+    ph.classList.remove("drop-target");
+    if (!dragEl || isGroupEl(dragEl)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const card = dragEl;
+    dragEl = null;
+    const g = buildGroup(nextGroupId(), "Group " + (groups.size + 1), { before: ph });
+    g.body.appendChild(card);
+    startRename(g);
+    persist();
+  });
 }
 
 function resetLayout() {
@@ -2090,9 +2164,13 @@ function initLayout() {
     if (!dragEl || isGroupEl(dragEl)) return;
     if (ev.target !== dash) return;
     ev.preventDefault();
-    dash.appendChild(dragEl);
+    // Keep the new-group placeholder pinned as the last child of #dash.
+    const tail = dash.querySelector(":scope > #new-group-drop");
+    if (tail) dash.insertBefore(dragEl, tail);
+    else dash.appendChild(dragEl);
     persist();
   });
+  bindNewGroupDrop();
   const addBtn = $("add-group");
   const nameInput = $("new-group-name");
   if (addBtn) addBtn.addEventListener("click", createNewGroup);
@@ -2466,8 +2544,23 @@ mod tests {
         assert!(html.contains("class=\"card-group"));
         assert!(html.contains("group-rename"));
         assert!(html.contains("group-delete"));
-        assert!(html.contains("card-group-select"));
         assert!(html.contains("data-drop-group"));
         assert!(html.contains(":scope > .card-head .collapse, :scope > .gbar .collapse"));
+
+        // Issue #49: the per-card group dropdown is gone entirely.
+        assert!(!html.contains("card-group-select"));
+        // Issue #49: empty groups render a dashed "Drop cards here" zone and
+        // the grid ends with a new-group drop placeholder.
+        assert!(html.contains("id=\"new-group-drop\""));
+        assert!(html.contains("Drop a card here to create a new group"));
+        assert!(html.contains("Drop cards here"));
+        assert!(html.contains("border: 1px dashed #30363d"));
+        // Issue #49: full headers are the drag surface with an interactive
+        // child guard; keyboard moves cover groups via Shift+arrows.
+        assert!(html.contains("function bindHeaderDrag(header, node, id)"));
+        assert!(html.contains("DRAG_BLOCK_SELECTOR"));
+        assert!(html.contains("function moveCardGroup(card, dir)"));
+        assert!(html.contains("cursor: grab;"));
+        assert!(html.contains("cursor: grabbing;"));
     }
 }

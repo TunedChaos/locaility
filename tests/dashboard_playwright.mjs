@@ -9,7 +9,7 @@ const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
 const ENERGY_IDS = ['today', '24h', '7d', '30d'];
 const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
-const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'select.card-group-select', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump'];
+const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump'];
 
 function parseArgs(argv) {
   const out = { url: '', authUrl: '', token: '' };
@@ -212,15 +212,10 @@ async function groupState(page, title) {
   }, title);
 }
 
-async function selectOptionValue(page, sectionId) {
-  return page.$eval('[data-section-id="' + sectionId + '"] select.card-group-select', (el) => el.value);
-}
-
-async function setSelectOption(page, sectionId, value) {
-  await page.selectOption('[data-section-id="' + sectionId + '"] select.card-group-select', value);
-}
-
-async function dragHandleOnto(page, handleSelector, targetSelector, place) {
+// Issue #49: cards and groups are dragged by their whole header (the grip is
+// a visual cue and keyboard handle only, and interactive children are guarded
+// against starting drags), so drags are fired on .card-head / .gbar.
+async function dragOnto(page, srcSelector, targetSelector, place) {
   await page.evaluate(
     ([hsel, tsel, pos]) => {
       const src = document.querySelector(hsel);
@@ -240,7 +235,7 @@ async function dragHandleOnto(page, handleSelector, targetSelector, place) {
       fire(dst, 'drop', coords);
       fire(src, 'dragend');
     },
-    [handleSelector, targetSelector, place || 'after']
+    [srcSelector, targetSelector, place || 'after']
   );
 }
 
@@ -458,16 +453,14 @@ async function cardGroups(browser, sink, url) {
     const grp = all[all.length - 1];
     return {
       id: grp.getAttribute('data-group-id'),
-      title: ((grp.querySelector('.group-title') || {}).textContent || '').trim(),
+      title: ((grp.querySelector('.group-title') || {}).textContent || (grp.querySelector('.group-rename-input') || {}).value || '').trim(),
       count: ((grp.querySelector('.group-count') || {}).textContent || '').trim(),
       empty: !!grp.querySelector('.group-empty') && grp.querySelector('.group-empty').offsetParent !== null,
-      options: Array.from(document.querySelectorAll('[data-section-id="health"] select.card-group-select option')).map((o) => o.value),
     };
   });
   assert(g.title.length > 0, 'blank add produced empty title');
   assert(g.count === '0', 'new group count is ' + g.count);
   assert(g.empty, 'new group empty state not visible');
-  assert(g.options.includes(g.id), 'new group missing from card selects');
   await page.fill('#new-group-name', 'Ops');
   await page.press('#new-group-name', 'Enter');
   assert((await page.$eval('#new-group-name', (el) => el.value)) === '', 'group name input not cleared');
@@ -487,10 +480,6 @@ async function cardGroups(browser, sink, url) {
   await page.press('.group-rename-input', 'Enter');
   g = await groupState(page, 'Operations');
   assert(g && g.title === 'Operations', 'rename to Operations failed');
-  assert(
-    (await page.$$eval('select.card-group-select', (els) => els.some((s) => Array.from(s.options).some((o) => o.textContent.trim() === 'Operations')))),
-    'selects missing Operations option'
-  );
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-section-id]', { timeout: 20000 });
   assert((await groupState(page, 'Operations')) !== null, 'Operations did not persist');
@@ -498,32 +487,32 @@ async function cardGroups(browser, sink, url) {
   await page.fill('.group-rename-input', 'Ops Room');
   await page.press('.group-rename-input', 'Tab');
   assert((await groupState(page, 'Ops Room')) !== null, 'blur rename failed');
-  await setSelectOption(page, 'monitor', opsId);
+  await dragOnto(page, '[data-section-id="monitor"] > .card-head', grpSel + ' > .group-body');
   await page.waitForSelector(grpSel + ' [data-section-id="monitor"]', { timeout: 10000 });
   g = await groupState(page, 'Ops Room');
-  assert(g.cards.includes('monitor'), 'monitor not moved by select');
+  assert(g.cards.includes('monitor'), 'monitor not moved by header drag');
   assert(g.count === '1', 'Ops Room count is ' + g.count);
   assert(!g.emptyVisible, 'group-empty still visible with a member');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-section-id]', { timeout: 20000 });
   g = await groupState(page, 'Ops Room');
-  assert(g.cards.includes('monitor'), 'select move not persisted');
-  await setSelectOption(page, 'monitor', '');
+  assert(g.cards.includes('monitor'), 'header drag not persisted');
+  await dragOnto(page, '[data-section-id="monitor"] > .card-head', '#dash');
   await page.waitForSelector('#dash > [data-section-id="monitor"]', { timeout: 10000 });
   g = await groupState(page, 'Ops Room');
   assert(g.count === '0', 'Ops Room count after move out is ' + g.count);
-  await dragHandleOnto(page, '[data-section-id="nodes"] .drag-handle', grpSel + ' > .group-body');
+  await dragOnto(page, '[data-section-id="nodes"] > .card-head', grpSel + ' > .group-body');
   await page.waitForSelector(grpSel + ' [data-section-id="nodes"]', { timeout: 10000 });
   g = await groupState(page, 'Ops Room');
   assert(g.cards.includes('nodes'), 'drag into group failed');
   assert(g.count === '1', 'Ops Room count after drag is ' + g.count);
   const before = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
   assert(before.indexOf('health') < before.indexOf('savings'), 'expected health before savings initially');
-  await dragHandleOnto(page, '[data-section-id="health"] .drag-handle', '#dash > [data-section-id="savings"]', 'after');
+  await dragOnto(page, '[data-section-id="health"] > .card-head', '#dash > [data-section-id="savings"]', 'after');
   const after = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
   assert(after.indexOf('health') > after.indexOf('savings'), 'sibling drag reorder failed');
   const grpOrderBefore = await page.$$eval('#dash > .card-group', (els) => els.map((e) => e.getAttribute('data-group-id')));
-  await dragHandleOnto(page, grpSel + ' > .gbar button.drag-handle', '#dash > [data-section-id="history"]', 'before');
+  await dragOnto(page, grpSel + ' > .gbar', '#dash > [data-section-id="history"]', 'before');
   const grpOrderAfter = await page.$$eval('#dash > .card-group', (els) => els.map((e) => e.getAttribute('data-group-id')));
   assert(grpOrderAfter.indexOf(opsId) !== grpOrderBefore.indexOf(opsId), 'group reorder failed');
   const nested = await page.$$eval('.card-group', (els) => els.filter((e) => e.querySelector('.card-group')).length);
@@ -540,10 +529,26 @@ async function cardGroups(browser, sink, url) {
   await page.locator(grpSel).locator('button.group-delete').click();
   assert((await groupState(page, 'Ops Room')) === null, 'Ops Room not deleted');
   assert((await page.$('#dash > [data-section-id="nodes"]')) !== null, 'nodes card lost on group delete');
-  assert((await selectOptionValue(page, 'nodes')) === '', 'nodes select value not reset');
+  assert(await page.$eval('#new-group-drop', (el) => el.parentElement === document.getElementById('dash') && el === el.parentElement.lastElementChild), 'placeholder not last in #dash');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-section-id]', { timeout: 20000 });
   assert((await groupState(page, 'Ops Room')) === null, 'group delete not persisted');
+  // Issue #49: the dashed #new-group-drop placeholder stays last in #dash and
+  // dropping a card on it creates a group holding that card.
+  await dragOnto(page, '[data-section-id="savings"] > .card-head', '#new-group-drop');
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.card-group .group-body [data-section-id]')).some((c) => c.getAttribute('data-section-id') === 'savings'), null, { timeout: 10000 });
+  assert(await page.$eval('#new-group-drop', (el) => el.parentElement.lastElementChild === el && el.previousElementSibling.classList.contains('card-group')), 'placeholder drop did not pin placeholder last');
+  // Issue #49: a drag starting on an interactive child (Collapse button) is
+  // blocked so clicks never start drags.
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-section-id="usage"] > .card-head button.collapse');
+    btn.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+  });
+  assert(await page.$eval('[data-section-id="usage"]', (el) => !el.classList.contains('dragging')), 'drag from Collapse button not guarded');
+  // Issue #49: Shift+ArrowDown moves a top-level card into the next group.
+  await page.locator('[data-section-id="usage"] > .card-head .drag-handle').focus();
+  await page.keyboard.press('Shift+ArrowDown');
+  assert(await page.$eval('[data-section-id="usage"]', (el) => el.parentElement.classList.contains('group-body')), 'Shift+ArrowDown did not move card into a group');
   await context.close();
 }
 
