@@ -148,6 +148,7 @@ fn unix_utc_offset_secs() -> Option<i64> {
 /// wrong signs, non-ASCII digits, trailing garbage, and out-of-range hours or
 /// minutes. Kept separate from `parse_offset`, which only reads the offset
 /// prefix of an ISO 8601 timestamp.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn parse_tz_offset(text: &str) -> Option<i64> {
     let trimmed = text.trim();
     let bytes = trimmed.as_bytes();
@@ -176,6 +177,7 @@ pub fn parse_tz_offset(text: &str) -> Option<i64> {
 
 /// Parse exactly two ASCII digits into an i64 in 0..=99, rejecting signs,
 /// spaces, and any other character.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_two_digits(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() != 2 || !b[0].is_ascii_digit() || !b[1].is_ascii_digit() {
