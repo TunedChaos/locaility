@@ -127,22 +127,91 @@ fn local_secs_of_day(_epoch: i64) -> Option<i64> {
     None
 }
 
+/// Seconds east of UTC (for example -18000 for UTC-5) straight from the
+/// system `date +%z` tool. Reading the offset in one shot avoids the
+/// second-boundary straddle that two separate clock reads can cause.
+#[cfg(unix)]
+fn unix_utc_offset_secs() -> Option<i64> {
+    let out = std::process::Command::new("date")
+        .arg("+%z")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    parse_tz_offset(text.trim())
+}
+
+/// Parse a standalone timezone offset ("+HHMM", "-HHMM", "+HH:MM", "-HH:MM",
+/// "+HH", "-HH") into seconds east of UTC. Rejects empty input, missing or
+/// wrong signs, non-ASCII digits, trailing garbage, and out-of-range hours or
+/// minutes. Kept separate from `parse_offset`, which only reads the offset
+/// prefix of an ISO 8601 timestamp.
+pub fn parse_tz_offset(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let bytes = trimmed.as_bytes();
+    let sign = match bytes.first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let body = &trimmed[1..];
+    if !body.is_ascii() {
+        return None;
+    }
+    let (hh, mm) = match body.len() {
+        2 => (parse_two_digits(body)?, 0),
+        4 => (parse_two_digits(&body[..2])?, parse_two_digits(&body[2..])?),
+        5 if body.as_bytes()[2] == b':' => {
+            (parse_two_digits(&body[..2])?, parse_two_digits(&body[3..])?)
+        }
+        _ => return None,
+    };
+    if hh > 14 || mm >= 60 || (hh == 14 && mm != 0) {
+        return None;
+    }
+    Some(sign * (hh * 3600 + mm * 60))
+}
+
+/// Parse exactly two ASCII digits into an i64 in 0..=99, rejecting signs,
+/// spaces, and any other character.
+fn parse_two_digits(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 2 || !b[0].is_ascii_digit() || !b[1].is_ascii_digit() {
+        return None;
+    }
+    Some(i64::from(b[0] - b'0') * 10 + i64::from(b[1] - b'0'))
+}
+
+/// Derive the local UTC offset from local and UTC seconds-of-day. Pure so it
+/// can be tested without the wall clock: wraps the day difference into
+/// (-43_200, 43_200] and rounds to the nearest minute, so one-second jitter
+/// between two clock reads cannot flip the result to a neighboring minute.
+fn utc_offset_from_day_secs(local_secs: i64, utc_secs: i64) -> i64 {
+    let mut diff = local_secs - utc_secs;
+    if diff > 43_200 {
+        diff -= 86_400;
+    } else if diff < -43_200 {
+        diff += 86_400;
+    }
+    (diff + 30).div_euclid(60) * 60
+}
+
 /// Seconds east of UTC for the system local timezone right now (for example
 /// -18000 for UTC-5). None when the local time cannot be determined.
 pub fn local_utc_offset_secs() -> Option<i64> {
+    #[cfg(unix)]
+    if let Some(offset) = unix_utc_offset_secs() {
+        return Some(offset);
+    }
     let epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let local = local_secs_of_day(epoch)?;
     let utc = epoch.rem_euclid(86_400);
-    let mut diff = local - utc;
-    if diff > 43_200 {
-        diff -= 86_400;
-    } else if diff < -43_200 {
-        diff += 86_400;
-    }
-    Some(diff)
+    Some(utc_offset_from_day_secs(local, utc))
 }
 
 /// Current days since the Unix epoch (UTC).
@@ -344,6 +413,67 @@ mod tests {
                 "offset {} should be multiple of 60s",
                 offset
             );
+            assert!(
+                offset.abs() <= 14 * 3600,
+                "offset {} should be within +/-14h",
+                offset
+            );
         }
+    }
+
+    #[test]
+    fn parse_tz_offset_valid_formats() {
+        assert_eq!(parse_tz_offset("+0000"), Some(0));
+        assert_eq!(parse_tz_offset("-0500"), Some(-5 * 3600));
+        assert_eq!(parse_tz_offset("+0530"), Some(5 * 3600 + 1800));
+        assert_eq!(parse_tz_offset("-0330"), Some(-(3 * 3600 + 1800)));
+        assert_eq!(parse_tz_offset("+05:30"), Some(5 * 3600 + 1800));
+        assert_eq!(parse_tz_offset("-03:30"), Some(-(3 * 3600 + 1800)));
+        assert_eq!(parse_tz_offset("+00"), Some(0));
+        assert_eq!(parse_tz_offset("+1400"), Some(14 * 3600));
+        assert_eq!(parse_tz_offset("-1200"), Some(-12 * 3600));
+        assert_eq!(parse_tz_offset("  -0500  "), Some(-5 * 3600));
+    }
+
+    #[test]
+    fn parse_tz_offset_rejects_bad_input() {
+        for bad in [
+            "",
+            "   ",
+            "0500",
+            "+abcd",
+            "+",
+            "+0500extra",
+            "+1500",
+            "+1430",
+            "+0560",
+            "-05:60",
+            "+5:00",
+            "+éé",
+        ] {
+            assert_eq!(parse_tz_offset(bad), None, "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn utc_offset_from_day_secs_is_jitter_tolerant() {
+        // Stable positive offset, plus and minus 1s of read jitter.
+        let plus = 5 * 3600 + 1800;
+        assert_eq!(utc_offset_from_day_secs(plus, 0), plus);
+        assert_eq!(utc_offset_from_day_secs(plus - 1, 0), plus);
+        assert_eq!(utc_offset_from_day_secs(plus + 1, 0), plus);
+        // Stable negative offset: local 18:00 vs UTC 23:00, with jitter.
+        let minus = -5 * 3600;
+        assert_eq!(utc_offset_from_day_secs(18 * 3600, 23 * 3600), minus);
+        assert_eq!(utc_offset_from_day_secs(18 * 3600 - 1, 23 * 3600), minus);
+        assert_eq!(utc_offset_from_day_secs(18 * 3600 + 1, 23 * 3600), minus);
+        // Midnight wraparound: UTC+05:00 at local 01:00 vs UTC 20:00 previous day.
+        assert_eq!(utc_offset_from_day_secs(3600, 20 * 3600), 5 * 3600);
+        assert_eq!(utc_offset_from_day_secs(3600 - 1, 20 * 3600), 5 * 3600);
+        assert_eq!(utc_offset_from_day_secs(3600 + 1, 20 * 3600), 5 * 3600);
+        // Negative midnight wraparound: UTC-05:00 at local 20:00 vs UTC 01:00 next day.
+        assert_eq!(utc_offset_from_day_secs(20 * 3600, 3600), -5 * 3600);
+        assert_eq!(utc_offset_from_day_secs(20 * 3600 - 1, 3600), -5 * 3600);
+        assert_eq!(utc_offset_from_day_secs(20 * 3600 + 1, 3600), -5 * 3600);
     }
 }
