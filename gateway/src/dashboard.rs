@@ -20,6 +20,7 @@ const PAGE: &str = r##"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>locaility gateway</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%233fb950'/%3E%3C/svg%3E">
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -556,10 +557,12 @@ function nodeStatePill(state) {
 
 // Slot allowance line shared by the host strip and the worker rows: memory,
 // in-flight vs max concurrency, and the slot names when there are any.
-function nodeAllowance(n, memDefault) {
+function nodeAllowance(n, memDefault, includeSlots) {
   let s = num(n.memory_gib, memDefault) + " GiB, " +
     num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active";
-  if (Array.isArray(n.slots) && n.slots.length) s += ", " + esc(n.slots.join(", "));
+  if (includeSlots !== false && Array.isArray(n.slots) && n.slots.length) {
+    s += ", " + esc(n.slots.join(", "));
+  }
   return s;
 }
 
@@ -582,7 +585,7 @@ function nodeHostStrip(host) {
     "<strong>" + esc(host.name || "local") + "</strong>" +
     nodeStatePill(host.state) +
     '<span class="muted">' + esc(host.url || "") + "</span>" +
-    "<span>" + nodeAllowance(host, 1) + "</span>" +
+    "<span>" + nodeAllowance(host, 1, false) + "</span>" +
     slots + models +
     '<span class="node-badges">' + auth + disc + "</span>" +
     "</div>";
@@ -1750,7 +1753,10 @@ function registerGroupElement(sec) {
   groups.set(id, g);
   bindGroupHandle(g);
   bindGroupDrop(g);
-  if (renameBtn) renameBtn.addEventListener("click", () => startRename(g));
+  if (renameBtn) {
+    renameBtn.addEventListener("mousedown", (ev) => { if (!g.titleEl.parentElement) ev.preventDefault(); });
+    renameBtn.addEventListener("click", () => startRename(g));
+  }
   if (deleteBtn) deleteBtn.addEventListener("click", () => deleteGroup(g.id));
   if (collapseBtn) bindCollapse(sec, collapseBtn, body);
   return g;
@@ -1880,6 +1886,11 @@ function bindGroupDrop(g) {
 
 // Inline rename: Enter or blur saves, Escape cancels, empty keeps the old name.
 function startRename(g) {
+  if (!g.titleEl.parentElement) {
+    const cur = g.el.querySelector(":scope > .gbar .group-rename-input");
+    if (cur) cur.focus();
+    return;
+  }
   const input = document.createElement("input");
   input.type = "text";
   input.className = "group-rename-input";
@@ -2126,6 +2137,7 @@ function bindCollapse(el, btn, body) {
     const cur = readCollapsedMap();
     cur[id] = !nowCollapsed;
     applyCollapsed(el, btn, body, !nowCollapsed);
+    if (nowCollapsed) scheduleChartResize();
     try {
       localStorage.setItem(COLLAPSE_KEY, JSON.stringify(cur));
     } catch (e) {}

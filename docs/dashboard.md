@@ -93,3 +93,34 @@ Rules to keep tokens safe:
 - Never pass tokens in URLs (`?token=...` is ignored). The dashboard sends the
   token in `Authorization: Bearer <token>` headers and as the first WebSocket
   message.
+
+
+## End-to-end Playwright testing
+
+`tests/test_dashboard_playwright.py` (backed by `tests/dashboard_playwright.mjs`)
+runs headless Chromium against isolated temporary gateway instances (one open
+with seeded SQLite monitor and energy rows, one admin-token protected) and
+verifies every interactive control on `/dashboard`:
+
+- Complete clickable-element inventory (fails if a new button, link, select,
+  summary, or input is added without coverage).
+- All collapse/expand buttons across cards and groups, visual height shrink,
+  and `localStorage` persistence across reloads.
+- History range toggles, range visibility popover checkboxes, and the minimum-1
+  visible range guard.
+- Energy range toggles, Nodes `Discover` action, Usage Monitor forensics
+  (`.mon-event` and `.mon-latest`), Live card controls (`.live-expand` and
+  `.live-jump`), card groups (create, inline rename, drag-and-drop, keyboard
+  reorder, delete), `Reset layout`, and admin token login/logout.
+- Zero `console.error`, zero uncaught `pageerror`, zero HTTP 5xx, and zero
+  horizontal overflow at desktop and narrow viewports.
+
+Run it directly against either gateway implementation:
+
+    python3 -m unittest -v tests/test_dashboard_playwright.py
+    LOCAILITY_TEST_IMPL=python python3 -m unittest -v tests/test_dashboard_playwright.py
+
+When Playwright or Chromium is not installed (for example on bare CI runners),
+the test skips cleanly (exit code `77` from `dashboard_playwright.mjs`). You can
+point it at a specific module or binary via `PLAYWRIGHT_MODULE` and
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE`.
