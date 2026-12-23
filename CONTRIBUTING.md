@@ -1,0 +1,63 @@
+# Contributing to LocAIlity
+
+Thanks for your interest in improving LocAIlity!
+
+## Ways to contribute
+
+- Report bugs and request features through issues.
+- Fix bugs, add features, and improve performance.
+- Improve documentation, rules, and example configurations.
+- Write or improve tests.
+- Review pull requests and discuss designs.
+
+## Branches, commits, and targets
+
+- Use semantic branch names: `feat/*`, `fix/*`, `docs/*` (and similar prefixes such as `refactor/*`, `test/*`).
+- Use semantic commit messages (`feat: ...`, `fix: ...`, `docs: ...`, ...).
+- Target the `dev` branch with pull requests.
+
+## Quality standards
+
+- Keep files ASCII-clean: no em-dashes or en-dashes anywhere (use colons, parens, semicolons, or hyphenated words).
+- No personal names, private RFC1918 IP addresses, or hostnames in committed content. Verify with `./scripts/scrub-check.sh` (expect `scrub: clean`).
+- Maximum 750 lines per code file; refactor into descriptive, short-named subdirectories when a file grows past that.
+- Enforce DRY: no duplicated logic; refactor repeated code into shared abstractions.
+- Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
+- Update `README.md` and the relevant `docs/` files in the same PR as any behavior or flag change.
+
+## Tests
+
+Run the full suite before opening a pull request:
+
+```sh
+cargo test --manifest-path gateway/Cargo.toml --locked
+python3 -m unittest discover -s tests -v
+```
+
+## Contributor License Agreement (CLA)
+
+LocAIlity is dual-licensed by Tuned Chaos LLC (open source plus commercial licensing, see `COMMERCIAL-LICENSE.md`). To keep that model legally sound, every external contribution must be submitted under a Contributor License Agreement. The CLA does not transfer copyright ownership; it grants Tuned Chaos LLC the rights it needs to distribute your contribution under both license tracks.
+
+### Which CLA applies
+
+- **Individual CLA (ICLA):** for contributions made on your own behalf.
+- **Corporate CLA (CCLA):** for contributions made in the course of your work, where your employer holds rights in them. Email support@tunedchaos.com to request a Corporate CLA.
+
+### Grant terms
+
+By submitting a contribution under the CLA you agree:
+
+1. **You retain copyright** in your contribution.
+2. **You grant Tuned Chaos LLC a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright and patent license** to use, reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute your contribution and such derivative works, under both the open-source licenses and any commercial license Tuned Chaos LLC offers.
+3. **You represent that you have the legal authority** to submit the contribution, including (for a CCLA) that your employer has approved the submission.
+
+### How to complete it
+
+- Confirm the CLA in your pull request (the PR template includes the confirmation).
+- For a Corporate CLA, email support@tunedchaos.com; Tuned Chaos LLC will return the agreement for signature.
+
+Pull requests with contributions not covered by a signed or confirmed CLA cannot be merged.
+
+---
+
+Copyright 2026 Tuned Chaos LLC

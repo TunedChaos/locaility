@@ -160,6 +160,36 @@ fn configure_interactive(
                 }
             }
         }
+        "cloud_send_backs" => {
+            if !item.applicable {
+                println!("   not applicable in local-only mode; skipped");
+                mark_status(cfg, "cloud_send_backs", "skipped")?;
+                return Ok(());
+            }
+            let answer = prompt_line(
+                "Max cloud-to-local send-backs per prompt (0=disable, skip)",
+                "3",
+            );
+            match answer.parse::<u64>() {
+                Ok(n) => {
+                    let rules = cfg
+                        .as_object_mut()
+                        .and_then(|o| {
+                            o.entry("rules")
+                                .or_insert_with(|| json!({}))
+                                .as_object_mut()
+                        })
+                        .ok_or_else(|| "config rules section is not an object".to_string())?;
+                    rules.insert("max_send_backs".into(), json!(n));
+                    mark_status(cfg, "cloud_send_backs", "configured")?;
+                    println!("   set rules.max_send_backs = {n}");
+                }
+                Err(_) => {
+                    mark_status(cfg, "cloud_send_backs", "skipped")?;
+                    println!("   skipped");
+                }
+            }
+        }
         "service" => {
             if !is_yes(&prompt_line(
                 "Install background gateway user service? (y/N/skip)",

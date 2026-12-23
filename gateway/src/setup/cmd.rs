@@ -19,8 +19,8 @@ const USAGE: &str = "usage: locaility setup [options]
   --mark ID=STATUS      record a status (configured or skipped); repeatable
   -h | --help | help    show this help
 
-Features, in priority order: idle_timeout, secret_guard, service, harness,
-harness_migrate.
+Features, in priority order: idle_timeout, secret_guard, cloud_send_backs,
+service, harness, harness_migrate.
 Never installs services or third-party binaries without asking.";
 
 fn report_json(state_dir: &Path, cfg: &Value, reconfigure: bool) -> Value {

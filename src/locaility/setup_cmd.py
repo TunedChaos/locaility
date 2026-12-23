@@ -1,3 +1,4 @@
+# src/locaility/setup_cmd.py
 """Python backup implementation of locaility setup (gap report and --mark).
 
 Matches the Rust setup report (gateway/src/setup): --json/--status prints
@@ -10,7 +11,7 @@ import json
 import os
 import sys
 
-from locaility import paths, version
+from locaility import paths, rules_render, version
 
 USAGE = """usage: locaility setup [options]
 
@@ -20,11 +21,11 @@ USAGE = """usage: locaility setup [options]
   --mark ID=STATUS      record a status (configured or skipped); repeatable
   -h | --help | help    show this help
 
-Features, in priority order: idle_timeout, secret_guard, service, harness,
-harness_migrate.
+Features, in priority order: idle_timeout, secret_guard, cloud_send_backs,
+service, harness, harness_migrate.
 Never installs services or third-party binaries without asking."""
 
-VALID_IDS = ("idle_timeout", "secret_guard", "service", "harness", "harness_migrate")
+VALID_IDS = ("idle_timeout", "secret_guard", "cloud_send_backs", "service", "harness", "harness_migrate")
 MARK_STATUSES = ("configured", "skipped")
 
 
@@ -69,6 +70,27 @@ def inspect(cfg, svc_path="unset"):
     else:
         guard_summary = "request secret guard uses the default ('redact')"
 
+    rules = cfg.get("rules") if isinstance(cfg.get("rules"), dict) else {}
+    saved_level = rules.get("iteration_level")
+    rules_level = rules_render.DEFAULT_LEVEL
+    if isinstance(saved_level, str):
+        try:
+            rules_level = rules_render.normalize_level(saved_level)
+        except ValueError:
+            pass
+    send_backs = rules.get("max_send_backs")
+    send_backs_set = isinstance(send_backs, int) and not isinstance(send_backs, bool) and send_backs >= 0
+    send_backs_applicable = rules_level != "local-only"
+    if send_backs_set:
+        if send_backs == 0:
+            send_backs_summary = "cloud-to-local send-backs disabled (rules.max_send_backs = 0)"
+        else:
+            send_backs_summary = "cloud-to-local send-backs capped at %d per prompt" % send_backs
+    elif not send_backs_applicable:
+        send_backs_summary = "not used in local-only mode"
+    else:
+        send_backs_summary = "cloud-to-local send-backs use the default (3)"
+
     svc = _service_path() if svc_path == "unset" else svc_path
     svc_installed = bool(svc) and os.path.isfile(svc)
     svc_summary = ("background gateway service installed (%s)" % svc if svc_installed
@@ -93,6 +115,8 @@ def inspect(cfg, svc_path="unset"):
     return [
         item("idle_timeout", "Idle auto-unload timeout", idle_auto, idle_summary, "locaility setup", True),
         item("secret_guard", "Request secret guard", guard_ok, guard_summary, "locaility setup", True),
+        item("cloud_send_backs", "Cloud-to-local send-backs", send_backs_set, send_backs_summary,
+             "locaility setup", send_backs_applicable),
         item("service", "Background gateway service", svc_installed, svc_summary,
              "locaility service install", svc is not None),
         item("harness", "Agent harness", hid is not None, harness_summary,

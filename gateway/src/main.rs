@@ -12,6 +12,7 @@ mod app_identity;
 mod bench;
 mod cli_ask;
 mod cli_install;
+pub(crate) mod cli_install_win;
 mod cli_kit;
 mod cli_review;
 mod cli_run;

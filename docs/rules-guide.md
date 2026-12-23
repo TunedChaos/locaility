@@ -1,0 +1,184 @@
+# LocAIlity Rules Guide
+
+This is the detailed, on-demand reference for the rules in `rules/local-first.md`. The rules file stays compact so every agent session pays a small token cost; this guide holds the full workflows, flags, and enforcement details. Read the relevant section when you need it, not the whole file.
+
+## Rendered rule variants
+
+`rules/local-first.md` contains one shared body plus three iteration-level variants delimited by HTML comment markers:
+
+```
+<!-- level:single -->     ... lines for the single level ...  <!-- /level -->
+<!-- level:iterate -->    ... lines for the iterate level ...  <!-- /level -->
+<!-- level:local-only --> ... lines for the local-only level ... <!-- /level -->
+```
+
+At render time the renderer:
+
+1. Keeps only the selected variant's inner lines and drops the other two blocks and the markers.
+2. Substitutes `{level}` (the selected level name), `{max_rounds}`, and `{max_send_backs}`.
+3. Collapses runs of blank lines so the output stays tight.
+
+The Rust renderer lives in `gateway/src/rules.rs` (the rules file is embedded via `include_str!` in `gateway/src/kit.rs`); the Python backup renderer is `src/locaility/rules_render.py`. Pick the level with `--iteration-level` on `locaility install`, `locaility update`, or `locaility rules install`. Defaults: level `iterate`, `max_rounds` 5, `max_send_backs` 3.
+
+## The cloud-to-local send-back loop
+
+In the `iterate` level the cloud model does not jump straight to fixing failures. Instead it can send a concise fix plan back to the local model, which applies the fixes and re-verifies. The loop is bounded by two knobs:
+
+- `max_rounds` (default 5): how many local fix rounds a loop gets. A round is one local attempt cycle (fix, build, lint, test).
+- `max_send_backs` (default 3, `0` disables send-backs): how many times one prompt may be bounced from cloud back to local.
+
+### Exit gates: when cloud fixes directly
+
+Cloud returns a fix plan only when none of these gates apply. Cloud fixes directly instead when:
+
+1. The fix is a tiny surgical edit (roughly 20 lines or fewer in one file).
+2. A prior send-back made zero progress on the exact same failure.
+3. Local is genuinely unavailable (a busy slot or active queue does not count).
+4. The send-back cap is reached, or send-backs are disabled (`max_send_backs = 0`).
+
+When the local fix-round cap is hit, escalation to cloud carries a short failure summary (commands run, remaining errors), not the whole context.
+
+### Configuring the loop
+
+- CLI: `locaility install`, `locaility update`, and `locaility rules install` all accept `--iteration-level <level>`, `--max-rounds N`, and `--max-send-backs N`.
+- Setup: `locaility setup` includes a `cloud_send_backs` item that asks for the per-prompt cap (0 disables, skip to keep the default 3). It is not applicable in `local-only` mode and is skipped there.
+- Config file: `rules.max_rounds` and `rules.max_send_backs` in `config.json`.
+- Status: `locaility setup` reports the current state, for example "capped at N per prompt", "cloud-to-local send-backs disabled (rules.max_send_backs = 0)", or "not used in local-only mode".
+
+## Routing: Steps 0 through 3
+
+Examine every unique prompt before executing; do not carry over the previous prompt's model choice by inertia.
+
+- **Step 0, deterministic tools first (0 tokens).** Before calling any LLM, use shell or code tools for mechanical checks: exit codes, `rg`/`grep`, `git diff`, linters, parsers. A log check that `rg` answers does not need a model.
+- **Step 1, right-size the local model tier per step.** Match subtask complexity to tier: `small` (~4B to 12B) for log triage, error extraction, classification, formatting, short summaries; `medium` (~13B to 24B) for general prose and medium edits; `large` (~27B to 35B+) for complex coding, debugging, reasoning, and critique. Pick with `llm-use pick <task>` or `llm-ask auto --task <task>`; consult `llm-use list`, `llm-find installed`, and `llm-find need <workload>`.
+- **Step 2, respect slot topology and swap cost.** On multi-slot setups, route small steps to a warm or empty small slot without disturbing loaded larger models. On single-slot setups, reuse an already-loaded model rather than evicting it for one tiny check; prefer a small fast model when slots are empty.
+- **Step 3, remote cloud only when needed.** Hand text/code generation and heavy log reading to local models unless an exception applies or the step needs judgment local models cannot provide. Each local step returns only its result or a bounded diff/summary, never raw logs or the whole context.
+
+The cloud model keeps the steps that need its own access: planning, tool calls, data fetching (connectors, email, web, tickets), and the final review. It receives fetched data as files or stdin for the local model to think over.
+
+### Cloud effort fit
+
+Verify the cloud model and effort level fit the step. Use a lighter/faster cloud model or lower effort for simple routing, checks, and subagents; reserve heavier reasoning models for complex architecture, deep debugging, or high-stakes reviews. Switch models, or tell the user, when the active model is poorly matched to the prompt.
+
+## Review packet workflow
+
+For code review, run `locaility review-packet` in the repo first. It prints one compact markdown packet:
+
+- Changed files with diff stats (staged, unstaged, and untracked files).
+- The last saved run's test/clippy results from `<state-dir>/logs/last-run.log`.
+- TODO/FIXME/unsafe markers on added lines.
+- Optionally a local-model risk summary of the diff (`--risk`, diff bounded to 400 lines).
+
+Flags:
+
+- `--base REF`: base ref to diff against (default: HEAD, i.e. uncommitted changes). Use it to review a branch against its base.
+- `--out PATH`: write the packet to PATH instead of stdout, for handing off to another agent or session.
+- `--risk`: ask the local model for a short risk summary.
+
+The cloud reviewer reads the packet plus targeted hunks instead of whole files: use the packet to decide which files matter, then fetch only those diffs (`git diff <base> -- <path>`) or small line ranges. If the risk summary is unavailable (no local model, gateway down), the packet says so and everything else still works; fall back to reading the targeted hunks directly.
+
+## Heavy jobs and task holds
+
+Compiles, builds, test suites, container builds, data processing, media pipelines, simulations, benchmarks, and GPU jobs can compete with loaded models for RAM, VRAM, CPU, and disk I/O.
+
+- Wrap heavy jobs with `llm-use run -- <command>`. It unloads models, runs the command niced with capped threads, saves combined output to `<state-dir>/logs/last-run.log`, and echoes only the failure tail on error.
+- Flags: `--errors-only` (slice error lines on failure; make it the default for builds and tests), `--keep-loaded` (small warm checks only), `--log PATH` (custom log file), `--json` (machine-readable), `--notify-url URL` (push completion), `--notify-token-env VAR`, `--notify-include-tail`, `--on-done CMD` (run a command when finished).
+- Never store task logs in `locaility.db` (it stays counts-only).
+
+### Task holds
+
+`llm-ask` and the gateway tag each run with a task id via the `X-LOCAILITY-Task` request header (plus `X-LOCAILITY-Task-Pid`). The gateway holds that slot for the whole task and reloads the model into the same slot after the heavy job frees memory. The hold survives fix rounds, gateway restarts, and a crash of the owning process (released after the crash grace window). Release a hold you are done with using `llm-use release TASK`, or let it auto-release when the task finishes its steps or hits the fix-round cap.
+
+You may keep a model warm for fast, lightweight checks (linters, quick type checks, small unit tests, quick scripts) only when the model fits entirely in dedicated VRAM with ample free system RAM, still running niced with capped threads.
+
+### Reactive completion, never polling
+
+Never use sleep loops, polling, or manual timers to check long-running tasks:
+
+- Shell agents: run `llm-use run` in the foreground and wait for process exit so the harness wakes you automatically.
+- Detached, remote, or bot workflows: pass `--notify-url` or `--on-done` to push completion results when finished.
+- Waiting on a slot or event: `llm-use wait` blocks until a gateway event matches (`--for open|idle|ready|drained|done|...`, `--task`, `--timeout`, `--on-event CMD`); the equivalent MCP tool is `locaility_wait`.
+
+When a task fails, spin the local model back up (calling `llm-ask` or the gateway reloads it automatically) and have it examine the saved log (bounded tail or error slice; MCP agents can call `locaility_log_errors`), then iterate through fixes under the configured iteration level before escalating to cloud.
+
+## Optional stdio MCP server
+
+`locaility-gateway mcp` is an on-demand stdio MCP server spawned by an MCP client, not a standalone background daemon. Never launch it detached in the background (only the HTTP gateway stays up while needed).
+
+Decide whether MCP is worthwhile for your agent platform:
+
+- Shell-capable agents (CLI/IDE coding agents) should prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, no client MCP tool timeouts); MCP is optional.
+- Non-shell or MCP-first agents benefit from registering the server with their client.
+
+Twelve tools are exposed, in advertising order:
+
+| Tool | Purpose |
+| --- | --- |
+| `locaility_run` | Run a command with heavy-job handling (unload, nice, log, error slice). |
+| `locaility_ask` | Text pass through a local model. |
+| `locaility_status` | Gateway and slot status. |
+| `locaility_list` | Configured models, load state, tiers, pick hints. |
+| `locaility_pick` | Best model for a task description. |
+| `locaility_unload` | Unload a model or the stack. |
+| `locaility_skip` | Record a skipped local pass with a reason. |
+| `locaility_usage` | Local vs non-local usage ratio. |
+| `locaility_log_errors` | Error slice of the saved run log. |
+| `locaility_wait` | Block until a gateway event matches. |
+| `locaility_need` | Find a model for a capability no installed model covers. |
+| `locaility_find_get` | Native download pipeline for a found model. |
+
+Example client registration snippet:
+
+```json
+{
+  "mcpServers": {
+    "locaility": {
+      "command": "locaility-gateway",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Always ask the user before editing any client MCP configuration file, or provide the snippet when you do not have file access. Keep client tool timeouts in mind for very long jobs.
+
+## Resource headroom and downloads
+
+- Keep enough headroom for the machine to stay responsive. Respect the resource reserves in the config's `resources` section; the presets are `dedicated`, `shared` (default), and `light`. See `docs/resources.md` for the exact percentages and floors. The capacity planner already leaves room for reserves, and a model load is refused when free memory would drop below the reserve.
+- Run heavy jobs niced, with capped threads. Do not flood the local models with parallel jobs beyond the slot concurrency caps; let the queue do its job.
+- One model download at a time; check free disk first.
+- Always ask the user before any model download, regardless of size. State the download size, memory estimate, and free disk space. Use `llm-find need <workload>` for capability gaps, then a dry run (`llm-find get REPO --capability CAP`), then the real fetch (`llm-find get REPO --capability CAP --download --agent NAME`).
+- Large downloads (at or above `large_download_gib`, default 5 GiB) wait for quiet hours (about 2 to 8 AM ET) unless the current task needs it right now (`--now`) and the user approves.
+- Text GGUF models register for llama-server; every other kind runs through its own tool in an isolated venv under `<state-dir>/tools/`, never inside llama-server.
+
+## Usage logging and ROI audits
+
+- Local passes through `llm-ask` or any agent harness pointed at the gateway are logged automatically.
+- Log every non-trivial unit of work that skips the local pass: `llm-ask skip --agent NAME --reason trivial|live-call|voice|current-facts|model-unavailable|other`.
+- Check progress with `llm-ask usage --days N`, which shows the local vs non-local ratio. One-time model downloads and cold model-load or queue wait time (`queue_ms`) are recorded separately and excluded from inference execution time (`latency_ms`).
+- `locaility.db` stays counts-only; run logs live in files under the state directory's `logs/`.
+- For ROI audits, combine the usage numbers with the gateway's live telemetry at `/dashboard` (see `docs/dashboard.md`): token share, slot occupancy, queue waits, and model swap frequency show whether cloud usage is actually going down.
+
+## Model replacement: locaility bench
+
+Replace an installed model for a role only after a challenger wins a benchmark for that role on this hardware. Do not accept popularity or claimed scores as evidence.
+
+`locaility bench` runs the same deterministic suite against both models through the gateway, scores them with a strict verifier, and promotes a challenger only when its pass rate is strictly higher, or its pass rate is equal with at least 10 percent higher throughput. With `--promote`, a winning challenger takes over the role. A newer model that only claims to beat an installed one for an existing role is not swapped in: note it for a scheduled or manual model review, which benchmarks one challenger at a time and keeps it only if it wins. Never remove a model without that review.
+
+## CI failure handling
+
+- When a CI response or webhook reports a failure, do not delete, archive, or clean up the conversation, and do not remove the failure record, logs, or artifacts.
+- Use the CI failure response and logs to diagnose, fix, and verify the root cause.
+- Keep the failure conversation and failure state intact until a subsequent passing CI run confirms the failure is resolved.
+- Waiting on CI follows the no-polling rule: prefer webhooks or event triggers (push/workflow events, `gh run watch` or equivalent streaming waits); poll only when no event mechanism exists, and then at a sparse interval.
+
+## Hard enforcement via agent lifecycle hooks
+
+Rules alone are advisory; agent lifecycle hooks turn them into enforcement. Harnesses that support session hooks can wire the ruleset in at four points:
+
+- `SessionStart`: run the daily `locaility update-check` before the first prompt of the day (the check is cheap, never downloads models, and runs at most once per day). If a newer version exists, tell the user and ask before updating; never update without asking.
+- `PreInvocation`: inject routing by running `llm-use pick <task> --json` for the incoming prompt, so the agent sees the right model tier and slot state before it starts, instead of choosing by inertia.
+- `PreToolUse`: block tool calls that violate the rules until a local pass has run, namely starting `llama-server` or model servers directly (only `llm-use` or the gateway may load models), CI polling loops, and large direct edits that should have gone through a local model first.
+- `Stop`: remind the agent to run `llm-use down` before reporting back, so models are unloaded and the router stops when the task is done (unless another queued task needs a model right away).
+
+Enforcement is backed by observability: gateway telemetry plus `llm-ask usage` and the `/dashboard` ROI audits show whether the hooks are working. If the local vs non-local ratio is not moving, the rules or the hooks need adjusting, not more prompts.

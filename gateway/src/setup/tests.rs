@@ -21,12 +21,13 @@ fn legacy_config_reports_everything_unconfigured() {
         vec![
             ("idle_timeout", "unconfigured"),
             ("secret_guard", "unconfigured"),
+            ("cloud_send_backs", "unconfigured"),
             ("service", "unconfigured"),
             ("harness", "unconfigured"),
             ("harness_migrate", "unconfigured"),
         ]
     );
-    assert!(!items[4].applicable);
+    assert!(!items[5].applicable);
 }
 
 #[test]
@@ -41,8 +42,71 @@ fn auto_detection_marks_configured() {
         Some(PathBuf::from("/nonexistent/locaility-gateway.service")),
     );
     assert_eq!(items[0].status, "configured");
-    assert_eq!(items[3].status, "configured");
-    assert_eq!(items[3].command, "locaility harness select opencode");
+    assert_eq!(items[4].status, "configured");
+    assert_eq!(items[4].command, "locaility harness select opencode");
+}
+
+#[test]
+fn cloud_send_backs_zero_is_configured_and_reports_disabled() {
+    let cfg = json!({"rules": {"max_send_backs": 0}});
+    let items = inspect_with_service_path(
+        Path::new("/nonexistent"),
+        &cfg,
+        Some(PathBuf::from("/nonexistent/locaility-gateway.service")),
+    );
+    let item = items.iter().find(|it| it.id == "cloud_send_backs").unwrap();
+    assert_eq!(item.status, "configured");
+    assert!(item.applicable);
+    assert_eq!(
+        item.summary,
+        "cloud-to-local send-backs disabled (rules.max_send_backs = 0)"
+    );
+}
+
+#[test]
+fn cloud_send_backs_value_reports_cap() {
+    let cfg = json!({"rules": {"max_send_backs": 3}});
+    let items = inspect_with_service_path(
+        Path::new("/nonexistent"),
+        &cfg,
+        Some(PathBuf::from("/nonexistent/locaility-gateway.service")),
+    );
+    let item = items.iter().find(|it| it.id == "cloud_send_backs").unwrap();
+    assert_eq!(item.status, "configured");
+    assert_eq!(
+        item.summary,
+        "cloud-to-local send-backs capped at 3 per prompt"
+    );
+}
+
+#[test]
+fn cloud_send_backs_unset_is_unconfigured_with_default_summary() {
+    let cfg = json!({"rules": {"iteration_level": "iterate"}});
+    let items = inspect_with_service_path(
+        Path::new("/nonexistent"),
+        &cfg,
+        Some(PathBuf::from("/nonexistent/locaility-gateway.service")),
+    );
+    let item = items.iter().find(|it| it.id == "cloud_send_backs").unwrap();
+    assert_eq!(item.status, "unconfigured");
+    assert!(item.applicable);
+    assert_eq!(
+        item.summary,
+        "cloud-to-local send-backs use the default (3)"
+    );
+}
+
+#[test]
+fn cloud_send_backs_not_applicable_in_local_only_mode() {
+    let cfg = json!({"rules": {"iteration_level": "local-only"}});
+    let items = inspect_with_service_path(
+        Path::new("/nonexistent"),
+        &cfg,
+        Some(PathBuf::from("/nonexistent/locaility-gateway.service")),
+    );
+    let item = items.iter().find(|it| it.id == "cloud_send_backs").unwrap();
+    assert!(!item.applicable);
+    assert_eq!(item.summary, "not used in local-only mode");
 }
 
 #[test]
@@ -76,7 +140,8 @@ fn mark_status_persists_and_skipped_excluded_unless_reconfigure() {
         &cfg,
         Some(PathBuf::from("/nonexistent/locaility-gateway.service")),
     );
-    assert_eq!(items[2].status, "skipped");
+    let service_item = items.iter().find(|it| it.id == "service").unwrap();
+    assert_eq!(service_item.status, "skipped");
     // Skipped items are not re-targeted without --reconfigure.
     let targets: Vec<&str> = items
         .iter()

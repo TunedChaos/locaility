@@ -540,10 +540,11 @@ class RustParityTests(unittest.TestCase):
         self.assertEqual(rep.returncode, 0, rep.stderr)
         data = json.loads(rep.stdout)
         self.assertEqual([i["id"] for i in data["items"]],
-                         ["idle_timeout", "secret_guard", "service", "harness", "harness_migrate"])
+                         ["idle_timeout", "secret_guard", "cloud_send_backs", "service",
+                          "harness", "harness_migrate"])
         self.assertEqual([i["status"] for i in data["items"]],
-                         ["unconfigured"] * 5)
-        self.assertEqual(data["unconfigured_count"], 5)
+                         ["unconfigured"] * 6)
+        self.assertEqual(data["unconfigured_count"], 6)
         self.assertFalse(data["reconfigure"])
         with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as f:
             self.assertEqual(data["version"], f.read().strip())
@@ -571,7 +572,7 @@ class RustParityTests(unittest.TestCase):
         # Skipped items drop out of the unconfigured count.
         rep2 = json.loads(run(["setup", "--json"]).stdout)
         self.assertEqual(rep2["items"][2]["status"], "unconfigured")
-        self.assertEqual(rep2["unconfigured_count"], 4)
+        self.assertEqual(rep2["unconfigured_count"], 5)
 
         # update --dry-run keeps the saved layout and rules and reports gaps.
         upd = run(["update", "--dry-run", "--gateway", "python",
@@ -856,6 +857,19 @@ class RustParityTests(unittest.TestCase):
         self.assertEqual(py_setup_j["version"], rs_setup_j["version"])
         self.assertEqual(py_setup_j["unconfigured_count"], rs_setup_j["unconfigured_count"])
         self.assertEqual(py_setup_j["items"], rs_setup_j["items"])
+
+        # 3c2. rules check --json parity including --max-send-backs.
+        for extra in ([], ["--max-send-backs", "0"]):
+            py_rc = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "bin", "locaility"), "rules", "check", "--json"] + extra,
+                cwd=ROOT, env=py_env, capture_output=True, text=True, check=False,
+            )
+            rs_rc = subprocess.run(
+                [self.rust, "rules", "check", "--json"] + extra,
+                cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(py_rc.returncode, rs_rc.returncode)
+            self.assertEqual(json.loads(py_rc.stdout), json.loads(rs_rc.stdout))
 
         # 3d. llm-find status --json parity between the Python backup and Rust.
         lf = os.path.join(ROOT, "bin", "llm-find")
