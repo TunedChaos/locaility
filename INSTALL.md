@@ -19,7 +19,7 @@ cat VERSION               # the repository version
 
 - If it says `installed: not installed`, do a fresh install with the steps below.
 - If the installed version is older than the repository version, update: run `bin/locaility update`. The update backs up the config and every rule file it changes, keeps the saved layout and iteration level unless the user asks to change them, and updates all detected rule files. Skip the layout and iteration level questions unless the user wants to change them.
-- After a fresh install or an update, close any setup gaps: run `locaility setup --json` (if `locaility` is not on PATH yet, run the built binary instead: `gateway/target/release/locaility-gateway setup --json`). It reports every feature that is not `configured` yet: the idle auto-unload timeout, the request secret guard, the background service, the agent harness, and harness migration. For each `unconfigured` item, tell the user what it does, ASK whether to configure it, and if they agree run the item's `command` (for the idle timeout, ask for the number of seconds, set `gateway.idle_timeout_s` in the config, and record it with `locaility setup --mark idle_timeout=configured`). Record every decline with `locaility setup --mark ID=skipped` so it stops being reported.
+- After a fresh install or an update, close any setup gaps: run `locaility setup --json` (if `locaility` is not on PATH yet, run the built binary instead: `gateway/target/release/locaility-gateway setup --json`). It reports every feature that is not `configured` yet: the idle auto-unload timeout, the request secret guard, the cloud-to-local send-back cap, the background service, the agent harness, and harness migration. For each `unconfigured` item, tell the user what it does, ASK whether to configure it, and if they agree run the item's `command` (for the idle timeout, ask for the number of seconds, set `gateway.idle_timeout_s` in the config, and record it with `locaility setup --mark idle_timeout=configured`). Record every decline with `locaility setup --mark ID=skipped` so it stops being reported.
 - If the versions are the same, check whether any rule files are missing or stale before saying it is current:
 
 ```sh
@@ -67,7 +67,7 @@ Before running the installer, ask the user which iteration level they want. The 
 2. iterate (default): the local model keeps fixing its own output until it compiles or builds, linters and type checkers report no errors or warnings, and tests pass (for non-code work: the draft meets the stated requirements and passes a local self-critique), capped at 5 local fix rounds, then the cloud model does the final review.
 3. local-only: local models do all of the work; use a cloud model only when the user explicitly asks for it in that task.
 
-State that the default is 2 (iterate until clean, max 5 rounds). Then pass `--iteration-level ID` (accepts 1, 2, 3 or the level names) to the install commands, and if the level is iterate and the user wants a different cap, pass `--max-rounds N`.
+State that the default is 2 (iterate until clean, max 5 rounds). Then pass `--iteration-level ID` (accepts 1, 2, 3 or the level names) to the install commands. If the level is iterate and the user wants a different cap, pass `--max-rounds N` (default 5), and also ask about the cloud-to-local send-back cap: pass `--max-send-backs N` when the user wants a value other than the default 3 (0 disables send-backs).
 
 ## 4b. Ask about resource reserves (ASK)
 
@@ -95,7 +95,7 @@ With `--yes`, `locaility install` enforces Rust by default (use `--install-rust`
 bin/locaility install --layout ID --iteration-level LEVEL --dry-run
 ```
 
-Use the level chosen in step 4 (LEVEL is 1, 2, 3 or the level name; add `--max-rounds N` if relevant). Tell the user which rule files will be created or updated (each existing file is backed up first, and only the marked block changes), which launchers (`locaility`, `llm-use`, `llm-ask`, `llm-find`, `locaility-gateway`, `locaility-node`) will be linked into ~/.local/bin, and what the "== Gateway" step will do (build the Rust multi-call binary from source as the enforced default, or use the Python backup if selected). Use `--platform ID` (repeatable) to limit the rule files, `--no-rules` or `--no-link` to skip parts.
+Use the level chosen in step 4 (LEVEL is 1, 2, 3 or the level name; add `--max-rounds N` or `--max-send-backs N` if relevant). Tell the user which rule files will be created or updated (each existing file is backed up first, and only the marked block changes), which launchers (`locaility`, `llm-use`, `llm-ask`, `llm-find`, `locaility-gateway`, `locaility-node`) will be linked into ~/.local/bin, and what the "== Gateway" step will do (build the Rust multi-call binary from source as the enforced default, or use the Python backup if selected). Use `--platform ID` (repeatable) to limit the rule files, `--no-rules` or `--no-link` to skip parts.
 
 On Windows, the multi-call links (`llm-use`, `llm-ask`, `llm-find`, `locaility-mcp`) use a fallback chain: a symlink (needs Developer Mode or admin rights), an NTFS hardlink (same volume), or a `.cmd` shim next to the gateway binary (works across volumes).
 
@@ -105,7 +105,7 @@ On Windows, the multi-call links (`llm-use`, `llm-ask`, `llm-find`, `locaility-m
 bin/locaility install --layout ID --iteration-level LEVEL --yes
 ```
 
-Add `--max-rounds N` when the user chose a cap other than 5 for the iterate level, and any gateway flag chosen in step 5 (`--install-rust` to allow rustup install, or `--gateway python` / `--no-build` to select Python backup). The choice is saved in the config and reused by later `locaility rules install` and `locaility rules check` runs. Read and apply the updated rules right away in the current session.
+Add `--max-rounds N` when the user chose a cap other than 5 for the iterate level, and `--max-send-backs N` when the user chose a send-back cap other than the default 3 (0 disables send-backs), plus any gateway flag chosen in step 5 (`--install-rust` to allow rustup install, or `--gateway python` / `--no-build` to select Python backup). The choice is saved in the config and reused by later `locaility rules install` and `locaility rules check` runs. Read and apply the updated rules right away in the current session.
 
 ## 7b. Local agent harness (ASK)
 
@@ -124,7 +124,7 @@ Pass `--harness ID` to `locaility install` to pick a harness, and `--install-har
 
 ## Optional: Configure the MCP server (ASK before editing client config)
 
-`locaility-gateway mcp` is an on-demand stdio MCP server spawned by the client (never start it as a detached background daemon; only the HTTP gateway stays running in the background while needed). It exposes 11 tools: `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_need`, and `locaility_find_get`. MCP is provided by the Rust binary only:
+`locaility-gateway mcp` is an on-demand stdio MCP server spawned by the client (never start it as a detached background daemon; only the HTTP gateway stays running in the background while needed). It exposes 12 tools: `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_wait`, `locaility_need`, and `locaility_find_get`. MCP is provided by the Rust binary only:
 
 - **Shell-capable agents** (CLI/IDE coding agents): prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, avoids client MCP tool timeouts); MCP is optional.
 - **Non-shell or MCP-first agents**: configure the MCP server in the client's MCP settings so tools can invoke LocAIlity cleanly. Always **ASK** the user before modifying any client config file (or print the snippet if you lack file access).

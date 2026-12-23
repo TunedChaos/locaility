@@ -8,6 +8,9 @@ use std::process::Command;
 
 use serde_json::{json, Map, Value};
 
+#[cfg(windows)]
+use crate::cli_install_win::install_windows_entry;
+use crate::cli_install_win::MULTICALL_LINKS;
 use crate::cli_kit::{
     load_config_json, load_platforms, render_rules_for, saved_rules_choice, select_platforms,
     take_opt_val, write_rules_list,
@@ -18,70 +21,6 @@ use crate::planner::{self, LayoutOption, DEFAULT_CONTEXT};
 use crate::rules;
 use crate::runtime;
 use crate::version;
-
-/// Multi-call link name -> the gateway subcommand it dispatches to.
-const MULTICALL_LINKS: &[(&str, &str)] = &[
-    ("locaility", "kit"),
-    ("locaility-node", "node"),
-    ("llm-use", "use"),
-    ("llm-ask", "ask"),
-    ("llm-find", "find"),
-    ("locaility-mcp", "mcp"),
-];
-
-#[cfg(any(windows, test))]
-fn subcmd_for(name: &str) -> &'static str {
-    MULTICALL_LINKS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, s)| *s)
-        .unwrap_or("kit")
-}
-
-/// A `.cmd` shim that forwards every argument to the gateway subcommand.
-#[cfg(any(windows, test))]
-pub fn render_cmd_shim(exe_name: &str, subcmd: &str) -> String {
-    format!("@echo off\r\n\"%~dp0{exe_name}\" {subcmd} %*\r\n")
-}
-
-/// Install one Windows multi-call entry point with a fallback chain:
-/// 1. a symlink (needs Developer Mode or admin rights);
-/// 2. an NTFS hardlink (no special rights, but same volume only);
-/// 3. a `.cmd` shim next to the gateway binary (works across volumes).
-///
-/// `try_symlink` and `try_hardlink` receive the link path and the gateway
-/// binary path and perform the real filesystem work, so the chain stays
-/// unit-testable on any OS. Returns the tier that succeeded.
-#[cfg(any(windows, test))]
-pub fn install_windows_entry(
-    bin_dir: &Path,
-    gw_dest: &Path,
-    name: &str,
-    dry_run: bool,
-    try_symlink: impl FnOnce(&Path, &Path) -> Result<(), String>,
-    try_hardlink: impl FnOnce(&Path, &Path) -> Result<(), String>,
-) -> Result<&'static str, String> {
-    if dry_run {
-        return Ok("would link");
-    }
-    let link = bin_dir.join(format!("{name}.exe"));
-    if try_symlink(&link, gw_dest).is_ok() {
-        return Ok("linked");
-    }
-    if try_hardlink(&link, gw_dest).is_ok() {
-        return Ok("hardlinked");
-    }
-    let shim = bin_dir.join(format!("{name}.cmd"));
-    kit::atomic_write(
-        &shim,
-        render_cmd_shim("locaility-gateway.exe", subcmd_for(name)).as_bytes(),
-        None,
-    )?;
-    // A stale copy named <name>.exe from an older install would shadow the
-    // shim (PATHEXT prefers .exe), so remove it.
-    let _ = fs::remove_file(&link);
-    Ok("shimmed")
-}
 
 /// Prompt for a line, returning `default` on empty input or EOF.
 pub fn prompt_line(prompt: &str, default: &str) -> String {
@@ -248,6 +187,7 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
     let mut bin_dir = runtime::expand_home("~/.local/bin");
     let mut level_arg: Option<&'static str> = None;
     let mut rounds_arg: Option<usize> = None;
+    let mut send_backs_arg: Option<usize> = None;
     let mut gw_mode: Option<String> = None;
     let mut harness_arg: Option<String> = None;
     let mut install_harness = false;
@@ -344,6 +284,19 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
                     }
                 }
             }
+            "--max-send-backs" => {
+                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                    v.parse::<usize>()
+                        .map_err(|_| format!("--max-send-backs must be >= 0, got {v}"))
+                });
+                match res {
+                    Ok(n) => send_backs_arg = Some(n),
+                    Err(e) => {
+                        eprintln!("locaility: {e}");
+                        return 2;
+                    }
+                }
+            }
             "--gateway" => match take_opt_val(argv, &mut i, inline, k) {
                 Ok(v) if matches!(v.as_str(), "rust" | "python" | "auto") => gw_mode = Some(v),
                 Ok(v) => {
@@ -427,9 +380,57 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
         }
     };
 
-    let (saved_level, saved_rounds) = saved_rules_choice(state_dir);
+    let (saved_level, saved_rounds, saved_send_backs) = saved_rules_choice(state_dir);
+    let saved_has_send_backs = cfg_val
+        .pointer("/rules/max_send_backs")
+        .and_then(Value::as_u64)
+        .is_some();
+
+    // A fresh interactive install asks for the iteration level and, for
+    // iterate, the fix-round and send-back caps; explicit flags always win.
+    if !yes && !is_update && io::stdin().is_terminal() {
+        if level_arg.is_none() {
+            let answer = prompt_line(
+                "Iteration level (1=single, 2=iterate, 3=local-only)",
+                saved_level,
+            );
+            match rules::normalize_level(&answer) {
+                Ok(l) => level_arg = Some(l),
+                Err(e) => {
+                    println!("{e}");
+                    return 2;
+                }
+            }
+        }
+        if level_arg.unwrap_or(saved_level) == "iterate" {
+            if rounds_arg.is_none() {
+                let answer = prompt_line("Max local fix rounds", &saved_rounds.to_string());
+                match answer.parse::<usize>().ok().filter(|&n| n >= 1) {
+                    Some(n) => rounds_arg = Some(n),
+                    None => {
+                        println!("--max-rounds must be >= 1");
+                        return 2;
+                    }
+                }
+            }
+            if send_backs_arg.is_none() {
+                let answer = prompt_line(
+                    "Max cloud-to-local send-backs (0=disable)",
+                    &saved_send_backs.to_string(),
+                );
+                match answer.parse::<usize>() {
+                    Ok(n) => send_backs_arg = Some(n),
+                    Err(_) => {
+                        println!("--max-send-backs must be >= 0");
+                        return 2;
+                    }
+                }
+            }
+        }
+    }
     let level = level_arg.unwrap_or(saved_level);
     let rounds = rounds_arg.unwrap_or(saved_rounds);
+    let send_backs = send_backs_arg.unwrap_or(saved_send_backs);
 
     let obj = cfg_val.as_object_mut().unwrap();
     let effective_rt = runtime_arg.unwrap_or_else(|| chosen.runtime.clone());
@@ -468,10 +469,15 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
         .collect();
     obj.insert("slots".into(), Value::Array(slots_json));
     obj.entry("models").or_insert_with(|| json!({}));
-    obj.insert(
-        "rules".into(),
-        json!({"iteration_level": level, "max_rounds": rounds}),
-    );
+    let mut rules_map = Map::new();
+    rules_map.insert("iteration_level".into(), json!(level));
+    rules_map.insert("max_rounds".into(), json!(rounds));
+    // On update, only carry max_send_backs forward when it was already
+    // configured or the user just set it; a fresh install always writes it.
+    if !is_update || send_backs_arg.is_some() || saved_has_send_backs {
+        rules_map.insert("max_send_backs".into(), json!(send_backs));
+    }
+    obj.insert("rules".into(), Value::Object(rules_map));
 
     println!(
         "\n== Config: {} ({}, {} slot(s) x {:.1} GiB)",
@@ -526,6 +532,21 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
         return 2;
     }
 
+    // Setup may have adjusted rules.max_send_backs, so re-read the final
+    // value before rendering the rule files.
+    let final_send_backs = cfg_val
+        .pointer("/rules/max_send_backs")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(send_backs);
+    if level == "iterate" {
+        println!(
+            "== Iteration level: {level} (max_rounds: {rounds}, max_send_backs: {final_send_backs})"
+        );
+    } else {
+        println!("== Iteration level: {level}");
+    }
+
     if let Some(preset) = resources_arg.as_deref() {
         if !cfg_val.is_object() {
             cfg_val = serde_json::json!({});
@@ -565,7 +586,7 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
     if !no_rules {
         if let Ok(all_plats) = load_platforms(state_dir) {
             if let Ok(selected) = select_platforms(all_plats, &platforms, false) {
-                if let Ok(text) = render_rules_for(state_dir, level, rounds) {
+                if let Ok(text) = render_rules_for(state_dir, level, rounds, final_send_backs) {
                     println!("\n== Rule files");
                     write_rules_list(&selected, &text, None, dry_run);
                 }
@@ -582,110 +603,4 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
         }
     );
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_bin_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("locaility-cli-install-{tag}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn maps_link_names_to_subcommands() {
-        assert_eq!(subcmd_for("locaility"), "kit");
-        assert_eq!(subcmd_for("llm-use"), "use");
-        assert_eq!(subcmd_for("llm-ask"), "ask");
-        assert_eq!(subcmd_for("llm-find"), "find");
-        assert_eq!(subcmd_for("locaility-mcp"), "mcp");
-    }
-
-    #[test]
-    fn renders_cmd_shim_with_crlf_and_args() {
-        assert_eq!(
-            render_cmd_shim("locaility-gateway.exe", "use"),
-            "@echo off\r\n\"%~dp0locaility-gateway.exe\" use %*\r\n"
-        );
-    }
-
-    #[test]
-    fn windows_entry_prefers_symlink() {
-        let dir = temp_bin_dir("symlink");
-        let gw = dir.join("locaility-gateway.exe");
-        let tier = install_windows_entry(
-            &dir,
-            &gw,
-            "llm-use",
-            false,
-            |link, _target| fs::write(link, b"symlink stand-in").map_err(|e| e.to_string()),
-            |_, _| Err("hardlink must not run".to_string()),
-        );
-        assert_eq!(tier.unwrap(), "linked");
-        assert!(dir.join("llm-use.exe").is_file());
-        assert!(!dir.join("llm-use.cmd").exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn windows_entry_falls_back_to_hardlink() {
-        let dir = temp_bin_dir("hardlink");
-        let gw = dir.join("locaility-gateway.exe");
-        let tier = install_windows_entry(
-            &dir,
-            &gw,
-            "llm-ask",
-            false,
-            |_, _| Err("no symlink rights".to_string()),
-            |link, _target| fs::write(link, b"hardlink stand-in").map_err(|e| e.to_string()),
-        );
-        assert_eq!(tier.unwrap(), "hardlinked");
-        assert!(dir.join("llm-ask.exe").is_file());
-        assert!(!dir.join("llm-ask.cmd").exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn windows_entry_falls_back_to_cmd_shim() {
-        let dir = temp_bin_dir("shim");
-        let gw = dir.join("locaility-gateway.exe");
-        // A stale .exe copy from an older install must not shadow the shim.
-        fs::write(dir.join("locaility-mcp.exe"), b"stale copy").unwrap();
-        let tier = install_windows_entry(
-            &dir,
-            &gw,
-            "locaility-mcp",
-            false,
-            |_, _| Err("no symlink rights".to_string()),
-            |_, _| Err("cross-volume link".to_string()),
-        );
-        assert_eq!(tier.unwrap(), "shimmed");
-        assert!(!dir.join("locaility-mcp.exe").exists());
-        assert_eq!(
-            fs::read_to_string(dir.join("locaility-mcp.cmd")).unwrap(),
-            "@echo off\r\n\"%~dp0locaility-gateway.exe\" mcp %*\r\n"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn windows_entry_dry_run_writes_nothing() {
-        let dir = temp_bin_dir("dry");
-        let gw = dir.join("locaility-gateway.exe");
-        let tier = install_windows_entry(
-            &dir,
-            &gw,
-            "llm-find",
-            true,
-            |_, _| panic!("symlink must not run in dry run"),
-            |_, _| panic!("hardlink must not run in dry run"),
-        );
-        assert_eq!(tier.unwrap(), "would link");
-        assert!(!dir.join("llm-find.exe").exists());
-        assert!(!dir.join("llm-find.cmd").exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

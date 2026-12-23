@@ -58,8 +58,12 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         .report_with_rates(None, "model", rates.0, rates.1)
         .await;
     // Persistent task holds and the task queue (issue #16), in the same shapes
-    // as GET /admin/queue so the dashboard Queue card can show them.
-    let holds = state.task_holds.list_holds().await.unwrap_or_default();
+    // as GET /admin/queue so the dashboard Queue card can show them. Each hold
+    // carries the node its slot lives on (issue #51).
+    let holds = crate::scheduler::attribute_holds_to_nodes(
+        &state.scheduler,
+        state.task_holds.list_holds().await.unwrap_or_default(),
+    );
     let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
     let (queued, running) = state.scheduler.queued_and_running();
     // Node topology (issue #33): the local host summary plus enriched worker
@@ -189,7 +193,12 @@ async fn serve(
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .dashboard_live_content_enabled();
-    let live_allowed = crate::live::is_live_allowed(enabled, peer_loopback, has_token);
+    let live_allowed = crate::live::is_live_allowed(
+        enabled,
+        peer_loopback,
+        crate::admin::token_required(&state),
+        has_token,
+    );
     let mut live_rx = state.live.subscribe();
     let mut live_dirty = false;
     let mut last = snapshot(&state, live_payload(&state, live_allowed)).await;

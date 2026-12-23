@@ -10,7 +10,6 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
@@ -165,7 +164,7 @@ class LiveWorkerTests(unittest.TestCase):
     """Real local HTTP worker: accepted and rejected connections."""
 
     def setUp(self):
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), node_agent.NodeHTTPHandler)
+        self.server = node_agent.NodeServer(("127.0.0.1", 0), node_agent.NodeHTTPHandler)
         self.server.service = StubService()
         self.server.expected_token = None
         self.server.node_id = None

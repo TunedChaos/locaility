@@ -12,6 +12,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config_normalize::{normalize_models, serde_value_from};
+
 /// One remote worker node entry in "nodes" (docs/distributed.md).
 #[derive(Debug, Clone, Deserialize)]
 pub struct NodeConfig {
@@ -311,6 +313,19 @@ pub struct GatewayConfig {
     /// pushes go unsigned (issue #34).
     #[serde(default)]
     pub coordinator_signing_key_env: Option<String>,
+    /// Issue #53: extra Host header values the gateway accepts, on top of
+    /// loopback and the bind host. Exact hostnames only (case-insensitive);
+    /// wildcards are not allowed. Empty by default, which keeps the strict
+    /// loopback-plus-bind-host behavior.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+    /// Issue #53: hosts outbound webhooks (runtime additions and the
+    /// X-LOCAILITY-Callback-Url header) may target, on top of loopback.
+    /// Entries are exact hostnames or `*.example.com` wildcards that match
+    /// subdomains only. Empty by default: non-loopback webhook targets are
+    /// rejected. Static config webhooks are not affected.
+    #[serde(default)]
+    pub webhook_allowed_hosts: Vec<String>,
 }
 
 impl Default for GatewayConfig {
@@ -341,6 +356,8 @@ impl Default for GatewayConfig {
             event_socket: None,
             coordinator_event_url: None,
             coordinator_signing_key_env: None,
+            allowed_hosts: Vec::new(),
+            webhook_allowed_hosts: Vec::new(),
         }
     }
 }
@@ -698,50 +715,6 @@ pub fn is_loopback_host(host: &str) -> bool {
     }
     host.parse::<std::net::IpAddr>()
         .is_ok_and(|ip| ip.is_loopback())
-}
-
-/// "models" may be a map {name: {...}} or a list of {name, ...}; normalize to a
-/// map. Entries without a usable name are dropped, matching the reference.
-fn normalize_models(models: Option<&Value>) -> BTreeMap<String, ModelSpec> {
-    let mut out = BTreeMap::new();
-    let Some(value) = models else { return out };
-    match value {
-        Value::Object(map) => {
-            for (name, spec) in map {
-                if let Ok(mut model) = serde_value_from::<ModelSpec>(spec) {
-                    if !matches!(model.device.as_str(), "any" | "cpu" | "gpu") {
-                        continue;
-                    }
-                    model.raw = spec.clone();
-                    out.insert(name.clone(), model);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                let Some(name) = obj.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                if let Ok(mut model) = serde_value_from::<ModelSpec>(item) {
-                    if !matches!(model.device.as_str(), "any" | "cpu" | "gpu") {
-                        continue;
-                    }
-                    model.raw = item.clone();
-                    out.insert(name.to_string(), model);
-                }
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
-/// Convert a serde_json::Value into T via an intermediate serde round-trip.
-fn serde_value_from<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
-    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

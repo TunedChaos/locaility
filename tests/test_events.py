@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -20,7 +20,7 @@ SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from locaility import events as ev, node_transport as nt  # noqa: E402
+from locaility import events as ev, node_agent, node_transport as nt  # noqa: E402
 
 TEST_TOKEN_ENV = "LOCAILITY_TEST_EVENTS_TOKEN"
 TEST_SIGN_ENV = "LOCAILITY_TEST_EVENTS_SIGN"
@@ -55,7 +55,7 @@ class _CaptureHandler(BaseHTTPRequestHandler):
 
 
 def _start_capture():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _CaptureHandler)
+    server = node_agent.NodeServer(("127.0.0.1", 0), _CaptureHandler)
     server.received = []  # type: ignore[attr-defined]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

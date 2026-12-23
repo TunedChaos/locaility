@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::cli_kit::load_config_json;
 use crate::harness;
 use crate::kit;
+use crate::rules;
 use crate::service;
 use crate::version;
 
@@ -29,6 +30,7 @@ pub use run::run_progressive;
 pub(crate) const FEATURE_IDS: &[&str] = &[
     "idle_timeout",
     "secret_guard",
+    "cloud_send_backs",
     "service",
     "harness",
     "harness_migrate",
@@ -131,6 +133,20 @@ pub(crate) fn inspect_with_service_path(
         None => "request secret guard uses the default ('redact')".to_string(),
     };
 
+    let rules_level = cfg
+        .pointer("/rules/iteration_level")
+        .and_then(Value::as_str)
+        .and_then(|s| rules::normalize_level(s).ok())
+        .unwrap_or(rules::DEFAULT_LEVEL);
+    let send_backs = cfg.pointer("/rules/max_send_backs").and_then(Value::as_u64);
+    let send_backs_applicable = rules_level != "local-only";
+    let send_backs_summary = match send_backs {
+        Some(0) => "cloud-to-local send-backs disabled (rules.max_send_backs = 0)".to_string(),
+        Some(n) => format!("cloud-to-local send-backs capped at {n} per prompt"),
+        None if !send_backs_applicable => "not used in local-only mode".to_string(),
+        None => "cloud-to-local send-backs use the default (3)".to_string(),
+    };
+
     let svc_installed = svc_path.as_ref().is_some_and(|p| p.is_file());
     let svc_summary = match &svc_path {
         Some(p) if svc_installed => {
@@ -179,6 +195,15 @@ pub(crate) fn inspect_with_service_path(
             guard_summary,
             "locaility setup".into(),
             true,
+        ),
+        item(
+            "cloud_send_backs",
+            "Cloud-to-local send-backs",
+            send_backs.is_some(),
+            cfg,
+            send_backs_summary,
+            "locaility setup".into(),
+            send_backs_applicable,
         ),
         item(
             "service",

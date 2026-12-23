@@ -116,12 +116,22 @@ and `DELETE /admin/webhooks` (admin-authenticated, same as other admin
 endpoints). Secrets are always referenced by environment variable name, never
 stored in config.
 
+Runtime-registered hooks face an extra lockdown (issue #53): the target host
+must be loopback or listed in `gateway.webhook_allowed_hosts` (exact
+case-insensitive match, or `*.example.com` wildcards that match subdomains
+only), secret env var names must start with `LOCAILITY_WEBHOOK_`, and
+`ca_cert` cannot be set (custom CA bundles belong in config.json). Violations
+are rejected with 400 before the hook is registered. Static config-file
+webhooks are not affected by these restrictions.
+
 ### Per-request completion callbacks
 
 A single inference request can ask the gateway to POST its outcome event when
 the round finishes, without registering a webhook: send the
 `X-LOCAILITY-Callback-Url: <url>` header on the request (plaintext allowed for
-loopback hosts only). `llm-ask --notify-url` sets this header for you; the
+loopback hosts only). The callback host must be loopback or listed in
+`gateway.webhook_allowed_hosts`; a rejected callback is skipped (the host is
+logged, never the URL). `llm-ask --notify-url` sets this header for you; the
 gateway posts `task.completed` or `task.failed` per chain step.
 
 ### Worker to coordinator

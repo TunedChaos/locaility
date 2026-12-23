@@ -1,3 +1,4 @@
+# src/locaility/doctor.py
 """Python backup implementation of locaility doctor [--json].
 
 Runs the same eight checks as the Rust doctor (gateway/src/doctor.rs) and prints
@@ -188,13 +189,13 @@ def sqlite_wal_check(state_dir):
 def rule_drift_check(state_dir):
     try:
         cfg = _load_config(state_dir)
-        level, rounds = cli.saved_rules_choice()
+        level, rounds, send_backs = cli.saved_rules_choice()
         plats = cli.select_platforms([], False)
         import io
         import contextlib
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            cli.check_rules(plats, level=level, max_rounds=rounds, as_json=True)
+            cli.check_rules(plats, level=level, max_rounds=rounds, max_send_backs=send_backs, as_json=True)
         data = json.loads(buf.getvalue())
     except Exception as e:
         return _check("rule_drift", "warn", "cannot check rules: %s" % e)
@@ -204,9 +205,13 @@ def rule_drift_check(state_dir):
     if not checked:
         return _check("rule_drift", "ok", "no rule targets for detected platforms")
     if not stale:
-        return _check("rule_drift", "ok", "all %d rule file(s) up to date" % len(checked))
+        return _check("rule_drift", "ok",
+                      "all %d rule file(s) up to date (level: %s, max_rounds: %d, max_send_backs: %d)"
+                      % (len(checked), level, rounds, send_backs))
     return _check("rule_drift", "warn",
-                  "%d stale rule file(s): %s; run: locaility rules install" % (len(stale), ", ".join(stale)))
+                  "%d stale rule file(s): %s (level: %s, max_rounds: %d, max_send_backs: %d); "
+                  "run: locaility rules install"
+                  % (len(stale), ", ".join(stale), level, rounds, send_backs))
 
 
 def gateway_health_check(cfg):

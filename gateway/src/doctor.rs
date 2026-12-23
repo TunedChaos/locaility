@@ -304,19 +304,22 @@ pub fn sqlite_wal_check(state_dir: &Path) -> Check {
 
 /// 7. Rule files for detected platforms must match the rendered rules.
 pub fn rule_drift_check(state_dir: &Path) -> Check {
+    let (level, rounds, send_backs) = cli_kit::saved_rules_choice(state_dir);
     match cli_kit::drift_check(state_dir) {
         Err(e) => Check::new("rule_drift", "warn", format!("cannot check rules: {e}")),
         Ok((0, _)) => Check::new("rule_drift", "ok", "no rule targets for detected platforms"),
         Ok((checked, stale)) if stale.is_empty() => Check::new(
             "rule_drift",
             "ok",
-            format!("all {checked} rule file(s) up to date"),
+            format!(
+                "all {checked} rule file(s) up to date (level: {level}, max_rounds: {rounds}, max_send_backs: {send_backs})"
+            ),
         ),
         Ok((_, stale)) => Check::new(
             "rule_drift",
             "warn",
             format!(
-                "{} stale rule file(s): {}; run: locaility rules install",
+                "{} stale rule file(s): {} (level: {level}, max_rounds: {rounds}, max_send_backs: {send_backs}); run: locaility rules install",
                 stale.len(),
                 stale.join(", ")
             ),

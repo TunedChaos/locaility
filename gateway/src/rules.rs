@@ -16,6 +16,7 @@ pub const MDC_FRONT_MATTER: &str =
 
 pub const DEFAULT_LEVEL: &str = "iterate";
 pub const DEFAULT_MAX_ROUNDS: usize = 5;
+pub const DEFAULT_MAX_SEND_BACKS: usize = 3;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TargetResult {
@@ -67,7 +68,12 @@ fn collapse_blank_runs(text: &str) -> String {
 }
 
 /// Keep only the chosen iteration level variant and substitute placeholders.
-pub fn render_level(text: &str, level: &str, max_rounds: usize) -> Result<String, String> {
+pub fn render_level(
+    text: &str,
+    level: &str,
+    max_rounds: usize,
+    max_send_backs: usize,
+) -> Result<String, String> {
     if max_rounds < 1 {
         return Err(format!("max_rounds must be >= 1, got {max_rounds}"));
     }
@@ -103,6 +109,7 @@ pub fn render_level(text: &str, level: &str, max_rounds: usize) -> Result<String
     let joined = out
         .join("\n")
         .replace("{max_rounds}", &max_rounds.to_string())
+        .replace("{max_send_backs}", &max_send_backs.to_string())
         .replace("{level}", level);
     Ok(collapse_blank_runs(&joined))
 }
@@ -294,7 +301,7 @@ mod tests {
     #[test]
     fn renders_level_and_applies_and_removes_idempotently() {
         let tpl = "Header\n<!-- level:single -->\nSingle {level}\n<!-- /level -->\n<!-- level:iterate -->\nIter {max_rounds}\n<!-- /level -->\nFooter\n";
-        let rendered = render_level(tpl, "2", 7).unwrap();
+        let rendered = render_level(tpl, "2", 7, 3).unwrap();
         assert!(rendered.contains("Iter 7"));
         assert!(!rendered.contains("Single"));
 
@@ -305,6 +312,39 @@ mod tests {
 
         let removed = remove_block(Some(&applied)).unwrap();
         assert_eq!(removed.trim(), "User header");
+    }
+
+    #[test]
+    fn substitutes_max_send_backs_placeholders() {
+        let tpl =
+            "<!-- level:iterate -->\nCap rounds at {max_rounds}; cap send-backs at {max_send_backs}.\n<!-- /level -->\n";
+        let rendered = render_level(tpl, "iterate", 5, 3).unwrap();
+        assert!(rendered.contains("Cap rounds at 5; cap send-backs at 3."));
+        assert!(!rendered.contains("{max_send_backs}"));
+        assert!(!rendered.contains("{max_rounds}"));
+    }
+
+    #[test]
+    fn max_send_backs_zero_is_valid() {
+        let tpl = "<!-- level:iterate -->\nsend-backs: {max_send_backs}\n<!-- /level -->\n";
+        let rendered = render_level(tpl, "iterate", 5, 0).unwrap();
+        assert!(rendered.contains("send-backs: 0"));
+        assert!(!rendered.contains("{max_send_backs}"));
+    }
+
+    #[test]
+    fn max_send_backs_custom_value() {
+        let tpl = "<!-- level:single -->\nsend-backs: {max_send_backs}\n<!-- /level -->\n";
+        let rendered = render_level(tpl, "single", 1, 42).unwrap();
+        assert!(rendered.contains("send-backs: 42"));
+        assert!(!rendered.contains("{max_send_backs}"));
+    }
+
+    #[test]
+    fn max_rounds_zero_is_rejected() {
+        let tpl = "rounds: {max_rounds}\n";
+        let err = render_level(tpl, "iterate", 0, 3).unwrap_err();
+        assert_eq!(err, "max_rounds must be >= 1, got 0");
     }
 
     #[test]

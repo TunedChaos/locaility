@@ -19,7 +19,7 @@
 //! empties the slot and fails every waiter of that model with 502 (spec
 //! 5.6).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -289,6 +289,32 @@ fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
 
 fn fits(slot: &Slot, mem: f64) -> bool {
     slot.memory_gib >= mem
+}
+
+/// The node label shown for a slot in the queue snapshot and in task-hold
+/// attribution (issue #51): "local" when the slot has no configured node.
+/// Shared with the Scheduler::slot_node failover method in node_health.rs.
+pub(crate) fn node_label(slot: &Slot) -> String {
+    if slot.node.is_empty() {
+        "local".to_string()
+    } else {
+        slot.node.clone()
+    }
+}
+
+/// Attribute each task hold to the node its slot lives on (issue #51): every
+/// hold entry gains a "node" field. Shared by GET /admin/queue and the
+/// dashboard snapshot so both report the same shape. A hold whose slot is
+/// unknown to the scheduler is attributed to "local".
+pub(crate) fn attribute_holds_to_nodes(sched: &Scheduler, holds: Vec<Value>) -> Vec<Value> {
+    holds
+        .into_iter()
+        .map(|mut hold| {
+            let slot = hold.get("slot").and_then(Value::as_str).unwrap_or_default();
+            hold["node"] = json!(sched.slot_node(slot));
+            hold
+        })
+        .collect()
 }
 
 /// A slot fits a model when it has the memory, the model's target device
@@ -1066,12 +1092,34 @@ impl Scheduler {
                 Some(queue) if !queue.is_empty() => queue[0].arrival.elapsed().as_millis() as i64,
                 _ => 0,
             };
+            // Issue #51 multi-node attribution: "nodes" lists the nodes that
+            // are serving this model right now (a Ready or Loading slot holds
+            // it); "eligible_nodes" lists the nodes that could serve it (any
+            // slot that fits the model). Both are sorted and unique, with an
+            // empty slot node normalized to "local".
+            let nodes: BTreeSet<String> = st
+                .slots
+                .iter()
+                .filter(|s| {
+                    s.model.as_deref() == Some(model.as_str())
+                        && matches!(s.state, SlotState::Ready | SlotState::Loading)
+                })
+                .map(node_label)
+                .collect();
+            let eligible_nodes: BTreeSet<String> = st
+                .slots
+                .iter()
+                .filter(|s| fits_model(&cfg, s, model))
+                .map(node_label)
+                .collect();
             models.insert(
                 model.clone(),
                 json!({
                     "waiting": queue.map_or(0, VecDeque::len),
                     "in_flight": st.model_in_flight.get(model).copied().unwrap_or(0),
                     "oldest_wait_ms": oldest_wait_ms,
+                    "nodes": nodes,
+                    "eligible_nodes": eligible_nodes,
                 }),
             );
         }

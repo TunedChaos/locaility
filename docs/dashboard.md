@@ -8,31 +8,46 @@ Every dashboard card and group has a Collapse/Expand toggle in its header; colla
 
 Cards can be arranged freely into custom collapsible groups:
 
-- **Create a group**: enter an optional name in the toolbar above the grid and click **+ New group** (or press Enter).
+- **Create a group**: enter an optional name in the toolbar above the grid and click **+ New group** (or press Enter). An unnamed group starts in inline rename mode with a "Group N" title. A dashed **Drop cards here** zone also appears inside every empty group; drag a card into it to fill the group. At the bottom of the grid a dashed placeholder reads "Drop a card here to create a new group"; dropping a card on it creates a new group already holding that card. The placeholder is never saved and never accepts group drops.
 - **Rename or delete a group**: click **Rename** in any group header for inline editing (Enter or blur saves, Escape cancels), or click **Delete** to remove the group and return its member cards cleanly to the main grid.
-- **Move cards between groups**: drag any card by its header handle (`drag-handle`) onto another card, onto a group body or header, or onto the main grid background to ungroup it. Each card header also provides a **Move** dropdown (`Ungrouped` or any group) for keyboard and touch accessibility. Groups themselves drag to reorder at the top level and never nest inside other groups.
+- **Move cards and groups**: the entire card header and group header are the drag surface (the grip is a visual cue only). Drag onto another card to reorder, onto a group body or header to group, or onto the main grid background to ungroup. Interactive children (buttons, inputs, selects, links, editable text) never start a drag, so Collapse, Rename, and Discover keep working. Groups reorder at the top level and never nest inside other groups.
+- **Keyboard moves**: focus a card's grip handle and press Arrow Up/Down/Left/Right to reorder within its group. Shift+ArrowDown moves the card into the next group (wrapping to the first), Shift+ArrowUp moves it into the previous group or ungroups it from the first. Group handles reorder groups with the plain arrows only.
 - **Persistence and reset**: group definitions, titles, card memberships, and top-level ordering persist in `localStorage` (`locaility.dashboard.groups`). Clicking **Reset layout** clears saved order, custom groups, and collapsed states, restoring the default History group (`Local vs cloud share`, `Effort`, `Queue and load`) and expanding every section.
 - **History time range bar**: the time range picker sits in the top toolbar outside the History group so charts remain controllable even if cards are moved out of the History group or the group is renamed or deleted.
 
 ## Health card
 
-The Health card shows four stats in order: slots, queued (requests waiting for a slot, never counting dispatched ones), running (requests in flight across all slots) and the idle timeout in seconds. A fifth stat, nodes (the number of configured remote nodes), appears only when at least one node is configured, so single-machine setups keep a clean card. The same fields travel in the /dashboard/ws snapshot health object and in GET /health (gateway-spec section 3.2).
+The Health card shows four stats in order: slots, queued (requests waiting for a slot, never counting dispatched ones), running (requests in flight across all slots) and the idle timeout in seconds. A fifth stat appears only when at least one remote node is configured, so single-machine setups keep a clean card: once the node list arrives, it reports `<healthy>/<total>` with the label `nodes online (1 host + N worker(s))` and highlights the value in red whenever a worker is down (before the node list arrives, it shows the raw configured count). The same fields travel in the /dashboard/ws snapshot health object and in GET /health (gateway-spec section 3.2).
 
 ## Nodes card
 
-The Nodes card renders the node topology carried by the `host` and `nodes` keys of the /dashboard/ws snapshot and GET /admin/nodes (gateway-spec section 3.3). A compact host summary strip describes the local gateway: role, name, state, URL, the slot allowance (total `memory_gib`, `in_flight`/`max_concurrency` active, slot names), the loaded models, and two non-secret badges: admin auth (on, or open on localhost) and the discovery mode.
+The Nodes card renders the node topology carried by the `host` and `nodes` keys of the /dashboard/ws snapshot and GET /admin/nodes (gateway-spec section 3.3) as uniform stacked cards (`.node-list` / `.node-item`) so the local host and every remote worker share one zero-overflow visual language across desktop and narrow viewports. Each card uses a 3-row layout:
 
-Below the strip, one row per remote worker: the node name with its role, discovery source (`static` or `discovered`) and a disabled pill; the state; the slot allowance (`memory_gib`, in-flight vs `max_concurrency`, slot names); the loaded models; the routing (`weight`, `priority`, tags); the security badges (`transport` as https, http or http-loopback, CA verified, signed or unsigned, identity pinned); the URL; and recent health (consecutive failures, last error). The security badges are non-secret booleans only: token and signing-key values never appear in the payload or on the page.
+- **Top row**: state pill (`ready` or `down`), node name, role badge (`host` in blue or `worker` in purple, plus a `disabled` pill when `enabled` is false), URL, and a right-aligned **Live feed** jump button (`data-live-node`).
+- **Metrics row**: memory allowance in GiB, `in_flight`/`max_concurrency` active count, slot names (listed once without duplication), and loaded models (or muted `idle`).
+- **Metadata row**: non-secret badges (`admin auth` or `open (localhost)` and discovery mode on the host; discovery source `static` or `discovered`, transport `https`/`http`/`http-loopback`, `CA`, `signed` or `unsigned`, `pinned`, and tags on workers). Routing weight/priority (`wN pM`) appear only when non-default (`weight != 1` or `priority != 0`), and failure counts plus `last_error` appear only when a worker has failures or is `down`. Token and signing-key values never appear in the payload or on the page.
 
-With no remote nodes configured the card stays compact for single-machine setups: the host strip plus one muted "no remote nodes configured" line, no table. The worker table scrolls horizontally inside the card when it is wider than the card.
+With no remote nodes configured the card stays compact for single-machine setups: the host card plus one muted "no remote nodes configured" line.
 
 The card header carries a Discover button that runs POST /admin/nodes/discover (gateway-spec section 3.3). It stays disabled while the pass runs and reports the result (added and overridden counts, failed probes) or the error in a compact status span next to it.
+
+## Multi-node visibility across Slots, Queue, Models, and host telemetry
+
+When remote workers are configured, node badges stay consistent across every card (blue for `local`, purple for remote workers, muted gray for unloaded eligible nodes):
+
+- **Slots**: adds a `node` column showing each slot's owning node badge (`local` or worker name).
+- **Queue**: adds a `node` column to the models table showing active nodes currently holding each model (or muted eligible nodes when unloaded), and shows each task hold's owning node badge alongside its slot.
+- **Model performance**: adds a `node` column showing live active or eligible node badges for each model from the current queue snapshot.
+- **Host-scoped telemetry**: Usage Monitor, Energy, and Queue and load display a compact `local` scope badge in their card headers (and Queue and load appends `(local)` to its RAM, VRAM, and RAM ceiling legend items) only when remote workers are configured, clarifying that host hardware sensors reflect the local coordinator.
+- **Zero-overflow tables**: Slots, Queue, and Model performance use compact wrapping cells with right-aligned numeric columns so cards stay inside their grid tracks without horizontal clipping at desktop, tablet, and narrow mobile widths.
 
 ## Live updates
 
 The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of health, slots, queue, usage and the live view when the page connects and again whenever that snapshot changes (checked once per second), plus a heartbeat every 15 seconds. While requests are running it also sends {"type": "live"} messages carrying the current live slots, coalesced to at most one per 100 ms so a busy stream cannot flood the socket. The page reconnects with backoff (1 s doubling to 30 s) and polls the REST endpoints every 2 seconds while the socket is down. It closes the socket and stops polling while the tab is hidden, and reconnects when the tab is visible again.
 
-The Live grid has one column per running slot: the prompt (a preview showing the start and end with the middle trimmed, with an expand control for the full prompt) on one row and the output lined up under it, wrapping into new rows once the columns no longer fit at a readable width. Headers show the model, slot, task id, step and fix round, elapsed time and tokens per second. Prompt and output content is served only to loopback clients or admin-token holders, and dashboard.live_content (gateway-spec section 4) turns it off entirely; with it off the grid shows a placeholder. Content stays in a bounded in-memory buffer per slot and is never written to the database or logs. The polling fallback reads GET /admin/live (gateway-spec section 3.3).
+The Live grid has one column per running slot: the prompt (a preview showing the start and end with the middle trimmed, with an expand control for the full prompt) on one row and the output lined up under it, wrapping into new rows once the columns no longer fit at a readable width. Headers show the model, slot, task id, step and fix round, elapsed time and tokens per second. Prompt and output content is served only to clients that pass the live-content rules (issue #53: when an admin token is configured it must be presented even from loopback; otherwise only loopback clients), and dashboard.live_content (gateway-spec section 4) turns it off entirely; with it off the grid shows a placeholder. Content stays in a bounded in-memory buffer per slot and is never written to the database or logs. The polling fallback reads GET /admin/live (gateway-spec section 3.3), which enforces admin auth before the live-content rules.
+
+Each live slot carries the node that owns it (a `node` field; a slot without one reads as `local`), and every column shows a small badge with that node. When more than one node has feeds, a filter bar appears above the grid with an All tab and one tab per node ("local" first, then alphabetical), each with a feed count. Selecting a node shows only its columns in a flat grid; the All view groups columns into per-node sections. The choice lives in memory only, and a selected node that disappears falls back to All. Column DOM nodes are never rebuilt on refresh, so streaming output and scroll position survive. The Nodes card gets a "Live feed" jump link on the host strip and every worker row: clicking it selects that node, expands the Live card when it is collapsed, and scrolls it into view.
 
 When an admin token is configured (gateway.admin_token_env, default LOCAILITY_ADMIN_TOKEN), the browser sends the saved token as its first message, a JSON object with a token field, within 5 seconds. A request that already carries a valid Authorization: Bearer header is accepted directly. The token is never put in the URL. The gateway binds to loopback by default, the same as the rest of the dashboard.
 
@@ -93,6 +108,10 @@ Rules to keep tokens safe:
 - Never pass tokens in URLs (`?token=...` is ignored). The dashboard sends the
   token in `Authorization: Bearer <token>` headers and as the first WebSocket
   message.
+- Every request passes a strict Host allowlist (`gateway.allowed_hosts`,
+  issue #53) and mutating requests and WebSocket upgrades pass CSRF and JSON
+  Content-Type checks, so pages reached through DNS rebinding or a cross-site
+  origin are rejected even on loopback binds.
 
 
 ## End-to-end Playwright testing
@@ -110,10 +129,18 @@ verifies every interactive control on `/dashboard`:
   visible range guard.
 - Energy range toggles, Nodes `Discover` action, Usage Monitor forensics
   (`.mon-event` and `.mon-latest`), Live card controls (`.live-expand` and
-  `.live-jump`), card groups (create, inline rename, drag-and-drop, keyboard
+  `.live-jump`), the Nodes card "Live feed" jump link (`.node-live-jump`
+  re-expanding and scrolling to the Live card), card groups (create, inline
+  rename, whole-header drag into groups and ungrouping onto the grid, the
+  new-group drop placeholder, the
+  interactive-child drag guard, Shift+Arrow keyboard group moves, plain-arrow
   reorder, delete), `Reset layout`, and admin token login/logout.
 - Zero `console.error`, zero uncaught `pageerror`, zero HTTP 5xx, and zero
-  horizontal overflow at desktop and narrow viewports.
+  horizontal overflow (page-wide and inside every card) at desktop, tablet, and
+  narrow mobile viewports, including a dedicated multi-node card layout suite
+  (`tests/dashboard_playwright_multinode.mjs`) covering stacked Nodes cards,
+  Slots/Queue/Models node badges, Health degraded rollup, and host-scoped
+  telemetry badges.
 
 Run it directly against either gateway implementation:
 

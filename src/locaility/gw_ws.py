@@ -14,7 +14,8 @@ backup gateway stays stdlib-only.
 
 The snapshot also carries a "live" payload (issue #17): the prompt and output
 of the slots that are running right now. It is only filled in for clients that
-pass live.is_live_allowed (loopback peer or valid admin token, with
+pass live.is_live_allowed (issue #53: a configured admin token must be
+presented even from loopback; otherwise loopback peers only, with
 dashboard.live_content on); everyone else gets the fixed disabled shape. While
 slots are serving, live-view change notifications push {"type": "live", ...}
 messages, coalesced to at most one per 100ms (LIVE_THROTTLE).
@@ -232,7 +233,8 @@ def handle_dashboard_ws(handler, snapshot):
         handler.close_connection = True
         return
 
-    expected = os.environ.get(handler.server.cfg["gateway"]["admin_token_env"])
+    expected = (os.environ.get(handler.server.cfg["gateway"]["admin_token_env"])
+                or "").strip() or None
     has_token = _bearer_valid(handler, expected)
     pre_authed = not expected or has_token
     handler.close_connection = True  # the socket is upgraded; no further HTTP
@@ -273,7 +275,7 @@ def _serve(handler, messages, pre_authed, has_token, expected, snapshot):
     peer_loopback = live.is_loopback_host(handler.client_address[0])
     live_allowed = (
         tracker is not None
-        and live.is_live_allowed(enabled, peer_loopback, has_token)
+        and live.is_live_allowed(enabled, peer_loopback, bool(expected), has_token)
     )
 
     def live_payload():

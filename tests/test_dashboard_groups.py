@@ -1,12 +1,17 @@
 # tests/test_dashboard_groups.py
-"""Tests for dashboard Usage Monitor collapse fix and generic card groups (issue #42).
+"""Tests for dashboard Usage Monitor collapse fix, generic card groups (issue #42),
+and the issue #49 grouping UX polish.
 
 Verifies that:
 - Python's _dashboard_page() serves the exact same HTML as gateway/src/dashboard.rs.
 - The Usage Monitor and Energy card bodies avoid ID-selector display overrides.
+- The per-card .card-group-select dropdown is gone; empty groups render a dashed
+  "Drop cards here" drop-zone card and #dash ends with a new-group drop placeholder.
 - The embedded dashboard JavaScript passes `node --check` (when node is present).
 - Headless JS checks verify collapse/expand persistence, creating/renaming/deleting
-  groups, moving cards across groups, reload persistence, and layout reset.
+  groups, full-header drag-and-drop into and out of groups, the interactive-child
+  drag guard, the non-nesting guard, keyboard group moves (Shift+arrows), the
+  new-group placeholder drop, reload persistence, and layout reset.
 """
 
 import os
@@ -58,12 +63,30 @@ class DashboardCardGroupsTests(unittest.TestCase):
             "card-group",
             "group-rename",
             "group-delete",
-            "card-group-select",
             "data-drop-group",
             "function createNewGroup()",
             "function deleteGroup(gid)",
             "function startRename(g)",
             "function resetLayout()",
+        ):
+            self.assertIn(marker, html)
+
+        # Issue #49: the per-card group dropdown is gone entirely.
+        self.assertNotIn("card-group-select", html)
+
+        # Issue #49 markers: empty-group drop zone, new-group placeholder,
+        # full-header drag with interactive-child guard, keyboard group moves.
+        for marker in (
+            'id="new-group-drop"',
+            "Drop a card here to create a new group",
+            "Drop cards here",
+            "function bindHeaderDrag(header, node, id)",
+            "DRAG_BLOCK_SELECTOR",
+            "function moveCardGroup(card, dir)",
+            "function bindNewGroupDrop()",
+            "cursor: grab;",
+            "cursor: grabbing;",
+            "border: 1px dashed #30363d",
         ):
             self.assertIn(marker, html)
 
@@ -184,6 +207,15 @@ class Elem {
   }
   focus() {}
   select() {}
+  get lastChild() { return this.children[this.children.length - 1] || null; }
+  closest(sel) {
+    let n = this;
+    while (n) {
+      if (n.matches(sel)) return n;
+      n = n.parentElement;
+    }
+    return null;
+  }
   addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
   dispatch(ev, payload) { for (const fn of (this.listeners[ev] || [])) fn(payload || { preventDefault() {}, stopPropagation() {} }); }
   matches(sel) {
@@ -208,6 +240,16 @@ class Elem {
     return this._matchSimple(s);
   }
   _matchSimple(s) {
+    const tagM = s.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
+    if (tagM) {
+      if (this.tagName !== tagM[0].toUpperCase()) return false;
+      s = s.slice(tagM[0].length);
+    }
+    const idM = s.match(/^#([a-zA-Z0-9_-]+)/);
+    if (idM) {
+      if (this.id !== idM[1]) return false;
+      s = s.slice(idM[0].length);
+    }
     const attrM = s.match(/\[([^\]=]+)(?:="([^"]*)")?\]/);
     if (attrM) {
       const got = this.getAttribute(attrM[1]);
@@ -307,6 +349,12 @@ function buildDom() {
     ["monitor", "Usage Monitor"], ["energy", "Energy"],
   ]) dash.appendChild(makeCard(id, title));
   dash.appendChild(makeHistoryGroup());
+  const ph = new Elem("div");
+  ph.id = "new-group-drop";
+  ph.className = "muted";
+  ph.textContent = "Drop a card here to create a new group";
+  dash.appendChild(ph);
+  byId["new-group-drop"] = ph;
   const addBtn = new Elem("button"); addBtn.id = "add-group"; byId["add-group"] = addBtn;
   const nameInput = new Elem("input"); nameInput.id = "new-group-name"; byId["new-group-name"] = nameInput;
   const resetBtn = new Elem("button"); resetBtn.id = "reset-layout"; byId["reset-layout"] = resetBtn;
@@ -324,10 +372,40 @@ function boot() {
   let resized = 0;
   const fn = new Function(
     "$", "document", "localStorage", "scheduleChartResize",
-    LAYOUT_JS + "\ninitLayout(); initCollapse(); return { groups, dash, createNewGroup, deleteGroup, startRename, resetLayout };"
+    LAYOUT_JS + "\ninitLayout(); initCollapse(); return { groups, dash, createNewGroup, deleteGroup, startRename, resetLayout, moveCardGroup };"
   );
   const api = fn(env.$, env.document, localStorage, () => { resized += 1; });
   return Object.assign(env, api, { getResized: () => resized });
+}
+
+// ---- Drag simulation helpers (issue #49) ----
+function dragEv(target, extra) {
+  let prevented = false;
+  const ev = {
+    target: target,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+    dataTransfer: { effectAllowed: "", dropEffect: "", setData() {}, setDragImage() {} },
+    get defaultPrevented() { return prevented; },
+  };
+  return Object.assign(ev, extra || {});
+}
+
+function cardHead(card) { return card.querySelector(":scope > .card-head"); }
+
+function startDrag(card) { cardHead(card).dispatch("dragstart", dragEv(cardHead(card))); }
+
+function endDrag(card) { cardHead(card).dispatch("dragend", dragEv(cardHead(card))); }
+
+function dropOn(el) {
+  el.dispatch("dragover", dragEv(el));
+  el.dispatch("drop", dragEv(el));
+}
+
+function dragCardInto(card, targetEl) {
+  startDrag(card);
+  dropOn(targetEl);
+  endDrag(card);
 }
 
 // 1. Usage Monitor collapse toggles .collapsed, body.hidden, aria-expanded, and persists.
@@ -358,15 +436,91 @@ renInput.value = "Operations";
 renInput.dispatch("keydown", { key: "Enter", preventDefault() {} });
 assert.strictEqual(app.groups.get(customId).titleEl.textContent, "Operations");
 
-// Move Usage Monitor and Nodes into Operations via their Move select.
-const monSel = mon.querySelector(".card-group-select");
-monSel.value = customId;
-monSel.dispatch("change");
+// Move Usage Monitor and Nodes into Operations by dragging their full headers
+// (issue #49 replaces the old per-card group dropdown).
 const nodesCard = app.dash.querySelector('[data-section-id="nodes"]');
-const nodesSel = nodesCard.querySelector(".card-group-select");
-nodesSel.value = customId;
-nodesSel.dispatch("change");
+const opsBody = app.groups.get(customId).body;
+assert(cardHead(mon).draggable === true, "card header is the drag surface");
+dragCardInto(mon, opsBody);
+dragCardInto(nodesCard, opsBody);
 assert.strictEqual(app.groups.get(customId).countEl.textContent, "2");
+assert.strictEqual(mon.parentElement, opsBody);
+assert.strictEqual(mon.classList.contains("dragging"), false);
+
+// Interactive-child guard: a dragstart originating on the Collapse button
+// never starts a drag, while dragging from the grip handle itself still works.
+const guardEv = dragEv(monBtn);
+cardHead(mon).dispatch("dragstart", guardEv);
+assert.strictEqual(guardEv.defaultPrevented, true, "guard blocks drag on buttons");
+assert.strictEqual(mon.classList.contains("dragging"), false);
+assert.strictEqual(app.dash.querySelector('[data-section-id="monitor"]').parentElement, opsBody);
+const gripEv = dragEv(mon.querySelector(":scope > .card-head .drag-handle"));
+cardHead(mon).dispatch("dragstart", gripEv);
+assert.strictEqual(gripEv.defaultPrevented, false, "dragging from grip handle is allowed");
+assert.strictEqual(mon.classList.contains("dragging"), true);
+endDrag(mon);
+
+// Empty group drop-zone card: create a group with no name (starts in inline
+// rename mode), then drag a card onto its dashed "Drop cards here" zone.
+app.nameInput.value = "";
+app.addBtn.dispatch("click");
+const emptyId = [...app.groups.keys()].filter(k => k !== "history" && k !== customId).pop();
+assert(emptyId, "second custom group created");
+const emptyG = app.groups.get(emptyId);
+assert(emptyG.emptyEl, "empty group has a drop-zone card");
+assert.strictEqual(emptyG.emptyEl.textContent, "Drop cards here");
+const savings = app.dash.querySelector('[data-section-id="savings"]');
+dragCardInto(savings, emptyG.body);
+assert.strictEqual(emptyG.countEl.textContent, "1");
+assert.strictEqual(savings.parentElement, emptyG.body);
+assert.strictEqual(emptyG.emptyEl.hidden, true, "drop-zone card hides once filled");
+
+// New-group placeholder: dropping a card on the dashed #new-group-drop
+// placeholder at the end of #dash creates a new group containing that card.
+const ph = app.dash.querySelector("#new-group-drop");
+assert(ph, "new-group drop placeholder exists");
+const live = app.dash.querySelector('[data-section-id="live"]');
+dragCardInto(live, ph);
+const phGroup = [...app.groups.values()].find(g => g.body.children.includes(live));
+assert(phGroup, "placeholder drop created a group holding the card");
+assert.strictEqual(phGroup.countEl.textContent, "1");
+assert.strictEqual(app.dash.lastChild, ph, "placeholder stays pinned last in #dash");
+
+// Ungroup: dragging a card out of its group onto the #dash background
+// returns it to the top level.
+startDrag(live);
+dropOn(app.dash);
+endDrag(live);
+assert.strictEqual(live.parentElement, app.dash, "card ungrouped onto #dash");
+assert.strictEqual(phGroup.countEl.textContent, "0");
+assert.strictEqual(app.dash.lastChild, ph, "placeholder still last after ungroup");
+
+// Non-nesting guard: dragging one group over another group's body is
+// refused; groups only reorder among #dash children.
+const emptySec = emptyG.el;
+const histBody = app.groups.get("history").body;
+emptySec.querySelector(":scope > .gbar").dispatch("dragstart", dragEv(emptySec.querySelector(":scope > .gbar")));
+const nestOver = dragEv(histBody);
+histBody.dispatch("dragover", nestOver);
+assert.strictEqual(nestOver.defaultPrevented, false, "group body refuses group drops");
+histBody.dispatch("drop", dragEv(histBody));
+assert.strictEqual(emptySec.parentElement, app.dash, "group never nests inside another group");
+emptySec.querySelector(":scope > .gbar").dispatch("dragend", dragEv(emptySec.querySelector(":scope > .gbar")));
+
+// Keyboard group moves (issue #49): Shift+ArrowDown/Up move a card into the
+// next/previous group; out of the first group it ungroups.
+const monHandle = mon.querySelector(":scope > .card-head .drag-handle");
+assert(monHandle, "card grip handle exists for keyboard moves");
+monHandle.dispatch("keydown", { key: "ArrowDown", shiftKey: true, preventDefault() {} });
+assert.strictEqual(mon.parentElement, emptyG.body, "Shift+Down moves card into the next group");
+monHandle.dispatch("keydown", { key: "ArrowUp", shiftKey: true, preventDefault() {} });
+assert.strictEqual(mon.parentElement, app.groups.get(customId).body, "Shift+Up moves card back to the previous group");
+// A card in the first group ungroups with Shift+Up.
+const share = app.dash.querySelector('[data-section-id="share"]');
+assert.strictEqual(share.parentElement, app.groups.get("history").body);
+const shareHandle = share.querySelector(":scope > .card-head .drag-handle");
+shareHandle.dispatch("keydown", { key: "ArrowUp", shiftKey: true, preventDefault() {} });
+assert.strictEqual(share.parentElement, app.dash, "Shift+Up out of the first group ungroups the card");
 
 // Collapse the Operations group.
 const opsBtn = app.groups.get(customId).el.querySelector(":scope > .gbar .collapse");
@@ -383,6 +537,9 @@ assert.strictEqual(app.groups.get(customId).countEl.textContent, "2");
 const monAfter = app.dash.querySelector('[data-section-id="monitor"]');
 assert.strictEqual(monAfter.classList.contains("collapsed"), true);
 assert.strictEqual(monAfter.parentElement, app.groups.get(customId).body);
+// The placeholder is never persisted and is present after reload.
+assert(app.dash.querySelector("#new-group-drop"), "placeholder survives reload");
+assert.strictEqual(app.dash.lastChild, app.dash.querySelector("#new-group-drop"));
 
 // 4. Delete Operations group: member cards return safely to top-level #dash.
 app.deleteGroup(customId);
@@ -397,6 +554,7 @@ assert.strictEqual(app.groups.get("history").countEl.textContent, "3");
 assert.strictEqual(monAfter.classList.contains("collapsed"), false);
 assert.strictEqual(monAfter.querySelector(":scope > .card-body").hidden, false);
 assert.strictEqual(store["locaility.dashboard.groups"], undefined);
+assert.strictEqual(app.dash.lastChild, app.dash.querySelector("#new-group-drop"), "placeholder last after reset");
 console.log("dashboard-groups-smoke: ok");
 """
         full_code = f"const LAYOUT_JS = {layout_js!r};\n" + harness

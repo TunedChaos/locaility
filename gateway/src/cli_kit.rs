@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::hardware::{self, GIB};
 use crate::kit;
 use crate::planner::{self, DEFAULT_CONTEXT};
-use crate::rules::{self, DEFAULT_LEVEL, DEFAULT_MAX_ROUNDS};
+use crate::rules::{self, DEFAULT_LEVEL, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_SEND_BACKS};
 use crate::runtime;
 use crate::version;
 
@@ -78,7 +78,7 @@ pub(crate) fn load_config_json(state_dir: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-pub(crate) fn saved_rules_choice(state_dir: &Path) -> (&'static str, usize) {
+pub(crate) fn saved_rules_choice(state_dir: &Path) -> (&'static str, usize, usize) {
     let cfg = load_config_json(state_dir);
     let rules_obj = cfg.get("rules").and_then(Value::as_object);
     let level = rules_obj
@@ -92,7 +92,14 @@ pub(crate) fn saved_rules_choice(state_dir: &Path) -> (&'static str, usize) {
         .map(|n| n as usize)
         .filter(|&n| n >= 1)
         .unwrap_or(DEFAULT_MAX_ROUNDS);
-    (level, rounds)
+    // 0 is a valid choice (disables cloud-to-local send-backs); only a
+    // missing or malformed value falls back to the default.
+    let send_backs = rules_obj
+        .and_then(|r| r.get("max_send_backs"))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(DEFAULT_MAX_SEND_BACKS);
+    (level, rounds, send_backs)
 }
 
 fn is_detected(p: &PlatformEntry) -> bool {
@@ -125,12 +132,15 @@ pub(crate) fn select_platforms(
 
 fn rule_target(p: &PlatformEntry, project: Option<&Path>) -> Option<(PathBuf, String)> {
     if let Some(proj) = project {
-        let (rel, fmt) = if p.id == "cursor" {
-            (".cursor/rules/local-first.mdc", "mdc")
+        let (path, fmt) = if p.id == "cursor" {
+            (
+                proj.join(".cursor").join("rules").join("local-first.mdc"),
+                "mdc",
+            )
         } else {
-            ("AGENTS.md", "md")
+            (proj.join("AGENTS.md"), "md")
         };
-        return Some((proj.join(rel), fmt.to_string()));
+        return Some((path, fmt.to_string()));
     }
     let t = p.target.as_deref()?;
     Some((runtime::expand_home(t), p.format.clone()))
@@ -140,9 +150,10 @@ pub(crate) fn render_rules_for(
     state_dir: &Path,
     level: &str,
     max_rounds: usize,
+    max_send_backs: usize,
 ) -> Result<String, String> {
     let tpl = kit::read_kit_text(state_dir, "rules/local-first.md", kit::EMBEDDED_RULES_MD);
-    rules::render_level(&tpl, level, max_rounds)
+    rules::render_level(&tpl, level, max_rounds, max_send_backs)
 }
 
 /// Doctor's rule_drift check: compare the rendered rules against every
@@ -150,8 +161,8 @@ pub(crate) fn render_rules_for(
 /// Returns (checked, stale platform ids).
 pub(crate) fn drift_check(state_dir: &Path) -> Result<(usize, Vec<String>), String> {
     let plats = load_platforms(state_dir)?;
-    let (level, rounds) = saved_rules_choice(state_dir);
-    let text = render_rules_for(state_dir, level, rounds)?;
+    let (level, rounds, send_backs) = saved_rules_choice(state_dir);
+    let text = render_rules_for(state_dir, level, rounds, send_backs)?;
     let mut checked = 0;
     let mut stale = Vec::new();
     for p in plats.iter().filter(|p| is_detected(p)) {
@@ -298,6 +309,7 @@ fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
     let mut project: Option<PathBuf> = None;
     let mut level_arg: Option<&'static str> = None;
     let mut rounds_arg: Option<usize> = None;
+    let mut send_backs_arg: Option<usize> = None;
     let mut as_json = false;
     let mut dry_run = false;
 
@@ -347,6 +359,19 @@ fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
                     }
                 }
             }
+            "--max-send-backs" => {
+                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                    v.parse::<usize>()
+                        .map_err(|_| format!("--max-send-backs must be >= 0, got {v}"))
+                });
+                match res {
+                    Ok(n) => send_backs_arg = Some(n),
+                    Err(e) => {
+                        eprintln!("locaility: {e}");
+                        return 2;
+                    }
+                }
+            }
             "--all" => all = true,
             "--json" => as_json = true,
             "--dry-run" => dry_run = true,
@@ -384,10 +409,11 @@ fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
             return 2;
         }
     };
-    let (saved_level, saved_rounds) = saved_rules_choice(state_dir);
+    let (saved_level, saved_rounds, saved_send_backs) = saved_rules_choice(state_dir);
     let level = level_arg.unwrap_or(saved_level);
     let rounds = rounds_arg.unwrap_or(saved_rounds);
-    let text = match render_rules_for(state_dir, level, rounds) {
+    let send_backs = send_backs_arg.unwrap_or(saved_send_backs);
+    let text = match render_rules_for(state_dir, level, rounds, send_backs) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("locaility: {e}");
@@ -441,14 +467,15 @@ fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
-                        "ok": ok, "level": level, "max_rounds": rounds, "stale": stale, "results": entries
+                        "ok": ok, "level": level, "max_rounds": rounds, "max_send_backs": send_backs,
+                        "stale": stale, "results": entries
                     }))
                     .unwrap_or_default()
                 );
             } else if ok {
                 let checked = entries.iter().filter(|e| e["status"] != "skip").count();
                 println!(
-                    "all {checked} rule file(s) up to date (level: {level}, max_rounds: {rounds})"
+                    "all {checked} rule file(s) up to date (level: {level}, max_rounds: {rounds}, max_send_backs: {send_backs})"
                 );
             } else {
                 println!(

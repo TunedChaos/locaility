@@ -16,8 +16,8 @@
   locaility energy history [--range R] [--json] stored energy samples, newest first
   locaility --version                            same as locaility version
   locaility rules list                           platforms, targets, and whether each is detected
-  locaility rules check   [--platform ID]... [--all] [--project DIR] [--iteration-level LEVEL] [--max-rounds N] [--json]
-  locaility rules install [--platform ID]... [--all] [--project DIR] [--iteration-level LEVEL] [--max-rounds N] [--dry-run]
+  locaility rules check   [--platform ID]... [--all] [--project DIR] [--iteration-level LEVEL] [--max-rounds N] [--max-send-backs N] [--json]
+  locaility rules install [--platform ID]... [--all] [--project DIR] [--iteration-level LEVEL] [--max-rounds N] [--max-send-backs N] [--dry-run]
   locaility rules remove  [--platform ID]... [--all] [--project DIR] [--dry-run]
 
 install options:
@@ -28,6 +28,7 @@ install options:
   --platform ID       only these rule platforms (repeatable); default: every detected platform
   --iteration-level L how far local models go before a cloud model: single (1), iterate (2, default), local-only (3)
   --max-rounds N      max local fix rounds for the iterate level (default 5)
+  --max-send-backs N  max cloud-to-local send-backs for the iterate level (default 3, 0 disables)
   --gateway MODE      gateway implementation: rust (default), python, auto
   --install-rust      consent to install the Rust toolchain with rustup at user level, without asking
   --no-build          skip the gateway build; same as --gateway python
@@ -50,7 +51,15 @@ import shlex
 import subprocess
 import sys
 
-from . import gateway_build, hardware, monitor, paths, planner, review_packet, rules_render, version
+from . import gateway_build, hardware, monitor, paths, planner, review_packet, version
+# Rules helpers live in cli_rules (extracted to keep this file under the line
+# limit); re-exported here so existing callers (doctor, tests, finder) keep
+# using cli.<name> unchanged.
+from .cli_rules import (_level_arg, _max_rounds_arg, _max_send_backs_arg, _rule_target,  # noqa: F401
+                        ask, ask_iteration_level, ask_max_rounds, ask_max_send_backs, ask_yes_no,
+                        check_rules, has_saved_send_backs, is_detected, load_platforms,
+                        remove_rules, resolve_rules_choice, rules_text, saved_rules_choice,
+                        select_platforms, write_rules)
 
 PROFILES = ("llamacpp-single", "multi-gpu", "mlx-apple", "cpu")
 LAUNCHERS = ("locaility", "llm-use", "llm-ask", "llm-find", "locaility-gateway", "locaility-node")
@@ -74,190 +83,12 @@ def detect_info():
     return hardware.detect()
 
 
-def load_platforms():
-    return paths.load_json(paths.kit_path("rules", "platforms.json"))["platforms"]
-
-
-def rules_text(level=rules_render.DEFAULT_LEVEL, max_rounds=rules_render.DEFAULT_MAX_ROUNDS):
-    with open(paths.kit_path("rules", "local-first.md"), encoding="utf-8") as f:
-        return rules_render.render_level(f.read(), level, max_rounds)
-
-
-def saved_rules_choice():
-    """(level, max_rounds) stored in config.json under "rules", or the defaults."""
-    cfg = paths.load_json(paths.config_path(), {}) or {}
-    rules = cfg.get("rules") if isinstance(cfg.get("rules"), dict) else {}
-    level, rounds = rules_render.DEFAULT_LEVEL, rules_render.DEFAULT_MAX_ROUNDS
-    try:
-        level = rules_render.normalize_level(rules.get("iteration_level", rules_render.DEFAULT_LEVEL))
-    except ValueError:
-        pass
-    saved = rules.get("max_rounds")
-    if isinstance(saved, int) and not isinstance(saved, bool) and saved >= 1:
-        rounds = saved
-    return level, rounds
-
-
-def resolve_rules_choice(args):
-    """(level, max_rounds) for a rules command: flags first, then saved config, then defaults."""
-    level, rounds = saved_rules_choice()
-    if getattr(args, "iteration_level", None) is not None:
-        level = args.iteration_level
-    if getattr(args, "max_rounds", None) is not None:
-        rounds = args.max_rounds
-    return level, rounds
-
-
-def ask_iteration_level():
-    """Interactive pick of the iteration level; invalid answers re-ask."""
-    while True:
-        ans = ask("Iteration level (1 single, 2 iterate, 3 local-only)", rules_render.DEFAULT_LEVEL)
-        try:
-            return rules_render.normalize_level(ans)
-        except ValueError:
-            out("  not a valid level; try again")
-
-
-def ask_max_rounds():
-    """Interactive pick of the max local fix rounds; invalid answers re-ask."""
-    while True:
-        ans = ask("Max local fix rounds", rules_render.DEFAULT_MAX_ROUNDS)
-        try:
-            n = int(ans)
-        except ValueError:
-            out("  not a number; try again")
-            continue
-        if n < 1:
-            out("  must be 1 or more; try again")
-            continue
-        return n
-
-
-def is_detected(p):
-    if not p.get("detect"):
-        return True
-    return any(os.path.exists(os.path.expanduser(d)) for d in p["detect"])
-
-
-def select_platforms(ids, all_platforms):
-    plats = load_platforms()
-    known = {p["id"] for p in plats}
-    bad = [i for i in ids or [] if i not in known]
-    if bad:
-        raise SystemExit("unknown platform(s): %s (see: locaility rules list)" % ", ".join(bad))
-    if ids:
-        return [p for p in plats if p["id"] in ids]
-    if all_platforms:
-        return plats
-    return [p for p in plats if is_detected(p)]
-
-
-def _rule_target(p, project=None):
-    """Return (target_path, fmt) for a platform, or (None, None) when global rules live in app settings."""
-    if project:
-        rel = ".cursor/rules/local-first.mdc" if p["id"] == "cursor" else "AGENTS.md"
-        return os.path.join(project, rel), ("mdc" if p["id"] == "cursor" else "md")
-    if not p.get("target"):
-        return None, None
-    return os.path.expanduser(p["target"]), p.get("format", "md")
-
-
-def write_rules(plats, dry_run, project=None,
-                level=rules_render.DEFAULT_LEVEL, max_rounds=rules_render.DEFAULT_MAX_ROUNDS):
-    text = rules_text(level, max_rounds)
-    results = []
-    for p in plats:
-        target, fmt = _rule_target(p, project)
-        if not target:
-            out("  skip  %-12s %s" % (p["id"], p.get("notes", "no global file")))
-            continue
-        try:
-            r = rules_render.write_target(target, text, fmt=fmt, dry_run=dry_run)
-        except rules_render.BlockError as e:
-            out("  ERROR %-12s %s: %s (fix the markers by hand)" % (p["id"], target, e))
-            continue
-        results.append(r)
-        extra = ("  backup: " + r["backup"]) if r.get("backup") else ""
-        out("  %-9s %-12s %s%s" % (("would " if dry_run and r["action"] != "unchanged" else "") + r["action"],
-                                   p["id"], target, extra))
-        if p["id"] == "aider":
-            out("            add to ~/.aider.conf.yml:  read: [%s]" % p["target"])
-        if project and p["id"] != "cursor":
-            break  # one project AGENTS.md covers every AGENTS.md-aware tool
-    return results
-
-
-def check_rules(plats, project=None,
-                level=rules_render.DEFAULT_LEVEL, max_rounds=rules_render.DEFAULT_MAX_ROUNDS,
-                as_json=False):
-    """Check whether rule files match the rendered rules. Returns 0 if up to date, 1 if stale/missing/error."""
-    text = rules_text(level, max_rounds)
-    entries = []
-    stale = []
-    for p in plats:
-        target, fmt = _rule_target(p, project)
-        if not target:
-            entries.append({"id": p["id"], "target": None, "status": "skip",
-                            "notes": p.get("notes", "no global file")})
-            if not as_json:
-                out("  skip    %-12s %s" % (p["id"], p.get("notes", "no global file")))
-            continue
-        try:
-            r = rules_render.write_target(target, text, fmt=fmt, dry_run=True)
-            status = {"unchanged": "ok", "create": "missing", "update": "stale"}.get(r["action"], r["action"])
-            entry = {"id": p["id"], "target": target, "status": status}
-        except rules_render.BlockError as e:
-            status = "error"
-            entry = {"id": p["id"], "target": target, "status": "error", "error": str(e)}
-        entries.append(entry)
-        if status != "ok":
-            stale.append(entry)
-        if not as_json:
-            detail = (" (%s)" % entry["error"]) if status == "error" else ""
-            out("  %-7s %-12s %s%s" % (status, p["id"], target, detail))
-        if project and p["id"] != "cursor":
-            break
-    ok = not stale
-    if as_json:
-        out(json.dumps({"ok": ok, "level": level, "max_rounds": max_rounds,
-                        "stale": stale, "results": entries}, indent=2))
-    else:
-        checked = sum(1 for e in entries if e["status"] != "skip")
-        if ok:
-            out("all %d rule file(s) up to date (level: %s, max_rounds: %d)" % (checked, level, max_rounds))
-        else:
-            out("%d rule file(s) need updating; run: locaility rules install" % len(stale))
-    return 0 if ok else 1
-
-
-def remove_rules(plats, dry_run, project=None):
-    for p in plats:
-        target, _ = _rule_target(p, project)
-        if not target or not os.path.exists(target):
-            continue
-        r = rules_render.remove_target(target, dry_run=dry_run)
-        out("  %-9s %-12s %s" % (("would " if dry_run and r["action"] != "unchanged" else "") + r["action"], p["id"], target))
-
-
-def ask(prompt, default):
-    if not sys.stdin.isatty():
-        return default
-    try:
-        ans = input("%s [%s]: " % (prompt, default)).strip()
-    except EOFError:
-        return default
-    return ans or default
-
-
-def ask_yes_no(prompt):
-    """Yes/no question with a No default; non-interactive stdin answers No."""
-    if not sys.stdin.isatty():
-        return False
-    try:
-        ans = input("%s [y/N]: " % prompt).strip().lower()
-    except EOFError:
-        return False
-    return ans in ("y", "yes")
+# The rules helpers (load_platforms, rules_text, saved_rules_choice,
+# resolve_rules_choice, ask, ask_yes_no, ask_iteration_level, ask_max_rounds,
+# ask_max_send_backs, has_saved_send_backs, is_detected, select_platforms,
+# _rule_target, write_rules, check_rules, remove_rules, _level_arg,
+# _max_rounds_arg, _max_send_backs_arg) live in cli_rules and are
+# re-exported at the top of this module so cli.<name> keeps working.
 
 
 def build_config(existing, info, profile, option, runtime=None):
@@ -364,23 +195,30 @@ def cmd_plan(args):
     return 0
 
 
-def resolve_install_rules(args):
-    """(level, max_rounds) for install: flags win; --yes uses the saved config or the
-    defaults; without --yes, ask interactively."""
+def resolve_install_rules(args, is_update=False):
+    """(level, max_rounds, max_send_backs) for install: flags win; --yes or an
+    update use the saved config or the defaults; a fresh interactive install
+    asks for the iteration level and, for iterate, the fix-round and
+    send-back caps."""
+    saved_level, saved_rounds, saved_send_backs = saved_rules_choice()
     level = getattr(args, "iteration_level", None)
     rounds = getattr(args, "max_rounds", None)
-    if level is None:
-        if args.yes:
-            level, saved = saved_rules_choice()
+    send_backs = getattr(args, "max_send_backs", None)
+    if not args.yes and not is_update:
+        if level is None:
+            level = ask_iteration_level(saved_level)
+        if (level or saved_level) == "iterate":
             if rounds is None:
-                rounds = saved
-        else:
-            level = ask_iteration_level()
-    if level == "iterate" and rounds is None and not args.yes:
-        rounds = ask_max_rounds()
+                rounds = ask_max_rounds(saved_rounds)
+            if send_backs is None:
+                send_backs = ask_max_send_backs(saved_send_backs)
+    if level is None:
+        level = saved_level
     if rounds is None:
-        _, rounds = saved_rules_choice()
-    return level, rounds
+        rounds = saved_rounds
+    if send_backs is None:
+        send_backs = saved_send_backs
+    return level, rounds, send_backs
 
 
 def read_min_rust_version():
@@ -537,7 +375,7 @@ def install_gateway(args, cfg):
     return _handle_gateway_failure(cfg, decision["reason"], args.dry_run, required=False)
 
 
-def cmd_install(args):
+def cmd_install(args, is_update=False):
     dry = args.dry_run
     info = detect_info()
     profile, options = plan_for(args, info)
@@ -560,10 +398,14 @@ def cmd_install(args):
     except ValueError as e:
         out(str(e))
         return 2
-    level, rounds = resolve_install_rules(args)
+    level, rounds, send_backs = resolve_install_rules(args, is_update)
     existing = paths.load_json(paths.config_path(), {}) or {}
     cfg = build_config(existing, info, profile, option, args.runtime)
     cfg["rules"] = {"iteration_level": level, "max_rounds": rounds}
+    # On update, only carry max_send_backs forward when it was already
+    # configured or the user just set it; a fresh install always writes it.
+    if not is_update or getattr(args, "max_send_backs", None) is not None or has_saved_send_backs(existing):
+        cfg["rules"]["max_send_backs"] = send_backs
     if getattr(args, "resources", None):
         res = cfg.get("resources")
         if not isinstance(res, dict):
@@ -588,13 +430,15 @@ def cmd_install(args):
         link_launchers(args.bin_dir, dry)
     if not args.no_rules:
         out("\n== Rule files")
-        write_rules(select_platforms(args.platform, False), dry, level=level, max_rounds=rounds)
+        write_rules(select_platforms(args.platform, False), dry, level=level, max_rounds=rounds,
+                    max_send_backs=send_backs)
     if not dry:
         version.record_installed(version.kit_version())
     out("\n== Version: %s%s" % (version.kit_version(), " (dry run: not recorded)" if dry else " (recorded as installed)"))
-    out("\n== Iteration level: %s" % level)
     if level == "iterate":
-        out("  Local models iterate until clean, up to %d fix round(s) before the cloud review." % rounds)
+        out("\n== Iteration level: %s (max_rounds: %d, max_send_backs: %d)" % (level, rounds, send_backs))
+    else:
+        out("\n== Iteration level: %s" % level)
     out("\n== Next steps")
     if not cfg.get("models"):
         out("  Add models to %s under \"models\" (see profiles/%s.md for the format and sizing)." % (paths.config_path(), profile))
@@ -613,35 +457,18 @@ def cmd_rules(args):
         return 0
     plats = select_platforms(args.platform, args.all)
     if args.action == "check":
-        level, rounds = resolve_rules_choice(args)
-        return check_rules(plats, args.project, level=level, max_rounds=rounds, as_json=args.json)
+        level, rounds, send_backs = resolve_rules_choice(args)
+        return check_rules(plats, args.project, level=level, max_rounds=rounds,
+                           max_send_backs=send_backs, as_json=args.json)
     if args.action == "install":
-        level, rounds = resolve_rules_choice(args)
-        write_rules(plats, args.dry_run, args.project, level=level, max_rounds=rounds)
+        level, rounds, send_backs = resolve_rules_choice(args)
+        write_rules(plats, args.dry_run, args.project, level=level, max_rounds=rounds,
+                    max_send_backs=send_backs)
     else:
         remove_rules(plats, args.dry_run, args.project)
     if args.dry_run:
         out("(dry run: nothing was written)")
     return 0
-
-
-def _level_arg(value):
-    """argparse type wrapper so a bad --iteration-level is reported by argparse."""
-    try:
-        return rules_render.normalize_level(value)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(str(e))
-
-
-def _max_rounds_arg(value):
-    """argparse type wrapper: --max-rounds must be a positive integer."""
-    try:
-        n = int(value)
-    except (TypeError, ValueError):
-        raise argparse.ArgumentTypeError("--max-rounds must be a positive integer, got %r" % (value,))
-    if n < 1:
-        raise argparse.ArgumentTypeError("--max-rounds must be a positive integer, got %r" % (value,))
-    return n
 
 
 def build_parser():
@@ -673,6 +500,8 @@ def build_parser():
                             "local-only (3)")
         i.add_argument("--max-rounds", type=_max_rounds_arg, metavar="N",
                        help="max local fix rounds for the iterate level (default 5)")
+        i.add_argument("--max-send-backs", type=_max_send_backs_arg, metavar="N",
+                       help="max cloud-to-local send-backs for the iterate level (default 3, 0 disables)")
         i.add_argument("--gateway", choices=("rust", "python", "auto"), default=None,
                        help="gateway implementation: rust (enforced default: build Rust binary from source), "
                             "python (select Python backup during install), auto (build Rust, warn and fall "
@@ -696,6 +525,8 @@ def build_parser():
                         "local-only (3)")
     r.add_argument("--max-rounds", type=_max_rounds_arg, metavar="N",
                    help="max local fix rounds for the iterate level (default 5)")
+    r.add_argument("--max-send-backs", type=_max_send_backs_arg, metavar="N",
+                   help="max cloud-to-local send-backs for the iterate level (default 3, 0 disables)")
     r.add_argument("--json", action="store_true")
     r.add_argument("--dry-run", action="store_true")
     rp = sub.add_parser("review-packet", help="compact markdown review packet for the cloud pass")
@@ -727,7 +558,7 @@ def cmd_update(args):
     inst = version.installed_version()
     out("== Update: installed %s, repository %s" % (inst or "unknown", version.kit_version()))
     args.yes = True  # keep the saved layout and iteration level without prompting
-    return cmd_install(args)
+    return cmd_install(args, is_update=True)
 
 
 def main(argv=None):

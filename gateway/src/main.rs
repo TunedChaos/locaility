@@ -12,6 +12,7 @@ mod app_identity;
 mod bench;
 mod cli_ask;
 mod cli_install;
+pub(crate) mod cli_install_win;
 mod cli_kit;
 mod cli_review;
 mod cli_run;
@@ -21,6 +22,7 @@ mod cli_use;
 mod cli_wait;
 mod clock;
 mod config;
+mod config_normalize;
 mod controller;
 #[cfg(test)]
 #[path = "cpu_slot_tests.rs"]
@@ -46,6 +48,7 @@ mod hardware;
 mod harness;
 mod history;
 mod http_client;
+mod http_security;
 mod kit;
 mod live;
 mod mcp;
@@ -210,6 +213,13 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/tasks/{id}/release", post(admin::task_release))
         .route("/admin/tasks/{id}/heartbeat", post(admin::task_heartbeat))
         .fallback(|uri: axum::http::Uri| async move { error::not_found_response(uri.path()) })
+        // Issue #53: Host allowlist + CSRF + JSON Content-Type enforcement
+        // for every request (mutating methods and WS upgrades get the full
+        // gauntlet). State carries the live config so reloads apply.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            http_security::gateway_guard,
+        ))
         .with_state(state)
 }
 
@@ -375,7 +385,7 @@ async fn run_gateway(args_vec: Vec<String>) {
     };
     let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
     let config_path = args.config.unwrap_or_else(|| state_dir.join("config.json"));
-    let cfg = match config::Config::load(&config_path) {
+    let mut cfg = match config::Config::load(&config_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("locaility-gateway: {e}");
@@ -407,6 +417,9 @@ async fn run_gateway(args_vec: Vec<String>) {
         }
     };
     let host = args.host.unwrap_or_else(|| cfg.gateway.host.clone());
+    // The Host allowlist guard reads the bind host from the config, so a
+    // --host override must be written back before the state is built.
+    cfg.gateway.host = host.clone();
     let port = args.port.unwrap_or(cfg.gateway.port);
     let allow_insecure = args.allow_insecure_lan || cfg.gateway.allow_insecure_lan;
     if let Some(w) = admin::check_config_for_plaintext_token(&config_path) {

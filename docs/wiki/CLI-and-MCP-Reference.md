@@ -1,0 +1,135 @@
+# CLI and MCP Reference
+
+One source-built Rust binary, seven command names. `locaility install` compiles [gateway/](https://github.com/flyingmongoose/locaility/tree/main/gateway) with cargo, health-checks `/health`, then links every name below into your bin directory (Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). The [bin/](https://github.com/flyingmongoose/locaility/tree/main/bin) entries in a checkout are thin launchers. Run any command with `--help` for its authoritative flag list.
+
+## The seven entry points
+
+| Command | Role |
+|---|---|
+| `locaility-gateway` | The gateway: one endpoint for all agents, plus the MCP host via `locaility-gateway mcp`. |
+| `locaility` | Installer and kit CLI: detect, plan, install, config, rule files, `doctor`, `bench`. |
+| `locaility-node` | Worker node agent for networked GPU pooling. See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md). |
+| `locaility-mcp` | The same MCP server as `locaility-gateway mcp`. |
+| `llm-use` | Load, unload, queue, hold, and watch models inside the slot budget. |
+| `llm-ask` | Local text passes that print only the answer. |
+| `llm-find` | Workload to capability to fitting candidate, then download and register. |
+
+**Python backup.** Pass `--gateway python` (or `--no-build`, or choice `2` at the install prompt) to select the reference prototype in `src/locaility`. In backup mode `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, `llm-find`, `doctor`, and `setup` all work without Rust; only `harness`, `service`, and `bench` need the Rust binary. The active choice lives in config as `gateway.impl` with `gateway.binary` for the Rust build.
+
+## locaility
+
+```sh
+locaility --version          # compare against the VERSION file in the clone
+locaility detect             # hardware detected and which profile fits
+locaility plan               # slot layouts that fit, with example model sizes
+locaility install --dry-run  # show every change, write nothing
+locaility install            # layout, config, script links, rule files
+locaility install --layout ID --resources shared --iteration-level 2
+locaility update             # refresh; reuses the saved rules choices
+locaility update-check       # is the installed copy behind the clone?
+locaility rules check        # are the managed rule blocks current?
+locaility rules install      # render and write rules into each platform file
+locaility rules remove       # strip the managed blocks back out
+locaility doctor             # install health check
+locaility setup              # guided setup
+locaility bench              # challenger benchmarks (Rust binary required)
+locaility harness            # agent harness (Rust binary required)
+locaility service            # service wrapper (Rust binary required)
+locaility review-packet      # assemble a review packet for cloud review
+locaility monitor            # live resource and usage view
+```
+
+`--resources` takes the presets `dedicated`, `shared` (default), or `light`; `--iteration-level` takes `1`, `2`, `3` or `single`, `iterate`, `local-only`. `--max-rounds` and `--max-send-backs` apply to install, update, and rules install. Details: [[Agent Platforms and Rules|Agent-Platforms-and-Rules]] and [docs/rules-guide.md](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md).
+
+## llm-use
+
+```sh
+llm-use up                       # backends plus gateway; prints the URL agents use
+llm-use status                   # slot and gateway snapshot
+llm-use list                     # configured models and their slots
+llm-use pick                     # pick the model that fits the current budget
+llm-use load MODEL               # load now, waits for an idle slot
+llm-use unload MODEL             # unload once the slot is idle
+llm-use top                      # live slot and queue view
+llm-use wait                     # block until a slot, queue, task, or node event
+llm-use release TASK             # end one task's slot hold
+llm-use run -- <cmd>             # heavy job wrapper: unloads models, captures logs
+llm-use run --errors-only -- <cmd>   # print just the sliced failure tail
+llm-use run --keep-loaded --notify-url URL --on-done CMD -- <cmd>
+llm-use down                     # release every hold, unload, stop backends
+llm-use gateway start            # gateway only
+llm-use gateway stop             # gateway only
+```
+
+`llm-use wait` exits with code `124` on timeout. Task identity is carried with the `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, and `X-LOCAILITY-Task-Step` headers. See [[Events and Automation|Events-and-Automation]] and [docs/events.md](https://github.com/flyingmongoose/locaility/blob/main/docs/events.md).
+
+## llm-ask
+
+```sh
+llm-ask my-model "Summarize this file" -f notes.md   # answer only, no preamble
+llm-ask auto --task TASK "draft the changelog"       # resolver picks the model
+llm-ask skip                     # record a deliberate cloud call (agent, tag, reason)
+llm-ask cloud                    # same record path for cloud work
+llm-ask usage --days 7           # local versus non-local ratio
+llm-ask my-model --notify-url URL "Summarize this"   # per-request completion callback
+```
+
+Passes chain: each stage prints only the answer, so the next stage consumes it directly. `skip` is what makes the local share honest in `usage`.
+
+## llm-find
+
+```sh
+llm-find status        # downloader state and quiet hours
+llm-find installed     # registered models with capabilities and memory fit
+llm-find caps          # capabilities the kit knows how to resolve
+llm-find need CODE     # map a workload to capabilities and fitting candidates
+llm-find get ORG/REPO --capability vision                      # dry run: what would be downloaded and registered
+llm-find get ORG/REPO --capability vision --download --now     # fetch now
+llm-find get ORG/REPO --capability vision --download --schedule  # wait for quiet hours
+llm-find remove NAME   # drop a registered model
+llm-find pending       # queued downloads
+llm-find run-pending   # run the queue
+```
+
+Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/flyingmongoose/locaility/blob/main/docs/model-finder.md).
+
+## The 12 MCP tools
+
+`locaility-gateway mcp` (also reachable as `locaility-mcp`) exposes:
+
+| Tool | Wraps |
+|---|---|
+| `locaility_status` | Gateway health: slots, queued, running, idle timeout, nodes. |
+| `locaility_list` | Configured models with loaded state and slot. |
+| `locaility_pick` | Best model for the current slot budget. |
+| `locaility_run` | Heavy task wrapper, equivalent to `llm-use run`. |
+| `locaility_ask` | One local pass, equivalent to `llm-ask`. |
+| `locaility_unload` | Unload a model or slot once idle. |
+| `locaility_skip` | Record deliberate cloud work. |
+| `locaility_usage` | Local versus non-local usage report. |
+| `locaility_log_errors` | Failure tail from a captured heavy-job log. |
+| `locaility_wait` | Blocking wait (returns a structured timeout notice on expiry). |
+| `locaility_need` | Workload to capabilities and fitting candidates. |
+| `locaility_find_get` | Download and register a candidate. |
+
+## Gateway HTTP API
+
+Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the OpenAI shape.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | Queued, proxied, streaming passed through. |
+| `GET /v1/models` | All configured models, with loaded flag and slot. |
+| `POST /v1/messages` | Anthropic shape; point `ANTHROPIC_BASE_URL` at the gateway. |
+| `POST /v1/responses` | OpenAI Responses shape, same queue and usage path. |
+| `GET /health` | Status, version, slots, queued, running, idle timeout, nodes. |
+| `GET /dashboard`, `/dashboard/ws` | Self-contained live page and WebSocket snapshot. |
+| `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
+| `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views. |
+| `POST /admin/load`, `/admin/unload`, `/admin/reload` | Slot control and config reload. |
+| `GET /admin/usage`, `POST /admin/usage/skip` | Usage report and skip records. |
+| `POST /admin/tasks/{id}/release`, `/heartbeat`, `/admin/tasks/release-all` | Task hold control. |
+
+Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`. Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, and `X-LOCAILITY-Failover`. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
+
+Full contract, status codes, queue and swap rules, and SQLite schema: [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md). Live content, charts, and ROI: [docs/dashboard.md](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md) and [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]]. Node health and failover: [[Multi-Node and Distributed|Multi-Node-and-Distributed]].

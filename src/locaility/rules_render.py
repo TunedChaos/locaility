@@ -26,6 +26,8 @@ MDC_FRONT_MATTER = "---\ndescription: Local-first AI rules\nalwaysApply: true\n-
 LEVELS = ("single", "iterate", "local-only")
 DEFAULT_LEVEL = "iterate"
 DEFAULT_MAX_ROUNDS = 5
+# Cloud-to-local send-backs for the iterate level; 0 disables them.
+DEFAULT_MAX_SEND_BACKS = 3
 
 BACKUP_SUFFIX = ".locaility-bak-"
 TIMESTAMP_FORMAT = "%Y%m%d-%H%M%S"
@@ -80,17 +82,20 @@ def _collapse_blank_runs(text):
     return "\n".join(out)
 
 
-def render_level(text, level, max_rounds):
+def render_level(text, level, max_rounds, max_send_backs=DEFAULT_MAX_SEND_BACKS):
     """Return ``text`` rendered for the given iteration level.
 
     Keeps only the chosen variant's inner text, drops the level markers
-    and the other variants, substitutes {max_rounds} and {level}, and
-    collapses runs of blank lines into one. Raises ValueError when
-    ``max_rounds`` is below 1 or ``level`` is unknown. Text without any
-    level markers is returned unchanged.
+    and the other variants, substitutes {max_rounds}, {max_send_backs}
+    and {level} (in that order), and collapses runs of blank lines into
+    one. Raises ValueError when ``max_rounds`` is below 1,
+    ``max_send_backs`` is negative, or ``level`` is unknown. Text without
+    any level markers is returned unchanged.
     """
     if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
         raise ValueError("max_rounds must be a positive integer, got %r" % (max_rounds,))
+    if isinstance(max_send_backs, bool) or not isinstance(max_send_backs, int) or max_send_backs < 0:
+        raise ValueError("max_send_backs must be a non-negative integer, got %r" % (max_send_backs,))
     level = normalize_level(level)
 
     lines = text.split("\n")
@@ -116,7 +121,8 @@ def render_level(text, level, max_rounds):
             out.extend(inner)
     if not found:
         return text
-    result = "\n".join(out).replace("{max_rounds}", str(max_rounds)).replace("{level}", level)
+    result = "\n".join(out).replace("{max_rounds}", str(max_rounds)) \
+        .replace("{max_send_backs}", str(max_send_backs)).replace("{level}", level)
     return _collapse_blank_runs(result)
 
 

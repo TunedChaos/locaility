@@ -3,13 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
 
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
 const ENERGY_IDS = ['today', '24h', '7d', '30d'];
 const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
-const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'select.card-group-select', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump'];
+const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button'];
 
 function parseArgs(argv) {
   const out = { url: '', authUrl: '', token: '' };
@@ -25,9 +26,7 @@ function parseArgs(argv) {
   return out;
 }
 
-function assert(cond, msg) {
-  if (!cond) throw new Error(msg);
-}
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
 function resolvePlaywrightModule() {
   if (process.env.PLAYWRIGHT_MODULE) {
@@ -212,15 +211,10 @@ async function groupState(page, title) {
   }, title);
 }
 
-async function selectOptionValue(page, sectionId) {
-  return page.$eval('[data-section-id="' + sectionId + '"] select.card-group-select', (el) => el.value);
-}
-
-async function setSelectOption(page, sectionId, value) {
-  await page.selectOption('[data-section-id="' + sectionId + '"] select.card-group-select', value);
-}
-
-async function dragHandleOnto(page, handleSelector, targetSelector, place) {
+// Issue #49: cards and groups are dragged by their whole header (the grip is
+// a visual cue and keyboard handle only, and interactive children are guarded
+// against starting drags), so drags are fired on .card-head / .gbar.
+async function dragOnto(page, srcSelector, targetSelector, place) {
   await page.evaluate(
     ([hsel, tsel, pos]) => {
       const src = document.querySelector(hsel);
@@ -240,7 +234,7 @@ async function dragHandleOnto(page, handleSelector, targetSelector, place) {
       fire(dst, 'drop', coords);
       fire(src, 'dragend');
     },
-    [handleSelector, targetSelector, place || 'after']
+    [srcSelector, targetSelector, place || 'after']
   );
 }
 
@@ -301,6 +295,7 @@ async function initialRender(browser, sink, url) {
     btns.filter((b) => !document.getElementById(b.getAttribute('aria-controls') || '')).map((b) => b.getAttribute('aria-controls'))
   );
   assert(bad.length === 0, 'collapse aria-controls missing targets: ' + bad.join(', '));
+  await assertSingleMachineHostScopesHidden(page, assert);
   await context.close();
 }
 
@@ -458,16 +453,14 @@ async function cardGroups(browser, sink, url) {
     const grp = all[all.length - 1];
     return {
       id: grp.getAttribute('data-group-id'),
-      title: ((grp.querySelector('.group-title') || {}).textContent || '').trim(),
+      title: ((grp.querySelector('.group-title') || {}).textContent || (grp.querySelector('.group-rename-input') || {}).value || '').trim(),
       count: ((grp.querySelector('.group-count') || {}).textContent || '').trim(),
       empty: !!grp.querySelector('.group-empty') && grp.querySelector('.group-empty').offsetParent !== null,
-      options: Array.from(document.querySelectorAll('[data-section-id="health"] select.card-group-select option')).map((o) => o.value),
     };
   });
   assert(g.title.length > 0, 'blank add produced empty title');
   assert(g.count === '0', 'new group count is ' + g.count);
   assert(g.empty, 'new group empty state not visible');
-  assert(g.options.includes(g.id), 'new group missing from card selects');
   await page.fill('#new-group-name', 'Ops');
   await page.press('#new-group-name', 'Enter');
   assert((await page.$eval('#new-group-name', (el) => el.value)) === '', 'group name input not cleared');
@@ -487,10 +480,6 @@ async function cardGroups(browser, sink, url) {
   await page.press('.group-rename-input', 'Enter');
   g = await groupState(page, 'Operations');
   assert(g && g.title === 'Operations', 'rename to Operations failed');
-  assert(
-    (await page.$$eval('select.card-group-select', (els) => els.some((s) => Array.from(s.options).some((o) => o.textContent.trim() === 'Operations')))),
-    'selects missing Operations option'
-  );
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-section-id]', { timeout: 20000 });
   assert((await groupState(page, 'Operations')) !== null, 'Operations did not persist');
@@ -498,32 +487,32 @@ async function cardGroups(browser, sink, url) {
   await page.fill('.group-rename-input', 'Ops Room');
   await page.press('.group-rename-input', 'Tab');
   assert((await groupState(page, 'Ops Room')) !== null, 'blur rename failed');
-  await setSelectOption(page, 'monitor', opsId);
+  await dragOnto(page, '[data-section-id="monitor"] > .card-head', grpSel + ' > .group-body');
   await page.waitForSelector(grpSel + ' [data-section-id="monitor"]', { timeout: 10000 });
   g = await groupState(page, 'Ops Room');
-  assert(g.cards.includes('monitor'), 'monitor not moved by select');
+  assert(g.cards.includes('monitor'), 'monitor not moved by header drag');
   assert(g.count === '1', 'Ops Room count is ' + g.count);
   assert(!g.emptyVisible, 'group-empty still visible with a member');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-section-id]', { timeout: 20000 });
   g = await groupState(page, 'Ops Room');
-  assert(g.cards.includes('monitor'), 'select move not persisted');
-  await setSelectOption(page, 'monitor', '');
+  assert(g.cards.includes('monitor'), 'header drag not persisted');
+  await dragOnto(page, '[data-section-id="monitor"] > .card-head', '#dash');
   await page.waitForSelector('#dash > [data-section-id="monitor"]', { timeout: 10000 });
   g = await groupState(page, 'Ops Room');
   assert(g.count === '0', 'Ops Room count after move out is ' + g.count);
-  await dragHandleOnto(page, '[data-section-id="nodes"] .drag-handle', grpSel + ' > .group-body');
+  await dragOnto(page, '[data-section-id="nodes"] > .card-head', grpSel + ' > .group-body');
   await page.waitForSelector(grpSel + ' [data-section-id="nodes"]', { timeout: 10000 });
   g = await groupState(page, 'Ops Room');
   assert(g.cards.includes('nodes'), 'drag into group failed');
   assert(g.count === '1', 'Ops Room count after drag is ' + g.count);
   const before = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
   assert(before.indexOf('health') < before.indexOf('savings'), 'expected health before savings initially');
-  await dragHandleOnto(page, '[data-section-id="health"] .drag-handle', '#dash > [data-section-id="savings"]', 'after');
+  await dragOnto(page, '[data-section-id="health"] > .card-head', '#dash > [data-section-id="savings"]', 'after');
   const after = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
   assert(after.indexOf('health') > after.indexOf('savings'), 'sibling drag reorder failed');
   const grpOrderBefore = await page.$$eval('#dash > .card-group', (els) => els.map((e) => e.getAttribute('data-group-id')));
-  await dragHandleOnto(page, grpSel + ' > .gbar button.drag-handle', '#dash > [data-section-id="history"]', 'before');
+  await dragOnto(page, grpSel + ' > .gbar', '#dash > [data-section-id="history"]', 'before');
   const grpOrderAfter = await page.$$eval('#dash > .card-group', (els) => els.map((e) => e.getAttribute('data-group-id')));
   assert(grpOrderAfter.indexOf(opsId) !== grpOrderBefore.indexOf(opsId), 'group reorder failed');
   const nested = await page.$$eval('.card-group', (els) => els.filter((e) => e.querySelector('.card-group')).length);
@@ -540,10 +529,26 @@ async function cardGroups(browser, sink, url) {
   await page.locator(grpSel).locator('button.group-delete').click();
   assert((await groupState(page, 'Ops Room')) === null, 'Ops Room not deleted');
   assert((await page.$('#dash > [data-section-id="nodes"]')) !== null, 'nodes card lost on group delete');
-  assert((await selectOptionValue(page, 'nodes')) === '', 'nodes select value not reset');
+  assert(await page.$eval('#new-group-drop', (el) => el.parentElement === document.getElementById('dash') && el === el.parentElement.lastElementChild), 'placeholder not last in #dash');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-section-id]', { timeout: 20000 });
   assert((await groupState(page, 'Ops Room')) === null, 'group delete not persisted');
+  // Issue #49: the dashed #new-group-drop placeholder stays last in #dash and
+  // dropping a card on it creates a group holding that card.
+  await dragOnto(page, '[data-section-id="savings"] > .card-head', '#new-group-drop');
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.card-group .group-body [data-section-id]')).some((c) => c.getAttribute('data-section-id') === 'savings'), null, { timeout: 10000 });
+  assert(await page.$eval('#new-group-drop', (el) => el.parentElement.lastElementChild === el && el.previousElementSibling.classList.contains('card-group')), 'placeholder drop did not pin placeholder last');
+  // Issue #49: a drag starting on an interactive child (Collapse button) is
+  // blocked so clicks never start drags.
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-section-id="usage"] > .card-head button.collapse');
+    btn.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+  });
+  assert(await page.$eval('[data-section-id="usage"]', (el) => !el.classList.contains('dragging')), 'drag from Collapse button not guarded');
+  // Issue #49: Shift+ArrowDown moves a top-level card into the next group.
+  await page.locator('[data-section-id="usage"] > .card-head .drag-handle').focus();
+  await page.keyboard.press('Shift+ArrowDown');
+  assert(await page.$eval('[data-section-id="usage"]', (el) => el.parentElement.classList.contains('group-body')), 'Shift+ArrowDown did not move card into a group');
   await context.close();
 }
 
@@ -566,11 +571,9 @@ async function monitorButtons(browser, sink, url) {
 }
 
 async function liveCard(browser, sink, url) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  const page = await context.newPage();
   const sink2 = { pageerrors: [], consoleErrors: [], http5xx: [] };
-  trackPage(page, sink2);
-  await page.route('**/dashboard/ws', (route) => route.abort());
+  const { context, page } = await newPage(browser, sink2, { width: 1440, height: 900 });
+  await page.addInitScript(() => { window.WebSocket = undefined; });
   await page.route('**/admin/live**', (route) =>
     route.fulfill({
       status: 200,
@@ -580,6 +583,7 @@ async function liveCard(browser, sink, url) {
           {
             slot: 'slot1',
             model: 'demo',
+            node: 'local',
             phase: 'generating',
             elapsed_ms: 1500,
             tok_per_s: 42.5,
@@ -593,8 +597,7 @@ async function liveCard(browser, sink, url) {
     })
   );
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('.live-col', { timeout: 20000 });
-  await page.waitForSelector('.live-expand', { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelector('.live-col') && document.querySelector('.live-expand'), null, { timeout: 20000 });
   await page.waitForFunction(() => (document.querySelector('.live-prompt') || {}).textContent.includes('Short latest msg'), null, { timeout: 20000 });
   await page.click('.live-expand');
   assert((await page.getAttribute('.live-expand', 'aria-expanded')) === 'true', 'live-expand not expanded');
@@ -616,6 +619,10 @@ async function liveCard(browser, sink, url) {
     return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   }, null, { timeout: 10000 });
   await outJump.waitFor({ state: 'hidden', timeout: 10000 });
+  // Issue #50: The "Live feed" jump link on the Nodes card re-expands and scrolls to the Live card.
+  await collapseToggle(page, 'live');
+  await page.click('.node-live-jump[data-live-node="local"]');
+  await page.waitForSelector('[data-section-id="live"]:not(.collapsed) .live-col', { timeout: 10000 });
   const unexpectedConsole = sink2.consoleErrors.filter((m) => !/websocket/i.test(m));
   assert(sink2.pageerrors.length === 0, 'live_card_buttons pageerrors: ' + sink2.pageerrors.join(' | '));
   assert(unexpectedConsole.length === 0, 'live_card_buttons console errors: ' + unexpectedConsole.join(' | '));
@@ -728,6 +735,7 @@ async function main() {
     ['card_groups_full_lifecycle', () => cardGroups(browser, sink, args.url)],
     ['monitor_forensics_buttons', () => monitorButtons(browser, sink, args.url)],
     ['live_card_buttons', () => liveCard(browser, sink, args.url)],
+    ['multinode_cards_and_zero_overflow', () => multinodeCards(browser, sink, args.url, { assert, newPage, assertNoOverflow, collapseToggle })],
     ['reset_layout', () => resetLayout(browser, sink, args.url)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);
@@ -737,7 +745,4 @@ async function main() {
   console.log('OK: dashboard playwright suite complete');
 }
 
-main().catch((err) => {
-  console.error(err && err.stack ? err.stack : String(err));
-  process.exit(1);
-});
+main().catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });

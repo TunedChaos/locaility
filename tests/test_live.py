@@ -131,12 +131,17 @@ class LiveUnitTests(unittest.TestCase):
         self.assertEqual(live.extract_response_text(b"garbage"), "")
 
     def test_live_allowed_matrix(self):
-        self.assertTrue(live.is_live_allowed(True, True, False))
-        self.assertTrue(live.is_live_allowed(True, False, True))
-        self.assertTrue(live.is_live_allowed(True, True, True))
-        self.assertFalse(live.is_live_allowed(False, True, True))
-        self.assertFalse(live.is_live_allowed(True, False, False))
-        self.assertFalse(live.is_live_allowed(False, False, False))
+        # (enabled, peer_loopback, admin_token_required, has_valid_token)
+        self.assertTrue(live.is_live_allowed(True, True, False, False))
+        self.assertTrue(live.is_live_allowed(True, True, True, True))
+        self.assertTrue(live.is_live_allowed(True, False, True, True))
+        # Issue #53: a configured admin token must be presented even from
+        # loopback, and non-loopback peers never get content without one.
+        self.assertFalse(live.is_live_allowed(True, True, True, False))
+        self.assertFalse(live.is_live_allowed(True, False, False, False))
+        self.assertFalse(live.is_live_allowed(True, False, True, False))
+        self.assertFalse(live.is_live_allowed(False, True, True, True))
+        self.assertFalse(live.is_live_allowed(False, False, False, False))
 
     def test_is_loopback_host(self):
         for host in ("localhost", "LOCALHOST", "LocalHost", " 127.0.0.1 ",

@@ -26,10 +26,12 @@ from typing import Any, Dict, List, Optional
 try:
     from . import events as bus_mod
     from . import gw_ws
+    from . import http_security
     from . import node_transport
 except ImportError:  # pragma: no cover - flat-module fallback
     import events as bus_mod  # type: ignore
     import gw_ws  # type: ignore
+    import http_security  # type: ignore
     import node_transport  # type: ignore
 
 # SSE keepalive comment interval, in seconds (spec: 30s ": keepalive\n\n").
@@ -314,13 +316,39 @@ def handle_webhooks_add(handler, registry) -> None:
     """Serve POST /admin/webhooks: register a runtime hook from the JSON
     body. The registry is the single source of truth: empty id/url or a bad
     transport raises ValueError, answered with 400. Malformed bodies raise
-    the caller's InvalidRequest, turned into its standard 400."""
+    the caller's InvalidRequest, turned into its standard 400.
+
+    Issue #53: runtime hooks additionally face the webhook lockdown before
+    registration: secret env vars must be namespaced under
+    LOCAILITY_WEBHOOK_, ca_cert is rejected, and the target host must be
+    loopback or listed in gateway.webhook_allowed_hosts. Static config
+    webhooks are unaffected."""
     _, body = handler._read_json()
+
+    def reject(exc: ValueError) -> None:
+        handler._send_json(400, {"error": {
+            "message": str(exc), "type": "invalid_request_error"}})
+
+    try:
+        http_security.validate_runtime_webhook_fields(
+            body.get("token_env"), body.get("signing_key_env"),
+            body.get("ca_cert"))
+    except ValueError as exc:
+        reject(exc)
+        return
+    url = str(body.get("url") or "").strip()
+    if url:
+        allowed = handler.server.cfg["gateway"]["webhook_allowed_hosts"]
+        try:
+            http_security.validate_webhook_target_url(
+                url, bool(body.get("allow_plaintext", False)), allowed)
+        except ValueError as exc:
+            reject(exc)
+            return
     try:
         hook = registry.add(body)
     except ValueError as exc:
-        handler._send_json(400, {"error": {
-            "message": str(exc), "type": "invalid_request_error"}})
+        reject(exc)
         return
     handler._send_json(201, {"added": hook["id"], "webhook": hook})
 

@@ -34,6 +34,7 @@ SYNTH = """# Rules
 
 <!-- level:iterate -->
 - Iterate: fix locally until clean, cap {max_rounds}.
+- Cap send-backs at {max_send_backs} per prompt.
 <!-- /level -->
 
 <!-- level:local-only -->
@@ -73,6 +74,17 @@ class RenderLevelTests(unittest.TestCase):
         self.assertIn("cap 7.", rendered)
         self.assertNotIn("{max_rounds}", rendered)
 
+    def test_max_send_backs_placeholder_is_substituted(self):
+        for n in (0, 3, 7):
+            with self.subTest(n=n):
+                rendered = rules_render.render_level(SYNTH, "iterate", 5, n)
+                self.assertIn("Cap send-backs at %d per prompt." % n, rendered)
+                self.assertNotIn("{max_send_backs}", rendered)
+
+    def test_max_send_backs_defaults_to_three(self):
+        rendered = rules_render.render_level(SYNTH, "iterate", 5)
+        self.assertIn("Cap send-backs at 3 per prompt.", rendered)
+
     def test_blank_runs_collapse_to_one(self):
         text = ("A\n\n"
                 "<!-- level:single -->\nS\n<!-- /level -->\n\n"
@@ -108,6 +120,12 @@ class RenderLevelTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rules_render.render_level(SYNTH, "iterate", bad)
 
+    def test_render_level_rejects_bad_max_send_backs(self):
+        for bad in (-1, True, "3", 1.5, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    rules_render.render_level(SYNTH, "iterate", 5, bad)
+
     def test_render_level_rejects_bad_level(self):
         with self.assertRaises(ValueError):
             rules_render.render_level(SYNTH, "cloud", 5)
@@ -116,6 +134,7 @@ class RenderLevelTests(unittest.TestCase):
         self.assertEqual(rules_render.LEVELS, ("single", "iterate", "local-only"))
         self.assertEqual(rules_render.DEFAULT_LEVEL, "iterate")
         self.assertEqual(rules_render.DEFAULT_MAX_ROUNDS, 5)
+        self.assertEqual(rules_render.DEFAULT_MAX_SEND_BACKS, 3)
 
 
 class RealRulesFileTests(unittest.TestCase):
@@ -131,6 +150,7 @@ class RealRulesFileTests(unittest.TestCase):
                 self.assertNotIn("<!-- level:", rendered)
                 self.assertNotIn("<!-- /level -->", rendered)
                 self.assertNotIn("{max_rounds}", rendered)
+                self.assertNotIn("{max_send_backs}", rendered)
                 for other in rules_render.LEVELS:
                     if other != level:
                         self.assertNotIn(REAL_MARKERS[other], rendered)
@@ -140,20 +160,33 @@ class RealRulesFileTests(unittest.TestCase):
         rendered = rules_render.render_level(self.text, "iterate", 7)
         self.assertIn("Cap the local fix rounds at 7.", rendered)
 
+    def test_real_file_iterate_substitutes_max_send_backs(self):
+        rendered = rules_render.render_level(self.text, "iterate", 5, 7)
+        self.assertIn("Cap send-backs at 7 per prompt", rendered)
+        disabled = rules_render.render_level(self.text, "iterate", 5, 0)
+        self.assertIn("Cap send-backs at 0 per prompt", disabled)
+
     def test_real_file_keeps_shared_sections(self):
         rendered = rules_render.render_level(self.text, "single", 5)
         self.assertIn("## Local iteration level", rendered)
-        self.assertIn("## Local first pass, cloud final pass", rendered)
-        self.assertIn("## Resource-intensive tasks (builds, tests, and heavy jobs)", rendered)
-        self.assertIn("## MCP server (optional, client-managed)", rendered)
+        self.assertIn("## Routing and workflow", rendered)
+        self.assertIn("## Heavy jobs and lifecycle", rendered)
+        self.assertIn("## Exceptions and guardrails", rendered)
         self.assertIn("llm-use run", rendered)
         self.assertIn("llm-use pick", rendered)
         self.assertIn("llm-ask auto", rendered)
-        self.assertIn("large_download_gib", rendered)
-        self.assertIn("queue_ms", rendered)
+        self.assertIn("llm-use down", rendered)
         self.assertIn("--notify-url", rendered)
         self.assertIn("locaility-gateway mcp", rendered)
-        self.assertIn("unless the iteration level is local-only", rendered)
+        self.assertIn("locaility bench", rendered)
+        self.assertIn("docs/rules-guide.md", rendered)
+
+    def test_real_file_stays_compact_under_token_budget(self):
+        for level in rules_render.LEVELS:
+            with self.subTest(level=level):
+                rendered = rules_render.render_level(self.text, level, 5, 3)
+                self.assertLessEqual(len(rendered.split()), 560)
+                self.assertLessEqual(len(rendered), 3650)
 
     def test_cli_rules_text_matches_render_level(self):
         for level in rules_render.LEVELS:
@@ -175,10 +208,19 @@ class ParserTests(unittest.TestCase):
     def test_install_max_rounds(self):
         self.assertEqual(self.parse(["install", "--max-rounds", "3"]).max_rounds, 3)
 
+    def test_install_max_send_backs(self):
+        self.assertEqual(self.parse(["install", "--max-send-backs", "3"]).max_send_backs, 3)
+        self.assertEqual(self.parse(["install", "--max-send-backs", "0"]).max_send_backs, 0)
+
+    def test_update_max_send_backs(self):
+        self.assertEqual(self.parse(["update", "--max-send-backs", "5"]).max_send_backs, 5)
+
     def test_rules_flags(self):
-        args = self.parse(["rules", "install", "--iteration-level", "local-only", "--max-rounds", "3"])
+        args = self.parse(["rules", "install", "--iteration-level", "local-only", "--max-rounds", "3",
+                           "--max-send-backs", "2"])
         self.assertEqual(args.iteration_level, "local-only")
         self.assertEqual(args.max_rounds, 3)
+        self.assertEqual(args.max_send_backs, 2)
 
     def test_invalid_level_exits(self):
         for argv in (["install", "--iteration-level", "9"],
@@ -194,6 +236,16 @@ class ParserTests(unittest.TestCase):
                      ["install", "--max-rounds", "-2"],
                      ["rules", "install", "--max-rounds", "0"],
                      ["install", "--max-rounds", "x"]):
+            with self.subTest(argv=argv):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        self.parse(argv)
+
+    def test_bad_max_send_backs_exits(self):
+        for argv in (["install", "--max-send-backs", "-1"],
+                     ["install", "--max-send-backs", "x"],
+                     ["rules", "install", "--max-send-backs", "-2"],
+                     ["update", "--max-send-backs", "nope"]):
             with self.subTest(argv=argv):
                 with contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit):
@@ -233,7 +285,7 @@ class InstallRulesTests(unittest.TestCase):
         code, out = self.run_cli("install", "--layout", "2", "--yes", "--gateway", "python", "--no-link")
         self.assertEqual(code, 0)
         cfg = paths.load_json(paths.config_path())
-        self.assertEqual(cfg["rules"], {"iteration_level": "iterate", "max_rounds": 5})
+        self.assertEqual(cfg["rules"], {"iteration_level": "iterate", "max_rounds": 5, "max_send_backs": 3})
         self.assertIn("Iteration level: iterate", out)
         text = self.read_rules_file()
         self.assertIn("Cap the local fix rounds at 5.", text)
@@ -245,7 +297,7 @@ class InstallRulesTests(unittest.TestCase):
                                  "--iteration-level", "3", "--max-rounds", "4")
         self.assertEqual(code, 0)
         cfg = paths.load_json(paths.config_path())
-        self.assertEqual(cfg["rules"], {"iteration_level": "local-only", "max_rounds": 4})
+        self.assertEqual(cfg["rules"], {"iteration_level": "local-only", "max_rounds": 4, "max_send_backs": 3})
         self.assertIn("Iteration level: local-only", out)
         text = self.read_rules_file()
         self.assertIn(REAL_MARKERS["local-only"], text)
@@ -257,7 +309,7 @@ class InstallRulesTests(unittest.TestCase):
         code, _ = self.run_cli("install", "--layout", "2", "--yes", "--gateway", "python", "--no-link")
         self.assertEqual(code, 0)
         cfg = paths.load_json(paths.config_path())
-        self.assertEqual(cfg["rules"], {"iteration_level": "single", "max_rounds": 9})
+        self.assertEqual(cfg["rules"], {"iteration_level": "single", "max_rounds": 9, "max_send_backs": 3})
         text = self.read_rules_file()
         self.assertIn(REAL_MARKERS["single"], text)
         self.assertNotIn(REAL_MARKERS["iterate"], text)
@@ -270,12 +322,45 @@ class InstallRulesTests(unittest.TestCase):
         self.assertEqual(cfg["rules"]["iteration_level"], "iterate")
         self.assertEqual(cfg["rules"]["max_rounds"], 5)
 
+    def test_install_flag_wins_over_saved_send_backs(self):
+        paths.save_json(paths.config_path(), {"rules": {"iteration_level": "iterate", "max_rounds": 5,
+                                                        "max_send_backs": 7}})
+        code, _ = self.run_cli("install", "--layout", "2", "--yes", "--gateway", "python", "--no-link",
+                               "--max-send-backs", "0")
+        self.assertEqual(code, 0)
+        cfg = paths.load_json(paths.config_path())
+        self.assertEqual(cfg["rules"], {"iteration_level": "iterate", "max_rounds": 5, "max_send_backs": 0})
+        self.assertIn("Cap send-backs at 0 per prompt", self.read_rules_file())
+
+    def test_update_keeps_saved_send_backs_unless_flag(self):
+        paths.save_json(paths.config_path(), {"rules": {"iteration_level": "iterate", "max_rounds": 5,
+                                                        "max_send_backs": 7}})
+        code, _ = self.run_cli("update", "--yes", "--gateway", "python", "--no-link")
+        self.assertEqual(code, 0)
+        cfg = paths.load_json(paths.config_path())
+        self.assertEqual(cfg["rules"]["max_send_backs"], 7)
+
+    def test_update_without_saved_send_backs_leaves_it_unset(self):
+        paths.save_json(paths.config_path(), {"rules": {"iteration_level": "iterate", "max_rounds": 5}})
+        code, _ = self.run_cli("update", "--yes", "--gateway", "python", "--no-link")
+        self.assertEqual(code, 0)
+        cfg = paths.load_json(paths.config_path())
+        self.assertEqual(cfg["rules"], {"iteration_level": "iterate", "max_rounds": 5})
+
+    def test_update_flag_sets_send_backs(self):
+        paths.save_json(paths.config_path(), {"rules": {"iteration_level": "iterate", "max_rounds": 5}})
+        code, _ = self.run_cli("update", "--yes", "--gateway", "python", "--no-link",
+                               "--max-send-backs", "2")
+        self.assertEqual(code, 0)
+        cfg = paths.load_json(paths.config_path())
+        self.assertEqual(cfg["rules"], {"iteration_level": "iterate", "max_rounds": 5, "max_send_backs": 2})
+
     def test_install_numeric_alias_and_max_rounds(self):
         code, out = self.run_cli("install", "--layout", "2", "--yes", "--gateway", "python", "--no-link",
                                  "--iteration-level", "2", "--max-rounds", "3")
         self.assertEqual(code, 0)
         cfg = paths.load_json(paths.config_path())
-        self.assertEqual(cfg["rules"], {"iteration_level": "iterate", "max_rounds": 3})
+        self.assertEqual(cfg["rules"], {"iteration_level": "iterate", "max_rounds": 3, "max_send_backs": 3})
         self.assertIn("Cap the local fix rounds at 3.", self.read_rules_file())
 
     def test_rules_install_project_writes_chosen_level(self):

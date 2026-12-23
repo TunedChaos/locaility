@@ -35,17 +35,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from . import events as events_mod
     from . import events_http, live, node_discovery, node_health, protocols
-    from . import node_view, sanitize, sched_nodes, secrets, selector
-    from . import slots as slotmod
+    from . import http_security, node_view, sanitize, sched_nodes, secrets
+    from . import selector, slots as slotmod
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
     import events as events_mod  # type: ignore
     import events_http, live, node_discovery, node_health, protocols  # type: ignore
-    import node_view, sanitize, sched_nodes, secrets, selector  # type: ignore
-    import slots as slotmod  # type: ignore
+    import http_security, node_view, sanitize, sched_nodes, secrets  # type: ignore
+    import selector, slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.50"
+VERSION = "0.7.0"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -58,6 +58,11 @@ GATEWAY_DEFAULTS = {
     "admin_token_env": "LOCAILITY_ADMIN_TOKEN",
     "allow_insecure_lan": False,
     "forward_auth": False,
+    # Issue #53: strict Host allowlist for the HTTP surface (loopback, the
+    # bind host, and exact entries; wildcards are not accepted) and the
+    # webhook/callback target allowlist (exact or *.example.com).
+    "allowed_hosts": [],
+    "webhook_allowed_hosts": [],
     "secret_guard": "redact",
     # Issue #40: strip foreign provider reasoning/thought signature material
     # from proxied request bodies before forwarding; false forwards unchanged.
@@ -1155,10 +1160,27 @@ class Scheduler(node_health.SchedulerFailover):
             models = {}
             for model in self.cfg["models"]:
                 queue = self.queues.get(model)
+                # Issue #51 multi-node attribution: "nodes" lists the nodes
+                # serving this model right now (a ready or loading slot holds
+                # it); "eligible_nodes" lists the nodes that could serve it
+                # (any slot that fits the model). Both are sorted and unique,
+                # with an empty slot node normalized to "local".
+                nodes = sorted({
+                    slot["node"] or "local"
+                    for slot in self.slots.values()
+                    if slot["model"] == model and slot["state"] in ("ready", "loading")
+                })
+                eligible_nodes = sorted({
+                    slot["node"] or "local"
+                    for slot in self.slots.values()
+                    if self._fits(slot, model)
+                })
                 models[model] = {
                     "waiting": len(queue) if queue else 0,
                     "in_flight": self.model_in_flight.get(model, 0),
                     "oldest_wait_ms": int((now - queue[0].arrival) * 1000) if queue else 0,
+                    "nodes": nodes,
+                    "eligible_nodes": eligible_nodes,
                 }
         # Reserve waiters are process-wide (the CLI load paths share the gate),
         # so the list comes from the gate, not the scheduler state.
@@ -1168,8 +1190,12 @@ class Scheduler(node_health.SchedulerFailover):
         holds = self.task_holds
         if holds is not None:
             # Persistent task holds and the FIFO task queue (issue #16), the
-            # same listings the dashboard and /admin/queue show.
-            payload["holds"] = holds.list_holds()
+            # same listings the dashboard and /admin/queue show. Each hold
+            # carries the node its slot lives on (issue #51).
+            payload["holds"] = [
+                {**hold, "node": self.slot_node(hold.get("slot") or "")}
+                for hold in holds.list_holds()
+            ]
             payload["task_queue"] = holds.list_queue()
         return payload
 
@@ -1581,7 +1607,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         """Begin live-view tracking for a request the backend just accepted
         (issue #17). `prompt_text` was captured before the body was forwarded;
         the task fields and fix-round count come from the task headers and the
-        task hold (round 0 when no hold reports one)."""
+        task hold (round 0 when no hold reports one), and the node comes from
+        the scheduler (issue #50)."""
         task = task_req.id if task_req is not None else None
         step = task_req.step if task_req is not None else None
         steps_declared = task_req.steps_declared if task_req is not None else None
@@ -1594,6 +1621,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return self.server.live.start_request(
             slot, model, task=task, step=step,
             steps_declared=steps_declared, round_num=round_num,
+            node=self.server.scheduler.slot_node(slot),
             prompt_text=prompt_text,
         )
 
@@ -1611,7 +1639,25 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     # -- routing --------------------------------------------------------------
 
+    def _check_http_security(self):
+        """Issue #53: Host allowlist, CSRF, and JSON Content-Type gauntlet for
+        every request (mutating methods and WebSocket upgrades additionally
+        run the CSRF/Content-Type checks). Returns (host, host_port) when the
+        request passes, or None after sending the rejection response."""
+        try:
+            return http_security.enforce_security(
+                self.headers, self.command,
+                self.server.cfg["gateway"]["host"],
+                self.server.cfg["gateway"]["allowed_hosts"],
+            )
+        except http_security.SecurityRejection as rej:
+            self._send_json(rej.status, {"error": {
+                "message": rej.message, "type": "gateway", "code": rej.code}})
+            return None
+
     def do_GET(self):
+        if self._check_http_security() is None:
+            return
         split = urllib.parse.urlsplit(self.path)
         path, query = split.path, urllib.parse.parse_qs(split.query)
         try:
@@ -1712,6 +1758,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_error(exc)
 
     def do_POST(self):
+        if self._check_http_security() is None:
+            return
         path = urllib.parse.urlsplit(self.path).path
         try:
             if path in PROXY_PATHS:
@@ -1761,6 +1809,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def do_DELETE(self):
+        if self._check_http_security() is None:
+            return
         path = urllib.parse.urlsplit(self.path).path
         try:
             self._drain_body()
@@ -1812,7 +1862,21 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 task_id=task_req.id)
             callback = self.headers.get("X-LOCAILITY-Callback-Url")
             if callback:
-                events_mod.dispatch_one_shot_callback(callback, event)
+                callback = callback.strip()
+                # Issue #53: the one-shot callback must pass the same webhook
+                # target rules; rejections log the host only, never the URL.
+                allowed = self.server.cfg["gateway"]["webhook_allowed_hosts"]
+                try:
+                    http_security.validate_webhook_target_url(
+                        callback, False, allowed)
+                except ValueError:
+                    host = http_security.url_host(callback)
+                    sys.stderr.write(
+                        "locaility-gateway: callback to host '%s' not allowed; "
+                        "add it to gateway.webhook_allowed_hosts\n"
+                        % (host or "?"))
+                else:
+                    events_mod.dispatch_one_shot_callback(callback, event)
         except Exception:
             pass
 
@@ -2467,12 +2531,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _admin_live(self):
         """GET /admin/live: the live view of the slots that are running right
-        now (issue #17). Prompt and output content is served only when
-        dashboard.live_content is on and the caller is either a loopback peer
-        or carries a valid admin token; everyone else gets 403."""
+        now (issue #17). Admin auth is enforced first (issue #53), then
+        dashboard.live_content and the caller rules: a configured admin token
+        must be presented even from loopback, otherwise only loopback peers
+        get content; everyone else gets 403."""
+        if not self._admin_authorized():
+            return
         enabled = self._live_enabled()
+        token_env = self.server.cfg["gateway"]["admin_token_env"]
+        token_required = bool((os.environ.get(token_env) or "").strip())
         allowed = live.is_live_allowed(
-            enabled, self._peer_is_loopback(), self._has_valid_admin_token()
+            enabled, self._peer_is_loopback(), token_required,
+            self._has_valid_admin_token()
         )
         if not allowed:
             self._send_json(
@@ -2733,7 +2803,8 @@ class GatewayServer(ThreadingHTTPServer):
             self.cfg["models"].update(new["models"])
             for gkey in ("secret_guard", "idle_timeout_s", "idle_check_interval_s",
                          "node_health_interval_s", "node_health_timeout_s",
-                         "node_failure_threshold", "sanitize_thought_signatures"):
+                         "node_failure_threshold", "sanitize_thought_signatures",
+                         "allowed_hosts", "webhook_allowed_hosts"):
                 if gkey in new.get("gateway", {}):
                     self.cfg["gateway"][gkey] = new["gateway"][gkey]
             for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard", "nodes", "discovery"):
@@ -2788,6 +2859,9 @@ def main(argv=None):
     cfg = load_gateway_config(config_path)
     state_dir = args.state_dir or os.environ.get("LOCAILITY_STATE") or default_state_dir()
     host = args.host or cfg["gateway"]["host"]
+    # Issue #53: Host allowlist guard reads cfg["gateway"]["host"], so a
+    # --host CLI override must be reflected there (mirrors gateway/src/main.rs).
+    cfg["gateway"]["host"] = host
     port = args.port if args.port is not None else int(cfg["gateway"]["port"])
     allow_insecure = bool(args.allow_insecure_lan or cfg["gateway"].get("allow_insecure_lan", False))
     token_env = cfg["gateway"]["admin_token_env"]

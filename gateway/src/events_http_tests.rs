@@ -335,6 +335,14 @@ async fn webhook_add_validates_url_and_required_fields() {
     let _lock = lock_env();
     let _guard = EnvGuard::remove("LOCAILITY_ADMIN_TOKEN");
     let state = app_state();
+    // Issue #53: runtime webhook hosts must be loopback or listed in
+    // gateway.webhook_allowed_hosts.
+    state
+        .config
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .gateway
+        .webhook_allowed_hosts = vec!["198.51.100.10".to_string()];
     // Non-loopback plaintext is rejected without the opt-in flag.
     let resp = webhook_add(
         State(state.clone()),
@@ -343,7 +351,7 @@ async fn webhook_add_validates_url_and_required_fields() {
     )
     .await;
     assert_eq!(resp.status(), 400);
-    // allow_plaintext opts in to plaintext on any host.
+    // allow_plaintext opts in to plaintext on any allowed host.
     let resp = webhook_add(
         State(state.clone()),
         HeaderMap::new(),
@@ -353,7 +361,7 @@ async fn webhook_add_validates_url_and_required_fields() {
     )
     .await;
     assert_eq!(resp.status(), 201);
-    // https on the TEST-NET host is fine.
+    // https on the allowlisted TEST-NET host is fine.
     let resp = webhook_add(
         State(state.clone()),
         HeaderMap::new(),
@@ -361,6 +369,34 @@ async fn webhook_add_validates_url_and_required_fields() {
     )
     .await;
     assert_eq!(resp.status(), 201);
+    // Issue #53: a non-loopback host outside the allowlist is rejected.
+    let resp = webhook_add(
+        State(state.clone()),
+        HeaderMap::new(),
+        bytes_body(&json!({"id": "x", "url": "https://203.0.113.9/hook"})),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+    // Issue #53: runtime env vars must be namespaced under LOCAILITY_WEBHOOK_.
+    let resp = webhook_add(
+        State(state.clone()),
+        HeaderMap::new(),
+        bytes_body(&json!({
+            "id": "x", "url": "http://127.0.0.1:9/hook", "token_env": "SOME_OTHER_VAR"
+        })),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
+    // Issue #53: runtime hooks cannot set ca_cert.
+    let resp = webhook_add(
+        State(state.clone()),
+        HeaderMap::new(),
+        bytes_body(&json!({
+            "id": "x", "url": "http://127.0.0.1:9/hook", "ca_cert": "/tmp/ca.pem"
+        })),
+    )
+    .await;
+    assert_eq!(resp.status(), 400);
     // Missing id or url is a 400.
     let resp = webhook_add(
         State(state.clone()),
@@ -384,6 +420,14 @@ async fn webhook_admin_endpoints_require_token_when_env_set() {
     let _lock = lock_env();
     let _guard = EnvGuard::set("LOCAILITY_ADMIN_TOKEN", "secret-token");
     let state = app_state();
+    // Issue #53: allowlist the test host so the authorized path reaches the
+    // registry instead of the URL allowlist check.
+    state
+        .config
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .gateway
+        .webhook_allowed_hosts = vec!["198.51.100.10".to_string()];
     // No header: 401.
     let resp = webhook_add(
         State(state.clone()),

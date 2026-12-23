@@ -256,14 +256,16 @@ pub async fn resources(State(state): State<AppState>, headers: HeaderMap) -> Res
 }
 
 /// GET /admin/live: the live view of the slots that are running right now
-/// (issue #17). Prompt and output content is served only when
-/// dashboard.live_content is on and the caller is either a loopback peer or
-/// carries a valid admin token; everyone else gets 403.
+/// (issue #17). Admin auth is enforced first (401); then live content is
+/// served only when dashboard.live_content is on and, with an admin token
+/// configured, the caller carries a valid one (issue #53: loopback no longer
+/// bypasses the token); everyone else gets 403.
 pub async fn live(
     State(state): State<AppState>,
     headers: HeaderMap,
     peer: ConnectInfo<SocketAddr>,
 ) -> Response {
+    require_admin!(state, headers);
     let enabled = state
         .config
         .read()
@@ -272,6 +274,7 @@ pub async fn live(
     let allowed = crate::live::is_live_allowed(
         enabled,
         peer.0.ip().is_loopback(),
+        token_required(&state),
         has_valid_admin_token(&state, &headers),
     );
     if !allowed {
@@ -290,9 +293,13 @@ pub async fn queue(State(state): State<AppState>, headers: HeaderMap) -> Respons
     require_admin!(state, headers);
     // Merge the live scheduler snapshot with the persistent task holds and the
     // FIFO task queue, so one call shows what is running, what is claimed, and
-    // what is blocked (issue #16).
+    // what is blocked (issue #16). Each hold carries the node its slot lives
+    // on (issue #51).
     let mut body = state.scheduler.snapshot_queue();
-    let holds = state.task_holds.list_holds().await.unwrap_or_default();
+    let holds = crate::scheduler::attribute_holds_to_nodes(
+        &state.scheduler,
+        state.task_holds.list_holds().await.unwrap_or_default(),
+    );
     let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
     if let Some(obj) = body.as_object_mut() {
         obj.insert("holds".to_string(), json!(holds));
@@ -573,6 +580,8 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.gateway.task_heartbeat_expiry_s = new.gateway.task_heartbeat_expiry_s;
         cfg.gateway.task_queue_grace_s = new.gateway.task_queue_grace_s;
         cfg.gateway.task_fix_round_cap = new.gateway.task_fix_round_cap;
+        cfg.gateway.allowed_hosts = new.gateway.allowed_hosts;
+        cfg.gateway.webhook_allowed_hosts = new.gateway.webhook_allowed_hosts;
         cfg.gateway.node_health_interval_s = new.gateway.node_health_interval_s;
         cfg.gateway.node_health_timeout_s = new.gateway.node_health_timeout_s;
         cfg.gateway.node_failure_threshold = new.gateway.node_failure_threshold;

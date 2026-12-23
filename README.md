@@ -37,7 +37,7 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 | `bin/locaility` | Installer and kit CLI: hardware detection, capacity planner, config, rule files, `review-packet`, and the Rust-implemented subcommands (`harness`, `service`, `setup`, `doctor`, `bench`); `setup` and `doctor` fall back to the Python backup when no Rust binary is built. |
 | `bin/llm-use` | Load, unload, and inspect models within the slot budget (`llm-use top` for a live slot and queue view, `llm-use wait` to block until a slot opens or a task finishes), or wrap heavy tasks with `llm-use run -- <cmd>` (unloads models and captures logs; `--errors-only` prints just the sliced failure tail); `llm-use down` when done. |
 | `bin/llm-ask` | Local text passes that print only the answer, with chaining, `skip`, and `usage`. |
-| `bin/locaility-gateway` | Checkout/backup launcher for the gateway: one local endpoint with OpenAI, Anthropic (`/v1/messages`, usable via `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`) APIs, per-model FIFO queues, safe swaps, a secret guard on request bodies, idle auto-unload, a live `/dashboard` with usage ROI, and a usage log. On install, one unified Rust multi-call binary (`locaility-gateway`) powers all 7 entry points (`locaility-gateway`, `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, `llm-find`) plus the 11-tool `locaility-gateway mcp`, with the Python backup selectable via `--gateway python`. |
+| `bin/locaility-gateway` | Checkout/backup launcher for the gateway: one local endpoint with OpenAI, Anthropic (`/v1/messages`, usable via `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`) APIs, per-model FIFO queues, safe swaps, a secret guard on request bodies, idle auto-unload, a live `/dashboard` with usage ROI, and a usage log. On install, one unified Rust multi-call binary (`locaility-gateway`) powers all 7 entry points (`locaility-gateway`, `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, `llm-find`) plus the 12-tool `locaility-gateway mcp`, with the Python backup selectable via `--gateway python`. |
 | `bin/locaility-node` | Worker node agent for networked multi-machine GPU pooling (`docs/distributed.md`). |
 | `bin/llm-find` | Workload-based model finder (Rust): resolves workloads to capabilities, lists fitting Hugging Face candidates, and downloads plus registers models and tools (dry run by default, quiet-hours aware). |
 | `profiles/` | llama.cpp single GPU, vLLM or SGLang multi-GPU, MLX on Apple Silicon, CPU-only, and distributed multi-node (`profiles/distributed.md`). |
@@ -48,8 +48,13 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 | `docs/model-finder.md` | How llm-find estimates memory, ranks candidates, and schedules downloads. |
 | `docs/gateway-spec.md` | Gateway HTTP API, queue and swap rules, config, storage, and SQLite schema. |
 | `docs/resources.md` | RAM, VRAM, CPU thread, and disk reserve presets and app-guard behavior. |
+| `docs/rules-guide.md` | Detailed on-demand reference for the rules: rendered variants, the send-back loop, routing steps, review packets, heavy-job task holds, the optional MCP server, resource reserves, usage logging, benchmark promotion, and hook-based enforcement. |
+| `docs/wiki/` | Source pages for the [GitHub Wiki](https://github.com/flyingmongoose/locaility/wiki) handbook (Apache-2.0), validated in CI and auto-synced on pushes to `main` via `scripts/sync-wiki.sh`. |
 | `gateway/` | Source for the single unified Rust multi-call binary (`locaility-gateway`), linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find` on install. The installer builds it from source on your machine; the project never ships compiled binaries. The `bin/` entries are thin checkout/Python-backup launchers. |
 | `INSTALL.md` | Step-by-step install written so any agent can follow it, with or without shell access. |
+| `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers and how to request one. |
+| `CONTRIBUTING.md` | How to contribute, quality standards, tests, and the Contributor License Agreement. |
+| `TRADEMARK.md` | Trademark policy for the "LocAIlity" name, logos, and branding, including fork rules. |
 
 ## Requirements
 
@@ -86,11 +91,11 @@ If you are an agent, follow `INSTALL.md`.
 
 The iteration level decides how far local models go before a cloud model is used. Pick one at install time with `--iteration-level` (accepts 1, 2, 3, or the level names); the default is 2:
 
-- `single` (1): one local first draft, then the cloud model reviews and fixes.
-- `iterate` (2, default): the local model keeps fixing its own output until it compiles or builds, linters and type checkers report no errors or warnings, and tests pass (for non-code work: the draft meets the stated requirements and passes a local self-critique). Only then does the cloud model do the final review. Capped at `--max-rounds` local fix rounds (default 5); when the cap is hit, the cloud model gets a short summary of what still fails, not the whole context.
+- `single` (1): one local first draft, then the cloud model reviews and fixes. For major rework beyond a tiny surgical edit, the cloud model can send a concise fix plan back to the local model instead of fixing directly, up to `--max-send-backs` send-backs per prompt (default `3`; `0` disables send-backs).
+- `iterate` (2, default): the local model keeps fixing its own output until it compiles or builds, linters and type checkers report no errors or warnings, and tests pass (for non-code work: the draft meets the stated requirements and passes a local self-critique). Only then does the cloud model do the final review. Capped at `--max-rounds` local fix rounds (default 5); when the cap is hit, the cloud model gets a short summary of what still fails, not the whole context. The cloud model can also send failures back to the local model as a concise fix plan instead of fixing directly, up to `--max-send-backs` per prompt (default `3`; `0` disables send-backs).
 - `local-only` (3): local models do all of the work; use a cloud model only when the user explicitly asks for it in that task.
 
-Both `locaility install` and `locaility rules install` accept `--iteration-level` and `--max-rounds`. The install saves the choice in the config under `rules`, and later `locaility rules install` runs reuse it unless you pass the flags. The rule files are rendered for the chosen level, so each agent only sees the variant it should follow.
+`locaility install`, `locaility update`, and `locaility rules install` all accept `--iteration-level`, `--max-rounds`, and `--max-send-backs`. The install saves the choice in the config under `rules`, and later `locaility rules install` runs reuse it unless you pass the flags. The rule files are rendered for the chosen level, so each agent only sees the variant it should follow. See `docs/rules-guide.md` for the full send-back loop, including when the cloud model fixes directly instead of sending back.
 
 ## How it works
 
@@ -136,4 +141,10 @@ Usable for hardware detection, capacity planning, rule installation, model manag
 LocAIlity uses two licenses. See `NOTICE` for details.
 
 - **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the Python backup, the launchers, the scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `src/`, `bin/`, `scripts/`, `tests/`, `.github/`). Full text in `LICENSE`.
-- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
+- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
+
+## Commercial Licensing and Contributions
+
+LocAIlity is dual-licensed by Tuned Chaos LLC. If your organization cannot meet the AGPL's copyleft or network-use source-disclosure terms, or needs proprietary modifications, OEM embedding, or enterprise support, commercial licenses are available: see `COMMERCIAL-LICENSE.md` and contact support@tunedchaos.com.
+
+External code contributions require a Contributor License Agreement so Tuned Chaos LLC can keep offering both license tracks: see `CONTRIBUTING.md`. The "LocAIlity" name, logos, and branding are governed by the trademark policy in `TRADEMARK.md`.
