@@ -95,6 +95,7 @@ fn host_forbidden(msg: impl Into<String>) -> GatewayError {
         err_type: "gateway",
         retry_after: None,
         message: msg.into(),
+        capacity: None,
     }
 }
 
@@ -105,6 +106,7 @@ fn csrf_forbidden(msg: impl Into<String>) -> GatewayError {
         err_type: "gateway",
         retry_after: None,
         message: msg.into(),
+        capacity: None,
     }
 }
 
@@ -115,6 +117,7 @@ fn unsupported_media_type(msg: impl Into<String>) -> GatewayError {
         err_type: "gateway",
         retry_after: None,
         message: msg.into(),
+        capacity: None,
     }
 }
 

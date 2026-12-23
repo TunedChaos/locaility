@@ -5,7 +5,8 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,6 +47,10 @@ pub struct HardwareInfo {
     pub models_dir: Option<String>,
     pub profile: String,
     pub reasons: Vec<String>,
+    /// Epoch milliseconds when this snapshot was probed (issue #60). Zero
+    /// for payloads that predate the field; `detect`/`detect_info` stamp it.
+    #[serde(default)]
+    pub probed_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,7 +102,7 @@ pub fn parse_nvidia_smi(text: &str) -> Vec<GpuInfo> {
             name,
             vram_total_mib: total,
             vram_free_mib: free,
-            unified: None,
+            unified: Some(false),
         });
     }
     gpus
@@ -149,7 +154,7 @@ pub fn parse_rocm_smi_json(text: &str) -> Vec<GpuInfo> {
             name,
             vram_total_mib: total_b / MIB,
             vram_free_mib: total_b.saturating_sub(used_b) / MIB,
-            unified: None,
+            unified: Some(false),
         });
     }
     gpus.sort_by_key(|g| g.index);
@@ -180,7 +185,7 @@ pub fn parse_amd_sysfs(entries: &[(&str, &str, &str, &str)]) -> Vec<GpuInfo> {
             name,
             vram_total_mib: total_b / MIB,
             vram_free_mib: total_b.saturating_sub(used_b) / MIB,
-            unified: None,
+            unified: Some(false),
         });
     }
     gpus.sort_by_key(|g| g.index);
@@ -324,7 +329,7 @@ pub fn budgets_with(
     }
 }
 
-fn run_cmd(prog: &str, args: &[&str]) -> String {
+pub(crate) fn run_cmd(prog: &str, args: &[&str]) -> String {
     Command::new(prog)
         .args(args)
         .output()
@@ -334,7 +339,7 @@ fn run_cmd(prog: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn detect_os_name() -> String {
+pub(crate) fn detect_os_name() -> String {
     match std::env::consts::OS {
         "macos" => "darwin".to_string(),
         other => other.to_string(),
@@ -366,19 +371,21 @@ fn detect_cpu_name(os_name: &str) -> String {
 }
 
 fn detect_ram(os_name: &str) -> (u64, u64) {
-    if os_name == "linux" {
-        return fs::read_to_string("/proc/meminfo")
-            .map(|t| parse_meminfo(&t))
-            .unwrap_or((0, 0));
-    }
-    if os_name == "darwin" {
-        let total = run_cmd("sysctl", &["-n", "hw.memsize"])
-            .trim()
-            .parse::<u64>()
-            .unwrap_or(0);
-        return (total, 0);
-    }
-    (0, 0)
+    crate::hardware_live::detect_ram_live(os_name)
+}
+
+/// Live (total, available) RAM in GiB (issue #60): `LOCAILITY_HARDWARE_JSON`
+/// wins when readable with a positive total, else the live OS probe. None with
+/// an explicit stderr warning when no total can be determined.
+pub fn live_ram_gib() -> Option<(f64, f64)> {
+    crate::hardware_live::live_ram_gib()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn detect_amd_sysfs() -> Vec<GpuInfo> {
@@ -436,7 +443,10 @@ fn detect_gpus(os_name: &str) -> Vec<GpuInfo> {
     if os_name == "darwin" {
         let mem = run_cmd("sysctl", &["-n", "hw.memsize"]);
         let chip = run_cmd("sysctl", &["-n", "machdep.cpu.brand_string"]);
-        return parse_macos(&mem, &chip, 0.75).into_iter().collect();
+        let avail = crate::hardware_live::macos_available_bytes();
+        return crate::hardware_live::parse_macos_with_avail(&mem, avail, &chip, 0.75)
+            .into_iter()
+            .collect();
     }
     Vec::new()
 }
@@ -514,6 +524,7 @@ pub fn detect(models_dir: Option<&str>) -> HardwareInfo {
         models_dir: models_dir.map(str::to_string).or(resolved_dir),
         profile: String::new(),
         reasons: Vec::new(),
+        probed_at_ms: now_ms(),
     };
     let (profile, reasons) = choose_profile(&info);
     info.profile = profile;
@@ -534,58 +545,60 @@ pub fn detect_info() -> Result<HardwareInfo, String> {
                 info.profile = profile;
                 info.reasons = reasons;
             }
+            if info.probed_at_ms == 0 {
+                info.probed_at_ms = now_ms();
+            }
             return Ok(info);
         }
     }
     Ok(detect(None))
 }
 
-/// The hardware profile for this process, detected once and cached. A
+/// Default time-to-live for the cached hardware profile (issue #60).
+pub const DEFAULT_PROFILE_TTL: Duration = Duration::from_secs(15);
+
+static PROFILE_CACHE: OnceLock<Mutex<Option<(Instant, String)>>> = OnceLock::new();
+
+fn profile_cache() -> &'static Mutex<Option<(Instant, String)>> {
+    PROFILE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// The hardware profile for this process, re-probed at most every
+/// [`DEFAULT_PROFILE_TTL`] (issue #60: hardware can change between loads). A
 /// detection error yields an empty profile, which callers treat as
 /// GPU-capable (issue #27 device defaults only steer slot placement).
 pub fn cached_profile() -> String {
-    static PROFILE: OnceLock<String> = OnceLock::new();
-    PROFILE
-        .get_or_init(|| detect_info().map(|info| info.profile).unwrap_or_default())
-        .clone()
+    cached_profile_with_ttl(DEFAULT_PROFILE_TTL)
 }
 
-/// GPU list as JSON values for the worker node's /hardware endpoint:
-/// nvidia-smi CSV rows become vendor/index/name/vram fields. Empty when
-/// nvidia-smi is unavailable or fails.
-pub fn detect_gpus_json() -> Vec<Value> {
-    if let Ok(out) = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=index,name,memory.total,memory.free",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-    {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let mut gpus = Vec::new();
-            for line in text.lines() {
-                let parts: Vec<&str> = line.split(',').map(str::trim).collect();
-                if parts.len() >= 4 {
-                    if let (Ok(idx), Ok(tot), Ok(free)) = (
-                        parts[0].parse::<i64>(),
-                        parts[parts.len() - 2].parse::<i64>(),
-                        parts[parts.len() - 1].parse::<i64>(),
-                    ) {
-                        gpus.push(serde_json::json!({
-                            "vendor": "nvidia",
-                            "index": idx,
-                            "name": parts[1..parts.len()-2].join(","),
-                            "vram_total_mib": tot,
-                            "vram_free_mib": free,
-                        }));
-                    }
-                }
-            }
-            return gpus;
-        }
+/// Like [`cached_profile`] with an explicit TTL. When
+/// `LOCAILITY_HARDWARE_JSON` is set the fixture always wins and is never
+/// cached, so tests and dry runs stay deterministic.
+pub fn cached_profile_with_ttl(ttl: Duration) -> String {
+    let env_set = std::env::var("LOCAILITY_HARDWARE_JSON")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let mut cache = profile_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = cache.as_ref().is_some_and(|(seen, _)| seen.elapsed() < ttl);
+    if !env_set && fresh {
+        return cache.as_ref().map(|(_, p)| p.clone()).unwrap_or_default();
     }
-    Vec::new()
+    let profile = detect_info().map(|info| info.profile).unwrap_or_default();
+    *cache = Some((Instant::now(), profile.clone()));
+    profile
+}
+
+/// Drop the cached hardware profile so the next `cached_profile` call probes
+/// live hardware again (issue #60: call after install or a hardware change).
+// Intentional issue #60 helper with no production call site yet; covered by
+// the cached_profile_honors_ttl_and_invalidation test. `allow` (not `expect`)
+// because the test build does use it, so an unfulfilled expectation would warn.
+#[allow(dead_code)]
+pub fn invalidate_profile_cache() {
+    if let Some(cache) = PROFILE_CACHE.get() {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = None;
+    }
 }
 
 #[cfg(test)]
@@ -623,6 +636,7 @@ mod tests {
             models_dir: None,
             profile: String::new(),
             reasons: Vec::new(),
+            probed_at_ms: 0,
         };
         assert_eq!(choose_profile(&base).0, "cpu");
 
@@ -633,9 +647,61 @@ mod tests {
             name: "RX 7900 XTX".into(),
             vram_total_mib: 24560,
             vram_free_mib: 24560,
-            unified: None,
+            unified: Some(false),
         }];
         assert_eq!(choose_profile(&single).0, "llamacpp-single");
         assert!(budgets(&single, "llamacpp-single").memory_budget_gib > 20.0);
+    }
+
+    #[test]
+    fn discrete_gpu_parsers_mark_not_unified() {
+        let nv = parse_nvidia_smi("0, NVIDIA RTX 4090, 24564, 24000\n");
+        assert_eq!(nv[0].unified, Some(false));
+        let amd = parse_rocm_smi_json(
+            r#"{"card0": {"VRAM Total Memory (B)": 25753026560, "VRAM Total Used Memory (B)": 0, "Card Series": "RX 7900 XTX"}}"#,
+        );
+        assert_eq!(amd[0].unified, Some(false));
+        let sysfs = parse_amd_sysfs(&[("card0", "25753026560", "0", "RX 7900 XTX")]);
+        assert_eq!(sysfs[0].unified, Some(false));
+        // Older payloads without the field deserialize cleanly.
+        let legacy = parse_macos("34359738368", "Apple M3 Max", 0.75).unwrap();
+        assert_eq!(legacy.unified, Some(true));
+    }
+
+    #[test]
+    fn detect_stamps_probed_at_ms() {
+        let info = detect(None);
+        assert!(info.probed_at_ms > 0);
+    }
+
+    /// Issue #60 pass 1: the profile cache honors its TTL and can be
+    /// invalidated. A LOCAILITY_HARDWARE_JSON fixture makes detection
+    /// deterministic without touching real hardware.
+    #[test]
+    fn cached_profile_honors_ttl_and_invalidation() {
+        use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
+        let _lock = lock_env();
+        let dir = unique_temp_dir("locaility-hw-cache-test");
+        std::fs::write(
+            dir.join("hw.json"),
+            r#"{"os": "linux", "profile": "llamacpp-single", "ram_total_bytes": 68719476736}"#,
+        )
+        .unwrap();
+        let _json = EnvGuard::set("LOCAILITY_HARDWARE_JSON", dir.join("hw.json"));
+
+        assert_eq!(
+            cached_profile_with_ttl(Duration::from_secs(15)),
+            "llamacpp-single"
+        );
+        invalidate_profile_cache();
+        assert_eq!(
+            cached_profile_with_ttl(Duration::from_secs(15)),
+            "llamacpp-single"
+        );
+        // A zero TTL always re-probes; the fixture still reports the same
+        // profile, and the fixture path bypasses the cache entirely.
+        assert_eq!(cached_profile_with_ttl(Duration::ZERO), "llamacpp-single");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

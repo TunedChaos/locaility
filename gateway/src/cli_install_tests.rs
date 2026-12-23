@@ -1,0 +1,207 @@
+// gateway/src/cli_install_tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Unit tests for `locaility install` / `locaility update` slot preservation
+//! and live per-node hardware drift checks (issue #60).
+
+use std::fs;
+use std::path::PathBuf;
+
+use axum::routing::get;
+use axum::{Json, Router};
+use serde_json::{json, Value};
+
+use crate::cli_install::{check_fleet_hardware_drift, cmd_install};
+use crate::hardware::{GpuInfo, HardwareInfo, GIB};
+use crate::hardware_caps::DriftKind;
+
+fn temp_state(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "locaility-cli-install-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn sample_hw(vram_gib: u64, profile: &str) -> HardwareInfo {
+    HardwareInfo {
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        cpu: "Test CPU".into(),
+        cpu_count: 8,
+        ram_total_bytes: 64 * GIB,
+        ram_available_bytes: 40 * GIB,
+        gpus: if vram_gib > 0 {
+            vec![GpuInfo {
+                vendor: "nvidia".into(),
+                index: 0,
+                name: "Test GPU".into(),
+                vram_total_mib: vram_gib * 1024,
+                vram_free_mib: vram_gib * 1024,
+                unified: Some(false),
+            }]
+        } else {
+            Vec::new()
+        },
+        gpu_count: usize::from(vram_gib > 0),
+        disk_free_bytes: 200 * GIB,
+        models_dir: None,
+        profile: profile.into(),
+        reasons: vec!["test fixture".into()],
+        probed_at_ms: 1_730_000_000_000,
+    }
+}
+
+#[test]
+fn update_preserves_user_pinned_slots_and_remote_worker_slots() {
+    let dir = temp_state("preserve");
+    let cfg_path = dir.join("config.json");
+    let initial = json!({
+        "runtime": "llamacpp",
+        "profile": "llamacpp-single",
+        "layout": {"id": "1", "name": "1 large model", "context": 32768, "examples": []},
+        "slots": [
+            {"name": "slot1", "role": "general", "memory_gib": 10.5, "max_concurrency": 1, "tensor_parallel_size": 1},
+            {"name": "worker-slot", "node": "worker-a", "role": "general", "memory_gib": 14.0, "max_concurrency": 1}
+        ],
+        "models": {}
+    });
+    fs::write(&cfg_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+
+    let argv: Vec<String> = ["--yes", "--gateway", "python", "--no-rules", "--no-link"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let code = cmd_install(&argv, &dir, true);
+    assert_eq!(code, 0);
+
+    let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let slots = after["slots"].as_array().expect("slots array");
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0]["name"], "slot1");
+    assert!((slots[0]["memory_gib"].as_f64().unwrap() - 10.5).abs() < 1e-9);
+    assert_eq!(slots[1]["name"], "worker-slot");
+    assert_eq!(slots[1]["node"], "worker-a");
+    assert!((slots[1]["memory_gib"].as_f64().unwrap() - 14.0).abs() < 1e-9);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reconfigure_rebuilds_local_slots_while_keeping_remote_slots() {
+    let dir = temp_state("reconfigure");
+    let cfg_path = dir.join("config.json");
+    let initial = json!({
+        "runtime": "llamacpp",
+        "profile": "llamacpp-single",
+        "slots": [
+            {"name": "slot1", "role": "general", "memory_gib": 10.5, "max_concurrency": 1},
+            {"name": "worker-slot", "node": "worker-a", "role": "general", "memory_gib": 14.0, "max_concurrency": 1}
+        ],
+        "models": {}
+    });
+    fs::write(&cfg_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+
+    let argv: Vec<String> = [
+        "--yes",
+        "--reconfigure",
+        "--gateway",
+        "python",
+        "--no-rules",
+        "--no-link",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let code = cmd_install(&argv, &dir, true);
+    assert_eq!(code, 0);
+
+    let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let slots = after["slots"].as_array().expect("slots array");
+    assert!(
+        slots
+            .iter()
+            .any(|s| s["name"] == "worker-slot" && s["node"] == "worker-a"),
+        "expected remote worker slot preserved after --reconfigure: {slots:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn fleet_hardware_drift_detects_local_upgrade_and_remote_downgrade() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/hardware",
+        get(|| async {
+            Json(json!({
+                "os": "linux",
+                "arch": "x86_64",
+                "cpu": "Worker CPU",
+                "cpu_count": 8,
+                "ram_total_bytes": 32 * GIB,
+                "ram_available_bytes": 20 * GIB,
+                "disk_free_bytes": 150 * GIB,
+                "gpus": [{
+                    "vendor": "nvidia",
+                    "index": 0,
+                    "name": "Worker GPU",
+                    "vram_total_mib": 12 * 1024,
+                    "vram_free_mib": 12 * 1024,
+                    "unified": false
+                }],
+                "gpu_count": 1,
+                "profile": "llamacpp-single",
+                "probed_at_ms": 1_730_000_000_000u64
+            }))
+        }),
+    );
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Local upgraded to 24 GiB (live shared budget 20.4 GiB) while slot1 is
+    // still pinned at 10.0 GiB; remote worker downgraded to 12 GiB (live
+    // shared budget 10.0 GiB) while slot2 is configured for 20.0 GiB.
+    let cfg_val = json!({
+        "runtime": "llamacpp",
+        "profile": "llamacpp-single",
+        "nodes": {
+            "worker-b": {
+                "url": format!("http://{addr}"),
+                "allow_plaintext": true
+            }
+        },
+        "slots": [
+            {"name": "slot1", "role": "general", "memory_gib": 10.0, "device": "gpu"},
+            {"name": "slot2", "node": "worker-b", "role": "general", "memory_gib": 20.0, "device": "gpu"}
+        ]
+    });
+    let local_hw = sample_hw(24, "llamacpp-single");
+    let report =
+        tokio::task::spawn_blocking(move || check_fleet_hardware_drift(&cfg_val, &local_hw))
+            .await
+            .unwrap();
+    assert!(report.probe_errors.is_empty(), "{:?}", report.probe_errors);
+    assert_eq!(report.probed_nodes, 2);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.node == "local" && w.kind == DriftKind::Upgrade),
+        "expected local upgrade warning: {:?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.node == "worker-b" && w.kind == DriftKind::Downgrade),
+        "expected remote downgrade warning: {:?}",
+        report.warnings
+    );
+
+    task.abort();
+}

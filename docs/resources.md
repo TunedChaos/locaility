@@ -41,7 +41,7 @@ Each reserve can be a number of GiB (`3`), a string with a GiB suffix (`"25 GiB"
 
 - Planning and `llm-find`: the memory budget subtracts the VRAM reserve on GPU profiles and the RAM reserve on the CPU profile.
 - Finder disk check: when the `resources` section exists and `finder.disk_margin_gib` is not set explicitly, the margin is the larger of the default 30 GiB and the disk reserve.
-- Model load: before loading a model, the gateway checks live free memory against the target device. If free RAM minus the model size would drop below the RAM reserve, or free VRAM minus the model size would drop below the VRAM reserve on a GPU device, the load waits for the reserve instead of being refused right away (see below). A load whose slot is CPU-only checks the RAM reserve alone and never waits on VRAM. Set `LOCAILITY_SKIP_RESERVE_CHECK` to skip this check entirely.
+- Model load: before loading a model, the gateway checks live free memory against the target device using `model.memory_gib` (falling back to `size_gib` when `memory_gib <= 0`, and logging a warning if both are unset). If the model exceeds physical capacity minus reserve (`need > live_total - reserve`), the load fails fast (under 1 second) with HTTP `413` (`hardware_capacity_exceeded`) and never waits `queue_timeout_s`. If the model fits physically (`need <= live_total - reserve`) but current free memory would drop below the reserve (`free < need + reserve`), the load waits in the FIFO reserve queue (see below). A load whose slot is CPU-only checks the RAM reserve alone and never waits on VRAM. Set `LOCAILITY_SKIP_RESERVE_CHECK` to skip this check entirely.
 - CPU threads: when `reserved_cpu_threads` is above 0 and `server_args` does not already set threads, llama-server starts with `--threads` equal to the CPU count minus the reserve (at least 1).
 
 ## Reserve queueing
@@ -61,6 +61,15 @@ How long a load waits is set by `resources.load_queue_timeout_s` in the state co
 - When the key is unset, the gateway `queue_timeout_s` applies (default 600). Requests that go through the gateway scheduler keep their own `queue_timeout_s` deadline, so the earliest deadline wins.
 - `0` restores the old behavior: a refused load fails immediately with the reserve message.
 - After the timeout the load fails with an error that says it waited for the resource reserve and timed out, and includes the last reserve reason.
+
+## Live hardware capability checks (Rust gateway)
+
+Hardware capability is checked live rather than frozen at install time:
+
+- **Cross-platform live memory probes**: Linux reads `/proc/meminfo` plus NVIDIA/AMD VRAM probes; macOS reads `sysctl hw.memsize` / `vm_stat` plus Apple Silicon unified memory; Windows reads `GlobalMemoryStatusEx` plus existing GPU VRAM probes. When a platform metric cannot be determined, the gateway logs an explicit warning to stderr instead of silently skipping the check.
+- **Physical capacity vs transient contention**: loads that cannot physically fit (`need > live_total - reserve`) abort immediately with HTTP `413` (`hardware_capacity_exceeded`) so the coordinator can fail over to another healthy node instead of stalling for `queue_timeout_s`. Loads blocked only by temporary memory usage (`need <= live_total - reserve` and `free < need + reserve`) still queue in FIFO order.
+- **Short-TTL hardware profile refresh**: `hardware::cached_profile()` refreshes on a 15-second TTL instead of a process-lifetime lock, so GPU hot-plug, eGPU attach/detach, and GPU resets take effect without restarting the gateway.
+- **Install, update, and doctor drift checks**: `locaility install`, `locaility update`, and `locaility doctor` probe live hardware for the local host and every configured remote node, reporting clear upgrade, downgrade, profile-drift, or unverified-capability warnings against configured `slots[].memory_gib` and `profile` without silently rewriting `config.json`. Plain `locaility update` preserves user-pinned slot budgets and configured remote worker slots unless `--reconfigure` (or an explicit `--layout` / `--profile`) is passed.
 
 The dashboard shows current waiters in the Slots and Queue cards when the list is non-empty, and GET `/admin/queue` (and the WebSocket snapshot) reports them as `reserve_waiting`: a list of `{model, waited_s, reason}` merged across both device lanes in arrival order. The Rust gateway and the Python backup behave the same way.
 

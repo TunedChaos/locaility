@@ -1,0 +1,368 @@
+// gateway/src/hardware_caps_sched_tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Integration tests for live capability updates in the scheduler, model
+//! selector, and multi-node fail-fast failover (issue #60).
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::{Json, Router};
+use serde_json::{json, Value};
+
+use crate::config::{Config, ModelSpec, NodeConfig, SlotConfig};
+use crate::controller::Controller;
+use crate::hardware::{GpuInfo, HardwareInfo, GIB};
+use crate::hardware_caps::{capability_from_info, NodeCapability};
+use crate::scheduler::Scheduler;
+use crate::selector::{self, PickRequest};
+
+fn verified_gpu_cap(vram_gib: u64, ram_gib: u64) -> NodeCapability {
+    capability_from_info(HardwareInfo {
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        cpu: "test-cpu".into(),
+        cpu_count: 8,
+        ram_total_bytes: ram_gib * GIB,
+        ram_available_bytes: (ram_gib / 2) * GIB,
+        gpus: vec![GpuInfo {
+            vendor: "nvidia".into(),
+            index: 0,
+            name: "test-gpu".into(),
+            vram_total_mib: vram_gib * 1024,
+            vram_free_mib: vram_gib * 1024,
+            unified: Some(false),
+        }],
+        gpu_count: 1,
+        disk_free_bytes: 200 * GIB,
+        models_dir: None,
+        profile: "llamacpp-single".into(),
+        reasons: Vec::new(),
+        probed_at_ms: 1_730_000_000_000,
+    })
+}
+
+fn slot_cfg(name: &str, node: Option<&str>, mem_gib: f64) -> SlotConfig {
+    SlotConfig {
+        name: name.to_string(),
+        role: "general".to_string(),
+        memory_gib: mem_gib,
+        max_concurrency: 1,
+        tensor_parallel_size: 1,
+        pipeline_parallel_size: 1,
+        node: node.map(str::to_string),
+        gpus: Vec::new(),
+        device: Some("gpu".to_string()),
+        keep_warm: false,
+        idle_timeout_s: None,
+        distributed: None,
+        distributed_executor_backend: None,
+    }
+}
+
+fn model_spec(mem_gib: f64, url: Option<&str>) -> ModelSpec {
+    ModelSpec {
+        memory_gib: mem_gib,
+        url: url.map(str::to_string),
+        roles: vec!["code".to_string()],
+        ..ModelSpec::default()
+    }
+}
+
+fn node_cfg(url: String) -> NodeConfig {
+    NodeConfig {
+        url,
+        token_env: "LOCAILITY_TEST_UNUSED_NODE_TOKEN".to_string(),
+        timeout_s: 5.0,
+        node_id: None,
+        allow_plaintext: true,
+        ca_cert: None,
+        signing_key_env: None,
+        tags: Vec::new(),
+        weight: 1.0,
+        priority: 0,
+        enabled: true,
+    }
+}
+
+async fn spawn_mock_worker(
+    fail_capacity: bool,
+    hits: Arc<AtomicUsize>,
+    backend_url: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock worker");
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route(
+            "/load",
+            post({
+                let hits = Arc::clone(&hits);
+                move |Json(body): Json<Value>| {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let model = body
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .unwrap_or("big")
+                            .to_string();
+                        let slot = body
+                            .get("slot")
+                            .and_then(Value::as_str)
+                            .unwrap_or("slot1")
+                            .to_string();
+                        if fail_capacity {
+                            (
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                Json(json!({
+                                    "error": {
+                                        "message": "hardware capacity exceeded: model needs 18.0 GiB VRAM, live total is 12.0 GiB",
+                                        "code": "hardware_capacity_exceeded",
+                                        "type": "gateway",
+                                        "capacity": {
+                                            "need_gib": 18.0,
+                                            "live_total_gib": 12.0,
+                                            "reserve_gib": 2.0,
+                                            "device": "gpu",
+                                            "message": "hardware capacity exceeded: model needs 18.0 GiB VRAM, live total is 12.0 GiB"
+                                        }
+                                    }
+                                })),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "url": backend_url,
+                                    "api_model": model,
+                                    "model": model,
+                                    "slot": slot
+                                })),
+                            )
+                        }
+                    }
+                }
+            }),
+        )
+        .route("/unload", post(|| async { (StatusCode::OK, Json(json!({"ok": true}))) }));
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn upgraded_live_capability_unlocks_larger_model_in_scheduler_and_selector() {
+    let mut cfg = Config {
+        runtime: "static".into(),
+        slots: vec![slot_cfg("slot1", None, 10.0)],
+        models: BTreeMap::from([("big".into(), model_spec(18.0, Some("http://127.0.0.1:1")))]),
+        ..Config::default()
+    };
+    cfg.gateway.queue_timeout_s = 5.0;
+    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let sched = Scheduler::new(Arc::clone(&shared_cfg), Controller::Static);
+
+    // Before live hardware upgrade: rejected by scheduler and selector.
+    let err = sched
+        .acquire("big", None)
+        .await
+        .err()
+        .expect("should reject before upgrade");
+    assert_eq!(err.code, "model_too_large");
+    let before = {
+        let c = shared_cfg.read().unwrap();
+        let req = PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        };
+        selector::select_model(&c, &sched.slot_snapshots(), &|_| true, &req)
+    };
+    assert!(before.is_err());
+
+    // Live 24 GiB GPU probe (shared reserve 15% = 3.6 GiB -> 20.4 GiB budget).
+    sched.update_node_capability("local", verified_gpu_cap(24, 64));
+
+    let snaps = sched.slot_snapshots();
+    assert!(snaps[0].memory_gib >= 20.0, "got {}", snaps[0].memory_gib);
+    let after = {
+        let c = shared_cfg.read().unwrap();
+        let req = PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        };
+        selector::select_model(&c, &snaps, &|_| true, &req)
+    };
+    assert_eq!(after.expect("fits after upgrade").model, "big");
+
+    let (dispatch, _guard) = sched
+        .acquire("big", None)
+        .await
+        .expect("fits after upgrade");
+    assert_eq!(dispatch.slot_name, "slot1");
+    sched.release("slot1");
+
+    // Guardrail: config.json / in-memory configured slot budget is untouched.
+    assert!((shared_cfg.read().unwrap().slots[0].memory_gib - 10.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn downgraded_live_capability_rejects_oversized_model() {
+    let mut cfg = Config {
+        runtime: "static".into(),
+        slots: vec![slot_cfg("slot1", None, 20.0)],
+        models: BTreeMap::from([("mid".into(), model_spec(14.0, Some("http://127.0.0.1:1")))]),
+        ..Config::default()
+    };
+    cfg.gateway.queue_timeout_s = 5.0;
+    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let sched = Scheduler::new(Arc::clone(&shared_cfg), Controller::Static);
+
+    // Live 8 GiB GPU probe (shared reserve 2.0 GiB -> 6.0 GiB live budget).
+    sched.update_node_capability("local", verified_gpu_cap(8, 32));
+    let err = sched
+        .acquire("mid", None)
+        .await
+        .err()
+        .expect("should reject after downgrade");
+    assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(err.code, "model_too_large");
+}
+
+#[tokio::test]
+async fn coordinator_fails_over_on_hardware_capacity_without_retrying_failing_node() {
+    let hits_a = Arc::new(AtomicUsize::new(0));
+    let hits_b = Arc::new(AtomicUsize::new(0));
+    let (url_a, srv_a) =
+        spawn_mock_worker(true, Arc::clone(&hits_a), "http://127.0.0.1:19991").await;
+    let (url_b, srv_b) =
+        spawn_mock_worker(false, Arc::clone(&hits_b), "http://127.0.0.1:19992").await;
+
+    let mut cfg = Config {
+        runtime: "llamacpp".into(),
+        nodes: BTreeMap::from([
+            ("worker-a".into(), node_cfg(url_a)),
+            ("worker-b".into(), node_cfg(url_b)),
+        ]),
+        // slot-a is smaller so pick_slot chooses worker-a first.
+        slots: vec![
+            slot_cfg("slot-a", Some("worker-a"), 18.0),
+            slot_cfg("slot-b", Some("worker-b"), 24.0),
+        ],
+        models: BTreeMap::from([
+            ("big".into(), model_spec(18.0, None)),
+            ("big2".into(), model_spec(18.0, None)),
+        ]),
+        ..Config::default()
+    };
+    cfg.gateway.queue_timeout_s = 600.0;
+
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-cap-failover");
+    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let ctrl = Controller::Native {
+        cfg: Arc::clone(&shared_cfg),
+        state_dir: dir.clone(),
+    };
+    let sched = Scheduler::new(Arc::clone(&shared_cfg), ctrl);
+
+    let started = Instant::now();
+    let (dispatch, _guard) = sched
+        .acquire("big", None)
+        .await
+        .expect("should fail over to worker-b");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "failover took too long: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(dispatch.slot_name, "slot-b");
+    assert_eq!(dispatch.base_url, "http://127.0.0.1:19992");
+    assert_eq!(hits_a.load(Ordering::SeqCst), 1);
+    assert_eq!(hits_b.load(Ordering::SeqCst), 1);
+    assert!(sched
+        .node_capabilities()
+        .is_node_capacity_blocked("worker-a"));
+    sched.release("slot-b");
+
+    // Second request for another 18 GiB model skips blocked worker-a directly.
+    let (dispatch2, _guard2) = sched
+        .acquire("big2", None)
+        .await
+        .expect("second model should go straight to worker-b");
+    assert_eq!(dispatch2.slot_name, "slot-b");
+    assert_eq!(
+        hits_a.load(Ordering::SeqCst),
+        1,
+        "blocked node worker-a must not be blindly retried"
+    );
+    assert_eq!(hits_b.load(Ordering::SeqCst), 2);
+    sched.release("slot-b");
+
+    // Fresh verified capability probe clears the capacity block on worker-a.
+    sched.update_node_capability("worker-a", verified_gpu_cap(24, 64));
+    assert!(!sched
+        .node_capabilities()
+        .is_node_capacity_blocked("worker-a"));
+
+    srv_a.abort();
+    srv_b.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn single_node_hardware_capacity_fails_fast_with_413() {
+    let hits_a = Arc::new(AtomicUsize::new(0));
+    let (url_a, srv_a) =
+        spawn_mock_worker(true, Arc::clone(&hits_a), "http://127.0.0.1:19991").await;
+
+    let mut cfg = Config {
+        runtime: "llamacpp".into(),
+        nodes: BTreeMap::from([("worker-a".into(), node_cfg(url_a))]),
+        slots: vec![slot_cfg("slot-a", Some("worker-a"), 18.0)],
+        models: BTreeMap::from([("big".into(), model_spec(18.0, None))]),
+        ..Config::default()
+    };
+    cfg.gateway.queue_timeout_s = 600.0;
+
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-cap-single");
+    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let ctrl = Controller::Native {
+        cfg: Arc::clone(&shared_cfg),
+        state_dir: dir.clone(),
+    };
+    let sched = Scheduler::new(Arc::clone(&shared_cfg), ctrl);
+
+    let started = Instant::now();
+    let err = sched
+        .acquire("big", None)
+        .await
+        .err()
+        .expect("should fail fast on single worker");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "single-node capacity error took too long: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(err.code, "hardware_capacity_exceeded");
+    assert_eq!(hits_a.load(Ordering::SeqCst), 1);
+
+    // Subsequent call while blocked fails immediately at admission without
+    // hitting worker-a again.
+    let err2 = sched
+        .acquire("big", None)
+        .await
+        .err()
+        .expect("second acquire should stay blocked");
+    assert_eq!(err2.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(err2.code, "hardware_capacity_exceeded");
+    assert_eq!(hits_a.load(Ordering::SeqCst), 1);
+
+    srv_a.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

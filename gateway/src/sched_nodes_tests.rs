@@ -51,6 +51,7 @@ fn slot(name: &str, node: &str, in_flight: usize, max_conc: usize) -> Slot {
         device: "gpu".to_string(),
         keep_warm: false,
         idle_timeout_s: None,
+        last_error: None,
     }
 }
 

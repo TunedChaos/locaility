@@ -101,13 +101,16 @@ pub(crate) fn slot_rollup(
 /// health monitor's own keys (url, state, failures, last_error, slots, ...)
 /// are preserved untouched.
 pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
-    let (host, port, discovery_mode, nodes) = {
+    let (host, port, discovery_mode, nodes, cfg_slots, cfg_profile, reserves) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         (
             cfg.gateway.host.clone(),
             cfg.gateway.port,
             cfg.discovery.mode.clone(),
             cfg.nodes.clone(),
+            cfg.slots.clone(),
+            cfg.profile.clone(),
+            cfg.reserves(),
         )
     };
     let discovered: BTreeSet<String> = crate::node_discovery::discovered_names(state);
@@ -121,7 +124,7 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
     };
     let (host_slots, host_mem, host_conc, host_inflight, host_models) =
         slot_rollup(&slots, "local");
-    let host_entry = json!({
+    let mut host_entry = json!({
         "name": "local",
         "role": "host",
         "state": "healthy",
@@ -134,6 +137,17 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         "admin_auth": admin_auth,
         "discovery_mode": discovery_mode,
     });
+    let local_cfg_slots: Vec<&crate::config::SlotConfig> = cfg_slots
+        .iter()
+        .filter(|s| s.node.as_deref().unwrap_or("local") == "local")
+        .collect();
+    if let Some(hw) =
+        state
+            .node_caps
+            .summary_json("local", cfg_profile.as_deref(), &local_cfg_slots, &reserves)
+    {
+        host_entry["hardware"] = hw;
+    }
     let mut entries = state
         .node_health
         .snapshot(&state.scheduler.health_slot_pairs());
@@ -175,6 +189,16 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         // https means the certificate is verified, either against the system
         // trust store or the node's configured private CA bundle.
         entry["ca_verified"] = json!(transport == "https");
+        let node_cfg_slots: Vec<&crate::config::SlotConfig> = cfg_slots
+            .iter()
+            .filter(|s| s.node.as_deref() == Some(name.as_str()))
+            .collect();
+        if let Some(hw) = state
+            .node_caps
+            .summary_json(&name, None, &node_cfg_slots, &reserves)
+        {
+            entry["hardware"] = hw;
+        }
     }
     (host_entry, entries)
 }

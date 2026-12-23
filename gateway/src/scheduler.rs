@@ -99,6 +99,9 @@ pub(crate) struct Slot {
     /// Per-slot idle timeout override in seconds (issue #27); None uses the
     /// gateway-level idle_timeout_s.
     pub(crate) idle_timeout_s: Option<u64>,
+    /// Last load failure recorded on this slot (issue #60), surfaced by
+    /// admin_load so permanent 413 capacity errors are not flattened to 502.
+    pub(crate) last_error: Option<GatewayError>,
 }
 
 impl Slot {
@@ -116,11 +119,17 @@ impl Slot {
 
     /// The JSON shape of GET /admin/slots entries.
     pub(crate) fn entry(&self) -> Value {
+        self.entry_with_memory(self.memory_gib)
+    }
+
+    /// Like [`Slot::entry`], reporting `memory_gib` (which may reflect live
+    /// probed node hardware without mutating config.json, issue #60).
+    pub(crate) fn entry_with_memory(&self, memory_gib: f64) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("name".into(), json!(self.name));
         obj.insert("role".into(), json!(self.role));
         obj.insert("node".into(), json!(self.node));
-        obj.insert("memory_gib".into(), json!(self.memory_gib));
+        obj.insert("memory_gib".into(), json!(memory_gib));
         obj.insert("max_concurrency".into(), json!(self.max_concurrency));
         obj.insert("model".into(), json!(self.model));
         obj.insert("state".into(), json!(self.state.as_str()));
@@ -163,6 +172,7 @@ fn slot_from_cfg(slot: &SlotConfig, hardware_profile: &str) -> Slot {
         device: crate::device::effective_device(slot, hardware_profile).to_string(),
         keep_warm: slot.keep_warm,
         idle_timeout_s: slot.idle_timeout_s,
+        last_error: None,
     }
 }
 
@@ -224,9 +234,9 @@ pub(crate) struct Inner {
     /// `Scheduler::attach_events`. None until attached (and never in unit
     /// tests), so every emission is a no-op without it.
     pub(crate) events: Mutex<Option<Arc<EventBus>>>,
-    /// Hardware profile detected once at construction (issue #27): steers
-    /// the default device for slots that do not set one explicitly.
-    pub(crate) hardware_profile: String,
+    /// Live per-node hardware capability snapshots and permanent capacity
+    /// failure blocks (issue #60).
+    pub(crate) node_caps: Arc<crate::hardware_caps::NodeCapabilities>,
 }
 
 /// What a successful acquire hands back to the proxy.
@@ -252,15 +262,11 @@ impl Clone for Scheduler {
 
 // -- helpers; the caller holds the state mutex -----------------------------
 
-fn model_mem(cfg: &Config, model: &str) -> f64 {
-    cfg.models.get(model).map_or(0.0, |m| m.memory_gib)
-}
-
 /// A slot accepts the model when no pin is set, when a pin names the slot or
 /// its node ("node:<name>"), when a "device:cpu"/"device:gpu" pin matches the
 /// slot's effective device (issue #27), or when a "tag:<tag>" pin matches one
 /// of the node's configured tags (issue #1).
-fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
+pub(crate) fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
     let Some(pin) = spec.and_then(|m| m.pin.as_ref()) else {
         return true;
     };
@@ -287,10 +293,6 @@ fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
     })
 }
 
-fn fits(slot: &Slot, mem: f64) -> bool {
-    slot.memory_gib >= mem
-}
-
 /// The node label shown for a slot in the queue snapshot and in task-hold
 /// attribution (issue #51): "local" when the slot has no configured node.
 /// Shared with the Scheduler::slot_node failover method in node_health.rs.
@@ -315,16 +317,6 @@ pub(crate) fn attribute_holds_to_nodes(sched: &Scheduler, holds: Vec<Value>) -> 
             hold
         })
         .collect()
-}
-
-/// A slot fits a model when it has the memory, the model's target device
-/// (issue #27: "any", "cpu", or "gpu") matches the slot's effective device,
-/// and the model's pin (if any) allows the slot.
-pub(crate) fn fits_model(cfg: &Config, slot: &Slot, model: &str) -> bool {
-    let spec = cfg.models.get(model);
-    fits(slot, model_mem(cfg, model))
-        && spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &slot.device))
-        && allowed_by_pin(cfg, slot, spec)
 }
 
 pub(crate) fn ready_slot(st: &State, model: &str) -> Option<usize> {
@@ -384,6 +376,7 @@ pub(crate) fn evictable(st: &State, slot: &Slot) -> bool {
 /// chosen.
 pub(crate) fn pick_slot(
     cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
     st: &State,
     model: &str,
     task: Option<&str>,
@@ -394,7 +387,9 @@ pub(crate) fn pick_slot(
         .iter()
         .enumerate()
         .filter(|(_, slot)| {
-            fits_model(cfg, slot, model) && usable_for(slot, task) && placeable(st, slot, exclude)
+            crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
+                && usable_for(slot, task)
+                && placeable(st, slot, exclude)
         })
         .map(|(idx, _)| idx)
         .collect();
@@ -459,6 +454,7 @@ fn waiting_for_placement(st: &State, model: &str) -> bool {
 /// earlier and could also use this very slot.
 fn deferred_by(
     cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
     st: &State,
     head_model: &str,
     head_arrival: Instant,
@@ -471,7 +467,7 @@ fn deferred_by(
         }
         let head = &queue[0];
         head.arrival < head_arrival
-            && fits_model(cfg, slot, other)
+            && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, other)
             && waiting_for_placement(st, other)
     })
 }
@@ -558,6 +554,7 @@ struct StartLoad {
 /// are never chosen.
 fn try_place(
     cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
     st: &mut State,
     model: &str,
     head_arrival: Instant,
@@ -571,7 +568,7 @@ fn try_place(
         if loading > 0 {
             return None;
         }
-        pick_slot(cfg, st, model, task, exclude)?
+        pick_slot(cfg, caps, st, model, task, exclude)?
     } else {
         let max_replicas = spec.max_replicas.max(1);
         if ready.len() + loading >= max_replicas {
@@ -588,7 +585,7 @@ fn try_place(
             .enumerate()
             .filter(|(_, s)| {
                 s.state == SlotState::Empty
-                    && fits_model(cfg, s, model)
+                    && crate::hardware_caps::fits_model_live(cfg, caps, st, s, model)
                     && usable_for(s, task)
                     && placeable(st, s, exclude)
             })
@@ -603,7 +600,7 @@ fn try_place(
             })
             .map(|(idx, _)| idx)?
     };
-    if deferred_by(cfg, st, model, head_arrival, slot_idx) {
+    if deferred_by(cfg, caps, st, model, head_arrival, slot_idx) {
         return None;
     }
     // Surplus windows: hold a new model load while generation data shows
@@ -617,6 +614,7 @@ fn try_place(
     slot.model = Some(model.to_string());
     slot.api_model = None;
     slot.base_url = None;
+    slot.last_error = None;
     Some(StartLoad {
         slot_idx,
         slot_name: slot.name.clone(),
@@ -703,7 +701,7 @@ impl Scheduler {
                 cfg: config,
                 admin_lock: tokio::sync::Mutex::new(()),
                 events: Mutex::new(None),
-                hardware_profile,
+                node_caps: Arc::new(crate::hardware_caps::NodeCapabilities::new()),
             }),
         }
     }
@@ -762,27 +760,50 @@ impl Scheduler {
             // slots that sit on them) fails fast with node_unavailable instead
             // of queueing behind dead nodes until the timeout (issues #1, #2).
             let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let reserves = cfg.reserves();
             let mut any_fit = false;
             let mut fits_elsewhere = false;
             let mut down_fit_nodes: Vec<String> = Vec::new();
-            for slot in &cfg.slots {
-                let tmp = slot_from_cfg(slot, &self.inner.hardware_profile);
+            let mut blocked_cap: Option<crate::resources::HardwareCapacityError> = None;
+            for slot in &st.slots {
                 let device_ok =
-                    spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &tmp.device));
-                if !(slot.memory_gib >= mem && device_ok && allowed_by_pin(&cfg, &tmp, spec)) {
+                    spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &slot.device));
+                if !(device_ok && allowed_by_pin(&cfg, slot, spec)) {
+                    continue;
+                }
+                let eff_mem = crate::hardware_caps::effective_slot_mem(
+                    &self.inner.node_caps,
+                    &reserves,
+                    &st.slots,
+                    slot,
+                );
+                if eff_mem < mem {
+                    continue;
+                }
+                if let Some(cap_err) =
+                    self.inner
+                        .node_caps
+                        .capacity_block_error(&slot.node, &slot.device, mem)
+                {
+                    if blocked_cap.is_none() {
+                        blocked_cap = Some(cap_err);
+                    }
                     continue;
                 }
                 any_fit = true;
-                if placeable(&st, &tmp, exclude) {
+                if placeable(&st, slot, exclude) {
                     fits_elsewhere = true;
-                } else if (st.down_nodes.contains(&tmp.node)
-                    || st.disabled_nodes.contains(&tmp.node))
-                    && !down_fit_nodes.contains(&tmp.node)
+                } else if (st.down_nodes.contains(&slot.node)
+                    || st.disabled_nodes.contains(&slot.node))
+                    && !down_fit_nodes.contains(&slot.node)
                 {
-                    down_fit_nodes.push(tmp.node.clone());
+                    down_fit_nodes.push(slot.node.clone());
                 }
             }
             if !any_fit {
+                if let Some(cap) = blocked_cap {
+                    return Err(GatewayError::hardware_capacity(&cap));
+                }
                 return Err(GatewayError::too_large(format!(
                     "model '{}' needs {:.1} GiB; no matching slot fits",
                     model, mem
@@ -868,8 +889,15 @@ impl Scheduler {
                             Outcome::Dispatched(dispatch)
                         }
                         None => {
-                            let start =
-                                try_place(&cfg, &mut st, model, head_arrival, task, exclude);
+                            let start = try_place(
+                                &cfg,
+                                &self.inner.node_caps,
+                                &mut st,
+                                model,
+                                head_arrival,
+                                task,
+                                exclude,
+                            );
                             if let Some(start) = &start {
                                 // try_place marked the slot Loading (issue #34).
                                 crate::events_sched::emit_slot_loading(
@@ -1015,7 +1043,8 @@ impl Scheduler {
         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.slots.iter().any(|slot| {
-            fits_model(&cfg, slot, model) && slot.held_by.as_deref().is_some_and(|h| h != task)
+            crate::hardware_caps::fits_model_live(&cfg, &self.inner.node_caps, &st, slot, model)
+                && slot.held_by.as_deref().is_some_and(|h| h != task)
         })
     }
 
@@ -1061,21 +1090,52 @@ impl Scheduler {
 
     /// The JSON entries for every configured slot.
     pub fn snapshot_slots(&self) -> Vec<Value> {
+        let reserves = self
+            .inner
+            .cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserves();
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.slots.iter().map(Slot::entry).collect()
+        st.slots
+            .iter()
+            .map(|s| {
+                let eff = crate::hardware_caps::effective_slot_mem(
+                    &self.inner.node_caps,
+                    &reserves,
+                    &st.slots,
+                    s,
+                );
+                s.entry_with_memory(eff)
+            })
+            .collect()
     }
 
     /// Lightweight slot snapshots for swap-aware model selection.
     pub fn slot_snapshots(&self) -> Vec<crate::selector::SlotSnapshot> {
+        let reserves = self
+            .inner
+            .cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserves();
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.slots
             .iter()
-            .map(|s| crate::selector::SlotSnapshot {
-                name: s.name.clone(),
-                memory_gib: s.memory_gib,
-                model: s.model.clone(),
-                ready: s.state == SlotState::Ready,
-                device: s.device.clone(),
+            .map(|s| {
+                let eff = crate::hardware_caps::effective_slot_mem(
+                    &self.inner.node_caps,
+                    &reserves,
+                    &st.slots,
+                    s,
+                );
+                crate::selector::SlotSnapshot {
+                    name: s.name.clone(),
+                    memory_gib: eff,
+                    model: s.model.clone(),
+                    ready: s.state == SlotState::Ready,
+                    device: s.device.clone(),
+                }
             })
             .collect()
     }
@@ -1109,7 +1169,15 @@ impl Scheduler {
             let eligible_nodes: BTreeSet<String> = st
                 .slots
                 .iter()
-                .filter(|s| fits_model(&cfg, s, model))
+                .filter(|s| {
+                    crate::hardware_caps::fits_model_live(
+                        &cfg,
+                        &self.inner.node_caps,
+                        &st,
+                        s,
+                        model,
+                    )
+                })
                 .map(node_label)
                 .collect();
             models.insert(

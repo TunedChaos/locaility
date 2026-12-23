@@ -15,7 +15,9 @@ use crate::cli_kit::{
     load_config_json, load_platforms, render_rules_for, saved_rules_choice, select_platforms,
     take_opt_val, write_rules_list,
 };
+use crate::config::Config;
 use crate::hardware;
+use crate::hardware_caps::{self, FleetDriftReport};
 use crate::kit;
 use crate::planner::{self, LayoutOption, DEFAULT_CONTEXT};
 use crate::rules;
@@ -331,6 +333,8 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
         i += 1;
     }
 
+    let profile_arg_present = profile_arg.is_some();
+    let layout_arg_present = layout_arg.is_some();
     let info = match hardware::detect_info() {
         Ok(i) => i,
         Err(e) => {
@@ -432,10 +436,30 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
     let rounds = rounds_arg.unwrap_or(saved_rounds);
     let send_backs = send_backs_arg.unwrap_or(saved_send_backs);
 
+    let existing_slots: Vec<Value> = cfg_val
+        .get("slots")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let preserve_existing_slots = is_update
+        && !reconfigure
+        && !layout_arg_present
+        && !profile_arg_present
+        && !existing_slots.is_empty();
     let obj = cfg_val.as_object_mut().unwrap();
-    let effective_rt = runtime_arg.unwrap_or_else(|| chosen.runtime.clone());
-    obj.insert("runtime".into(), json!(effective_rt));
-    obj.insert("profile".into(), json!(profile));
+    if preserve_existing_slots {
+        if let Some(rt) = runtime_arg {
+            obj.insert("runtime".into(), json!(rt));
+        } else {
+            obj.entry("runtime")
+                .or_insert_with(|| json!(chosen.runtime));
+        }
+        obj.entry("profile").or_insert_with(|| json!(profile));
+    } else {
+        let effective_rt = runtime_arg.unwrap_or_else(|| chosen.runtime.clone());
+        obj.insert("runtime".into(), json!(effective_rt));
+        obj.insert("profile".into(), json!(profile));
+    }
     obj.entry("host").or_insert_with(|| json!("127.0.0.1"));
     obj.entry("backend_port").or_insert_with(|| json!(18766));
     let gw = obj
@@ -454,20 +478,24 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
     ] {
         gw.entry(k).or_insert(v);
     }
-    obj.insert(
-        "layout".into(),
-        json!({"id": chosen.id, "name": chosen.name, "context": chosen.context, "examples": chosen.examples}),
-    );
-    let slots_json: Vec<Value> = planner::build_slots(chosen)
-        .into_iter()
-        .map(|s| {
-            json!({
-                "name": s.name, "role": s.role, "memory_gib": s.memory_gib,
-                "max_concurrency": s.max_concurrency, "tensor_parallel_size": s.tensor_parallel_size
-            })
-        })
-        .collect();
-    obj.insert("slots".into(), Value::Array(slots_json));
+    if !preserve_existing_slots {
+        obj.insert(
+            "layout".into(),
+            json!({"id": chosen.id, "name": chosen.name, "context": chosen.context, "examples": chosen.examples}),
+        );
+        let mut slots_json = build_layout_slots_json(chosen);
+        // Never drop configured remote worker slots when rebuilding local slots.
+        for slot in &existing_slots {
+            if slot
+                .get("node")
+                .and_then(Value::as_str)
+                .is_some_and(|n| !n.is_empty() && n != "local")
+            {
+                slots_json.push(slot.clone());
+            }
+        }
+        obj.insert("slots".into(), Value::Array(slots_json));
+    }
     obj.entry("models").or_insert_with(|| json!({}));
     let mut rules_map = Map::new();
     rules_map.insert("iteration_level".into(), json!(level));
@@ -479,13 +507,21 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
     }
     obj.insert("rules".into(), Value::Object(rules_map));
 
-    println!(
-        "\n== Config: {} ({}, {} slot(s) x {:.1} GiB)",
-        state_dir.join("config.json").display(),
-        chosen.name,
-        chosen.slots,
-        chosen.slot_memory_gib
-    );
+    if preserve_existing_slots {
+        println!(
+            "\n== Config: {} (preserved {} existing slot(s); pass --reconfigure to rebuild local slots)",
+            state_dir.join("config.json").display(),
+            existing_slots.len()
+        );
+    } else {
+        println!(
+            "\n== Config: {} ({}, {} slot(s) x {:.1} GiB)",
+            state_dir.join("config.json").display(),
+            chosen.name,
+            chosen.slots,
+            chosen.slot_memory_gib
+        );
+    }
     if !dry_run {
         match version::backup_config(state_dir) {
             Ok(Some(b)) => println!("  written  backup: {}", b.display()),
@@ -566,6 +602,32 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
         );
     }
 
+    let drift_report = check_fleet_hardware_drift(&cfg_val, &info);
+    let has_remote_nodes = cfg_val
+        .get("nodes")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
+    if !drift_report.warnings.is_empty()
+        || !drift_report.probe_errors.is_empty()
+        || has_remote_nodes
+    {
+        println!("\n== Hardware capability check");
+        for w in &drift_report.warnings {
+            println!("  WARNING: {}", w.message);
+        }
+        for (node, err) in &drift_report.probe_errors {
+            println!(
+                "  WARNING: node '{node}': live hardware probe failed ({err}); keeping configured slot budgets"
+            );
+        }
+        if drift_report.warnings.is_empty() && drift_report.probe_errors.is_empty() {
+            println!(
+                "  all {} configured node(s) match live hardware",
+                drift_report.probed_nodes
+            );
+        }
+    }
+
     if !dry_run {
         if let Err(e) = kit::atomic_write(
             &state_dir.join("config.json"),
@@ -604,3 +666,42 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
     );
     0
 }
+
+fn build_layout_slots_json(chosen: &LayoutOption) -> Vec<Value> {
+    planner::build_slots(chosen)
+        .into_iter()
+        .map(|s| {
+            let mut slot = json!({
+                "name": s.name,
+                "role": s.role,
+                "memory_gib": s.memory_gib,
+                "max_concurrency": s.max_concurrency,
+                "tensor_parallel_size": s.tensor_parallel_size,
+            });
+            if let Some(dev) = s.device {
+                slot["device"] = json!(dev);
+            }
+            if s.keep_warm {
+                slot["keep_warm"] = json!(true);
+            }
+            if let Some(idle) = s.idle_timeout_s {
+                slot["idle_timeout_s"] = json!(idle);
+            }
+            slot
+        })
+        .collect()
+}
+
+/// Probe live hardware for the local host and all configured remote nodes in
+/// `cfg_val`, returning drift warnings without rewriting `config.json`.
+pub(crate) fn check_fleet_hardware_drift(
+    cfg_val: &Value,
+    local_info: &hardware::HardwareInfo,
+) -> FleetDriftReport {
+    let cfg = Config::from_value(cfg_val).unwrap_or_default();
+    hardware_caps::probe_configured_nodes_drift(&cfg, Some(local_info), 3.0)
+}
+
+#[cfg(test)]
+#[path = "cli_install_tests.rs"]
+mod tests;

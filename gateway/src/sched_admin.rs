@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use crate::config::ModelSpec;
 use crate::error::GatewayError;
 use crate::scheduler::{
-    epoch_now, evictable, fits_model, pick_slot, ready_slot, slot_by_name, Inner, Scheduler, Slot,
-    SlotState, State, ADMIN_POLL_INTERVAL, ADMIN_WAIT_S,
+    epoch_now, evictable, pick_slot, ready_slot, slot_by_name, Inner, Scheduler, Slot, SlotState,
+    State, ADMIN_POLL_INTERVAL, ADMIN_WAIT_S,
 };
 
 /// Whether a slot is due for idle reaping (issue #27): the slot's own
@@ -67,7 +67,13 @@ impl Scheduler {
                             GatewayError::unknown_model(format!("unknown slot '{}'", name))
                         })?;
                         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
-                        if !fits_model(&cfg, &st.slots[idx], model) {
+                        if !crate::hardware_caps::fits_model_live(
+                            &cfg,
+                            &self.inner.node_caps,
+                            &st,
+                            &st.slots[idx],
+                            model,
+                        ) {
                             return Err(GatewayError::too_large(format!(
                                 "slot '{}' cannot fit or is not pinned for model '{}'",
                                 name, model
@@ -104,6 +110,7 @@ impl Scheduler {
                     slot.model = Some(model.to_string());
                     slot.api_model = None;
                     slot.base_url = None;
+                    slot.last_error = None;
                 }
                 // Issue #34: the admin load starts here.
                 crate::events_sched::emit_slot_loading(&self.inner, &st, &st.slots[idx]);
@@ -123,12 +130,23 @@ impl Scheduler {
             }
             let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.slots[idx].state != SlotState::Ready {
-                return Err(GatewayError::backend_error(format!(
-                    "admin load of model '{}' failed",
-                    model
-                )));
+                return Err(st.slots[idx].last_error.clone().unwrap_or_else(|| {
+                    GatewayError::backend_error(format!("admin load of model '{}' failed", model))
+                }));
             }
-            st.slots[idx].entry()
+            let reserves = self
+                .inner
+                .cfg
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .reserves();
+            let eff = crate::hardware_caps::effective_slot_mem(
+                &self.inner.node_caps,
+                &reserves,
+                &st.slots,
+                &st.slots[idx],
+            );
+            st.slots[idx].entry_with_memory(eff)
         };
         Ok(entry)
     }
@@ -147,14 +165,16 @@ impl Scheduler {
         // Admin loads carry no task: slots claimed by tasks stay off limits
         // for the normal placement choice. Slots on down nodes are skipped
         // too; an explicit --slot still targets them (operator override).
-        if let Some(idx) = pick_slot(&cfg, st, model, None, &[]) {
+        if let Some(idx) = pick_slot(&cfg, &self.inner.node_caps, st, model, None, &[]) {
             return Ok(idx);
         }
         let fitting: Vec<usize> = st
             .slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| fits_model(&cfg, slot, model))
+            .filter(|(_, slot)| {
+                crate::hardware_caps::fits_model_live(&cfg, &self.inner.node_caps, st, slot, model)
+            })
             .map(|(idx, _)| idx)
             .collect();
         if fitting.is_empty() {
@@ -333,22 +353,52 @@ pub(crate) async fn run_load(
                     slot.base_url = Some(loaded.base_url);
                     slot.api_model = loaded.api_model;
                     slot.loaded_at = Some(epoch_now());
+                    slot.last_error = None;
                 }
                 // Issue #34: the load finished, the slot is ready.
                 crate::events_sched::emit_slot_ready(&inner, &st, &st.slots[slot_idx]);
             }
             (err, _) => {
-                // spec 5.6: state error, then empty; waiters get 502.
+                // spec 5.6: state error, then empty; waiters get the
+                // classified error. Hardware capacity is a permanent 413
+                // (Issue #60) that records a per-node block and fails over to
+                // another healthy fitting node when available; anything else
+                // stays a 502.
+                let failed_node = st.slots[slot_idx].node.clone();
+                let is_capacity =
+                    matches!(err, Some(crate::runtime::LoadError::HardwareCapacity(_)));
+                let (detail, gw_error) = match err {
+                    Some(crate::runtime::LoadError::HardwareCapacity(ref cap)) => {
+                        inner.node_caps.record_capacity_failure(&failed_node, cap);
+                        (
+                            json!({
+                                "error": cap.message.clone(),
+                                "code": "hardware_capacity_exceeded",
+                                "node": failed_node,
+                                "capacity": cap,
+                            }),
+                            GatewayError::hardware_capacity(cap),
+                        )
+                    }
+                    Some(crate::runtime::LoadError::Other(ref msg)) => (
+                        json!({ "error": msg.clone() }),
+                        GatewayError::backend_error(format!(
+                            "backend failed to load model '{}': {}",
+                            model, msg
+                        )),
+                    ),
+                    None => (
+                        json!({ "error": "unknown error" }),
+                        GatewayError::backend_error(format!(
+                            "backend failed to load model '{}': unknown error",
+                            model
+                        )),
+                    ),
+                };
                 {
                     st.slots[slot_idx].state = SlotState::Error;
                     // Issue #34: report the failure while the model is
                     // still on the slot, then clear it.
-                    let detail = json!({
-                        "error": err.as_ref().map_or_else(
-                            || "unknown error".to_string(),
-                            |e| e.to_string(),
-                        )
-                    });
                     crate::events_sched::emit_slot(
                         &inner,
                         &st,
@@ -361,17 +411,26 @@ pub(crate) async fn run_load(
                     slot.base_url = None;
                     slot.api_model = None;
                     slot.loaded_at = None;
+                    slot.last_error = Some(gw_error.clone());
                 }
-                fail_model_waiters(
-                    &mut st,
-                    &model,
-                    GatewayError::backend_error(format!(
-                        "backend failed to load model '{}': {}",
-                        model,
-                        err.unwrap_or_else(|| "unknown error".to_string())
-                    )),
-                );
                 st.slots[slot_idx].state = SlotState::Empty;
+                let has_failover = is_capacity && {
+                    let cfg = inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+                    crate::hardware_caps::has_other_fitting_slot(
+                        &cfg,
+                        &inner.node_caps,
+                        &st,
+                        &model,
+                        slot_idx,
+                    )
+                };
+                if has_failover {
+                    eprintln!(
+                        "locaility-gateway: node '{failed_node}' lacks hardware capacity for '{model}'; failing over to another healthy node"
+                    );
+                } else {
+                    fail_model_waiters(&mut st, &model, gw_error);
+                }
                 // Issue #34: the failed slot is empty and placeable again.
                 let slot = &st.slots[slot_idx];
                 crate::events_sched::emit_slot_open(&inner, &st, slot);

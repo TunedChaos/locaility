@@ -1,7 +1,9 @@
 // gateway/src/doctor.rs
-//! `locaility doctor [--json]`: eight deterministic health checks for this
-//! install (version sync, runtime binary, GPUs, PATH links, download lock,
-//! SQLite WAL, rules drift, gateway health). Exit 0 on ok/warn, 1 on fail.
+//! `locaility doctor [--json]`: deterministic health checks for this install
+//! (version sync, runtime binary, GPUs, PATH links, download lock, SQLite WAL,
+//! rules drift, gateway health, plus live hardware capability drift when
+//! config.json defines slots, profile, or remote nodes). Exit 0 on ok/warn,
+//! 1 on fail.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -14,13 +16,15 @@ use crate::cli_kit;
 use crate::config::Config;
 use crate::finder::actions;
 use crate::hardware;
+use crate::hardware_caps;
 use crate::runtime;
 use crate::version;
 
 const DOCTOR_USAGE: &str = "locaility doctor [--json]: check this install for problems.
 
 Checks: version_sync, runtime_bin, hardware_gpus, path_links,
-        download_lock, sqlite_wal, rule_drift, gateway_health.
+        download_lock, sqlite_wal, rule_drift, gateway_health,
+        and hardware_drift (when config.json configures slots/profile/nodes).
 
 Exit code: 0 when everything is ok or warn, 1 when any check fails.";
 
@@ -96,10 +100,10 @@ fn report_json(status: &str, checks: &[Check]) -> Value {
     })
 }
 
-/// Run all eight checks against `state_dir`.
+/// Run all deterministic health checks against `state_dir`.
 pub fn collect(state_dir: &Path) -> Vec<Check> {
     let cfg = load_config(state_dir);
-    vec![
+    let mut checks = vec![
         version_sync_check(state_dir),
         runtime_bin_check(&cfg),
         hardware_gpus_check(),
@@ -108,7 +112,41 @@ pub fn collect(state_dir: &Path) -> Vec<Check> {
         sqlite_wal_check(state_dir),
         rule_drift_check(state_dir),
         gateway_health_check(&cfg),
-    ]
+    ];
+    if let Some(drift) = hardware_drift_check(state_dir, &cfg) {
+        checks.push(drift);
+    }
+    checks
+}
+
+/// 9. Live hardware capability vs configured slots/profile across local and
+///    configured remote nodes (issue #60). Omitted when no config.json is
+///    present or no slots/profile/nodes are configured, preserving baseline
+///    8-check output on unconfigured state directories.
+pub fn hardware_drift_check(state_dir: &Path, cfg: &Config) -> Option<Check> {
+    if !state_dir.join("config.json").is_file() {
+        return None;
+    }
+    if cfg.slots.is_empty() && cfg.profile.is_none() && cfg.nodes.is_empty() {
+        return None;
+    }
+    let report = hardware_caps::probe_configured_nodes_drift(cfg, None, 3.0);
+    let mut issues: Vec<String> = report.warnings.iter().map(|w| w.message.clone()).collect();
+    for (node, err) in &report.probe_errors {
+        issues.push(format!("node '{node}': hardware probe failed ({err})"));
+    }
+    if issues.is_empty() {
+        Some(Check::new(
+            "hardware_drift",
+            "ok",
+            format!(
+                "live hardware matches configured profile/slots across {} node(s)",
+                report.probed_nodes
+            ),
+        ))
+    } else {
+        Some(Check::new("hardware_drift", "warn", issues.join("; ")))
+    }
 }
 
 fn load_config(state_dir: &Path) -> Config {
@@ -433,6 +471,164 @@ mod tests {
         drop(conn);
         let check = sqlite_wal_check(&dir);
         assert_eq!(check.status, "ok", "{}", check.detail);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn hardware_drift_omitted_without_config_file() {
+        let dir = std::env::temp_dir().join("locaility-doctor-empty-drift");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let checks = collect(&dir);
+        assert_eq!(checks.len(), 8);
+        assert!(checks.iter().all(|c| c.id != "hardware_drift"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn hardware_drift_reports_remote_downgrade_and_mixed_version_worker() {
+        use axum::{routing::get, Json, Router};
+
+        let down_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let down_addr = down_listener.local_addr().unwrap();
+        let down_app = Router::new().route(
+            "/hardware",
+            get(|| async {
+                Json(json!({
+                    "os": "linux",
+                    "arch": "x86_64",
+                    "cpu": "worker-cpu",
+                    "cpu_count": 8,
+                    "ram_total_bytes": 32u64 * (1u64 << 30),
+                    "ram_available_bytes": 16u64 * (1u64 << 30),
+                    "disk_free_bytes": 100u64 * (1u64 << 30),
+                    "gpus": [{"vendor": "nvidia", "index": 0, "name": "SmallGPU", "vram_total_mib": 12288, "vram_free_mib": 12288, "unified": false}],
+                    "gpu_count": 1,
+                    "profile": "llamacpp-single",
+                    "probed_at_ms": 1_730_000_000_000u64
+                }))
+            }),
+        );
+        let down_task = tokio::spawn(async move {
+            let _ = axum::serve(down_listener, down_app).await;
+        });
+
+        let legacy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legacy_addr = legacy_listener.local_addr().unwrap();
+        let legacy_app = Router::new().route(
+            "/hardware",
+            get(|| async {
+                Json(json!({
+                    "os": "linux",
+                    "arch": "x86_64",
+                    "cpu_count": 8,
+                    "gpus": [{"vendor": "nvidia", "index": 0, "name": "LegacyGPU", "vram_total_mib": 24576}],
+                    "gpu_count": 1
+                }))
+            }),
+        );
+        let legacy_task = tokio::spawn(async move {
+            let _ = axum::serve(legacy_listener, legacy_app).await;
+        });
+
+        let dir = std::env::temp_dir().join("locaility-doctor-remote-drift");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_json = json!({
+            "runtime": "static",
+            "nodes": {
+                "worker-down": {
+                    "url": format!("http://{down_addr}"),
+                    "allow_plaintext": true
+                },
+                "worker-legacy": {
+                    "url": format!("http://{legacy_addr}"),
+                    "allow_plaintext": true
+                }
+            },
+            "slots": [
+                {"name": "slot-down", "node": "worker-down", "role": "general", "memory_gib": 20.0, "device": "gpu"},
+                {"name": "slot-legacy", "node": "worker-legacy", "role": "general", "memory_gib": 20.0, "device": "gpu"}
+            ]
+        });
+        std::fs::write(dir.join("config.json"), cfg_json.to_string()).unwrap();
+        let cfg = Config::load(&dir.join("config.json")).unwrap();
+        let check_dir = dir.clone();
+        let check = tokio::task::spawn_blocking(move || hardware_drift_check(&check_dir, &cfg))
+            .await
+            .unwrap()
+            .expect("hardware_drift present");
+        assert_eq!(check.status, "warn", "detail: {}", check.detail);
+        assert!(
+            check.detail.contains("worker-down") && check.detail.contains("downgrade"),
+            "expected downgrade detail: {}",
+            check.detail
+        );
+        assert!(
+            check.detail.contains("worker-legacy") && check.detail.contains("unverified"),
+            "expected unverified detail: {}",
+            check.detail
+        );
+
+        down_task.abort();
+        legacy_task.abort();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn hardware_drift_ok_when_remote_node_matches_configured_slot() {
+        use axum::{routing::get, Json, Router};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/hardware",
+            get(|| async {
+                // 24 GiB VRAM with default shared reserve (15% = 3.6 GiB) -> 20.4 GiB budget.
+                Json(json!({
+                    "os": "linux",
+                    "arch": "x86_64",
+                    "cpu": "worker-cpu",
+                    "cpu_count": 8,
+                    "ram_total_bytes": 64u64 * (1u64 << 30),
+                    "ram_available_bytes": 32u64 * (1u64 << 30),
+                    "disk_free_bytes": 200u64 * (1u64 << 30),
+                    "gpus": [{"vendor": "nvidia", "index": 0, "name": "MatchedGPU", "vram_total_mib": 24576, "vram_free_mib": 24576, "unified": false}],
+                    "gpu_count": 1,
+                    "profile": "llamacpp-single",
+                    "probed_at_ms": 1_730_000_000_000u64
+                }))
+            }),
+        );
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join("locaility-doctor-remote-ok");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_json = json!({
+            "runtime": "static",
+            "nodes": {
+                "worker-ok": {
+                    "url": format!("http://{addr}"),
+                    "allow_plaintext": true
+                }
+            },
+            "slots": [
+                {"name": "slot-ok", "node": "worker-ok", "role": "general", "memory_gib": 20.4, "device": "gpu"}
+            ]
+        });
+        std::fs::write(dir.join("config.json"), cfg_json.to_string()).unwrap();
+        let cfg = Config::load(&dir.join("config.json")).unwrap();
+        let check_dir = dir.clone();
+        let check = tokio::task::spawn_blocking(move || hardware_drift_check(&check_dir, &cfg))
+            .await
+            .unwrap()
+            .expect("hardware_drift present");
+        assert_eq!(check.status, "ok", "detail: {}", check.detail);
+
+        task.abort();
         std::fs::remove_dir_all(&dir).ok();
     }
 }

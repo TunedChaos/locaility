@@ -254,14 +254,31 @@ pub fn spawn(
                 )
             };
             if interval_s > 0.0 {
-                let nodes: Vec<(String, NodeConfig)> = {
+                let (cfg_snap, nodes): (Config, Vec<(String, NodeConfig)>) = {
                     let cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
-                    cfg.nodes
+                    let nodes = cfg
+                        .nodes
                         .iter()
                         .filter(|(name, _)| name.as_str() != "local")
                         .map(|(name, node)| (name.clone(), node.clone()))
-                        .collect()
+                        .collect();
+                    (cfg.clone(), nodes)
                 };
+                // Issue #60: refresh local live capabilities on non-static
+                // runtimes so GPU hot-plug/reset or RAM changes take effect
+                // without restarting the gateway.
+                if cfg_snap.runtime != "static" {
+                    if let Ok(info) = crate::hardware::detect_info() {
+                        let cap = crate::hardware_caps::capability_from_info(info);
+                        crate::hardware_caps::log_node_drift(
+                            &scheduler.node_capabilities(),
+                            &cfg_snap,
+                            "local",
+                            &cap,
+                        );
+                        scheduler.update_node_capability("local", cap);
+                    }
+                }
                 for (name, node) in &nodes {
                     health.ensure_node(name, &node.url);
                 }
@@ -271,6 +288,27 @@ pub fn spawn(
                             if health.record_probe_ok(name) {
                                 scheduler.mark_node_up(name);
                                 eprintln!("locaility-gateway: node '{name}' recovered (healthy)");
+                            }
+                            // Issue #60: refresh remote live /hardware on every
+                            // healthy check; a verified probe clears any prior
+                            // capacity block for this node.
+                            match crate::hardware_caps::probe_remote_hardware(name, node, timeout_s)
+                                .await
+                            {
+                                Ok(cap) => {
+                                    crate::hardware_caps::log_node_drift(
+                                        &scheduler.node_capabilities(),
+                                        &cfg_snap,
+                                        name,
+                                        &cap,
+                                    );
+                                    scheduler.update_node_capability(name, cap);
+                                }
+                                Err(reason) => {
+                                    eprintln!(
+                                        "locaility-gateway: warning: node '{name}' /hardware probe failed: {reason}"
+                                    );
+                                }
                             }
                         }
                         Err(reason) => {
@@ -285,6 +323,7 @@ pub fn spawn(
                 }
                 let keep: Vec<String> = nodes.iter().map(|(n, _)| n.clone()).collect();
                 health.prune(&keep);
+                scheduler.node_capabilities().prune(&keep);
             }
             // Polling disabled (interval <= 0): idle instead of busy-spinning;
             // /admin/reload can turn polling back on.
