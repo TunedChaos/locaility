@@ -173,11 +173,14 @@ jobs:
             # Fail closed on tampered checksum
             Set-Content -LiteralPath (Join-Path $archDir "SHA256SUMS") -Value ("0" * 64 + "  $archive") -Encoding ASCII
             $binDir2 = Join-Path $work "bin2"
-            $ErrorActionPreference = "Continue"
-            & pwsh -NoProfile -File .\scripts\install.ps1 -Version $ver -BinDir $binDir2 -Yes
-            $tamperRc = $LASTEXITCODE
-            $ErrorActionPreference = "Stop"
-            if ($tamperRc -eq 0) { throw "installer accepted tampered SHA256SUMS" }
+            $tamperRejected = $false
+            try {
+              & .\scripts\install.ps1 -Version $ver -BinDir $binDir2 -Yes
+            } catch {
+              $tamperRejected = $true
+            }
+            $global:LASTEXITCODE = 0
+            if (-not $tamperRejected) { throw "installer accepted tampered SHA256SUMS" }
           } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
           }
