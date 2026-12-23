@@ -10,7 +10,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use crate::cli_install::{check_fleet_hardware_drift, cmd_install};
+use crate::cli_install::{check_fleet_hardware_drift, cmd_install_with_info};
 use crate::hardware::{GpuInfo, HardwareInfo, GIB};
 use crate::hardware_caps::DriftKind;
 
@@ -73,7 +73,7 @@ fn update_preserves_user_pinned_slots_and_remote_worker_slots() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let code = cmd_install(&argv, &dir, true);
+    let code = cmd_install_with_info(&argv, &dir, true, Some(sample_hw(24, "llamacpp-single")));
     assert_eq!(code, 0);
 
     let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
@@ -114,7 +114,7 @@ fn reconfigure_rebuilds_local_slots_while_keeping_remote_slots() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let code = cmd_install(&argv, &dir, true);
+    let code = cmd_install_with_info(&argv, &dir, true, Some(sample_hw(24, "llamacpp-single")));
     assert_eq!(code, 0);
 
     let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();

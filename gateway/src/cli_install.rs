@@ -167,6 +167,15 @@ fn build_rust_gateway(
 }
 
 pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
+    cmd_install_with_info(argv, state_dir, is_update, None)
+}
+
+pub(crate) fn cmd_install_with_info(
+    argv: &[String],
+    state_dir: &Path,
+    is_update: bool,
+    override_info: Option<hardware::HardwareInfo>,
+) -> i32 {
     if is_update {
         if !state_dir.join("config.json").is_file() {
             println!("no existing install found; running install");
@@ -335,12 +344,15 @@ pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
 
     let profile_arg_present = profile_arg.is_some();
     let layout_arg_present = layout_arg.is_some();
-    let info = match hardware::detect_info() {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("locaility: {e}");
-            return 2;
-        }
+    let info = match override_info {
+        Some(i) => i,
+        None => match hardware::detect_info() {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("locaility: {e}");
+                return 2;
+            }
+        },
     };
     let profile = profile_arg.unwrap_or_else(|| info.profile.clone());
     let options = planner::plan_layouts(&info, Some(&profile), context);
