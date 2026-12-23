@@ -202,6 +202,11 @@ pub struct Config {
     pub discovery: DiscoveryConfig,
     /// Static outbound webhooks (issue #34), loaded at startup.
     pub webhooks: Vec<WebhookConfig>,
+    /// Raw "resources" block from disk (issue #60), kept verbatim so
+    /// resources::from_config can consume it without re-reading the file.
+    pub resources: Value,
+    /// Optional hardware profile recorded at install time (issue #60).
+    pub profile: Option<String>,
     /// Path the config was read from, kept for /admin/reload.
     pub source_path: Option<std::path::PathBuf>,
 }
@@ -233,6 +238,8 @@ impl Default for Config {
             nodes: BTreeMap::new(),
             discovery: DiscoveryConfig::default(),
             webhooks: Vec::new(),
+            resources: Value::Null,
+            profile: None,
             source_path: None,
         }
     }
@@ -628,6 +635,10 @@ struct RawConfig {
     discovery: Option<DiscoveryConfig>,
     #[serde(default)]
     webhooks: Vec<WebhookConfig>,
+    #[serde(default)]
+    resources: Value,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 fn default_runtime() -> String {
@@ -653,6 +664,12 @@ impl Config {
         let raw: RawConfig = serde_value_from(&value)
             .map_err(|e| format!("invalid config {}: {}", path.display(), e))?;
         Ok(Self::from_raw(raw, Some(path.to_path_buf())))
+    }
+
+    /// Parse and normalize a config from an in-memory JSON value.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let raw: RawConfig = serde_value_from(value).map_err(|e| format!("invalid config: {e}"))?;
+        Ok(Self::from_raw(raw, None))
     }
 
     fn from_raw(raw: RawConfig, source_path: Option<std::path::PathBuf>) -> Self {
@@ -686,6 +703,8 @@ impl Config {
             nodes: raw.nodes,
             discovery,
             webhooks: raw.webhooks,
+            resources: raw.resources,
+            profile: raw.profile,
             source_path,
         }
     }
@@ -693,6 +712,11 @@ impl Config {
     /// Memory estimate for a model; 0 when unknown.
     pub fn model_mem(&self, model: &str) -> f64 {
         self.models.get(model).map_or(0.0, |m| m.memory_gib)
+    }
+
+    /// Resolve resource reserves from this config's `resources` block (issue #60).
+    pub fn reserves(&self) -> crate::resources::Reserves {
+        crate::resources::from_config(&serde_json::json!({ "resources": self.resources }))
     }
 
     /// Effective value of dashboard.live_content (issue #17): the explicit

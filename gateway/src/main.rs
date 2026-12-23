@@ -45,6 +45,15 @@ mod events_sched;
 mod events_tests;
 mod finder;
 mod hardware;
+mod hardware_caps;
+mod hardware_caps_fleet;
+#[cfg(test)]
+#[path = "hardware_caps_sched_tests.rs"]
+mod hardware_caps_sched_tests;
+#[cfg(test)]
+#[path = "hardware_caps_tests.rs"]
+mod hardware_caps_tests;
+mod hardware_live;
 mod harness;
 mod history;
 mod http_client;
@@ -471,6 +480,23 @@ async fn run_gateway(args_vec: Vec<String>) {
     // Wire the scheduler emission points to the event bus (issue #34). Tests
     // never attach, so unit-test emissions stay no-ops.
     scheduler.attach_events(app_state.events.clone());
+    // Seed live local hardware capabilities at startup for real runtimes
+    // (issue #60). Static runtime tests keep configured slot budgets untouched.
+    {
+        let cfg_snap = cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if cfg_snap.runtime != "static" {
+            match hardware::detect_info() {
+                Ok(info) => {
+                    let cap = hardware_caps::capability_from_info(info);
+                    hardware_caps::log_node_drift(&app_state.node_caps, &cfg_snap, "local", &cap);
+                    scheduler.update_node_capability("local", cap);
+                }
+                Err(e) => {
+                    eprintln!("locaility-gateway: warning: startup hardware probe failed: {e}");
+                }
+            }
+        }
+    }
     // Node discovery (issue #1): merge nodes from the configured source into
     // the live config before the first request is served. Static mode is a
     // no-op, so single-machine installs are unchanged. Best-effort: a broken

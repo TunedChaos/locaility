@@ -21,6 +21,11 @@ pub struct GatewayError {
     pub err_type: &'static str,
     pub retry_after: Option<u32>,
     pub message: String,
+    /// Issue #60: the hardware-capacity payload when this error is a
+    /// permanent "the model can never fit this node" refusal (HTTP 413).
+    /// Serialized into the error body under "capacity" when present. Boxed so
+    /// GatewayError stays small enough for clippy's result_large_err lint.
+    pub capacity: Option<Box<crate::resources::HardwareCapacityError>>,
 }
 
 impl GatewayError {
@@ -31,6 +36,7 @@ impl GatewayError {
             err_type: "gateway",
             retry_after: Some(1),
             message: message.into(),
+            capacity: None,
         }
     }
 
@@ -41,6 +47,7 @@ impl GatewayError {
             err_type: "gateway",
             retry_after: Some(1),
             message: message.into(),
+            capacity: None,
         }
     }
 
@@ -51,6 +58,7 @@ impl GatewayError {
             err_type: "gateway",
             retry_after: None,
             message: message.into(),
+            capacity: None,
         }
     }
 
@@ -61,6 +69,7 @@ impl GatewayError {
             err_type: "gateway",
             retry_after: None,
             message: message.into(),
+            capacity: None,
         }
     }
 
@@ -71,6 +80,7 @@ impl GatewayError {
             err_type: "gateway",
             retry_after: None,
             message: message.into(),
+            capacity: None,
         }
     }
 
@@ -81,6 +91,7 @@ impl GatewayError {
             err_type: "gateway",
             retry_after: None,
             message: message.into(),
+            capacity: None,
         }
     }
 
@@ -92,6 +103,7 @@ impl GatewayError {
             err_type: "gateway",
             retry_after: None,
             message: message.into(),
+            capacity: None,
         }
     }
 
@@ -105,12 +117,39 @@ impl GatewayError {
             err_type: "server_error",
             retry_after: None,
             message: message.into(),
+            capacity: None,
+        }
+    }
+
+    /// Issue #60: a permanent "the model can never fit this node" refusal.
+    /// HTTP 413 with the capacity payload serialized into the error body so
+    /// clients can see the memory math instead of a generic 502.
+    pub fn hardware_capacity(cap: &crate::resources::HardwareCapacityError) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "hardware_capacity_exceeded",
+            err_type: "gateway",
+            retry_after: None,
+            message: cap.message.clone(),
+            capacity: Some(Box::new(cap.clone())),
         }
     }
 
     /// The OpenAI-shaped error body for this error.
     pub fn body(&self) -> Value {
-        json!({ "error": { "message": self.message, "type": self.err_type, "code": self.code } })
+        match self.capacity {
+            Some(ref cap) => json!({
+                "error": {
+                    "message": self.message,
+                    "type": self.err_type,
+                    "code": self.code,
+                    "capacity": cap,
+                }
+            }),
+            None => {
+                json!({ "error": { "message": self.message, "type": self.err_type, "code": self.code } })
+            }
+        }
     }
 }
 

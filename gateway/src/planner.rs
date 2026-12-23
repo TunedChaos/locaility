@@ -513,6 +513,7 @@ mod tests {
             models_dir: None,
             profile: "llamacpp-single".into(),
             reasons: Vec::new(),
+            probed_at_ms: 0,
         }
     }
 

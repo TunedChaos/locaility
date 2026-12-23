@@ -51,6 +51,9 @@ pub struct AppState {
     /// Per-node health monitor (issue #2): probe state for configured
     /// remote nodes, shown by /admin/nodes and the dashboard snapshot.
     pub node_health: Arc<crate::node_health::NodeHealth>,
+    /// Live per-node hardware capability snapshots and capacity-failure
+    /// blocks shared with the scheduler (issue #60).
+    pub node_caps: Arc<crate::hardware_caps::NodeCapabilities>,
     /// Node names that came from a discovery source rather than the static
     /// config (issue #1). /admin/nodes labels them with source
     /// "discovered"; the set is rebuilt by every discovery run.
@@ -83,6 +86,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .webhooks
             .clone();
+        let node_caps = scheduler.node_capabilities();
         Self {
             config,
             scheduler,
@@ -98,6 +102,7 @@ impl AppState {
                 Arc::new(tracker)
             },
             node_health: Arc::new(crate::node_health::NodeHealth::new()),
+            node_caps,
             discovered_nodes: Arc::new(Mutex::new(BTreeSet::new())),
             events: Arc::new(crate::events::EventBus::new()),
             webhooks: Arc::new(crate::events_io::WebhookRegistry::new(static_webhooks)),

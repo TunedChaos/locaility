@@ -262,6 +262,29 @@ pub async fn probe_seeds(state: &AppState) -> Vec<SeedProbe> {
                 if state.node_health.record_probe_ok(&name) {
                     state.scheduler.mark_node_up(&name);
                 }
+                // Issue #60: probe live /hardware on join so the coordinator
+                // sees current remote capacity and drift warnings immediately.
+                match crate::hardware_caps::probe_remote_hardware(&name, &node, timeout_s).await {
+                    Ok(cap) => {
+                        let cfg_snap = state
+                            .config
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        crate::hardware_caps::log_node_drift(
+                            &state.node_caps,
+                            &cfg_snap,
+                            &name,
+                            &cap,
+                        );
+                        state.scheduler.update_node_capability(&name, cap);
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "locaility-gateway: warning: node '{name}' /hardware probe on join failed: {e}"
+                        );
+                    }
+                }
                 out.push(SeedProbe {
                     seed: seed.clone(),
                     node: Some(name),

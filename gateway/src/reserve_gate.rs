@@ -80,14 +80,18 @@ impl ReserveGate {
     /// Wait for the resource reserve in FIFO order with an explicit re-check interval (tests use a
     /// short one so they do not wait a full second per attempt). `device` picks
     /// the FIFO lane ("cpu" or anything else, which is treated as GPU).
+    /// Issue #60: the check reports [`resources::LoadCheckError`]; a
+    /// HardwareCapacity result removes the ticket immediately and fails fast
+    /// (no queueing, no sleeping), while TransientContention keeps the FIFO
+    /// wait until the deadline.
     pub(crate) async fn acquire_with(
         &self,
         model: &str,
         timeout_s: f64,
         poll: Duration,
         device: &str,
-        check: impl Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
+        check: impl Fn() -> Result<(), resources::LoadCheckError>,
+    ) -> Result<(), resources::LoadCheckError> {
         if !timeout_s.is_finite() || timeout_s <= 0.0 {
             return check();
         }
@@ -141,7 +145,21 @@ impl ReserveGate {
                         }
                         return Ok(());
                     }
-                    Err(reason) => {
+                    Err(resources::LoadCheckError::HardwareCapacity(cap)) => {
+                        // Issue #60: the load can never fit this machine;
+                        // drop the ticket now instead of sleeping to the
+                        // deadline (the QueueGuard also removes it on drop).
+                        {
+                            let mut q = self.queues[idx].lock().unwrap_or_else(|e| e.into_inner());
+                            q.retain(|e| e.id != id);
+                        }
+                        eprintln!(
+                            "locaility-gateway: model '{model}' refused before queueing: {}",
+                            cap.message
+                        );
+                        return Err(resources::LoadCheckError::HardwareCapacity(cap));
+                    }
+                    Err(resources::LoadCheckError::TransientContention(reason)) => {
                         if !logged_queue {
                             eprintln!(
                                 "locaility-gateway: model '{model}' queued for the resource reserve ({reason})"
@@ -176,7 +194,7 @@ impl ReserveGate {
                     waited.as_secs_f64()
                 );
                 eprintln!("locaility-gateway: {msg}");
-                return Err(msg);
+                return Err(resources::LoadCheckError::TransientContention(msg));
             }
             tokio::time::sleep(poll.min(remaining)).await;
         }
@@ -217,16 +235,20 @@ fn global() -> &'static ReserveGate {
 /// in `<state_dir>/config.json`; `default_timeout_s` (the gateway
 /// `queue_timeout_s`) applies when the key is unset. Device-aware (issue
 /// #27): `device` selects the FIFO reserve lane and the reserve check;
-/// "cpu" runs only the RAM check and queues in its own lane.
+/// "cpu" runs only the RAM check and queues in its own lane. Issue #60: a
+/// load that can never fit fails fast with
+/// [`resources::LoadCheckError::HardwareCapacity`] before it ever queues.
 pub async fn acquire_for(
     state_dir: &std::path::Path,
     model: &str,
     need_gib: Option<f64>,
     default_timeout_s: f64,
     device: &str,
-) -> Result<(), String> {
+) -> Result<(), resources::LoadCheckError> {
+    resources::check_physical_capacity(state_dir, need_gib, device)
+        .map_err(resources::LoadCheckError::HardwareCapacity)?;
     acquire_with_check(state_dir, model, default_timeout_s, POLL, device, || {
-        resources::check_load_for_device(state_dir, need_gib, device)
+        resources::check_load_classified(state_dir, need_gib, device)
     })
     .await
 }
@@ -237,8 +259,8 @@ async fn acquire_with_check(
     default_timeout_s: f64,
     poll: Duration,
     device: &str,
-    check: impl Fn() -> Result<(), String>,
-) -> Result<(), String> {
+    check: impl Fn() -> Result<(), resources::LoadCheckError>,
+) -> Result<(), resources::LoadCheckError> {
     let timeout = resources::load_queue_timeout_s(state_dir).unwrap_or(default_timeout_s);
     global()
         .acquire_with(model, timeout, poll, device, check)
@@ -259,6 +281,22 @@ mod tests {
 
     const FAST: Duration = Duration::from_millis(20);
 
+    /// Issue #60: a simulated transient-contention failure for gate checks.
+    fn simulated() -> resources::LoadCheckError {
+        resources::LoadCheckError::TransientContention("resource reserve: simulated".to_string())
+    }
+
+    /// Issue #60: a simulated permanent capacity failure for gate checks.
+    fn capacity() -> resources::LoadCheckError {
+        resources::LoadCheckError::HardwareCapacity(resources::HardwareCapacityError {
+            need_gib: 64.0,
+            live_total_gib: 16.0,
+            reserve_gib: 2.4,
+            device: "gpu".to_string(),
+            message: "resource reserve: loading needs about 64.0 GiB RAM, 2.0 GiB free, reserve 2.4 GiB (resources preset shared)".to_string(),
+        })
+    }
+
     #[tokio::test]
     async fn refused_load_waits_then_starts() {
         let gate = ReserveGate::new();
@@ -268,7 +306,7 @@ mod tests {
             .acquire_with("m", 10.0, FAST, "gpu", || {
                 let n = attempts.fetch_add(1, Ordering::SeqCst);
                 if n < 2 {
-                    Err("resource reserve: simulated".to_string())
+                    Err(simulated())
                 } else {
                     Ok(())
                 }
@@ -295,7 +333,7 @@ mod tests {
                 if rel.load(Ordering::SeqCst) {
                     Ok(())
                 } else {
-                    Err("resource reserve: simulated".to_string())
+                    Err(simulated())
                 }
             })
             .await
@@ -337,10 +375,12 @@ mod tests {
         let gate = ReserveGate::new();
         let out = gate
             .acquire_with("m", 0.1, FAST, "gpu", || {
-                Err("resource reserve: loading needs about 40.0 GiB RAM".to_string())
+                Err(resources::LoadCheckError::TransientContention(
+                    "resource reserve: loading needs about 40.0 GiB RAM".to_string(),
+                ))
             })
             .await;
-        let err = out.unwrap_err();
+        let err = out.unwrap_err().to_string();
         assert!(err.contains("waited"), "{err}");
         assert!(err.contains("timed out"), "{err}");
         assert!(err.contains("40.0 GiB RAM"), "{err}");
@@ -354,14 +394,18 @@ mod tests {
         let out = gate
             .acquire_with("m", 0.0, FAST, "gpu", || {
                 attempts.fetch_add(1, Ordering::SeqCst);
-                Err("resource reserve: simulated".to_string())
+                Err(simulated())
             })
             .await;
-        assert_eq!(
-            out.unwrap_err(),
-            "resource reserve: simulated",
-            "timeout 0 keeps the old refuse-immediately behavior"
-        );
+        match out {
+            Err(resources::LoadCheckError::TransientContention(msg)) => {
+                assert_eq!(
+                    msg, "resource reserve: simulated",
+                    "timeout 0 keeps the old refuse-immediately behavior"
+                );
+            }
+            other => panic!("expected transient contention, got {other:?}"),
+        }
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert!(gate.waiting().is_empty());
     }
@@ -378,11 +422,10 @@ mod tests {
             r#"{"resources": {"load_queue_timeout_s": 0.1}}"#,
         )
         .unwrap();
-        let out = super::acquire_with_check(&dir, "huge-model", 600.0, FAST, "gpu", || {
-            Err("resource reserve: simulated".to_string())
-        })
-        .await;
-        let err = out.unwrap_err();
+        let out =
+            super::acquire_with_check(&dir, "huge-model", 600.0, FAST, "gpu", || Err(simulated()))
+                .await;
+        let err = out.unwrap_err().to_string();
         assert!(err.contains("huge-model"), "{err}");
         assert!(err.contains("timed out"), "{err}");
         assert!(err.contains("resource reserve"), "{err}");
@@ -401,7 +444,7 @@ mod tests {
                 if rel.load(Ordering::SeqCst) {
                     Ok(())
                 } else {
-                    Err("resource reserve: simulated".to_string())
+                    Err(simulated())
                 }
             })
             .await
@@ -430,10 +473,8 @@ mod tests {
         let gate = Arc::new(ReserveGate::new());
         let g1 = Arc::clone(&gate);
         let head = tokio::spawn(async move {
-            g1.acquire_with("cancelled", 30.0, FAST, "gpu", || {
-                Err("resource reserve: simulated".to_string())
-            })
-            .await
+            g1.acquire_with("cancelled", 30.0, FAST, "gpu", || Err(simulated()))
+                .await
         });
         while gate.waiting().is_empty() {
             tokio::time::sleep(FAST).await;
@@ -462,7 +503,7 @@ mod tests {
                 if rel.load(Ordering::SeqCst) {
                     Ok(())
                 } else {
-                    Err("resource reserve: simulated".to_string())
+                    Err(simulated())
                 }
             })
             .await
@@ -488,5 +529,37 @@ mod tests {
         release.store(true, Ordering::SeqCst);
         assert!(gpu.await.unwrap().is_ok());
         assert!(gate.waiting().is_empty());
+    }
+
+    /// Issue #60: a permanent hardware-capacity failure must not queue at
+    /// all. Even with a long timeout the check runs once, the ticket is
+    /// dropped immediately, and the capacity error is returned.
+    #[tokio::test]
+    async fn hardware_capacity_fails_fast_without_queueing() {
+        let gate = ReserveGate::new();
+        let attempts = AtomicU64::new(0);
+        let started = Instant::now();
+        let out = tokio::time::timeout(
+            Duration::from_secs(5),
+            gate.acquire_with("giant", 600.0, FAST, "gpu", || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err(capacity())
+            }),
+        )
+        .await
+        .expect("capacity failure must not wait for the 600s timeout")
+        .unwrap_err();
+        match out {
+            resources::LoadCheckError::HardwareCapacity(cap) => {
+                assert!(cap.message.contains("64.0 GiB"), "{}", cap.message);
+            }
+            other => panic!("expected hardware capacity, got {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "failed too slowly"
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(gate.waiting().is_empty(), "ticket must be dropped at once");
     }
 }

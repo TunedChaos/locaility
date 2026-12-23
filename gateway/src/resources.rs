@@ -9,7 +9,43 @@
 //! dedicated (minimal reserve), shared (the default, the historical values),
 //! and light (leaves more for other work). Explicit keys override the preset.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Issue #60 (milestone 0.7.1 pass 1): a load that can never fit this
+/// machine's memory. `need_gib` alone exceeds the live total minus the RAM
+/// reserve, so no amount of waiting helps; the scheduler must not queue it
+/// and callers surface HTTP 413 with the capacity details.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HardwareCapacityError {
+    pub need_gib: f64,
+    pub live_total_gib: f64,
+    pub reserve_gib: f64,
+    pub device: String,
+    pub message: String,
+}
+
+/// Issue #60: a pre-load reserve check failure, split into the two cases the
+/// reserve gate handles differently. `HardwareCapacity` means the load can
+/// never fit (fail fast, never queue); `TransientContention` means free
+/// memory is currently below the reserve but may come back (queue behind the
+/// FIFO gate until it fits or the deadline passes).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadCheckError {
+    HardwareCapacity(HardwareCapacityError),
+    TransientContention(String),
+}
+
+impl std::fmt::Display for LoadCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HardwareCapacity(cap) => f.write_str(&cap.message),
+            Self::TransientContention(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for LoadCheckError {}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reserve {
@@ -207,37 +243,6 @@ pub fn load_queue_timeout_s(state_dir: &std::path::Path) -> Option<f64> {
         .as_f64()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn shared_matches_historical_defaults() {
-        let r = from_config(&json!({}));
-        assert_eq!(r.preset, "shared");
-        assert!((r.ram.gib(24.0) - 3.6).abs() < 1e-9);
-        assert!((r.ram.gib(8.0) - 2.0).abs() < 1e-9);
-        assert_eq!(r.disk_gib(100.0), 20.0);
-        assert_eq!(r.disk_gib(500.0), 50.0);
-    }
-
-    #[test]
-    fn presets_and_overrides() {
-        let d = from_config(&json!({"resources": {"preset": "dedicated"}}));
-        assert!((d.ram.gib(24.0) - 1.2).abs() < 1e-9);
-        let l = from_config(&json!({"resources": {"preset": "light"}}));
-        assert_eq!(l.cpu_threads, 2);
-        let o = from_config(&json!({"resources": {
-            "preset": "shared", "reserved_vram": "10%", "reserved_ram": 3,
-            "reserved_disk": {"fraction": 0.05, "min_gib": 10}, "reserved_cpu_threads": 4}}));
-        assert!((o.vram.gib(20.0) - 2.0).abs() < 1e-9);
-        assert!((o.ram.gib(64.0) - 3.0).abs() < 1e-9);
-        assert_eq!(o.disk_gib(100.0), 10.0);
-        assert_eq!(o.cpu_threads, 4);
-    }
-}
-
 /// State directory: LOCAILITY_STATE, else ~/.local/state/locaility.
 pub fn state_dir() -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("LOCAILITY_STATE").filter(|v| !v.is_empty()) {
@@ -252,37 +257,81 @@ pub fn state_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(home).join(".local/state/locaility")
 }
 
-fn meminfo_gib(key: &str) -> Option<f64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix(key) {
-            let kb: f64 = rest.trim().trim_end_matches("kB").trim().parse().ok()?;
-            return Some(kb / 1024.0 / 1024.0);
-        }
+/// Pure classification of one resource check (issue #60). `extra` is the RAM
+/// (or VRAM) the app guard says other processes hold. Permanent when `need`
+/// exceeds the live total minus the reserve even with zero contention;
+/// transient when the current free amount minus (need + extra) dips below the
+/// reserve. A 1e-9 epsilon keeps float noise from flipping either verdict.
+// The five measurements and four format strings are all load-bearing inputs to
+// this pure classifier; a wrapper struct would only add indirection at every
+// call site without grouping related state.
+#[allow(clippy::too_many_arguments)]
+fn classify_memory_check(
+    need: f64,
+    extra: f64,
+    live_total: f64,
+    live_free: f64,
+    reserve: f64,
+    preset: &str,
+    mem_label: &str,
+    app_suffix: &str,
+    device: &str,
+) -> Result<(), LoadCheckError> {
+    const EPS: f64 = 1e-9;
+    let held = if extra > 0.0 {
+        format!(" (+{extra:.1} GiB held by apps)")
+    } else {
+        String::new()
+    };
+    let message = || {
+        format!(
+            "resource reserve: loading needs about {need:.1} GiB {mem_label}{held}, \
+             {live_free:.1} GiB free, reserve {reserve:.1} GiB (resources preset {preset}){app_suffix}"
+        )
+    };
+    let limit = (live_total - reserve).max(0.0);
+    if need > limit + EPS {
+        return Err(LoadCheckError::HardwareCapacity(HardwareCapacityError {
+            need_gib: need,
+            live_total_gib: live_total,
+            reserve_gib: reserve,
+            device: device.to_string(),
+            message: message(),
+        }));
     }
-    None
+    if live_free - (need + extra) + EPS < reserve {
+        return Err(LoadCheckError::TransientContention(message()));
+    }
+    Ok(())
 }
 
-/// Live check before a model load. Returns Err(reason) when loading a model of
-/// `need_gib` would leave less free RAM than the RAM reserve, or less free VRAM
-/// than the VRAM reserve on GPU profiles. Unknown values skip that check.
-///
-/// App-aware (issue #22): when heavy creative or game-dev apps are running
-/// (app_guard), the memory they hold counts as part of the load's cost, and
-/// the failure reason names them.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn check_load(state_dir: &std::path::Path, need_gib: Option<f64>) -> Result<(), String> {
-    check_load_for_device(state_dir, need_gib, "gpu")
-}
-
-/// Like [`check_load`] but device-aware (issue #27): a "cpu" load runs only
-/// the RAM reserve check (CPU slots never wait on VRAM headroom); any other
-/// device keeps the full RAM + VRAM check.
-pub fn check_load_for_device(
+/// Issue #60: the pre-load capacity check the reserve gate runs BEFORE
+/// queueing. Only permanent failures (the load can never fit) produce Err;
+/// transient contention returns Ok here and the gate re-checks in its FIFO
+/// loop. Respects LOCAILITY_SKIP_RESERVE_CHECK.
+pub fn check_physical_capacity(
     state_dir: &std::path::Path,
     need_gib: Option<f64>,
     device: &str,
-) -> Result<(), String> {
+) -> Result<(), HardwareCapacityError> {
+    match check_load_classified(state_dir, need_gib, device) {
+        Ok(()) => Ok(()),
+        Err(LoadCheckError::HardwareCapacity(cap)) => Err(cap),
+        Err(LoadCheckError::TransientContention(_)) => Ok(()),
+    }
+}
+
+/// Issue #60 pass 1: the pre-load reserve check with classified errors. Live
+/// OS RAM probing replaces the /proc/meminfo read (the
+/// LOCAILITY_HARDWARE_JSON fixture still wins for tests); a "cpu" load runs
+/// only the RAM check, any other device keeps the RAM + VRAM check and now
+/// also counts Apple unified memory. When no RAM total can be determined the
+/// RAM check is skipped (hardware_live already warned on stderr).
+pub fn check_load_classified(
+    state_dir: &std::path::Path,
+    need_gib: Option<f64>,
+    device: &str,
+) -> Result<(), LoadCheckError> {
     if std::env::var_os("LOCAILITY_SKIP_RESERVE_CHECK").is_some() {
         return Ok(());
     }
@@ -296,51 +345,88 @@ pub fn check_load_for_device(
         .map(|reason| format!("; app guard: {reason}"))
         .unwrap_or_default();
     let need = need_gib.unwrap_or(0.0);
-    if let Some(avail) = meminfo_gib("MemAvailable:") {
-        let total = meminfo_gib("MemTotal:").unwrap_or(avail);
+    if let Some((total, free)) = crate::hardware::live_ram_gib() {
         let reserve = r.ram.gib(total);
-        if avail - (need + extra_ram) < reserve {
-            let held = if extra_ram > 0.0 {
-                format!(" (+{extra_ram:.1} GiB held by apps)")
-            } else {
-                String::new()
-            };
-            return Err(format!(
-                "resource reserve: loading needs about {need:.1} GiB RAM{held}, {avail:.1} GiB free, reserve {reserve:.1} GiB (resources preset {}){app_suffix}",
-                r.preset
-            ));
-        }
+        classify_memory_check(
+            need,
+            extra_ram,
+            total,
+            free,
+            reserve,
+            &r.preset,
+            "RAM",
+            &app_suffix,
+            device,
+        )?;
     }
     if device == "cpu" {
         return Ok(());
     }
     if let Ok(info) = crate::hardware::detect_info() {
-        let profile = info.profile.clone();
-        if profile != "cpu" {
+        if info.profile != "cpu" {
             let accel: Vec<_> = info
                 .gpus
                 .iter()
-                .filter(|g| g.vendor == "nvidia" || g.vendor == "amd")
+                .filter(|g| is_vram_vendor(&g.vendor) || g.unified == Some(true))
                 .collect();
             let total: f64 = accel.iter().map(|g| g.vram_total_mib as f64 / 1024.0).sum();
-            let free: f64 = accel.iter().map(|g| g.vram_free_mib as f64 / 1024.0).sum();
             if total > 0.0 {
+                let free: f64 = accel.iter().map(|g| g.vram_free_mib as f64 / 1024.0).sum();
+                let unified = accel.iter().any(|g| g.unified == Some(true));
+                let mem_label = if unified { "unified memory" } else { "VRAM" };
                 let reserve = r.vram.gib(total);
-                if free - (need + extra_vram) < reserve {
-                    let held = if extra_vram > 0.0 {
-                        format!(" (+{extra_vram:.1} GiB held by apps)")
-                    } else {
-                        String::new()
-                    };
-                    return Err(format!(
-                        "resource reserve: loading needs about {need:.1} GiB VRAM{held}, {free:.1} GiB free, reserve {reserve:.1} GiB (resources preset {}){app_suffix}",
-                        r.preset
-                    ));
-                }
+                classify_memory_check(
+                    need,
+                    extra_vram,
+                    total,
+                    free,
+                    reserve,
+                    &r.preset,
+                    mem_label,
+                    &app_suffix,
+                    device,
+                )?;
+            } else {
+                eprintln!(
+                    "locaility-gateway: warning: profile '{}' reports no GPU memory totals; pre-load VRAM check skipped",
+                    info.profile
+                );
             }
         }
     }
     Ok(())
+}
+
+/// Vendors whose memory counts toward the VRAM reserve (issue #60 adds Apple
+/// unified memory; `unified: true` GPUs count regardless of vendor).
+fn is_vram_vendor(vendor: &str) -> bool {
+    matches!(vendor, "nvidia" | "amd" | "apple")
+}
+
+/// Live check before a model load. Returns Err(reason) when loading a model of
+/// `need_gib` would leave less free RAM than the RAM reserve, or less free VRAM
+/// than the VRAM reserve on GPU profiles. Unknown values skip that check.
+///
+/// App-aware (issue #22): when heavy creative or game-dev apps are running
+/// (app_guard), the memory they hold counts as part of the load's cost, and
+/// the failure reason names them. Issue #60: the check now probes live RAM on
+/// every call instead of only reading /proc/meminfo.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn check_load(state_dir: &std::path::Path, need_gib: Option<f64>) -> Result<(), String> {
+    check_load_for_device(state_dir, need_gib, "gpu").map_err(|e| e.to_string())
+}
+
+/// Like [`check_load`] but device-aware (issue #27): a "cpu" load runs only
+/// the RAM reserve check (CPU slots never wait on VRAM headroom); any other
+/// device keeps the full RAM + VRAM check. Issue #60: a thin wrapper over
+/// [`check_load_classified`] that flattens the classified error to its
+/// message for callers that only need the reason text.
+pub fn check_load_for_device(
+    state_dir: &std::path::Path,
+    need_gib: Option<f64>,
+    device: &str,
+) -> Result<(), String> {
+    check_load_classified(state_dir, need_gib, device).map_err(|e| e.to_string())
 }
 
 /// The /admin/resources payload: preset, the resolved reserves in GiB, and
@@ -349,7 +435,9 @@ pub fn check_load_for_device(
 pub fn snapshot(state_dir: &std::path::Path) -> Value {
     let r = load(state_dir);
     let assessment = crate::app_guard::assess_from_state(state_dir);
-    let ram_total = meminfo_gib("MemTotal:");
+    // Issue #60: live RAM probe (fixture wins in tests) instead of a
+    // /proc/meminfo read, so the reserve shown matches the pre-load check.
+    let ram_total = crate::hardware::live_ram_gib().map(|(total, _)| total);
     let ram_reserve_gib = ram_total.map(|t| (r.ram.gib(t) * 100.0).round() / 100.0);
     let mut vram_reserve_gib = None;
     if let Ok(info) = crate::hardware::detect_info() {
@@ -357,7 +445,7 @@ pub fn snapshot(state_dir: &std::path::Path) -> Value {
             let total: f64 = info
                 .gpus
                 .iter()
-                .filter(|g| g.vendor == "nvidia" || g.vendor == "amd")
+                .filter(|g| is_vram_vendor(&g.vendor) || g.unified == Some(true))
                 .map(|g| g.vram_total_mib as f64 / 1024.0)
                 .sum();
             if total > 0.0 {
@@ -382,148 +470,5 @@ pub fn snapshot(state_dir: &std::path::Path) -> Value {
 }
 
 #[cfg(test)]
-mod load_tests {
-    #[test]
-    fn skip_env_disables_check() {
-        let _g = crate::kit::test_env::EnvGuard::set("LOCAILITY_SKIP_RESERVE_CHECK", "1");
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-reserve-test");
-        assert!(super::check_load(&dir, Some(1e9)).is_ok());
-    }
-
-    #[test]
-    fn load_queue_timeout_s_reads_config() {
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-reserve-timeout-test");
-        // No config at all: no override, the caller default applies.
-        assert_eq!(super::load_queue_timeout_s(&dir), None);
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"resources": {"load_queue_timeout_s": 42.5}}"#,
-        )
-        .unwrap();
-        assert_eq!(super::load_queue_timeout_s(&dir), Some(42.5));
-        // A JSON integer is a valid number of seconds; 0 means refuse at once.
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"resources": {"load_queue_timeout_s": 0}}"#,
-        )
-        .unwrap();
-        assert_eq!(super::load_queue_timeout_s(&dir), Some(0.0));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn load_queue_timeout_s_missing_or_invalid() {
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-reserve-timeout-test2");
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"gateway": {"queue_timeout_s": 600}}"#,
-        )
-        .unwrap();
-        assert_eq!(super::load_queue_timeout_s(&dir), None);
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"resources": {"load_queue_timeout_s": "soon"}}"#,
-        )
-        .unwrap();
-        assert_eq!(super::load_queue_timeout_s(&dir), None);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// Inject a fixed process list and make sure the skip-reserve env is off,
-    /// so the app-guard paths of check_load/snapshot are deterministic.
-    /// Returns the guards in lock-first order so the env vars are restored
-    /// before the lock is released (locals drop in reverse declaration order).
-    fn app_test_env(
-        procs: &str,
-    ) -> (
-        std::sync::MutexGuard<'static, ()>,
-        crate::kit::test_env::EnvGuard,
-        crate::kit::test_env::EnvGuard,
-    ) {
-        use crate::kit::test_env::{lock_env, EnvGuard};
-        let lock = lock_env();
-        let procs_guard = EnvGuard::set("LOCAILITY_TEST_PROCESSES", procs);
-        let skip = EnvGuard::remove("LOCAILITY_SKIP_RESERVE_CHECK");
-        (lock, procs_guard, skip)
-    }
-
-    #[test]
-    fn check_load_app_guard_reason() {
-        let (_l, _p, _s) =
-            app_test_env(r#"[{"pid":1,"name":"blender","cmdline":"blender","rss_gib":3.0}]"#);
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test");
-        // A need no machine can satisfy: the RAM check must fail and name the
-        // app guard. (On a host without /proc/meminfo the check is skipped.)
-        if let Err(err) = super::check_load(&dir, Some(1e9)) {
-            assert!(
-                err.contains("app guard: blender (active"),
-                "unexpected: {err}"
-            );
-            assert!(err.contains("held by apps"), "unexpected: {err}");
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn check_load_no_apps_keeps_plain_message() {
-        let (_l, _p, _s) = app_test_env("[]");
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test2");
-        if let Err(err) = super::check_load(&dir, Some(1e9)) {
-            assert!(err.contains("resource reserve"), "unexpected: {err}");
-            assert!(!err.contains("app guard"), "unexpected: {err}");
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn snapshot_reports_preset_and_apps() {
-        let (_l, _p, _s) =
-            app_test_env(r#"[{"pid":1,"name":"blender","cmdline":"blender","rss_gib":3.0}]"#);
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test3");
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"resources": {"preset": "dedicated"}}"#,
-        )
-        .unwrap();
-        let snap = super::snapshot(&dir);
-        assert_eq!(snap["preset"], "dedicated");
-        let app = &snap["app_assessment"];
-        assert_eq!(app["app_aware"], true);
-        assert_eq!(app["extra_ram_gib"], 4.0);
-        assert_eq!(app["extra_vram_gib"], 2.0);
-        assert_eq!(app["max_slots_cap"], 1);
-        assert_eq!(app["defer_heavy_jobs"], false);
-        assert!(
-            app["reason"].as_str().unwrap().contains("blender (active"),
-            "unexpected: {:?}",
-            app["reason"]
-        );
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn snapshot_gui_export_defers_heavy_jobs() {
-        let (_l, _p, _s) = app_test_env(
-            r#"[{"pid":1,"name":"blender","cmdline":"blender --export-film out.mp4","rss_gib":6.0}]"#,
-        );
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test4");
-        let snap = super::snapshot(&dir);
-        let app = &snap["app_assessment"];
-        assert_eq!(app["defer_heavy_jobs"], true);
-        assert_eq!(app["max_slots_cap"], 0);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn snapshot_idle_without_apps() {
-        let (_l, _p, _s) = app_test_env("[]");
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-appguard-test5");
-        let snap = super::snapshot(&dir);
-        let app = &snap["app_assessment"];
-        assert!(app["reason"].is_null());
-        assert_eq!(app["extra_ram_gib"], 0.0);
-        assert_eq!(app["extra_vram_gib"], 0.0);
-        assert!(app["max_slots_cap"].is_null());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
+#[path = "resources_tests.rs"]
+mod load_tests;

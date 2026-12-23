@@ -1,0 +1,125 @@
+// gateway/src/runtime/proc.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Backend child process lifecycle: spawn tracking, liveness probes, and
+//! graceful stop. Extracted from runtime/mod.rs to keep that file under the
+//! 750-line cap; behavior is unchanged.
+
+use std::process::Child;
+#[cfg(not(unix))]
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+
+/// Process-global registry of spawned backend children. `std::mem::forget`
+/// drops the only owner that could `wait()` on a child, so a stopped backend
+/// lingers as a `<defunct>` zombie that `kill(pid, 0)` still reports as alive,
+/// making `stop_pid()` wait out its full 60s+10s timeout. Tracking every
+/// spawned child lets `reap_children()` collect exited ones so `stop_pid()`
+/// and `proc_running()` see them gone immediately.
+static SPAWNED_CHILDREN: OnceLock<Mutex<Vec<Child>>> = OnceLock::new();
+
+fn spawned_children() -> &'static Mutex<Vec<Child>> {
+    SPAWNED_CHILDREN.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Reap every tracked child that has already exited so it does not linger as
+/// a zombie. Exited children are dropped from the registry; live ones are kept.
+fn reap_children() {
+    let mut children = spawned_children().lock().unwrap_or_else(|e| e.into_inner());
+    children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+}
+
+/// Track a freshly spawned backend child so it can be reaped later instead of
+/// being forgotten (which would leave a zombie behind).
+pub(super) fn track_child(child: Child) {
+    reap_children();
+    spawned_children()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(child);
+}
+
+/// Pure parser for `tasklist /NH /FO CSV` output: the process is alive when a
+/// non-empty CSV row lists its pid in the second quoted field. Windows prints
+/// `INFO: No tasks...` or nothing at all once the process is gone.
+#[cfg(any(windows, test))]
+pub(super) fn parse_tasklist_csv_alive(output: &str, pid: i64) -> bool {
+    let want = pid.to_string();
+    output.lines().any(|line| {
+        let line = line.trim();
+        if line.is_empty() {
+            return false;
+        }
+        // Rows look like "image.exe","1234","Console","1","100,000 K"; the
+        // quote-comma-quote separators keep commas inside fields (memory) intact.
+        line.split("\",\"").nth(1).map(str::trim) == Some(want.as_str())
+    })
+}
+
+pub(super) fn pid_alive(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // Reap exited tracked children first: on Unix a zombie still answers
+    // kill(pid, 0), so without reaping, stop_pid() would wait out its full
+    // timeout for a process that is already gone.
+    reap_children();
+    #[cfg(unix)]
+    {
+        unsafe { kill(pid as i32, 0) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let Ok(out) = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+        else {
+            return false;
+        };
+        parse_tasklist_csv_alive(&String::from_utf8_lossy(&out.stdout), pid)
+    }
+}
+
+/// `pub` so runtime/mod.rs can re-export it for `runtime::stop_pid` callers;
+/// the `proc` module itself is private, so this does not widen the API.
+pub fn stop_pid(pid: i64) {
+    #[cfg(unix)]
+    {
+        if !pid_alive(pid) {
+            return;
+        }
+        for (sig, wait_secs) in [(SIGTERM, 60_u64), (SIGKILL, 10_u64)] {
+            unsafe {
+                if kill(-(pid as i32), sig) != 0 {
+                    let _ = kill(pid as i32, sig);
+                }
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(wait_secs);
+            while std::time::Instant::now() < deadline && pid_alive(pid) {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            if !pid_alive(pid) {
+                break;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows: kill the whole process tree (taskkill /T) so a backend's
+        // children do not outlive the gateway. A missing pid is not an error.
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .output();
+    }
+}

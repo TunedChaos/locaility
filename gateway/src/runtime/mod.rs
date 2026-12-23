@@ -6,14 +6,19 @@
 
 pub(crate) mod builders;
 mod cpu_slot;
+mod proc;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub use proc::stop_pid;
+use proc::{pid_alive, track_child};
 
 use serde_json::{json, Value};
 
@@ -26,49 +31,74 @@ pub use builders::{
     slot_gpu_env, slots_or_default, vllm_argv,
 };
 
-#[cfg(unix)]
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-#[cfg(unix)]
-const SIGTERM: i32 = 15;
-#[cfg(unix)]
-const SIGKILL: i32 = 9;
-
-/// Process-global registry of spawned backend children. `std::mem::forget`
-/// drops the only owner that could `wait()` on a child, so a stopped backend
-/// lingers as a `<defunct>` zombie that `kill(pid, 0)` still reports as alive,
-/// making `stop_pid()` wait out its full 60s+10s timeout. Tracking every
-/// spawned child lets `reap_children()` collect exited ones so `stop_pid()`
-/// and `proc_running()` see them gone immediately.
-static SPAWNED_CHILDREN: OnceLock<Mutex<Vec<Child>>> = OnceLock::new();
-
-fn spawned_children() -> &'static Mutex<Vec<Child>> {
-    SPAWNED_CHILDREN.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// Reap every tracked child that has already exited so it does not linger as
-/// a zombie. Exited children are dropped from the registry; live ones are kept.
-fn reap_children() {
-    let mut children = spawned_children().lock().unwrap_or_else(|e| e.into_inner());
-    children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
-}
-
-/// Track a freshly spawned backend child so it can be reaped later instead of
-/// being forgotten (which would leave a zombie behind).
-fn track_child(child: Child) {
-    reap_children();
-    spawned_children()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(child);
-}
-
 #[derive(Debug, Clone)]
 pub struct RuntimeTarget {
     pub url: String,
     pub api_model: Option<String>,
+}
+
+/// Issue #60 (milestone 0.7.1 pass 1): why a load failed. `HardwareCapacity`
+/// means the pre-load check proved the model can never fit this node's memory
+/// (HTTP 413 with the capacity payload); `Other` covers every other failure
+/// (unknown model, download required, backend errors) and keeps the plain
+/// message so existing callers and HTTP 502 handling stay unchanged.
+#[derive(Debug, Clone)]
+pub enum LoadError {
+    HardwareCapacity(crate::resources::HardwareCapacityError),
+    Other(String),
+}
+
+impl LoadError {
+    pub fn is_hardware_capacity(&self) -> bool {
+        matches!(self, Self::HardwareCapacity(_))
+    }
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HardwareCapacity(cap) => f.write_str(&cap.message),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<String> for LoadError {
+    fn from(msg: String) -> Self {
+        Self::Other(msg)
+    }
+}
+
+impl From<crate::resources::LoadCheckError> for LoadError {
+    fn from(e: crate::resources::LoadCheckError) -> Self {
+        match e {
+            crate::resources::LoadCheckError::HardwareCapacity(cap) => Self::HardwareCapacity(cap),
+            crate::resources::LoadCheckError::TransientContention(msg) => Self::Other(msg),
+        }
+    }
+}
+
+/// Issue #60: the memory estimate a load needs, preferring the model's
+/// `memory_gib` (the runtime footprint) over `size_gib` (the download size).
+/// When neither is set the check cannot verify the model size and this
+/// returns None, which the reserve gate treats as a 0 GiB need; warn on
+/// stderr so operators know the check is not really guarding this model.
+pub fn effective_load_memory_gib(model_name: &str, m: &crate::config::ModelSpec) -> Option<f64> {
+    if m.memory_gib.is_finite() && m.memory_gib > 0.0 {
+        return Some(m.memory_gib);
+    }
+    if let Some(size) = m.size_gib {
+        if size.is_finite() && size > 0.0 {
+            return Some(size);
+        }
+    }
+    eprintln!(
+        "locaility-gateway: warning: model '{model_name}' has neither memory_gib nor size_gib set; \
+         pre-load memory check cannot verify model size"
+    );
+    None
 }
 
 pub fn which(bin: &str) -> Option<PathBuf> {
@@ -95,78 +125,6 @@ pub fn which(bin: &str) -> Option<PathBuf> {
 
 pub fn port_free(host: &str, port: u16) -> bool {
     TcpListener::bind((host, port)).is_ok()
-}
-
-/// Pure parser for `tasklist /NH /FO CSV` output: the process is alive when a
-/// non-empty CSV row lists its pid in the second quoted field. Windows prints
-/// `INFO: No tasks...` or nothing at all once the process is gone.
-#[cfg(any(windows, test))]
-pub fn parse_tasklist_csv_alive(output: &str, pid: i64) -> bool {
-    let want = pid.to_string();
-    output.lines().any(|line| {
-        let line = line.trim();
-        if line.is_empty() {
-            return false;
-        }
-        // Rows look like "image.exe","1234","Console","1","100,000 K"; the
-        // quote-comma-quote separators keep commas inside fields (memory) intact.
-        line.split("\",\"").nth(1).map(str::trim) == Some(want.as_str())
-    })
-}
-
-pub fn pid_alive(pid: i64) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    // Reap exited tracked children first: on Unix a zombie still answers
-    // kill(pid, 0), so without reaping, stop_pid() would wait out its full
-    // timeout for a process that is already gone.
-    reap_children();
-    #[cfg(unix)]
-    {
-        unsafe { kill(pid as i32, 0) == 0 }
-    }
-    #[cfg(not(unix))]
-    {
-        let Ok(out) = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .output()
-        else {
-            return false;
-        };
-        parse_tasklist_csv_alive(&String::from_utf8_lossy(&out.stdout), pid)
-    }
-}
-
-pub fn stop_pid(pid: i64) {
-    #[cfg(unix)]
-    {
-        if !pid_alive(pid) {
-            return;
-        }
-        for (sig, wait_secs) in [(SIGTERM, 60_u64), (SIGKILL, 10_u64)] {
-            unsafe {
-                if kill(-(pid as i32), sig) != 0 {
-                    let _ = kill(pid as i32, sig);
-                }
-            }
-            let deadline = std::time::Instant::now() + Duration::from_secs(wait_secs);
-            while std::time::Instant::now() < deadline && pid_alive(pid) {
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            if !pid_alive(pid) {
-                break;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows: kill the whole process tree (taskkill /T) so a backend's
-        // children do not outlive the gateway. A missing pid is not an error.
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output();
-    }
 }
 
 pub struct NativeRuntime {
@@ -452,7 +410,9 @@ impl NativeRuntime {
                 );
             };
             let slot = slots_or_default(&self.cfg)[0].name.clone();
-            self.load_slot(default, &slot, false).await?;
+            self.load_slot(default, &slot, false)
+                .await
+                .map_err(|e| e.to_string())?;
             return Ok(());
         }
         self.up_llamacpp().await
@@ -475,26 +435,27 @@ impl NativeRuntime {
         let _ = fs::write(self.state_dir.join("slots.json"), "{}\n");
     }
 
+    /// Issue #60: returns [`LoadError`] so a permanent hardware-capacity
+    /// failure stays classified all the way to the HTTP layer (413 with the
+    /// capacity payload) instead of being flattened to a plain string.
     pub async fn load_slot(
         &self,
         model_name: &str,
         slot_name: &str,
         allow_download: bool,
-    ) -> Result<RuntimeTarget, String> {
-        let model = self
-            .cfg
-            .models
-            .get(model_name)
-            .ok_or_else(|| format!("unknown model '{model_name}' (see: llm-use list)"))?;
+    ) -> Result<RuntimeTarget, LoadError> {
+        let model = self.cfg.models.get(model_name).ok_or_else(|| {
+            LoadError::Other(format!("unknown model '{model_name}' (see: llm-use list)"))
+        })?;
         if !allow_download && !is_downloaded(model) {
             let size = model
                 .size_gib
                 .map(|s| format!(" (about {s} GiB)"))
                 .unwrap_or_default();
-            return Err(format!(
+            return Err(LoadError::Other(format!(
                 "'{model_name}' is not downloaded yet{size}. Ask the user first, check free disk, \
                  then re-run with --allow-download (one download at a time)."
-            ));
+            )));
         }
 
         // Issue #27: a slot explicitly pinned to the CPU (`device: "cpu"`)
@@ -502,7 +463,9 @@ impl NativeRuntime {
         // reserve; every other slot stays on the shared GPU router. The
         // reserve gate queues per device, so CPU loads never wait behind GPU
         // VRAM waiters. `queue_timeout_s` is the default bound;
-        // `resources.load_queue_timeout_s` overrides it.
+        // `resources.load_queue_timeout_s` overrides it. Issue #60: the gate
+        // need is the model's memory estimate (memory_gib, else size_gib) and
+        // a permanent capacity failure is returned before any queueing.
         let found = slots_or_default(&self.cfg)
             .into_iter()
             .enumerate()
@@ -514,10 +477,11 @@ impl NativeRuntime {
             .as_ref()
             .map(|(_, s)| crate::device::effective_device(s, &crate::hardware::cached_profile()))
             .unwrap_or("gpu");
+        let need = effective_load_memory_gib(model_name, model);
         crate::reserve_gate::acquire_for(
             &self.state_dir,
             model_name,
-            model.size_gib,
+            need,
             self.cfg.gateway.queue_timeout_s,
             gate_device,
         )
@@ -526,9 +490,12 @@ impl NativeRuntime {
         if self.cfg.runtime == "llamacpp" {
             if cpu {
                 let idx = found.as_ref().map_or(0, |(i, _)| *i);
-                return self.load_cpu_slot(model_name, slot_name, idx).await;
+                return self
+                    .load_cpu_slot(model_name, slot_name, idx)
+                    .await
+                    .map_err(LoadError::Other);
             }
-            self.up_llamacpp().await?;
+            self.up_llamacpp().await.map_err(LoadError::Other)?;
             let st = self.llamacpp_statuses().await;
             if st.get(model_name).map(String::as_str) == Some("loaded") {
                 return Ok(RuntimeTarget {
@@ -541,15 +508,16 @@ impl NativeRuntime {
                     .values()
                     .any(|v| matches!(v.as_str(), "loaded" | "loading" | "sleeping"));
                 if any_loaded {
-                    return Err(format!(
+                    return Err(LoadError::Other(format!(
                         "'{model_name}' is new since the router started; unload other models first"
-                    ));
+                    )));
                 }
                 self.stop_proc("server");
-                self.up_llamacpp().await?;
+                self.up_llamacpp().await.map_err(LoadError::Other)?;
             }
             self.wait_llamacpp_loaded(&self.base_url(), model_name, "server")
-                .await?;
+                .await
+                .map_err(LoadError::Other)?;
             return Ok(RuntimeTarget {
                 url: self.base_url(),
                 api_model: Some(self.api_model(model_name)),
@@ -557,7 +525,7 @@ impl NativeRuntime {
         }
 
         let Some((idx, slot)) = found else {
-            return Err(format!("unknown slot '{slot_name}'"));
+            return Err(LoadError::Other(format!("unknown slot '{slot_name}'")));
         };
         let key = format!("server-{slot_name}");
         if self.proc_running(&key)
@@ -582,7 +550,7 @@ impl NativeRuntime {
             "vllm" => vllm_argv(&self.cfg, model_name, model, port, &slot),
             "sglang" => sglang_argv(&self.cfg, model_name, model, port, &slot),
             "mlx" => mlx_argv(&self.cfg, model, port),
-            other => return Err(format!("unknown runtime '{other}'")),
+            other => return Err(LoadError::Other(format!("unknown runtime '{other}'"))),
         };
         let env_extra = slot_gpu_env(&self.cfg, idx, &slot);
         self.spawn_proc(
@@ -593,7 +561,8 @@ impl NativeRuntime {
             json!({"model": model_name, "slot": slot_name}),
             env_extra,
         )
-        .await?;
+        .await
+        .map_err(LoadError::Other)?;
         Ok(RuntimeTarget {
             url: format!("http://{}:{port}", self.cfg.host),
             api_model: Some(self.api_model(model_name)),
@@ -674,58 +643,5 @@ impl NativeRuntime {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         Err(format!("model '{name}' did not unload"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_tasklist_csv_alive;
-
-    #[test]
-    fn matching_row_is_alive() {
-        let out = "\"llama-server.exe\",\"1234\",\"Console\",\"1\",\"100,000 K\"\r\n";
-        assert!(parse_tasklist_csv_alive(out, 1234));
-        assert!(!parse_tasklist_csv_alive(out, 9999));
-    }
-
-    #[test]
-    fn info_no_tasks_is_not_alive() {
-        let out = "INFO: No tasks are running which match the specified criteria.\r\n";
-        assert!(!parse_tasklist_csv_alive(out, 1234));
-    }
-
-    #[test]
-    fn blank_output_is_not_alive() {
-        assert!(!parse_tasklist_csv_alive("", 1234));
-        assert!(!parse_tasklist_csv_alive("\r\n", 1234));
-    }
-
-    /// A tracked child must be reaped when stopped: without tracking, the
-    /// zombie keeps answering kill(pid, 0) and stop_pid() waits out its full
-    /// 60s+10s timeout before giving up.
-    #[cfg(unix)]
-    #[test]
-    fn stop_pid_reaps_tracked_child_quickly() {
-        use super::{pid_alive, stop_pid, track_child};
-        use std::process::{Command, Stdio};
-        use std::time::{Duration, Instant};
-
-        let child = Command::new("sleep")
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn sleep 30");
-        let pid = child.id() as i64;
-        track_child(child);
-        let start = Instant::now();
-        stop_pid(pid);
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "stop_pid took {elapsed:?}; zombie child was not reaped"
-        );
-        assert!(!pid_alive(pid), "child still reported alive after stop_pid");
     }
 }

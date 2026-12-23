@@ -46,19 +46,13 @@ pub(crate) async fn hardware_info(
     {
         return resp;
     }
-    let gpus = crate::hardware::detect_gpus_json();
-    let gpu_count = gpus.len();
-    reply(
-        &state,
-        StatusCode::OK,
-        json!({
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "cpu_count": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-            "gpus": gpus,
-            "gpu_count": gpu_count,
-        }),
-    )
+    // Issue #60: report the live hardware probe (TTL-cached) instead of the
+    // old GPU-only JSON, so remote nodes see RAM totals and the probe time.
+    let info = crate::hardware::detect_info().unwrap_or_else(|_| crate::hardware::detect(None));
+    match serde_json::to_value(&info) {
+        Ok(value) => reply(&state, StatusCode::OK, value),
+        Err(_) => reply(&state, StatusCode::OK, json!({})),
+    }
 }
 
 pub(crate) async fn slots_info(
@@ -179,10 +173,24 @@ pub(crate) async fn load_slot(
                 json!({"url": url, "api_model": api_model, "model": model, "slot": slot}),
             )
         }
-        Err(e) => json_reply(
-            StatusCode::BAD_GATEWAY,
-            json!({"error": {"message": e, "code": "backend_error"}}),
-        ),
+        Err(e) => match e {
+            // Issue #60: the node proved the model can never fit its memory;
+            // answer 413 with the capacity payload so the caller (gateway
+            // controller or CLI) can classify it without queueing.
+            crate::runtime::LoadError::HardwareCapacity(cap) => json_reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": {
+                    "message": cap.message,
+                    "code": "hardware_capacity_exceeded",
+                    "type": "gateway",
+                    "capacity": cap,
+                }}),
+            ),
+            other => json_reply(
+                StatusCode::BAD_GATEWAY,
+                json!({"error": {"message": other.to_string(), "code": "backend_error"}}),
+            ),
+        },
     }
 }
 

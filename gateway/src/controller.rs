@@ -77,17 +77,23 @@ impl Controller {
     }
 
     /// Load a model into a slot. Returns the backend base URL (and API model
-    /// name for the hook flavor). Any failure becomes a 502 in the scheduler.
+    /// name for the hook flavor). Issue #60: failures stay classified as
+    /// [`runtime::LoadError`]; a node that reports the model can never fit
+    /// its memory surfaces as HardwareCapacity so the scheduler can answer
+    /// 413 instead of 502.
     pub async fn load(
         &self,
         model_name: &str,
         model: &ModelSpec,
         slot_name: &str,
-    ) -> Result<LoadOutcome, String> {
+    ) -> Result<LoadOutcome, runtime::LoadError> {
         match self {
             Self::Static => {
                 if model.fail_load {
-                    return Err(format!("simulated load failure for model '{}'", model_name));
+                    return Err(runtime::LoadError::Other(format!(
+                        "simulated load failure for model '{}'",
+                        model_name
+                    )));
                 }
                 if let Some(delay_ms) = model.load_delay_ms {
                     if delay_ms > 0 {
@@ -98,7 +104,9 @@ impl Controller {
                     .url
                     .as_deref()
                     .filter(|u| !u.is_empty())
-                    .ok_or_else(|| format!("model '{}' has no url", model_name))?;
+                    .ok_or_else(|| {
+                        runtime::LoadError::Other(format!("model '{}' has no url", model_name))
+                    })?;
                 Ok(LoadOutcome {
                     base_url: url.to_string(),
                     api_model: None,
@@ -108,9 +116,9 @@ impl Controller {
                 command,
                 config_path,
             } => {
-                let config_path = config_path
-                    .as_deref()
-                    .ok_or_else(|| "hook runtime needs a config file path".to_string())?;
+                let config_path = config_path.as_deref().ok_or_else(|| {
+                    runtime::LoadError::Other("hook runtime needs a config file path".to_string())
+                })?;
                 let stdout = run_hook(
                     command,
                     "load",
@@ -118,8 +126,9 @@ impl Controller {
                     Some(slot_name),
                     config_path,
                 )
-                .await?;
-                parse_load_line(&stdout)
+                .await
+                .map_err(runtime::LoadError::Other)?;
+                parse_load_line(&stdout).map_err(runtime::LoadError::Other)
             }
             Self::Native { cfg, state_dir } => {
                 let (cfg_snap, node_name, remote) = {
@@ -134,7 +143,9 @@ impl Controller {
                             .nodes
                             .get(&node_name)
                             .ok_or_else(|| {
-                                format!("slot '{slot_name}' references unknown node '{node_name}'")
+                                runtime::LoadError::Other(format!(
+                                    "slot '{slot_name}' references unknown node '{node_name}'"
+                                ))
                             })?
                             .clone();
                         Some((node, slot_cfg))
@@ -168,9 +179,11 @@ impl Controller {
                     crate::node_transport::validate_node_transport_url(
                         &node.url,
                         node.allow_plaintext,
-                    )?;
+                    )
+                    .map_err(runtime::LoadError::Other)?;
                     let payload = Value::Object(payload);
-                    let payload_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+                    let payload_bytes = serde_json::to_vec(&payload)
+                        .map_err(|e| runtime::LoadError::Other(e.to_string()))?;
                     let hdrs = crate::node_transport::coordinator_headers(
                         &node.token_env,
                         node.signing_key_env.as_deref(),
@@ -186,18 +199,27 @@ impl Controller {
                         node.timeout_s,
                         node.ca_cert.as_deref(),
                     )
-                    .await?;
+                    .await
+                    .map_err(runtime::LoadError::Other)?;
                     if status == 401 || status == 403 {
                         // Log the auth failure with node name only; never tokens.
                         eprintln!(
                             "locaility-gateway: node '{node_name}' rejected the load request (HTTP {status})"
                         );
-                        return Err(format!(
+                        return Err(runtime::LoadError::Other(format!(
                             "node '{node_name}' rejected the request: HTTP {status}"
-                        ));
+                        )));
                     }
                     if status >= 400 {
-                        return Err(format!("node HTTP {status}: {body}"));
+                        // Issue #60: a 413 from the node carries the capacity
+                        // payload; keep it classified instead of flattening to
+                        // a generic backend error.
+                        if let Some(cap) = hardware_capacity_from_node_error(&body) {
+                            return Err(runtime::LoadError::HardwareCapacity(cap));
+                        }
+                        return Err(runtime::LoadError::Other(format!(
+                            "node HTTP {status}: {body}"
+                        )));
                     }
                     if let Err(e) = crate::node_auth::verify_worker_identity(
                         node.node_id.as_deref(),
@@ -206,12 +228,14 @@ impl Controller {
                         &node_name,
                     ) {
                         eprintln!("locaility-gateway: {e}");
-                        return Err(e);
+                        return Err(runtime::LoadError::Other(e));
                     }
                     let backend_url = body
                         .get("url")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| "node /load returned no url".to_string())?
+                        .ok_or_else(|| {
+                            runtime::LoadError::Other("node /load returned no url".to_string())
+                        })?
                         .to_string();
                     let api_model = body
                         .get("api_model")
@@ -398,6 +422,35 @@ fn parse_load_line(stdout: &str) -> Result<LoadOutcome, String> {
     fallback.ok_or_else(|| "hook load printed no JSON line with a url".to_string())
 }
 
+/// Issue #60: pull the capacity payload out of a node's error body when the
+/// node refused the load with code "hardware_capacity_exceeded" (its /load
+/// handler answers HTTP 413 for that). Falls back to a zeroed payload that
+/// keeps the node's message so the caller still classifies the failure.
+fn hardware_capacity_from_node_error(
+    body: &Value,
+) -> Option<crate::resources::HardwareCapacityError> {
+    let error = body.get("error")?;
+    if error.get("code").and_then(Value::as_str) != Some("hardware_capacity_exceeded") {
+        return None;
+    }
+    let cap = error.get("capacity").and_then(|v| {
+        serde_json::from_value::<crate::resources::HardwareCapacityError>(v.clone()).ok()
+    });
+    cap.or_else(|| {
+        Some(crate::resources::HardwareCapacityError {
+            need_gib: 0.0,
+            live_total_gib: 0.0,
+            reserve_gib: 0.0,
+            device: String::new(),
+            message: error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("node reported a hardware capacity failure")
+                .to_string(),
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,7 +487,54 @@ mod tests {
         let err = rt
             .block_on(Controller::Static.load("broken", &model, "slot1"))
             .unwrap_err();
-        assert!(err.contains("simulated load failure"));
+        assert!(err.to_string().contains("simulated load failure"));
+    }
+
+    #[test]
+    fn hardware_capacity_from_node_error_parses_full_and_partial() {
+        // Full payload: code matches and capacity fields deserialize.
+        let body = json!({
+            "error": {
+                "message": "needs 40 GiB, only 16 GiB usable",
+                "type": "gateway",
+                "code": "hardware_capacity_exceeded",
+                "capacity": {
+                    "need_gib": 40.0,
+                    "live_total_gib": 32.0,
+                    "reserve_gib": 16.0,
+                    "device": "cuda0",
+                    "message": "needs 40 GiB, only 16 GiB usable",
+                },
+            }
+        });
+        let cap = hardware_capacity_from_node_error(&body).expect("capacity payload");
+        assert_eq!(cap.need_gib, 40.0);
+        assert_eq!(cap.live_total_gib, 32.0);
+        assert_eq!(cap.reserve_gib, 16.0);
+        assert_eq!(cap.device, "cuda0");
+        assert_eq!(cap.message, "needs 40 GiB, only 16 GiB usable");
+
+        // Partial payload: code matches but capacity is missing/invalid, so we
+        // fall back to a zeroed payload that keeps the node's message.
+        let partial = json!({
+            "error": {
+                "message": "node refused: cannot fit",
+                "type": "gateway",
+                "code": "hardware_capacity_exceeded",
+            }
+        });
+        let cap = hardware_capacity_from_node_error(&partial).expect("fallback payload");
+        assert_eq!(cap.need_gib, 0.0);
+        assert_eq!(cap.live_total_gib, 0.0);
+        assert_eq!(cap.reserve_gib, 0.0);
+        assert_eq!(cap.device, "");
+        assert_eq!(cap.message, "node refused: cannot fit");
+
+        // A different error code is not a hardware-capacity failure.
+        let other = json!({
+            "error": { "message": "boom", "type": "gateway", "code": "backend_error" }
+        });
+        assert!(hardware_capacity_from_node_error(&other).is_none());
     }
 
     #[test]
