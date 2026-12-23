@@ -51,8 +51,6 @@ Each live slot carries the node that owns it (a `node` field; a slot without one
 
 When an admin token is configured (gateway.admin_token_env, default LOCAILITY_ADMIN_TOKEN), the browser sends the saved token as its first message, a JSON object with a token field, within 5 seconds. A request that already carries a valid Authorization: Bearer header is accepted directly. The token is never put in the URL. The gateway binds to loopback by default, the same as the rest of the dashboard.
 
-The Python backup gateway implements /dashboard/ws too: a minimal RFC 6455 server built on the standard library only (src/locaility/gw_ws.py), with the same snapshot shape, change pushes, heartbeat and token flow as the Rust gateway. It serves the same page when the kit checkout is present, so the page uses live updates there as well; polling only kicks in while the socket is down.
-
 ## History graphs
 
 GET /admin/history?range=RANGE returns downsampled series for one range. Ranges: 1m, 5m, 15m, 30m, 1h, 24h, 7d, 30d. An unknown range returns 400. The same admin auth as the other /admin endpoints applies. Each series has at most 240 points.
@@ -77,7 +75,7 @@ Task effort: a client marks a task by sending an `X-LOCAILITY-Task` header (up t
 
 ## Database migration
 
-On start, the gateway applies an additive migration from schema version 1 to 2: nullable columns ttft_ms, rounds, task_id and clean_first_pass on usage, plus the resource_samples and effort_events tables. Nothing is dropped or rewritten, and existing rows are kept. Both the Rust gateway and the Python backup apply it.
+On start, the gateway applies an additive migration from schema version 1 to 2: nullable columns ttft_ms, rounds, task_id and clean_first_pass on usage, plus the resource_samples and effort_events tables. Nothing is dropped or rewritten, and existing rows are kept.
 
 ## Local distributed test
 
@@ -98,7 +96,7 @@ pass `--allow-insecure-lan` / `gateway.allow_insecure_lan: true` (not recommende
 
 Generate a strong token (at least 16 characters; 32+ bytes recommended):
 
-    python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+    openssl rand -base64 32
 
 Rules to keep tokens safe:
 - Store the token in an environment variable or systemd `EnvironmentFile` with
@@ -116,10 +114,10 @@ Rules to keep tokens safe:
 
 ## End-to-end Playwright testing
 
-`tests/test_dashboard_playwright.py` (backed by `tests/dashboard_playwright.mjs`)
-runs headless Chromium against isolated temporary gateway instances (one open
+`tests/dashboard_playwright.mjs` (and `tests/dashboard_playwright_multinode.mjs`)
+run headless Chromium against isolated temporary gateway instances (one open
 with seeded SQLite monitor and energy rows, one admin-token protected) and
-verifies every interactive control on `/dashboard`:
+verify every interactive control on `/dashboard`:
 
 - Complete clickable-element inventory (fails if a new button, link, select,
   summary, or input is added without coverage).
@@ -142,12 +140,11 @@ verifies every interactive control on `/dashboard`:
   Slots/Queue/Models node badges, Health degraded rollup, and host-scoped
   telemetry badges.
 
-Run it directly against either gateway implementation:
+Run it directly against the Rust gateway binary (requires Node.js and Playwright):
 
-    python3 -m unittest -v tests/test_dashboard_playwright.py
-    LOCAILITY_TEST_IMPL=python python3 -m unittest -v tests/test_dashboard_playwright.py
+    node tests/dashboard_playwright.mjs
+    node tests/dashboard_playwright_multinode.mjs
 
 When Playwright or Chromium is not installed (for example on bare CI runners),
-the test skips cleanly (exit code `77` from `dashboard_playwright.mjs`). You can
-point it at a specific module or binary via `PLAYWRIGHT_MODULE` and
-`PLAYWRIGHT_CHROMIUM_EXECUTABLE`.
+the script skips cleanly (exit code `77`). You can point it at a specific module
+or binary via `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_CHROMIUM_EXECUTABLE`.

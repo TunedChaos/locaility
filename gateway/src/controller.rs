@@ -3,10 +3,10 @@
 //!
 //! - Static: models already run somewhere else; model.url is the backend base
 //!   URL, load_delay_ms simulates load time, and fail_load forces a failure.
-//! - Hook: any other runtime. The gateway runs an external command
-//!   (env LOCAILITY_RUNTIME_HOOK, default python3 -m locaility.runtime_hook)
-//!   once per load or unload. The command prints one JSON line
-//!   {"url": "...", "api_model": "..."} and exits non-zero on failure.
+//! - Hook: optional override when env LOCAILITY_RUNTIME_HOOK is set.
+//!   The gateway runs that external command once per load or unload.
+//!   The command prints one JSON line {"url": "...", "api_model": "..."} and
+//!   exits non-zero on failure.
 //!
 //! Loads and unloads are async and run with the scheduler lock released.
 

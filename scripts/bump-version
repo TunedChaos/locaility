@@ -1,111 +1,247 @@
-#!/usr/bin/env python3
+#!/usr/bin/env bash
 # scripts/bump-version
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Bump the LocAIlity version and keep every copy in sync.
+#
+# Bump the LocAIlity version and keep every copy in sync.
+#
+#   scripts/bump-version            bump the patch number (0.1.1 -> 0.1.2)
+#   scripts/bump-version minor      bump minor (0.1.2 -> 0.2.0)
+#   scripts/bump-version major      bump major (0.2.0 -> 1.0.0)
+#   scripts/bump-version --set X.Y.Z
+#   scripts/bump-version --sync     rewrite the copies from VERSION without bumping
+#   scripts/bump-version --check    exit 1 if the copies disagree with VERSION
+#
+# VERSION in the repository root is the source of truth. The copies are
+# gateway/Cargo.toml (the first version = "..." line inside [package]) and the
+# locaility-gateway entry in gateway/Cargo.lock (the version line right after
+# name = "locaility-gateway"). Run this before each push to main, then commit
+# the result; CI runs scripts/check-version.
+#
+# Pure bash, awk, and sed. No python. Portable across GNU coreutils, BSD
+# userland (macOS), and Git Bash on Windows.
 
-  scripts/bump-version            bump the patch number (0.1.1 -> 0.1.2)
-  scripts/bump-version minor      bump minor (0.1.2 -> 0.2.0)
-  scripts/bump-version major      bump major (0.2.0 -> 1.0.0)
-  scripts/bump-version --set X.Y.Z
-  scripts/bump-version --sync     rewrite the copies from VERSION without bumping
-  scripts/bump-version --check    exit 1 if the copies disagree with VERSION
+set -u
 
-VERSION in the repository root is the source of truth. The copies are
-gateway/Cargo.toml, the locaility-gateway entry in gateway/Cargo.lock, and
-VERSION in src/locaility/gateway.py. Run this before each push to main, then
-commit the result; CI runs scripts/check-version.
-"""
-import os
-import re
-import sys
+if [ -n "${LOCAILITY_ROOT:-}" ]; then
+  ROOT=$LOCAILITY_ROOT
+else
+  ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+fi
 
-ROOT = os.environ.get("LOCAILITY_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+VERSION_FILE=$ROOT/VERSION
+CARGO_TOML=$ROOT/gateway/Cargo.toml
+CARGO_LOCK=$ROOT/gateway/Cargo.lock
+CANDIDATE=${TMPDIR:-/tmp}/bump-version.$$.tmp
 
+cleanup() { rm -f "$CANDIDATE"; }
+trap cleanup EXIT HUP INT TERM
 
-def path(*parts):
-    return os.path.join(ROOT, *parts)
+usage() {
+  cat <<'USAGE'
+usage: scripts/bump-version [patch|minor|major]
+       scripts/bump-version --set X.Y.Z
+       scripts/bump-version --sync
+       scripts/bump-version --check
 
+VERSION in the repository root is the source of truth; the copies in
+gateway/Cargo.toml and gateway/Cargo.lock are rewritten to match it.
+USAGE
+}
 
-def read(p):
-    with open(p, encoding="utf-8") as f:
-        return f.read()
+die() {
+  printf 'bump-version: %s\n' "$1" >&2
+  exit "${2:-2}"
+}
 
+is_semver() {
+  [ $# -eq 1 ] || return 1
+  [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
 
-def write(p, text):
-    with open(p, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+read_version() {
+  sed -n '1p' "$VERSION_FILE" 2>/dev/null | tr -d '\r' |
+    sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
 
+write_version() {
+  printf '%s\n' "$ver" >"$VERSION_FILE"
+}
 
-def current():
-    return read(path("VERSION")).strip()
+# Rewrite the first version = "..." line inside [package], else the first
+# version = "..." line anywhere in gateway/Cargo.toml.
+build_cargo_toml() {
+  awk -v ver="$1" '
+    {
+      sub(/\r$/, "")
+      line[NR] = $0
+    }
+    NR == 1 { inpkg = 0; target = 0; fallback = 0 }
+    /^\[[[:space:]]*package[[:space:]]*\][[:space:]]*$/ { inpkg = 1; next }
+    /^[[:space:]]*\[/ { inpkg = 0 }
+    /^[[:space:]]*version[[:space:]]*=/ {
+      if (fallback == 0) fallback = NR
+      if (inpkg && target == 0) target = NR
+    }
+    END {
+      t = (target != 0) ? target : fallback
+      if (t == 0) exit 3
+      for (i = 1; i <= NR; i++) {
+        if (i == t) {
+          s = line[i]
+          if (sub(/"[^"]*"/, "\"" ver "\"", s)) print s
+          else print "version = \"" ver "\""
+        } else {
+          print line[i]
+        }
+      }
+    }
+  ' "$CARGO_TOML" >"$CANDIDATE"
+}
 
+# Rewrite the version line immediately after name = "locaility-gateway".
+build_cargo_lock() {
+  awk -v ver="$1" '
+    BEGIN { done = 0; prev = "" }
+    {
+      sub(/\r$/, "")
+      if (done == 0 && $0 ~ /^[[:space:]]*version[[:space:]]*=/ &&
+          prev ~ /^[[:space:]]*name[[:space:]]*=[[:space:]]*"locaility-gateway"[[:space:]]*$/) {
+        if (sub(/"[^"]*"/, "\"" ver "\"", $0)) done = 1
+      }
+      prev = $0
+      print
+    }
+    END { if (done == 0) exit 3 }
+  ' "$CARGO_LOCK" >"$CANDIDATE"
+}
 
-def synced_copies(ver):
-    """Return [(file, new_text, changed)] for each copy."""
-    out = []
-    p = path("gateway", "Cargo.toml")
-    text = read(p)
-    new = re.sub(r'(?m)^version = "[^"]+"', 'version = "%s"' % ver, text, count=1)
-    out.append((p, new, new != text))
-    p = path("gateway", "Cargo.lock")
-    text = read(p)
-    new = re.sub(r'(name = "locaility-gateway"\nversion = ")[^"]+(")', r"\g<1>%s\g<2>" % ver, text, count=1)
-    out.append((p, new, new != text))
-    p = path("src", "locaility", "gateway.py")
-    text = read(p)
-    new = re.sub(r'(?m)^VERSION = "[^"]+"', 'VERSION = "%s"' % ver, text, count=1)
-    out.append((p, new, new != text))
-    return out
-
-
-def parse_or_die(ver):
-    if not VERSION_RE.match(ver):
-        print("bump-version: VERSION is not X.Y.Z: %r" % ver, file=sys.stderr)
-        sys.exit(2)
-    return tuple(int(x) for x in ver.split("."))
-
-
-def main(argv):
-    if not os.path.isfile(path("VERSION")):
-        print("bump-version: VERSION file missing", file=sys.stderr)
-        return 2
-    ver = current()
-    if "--check" in argv:
-        bad = [p for p, _, changed in synced_copies(ver) if changed]
-        if not VERSION_RE.match(ver):
-            print("VERSION is not X.Y.Z: %r" % ver)
-            return 1
-        if bad:
-            print("out of sync with VERSION %s: %s" % (ver, ", ".join(os.path.relpath(p, ROOT) for p in bad)))
-            return 1
-        print("version %s, all copies in sync" % ver)
-        return 0
-    if "--set" in argv:
-        ver = argv[argv.index("--set") + 1]
-        if not VERSION_RE.match(ver):
-            print("bump-version: --set needs X.Y.Z", file=sys.stderr)
-            return 2
-    elif "--sync" not in argv:
-        parts = parse_or_die(ver)
-        kind = argv[0] if argv else "patch"
-        if kind == "major":
-            parts = (parts[0] + 1, 0, 0)
-        elif kind == "minor":
-            parts = (parts[0], parts[1] + 1, 0)
-        elif kind == "patch":
-            parts = (parts[0], parts[1], parts[2] + 1)
-        else:
-            print(__doc__, file=sys.stderr)
-            return 2
-        ver = ".".join(str(x) for x in parts)
-    write(path("VERSION"), ver + "\n")
-    for p, new, changed in synced_copies(ver):
-        if changed:
-            write(p, new)
-    print(ver)
+# sync_one <file> <toml|lock> <write|check>:
+#   check mode: 0 in sync, 1 out of sync, 2 error.
+#   write mode: 0 written or unchanged, 2 error.
+sync_one() {
+  local file=$1 kind=$2 mode=$3 rc
+  if [ ! -f "$file" ]; then
+    printf 'bump-version: missing %s\n' "${file#"$ROOT"/}" >&2
+    return 2
+  fi
+  case $kind in
+    toml) build_cargo_toml "$ver" ;;
+    lock) build_cargo_lock "$ver" ;;
+    *) printf 'bump-version: unknown copy kind %s\n' "$kind" >&2; return 2 ;;
+  esac
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'bump-version: no version line found for %s in %s\n' "$kind" "${file#"$ROOT"/}" >&2
+    return 2
+  fi
+  if cmp -s "$CANDIDATE" "$file"; then
     return 0
+  fi
+  if [ "$mode" = write ]; then
+    cat "$CANDIDATE" >"$file" || return 2
+    return 0
+  fi
+  return 1
+}
 
+check_copies() {
+  local mode=$1 bad="" rc=0 pair file kind st rel
+  for pair in "$CARGO_TOML:toml" "$CARGO_LOCK:lock"; do
+    file=${pair%:*}
+    kind=${pair##*:}
+    sync_one "$file" "$kind" "$mode"
+    st=$?
+    case $st in
+      0) ;;
+      1)
+        rel=${file#"$ROOT"/}
+        if [ -n "$bad" ]; then bad="$bad, $rel"; else bad=$rel; fi
+        rc=1
+        ;;
+      *) return 2 ;;
+    esac
+  done
+  if [ "$rc" -ne 0 ]; then
+    printf 'out of sync with VERSION %s: %s\n' "$ver" "$bad"
+    return 1
+  fi
+  return 0
+}
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+main() {
+  local check=0 sync=0 setver="" bump="" st major rest minor patch
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --check) check=1 ;;
+      --sync) sync=1 ;;
+      --set)
+        if [ $# -lt 2 ]; then
+          usage >&2
+          die "--set needs X.Y.Z" 2
+        fi
+        setver=$2
+        shift
+        ;;
+      -h|--help|help) usage; return 0 ;;
+      --*) usage >&2; die "unknown option $1" 2 ;;
+      *)
+        if [ -n "$bump" ]; then usage >&2; die "too many arguments" 2; fi
+        bump=$1
+        ;;
+    esac
+    shift
+  done
+
+  if [ ! -f "$VERSION_FILE" ]; then
+    die "VERSION file missing" 2
+  fi
+  ver=$(read_version)
+
+  if [ -n "$setver" ]; then
+    is_semver "$setver" || { usage >&2; die "--set needs X.Y.Z" 2; }
+    ver=$setver
+  fi
+
+  if [ "$check" -eq 1 ]; then
+    if ! is_semver "$ver"; then
+      printf 'VERSION is not X.Y.Z: %s\n' "$ver"
+      return 1
+    fi
+    check_copies check
+    st=$?
+    if [ "$st" -eq 0 ]; then
+      printf 'version %s, all copies in sync\n' "$ver"
+      return 0
+    fi
+    return "$st"
+  fi
+
+  if [ "$sync" -eq 0 ] && [ -z "$setver" ]; then
+    [ -n "$bump" ] || bump=patch
+    case $bump in
+      patch|minor|major) ;;
+      *) usage >&2; die "unknown bump kind $bump" 2 ;;
+    esac
+    if ! is_semver "$ver"; then
+      die "VERSION is not X.Y.Z: $ver" 2
+    fi
+    major=${ver%%.*}
+    rest=${ver#*.}
+    minor=${rest%%.*}
+    patch=${rest#*.}
+    case $bump in
+      major) ver="$((10#$major + 1)).0.0" ;;
+      minor) ver="$((10#$major)).$((10#$minor + 1)).0" ;;
+      patch) ver="$((10#$major)).$((10#$minor)).$((10#$patch + 1))" ;;
+    esac
+  fi
+
+  write_version || die "cannot write $VERSION_FILE" 2
+  check_copies write
+  st=$?
+  [ "$st" -eq 0 ] || return "$st"
+  printf '%s\n' "$ver"
+  return 0
+}
+
+main "$@"

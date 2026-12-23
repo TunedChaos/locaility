@@ -1,18 +1,17 @@
-#!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+#!/bin/sh
 # bin/locaility-node
-"""Launcher for locaility.node_agent. Works from a checkout or through a symlink in PATH."""
-import os
-import sys
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# POSIX wrapper that dispatches locaility-node to the Rust multi-call binary.
+set -eu
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "src"))
-
-from locaility.node_agent import main  # noqa: E402
-
-if __name__ == "__main__":
-    if sys.argv[1:] in (["--version"], ["-V"]):
-        from locaility import version  # noqa: E402
-
-        print(version.version_text())
-        sys.exit(0)
-    sys.exit(main())
+SELF=$0
+while [ -L "$SELF" ]; do
+  DIR=$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)
+  TARGET=$(readlink "$SELF" 2>/dev/null || break)
+  case "$TARGET" in
+    /*) SELF=$TARGET ;;
+    *)  SELF=$DIR/$TARGET ;;
+  esac
+done
+BIN_DIR=$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)
+exec "$BIN_DIR/locaility-gateway" node "$@"

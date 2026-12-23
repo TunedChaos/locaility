@@ -7,7 +7,6 @@
 [![GitHub Stars](https://img.shields.io/github/stars/flyingmongoose/locaility?style=flat)](https://github.com/flyingmongoose/locaility/stargazers)
 
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange?logo=rust)](gateway/Cargo.toml)
-[![Python 3.9+ (stdlib)](https://img.shields.io/badge/python-3.9%2B%20(stdlib)-3776AB?logo=python&logoColor=white)](src/locaility)
 [![Platforms: Linux | macOS | Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](INSTALL.md)
 [![Code License: AGPL-3.0-or-later](https://img.shields.io/badge/code%20license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Rules & Docs License: Apache-2.0](https://img.shields.io/badge/rules%20%26%20docs-Apache--2.0-blue)](LICENSE-APACHE)
@@ -34,10 +33,10 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 |---|---|
 | `rules/local-first.md` | The canonical rules. |
 | `rules/platforms.json` | Where 22 agent platforms (plus a generic AGENTS.md) keep their global rules. |
-| `bin/locaility` | Installer and kit CLI: hardware detection, capacity planner, config, rule files, `review-packet`, and the Rust-implemented subcommands (`harness`, `service`, `setup`, `doctor`, `bench`); `setup` and `doctor` fall back to the Python backup when no Rust binary is built. |
+| `bin/locaility` | Checkout wrapper for the Rust installer and kit CLI: hardware detection, capacity planner, config, rule files, `review-packet`, `harness`, `service`, `setup`, `doctor`, `bench`, `monitor`, `energy`, and `release-notes`. |
 | `bin/llm-use` | Load, unload, and inspect models within the slot budget (`llm-use top` for a live slot and queue view, `llm-use wait` to block until a slot opens or a task finishes), or wrap heavy tasks with `llm-use run -- <cmd>` (unloads models and captures logs; `--errors-only` prints just the sliced failure tail); `llm-use down` when done. |
 | `bin/llm-ask` | Local text passes that print only the answer, with chaining, `skip`, and `usage`. |
-| `bin/locaility-gateway` | Checkout/backup launcher for the gateway: one local endpoint with OpenAI, Anthropic (`/v1/messages`, usable via `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`) APIs, per-model FIFO queues, safe swaps, a secret guard on request bodies, idle auto-unload, a live `/dashboard` with usage ROI, and a usage log. On install, one unified Rust multi-call binary (`locaility-gateway`) powers all 7 entry points (`locaility-gateway`, `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, `llm-find`) plus the 12-tool `locaility-gateway mcp`, with the Python backup selectable via `--gateway python`. |
+| `bin/locaility-gateway` | Checkout wrapper for the gateway: one local endpoint with OpenAI, Anthropic (`/v1/messages`, usable via `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`) APIs, per-model FIFO queues, safe swaps, a secret guard on request bodies, idle auto-unload, a live `/dashboard` with usage ROI, and a usage log. One standalone Rust multi-call binary (`locaility-gateway`) powers all 7 entry points (`locaility-gateway`, `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, `llm-find`) plus the 12-tool `locaility-gateway mcp`. |
 | `bin/locaility-node` | Worker node agent for networked multi-machine GPU pooling (`docs/distributed.md`). |
 | `bin/llm-find` | Workload-based model finder (Rust): resolves workloads to capabilities, lists fitting Hugging Face candidates, and downloads plus registers models and tools (dry run by default, quiet-hours aware). |
 | `profiles/` | llama.cpp single GPU, vLLM or SGLang multi-GPU, MLX on Apple Silicon, CPU-only, and distributed multi-node (`profiles/distributed.md`). |
@@ -50,7 +49,10 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 | `docs/resources.md` | RAM, VRAM, CPU thread, and disk reserve presets and app-guard behavior. |
 | `docs/rules-guide.md` | Detailed on-demand reference for the rules: rendered variants, the send-back loop, routing steps, review packets, heavy-job task holds, the optional MCP server, resource reserves, usage logging, benchmark promotion, and hook-based enforcement. |
 | `docs/wiki/` | Source pages for the [GitHub Wiki](https://github.com/flyingmongoose/locaility/wiki) handbook (Apache-2.0), validated in CI and auto-synced on pushes to `main` via `scripts/sync-wiki.sh`. |
-| `gateway/` | Source for the single unified Rust multi-call binary (`locaility-gateway`), linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find` on install. The installer builds it from source on your machine; the project never ships compiled binaries. The `bin/` entries are thin checkout/Python-backup launchers. |
+| `gateway/` | Source for the single standalone Rust multi-call binary (`locaility-gateway`), linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find` on install. Signed prebuilt release binaries are published on GitHub Releases (`SHA256SUMS` plus SLSA build provenance), and `--from-source` builds locally from `gateway/`. The `bin/` entries are thin POSIX shell wrappers for running inside a checkout. |
+| `scripts/install.sh` | Deterministic Linux/macOS installer: downloads the matching release archive, verifies `SHA256SUMS` (fail-closed), installs `locaility-gateway`, and creates the 6 multi-call symlinks (`--from-source` builds locally). |
+| `scripts/install.ps1` | Deterministic Windows PowerShell installer with `SHA256SUMS` verification and multi-call symlink/hardlink/`.cmd` shims (`-FromSource` builds locally). |
+| `packaging/homebrew/locaility.rb` | Homebrew formula for macOS Apple Silicon and Linux. |
 | `INSTALL.md` | Step-by-step install written so any agent can follow it, with or without shell access. |
 | `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers and how to request one. |
 | `CONTRIBUTING.md` | How to contribute, quality standards, tests, and the Contributor License Agreement. |
@@ -58,10 +60,10 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 
 ## Requirements
 
-- Python 3.9 or newer (standard library only)
-- Linux, macOS, or Windows (native; multi-call launchers link via symlink, NTFS hardlink, or `.cmd` shim depending on privileges)
+- Linux (x86_64 or arm64), macOS (Apple Silicon prebuilt; Intel via `--from-source`), or Windows (x86_64 native; multi-call launchers link via symlink, NTFS hardlink, or `.cmd` shim)
+- Zero Python required to install or run LocAIlity (the legacy Python backup was removed in `0.7.2`, last shipped in `v0.7.0`)
 - A model runtime for your profile (llama.cpp, vLLM, SGLang, or MLX); see `profiles/`
-- Rust (enforced default for the gateway and CLI hot path): `locaility install` builds one unified Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`) from source by default and asks before installing Rust with rustup. The Python gateway can be selected during install as a backup (`--gateway python` / `--no-build`, or choice `2` at prompt).
+- Optional Rust 1.89+ toolchain only if building from source (`--from-source` or `cargo build --release --locked`)
 
 ## Get started
 
@@ -73,11 +75,25 @@ Install or update LocAIlity by following INSTALL.md in this repository (https://
 
 ## Quick start
 
+Install the signed standalone binary (Linux/macOS):
+
 ```sh
-bin/locaility detect                 # what hardware you have and which profile fits
-bin/locaility plan                   # model slot layouts that fit, with example model sizes
-bin/locaility install --dry-run      # see every change first
-bin/locaility install                # choose a layout, write config, link scripts, write rule files
+curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | sh
+```
+
+Or on Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.ps1 | iex
+```
+
+To build from source instead, pass `--from-source` (`-FromSource` on Windows) or run `locaility install --from-source` inside a clone. Then configure slots and rules:
+
+```sh
+locaility detect                # what hardware you have and which profile fits
+locaility plan                  # model slot layouts that fit, with example model sizes
+locaility install --dry-run     # see every change first
+locaility install               # choose a layout, write config, link binaries, write rule files
 # add models to the config (see profiles/), then:
 llm-use up                      # backend plus gateway; agents use the printed URL
 llm-ask my-model "Summarize this file" -f notes.md
@@ -101,7 +117,7 @@ The iteration level decides how far local models go before a cloud model is used
 
 **Capacity planner.** `locaility install` detects VRAM, GPU count, RAM, and disk, then offers layouts that fit with headroom: one large model, two medium models, three or four small ones (or, on multi-GPU servers, splits of the GPUs). Each option shows the largest model size and quantization a slot can hold. Your choice becomes the `slots` list in the config. `--layout ID` picks one without prompting.
 
-**Gateway & Rust hot path.** Agents point at one local URL: OpenAI-compatible (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`), Anthropic-compatible (`/v1/messages`, so harnesses can use `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`). The gateway queues requests per model in arrival order (in memory only), caps concurrency per slot, manages local runtime processes natively in Rust, scans request bodies with a configurable secret guard (redact, block, or off), unloads idle slots after `gateway.idle_timeout_s`, and records every finished local request in a small SQLite database for the usage report and the ROI estimate on the self-contained `/dashboard` page. The project ships source only: `locaility install` enforces building one unified Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`) in `gateway/` from source with cargo by default (asking first before installing Rust with rustup), health-checks the binary, and links all command names into your bin directory (on Windows via symlink, NTFS hardlink, or `.cmd` shim). Users can explicitly select the Python backup during install (`--gateway python` / `--no-build`, or interactively). Both gateway implementations pass the same black-box HTTP test suite (including `/v1/messages`, `/v1/responses`, secret guard, `/dashboard`, and usage ROI). In Python backup mode (`--gateway python`), `locaility`, `locaility-node`, `locaility-mcp` (`locaility-gateway mcp`), `llm-use` (including `run` and `top`), `llm-ask`, `llm-find`, `doctor`, and `setup` all work without Rust; only `harness`, `service`, and `bench` require the Rust binary.
+**Gateway & standalone Rust binary.** Agents point at one local URL: OpenAI-compatible (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`), Anthropic-compatible (`/v1/messages`, so harnesses can use `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`). The gateway queues requests per model in arrival order (in memory only), caps concurrency per slot, manages local runtime processes natively in Rust, scans request bodies with a configurable secret guard (redact, block, or off), unloads idle slots after `gateway.idle_timeout_s`, and records every finished local request in a small SQLite database for the usage report and the ROI estimate on the self-contained `/dashboard` page. One standalone Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`) powers every command with zero Python dependency. Releases publish prebuilt archives for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`) with `SHA256SUMS` and GitHub SLSA build provenance attestations (`gh attestation verify`), while `--from-source` builds from `gateway/` with `cargo build --release --locked`.
 
 **Node health and failover.** For networked `nodes`, the gateway probes each remote node's `/health` on an interval (`gateway.node_health_interval_s`, `0` disables) and marks a node down after `gateway.node_failure_threshold` consecutive failures; its slots stop receiving new work and requests that only fit there fail fast with `503 node_unavailable`. A mid-request transport failure marks the node down immediately and the request is retried exactly once on a healthy sibling (streamed replies emit an SSE error event). The implicit `local` node never fails over, so single-machine setups are unchanged. See `docs/distributed.md`.
 
@@ -120,19 +136,19 @@ The iteration level decides how far local models go before a cloud model is used
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests -v   # Python suite; Rust-requiring tests skip when no gateway binary is built
-cargo test --manifest-path gateway/Cargo.toml --locked   # Rust unit tests
+cargo test --manifest-path gateway/Cargo.toml --locked   # Rust unit and black-box integration tests
+./scripts/check-no-python.sh                             # verifies no tracked Python files remain
 ```
 
-No GPU or model is needed. The gateway tests are black-box HTTP tests against a fake backend; set `LOCAILITY_GATEWAY_CMD` to run them against another gateway binary.
+No GPU, model, or Python runtime is needed. The black-box HTTP, security, events, WebSocket, and CLI suites run directly against the compiled `locaility-gateway` binary with an in-process fake backend.
 
 ## Status
 
-Usable for hardware detection, capacity planning, rule installation, model management, local text passes, model finding (`llm-find`), install health checks (`locaility doctor`), challenger benchmarks (`locaility bench`), and the single unified Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`) built from source by default (Python prototype selectable as backup).
+Usable for hardware detection, capacity planning, rule installation, model management, local text passes, model finding (`llm-find`), install health checks (`locaility doctor`), challenger benchmarks (`locaility bench`), and the single standalone Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`), available as signed release binaries or built from source.
 
 ## Branches
 
-- `main`: stable releases (CI-verified). Passing pushes automatically publish a source-only GitHub Release (`v<VERSION>`) generated by `scripts/release-notes.py`: grouped change headlines with links to each commit, a headline release title, and an Associated Issues section with issue titles and clickable links. No binary artifacts.
+- `main`: stable releases (CI-verified). Passing pushes automatically build release archives for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`), generate `SHA256SUMS` and SLSA build provenance attestations, and publish a GitHub Release (`v<VERSION>`) with grouped release notes generated by `locaility-gateway release-notes`.
 - `dev`: integration branch with upcoming changes ready for testing before promotion to `main`.
 - `feat/*`, `fix/*`, and other semantic branches: work in progress published during development so anyone can follow along or test early builds.
 
@@ -140,7 +156,7 @@ Usable for hardware detection, capacity planning, rule installation, model manag
 
 LocAIlity uses two licenses. See `NOTICE` for details.
 
-- **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the Python backup, the launchers, the scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `src/`, `bin/`, `scripts/`, `tests/`, `.github/`). Full text in `LICENSE`.
+- **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the checkout wrappers, the installer and packaging scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/`). Full text in `LICENSE`.
 - **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
 
 ## Commercial Licensing and Contributions

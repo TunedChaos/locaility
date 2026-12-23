@@ -1,24 +1,17 @@
-#!/usr/bin/env python3
+#!/bin/sh
+# bin/llm-use
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Launcher for locaility.llm_use. Works from a checkout or through a symlink in your PATH."""
-import os
-import sys
+# POSIX wrapper that dispatches llm-use to the Rust multi-call binary.
+set -eu
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "src"))
-
-from locaility.llm_use import main  # noqa: E402
-
-
-def _version_requested():
-    # --version / -V print the same text as the Rust binary, from the root VERSION file.
-    if sys.argv[1:] in (["--version"], ["-V"]) or (sys.argv[1:2] == ["mcp"] and sys.argv[2:] in (["--version"], ["-V"])):
-        from locaility import version
-
-        print(version.version_text())
-        return True
-    return False
-
-if __name__ == "__main__":
-    if _version_requested():
-        sys.exit(0)
-    sys.exit(main())
+SELF=$0
+while [ -L "$SELF" ]; do
+  DIR=$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)
+  TARGET=$(readlink "$SELF" 2>/dev/null || break)
+  case "$TARGET" in
+    /*) SELF=$TARGET ;;
+    *)  SELF=$DIR/$TARGET ;;
+  esac
+done
+BIN_DIR=$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)
+exec "$BIN_DIR/locaility-gateway" use "$@"

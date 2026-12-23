@@ -1,10 +1,10 @@
 # Gateway specification
 
-Status: version 0.3. The production gateway is the Rust single binary (tokio and axum, rusqlite with bundled SQLite in WAL mode) in gateway/, which implements this spec in full. The Python gateway in src/locaility/gateway.py is a reference prototype kept as an explicit backup (`--gateway python`). Both must pass the same black-box test suite in tests/test_gateway_http.py.
+Status: version 0.7. The gateway is the standalone Rust single binary (`locaility-gateway`, tokio and axum, rusqlite with bundled SQLite in WAL mode) in `gateway/`, which implements this spec in full and is verified by the Rust black-box integration suite in `gateway/tests/`.
 
 ### Distribution
 
-The project ships source only, never compiled binaries. `locaility install` builds gateway/ on the user's machine (`cargo build --release --locked` under nice with capped jobs), checks the binary's `/health`, and installs it into the launcher directory (on Windows via symlink, NTFS hardlink, or `.cmd` shim); the minimum Rust version comes from `rust-version` in gateway/Cargo.toml. Rust is the enforced default: the installer asks before installing Rust with rustup at user level, and fails rather than silently downgrading. The Python prototype runs only when the user explicitly selects it during install (`--gateway python` / `--no-build`, or choice 2 at the prompt). `llm-use` and `llm-ask` run whichever implementation the config selects (`gateway.impl`, with `gateway.binary` for the Rust one). For runtimes other than static, the Rust gateway loads and unloads models through a small hook, python3 -m locaility.runtime_hook load|unload --config PATH --model NAME --slot SLOT, which prints one JSON line {"url": ..., "api_model": ...}; LOCAILITY_RUNTIME_HOOK overrides the command. This keeps backend process management in one place (src/locaility/runtime.py).
+LocAIlity ships signed prebuilt release binaries (Linux `x86_64`/`aarch64`, macOS `arm64`, Windows `x86_64`) with `SHA256SUMS` and SLSA build-provenance attestations, installed via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew (`packaging/homebrew/locaility.rb`). Building from source remains a first-class option via `scripts/install.sh --from-source` or `locaility install --from-source` (`cargo build --release --locked` under nice with capped jobs; minimum Rust version comes from `rust-version` in `gateway/Cargo.toml`). The binary manages supported local runtimes directly (`gateway/src/runtime/`), with `LOCAILITY_RUNTIME_HOOK` available as an optional override hook. (The legacy Python backup gateway was removed in 0.7.2; `v0.7.0` is the final release that included it.)
 
 ## 1. Why this exists
 
@@ -352,13 +352,9 @@ The Rust gateway imports an existing usage.jsonl (written by older llm-ask versi
 
 ## 8. Conformance tests
 
-tests/test_gateway_http.py is black-box. It starts a fake OpenAI-compatible backend (tests/fake_backend.py), writes a config that uses runtime "static" pointing at it, then starts the gateway under test:
+`gateway/tests/` is black-box (`gateway_http.rs`, `http_security.rs`, `events_and_history.rs`, `cli_and_version.rs`). Each integration test starts an in-process fake OpenAI-compatible backend (`gateway/tests/common/mod.rs`), writes a config using runtime `"static"` pointing at it, and launches the compiled `locaility-gateway` binary via `cargo test --manifest-path gateway/Cargo.toml --locked`.
 
-- LOCAILITY_GATEWAY_CMD unset: runs the Python prototype (python3 -m locaility.gateway --config <file>).
-- LOCAILITY_GATEWAY_CMD set: runs that command, with {config} replaced by the config path (for example "target/release/locaility-gateway --config {config}").
-- LOCAILITY_GATEWAY_URL: base URL to test (default taken from the config, http://127.0.0.1:<port>).
-
-Storage is not part of the black-box contract; the suite checks usage only through GET /admin/usage. The suite covers health, config reload, /v1/models, 404 and 400 errors, proxying with usage passthrough, streaming passthrough, FIFO order under a concurrency cap of one, swap only after the slot is idle, 429 on a full queue, 503 on queue timeout, usage records and skip records, and admin slots, queue, load, and unload.
+Storage is not part of the HTTP contract; the suite verifies health, config reload, `/v1/models`, 404 and 400 errors, proxying with usage passthrough, streaming passthrough, FIFO order under a concurrency cap of one, swap only after the slot is idle, 429 on a full queue, 503 on queue timeout, usage records and skip records, admin slots/queue/load/unload, localhost Host/CSRF/Content-Type/SSRF hardening, events SSE/wait/webhooks, TTFT/rounds/history, dashboard WebSocket snapshots and live feeds, and standalone zero-Python CLI execution.
 
 ## 9. Open questions
 

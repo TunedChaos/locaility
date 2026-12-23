@@ -1,7 +1,8 @@
 # Security, Licensing, and Contributing
 
 LocAIlity is built to stay on your own machine: the gateway binds to 127.0.0.1 by default, keeps
-prompt and response text out of every persisted artifact, and ships as source you build yourself.
+prompt and response text out of every persisted artifact, and ships signed release binaries with
+reproducible source builds (`--from-source`).
 This page covers the security posture, the dual license split, the trademark rules, and what a
 contributor must do before a pull request can merge.
 
@@ -63,11 +64,13 @@ last 16 KiB of prompt and output plus a 400-character preview, never written to 
 logs. `dashboard.live_content` turns it off entirely, and content is served only to loopback clients
 or to an admin-token holder.
 
-### Source-only distribution
+### Signed release binaries and reproducible source builds
 
-The project ships source, never compiled binaries. `locaility install` builds `gateway/` on your
-machine with `cargo build --release --locked`, checks the binary's `/health`, and installs it into
-the launcher directory. You can read and reproduce every byte you run.
+Releases publish prebuilt archives for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows
+(`x86_64`) alongside `SHA256SUMS` and GitHub SLSA build provenance attestations (`gh attestation
+verify`). The deterministic installers (`scripts/install.sh` and `scripts/install.ps1`) fail closed
+on any checksum mismatch. Building from source remains a first-class path via `--from-source` or
+`cargo build --release --locked` in `gateway/`.
 
 ### Remote nodes
 
@@ -86,7 +89,7 @@ LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
 
 | Track | Covers | License |
 |---|---|---|
-| Code | `gateway/` (except `gateway/README.md`), `src/`, `bin/`, `scripts/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE) |
+| Code | `gateway/` (except `gateway/README.md`), `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE) |
 | Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE-APACHE) |
 
 GitHub Wiki pages live in [docs/wiki](https://github.com/flyingmongoose/locaility/tree/main/docs/wiki)
@@ -137,11 +140,11 @@ full policy. The short version:
   when it covers the behavior.
 - Wiki edits are verified with `./scripts/sync-wiki.sh --dry-run`.
 
-Run both suites before opening a pull request:
+Run the full Rust suite and no-Python policy check before opening a pull request:
 
 ```sh
 cargo test --manifest-path gateway/Cargo.toml --locked
-python3 -m unittest discover -s tests -v
+./scripts/check-no-python.sh
 ```
 
 ### Contributor License Agreement
