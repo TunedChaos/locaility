@@ -159,11 +159,12 @@ def select_platforms(ids, all_platforms):
 def _rule_target(p, project=None):
     """Return (target_path, fmt) for a platform, or (None, None) when global rules live in app settings."""
     if project:
-        rel = ".cursor/rules/local-first.mdc" if p["id"] == "cursor" else "AGENTS.md"
-        return os.path.join(project, rel), ("mdc" if p["id"] == "cursor" else "md")
+        if p["id"] == "cursor":
+            return os.path.normpath(os.path.join(project, ".cursor", "rules", "local-first.mdc")), "mdc"
+        return os.path.normpath(os.path.join(project, "AGENTS.md")), "md"
     if not p.get("target"):
         return None, None
-    return os.path.expanduser(p["target"]), p.get("format", "md")
+    return os.path.normpath(os.path.expanduser(p["target"])), p.get("format", "md")
 
 
 def write_rules(plats, dry_run, project=None,

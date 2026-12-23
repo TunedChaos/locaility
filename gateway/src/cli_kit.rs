@@ -132,12 +132,15 @@ pub(crate) fn select_platforms(
 
 fn rule_target(p: &PlatformEntry, project: Option<&Path>) -> Option<(PathBuf, String)> {
     if let Some(proj) = project {
-        let (rel, fmt) = if p.id == "cursor" {
-            (".cursor/rules/local-first.mdc", "mdc")
+        let (path, fmt) = if p.id == "cursor" {
+            (
+                proj.join(".cursor").join("rules").join("local-first.mdc"),
+                "mdc",
+            )
         } else {
-            ("AGENTS.md", "md")
+            (proj.join("AGENTS.md"), "md")
         };
-        return Some((proj.join(rel), fmt.to_string()));
+        return Some((path, fmt.to_string()));
     }
     let t = p.target.as_deref()?;
     Some((runtime::expand_home(t), p.format.clone()))
