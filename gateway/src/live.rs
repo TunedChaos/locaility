@@ -40,13 +40,16 @@ const HARD_MAX_BYTES: usize = 1024 * 1024;
 const DONE_KEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Request metadata for a live slot entry (issue #17): the task fields come
-/// from the X-LOCAILITY task headers, the fix-round count from the task hold.
+/// from the X-LOCAILITY task headers, the fix-round count from the task hold,
+/// and the node from the scheduler (issue #50).
 pub struct StartMeta<'a> {
     pub model: &'a str,
     pub task: Option<String>,
     pub step: Option<i64>,
     pub steps_declared: Option<i64>,
     pub round: i64,
+    /// Node that owns the slot; empty falls back to "local".
+    pub node: &'a str,
     pub prompt: &'a str,
 }
 
@@ -62,6 +65,8 @@ pub struct LiveSlot {
     pub steps_declared: Option<i64>,
     /// Fix round of the task (issue #16); 0 when no hold reports one.
     pub round: i64,
+    /// Node that owns the slot (issue #50); "local" for the coordinator host.
+    pub node: String,
     /// When the tracked request started, as a UTC ISO timestamp.
     pub started_at: String,
     /// Wall-clock start of the tracked request, for elapsed and rate math.
@@ -100,6 +105,11 @@ impl LiveSlot {
             step: meta.step,
             steps_declared: meta.steps_declared,
             round: meta.round,
+            node: if meta.node.is_empty() {
+                "local".to_string()
+            } else {
+                meta.node.to_string()
+            },
             started_at: clock::utc_now_iso(),
             started: Instant::now(),
             elapsed_ms: 0,
@@ -141,6 +151,7 @@ impl LiveSlot {
             "step": self.step,
             "steps_declared": self.steps_declared,
             "round": self.round,
+            "node": self.node,
             "started_at": self.started_at,
             "elapsed_ms": self.elapsed_ms,
             "tokens": self.tokens,
@@ -813,6 +824,7 @@ mod tests {
                 step: Some(2),
                 steps_declared: Some(5),
                 round: 1,
+                node: "local",
                 prompt: "the prompt",
             },
         );
@@ -823,6 +835,7 @@ mod tests {
         assert_eq!(snap[0]["step"], 2);
         assert_eq!(snap[0]["steps_declared"], 5);
         assert_eq!(snap[0]["round"], 1);
+        assert_eq!(snap[0]["node"], "local");
         assert_eq!(snap[0]["prompt_preview"], "the prompt");
         assert_eq!(snap[0]["prompt"], "the prompt");
         assert_eq!(snap[0]["active"], true);
@@ -856,6 +869,7 @@ mod tests {
                 step: None,
                 steps_declared: None,
                 round: 0,
+                node: "local",
                 prompt: "again",
             },
         );
@@ -905,6 +919,28 @@ mod tests {
     }
 
     #[test]
+    fn node_field_reports_owner_and_defaults_to_local() {
+        let tracker = LiveTracker::new();
+        // An empty node name falls back to "local".
+        tracker.start_request(
+            "s1",
+            StartMeta {
+                node: "",
+                ..meta("p")
+            },
+        );
+        tracker.start_request("s2", meta_node("p", "worker-b"));
+        tracker.start_request("s3", meta_node("p", "worker-a"));
+        let snap = tracker.snapshot();
+        assert_eq!(snap[0]["node"], "local");
+        assert_eq!(snap[1]["node"], "worker-b");
+        assert_eq!(snap[2]["node"], "worker-a");
+        // The sort stays slot-name order regardless of node.
+        let names: Vec<&str> = snap.iter().map(|v| v["slot"].as_str().unwrap()).collect();
+        assert_eq!(names, ["s1", "s2", "s3"]);
+    }
+
+    #[test]
     fn output_buffer_stays_bounded() {
         let tracker = LiveTracker::new();
         tracker.start_request(
@@ -915,6 +951,7 @@ mod tests {
                 step: None,
                 steps_declared: None,
                 round: 0,
+                node: "local",
                 prompt: "p",
             },
         );
@@ -972,7 +1009,15 @@ mod tests {
             step: None,
             steps_declared: None,
             round: 0,
+            node: "local",
             prompt,
+        }
+    }
+
+    fn meta_node(prompt: &'static str, node: &'static str) -> StartMeta<'static> {
+        StartMeta {
+            node,
+            ..meta(prompt)
         }
     }
 

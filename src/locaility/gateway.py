@@ -45,7 +45,7 @@ except ImportError:
     import slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.51"
+VERSION = "0.6.52"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1581,7 +1581,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         """Begin live-view tracking for a request the backend just accepted
         (issue #17). `prompt_text` was captured before the body was forwarded;
         the task fields and fix-round count come from the task headers and the
-        task hold (round 0 when no hold reports one)."""
+        task hold (round 0 when no hold reports one), and the node comes from
+        the scheduler (issue #50)."""
         task = task_req.id if task_req is not None else None
         step = task_req.step if task_req is not None else None
         steps_declared = task_req.steps_declared if task_req is not None else None
@@ -1594,6 +1595,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return self.server.live.start_request(
             slot, model, task=task, step=step,
             steps_declared=steps_declared, round_num=round_num,
+            node=self.server.scheduler.slot_node(slot),
             prompt_text=prompt_text,
         )
 

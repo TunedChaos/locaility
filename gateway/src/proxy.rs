@@ -931,6 +931,7 @@ pub(crate) fn start_live_tracking(
         .as_ref()
         .and_then(|t| state.task_holds.rounds_for(&t.id, &dispatch.slot_name))
         .unwrap_or(0);
+    let node = state.scheduler.slot_node(&dispatch.slot_name);
     state.live.start_request(
         &dispatch.slot_name,
         crate::live::StartMeta {
@@ -939,6 +940,7 @@ pub(crate) fn start_live_tracking(
             step,
             steps_declared,
             round,
+            node: &node,
             prompt: prompt_text,
         },
     )

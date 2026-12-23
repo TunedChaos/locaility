@@ -9,7 +9,7 @@ const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
 const ENERGY_IDS = ['today', '24h', '7d', '30d'];
 const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
-const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump'];
+const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button'];
 
 function parseArgs(argv) {
   const out = { url: '', authUrl: '', token: '' };
@@ -571,10 +571,8 @@ async function monitorButtons(browser, sink, url) {
 }
 
 async function liveCard(browser, sink, url) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  const page = await context.newPage();
   const sink2 = { pageerrors: [], consoleErrors: [], http5xx: [] };
-  trackPage(page, sink2);
+  const { context, page } = await newPage(browser, sink2, { width: 1440, height: 900 });
   await page.route('**/dashboard/ws', (route) => route.abort());
   await page.route('**/admin/live**', (route) =>
     route.fulfill({
@@ -585,6 +583,7 @@ async function liveCard(browser, sink, url) {
           {
             slot: 'slot1',
             model: 'demo',
+            node: 'local',
             phase: 'generating',
             elapsed_ms: 1500,
             tok_per_s: 42.5,
@@ -598,8 +597,7 @@ async function liveCard(browser, sink, url) {
     })
   );
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('.live-col', { timeout: 20000 });
-  await page.waitForSelector('.live-expand', { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelector('.live-col') && document.querySelector('.live-expand'), null, { timeout: 20000 });
   await page.waitForFunction(() => (document.querySelector('.live-prompt') || {}).textContent.includes('Short latest msg'), null, { timeout: 20000 });
   await page.click('.live-expand');
   assert((await page.getAttribute('.live-expand', 'aria-expanded')) === 'true', 'live-expand not expanded');
@@ -621,6 +619,10 @@ async function liveCard(browser, sink, url) {
     return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   }, null, { timeout: 10000 });
   await outJump.waitFor({ state: 'hidden', timeout: 10000 });
+  // Issue #50: The "Live feed" jump link on the Nodes card re-expands and scrolls to the Live card.
+  await collapseToggle(page, 'live');
+  await page.click('.node-live-jump[data-live-node="local"]');
+  await page.waitForSelector('[data-section-id="live"]:not(.collapsed) .live-col', { timeout: 10000 });
   const unexpectedConsole = sink2.consoleErrors.filter((m) => !/websocket/i.test(m));
   assert(sink2.pageerrors.length === 0, 'live_card_buttons pageerrors: ' + sink2.pageerrors.join(' | '));
   assert(unexpectedConsole.length === 0, 'live_card_buttons console errors: ' + unexpectedConsole.join(' | '));

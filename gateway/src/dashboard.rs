@@ -99,6 +99,25 @@ const PAGE: &str = r##"<!doctype html>
     padding: 8px; height: 200px; overflow-y: auto;
   }
   .live-output pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
+  /* Issue #50: node-aware live feeds: a filter bar of node tabs, node badges
+     on live columns, and per-node sections when several nodes are serving. */
+  .live-node-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .live-node-bar[hidden] { display: none; }
+  .live-node-bar .seg button { display: inline-flex; align-items: baseline; gap: 6px; }
+  .live-node-count { font-size: 11px; color: #8b949e; }
+  .live-node-bar .seg button[aria-pressed="true"] .live-node-count { color: #e6edf3; }
+  .pill.live-node { color: #8b949e; border-color: #30363d; }
+  .pill.live-node-worker { color: #a371f7; border-color: #8957e566; }
+  .live-node-section { margin-top: 16px; }
+  .live-node-heading {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: #8b949e; margin-bottom: 8px;
+  }
+  .live-node-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
+    gap: 16px;
+  }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events { overflow-x: auto; }
   /* Issue #42: stacked card bodies (Usage Monitor, Energy) use a class, not
@@ -327,6 +346,7 @@ const PAGE: &str = r##"<!doctype html>
     <button type="button" class="collapse" aria-expanded="true" aria-controls="body-live"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
   </div>
   <div class="card-body" id="body-live">
+    <div id="live-node-bar" class="live-node-bar" hidden></div>
     <div class="live-grid" id="live-grid"><div class="muted live-note">No models actively serving.</div></div>
   </div>
 </section>
@@ -554,6 +574,14 @@ function renderNodes(host, list) {
     setHTMLIfChanged($("nodes"), '<span class="muted">unavailable</span>');
     return;
   }
+  // Issue #50: remember the configured nodes so the live filter bar can show
+  // a tab per node even before that node serves a request.
+  liveKnownNodes.clear();
+  liveKnownNodes.add("local");
+  if (Array.isArray(list)) {
+    for (const n of list) if (n && n.name) liveKnownNodes.add(n.name);
+  }
+  if (lastLive) renderLive(lastLive);
   let html = host && typeof host === "object" ? nodeHostStrip(host) : "";
   if (!Array.isArray(list) || list.length === 0) {
     html += '<div class="muted" style="margin-top:8px">no remote nodes configured</div>';
@@ -608,6 +636,8 @@ function nodeHostStrip(host) {
     "<span>" + nodeAllowance(host, 1, false) + "</span>" +
     slots + models +
     '<span class="node-badges">' + auth + disc + "</span>" +
+    // Issue #50: jump straight to this node's feeds in the Live card.
+    '<button type="button" class="head-action node-live-jump" data-live-node="local">Live feed</button>' +
     "</div>";
 }
 
@@ -630,7 +660,10 @@ function nodeRow(n) {
     ' <span class="pill worker">worker</span>' +
     ' <span class="pill ' + (n.source === "discovered" ? "ready" : "empty") + '">' +
     esc(n.source || "static") + "</span>" +
-    disabled + "</td>" +
+    disabled +
+    // Issue #50: jump straight to this node's feeds in the Live card.
+    ' <button type="button" class="head-action node-live-jump" data-live-node="' +
+    esc(n.name) + '">Live feed</button>' + "</td>" +
     "<td>" + nodeStatePill(n.state) + "</td>" +
     "<td>" + nodeAllowance(n, 0) + "</td>" +
     "<td>" + (Array.isArray(n.models) && n.models.length
@@ -713,6 +746,28 @@ function renderQueue(q) {
 
 const liveCols = new Map();
 let liveMaxLines = 500;
+// Issue #50: node-aware live feeds. The filter is "all" or a node name and
+// lives in memory only; known nodes come from the Nodes card and live slots.
+let liveNodeFilter = "all";
+let lastLive = null;
+const liveKnownNodes = new Set(["local"]);
+
+// Node order for tabs and sections: "local" first, then alphabetical.
+function nodeSort(a, b) {
+  if (a === b) return 0;
+  if (a === "local") return -1;
+  if (b === "local") return 1;
+  return a.localeCompare(b);
+}
+
+function nodeBadge(node) {
+  return '<span class="pill live-node' + (node === "local" ? "" : " live-node-worker") + '">' +
+    esc(node) + "</span>";
+}
+
+function nodeFeedLabel(node) {
+  return node === "local" ? "Local host" : "Worker node";
+}
 
 // Skip DOM writes whose result would be identical, so unchanged panels never
 // repaint or flash. Scroll offsets inside the element are kept.
@@ -732,9 +787,13 @@ function setText(el, text) {
 }
 
 function liveNote(grid, msg) {
+  const bar = $("live-node-bar");
+  if (bar) bar.hidden = true;
   for (const [, entry] of liveCols) entry.col.remove();
   liveCols.clear();
-  let note = grid.querySelector(".live-note");
+  // Issue #50: drop any per-node sections left over from earlier renders.
+  for (const sec of Array.from(grid.querySelectorAll(":scope > .live-node-section"))) sec.remove();
+  let note = grid.querySelector(":scope > .live-note");
   if (!note) {
     grid.innerHTML = "";
     note = document.createElement("div");
@@ -756,14 +815,20 @@ function renderLive(live) {
     liveNote(grid, "Live content disabled or restricted.");
     return;
   }
+  // Issue #50: keep the latest valid payload so filter changes and "Live feed"
+  // jump links can re-render without waiting for the next refresh.
+  lastLive = live;
   if (live.max_lines) liveMaxLines = live.max_lines;
   const slots = live.slots || [];
-  if (!slots.length) {
-    liveNote(grid, "No models actively serving.");
-    return;
+  // Issue #50: group slots by their owning node; a missing node means "local".
+  const byNode = new Map();
+  for (const s of slots) {
+    if (!s || !s.slot) continue;
+    const node = s.node || "local";
+    if (!byNode.has(node)) byNode.set(node, []);
+    byNode.get(node).push(s);
   }
-  const note = grid.querySelector(".live-note");
-  if (note) note.remove();
+  renderNodeBar(byNode);
   const seen = new Set();
   for (const s of slots) {
     if (!s || !s.slot) continue;
@@ -775,6 +840,168 @@ function renderLive(live) {
   for (const [name, entry] of liveCols) {
     if (!seen.has(name)) { entry.col.remove(); liveCols.delete(name); }
   }
+  layoutLive(byNode);
+}
+
+// Issue #50: the node filter tabs above the live grid, "All" plus every known
+// node ("local" first, then alphabetical) with per-node feed counts. Hidden on
+// single-host setups. A selected node that disappears falls back to "All".
+function renderNodeBar(byNode) {
+  const bar = $("live-node-bar");
+  if (!bar) return;
+  for (const n of byNode.keys()) liveKnownNodes.add(n);
+  // A selected node that disappears falls back to "All" before anything else,
+  // so the reset also happens when only one node remains.
+  if (liveNodeFilter !== "all" && !liveKnownNodes.has(liveNodeFilter)) {
+    liveNodeFilter = "all";
+  }
+  const nodes = Array.from(liveKnownNodes).sort(nodeSort);
+  if (nodes.length <= 1) {
+    bar.hidden = true;
+    setHTMLIfChanged(bar, "");
+    return;
+  }
+  bar.hidden = false;
+  let total = 0;
+  const counts = new Map();
+  for (const [n, list] of byNode) {
+    const c = (list || []).length;
+    if (c) { counts.set(n, c); total += c; }
+  }
+  let html = '<span class="muted" style="font-size:12px">node</span>' +
+    '<div class="seg" role="group" aria-label="Live node filter">' +
+    liveTab("all", "All", total) + "\n";
+  for (const n of nodes) html += liveTab(n, n, counts.get(n) || 0) + "\n";
+  html += "</div>";
+  setHTMLIfChanged(bar, html);
+}
+
+function liveTab(name, label, count) {
+  const active = liveNodeFilter === name;
+  return '<button type="button" data-live-filter="' + esc(name) +
+    '" aria-pressed="' + (active ? "true" : "false") + '">' +
+    esc(label) + ' <span class="live-node-count">' + count + "</span></button>";
+}
+
+// Issue #50: place the visible columns into the flat grid or per-node
+// sections. Column nodes are moved, never rebuilt, so streaming output and
+// the user's scroll position survive refreshes and filter changes.
+function layoutLive(byNode) {
+  const grid = $("live-grid");
+  const filter = liveNodeFilter;
+  const feedNodes = [];
+  for (const [n, list] of byNode) if (list && list.length) feedNodes.push(n);
+  feedNodes.sort(nodeSort);
+  const sectioned = filter === "all" && feedNodes.length > 1;
+  // Drop sections that no longer apply (filter changed or node went idle).
+  for (const sec of Array.from(grid.querySelectorAll(":scope > .live-node-section"))) {
+    if (!sectioned || feedNodes.indexOf(sec.dataset.node) === -1) sec.remove();
+  }
+  const containers = [];
+  if (sectioned) {
+    for (const n of feedNodes) {
+      let sec = null;
+      for (const el of grid.querySelectorAll(":scope > .live-node-section")) {
+        if (el.dataset.node === n) { sec = el; break; }
+      }
+      if (!sec) {
+        sec = document.createElement("div");
+        sec.className = "live-node-section";
+        sec.dataset.node = n;
+        sec.innerHTML = '<div class="live-node-heading"></div><div class="live-node-grid"></div>';
+        grid.appendChild(sec);
+      }
+      const list = byNode.get(n);
+      setHTMLIfChanged(sec.querySelector(".live-node-heading"),
+        nodeBadge(n) + "<span>" + nodeFeedLabel(n) + "</span>" +
+        '<span class="muted">' + list.length + (list.length === 1 ? " feed" : " feeds") + "</span>");
+      containers.push({ gridEl: sec.querySelector(".live-node-grid"), slots: list });
+    }
+    // In the sectioned view no column sits directly in the grid.
+    for (const child of Array.from(grid.querySelectorAll(":scope > .live-col"))) {
+      child.remove();
+    }
+  } else {
+    let slots;
+    if (filter === "all") {
+      slots = [];
+      for (const [, list] of byNode) slots = slots.concat(list);
+      slots.sort((a, b) => (a.slot || "").localeCompare(b.slot || ""));
+    } else {
+      slots = byNode.get(filter) || [];
+    }
+    containers.push({ gridEl: grid, slots: slots });
+  }
+  // Move columns into their containers; detach columns no container wants.
+  for (const c of containers) {
+    const wanted = new Set();
+    for (const s of c.slots) {
+      const entry = liveCols.get(s.slot);
+      if (!entry) continue;
+      wanted.add(s.slot);
+      if (entry.col.parentElement !== c.gridEl) c.gridEl.appendChild(entry.col);
+    }
+    for (const child of Array.from(c.gridEl.querySelectorAll(":scope > .live-col"))) {
+      if (!wanted.has(child.dataset.slot)) child.remove();
+    }
+  }
+  // The idle note for a filtered node with no feeds keeps the filter bar.
+  let noteMsg = "";
+  if (filter !== "all" && !(byNode.get(filter) || []).length) {
+    noteMsg = "No active feeds on " + filter + ".";
+  } else if (filter === "all" && !feedNodes.length) {
+    noteMsg = "No models actively serving.";
+  }
+  let note = grid.querySelector(":scope > .live-note");
+  if (noteMsg) {
+    if (!note) {
+      note = document.createElement("div");
+      note.className = "muted live-note";
+      grid.appendChild(note);
+    }
+    setText(note, noteMsg);
+  } else if (note) {
+    note.remove();
+  }
+}
+
+// Issue #50: selecting a node from a "Live feed" jump link or the filter bar,
+// then re-rendering with the latest live payload.
+function selectLiveNode(node) {
+  liveNodeFilter = node;
+  liveKnownNodes.add(node);
+  if (lastLive) renderLive(lastLive);
+}
+
+function initLiveNodeBar() {
+  const bar = $("live-node-bar");
+  if (bar) {
+    bar.addEventListener("click", (ev) => {
+      const btn = ev.target.closest ? ev.target.closest("[data-live-filter]") : null;
+      if (!btn) return;
+      liveNodeFilter = btn.dataset.liveFilter;
+      if (lastLive) renderLive(lastLive);
+    });
+  }
+  // "Live feed" jump links on the Nodes card: select that node, expand the
+  // Live card when collapsed, and scroll it into view.
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target.closest ? ev.target.closest(".node-live-jump") : null;
+    if (!btn) return;
+    selectLiveNode(btn.dataset.liveNode || "local");
+    const sec = $("live-section");
+    if (!sec) return;
+    const parentGroup = sec.closest ? sec.closest(".card-group") : null;
+    if (parentGroup && parentGroup.classList.contains("collapsed")) {
+      const gbtn = parentGroup.querySelector(":scope > .gbar .collapse");
+      if (gbtn) gbtn.click();
+    }
+    if (sec.classList.contains("collapsed")) {
+      const cbtn = sec.querySelector(":scope > .card-head .collapse, .collapse");
+      if (cbtn) cbtn.click();
+    }
+    sec.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
 }
 
 function nearBottom(el) {
@@ -870,6 +1097,7 @@ function createLiveCol(name) {
   col.dataset.slot = name;
   col.innerHTML =
     '<div class="live-head">' +
+      '<span class="pill live-node"></span>' +
       '<span class="live-model"></span><span class="live-slot"></span>' +
       '<span class="live-meta live-task"></span><span class="live-meta live-step"></span>' +
       '<span class="live-meta live-round"></span><span class="live-meta live-elapsed"></span>' +
@@ -906,6 +1134,7 @@ function createLiveCol(name) {
   });
   return {
     col: col,
+    node: col.querySelector(".live-node"),
     model: col.querySelector(".live-model"),
     slot: col.querySelector(".live-slot"),
     task: col.querySelector(".live-task"),
@@ -926,6 +1155,10 @@ function createLiveCol(name) {
 
 function updateLiveCol(e, s, force) {
   e.last = s;
+  // Issue #50: the node badge; remote nodes get the distinct worker style.
+  const node = s.node || "local";
+  setText(e.node, node);
+  e.node.classList.toggle("live-node-worker", node !== "local");
   setText(e.model, s.model || "-");
   setText(e.slot, s.slot);
   setText(e.task, s.task ? "task " + s.task : "no task");
@@ -2234,6 +2467,7 @@ initToken();
 initLayout();
 initCollapse();
 initDiscover();
+initLiveNodeBar();
 refresh();
 connect();
 </script>
@@ -2368,6 +2602,56 @@ mod tests {
         assert!(html.contains("repeat(auto-fill, minmax(min(100%, 480px), 1fr))"));
         assert!(html.contains("No models actively serving."));
         assert!(html.contains("Live content disabled or restricted."));
+    }
+
+    #[tokio::test]
+    async fn dashboard_live_feeds_are_node_aware() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // Filter bar above the grid, populated from known nodes plus live
+        // slots and hidden on single-host setups.
+        assert!(html.contains("id=\"live-node-bar\""));
+        let bar_pos = html.find("id=\"live-node-bar\"").unwrap();
+        let grid_pos = html.find("id=\"live-grid\"").unwrap();
+        assert!(bar_pos < grid_pos);
+        assert!(html.contains("liveKnownNodes"));
+        assert!(html.contains("renderNodeBar"));
+        assert!(html.contains("data-live-filter"));
+        assert!(html.contains("aria-pressed"));
+        assert!(html.contains("nodes.length <= 1"));
+
+        // Node badges on every live column: subtle for the local host, a
+        // distinct worker style for remote nodes.
+        assert!(html.contains("pill live-node"));
+        assert!(html.contains("live-node-worker"));
+        assert!(html.contains("function nodeBadge"));
+        assert!(html.contains("e.node.classList.toggle(\"live-node-worker\""));
+
+        // Per-node sections with a badge, label, and feed count when viewing
+        // "All" with feeds on more than one node.
+        assert!(html.contains("live-node-section"));
+        assert!(html.contains("live-node-heading"));
+        assert!(html.contains("live-node-grid"));
+        assert!(html.contains("function nodeFeedLabel"));
+        assert!(html.contains("Local host"));
+        assert!(html.contains("Worker node"));
+
+        // A filtered node with no feeds keeps the filter bar and shows the
+        // idle note.
+        assert!(html.contains("No active feeds on "));
+
+        // Columns are reparented, never rebuilt, so streaming output and
+        // scroll position survive refreshes.
+        assert!(html.contains("entry.col.parentElement !== c.gridEl"));
+
+        // "Live feed" jump links on the host strip and worker rows select the
+        // node, expand the Live card when collapsed, and scroll it into view.
+        assert!(html.contains("node-live-jump"));
+        assert!(html.contains("data-live-node"));
+        assert!(html.contains("function selectLiveNode"));
+        assert!(html.contains("sec.scrollIntoView({ behavior: \"smooth\", block: \"start\" })"));
     }
 
     #[tokio::test]

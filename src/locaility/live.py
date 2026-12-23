@@ -354,7 +354,7 @@ class LiveSlot:
     """One slot's live view. All content is in memory only and bounded."""
 
     def __init__(self, slot, model, task=None, step=None, steps_declared=None,
-                 round_num=0, prompt_text="", request_id=0):
+                 round_num=0, node="local", prompt_text="", request_id=0):
         self.request_id = request_id
         self.slot = slot
         self.model = model
@@ -363,6 +363,8 @@ class LiveSlot:
         self.steps_declared = steps_declared
         # Fix round of the task (issue #16); 0 when no hold reports one.
         self.round = round_num or 0
+        # Node that owns the slot (issue #50); "local" for the coordinator host.
+        self.node = node or "local"
         # When the tracked request started, as a UTC ISO timestamp.
         self.started_at = _utc_now_iso()
         # Wall-clock start of the tracked request, for elapsed and rate math.
@@ -410,6 +412,7 @@ class LiveSlot:
             "step": self.step,
             "steps_declared": self.steps_declared,
             "round": self.round,
+            "node": self.node,
             "started_at": self.started_at,
             "elapsed_ms": self.elapsed_ms,
             "tokens": self.tokens,
@@ -485,17 +488,20 @@ class LiveTracker:
                 pass
 
     def start_request(self, slot, model, task=None, step=None,
-                      steps_declared=None, round_num=0, prompt_text=""):
+                      steps_declared=None, round_num=0, node="local",
+                      prompt_text=""):
         """Begin tracking a request on `slot`. Any previous view of the slot
         is replaced: a new request means a new prompt and a fresh output
-        buffer. Returns the request id used to guard finish/remove calls."""
+        buffer. `node` is the node that owns the slot (issue #50); an empty
+        value falls back to "local". Returns the request id used to guard
+        finish/remove calls."""
         with self._lock:
             self._next_id += 1
             req_id = self._next_id
             entry = LiveSlot(
                 slot, model, task=task, step=step,
                 steps_declared=steps_declared, round_num=round_num,
-                prompt_text=prompt_text, request_id=req_id,
+                node=node, prompt_text=prompt_text, request_id=req_id,
             )
             entry.prompt_full = trim_lines_tail(entry.prompt_full, self._max_lines)
             self._slots[slot] = entry

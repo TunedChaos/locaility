@@ -35,6 +35,8 @@ The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of hea
 
 The Live grid has one column per running slot: the prompt (a preview showing the start and end with the middle trimmed, with an expand control for the full prompt) on one row and the output lined up under it, wrapping into new rows once the columns no longer fit at a readable width. Headers show the model, slot, task id, step and fix round, elapsed time and tokens per second. Prompt and output content is served only to loopback clients or admin-token holders, and dashboard.live_content (gateway-spec section 4) turns it off entirely; with it off the grid shows a placeholder. Content stays in a bounded in-memory buffer per slot and is never written to the database or logs. The polling fallback reads GET /admin/live (gateway-spec section 3.3).
 
+Each live slot carries the node that owns it (a `node` field; a slot without one reads as `local`), and every column shows a small badge with that node. When more than one node has feeds, a filter bar appears above the grid with an All tab and one tab per node ("local" first, then alphabetical), each with a feed count. Selecting a node shows only its columns in a flat grid; the All view groups columns into per-node sections. The choice lives in memory only, and a selected node that disappears falls back to All. Column DOM nodes are never rebuilt on refresh, so streaming output and scroll position survive. The Nodes card gets a "Live feed" jump link on the host strip and every worker row: clicking it selects that node, expands the Live card when it is collapsed, and scrolls it into view.
+
 When an admin token is configured (gateway.admin_token_env, default LOCAILITY_ADMIN_TOKEN), the browser sends the saved token as its first message, a JSON object with a token field, within 5 seconds. A request that already carries a valid Authorization: Bearer header is accepted directly. The token is never put in the URL. The gateway binds to loopback by default, the same as the rest of the dashboard.
 
 The Python backup gateway implements /dashboard/ws too: a minimal RFC 6455 server built on the standard library only (src/locaility/gw_ws.py), with the same snapshot shape, change pushes, heartbeat and token flow as the Rust gateway. It serves the same page when the kit checkout is present, so the page uses live updates there as well; polling only kicks in while the socket is down.
@@ -111,8 +113,10 @@ verifies every interactive control on `/dashboard`:
   visible range guard.
 - Energy range toggles, Nodes `Discover` action, Usage Monitor forensics
   (`.mon-event` and `.mon-latest`), Live card controls (`.live-expand` and
-  `.live-jump`), card groups (create, inline rename, whole-header drag into
-  groups and ungrouping onto the grid, the new-group drop placeholder, the
+  `.live-jump`), the Nodes card "Live feed" jump link (`.node-live-jump`
+  re-expanding and scrolling to the Live card), card groups (create, inline
+  rename, whole-header drag into groups and ungrouping onto the grid, the
+  new-group drop placeholder, the
   interactive-child drag guard, Shift+Arrow keyboard group moves, plain-arrow
   reorder, delete), `Reset layout`, and admin token login/logout.
 - Zero `console.error`, zero uncaught `pageerror`, zero HTTP 5xx, and zero
