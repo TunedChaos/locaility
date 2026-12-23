@@ -1,6 +1,6 @@
 # CLI and MCP Reference
 
-One source-built Rust binary, seven command names. `locaility install` compiles [gateway/](https://github.com/flyingmongoose/locaility/tree/main/gateway) with cargo, health-checks `/health`, then links every name below into your bin directory (Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). The [bin/](https://github.com/flyingmongoose/locaility/tree/main/bin) entries in a checkout are thin launchers. Run any command with `--help` for its authoritative flag list.
+One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles [gateway/](https://github.com/flyingmongoose/locaility/tree/main/gateway) with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). The [bin/](https://github.com/flyingmongoose/locaility/tree/main/bin) entries in a checkout are thin POSIX wrappers. Run any command with `--help` for its authoritative flag list.
 
 ## The seven entry points
 
@@ -14,7 +14,7 @@ One source-built Rust binary, seven command names. `locaility install` compiles 
 | `llm-ask` | Local text passes that print only the answer. |
 | `llm-find` | Workload to capability to fitting candidate, then download and register. |
 
-**Python backup.** Pass `--gateway python` (or `--no-build`, or choice `2` at the install prompt) to select the reference prototype in `src/locaility`. In backup mode `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, `llm-find`, `doctor`, and `setup` all work without Rust; only `harness`, `service`, and `bench` need the Rust binary. The active choice lives in config as `gateway.impl` with `gateway.binary` for the Rust build.
+**Standalone Rust only.** Since `0.7.2`, LocAIlity ships as a single standalone Rust binary with zero Python dependency on `PATH`. The legacy `--gateway python` backup was removed (release tag `v0.7.0` is the final release that included it).
 
 ## locaility
 

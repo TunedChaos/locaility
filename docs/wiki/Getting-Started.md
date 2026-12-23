@@ -4,10 +4,9 @@ This page walks from an empty machine to a working local model setup.
 
 ## Requirements
 
-- Python 3.9 or newer (standard library only).
-- Linux, macOS, or Windows (native).
+- Linux, macOS, or Windows (native). No Python or Rust runtime required when using prebuilt signed release binaries.
 - A model runtime for your profile: llama.cpp, vLLM, SGLang, or MLX (see [`profiles/`](https://github.com/flyingmongoose/locaility/tree/main/profiles)).
-- Rust for the gateway and CLI hot path. `locaility install` builds the unified Rust binary from source with cargo and asks before installing Rust with rustup. A Python backup gateway can be selected instead (`--gateway python`).
+- Optional: Rust toolchain (`rustup` / `cargo`) if you prefer building from source via `scripts/install.sh --from-source` or `locaility install --from-source`.
 
 ## Install with an agent
 

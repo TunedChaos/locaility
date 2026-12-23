@@ -3019,7 +3019,7 @@ mod tests {
         assert!(s_body.find("renderSlots(").unwrap() < s_body.find("renderHealth(").unwrap());
         assert!(s_body.find("renderNodes(").unwrap() < s_body.find("renderQueue(").unwrap());
 
-        // Live view markers remain intact for test_live_nodes.py extraction.
+        // Live view markers remain intact for dashboard JS tests.
         assert!(html.contains("// ---- Live view"));
         assert!(html.contains("function nodeSort(a, b)"));
         assert!(html.contains("function nodeBadge(node, muted)"));

@@ -89,17 +89,84 @@ fn link_multicall_rust(bin_dir: &Path, gw_dest: &Path, dry_run: bool) {
     }
 }
 
-fn build_rust_gateway(
-    state_dir: &Path,
+fn install_prebuilt_self(
     bin_dir: &Path,
     dry_run: bool,
     cfg: &mut Map<String, Value>,
 ) -> Result<(), String> {
-    let kit_root = kit::find_kit_root(state_dir).ok_or_else(|| {
-        "kit checkout not found; pass --gateway python or run inside the repo".to_string()
+    let exe_name = if cfg!(windows) {
+        "locaility-gateway.exe"
+    } else {
+        "locaility-gateway"
+    };
+    let current = std::env::current_exe()
+        .map_err(|e| format!("cannot locate current locaility-gateway executable: {e}"))?;
+    let dest = bin_dir.join(exe_name);
+    let same_file = fs::canonicalize(&current)
+        .ok()
+        .zip(fs::canonicalize(&dest).ok())
+        .is_some_and(|(a, b)| a == b);
+
+    println!("\n== Gateway");
+    if dry_run {
+        if same_file {
+            println!("  would keep existing binary at {}", dest.display());
+        } else {
+            println!(
+                "  would install standalone binary from {} to {}",
+                current.display(),
+                dest.display()
+            );
+        }
+        link_multicall_rust(bin_dir, &dest, true);
+        return Ok(());
+    }
+    if same_file {
+        println!("  using {}", dest.display());
+    } else {
+        let bytes =
+            fs::read(&current).map_err(|e| format!("cannot read {}: {e}", current.display()))?;
+        kit::atomic_write(&dest, &bytes, None)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+        }
+        println!("  installed {}", dest.display());
+    }
+    link_multicall_rust(bin_dir, &dest, false);
+
+    let gw_obj = cfg
+        .entry("gateway")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .unwrap();
+    gw_obj.insert("impl".into(), json!("rust"));
+    gw_obj.insert("binary".into(), json!(dest.display().to_string()));
+    Ok(())
+}
+
+fn build_rust_gateway(
+    state_dir: &Path,
+    bin_dir: &Path,
+    from_source: bool,
+    no_build: bool,
+    dry_run: bool,
+    cfg: &mut Map<String, Value>,
+) -> Result<(), String> {
+    if no_build && !from_source {
+        return install_prebuilt_self(bin_dir, dry_run, cfg);
+    }
+    let kit_root = kit::find_kit_root(state_dir);
+    let cargo = find_cargo_tool("cargo");
+    if !from_source && (kit_root.is_none() || cargo.is_none()) {
+        return install_prebuilt_self(bin_dir, dry_run, cfg);
+    }
+    let kit_root = kit_root.ok_or_else(|| {
+        "kit checkout not found; run inside the repository or omit --from-source to use the standalone binary".to_string()
     })?;
-    let cargo = find_cargo_tool("cargo").ok_or_else(|| {
-        "cargo not found on PATH or ~/.cargo/bin (pass --gateway python for backup)".to_string()
+    let cargo = cargo.ok_or_else(|| {
+        "cargo not found on PATH or ~/.cargo/bin (install Rust via rustup or omit --from-source to use a prebuilt release binary)".to_string()
     })?;
     let jobs = std::thread::available_parallelism()
         .map(|n| (n.get() / 2).clamp(1, 8))
@@ -199,7 +266,8 @@ pub(crate) fn cmd_install_with_info(
     let mut level_arg: Option<&'static str> = None;
     let mut rounds_arg: Option<usize> = None;
     let mut send_backs_arg: Option<usize> = None;
-    let mut gw_mode: Option<String> = None;
+    let mut from_source = false;
+    let mut no_build = false;
     let mut harness_arg: Option<String> = None;
     let mut install_harness = false;
     let mut yes = false;
@@ -309,9 +377,15 @@ pub(crate) fn cmd_install_with_info(
                 }
             }
             "--gateway" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) if matches!(v.as_str(), "rust" | "python" | "auto") => gw_mode = Some(v),
+                Ok(v) if matches!(v.as_str(), "rust" | "auto") => {}
+                Ok(v) if v == "python" => {
+                    eprintln!(
+                        "locaility: the Python backup gateway was removed in 0.7.2 (last shipped in v0.7.0); use the standalone Rust binary or --from-source"
+                    );
+                    return 2;
+                }
                 Ok(v) => {
-                    eprintln!("locaility: invalid --gateway '{v}' (use rust, python, or auto)");
+                    eprintln!("locaility: invalid --gateway '{v}' (use rust or auto)");
                     return 2;
                 }
                 Err(e) => {
@@ -319,7 +393,8 @@ pub(crate) fn cmd_install_with_info(
                     return 2;
                 }
             },
-            "--no-build" => gw_mode = Some("python".into()),
+            "--from-source" => from_source = true,
+            "--no-build" => no_build = true,
             "--install-rust" => {}
             "--harness" => match take_opt_val(argv, &mut i, inline, k) {
                 Ok(v) => harness_arg = Some(v),
@@ -542,29 +617,18 @@ pub(crate) fn cmd_install_with_info(
         }
     }
 
-    let mode = gw_mode.unwrap_or_else(|| "rust".to_string());
-    if mode == "python" {
-        let gw_obj = obj
-            .entry("gateway")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .unwrap();
-        gw_obj.insert("impl".into(), json!("python"));
-        gw_obj.remove("binary");
-    } else if !no_link {
-        if let Err(e) = build_rust_gateway(state_dir, &bin_dir, dry_run, obj) {
-            if mode == "rust" {
-                eprintln!("  ERROR: Rust gateway required (--gateway rust): {e}");
-                return 4;
-            }
-            eprintln!("  WARNING: {e}; using Python backup gateway");
-            let gw_obj = obj
-                .entry("gateway")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .unwrap();
-            gw_obj.insert("impl".into(), json!("python"));
-            gw_obj.remove("binary");
+    let gw_obj = obj
+        .entry("gateway")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .unwrap();
+    gw_obj.insert("impl".into(), json!("rust"));
+
+    if !no_link {
+        if let Err(e) = build_rust_gateway(state_dir, &bin_dir, from_source, no_build, dry_run, obj)
+        {
+            eprintln!("  ERROR: Rust gateway install failed: {e}");
+            return 4;
         }
     }
 

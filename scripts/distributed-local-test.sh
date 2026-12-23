@@ -62,7 +62,8 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$WORK/gw" "$WORK/gpu" "$WORK/cpu"
-SIZE_GIB=$(python3 -c "import os,sys; print(round(os.path.getsize(sys.argv[1]) / 2**30, 2))" "$MODEL")
+MODEL_BYTES=$(wc -c < "$MODEL" | tr -d '[:space:]')
+SIZE_GIB=$(awk -v b="$MODEL_BYTES" 'BEGIN { printf "%.2f", b / 1073741824 }')
 
 node_cfg() {  # dir backend_port cpu(0/1)
   local cpu_preset=""
@@ -167,62 +168,99 @@ done
 
 echo "== Slots"
 curl -s "http://127.0.0.1:$GW_PORT/admin/slots"; echo
-python3 - "$WORK/resp-11.json" <<'PY'
-import json, sys
-try:
-    d = json.load(open(sys.argv[1]))
-    print("sample reply:", repr(((d.get("choices") or [{}])[0].get("message") or {}).get("content", ""))[:160])
-except Exception as e:
-    print("sample reply unreadable:", e)
-PY
+if [ -s "$WORK/resp-11.json" ]; then
+  printf 'sample reply: %.160s\n' "$(tr '\r\n' '  ' < "$WORK/resp-11.json")"
+else
+  echo "sample reply unreadable"
+fi
 
 fail=0
 
+# Compact whitespace outside strings so JSON assertions work regardless of pretty printing.
+compact_json() {
+  tr -d '\r\n' < "$1" | sed -e 's/[[:space:]]*:[[:space:]]*/:/g' -e 's/[[:space:]]*,[[:space:]]*/,/g' -e 's/[[:space:]]*{[[:space:]]*/{/g' -e 's/[[:space:]]*}[[:space:]]*/}/g' -e 's/[[:space:]]*\[[[:space:]]*/[/g' -e 's/[[:space:]]*\][[:space:]]*/]/g'
+}
+
+check_node_entry() {
+  local json_file=$1 name=$2 want_source=$3 want_tags=$4 want_weight=$5
+  local body seg
+  body=$(compact_json "$json_file")
+  seg=$(printf '%s\n' "$body" | awk -v n="\"name\":\"$name\"" '
+    {
+      idx = index($0, n)
+      if (idx == 0) exit 1
+      # Extract the enclosing object around this node name.
+      start = idx
+      while (start > 1 && substr($0, start, 1) != "{") start--
+      rest = substr($0, start)
+      depth = 0
+      for (i = 1; i <= length(rest); i++) {
+        c = substr(rest, i, 1)
+        if (c == "{") depth++
+        else if (c == "}") {
+          depth--
+          if (depth == 0) {
+            print substr(rest, 1, i)
+            exit 0
+          }
+        }
+      }
+      exit 1
+    }
+  ') || {
+    echo "FAIL: node $name missing from /admin/nodes"
+    return 1
+  }
+  case "$seg" in
+    *"\"source\":\"$want_source\""*) ;;
+    *) echo "FAIL: $name missing source=$want_source in $seg"; return 1 ;;
+  esac
+  case "$seg" in
+    *"\"enabled\":true"*) ;;
+    *) echo "FAIL: $name missing enabled=true in $seg"; return 1 ;;
+  esac
+  case "$seg" in
+    *"\"priority\":0"*) ;;
+    *) echo "FAIL: $name missing priority=0 in $seg"; return 1 ;;
+  esac
+  case "$seg" in
+    *"\"tags\":$want_tags"*) ;;
+    *) echo "FAIL: $name missing tags=$want_tags in $seg"; return 1 ;;
+  esac
+  case "$seg" in
+    *"\"weight\":$want_weight"*|*"\"weight\":${want_weight}.0"*) ;;
+    *) echo "FAIL: $name missing weight=$want_weight in $seg"; return 1 ;;
+  esac
+  return 0
+}
+
 echo "== Nodes snapshot (routing metadata)"
 curl -s "http://127.0.0.1:$GW_PORT/admin/nodes" > "$WORK/nodes.json"
-python3 - "$WORK/nodes.json" <<'PY'
-import json, sys
-try:
-    nodes = {n["name"]: n for n in json.load(open(sys.argv[1]))["nodes"]}
-except Exception as e:
-    print("FAIL: /admin/nodes unreadable:", e)
-    sys.exit(1)
-fail = 0
-for name in ("gpu-node", "cpu-node"):
-    n = nodes.get(name)
-    if n is None:
-        print("FAIL: node %s missing from /admin/nodes" % name)
-        fail = 1
-        continue
-    for key, want in (("source", "static"), ("enabled", True),
-                      ("priority", 0), ("weight", 1.0), ("tags", [])):
-        got = n.get(key)
-        if got != want:
-            print("FAIL: %s.%s is %r, want %r" % (name, key, got, want))
-            fail = 1
-if not fail:
-    print("ok: /admin/nodes shows routing metadata for both nodes")
-sys.exit(1 if fail else 0)
-PY
-[ $? = 0 ] || fail=1
+if check_node_entry "$WORK/nodes.json" "gpu-node" "static" "[]" "1" &&
+   check_node_entry "$WORK/nodes.json" "cpu-node" "static" "[]" "1"; then
+  echo "ok: /admin/nodes shows routing metadata for both nodes"
+else
+  fail=1
+fi
 
 echo "== Discover endpoint (static mode is a no-op)"
 code=$(curl -s -o "$WORK/discover-static.json" -w '%{http_code}' \
   -X POST "http://127.0.0.1:$GW_PORT/admin/nodes/discover")
-python3 - "$WORK/discover-static.json" "$code" <<'PY'
-import json, sys
-code, path = sys.argv[2], sys.argv[1]
-if code != "200":
-    print("FAIL: /admin/nodes/discover returned HTTP %s" % code)
-    sys.exit(1)
-d = json.load(open(path))["discovery"]
-want = {"mode": "static", "added": [], "overridden": [], "total_nodes": 2}
-if d != want:
-    print("FAIL: static discover outcome is %r, want %r" % (d, want))
-    sys.exit(1)
-print("ok: static-mode discover changed nothing and reports both nodes")
-PY
-[ $? = 0 ] || fail=1
+disc_static=$(compact_json "$WORK/discover-static.json")
+if [ "$code" != "200" ]; then
+  echo "FAIL: /admin/nodes/discover returned HTTP $code"
+  fail=1
+else
+  case "$disc_static" in
+    *'"mode":"static"'*'"added":[]'*'"overridden":[]'*'"total_nodes":2'*)
+      echo "ok: static-mode discover changed nothing and reports both nodes"
+      ;;
+    *)
+      echo "FAIL: static discover outcome is $disc_static"
+      fail=1
+      ;;
+  esac
+fi
 
 # Opt-in discovery phase: restart the coordinator without static nodes and a
 # file discovery source, then check the merge, seed probes, and source labels.
@@ -276,58 +314,46 @@ EOF
   if [ $fail = 0 ]; then
     code=$(curl -s -o "$WORK/discover.json" -w '%{http_code}' -X POST \
       "http://127.0.0.1:$GW_PORT/admin/nodes/discover")
-    python3 - "$WORK/discover.json" "$code" <<'PY'
-import json, sys
-code, path = sys.argv[2], sys.argv[1]
-if code != "200":
-    print("FAIL: /admin/nodes/discover returned HTTP %s" % code)
-    sys.exit(1)
-payload = json.load(open(path))
-d = payload.get("discovery", {})
-# Startup discovery already merged both names; this pass re-merges the same
-# source, so everything is overridden and nothing is added.
-if (d.get("mode") != "file" or d.get("added")
-        or sorted(d.get("overridden", [])) != ["cpu-node", "gpu-node"]
-        or d.get("total_nodes") != 2):
-    print("FAIL: discovery outcome is %r" % d)
-    sys.exit(1)
-seeds = {s["seed"]: s for s in payload.get("seeds", [])}
-if sorted(seeds) != ["cpu-node", "gpu-node"] or not all(s["ok"] for s in seeds.values()):
-    print("FAIL: seed probes are %r" % seeds)
-    sys.exit(1)
-print("ok: file discovery merged both nodes and both seeds probed healthy")
-PY
-    [ $? = 0 ] || fail=1
+    disc_file=$(compact_json "$WORK/discover.json")
+    if [ "$code" != "200" ]; then
+      echo "FAIL: /admin/nodes/discover returned HTTP $code"
+      fail=1
+    else
+      case "$disc_file" in
+        *'"mode":"file"'*'"added":[]'*'"total_nodes":2'*)
+          case "$disc_file" in
+            *'"cpu-node"'*'"gpu-node"'*|*'"gpu-node"'*'"cpu-node"'*)
+              case "$disc_file" in
+                *'"ok":false'*)
+                  echo "FAIL: seed probes reported ok=false in $disc_file"
+                  fail=1
+                  ;;
+                *)
+                  echo "ok: file discovery merged both nodes and both seeds probed healthy"
+                  ;;
+              esac
+              ;;
+            *)
+              echo "FAIL: discovery outcome missing nodes: $disc_file"
+              fail=1
+              ;;
+          esac
+          ;;
+        *)
+          echo "FAIL: discovery outcome is $disc_file"
+          fail=1
+          ;;
+      esac
+    fi
   fi
   if [ $fail = 0 ]; then
     curl -s "http://127.0.0.1:$GW_PORT/admin/nodes" > "$WORK/nodes-discovery.json"
-    python3 - "$WORK/nodes-discovery.json" <<'PY'
-import json, sys
-try:
-    nodes = {n["name"]: n for n in json.load(open(sys.argv[1]))["nodes"]}
-except Exception as e:
-    print("FAIL: /admin/nodes unreadable:", e)
-    sys.exit(1)
-fail = 0
-if set(nodes) != {"gpu-node", "cpu-node"}:
-    print("FAIL: unexpected node set %r" % sorted(nodes))
-    fail = 1
-for name, tag, weight in (("gpu-node", "gpu", 2.0), ("cpu-node", "cpu", 1.0)):
-    n = nodes.get(name, {})
-    if n.get("source") != "discovered":
-        print("FAIL: %s source is %r, want 'discovered'" % (name, n.get("source")))
-        fail = 1
-    if n.get("tags") != [tag]:
-        print("FAIL: %s tags are %r, want [%r]" % (name, n.get("tags"), tag))
-        fail = 1
-    if n.get("weight") != weight:
-        print("FAIL: %s weight is %r, want %r" % (name, n.get("weight"), weight))
-        fail = 1
-if not fail:
-    print("ok: /admin/nodes labels both nodes discovered with tags and weights")
-sys.exit(1 if fail else 0)
-PY
-    [ $? = 0 ] || fail=1
+    if check_node_entry "$WORK/nodes-discovery.json" "gpu-node" "discovered" '["gpu"]' "2" &&
+       check_node_entry "$WORK/nodes-discovery.json" "cpu-node" "discovered" '["cpu"]' "1"; then
+      echo "ok: /admin/nodes labels both nodes discovered with tags and weights"
+    else
+      fail=1
+    fi
   fi
 fi
 

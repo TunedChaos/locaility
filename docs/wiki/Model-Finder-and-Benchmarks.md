@@ -60,7 +60,7 @@ Memory is estimated from the model, never from the download size:
 
 - parameter count comes from Hugging Face metadata (`gguf.total` or `safetensors.total`), else from the repo name (7B, 8x7B);
 - bits per weight come from the quant (Q4_K_M is about 4.85, Q8_0 about 8.5, BF16 16);
-- the KV cache at the model's context plus runtime overhead are added, using the same formulas as the capacity planner in `src/locaility/planner.py`;
+- the KV cache at the model's context plus runtime overhead are added, using the same formulas as the capacity planner in `gateway/src/planner.rs`;
 - for mixture-of-experts models (names like 30B-A3B, or `num_experts` and `num_experts_per_tok` in the config), all weights still count toward the total, and the finder separately computes the slot memory needed when expert weights are offloaded to system RAM. Such a model can be marked `offload` when that part fits a slot and the rest fits free RAM;
 - if parameters are unknown, file size is used instead and the method is shown as `file-size`.
 

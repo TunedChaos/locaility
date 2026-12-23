@@ -35,13 +35,17 @@ Daily check: the rules ask every agent to run `bin/locaility update-check` befor
 
 Follow these steps in order. Run every command from the repository root. Ask the user before any step marked ASK. Never download a model without asking. Never paste secrets into any model.
 
-## 1. Check prerequisites
+## 1. Install or build the standalone binary
 
-```sh
-python3 --version        # needs 3.9 or newer
-```
+LocAIlity is a single standalone Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`). Python is not required.
 
-If Python is older, stop and tell the user.
+Choose one of two paths:
+
+- **Prebuilt signed release binary (recommended, zero toolchain required):**
+  - Linux / macOS: `./scripts/install.sh` (verifies `SHA256SUMS` before installing; fail-closed).
+  - Windows PowerShell: `.\scripts\install.ps1`.
+  - Verify SLSA provenance with `gh attestation verify <archive> --repo flyingmongoose/locaility`.
+- **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked --manifest-path gateway/Cargo.toml` (requires Rust 1.89+).
 
 ## 2. Detect hardware
 
@@ -79,15 +83,14 @@ Ask how much of the machine should stay free for other work, and offer the prese
 
 Pass the choice as `--resources dedicated|shared|light` to the install or update command. Individual values can be changed later in the `resources` section of the config (see `docs/resources.md`).
 
-## 5. Ask how to build the Rust multi-call binary (ASK)
+## 5. Ask whether to install the prebuilt binary or build from source (ASK)
 
-Rust is the enforced default for lowest memory and CPU usage (`gateway/`, installed as `locaility-gateway` and linked as `locaility-node`, `llm-use`, and `llm-ask`). The project ships source only (never compiled binaries). The installer builds it on the user's machine (`cargo build --release --locked`, under nice, then a health check) and fails rather than silently downgrading. The Python gateway is kept only as a backup when selected during install. Ask the user which they want before running the installer:
+The standalone Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`) is the only gateway implementation (the legacy Python backup was removed in `0.7.2`, last shipped in `v0.7.0`). Ask the user which install method they prefer:
 
-1. Build the Rust binary from source (enforced default). The installer checks `cargo` and `rustc` against the minimum version in `gateway/Cargo.toml` (`rust-version`).
-2. Install Rust first: if no toolchain is present, ask before installing the Rust toolchain for this user with rustup (user level, minimal profile, nothing system-wide). If they agree, pass `--install-rust`.
-3. Select the Python backup gateway instead during install: pass `--gateway python` (or `--no-build`), or choose `2` (`python`) at the interactive installer prompt.
+1. Prebuilt signed release binary (recommended): installed via `scripts/install.sh` (or `scripts/install.ps1` on Windows) with fail-closed `SHA256SUMS` verification and SLSA build provenance, then `locaility install` configures slots and rules without needing `cargo`.
+2. Build from source (`--from-source`): `locaility install --from-source` runs `cargo build --release --locked` under `nice` inside `gateway/` (checks `cargo` and `rustc` against `rust-version` in `gateway/Cargo.toml`). If no Rust toolchain is present, ask before installing Rust via rustup.
 
-With `--yes`, `locaility install` enforces Rust by default (use `--install-rust` if consent was given to install Rust) and never falls back silently; pass `--gateway python` to select Python backup explicitly, or `--gateway auto` only if you want fallback with a warning.
+Passing `--gateway python` is retired and exits with an error pointing to `v0.7.0`.
 
 ## 6. Preview the install
 
@@ -95,7 +98,7 @@ With `--yes`, `locaility install` enforces Rust by default (use `--install-rust`
 bin/locaility install --layout ID --iteration-level LEVEL --dry-run
 ```
 
-Use the level chosen in step 4 (LEVEL is 1, 2, 3 or the level name; add `--max-rounds N` or `--max-send-backs N` if relevant). Tell the user which rule files will be created or updated (each existing file is backed up first, and only the marked block changes), which launchers (`locaility`, `llm-use`, `llm-ask`, `llm-find`, `locaility-gateway`, `locaility-node`) will be linked into ~/.local/bin, and what the "== Gateway" step will do (build the Rust multi-call binary from source as the enforced default, or use the Python backup if selected). Use `--platform ID` (repeatable) to limit the rule files, `--no-rules` or `--no-link` to skip parts.
+Use the level chosen in step 4 (LEVEL is 1, 2, 3 or the level name; add `--max-rounds N` or `--max-send-backs N` if relevant). Tell the user which rule files will be created or updated (each existing file is backed up first, and only the marked block changes), which launchers (`locaility`, `llm-use`, `llm-ask`, `llm-find`, `locaility-gateway`, `locaility-node`, `locaility-mcp`) will be linked into `~/.local/bin`, and what the "== Gateway" step will do (install the standalone Rust binary or build it from source with `--from-source`). Use `--platform ID` (repeatable) to limit the rule files, `--no-rules` or `--no-link` to skip parts.
 
 On Windows, the multi-call links (`llm-use`, `llm-ask`, `llm-find`, `locaility-mcp`) use a fallback chain: a symlink (needs Developer Mode or admin rights), an NTFS hardlink (same volume), or a `.cmd` shim next to the gateway binary (works across volumes).
 
@@ -105,7 +108,7 @@ On Windows, the multi-call links (`llm-use`, `llm-ask`, `llm-find`, `locaility-m
 bin/locaility install --layout ID --iteration-level LEVEL --yes
 ```
 
-Add `--max-rounds N` when the user chose a cap other than 5 for the iterate level, and `--max-send-backs N` when the user chose a send-back cap other than the default 3 (0 disables send-backs), plus any gateway flag chosen in step 5 (`--install-rust` to allow rustup install, or `--gateway python` / `--no-build` to select Python backup). The choice is saved in the config and reused by later `locaility rules install` and `locaility rules check` runs. Read and apply the updated rules right away in the current session.
+Add `--max-rounds N` when the user chose a cap other than 5 for the iterate level, and `--max-send-backs N` when the user chose a send-back cap other than the default 3 (0 disables send-backs), plus `--from-source` if the user wants to compile from source. The choice is saved in the config and reused by later `locaility rules install` and `locaility rules check` runs. Read and apply the updated rules right away in the current session.
 
 ## 7b. Local agent harness (ASK)
 
@@ -165,7 +168,7 @@ Point agent harnesses at the gateway URL that `llm-use status` prints (OpenAI-co
 
 ## 11. Report to the user
 
-Tell the user: the profile and layout, the iteration level, which gateway implementation is active (Rust built from source as the enforced default, or the Python backup if selected), the rule files written (with backup paths), the models configured, and that the server is down. Remind them: `llm-ask usage --days 7` shows how much work stayed local.
+Tell the user: the profile and layout, the iteration level, how the standalone Rust binary was installed (prebuilt release binary or `--from-source`), the rule files written (with backup paths), the models configured, and that the server is down. Remind them: `llm-ask usage --days 7` shows how much work stayed local.
 
 ## Undo
 
