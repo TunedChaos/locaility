@@ -6,8 +6,8 @@
 
 - [ ] Targets `dev` (unless promoting a release to `main`)
 - [ ] Tests pass (`cargo test --manifest-path gateway/Cargo.toml --locked` and `python3 -m unittest discover -s tests -v`)
-- [ ] `./scripts/scrub-check.sh` reports `scrub: clean`
-- [ ] Updated `README.md` and relevant `docs/` files if behavior, flags, config, or APIs changed
+- [ ] `./scripts/scrub-check.sh` reports `scrub: clean` and `./scripts/sync-wiki.sh --dry-run` passes
+- [ ] Updated `README.md`, relevant `docs/` and `profiles/` files, and affected `docs/wiki/` pages so documentation matches the state landing on `main`
 
 ## Contributor License Agreement (CLA)
 

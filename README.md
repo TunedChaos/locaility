@@ -52,6 +52,7 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 | `docs/wiki/` | Source pages for the [GitHub Wiki](https://github.com/flyingmongoose/locaility/wiki) handbook (Apache-2.0), validated in CI and auto-synced on pushes to `main` via `scripts/sync-wiki.sh`. |
 | `gateway/` | Source for the single unified Rust multi-call binary (`locaility-gateway`), linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find` on install. The installer builds it from source on your machine; the project never ships compiled binaries. The `bin/` entries are thin checkout/Python-backup launchers. |
 | `INSTALL.md` | Step-by-step install written so any agent can follow it, with or without shell access. |
+| `AGENTS.md` | Project-level rules automatically loaded by agents working in this repo (including keeping docs, `README.md`, and `docs/wiki/` synced with `main`). |
 | `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers and how to request one. |
 | `CONTRIBUTING.md` | How to contribute, quality standards, tests, and the Contributor License Agreement. |
 | `TRADEMARK.md` | Trademark policy for the "LocAIlity" name, logos, and branding, including fork rules. |
@@ -141,7 +142,7 @@ Usable for hardware detection, capacity planning, rule installation, model manag
 LocAIlity uses two licenses. See `NOTICE` for details.
 
 - **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the Python backup, the launchers, the scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `src/`, `bin/`, `scripts/`, `tests/`, `.github/`). Full text in `LICENSE`.
-- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
+- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `AGENTS.md`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
 
 ## Commercial Licensing and Contributions
 

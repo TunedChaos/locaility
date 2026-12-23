@@ -87,7 +87,7 @@ LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
 | Track | Covers | License |
 |---|---|---|
 | Code | `gateway/` (except `gateway/README.md`), `src/`, `bin/`, `scripts/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE) |
-| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE-APACHE) |
+| Rules and docs | `rules/`, `docs/`, `profiles/`, `AGENTS.md`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE-APACHE) |
 
 GitHub Wiki pages live in [docs/wiki](https://github.com/flyingmongoose/locaility/tree/main/docs/wiki)
 under Apache-2.0 and auto-sync to the Wiki on pushes to `main`. Edit them there, not in the Wiki UI.
@@ -132,10 +132,14 @@ full policy. The short version:
 - 750 lines is the cap per code file; refactor into short-named subdirectories past that, and keep
   logic DRY.
 - Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
-- Any behavior or flag change updates `README.md` and the relevant `docs/` files in the same PR,
-  including the [gateway spec](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md)
-  when it covers the behavior.
-- Wiki edits are verified with `./scripts/sync-wiki.sh --dry-run`.
+- Keep all documentation (`docs/`, `profiles/`, `INSTALL.md`, `CONTRIBUTING.md`), `README.md`,
+  and GitHub Wiki pages (`docs/wiki/`) up to date with the current state of the project on `main`:
+  update them in the same commit or PR as any feature, behavior, flag, config, endpoint, or
+  workflow change (including the [gateway spec](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md)
+  when applicable), and audit parity before promoting `dev` to `main`. See
+  [AGENTS.md](https://github.com/flyingmongoose/locaility/blob/main/AGENTS.md).
+- Verify wiki edits with `./scripts/sync-wiki.sh --dry-run`; never edit pages directly in the
+  GitHub Wiki UI.
 
 Run both suites before opening a pull request:
 

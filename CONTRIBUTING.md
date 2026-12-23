@@ -23,8 +23,8 @@ Thanks for your interest in improving LocAIlity!
 - Maximum 750 lines per code file; refactor into descriptive, short-named subdirectories when a file grows past that.
 - Enforce DRY: no duplicated logic; refactor repeated code into shared abstractions.
 - Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
-- Update `README.md` and the relevant `docs/` files in the same PR as any behavior or flag change.
-- GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; edit them there and verify with `./scripts/sync-wiki.sh --dry-run`.
+- Keep all documentation (`docs/`, `profiles/`, `INSTALL.md`, `CONTRIBUTING.md`), `README.md`, and GitHub Wiki pages (`docs/wiki/`) up to date with the current state of the project on `main`: update them in the same commit or PR as any feature, behavior, flag, config, endpoint, or workflow change, and audit parity before promoting `dev` to `main`. See `AGENTS.md` for the full project rule.
+- GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; never edit them directly in the GitHub Web UI. Edit `docs/wiki/` and verify with `./scripts/sync-wiki.sh --dry-run`.
 
 ## Tests
 
