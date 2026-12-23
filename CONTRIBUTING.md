@@ -24,6 +24,7 @@ Thanks for your interest in improving LocAIlity!
 - Enforce DRY: no duplicated logic; refactor repeated code into shared abstractions.
 - Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
 - Update `README.md` and the relevant `docs/` files in the same PR as any behavior or flag change.
+- GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; edit them there and verify with `./scripts/sync-wiki.sh --dry-run`.
 
 ## Tests
 

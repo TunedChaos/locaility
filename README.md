@@ -49,6 +49,7 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 | `docs/gateway-spec.md` | Gateway HTTP API, queue and swap rules, config, storage, and SQLite schema. |
 | `docs/resources.md` | RAM, VRAM, CPU thread, and disk reserve presets and app-guard behavior. |
 | `docs/rules-guide.md` | Detailed on-demand reference for the rules: rendered variants, the send-back loop, routing steps, review packets, heavy-job task holds, the optional MCP server, resource reserves, usage logging, benchmark promotion, and hook-based enforcement. |
+| `docs/wiki/` | Source pages for the [GitHub Wiki](https://github.com/flyingmongoose/locaility/wiki) handbook (Apache-2.0), validated in CI and auto-synced on pushes to `main` via `scripts/sync-wiki.sh`. |
 | `gateway/` | Source for the single unified Rust multi-call binary (`locaility-gateway`), linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find` on install. The installer builds it from source on your machine; the project never ships compiled binaries. The `bin/` entries are thin checkout/Python-backup launchers. |
 | `INSTALL.md` | Step-by-step install written so any agent can follow it, with or without shell access. |
 | `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers and how to request one. |

@@ -45,7 +45,7 @@ except ImportError:
     import selector, slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.57"
+VERSION = "0.6.58"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 

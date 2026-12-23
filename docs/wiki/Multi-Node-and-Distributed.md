@@ -1,0 +1,118 @@
+# Multi-Node and Distributed
+
+LocAIlity scales in two independent directions. Pick the one that matches your goal before touching config.
+
+| Goal | Mode | Status |
+|---|---|---|
+| 2 to 4 models or replicas concurrently across 2/3/4 GPUs on one box | Mode A (same-host slots) | Ready |
+| Pool GPUs on a workstation plus LAN or Tailscale machines | Mode A (`locaility-node`) | Ready (experimental) |
+| Serve one model larger than any single machine VRAM | Mode B (cross-node sharding) | Config hooks ready; orchestrator on roadmap |
+
+The key insight for Mode A: **weights never cross the network during inference.** Each node loads models onto its own GPUs; only HTTP prompts and streamed tokens travel between the coordinator gateway and the node backend. That is why ordinary LAN or an encrypted overlay link is enough.
+
+Full architecture, security model, and hardware verification playbook: [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md). Copy-paste starter: [profiles/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/profiles/distributed.md).
+
+## 1. Same-machine multi-GPU isolation
+
+Each slot sets explicit GPU visibility variables when its process spawns (`SingleModelServer.gpu_env()` and `LlamaCppRouter.gpu_env()`):
+
+- NVIDIA: `CUDA_VISIBLE_DEVICES` (integer indices such as `0,1`, or `GPU-...` UUIDs)
+- AMD ROCm: `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`
+- llama.cpp Vulkan: `GGML_VK_VISIBLE_DEVICES`
+
+`slots[].gpus` pins a slot even in 1-slot layouts, for example keeping `slot1` on GPU `1` while GPU `0` serves your desktop.
+
+Odd GPU counts do not use TP=3: attention and KV heads rarely divide by 3. For a non-power-of-two count, `locaility plan` proposes pipeline parallelism (`pipeline_parallel_size`, `--pipeline-parallel-size` for vLLM, `--pp-size` for SGLang), and for 3 GPUs also `2-mixed`: `slot1` on GPUs `[0,1]` with `tensor_parallel_size: 2` plus `slot2` on `[2]`. Heterogeneous cards (80 GB plus 24 GB) get a per-GPU isolated layout with its own VRAM budget after 15 percent headroom (minimum 2 GiB), so a 70B model never tries to fit on the small card.
+
+## 2. Mode A: networked GPU pooling
+
+### Start the worker
+
+```sh
+export LOCAILITY_NODE_TOKEN="replace-with-random-secret"
+locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
+```
+
+Default worker port is `18770`. `--advertise-host` is the address the coordinator can reach; when omitted on a non-loopback `--host`, the agent uses `--host`. The agent refuses to bind non-loopback unless `LOCAILITY_NODE_TOKEN` (or `--token-env`) is set, or `--allow-insecure-lan` is passed.
+
+### Point the coordinator at it
+
+```json
+{
+  "nodes": {
+    "worker-a": {
+      "url": "http://198.51.100.20:18770",
+      "token_env": "LOCAILITY_NODE_TOKEN",
+      "timeout_s": 900,
+      "allow_plaintext": true
+    }
+  },
+  "slots": [
+    { "name": "slot1", "node": "local", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 },
+    { "name": "slot2", "node": "worker-a", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 }
+  ]
+}
+```
+
+Plain http to a non-loopback host needs `"allow_plaintext": true`; loopback (`127.0.0.1`, `localhost`, `[::1]`) never does. Start the coordinator with `llm-use gateway start`, then load into the remote slot with `llm-use load <model> --slot slot2`.
+
+### Optional routing fields
+
+Per `nodes.<name>`: `url` (required), `token_env` (default `LOCAILITY_NODE_TOKEN`), `timeout_s` (900), `tags` (`[]`, matched by `"tag:<tag>"` pins), `weight` (1.0), `priority` (0, tie-breaker), `enabled` (true; `false` is the drain switch), `node_id`, `allow_plaintext`, `ca_cert`, `signing_key_env`.
+
+Dispatch ranks ready candidates by `slot in_flight / (max_concurrency * node weight)`; ties break by node `priority`, then raw `in_flight`, then slot order. With one node everything ties, so single-machine behavior is unchanged. Model knobs: `models.<name>.pin` (slot name, `"node:NAME"`, or `"tag:TAG"`, list entries OR-ed), `max_replicas` (default 1; scale-out only expands into empty slots, never evicts), and `replica_policy` (`spread` default, `pack`, `prefer_local`).
+
+Discovery (`discovery.mode` of `static` default, `file`, or `env`, plus `discovery.file`, `env_var`, `seeds`, `refresh_s`) merges a JSON node list at startup and on `POST /admin/nodes/discover`. Static `nodes` entries always win name collisions and are reported as `overridden`.
+
+## 3. Transport security
+
+Layers stack on top of bearer auth:
+
+1. **Bearer tokens, env only.** Workers accept tokens from `token_env`; the worker accepts a comma-separated list so rotation is zero-downtime. Never put a token in `config.json`; use a `0600` `EnvironmentFile=` on systemd hosts. Generate with `openssl rand -hex 32`.
+2. **HMAC-SHA256 request signing.** Signed requests carry `X-Locaility-Timestamp`, `X-Locaility-Nonce` (32 hex chars), and `X-Locaility-Signature` (`v1=` plus 64 hex chars) over `METHOD\npath?query\ntimestamp\nnonce\nsha256_hex(body)`. The worker checks headers, nonce bounds, skew via `--max-skew-s` (default 300), then the HMAC against any key from `--signing-key-env` (falling back to the bearer env), then a bounded 10,000-entry replay cache. Enforcement is ON by default on non-loopback binds when keys exist, OFF on loopback. `--require-signed` and `--allow-unsigned` override.
+3. **HTTPS or an encrypted overlay.** https URLs are always allowed. `ca_cert` pins a custom CA bundle for self-signed or internal-CA certificates. Any other scheme, and plain http to a non-loopback host without `allow_plaintext`, is refused.
+4. **Worker identity pinning.** Set `node_id` on the coordinator and `--node-id` or `LOCAILITY_NODE_ID` on the worker. The worker echoes it in the `"node_id"` body field and the `X-Locaility-Node-Id` header; the coordinator compares in constant time and rejects a mismatch, so a rogue machine cannot impersonate a configured worker.
+
+`GET /health` stays unauthenticated on both sides so liveness probes keep working under enforcement.
+
+## 4. Health probes, failover, dropout
+
+A background loop probes `GET <node url>/health` every `gateway.node_health_interval_s` (default 5.0; zero or less disables polling) with a `gateway.node_health_timeout_s` timeout (default 3.0). After `gateway.node_failure_threshold` consecutive failures (default 2) the node is marked down; one success restores it.
+
+- The scheduler stops placing new work on down-node slots. Idle slots are emptied so a recovered node reloads clean.
+- A model that fits only on down nodes fails fast with `503` and code `node_unavailable` instead of queueing until timeout.
+- A mid-request transport failure on a remote slot marks that node down and retries **exactly once** on a healthy sibling, tagged with the `X-LOCAILITY-Failover: <old-slot>-><new-slot>` header. The retry does not cascade.
+- The implicit `local` node never fails over and is never probed, so single-machine installs keep plain `502 backend_error` behavior.
+- Mid-stream dropout cannot change the status line, so the gateway emits one OpenAI-shaped SSE error event with `code: node_unavailable`, logs the failure, and closes the stream.
+
+Inspect state with `GET /admin/nodes`, which returns a `host` summary plus one enriched entry per remote node: health state and failure count, slot allowance, loaded models, `source`, routing fields, and the non-secret badges `transport`, `signed`, `identity_pinned`, `ca_verified`. Token and signing-key values never appear. See [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]] for the Nodes card and Discover button.
+
+## 5. Worker event forwarding
+
+Workers can push lifecycle events back to the coordinator so one place sees the whole pool: `slot.*` and `task.*`, plus `node.ready` and `node.draining`.
+
+```sh
+locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20 \
+  --coordinator-event-url https://192.0.2.10:18765
+```
+
+`--coordinator-event-url` overrides `gateway.coordinator_event_url` (which also works for the gateway itself, with its push key from `gateway.coordinator_signing_key_env`). The URL must be https or plaintext http on loopback; pass `--allow-plaintext` for a non-loopback coordinator or the worker exits with code 2. Pushes are HMAC-signed with the worker node signing key and verified at `POST /admin/nodes/events`, then re-emitted locally so `llm-use wait` and the `locaility_wait` MCP tool see worker events too. On `SIGTERM` or `SIGINT` a worker announces `node.draining` and waits a grace period so the coordinator can shed load first. Event transports and schema: see [[Events and Automation|Events-and-Automation]].
+
+## 6. Mode B: cross-node sharding config hooks
+
+For one model too large for any single node:
+
+- **llama.cpp RPC**: run `rpc-server --host 0.0.0.0 --port 50052` on workers, set `"rpc_workers": ["198.51.100.20:50052"]` and optional `"tensor_split": "1,1"`.
+- **vLLM plus Ray**: `ray start --head` / `ray start --address=...`, then `"distributed_executor_backend": "ray"` and `"pipeline_parallel_size": 2`.
+- **SGLang multi-node**: `"distributed": {"nnodes": 2, "node_rank": 0, "dist_init_addr": "198.51.100.10:5000"}` plus `NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` in the node environment.
+
+Automatic SSH/Ray/RPC cluster bootstrap is a later milestone; Mode A is verified first.
+
+## 7. Quick verification
+
+1. `POST /admin/nodes/discover` or `/admin/reload`, then confirm `state: healthy` in `GET /admin/nodes`.
+2. Load a model into the remote slot and send a test request; check `X-LOCAILITY-Slot` points at the remote slot.
+3. On the worker, `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv` to confirm distinct backend PIDs on the GPUs pinned by `slots[].gpus`.
+4. Stop the worker and re-request: expect a fast `503 node_unavailable`, not a hang.
+
+Next: [[CLI and MCP Reference|CLI-and-MCP-Reference]] for flag detail, [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]] for sizing, [[Troubleshooting and FAQ|Troubleshooting-and-FAQ]] for handshake and skew failures, and [[Security, Licensing, and Contributing|Security-Licensing-and-Contributing]] for credential handling rules.

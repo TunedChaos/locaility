@@ -48,6 +48,9 @@ jobs:
           else
             python3 scripts/bump-version --check
           fi
+      - name: Wiki validation (dry-run)
+        shell: bash
+        run: ./scripts/sync-wiki.sh --dry-run
   python:
     runs-on: ${{ matrix.os }}
     strategy:
