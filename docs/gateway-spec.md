@@ -88,7 +88,7 @@ GET /health returns 200 {"status": "ok", "version": str, "slots": int, "queued":
 
 ### 3.3 Admin
 
-Admin endpoints live under /admin. If the environment variable named by gateway.admin_token_env is set, admin requests must send Authorization: Bearer <token>; otherwise they are open on localhost only.
+Admin endpoints live under /admin. If the environment variable named by gateway.admin_token_env is set, admin requests must send Authorization: Bearer <token>; otherwise they are open on localhost only. Every request additionally passes the strict Host allowlist and CSRF/Content-Type gauntlet (gateway.allowed_hosts, issue #53); GET /admin/live enforces admin auth first (401) and then the live-content rules (403 live_forbidden).
 
 | Method | Path | Body or query | Result |
 |---|---|---|---|
@@ -115,7 +115,7 @@ GET /dashboard serves a self-contained HTML page (no CDN, no external assets) wi
 
 The live view shows what each running model is doing right now: its current prompt and its streamed output, one column per running slot. Tracking starts when the backend accepts the request (response headers), so a failed send leaves nothing behind. For streamed requests the gateway taps the same SSE lines it reads for usage and TTFT and folds the deltas in as they arrive; for non-streamed requests the assistant text is recorded when the reply completes. A slot's entry is dropped the moment its request finishes, so the dashboard column disappears when a slot goes idle. Each slot entry carries the `node` that owns it, taken from the scheduler at tracking start: "local" for the host, a worker name when the request was dispatched to a remote node (empty falls back to "local"). The dashboard groups columns by node, offers per-node filter tabs, and links the Nodes card's "Live feed" jump links to them (docs/dashboard.md).
 
-Each slot keeps only a bounded buffer in memory: the last 16 KiB of prompt and output (UTF-8 safe truncation), plus a 400-character prompt preview that shows the start and the end with the middle trimmed. Nothing from the live view is ever written to the usage database or to logs. The prompt preview and the full prompt and output are served only to loopback clients or requests carrying the admin token, and the dashboard.live_content setting (section 4) turns the content off entirely. On /dashboard/ws, live updates are pushed as {"type": "live", "enabled": true, "slots": [...]} messages, coalesced to at most one per 100 ms so a busy stream cannot flood the socket; when live content is disabled, snapshots carry {"enabled": false, "slots": []} and no live pushes are sent.
+Each slot keeps only a bounded buffer in memory: the last 16 KiB of prompt and output (UTF-8 safe truncation), plus a 400-character prompt preview that shows the start and the end with the middle trimmed. Nothing from the live view is ever written to the usage database or to logs. The prompt preview and the full prompt and output are served only to clients that pass the live-content rules (issue #53: when an admin token is configured it must be presented even from loopback; otherwise only loopback clients), and the dashboard.live_content setting (section 4) turns the content off entirely. On /dashboard/ws, live updates are pushed as {"type": "live", "enabled": true, "slots": [...]} messages, coalesced to at most one per 100 ms so a busy stream cannot flood the socket; when live content is disabled, snapshots carry {"enabled": false, "slots": []} and no live pushes are sent.
 
 ## 4. Config
 
@@ -141,6 +141,8 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
     "node_failure_threshold": 2,
     "secret_guard": "redact",
     "sanitize_thought_signatures": true,
+    "allowed_hosts": [],
+    "webhook_allowed_hosts": [],
     "cloud_input_usd_per_1m": 3.0,
     "cloud_output_usd_per_1m": 15.0,
     "task_hold_expiry_s": 7200,
@@ -171,13 +173,15 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 - gateway.idle_timeout_s: idle auto-unload timeout in seconds (default 900; 0 disables). idle_check_interval_s: how often the reaper checks slots (default 30).
 - gateway.secret_guard: "redact" (default), "block", or "off" (see section 3.1b).
 - gateway.sanitize_thought_signatures: true (default) strips foreign provider reasoning/thought signature fields from proxied request bodies (see section 3.1b); false forwards bodies unchanged.
+- gateway.allowed_hosts: strict Host header allowlist for the gateway HTTP surface (issue #53). Loopback names and addresses and the configured bind host always pass; entries must be exact hostnames or IP literals (matched case-insensitively; wildcards are not accepted because they would reintroduce DNS rebinding through subdomains). When bound to a wildcard address with an empty allowlist, only loopback and IP-literal Hosts pass. Requests with a missing, malformed, duplicated, or unlisted Host are rejected with 403 host_forbidden. This blocks DNS rebinding: a rebinding hostname that resolves to 127.0.0.1 is never on the allowlist. Mutating methods (POST/PUT/PATCH/DELETE) and dashboard WebSocket upgrades additionally run CSRF checks (Sec-Fetch-Site, Origin) and a JSON Content-Type rule; violations are rejected with 403 csrf_forbidden or 415 unsupported_media_type.
+- gateway.webhook_allowed_hosts: hosts, besides loopback, that runtime-registered webhooks (POST /admin/webhooks) and one-shot X-LOCAILITY-Callback-Url targets may point at (issue #53). Entries are exact hostnames or IP literals, or *.example.com wildcards that match subdomains only. Runtime webhook secret env var names must start with LOCAILITY_WEBHOOK_, and runtime hooks cannot set ca_cert (custom CA bundles belong in config.json); static config-file webhooks are not affected.
 - gateway.cloud_input_usd_per_1m / gateway.cloud_output_usd_per_1m: cloud prices used for the ROI estimate on /dashboard (defaults 3.0 / 15.0 USD per 1M tokens). The ROI figure is what the same token volume would cost through a cloud model, from the usage table's token counts.
 - gateway.task_hold_expiry_s: safety expiry for a task hold with no activity, in seconds (default 7200). Applies to local and remote holds alike.
 - gateway.task_crash_grace_s: grace period after a local task's owner process exits before its hold is released, in seconds (default 300).
 - gateway.task_heartbeat_expiry_s: a remote task (no local pid) must heartbeat within this many seconds or its hold expires (default 600).
 - gateway.task_queue_grace_s: a queued task keeps its place in the FIFO task queue for this many seconds after its last request, in seconds (default 300).
 - gateway.task_fix_round_cap: a task auto-releases its hold after this many completed rounds and is handed to cloud review (default 5).
-- dashboard.live_content: whether the dashboard's live view (section 3.5) serves prompt and output content. Defaults to on when gateway.host is loopback-only (127.0.0.1, ::1, localhost, or unset) and off otherwise; an explicit value overrides either way. Content is only ever held in memory, never in the database or logs, and is served only to loopback clients or admin-token holders even when on.
+- dashboard.live_content: whether the dashboard's live view (section 3.5) serves prompt and output content. Defaults to on when gateway.host is loopback-only (127.0.0.1, ::1, localhost, or unset) and off otherwise; an explicit value overrides either way. Content is only ever held in memory, never in the database or logs, and is served only per the live-content rules (issue #53: a configured admin token must be presented even from loopback, otherwise only loopback clients) even when on.
 
 ## 5. Queue and swap semantics
 

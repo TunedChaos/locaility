@@ -618,11 +618,17 @@ class LiveTracker:
             return [entry.snapshot_json() for entry in entries]
 
 
-def is_live_allowed(enabled, peer_is_loopback, has_valid_admin_token):
-    """Whether live content may be served to a client: the dashboard.live_content
-    setting must be on, and the client must be either a loopback peer or hold a
-    valid admin token."""
-    return enabled and (peer_is_loopback or has_valid_admin_token)
+def is_live_allowed(enabled, peer_is_loopback, admin_token_required,
+                    has_valid_admin_token):
+    """Whether live content may be served to a client (issue #53): the
+    dashboard.live_content setting must be on, and when an admin token is
+    configured the caller must present it even from loopback; otherwise only
+    loopback peers get content."""
+    if not enabled:
+        return False
+    if admin_token_required:
+        return has_valid_admin_token
+    return peer_is_loopback
 
 
 def is_loopback_host(host):

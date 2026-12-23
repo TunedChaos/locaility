@@ -33,7 +33,7 @@ The card header carries a Discover button that runs POST /admin/nodes/discover (
 
 The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of health, slots, queue, usage and the live view when the page connects and again whenever that snapshot changes (checked once per second), plus a heartbeat every 15 seconds. While requests are running it also sends {"type": "live"} messages carrying the current live slots, coalesced to at most one per 100 ms so a busy stream cannot flood the socket. The page reconnects with backoff (1 s doubling to 30 s) and polls the REST endpoints every 2 seconds while the socket is down. It closes the socket and stops polling while the tab is hidden, and reconnects when the tab is visible again.
 
-The Live grid has one column per running slot: the prompt (a preview showing the start and end with the middle trimmed, with an expand control for the full prompt) on one row and the output lined up under it, wrapping into new rows once the columns no longer fit at a readable width. Headers show the model, slot, task id, step and fix round, elapsed time and tokens per second. Prompt and output content is served only to loopback clients or admin-token holders, and dashboard.live_content (gateway-spec section 4) turns it off entirely; with it off the grid shows a placeholder. Content stays in a bounded in-memory buffer per slot and is never written to the database or logs. The polling fallback reads GET /admin/live (gateway-spec section 3.3).
+The Live grid has one column per running slot: the prompt (a preview showing the start and end with the middle trimmed, with an expand control for the full prompt) on one row and the output lined up under it, wrapping into new rows once the columns no longer fit at a readable width. Headers show the model, slot, task id, step and fix round, elapsed time and tokens per second. Prompt and output content is served only to clients that pass the live-content rules (issue #53: when an admin token is configured it must be presented even from loopback; otherwise only loopback clients), and dashboard.live_content (gateway-spec section 4) turns it off entirely; with it off the grid shows a placeholder. Content stays in a bounded in-memory buffer per slot and is never written to the database or logs. The polling fallback reads GET /admin/live (gateway-spec section 3.3), which enforces admin auth before the live-content rules.
 
 Each live slot carries the node that owns it (a `node` field; a slot without one reads as `local`), and every column shows a small badge with that node. When more than one node has feeds, a filter bar appears above the grid with an All tab and one tab per node ("local" first, then alphabetical), each with a feed count. Selecting a node shows only its columns in a flat grid; the All view groups columns into per-node sections. The choice lives in memory only, and a selected node that disappears falls back to All. Column DOM nodes are never rebuilt on refresh, so streaming output and scroll position survive. The Nodes card gets a "Live feed" jump link on the host strip and every worker row: clicking it selects that node, expands the Live card when it is collapsed, and scrolls it into view.
 
@@ -96,6 +96,10 @@ Rules to keep tokens safe:
 - Never pass tokens in URLs (`?token=...` is ignored). The dashboard sends the
   token in `Authorization: Bearer <token>` headers and as the first WebSocket
   message.
+- Every request passes a strict Host allowlist (`gateway.allowed_hosts`,
+  issue #53) and mutating requests and WebSocket upgrades pass CSRF and JSON
+  Content-Type checks, so pages reached through DNS rebinding or a cross-site
+  origin are rejected even on loopback binds.
 
 
 ## End-to-end Playwright testing

@@ -722,10 +722,23 @@ pub fn extract_final_text(body: &[u8]) -> String {
 }
 
 /// Whether live content may be served to a client: the dashboard.live_content
-/// setting must be on, and the client must be either a loopback peer or hold
-/// a valid admin token.
-pub fn is_live_allowed(enabled: bool, peer_is_loopback: bool, has_valid_admin_token: bool) -> bool {
-    enabled && (peer_is_loopback || has_valid_admin_token)
+/// setting must be on, and access then depends on whether an admin token is
+/// configured. With a token required, only a client carrying a valid admin
+/// token gets content (a loopback peer no longer bypasses the token); with
+/// no token configured, loopback peers pass.
+pub fn is_live_allowed(
+    enabled: bool,
+    peer_is_loopback: bool,
+    admin_token_required: bool,
+    has_valid_admin_token: bool,
+) -> bool {
+    if !enabled {
+        return false;
+    }
+    if admin_token_required {
+        return has_valid_admin_token;
+    }
+    peer_is_loopback
 }
 
 #[cfg(test)]
@@ -1083,11 +1096,15 @@ mod tests {
 
     #[test]
     fn live_allowed_matrix() {
-        assert!(is_live_allowed(true, true, false));
-        assert!(is_live_allowed(true, false, true));
-        assert!(is_live_allowed(true, true, true));
-        assert!(!is_live_allowed(false, true, true));
-        assert!(!is_live_allowed(true, false, false));
-        assert!(!is_live_allowed(false, false, false));
+        assert!(is_live_allowed(true, true, false, false));
+        assert!(is_live_allowed(true, true, true, true));
+        assert!(is_live_allowed(true, false, true, true));
+        // A configured admin token must be presented even from loopback.
+        assert!(!is_live_allowed(true, true, true, false));
+        // Without a token configured, non-loopback peers never get content.
+        assert!(!is_live_allowed(true, false, false, false));
+        assert!(!is_live_allowed(true, false, true, false));
+        assert!(!is_live_allowed(false, true, true, true));
+        assert!(!is_live_allowed(false, false, false, false));
     }
 }

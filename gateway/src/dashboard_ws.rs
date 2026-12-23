@@ -189,7 +189,12 @@ async fn serve(
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .dashboard_live_content_enabled();
-    let live_allowed = crate::live::is_live_allowed(enabled, peer_loopback, has_token);
+    let live_allowed = crate::live::is_live_allowed(
+        enabled,
+        peer_loopback,
+        crate::admin::token_required(&state),
+        has_token,
+    );
     let mut live_rx = state.live.subscribe();
     let mut live_dirty = false;
     let mut last = snapshot(&state, live_payload(&state, live_allowed)).await;

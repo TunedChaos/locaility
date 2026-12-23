@@ -1,4 +1,5 @@
 # src/locaility/node_agent.py
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Lightweight worker node agent (locaility-node) for Mode A multi-machine pooling.
 
 Runs on each remote worker machine and exposes hardware detection, local slot
@@ -18,7 +19,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 
-from . import events as events_mod, events_http, hardware, paths, runtime
+from . import events as events_mod, events_http, hardware, http_security, paths, runtime
 from .node_transport import (
     DEFAULT_MAX_SKEW_S,
     ReplayCache,
@@ -348,6 +349,23 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or "0")
         return self.rfile.read(length) if length > 0 else b""
 
+    def _check_http_security(self) -> bool:
+        """Issue #53: strict Host allowlist plus the CSRF/Content-Type
+        gauntlet for mutating requests and WebSocket upgrades. The node agent
+        has no allowed_hosts config, so only loopback and the bind host pass
+        (IP literals when bound to a wildcard address). Returns False after
+        sending the rejection response."""
+        try:
+            bind_host = getattr(self.server, "bind_host",
+                                str(self.server.server_address[0]))
+            http_security.enforce_security(
+                self.headers, self.command, bind_host, [])
+        except http_security.SecurityRejection as rej:
+            self._send_json(rej.status,
+                            {"error": {"message": rej.message, "code": rej.code}})
+            return False
+        return True
+
     def _payload_from(self, raw: bytes) -> Dict[str, Any]:
         data = json.loads(raw.decode("utf-8", "replace") or "{}")
         if not isinstance(data, dict):
@@ -355,6 +373,8 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         return data
 
     def do_GET(self):
+        if not self._check_http_security():
+            return
         svc: NodeService = self.server.service  # type: ignore[attr-defined]
         path = urllib.parse.urlsplit(self.path).path
         if path == "/health":
@@ -381,6 +401,8 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": {"message": "not found", "code": "not_found"}})
 
     def do_POST(self):
+        if not self._check_http_security():
+            return
         path = urllib.parse.urlsplit(self.path).path
         if not self._authorized(path):
             return
@@ -473,6 +495,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     advertise = args.advertise_host or (None if is_loopback_host(args.host) else args.host)
     service = NodeService(config_path=args.config, advertise_host=advertise, node_id=node_id)
     server = ThreadingHTTPServer((args.host, args.port), NodeHTTPHandler)
+    server.bind_host = args.host  # type: ignore[attr-defined]
     server.service = service  # type: ignore[attr-defined]
     server.expected_token = token  # type: ignore[attr-defined]
     server.node_id = node_id  # type: ignore[attr-defined]

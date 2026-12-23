@@ -96,7 +96,30 @@ pub async fn proxy(
     // Issue #34: every proxied request gets a unique request id and an
     // optional one-shot callback URL for task-outcome notifications.
     let request_id = new_request_id();
-    let callback_url = extract_callback_url(&headers);
+    // Issue #53: validate the callback URL against the webhook allowlist at
+    // extraction time (plaintext callbacks stay loopback-only). Rejections
+    // log the host only, never the full URL, and skip dispatch.
+    let callback_url = match extract_callback_url(&headers) {
+        None => None,
+        Some(url) => {
+            let allowed = state
+                .config
+                .read()
+                .map(|c| c.gateway.webhook_allowed_hosts.clone())
+                .unwrap_or_default();
+            if crate::http_security::validate_webhook_target_url(&url, false, &allowed).is_ok() {
+                Some(url)
+            } else {
+                match crate::http_security::url_host(&url) {
+                    Some(host) => eprintln!(
+                        "locaility: callback to host '{host}' not allowed; add it to gateway.webhook_allowed_hosts"
+                    ),
+                    None => eprintln!("locaility: ignoring malformed callback URL header"),
+                }
+                None
+            }
+        }
+    };
 
     let (dispatch, _guard, inference_started) =
         match acquire_dispatch(&state, &model, &mut record, task_req.as_ref()).await {
@@ -442,8 +465,9 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// The one-shot callback URL from the X-LOCAILITY-Callback-Url header:
-/// trimmed, and None when absent or empty. The URL is validated at dispatch
-/// time (plaintext allowed for loopback only), never logged.
+/// trimmed, and None when absent or empty. Issue #53: the caller validates
+/// the URL against gateway.webhook_allowed_hosts at extraction time; the
+/// URL is never logged.
 fn extract_callback_url(headers: &HeaderMap) -> Option<String> {
     let url = header_str(headers, "X-LOCAILITY-Callback-Url")?;
     let url = url.trim();

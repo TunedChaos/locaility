@@ -471,6 +471,13 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         .route("/events", get(crate::events_node::node_events_sse))
         .route("/events/ws", get(crate::events_node::node_events_ws))
         .route("/events/wait", get(crate::events_node::node_events_wait))
+        // Issue #53: Host allowlist + CSRF checks for the node agent. The
+        // bind host is the only allowlisted non-loopback name (the node
+        // agent has no allowed_hosts config).
+        .layer(axum::middleware::from_fn_with_state(
+            args.host.clone(),
+            crate::http_security::node_guard,
+        ))
         .with_state(state);
 
     let listener = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {

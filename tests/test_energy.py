@@ -9,6 +9,7 @@ summaries, hints, and payloads. Python 3.9 compatible."""
 
 import contextlib
 import datetime
+import email.message
 import io
 import json
 import os
@@ -551,6 +552,8 @@ class GatewayEndpointTests(unittest.TestCase):
             server = StubServer()
             server.config_path = None
             server.usage = type("U", (), {"_conn": conn})()
+            # Issue #53: do_GET runs the Host allowlist gauntlet first.
+            server.cfg = {"gateway": {"host": "127.0.0.1", "allowed_hosts": []}}
 
             old_state = os.environ.get("LOCAILITY_STATE")
             os.environ["LOCAILITY_STATE"] = state
@@ -560,6 +563,9 @@ class GatewayEndpointTests(unittest.TestCase):
                     handler = pygw.GatewayHandler.__new__(pygw.GatewayHandler)
                     handler.server = server
                     handler.path = target
+                    handler.command = "GET"
+                    handler.headers = email.message.Message()
+                    handler.headers["Host"] = "127.0.0.1:18765"
                     sent = {}
 
                     def fake_send_json(status, obj, extra_headers=None,

@@ -83,7 +83,11 @@ pub async fn webhooks_list(State(state): State<AppState>, headers: HeaderMap) ->
 
 /// POST /admin/webhooks: add or replace a runtime webhook. The URL goes
 /// through the same transport validation as node URLs (plaintext only on
-/// loopback unless allow_plaintext).
+/// loopback unless allow_plaintext), plus the issue #53 lockdowns: the host
+/// must be loopback or in gateway.webhook_allowed_hosts, secret env vars
+/// must be namespaced under LOCAILITY_WEBHOOK_, and ca_cert is rejected
+/// (custom CA bundles belong in config.json). Static config webhooks are
+/// not affected by these checks.
 pub async fn webhook_add(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -100,6 +104,27 @@ pub async fn webhook_add(
         Ok(h) => h,
         Err(e) => return e.into_response(),
     };
+    if let Err(reason) = crate::http_security::validate_runtime_webhook_fields(
+        hook.token_env.as_deref(),
+        hook.signing_key_env.as_deref(),
+        hook.ca_cert.as_deref(),
+    ) {
+        return GatewayError::invalid_request(reason).into_response();
+    }
+    let allowed_hosts = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .gateway
+        .webhook_allowed_hosts
+        .clone();
+    if let Err(reason) = crate::http_security::validate_webhook_target_url(
+        &hook.url,
+        hook.allow_plaintext,
+        &allowed_hosts,
+    ) {
+        return GatewayError::invalid_request(reason).into_response();
+    }
     if state.webhooks.is_static(&hook.id) {
         return GatewayError::invalid_request(format!(
             "id '{}' belongs to a config webhook; edit the config instead",

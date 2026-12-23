@@ -256,14 +256,16 @@ pub async fn resources(State(state): State<AppState>, headers: HeaderMap) -> Res
 }
 
 /// GET /admin/live: the live view of the slots that are running right now
-/// (issue #17). Prompt and output content is served only when
-/// dashboard.live_content is on and the caller is either a loopback peer or
-/// carries a valid admin token; everyone else gets 403.
+/// (issue #17). Admin auth is enforced first (401); then live content is
+/// served only when dashboard.live_content is on and, with an admin token
+/// configured, the caller carries a valid one (issue #53: loopback no longer
+/// bypasses the token); everyone else gets 403.
 pub async fn live(
     State(state): State<AppState>,
     headers: HeaderMap,
     peer: ConnectInfo<SocketAddr>,
 ) -> Response {
+    require_admin!(state, headers);
     let enabled = state
         .config
         .read()
@@ -272,6 +274,7 @@ pub async fn live(
     let allowed = crate::live::is_live_allowed(
         enabled,
         peer.0.ip().is_loopback(),
+        token_required(&state),
         has_valid_admin_token(&state, &headers),
     );
     if !allowed {
@@ -573,6 +576,8 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.gateway.task_heartbeat_expiry_s = new.gateway.task_heartbeat_expiry_s;
         cfg.gateway.task_queue_grace_s = new.gateway.task_queue_grace_s;
         cfg.gateway.task_fix_round_cap = new.gateway.task_fix_round_cap;
+        cfg.gateway.allowed_hosts = new.gateway.allowed_hosts;
+        cfg.gateway.webhook_allowed_hosts = new.gateway.webhook_allowed_hosts;
         cfg.gateway.node_health_interval_s = new.gateway.node_health_interval_s;
         cfg.gateway.node_health_timeout_s = new.gateway.node_health_timeout_s;
         cfg.gateway.node_failure_threshold = new.gateway.node_failure_threshold;

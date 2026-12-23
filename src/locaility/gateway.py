@@ -35,17 +35,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
     from . import events as events_mod
     from . import events_http, live, node_discovery, node_health, protocols
-    from . import node_view, sanitize, sched_nodes, secrets, selector
-    from . import slots as slotmod
+    from . import http_security, node_view, sanitize, sched_nodes, secrets
+    from . import selector, slots as slotmod
     from .task_holds import TaskHoldConfig, TaskHolds, TaskRequest
 except ImportError:
     import events as events_mod  # type: ignore
     import events_http, live, node_discovery, node_health, protocols  # type: ignore
-    import node_view, sanitize, sched_nodes, secrets, selector  # type: ignore
-    import slots as slotmod  # type: ignore
+    import http_security, node_view, sanitize, sched_nodes, secrets  # type: ignore
+    import selector, slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.52"
+VERSION = "0.6.53"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -58,6 +58,11 @@ GATEWAY_DEFAULTS = {
     "admin_token_env": "LOCAILITY_ADMIN_TOKEN",
     "allow_insecure_lan": False,
     "forward_auth": False,
+    # Issue #53: strict Host allowlist for the HTTP surface (loopback, the
+    # bind host, and exact entries; wildcards are not accepted) and the
+    # webhook/callback target allowlist (exact or *.example.com).
+    "allowed_hosts": [],
+    "webhook_allowed_hosts": [],
     "secret_guard": "redact",
     # Issue #40: strip foreign provider reasoning/thought signature material
     # from proxied request bodies before forwarding; false forwards unchanged.
@@ -1613,7 +1618,25 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     # -- routing --------------------------------------------------------------
 
+    def _check_http_security(self):
+        """Issue #53: Host allowlist, CSRF, and JSON Content-Type gauntlet for
+        every request (mutating methods and WebSocket upgrades additionally
+        run the CSRF/Content-Type checks). Returns (host, host_port) when the
+        request passes, or None after sending the rejection response."""
+        try:
+            return http_security.enforce_security(
+                self.headers, self.command,
+                self.server.cfg["gateway"]["host"],
+                self.server.cfg["gateway"]["allowed_hosts"],
+            )
+        except http_security.SecurityRejection as rej:
+            self._send_json(rej.status, {"error": {
+                "message": rej.message, "type": "gateway", "code": rej.code}})
+            return None
+
     def do_GET(self):
+        if self._check_http_security() is None:
+            return
         split = urllib.parse.urlsplit(self.path)
         path, query = split.path, urllib.parse.parse_qs(split.query)
         try:
@@ -1714,6 +1737,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_error(exc)
 
     def do_POST(self):
+        if self._check_http_security() is None:
+            return
         path = urllib.parse.urlsplit(self.path).path
         try:
             if path in PROXY_PATHS:
@@ -1763,6 +1788,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def do_DELETE(self):
+        if self._check_http_security() is None:
+            return
         path = urllib.parse.urlsplit(self.path).path
         try:
             self._drain_body()
@@ -1814,7 +1841,21 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 task_id=task_req.id)
             callback = self.headers.get("X-LOCAILITY-Callback-Url")
             if callback:
-                events_mod.dispatch_one_shot_callback(callback, event)
+                callback = callback.strip()
+                # Issue #53: the one-shot callback must pass the same webhook
+                # target rules; rejections log the host only, never the URL.
+                allowed = self.server.cfg["gateway"]["webhook_allowed_hosts"]
+                try:
+                    http_security.validate_webhook_target_url(
+                        callback, False, allowed)
+                except ValueError:
+                    host = http_security.url_host(callback)
+                    sys.stderr.write(
+                        "locaility-gateway: callback to host '%s' not allowed; "
+                        "add it to gateway.webhook_allowed_hosts\n"
+                        % (host or "?"))
+                else:
+                    events_mod.dispatch_one_shot_callback(callback, event)
         except Exception:
             pass
 
@@ -2469,12 +2510,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _admin_live(self):
         """GET /admin/live: the live view of the slots that are running right
-        now (issue #17). Prompt and output content is served only when
-        dashboard.live_content is on and the caller is either a loopback peer
-        or carries a valid admin token; everyone else gets 403."""
+        now (issue #17). Admin auth is enforced first (issue #53), then
+        dashboard.live_content and the caller rules: a configured admin token
+        must be presented even from loopback, otherwise only loopback peers
+        get content; everyone else gets 403."""
+        if not self._admin_authorized():
+            return
         enabled = self._live_enabled()
+        token_env = self.server.cfg["gateway"]["admin_token_env"]
+        token_required = bool((os.environ.get(token_env) or "").strip())
         allowed = live.is_live_allowed(
-            enabled, self._peer_is_loopback(), self._has_valid_admin_token()
+            enabled, self._peer_is_loopback(), token_required,
+            self._has_valid_admin_token()
         )
         if not allowed:
             self._send_json(
@@ -2735,7 +2782,8 @@ class GatewayServer(ThreadingHTTPServer):
             self.cfg["models"].update(new["models"])
             for gkey in ("secret_guard", "idle_timeout_s", "idle_check_interval_s",
                          "node_health_interval_s", "node_health_timeout_s",
-                         "node_failure_threshold", "sanitize_thought_signatures"):
+                         "node_failure_threshold", "sanitize_thought_signatures",
+                         "allowed_hosts", "webhook_allowed_hosts"):
                 if gkey in new.get("gateway", {}):
                     self.cfg["gateway"][gkey] = new["gateway"][gkey]
             for key in ("defaults", "server_args", "server_bin", "python", "threads", "load_timeout", "dashboard", "nodes", "discovery"):
@@ -2790,6 +2838,9 @@ def main(argv=None):
     cfg = load_gateway_config(config_path)
     state_dir = args.state_dir or os.environ.get("LOCAILITY_STATE") or default_state_dir()
     host = args.host or cfg["gateway"]["host"]
+    # Issue #53: Host allowlist guard reads cfg["gateway"]["host"], so a
+    # --host CLI override must be reflected there (mirrors gateway/src/main.rs).
+    cfg["gateway"]["host"] = host
     port = args.port if args.port is not None else int(cfg["gateway"]["port"])
     allow_insecure = bool(args.allow_insecure_lan or cfg["gateway"].get("allow_insecure_lan", False))
     token_env = cfg["gateway"]["admin_token_env"]
