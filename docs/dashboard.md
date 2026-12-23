@@ -17,17 +17,29 @@ Cards can be arranged freely into custom collapsible groups:
 
 ## Health card
 
-The Health card shows four stats in order: slots, queued (requests waiting for a slot, never counting dispatched ones), running (requests in flight across all slots) and the idle timeout in seconds. A fifth stat, nodes (the number of configured remote nodes), appears only when at least one node is configured, so single-machine setups keep a clean card. The same fields travel in the /dashboard/ws snapshot health object and in GET /health (gateway-spec section 3.2).
+The Health card shows four stats in order: slots, queued (requests waiting for a slot, never counting dispatched ones), running (requests in flight across all slots) and the idle timeout in seconds. A fifth stat appears only when at least one remote node is configured, so single-machine setups keep a clean card: once the node list arrives, it reports `<healthy>/<total>` with the label `nodes online (1 host + N worker(s))` and highlights the value in red whenever a worker is down (before the node list arrives, it shows the raw configured count). The same fields travel in the /dashboard/ws snapshot health object and in GET /health (gateway-spec section 3.2).
 
 ## Nodes card
 
-The Nodes card renders the node topology carried by the `host` and `nodes` keys of the /dashboard/ws snapshot and GET /admin/nodes (gateway-spec section 3.3). A compact host summary strip describes the local gateway: role, name, state, URL, the slot allowance (total `memory_gib`, `in_flight`/`max_concurrency` active, slot names), the loaded models, and two non-secret badges: admin auth (on, or open on localhost) and the discovery mode.
+The Nodes card renders the node topology carried by the `host` and `nodes` keys of the /dashboard/ws snapshot and GET /admin/nodes (gateway-spec section 3.3) as uniform stacked cards (`.node-list` / `.node-item`) so the local host and every remote worker share one zero-overflow visual language across desktop and narrow viewports. Each card uses a 3-row layout:
 
-Below the strip, one row per remote worker: the node name with its role, discovery source (`static` or `discovered`) and a disabled pill; the state; the slot allowance (`memory_gib`, in-flight vs `max_concurrency`, slot names); the loaded models; the routing (`weight`, `priority`, tags); the security badges (`transport` as https, http or http-loopback, CA verified, signed or unsigned, identity pinned); the URL; and recent health (consecutive failures, last error). The security badges are non-secret booleans only: token and signing-key values never appear in the payload or on the page.
+- **Top row**: state pill (`ready` or `down`), node name, role badge (`host` in blue or `worker` in purple, plus a `disabled` pill when `enabled` is false), URL, and a right-aligned **Live feed** jump button (`data-live-node`).
+- **Metrics row**: memory allowance in GiB, `in_flight`/`max_concurrency` active count, slot names (listed once without duplication), and loaded models (or muted `idle`).
+- **Metadata row**: non-secret badges (`admin auth` or `open (localhost)` and discovery mode on the host; discovery source `static` or `discovered`, transport `https`/`http`/`http-loopback`, `CA`, `signed` or `unsigned`, `pinned`, and tags on workers). Routing weight/priority (`wN pM`) appear only when non-default (`weight != 1` or `priority != 0`), and failure counts plus `last_error` appear only when a worker has failures or is `down`. Token and signing-key values never appear in the payload or on the page.
 
-With no remote nodes configured the card stays compact for single-machine setups: the host strip plus one muted "no remote nodes configured" line, no table. The worker table scrolls horizontally inside the card when it is wider than the card.
+With no remote nodes configured the card stays compact for single-machine setups: the host card plus one muted "no remote nodes configured" line.
 
 The card header carries a Discover button that runs POST /admin/nodes/discover (gateway-spec section 3.3). It stays disabled while the pass runs and reports the result (added and overridden counts, failed probes) or the error in a compact status span next to it.
+
+## Multi-node visibility across Slots, Queue, Models, and host telemetry
+
+When remote workers are configured, node badges stay consistent across every card (blue for `local`, purple for remote workers, muted gray for unloaded eligible nodes):
+
+- **Slots**: adds a `node` column showing each slot's owning node badge (`local` or worker name).
+- **Queue**: adds a `node` column to the models table showing active nodes currently holding each model (or muted eligible nodes when unloaded), and shows each task hold's owning node badge alongside its slot.
+- **Model performance**: adds a `node` column showing live active or eligible node badges for each model from the current queue snapshot.
+- **Host-scoped telemetry**: Usage Monitor, Energy, and Queue and load display a compact `local` scope badge in their card headers (and Queue and load appends `(local)` to its RAM, VRAM, and RAM ceiling legend items) only when remote workers are configured, clarifying that host hardware sensors reflect the local coordinator.
+- **Zero-overflow tables**: Slots, Queue, and Model performance use compact wrapping cells with right-aligned numeric columns so cards stay inside their grid tracks without horizontal clipping at desktop, tablet, and narrow mobile widths.
 
 ## Live updates
 
@@ -124,7 +136,11 @@ verifies every interactive control on `/dashboard`:
   interactive-child drag guard, Shift+Arrow keyboard group moves, plain-arrow
   reorder, delete), `Reset layout`, and admin token login/logout.
 - Zero `console.error`, zero uncaught `pageerror`, zero HTTP 5xx, and zero
-  horizontal overflow at desktop and narrow viewports.
+  horizontal overflow (page-wide and inside every card) at desktop, tablet, and
+  narrow mobile viewports, including a dedicated multi-node card layout suite
+  (`tests/dashboard_playwright_multinode.mjs`) covering stacked Nodes cards,
+  Slots/Queue/Models node badges, Health degraded rollup, and host-scoped
+  telemetry badges.
 
 Run it directly against either gateway implementation:
 

@@ -13,7 +13,6 @@ import urllib.error
 import urllib.request
 from contextlib import redirect_stderr
 from email.message import Message
-from http.server import ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
 from typing import Optional
@@ -397,7 +396,7 @@ class LiveSignedWorkerTests(unittest.TestCase):
 
     def setUp(self):
         os.environ[TEST_TOKEN_ENV] = TEST_KEY
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), node_agent.NodeHTTPHandler)
+        self.server = node_agent.NodeServer(("127.0.0.1", 0), node_agent.NodeHTTPHandler)
         self.server.service = StubService()
         self.server.expected_token = TEST_KEY
         self.server.node_id = None

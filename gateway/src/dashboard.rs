@@ -99,15 +99,19 @@ const PAGE: &str = r##"<!doctype html>
     padding: 8px; height: 200px; overflow-y: auto;
   }
   .live-output pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
-  /* Issue #50: node-aware live feeds: a filter bar of node tabs, node badges
-     on live columns, and per-node sections when several nodes are serving. */
+  /* Issue #50/#51: node-aware live feeds and multi-node dashboard cards. Node
+     badges share one visual language across Live, Nodes, Slots, Queue, and
+     Models: host is blue, worker is purple, muted gray is eligible-but-idle. */
   .live-node-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
   .live-node-bar[hidden] { display: none; }
   .live-node-bar .seg button { display: inline-flex; align-items: baseline; gap: 6px; }
   .live-node-count { font-size: 11px; color: #8b949e; }
   .live-node-bar .seg button[aria-pressed="true"] .live-node-count { color: #e6edf3; }
-  .pill.live-node { color: #8b949e; border-color: #30363d; }
+  .pill.live-node { color: #58a6ff; border-color: #388bfd66; }
   .pill.live-node-worker { color: #a371f7; border-color: #8957e566; }
+  .pill.live-node-muted { color: #8b949e; border-color: #30363d; opacity: .82; }
+  .host-scope { font-size: 11px; padding: 1px 6px; }
+  .host-scope[hidden] { display: none; }
   .live-node-section { margin-top: 16px; }
   .live-node-heading {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -138,23 +142,50 @@ const PAGE: &str = r##"<!doctype html>
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #21262d; white-space: nowrap; }
   th { color: #8b949e; font-weight: 500; }
   td.num, th.num { text-align: right; }
+  /* Issue #51: zero-overflow compact tables inside dashboard cards. Headers
+     wrap only at word boundaries (never mid-word); cells break long tokens
+     without collapsing short column titles, and numeric values stay single-line. */
+  #slots th, #slots td, #queue th, #queue td, #ch-models th, #ch-models td {
+    font-size: 12px; padding: 5px 4px; vertical-align: middle;
+  }
+  #slots th, #queue th, #ch-models th { white-space: normal; word-break: normal; overflow-wrap: normal; }
+  #slots td, #queue td, #ch-models td { white-space: normal; overflow-wrap: break-word; }
+  #slots td.num, #queue td.num, #ch-models td.num { white-space: nowrap; }
+  #ch-models th:last-child, #ch-models td:last-child { min-width: 36px; }
+  .cell-nodes { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
   .muted { color: #8b949e; }
   .stat { display: flex; gap: 24px; flex-wrap: wrap; }
   .stat .v { font-size: 22px; font-weight: 600; }
+  .stat .v.err { color: #f85149; }
   .stat .l { font-size: 12px; color: #8b949e; }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid #30363d; }
+  #slots .pill, #queue .pill, #ch-models .pill { font-size: 11px; padding: 1px 6px; white-space: nowrap; }
   .pill.ready { color: #3fb950; border-color: #2ea04366; }
   .pill.loading { color: #d29922; border-color: #d2992266; }
   .pill.empty { color: #8b949e; }
   .pill.down { color: #f85149; border-color: #f8514966; }
-  /* Nodes card (issue #33): compact host summary strip, role and security
-     pills, and the compact Discover button in the card header. */
-  .node-host {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  /* Nodes card (issues #33/#51): uniform stacked cards for the coordinator host
+     and every remote worker, with three rows (identity, metrics, badges) that
+     wrap cleanly without horizontal scrolling. */
+  .node-list { display: flex; flex-direction: column; gap: 10px; }
+  .node-item {
+    display: flex; flex-direction: column; gap: 6px;
     font-size: 12px; background: #0d1117; border: 1px solid #21262d;
-    border-radius: 6px; padding: 6px 10px;
+    border-radius: 6px; padding: 10px 12px; min-width: 0;
   }
-  .node-host strong { font-weight: 600; }
+  .node-item.node-host { border-color: #30363d; }
+  .node-item.node-down { border-color: #f8514966; }
+  .node-item strong { font-weight: 600; }
+  .node-top {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+    min-width: 0;
+  }
+  .node-url { font-size: 11px; overflow-wrap: anywhere; min-width: 0; }
+  .node-top .node-live-jump { margin-left: auto; }
+  .node-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+  .node-metric { overflow-wrap: anywhere; }
+  .node-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+  .node-err { overflow-wrap: anywhere; }
   .node-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
   .pill.host { color: #58a6ff; border-color: #388bfd66; }
   .pill.worker { color: #a371f7; border-color: #8957e566; }
@@ -394,6 +425,7 @@ const PAGE: &str = r##"<!doctype html>
   <div class="card" data-section-id="monitor" data-default="open">
     <div class="card-head">
       <h2>Usage Monitor</h2>
+      <span id="monitor-scope" class="pill host host-scope" hidden title="Hardware metrics from the local coordinator host">local</span>
       <button type="button" class="collapse" aria-expanded="true" aria-controls="body-monitor"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
     <div class="card-body stack" id="body-monitor">
@@ -407,6 +439,7 @@ const PAGE: &str = r##"<!doctype html>
   <div class="card" data-section-id="energy" data-default="open">
     <div class="card-head">
       <h2>Energy</h2>
+      <span id="energy-scope" class="pill host host-scope" hidden title="Power and energy metrics from the local coordinator host">local</span>
       <div class="seg" id="energy-ranges" role="group" aria-label="Energy time range" style="margin-left:auto"></div>
       <button type="button" class="collapse" aria-expanded="true" aria-controls="body-energy"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
     </div>
@@ -443,6 +476,7 @@ const PAGE: &str = r##"<!doctype html>
       <div class="card" data-section-id="load" data-default="open">
         <div class="card-head">
           <h2>Queue and load</h2>
+          <span id="load-scope" class="pill host host-scope" hidden title="RAM and VRAM metrics from the local coordinator host">local</span>
           <button type="button" class="collapse" aria-expanded="true" aria-controls="body-load"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
         </div>
         <div class="card-body" id="body-load"><div class="legend" id="lg-load"></div><div class="chart" id="ch-load"></div></div>
@@ -482,6 +516,54 @@ function esc(s) {
 
 function num(v, d) { return (v === undefined || v === null) ? d : v; }
 
+// Issue #51: cross-card multi-node state shared by Health, Slots, Queue,
+// Nodes, Models, and the host-scoped telemetry badges.
+let lastHealth = null;
+let lastNodesList = null;
+let lastQueueModels = {};
+let lastHistoryModels = null;
+const slotNodeMap = new Map();
+
+function hasRemoteNodes() {
+  return (Array.isArray(lastNodesList) && lastNodesList.length > 0) ||
+    !!(lastHealth && num(lastHealth.nodes, 0) > 0);
+}
+
+// Active serving nodes for a model when loaded, otherwise eligible nodes
+// rendered muted so multi-node placement stays visible.
+function formatModelNodes(modelName) {
+  const m = lastQueueModels[modelName];
+  if (m && Array.isArray(m.nodes) && m.nodes.length > 0) {
+    return '<div class="cell-nodes">' + m.nodes.map((n) => nodeBadge(n, false)).join("") + "</div>";
+  }
+  if (m && Array.isArray(m.eligible_nodes) && m.eligible_nodes.length > 0) {
+    return '<div class="cell-nodes">' + m.eligible_nodes.map((n) => nodeBadge(n, true)).join("") + "</div>";
+  }
+  return '<span class="muted">-</span>';
+}
+
+function loadLegendItems() {
+  const suffix = hasRemoteNodes() ? " (local)" : "";
+  return [
+    ["queue depth", COLORS[2]],
+    ["RAM used GiB" + suffix, COLORS[0]],
+    ["VRAM used GiB" + suffix, COLORS[3]],
+    ["RAM ceiling (total - reserve)" + suffix, COLORS[4]],
+  ];
+}
+
+// Host-scoped telemetry cards wear a compact "local" badge once remote workers
+// exist so multi-node readers never mistake host metrics for fleet totals.
+function updateHostScopeBadges() {
+  const multi = hasRemoteNodes();
+  for (const id of ["monitor-scope", "energy-scope", "load-scope"]) {
+    const el = $(id);
+    if (el) el.hidden = !multi;
+  }
+  const lg = $("lg-load");
+  if (lg && lg.children.length) legend("lg-load", loadLegendItems());
+}
+
 function renderHealth(h) {
   const dot = $("dot"), status = $("status");
   if (h.__error !== undefined) {
@@ -490,6 +572,7 @@ function renderHealth(h) {
     setHTMLIfChanged($("health"), '<span class="err">gateway not responding</span>');
     return;
   }
+  lastHealth = h;
   dot.className = "dot up";
   status.textContent = "v" + num(h.version, "?") + " - " + num(h.status, "?");
   let stats =
@@ -498,13 +581,29 @@ function renderHealth(h) {
     stat(num(h.running, 0), "running") +
     stat(num(h.idle_timeout_s, 0) + "s", "idle timeout");
   // Remote nodes only matter when at least one is configured: single-machine
-  // setups keep a clean Health card.
-  if (num(h.nodes, 0) > 0) stats += stat(num(h.nodes, 0), "nodes");
+  // setups keep a clean Health card. Once the worker list arrives, show the
+  // healthy/total rollup and highlight degradation in red.
+  const list = Array.isArray(lastNodesList) ? lastNodesList : [];
+  if (num(h.nodes, 0) > 0 || list.length > 0) {
+    if (list.length > 0) {
+      const totalN = 1 + list.length;
+      let healthy = 1;
+      for (const n of list) if (n && n.state !== "down") healthy++;
+      stats += stat(
+        healthy + "/" + totalN,
+        "nodes online (1 host + " + list.length + " worker" + (list.length === 1 ? "" : "s") + ")",
+        healthy === totalN ? "" : "err",
+      );
+    } else {
+      stats += stat(num(h.nodes, 0), "nodes");
+    }
+  }
   setHTMLIfChanged($("health"), stats);
+  updateHostScopeBadges();
 }
 
-function stat(v, l) {
-  return '<div><div class="v">' + esc(v) + '</div><div class="l">' + esc(l) + "</div></div>";
+function stat(v, l, cls) {
+  return '<div><div class="v' + (cls ? " " + esc(cls) : "") + '">' + esc(v) + '</div><div class="l">' + esc(l) + "</div></div>";
 }
 
 function renderUsage(u) {
@@ -534,6 +633,8 @@ function renderSlots(s, reserve, resources) {
     return;
   }
   const rows = s.slots || [];
+  slotNodeMap.clear();
+  for (const r of rows) if (r.name) slotNodeMap.set(r.name, r.node || "local");
   let note = "";
   if (resources && resources.__error === undefined) {
     const ag = resources.app_assessment || {};
@@ -553,11 +654,13 @@ function renderSlots(s, reserve, resources) {
       " load(s) waiting for the resource reserve</div>";
   }
   if (!rows.length) { setHTMLIfChanged($("slots"), note + '<span class="muted">no slots</span>'); return; }
-  let html = "<table><thead><tr><th>slot</th><th>model</th><th>state</th>" +
+  let html = "<table><thead><tr><th>slot</th><th>node</th><th>model</th><th>state</th>" +
     '<th class="num">in-flight</th><th class="num">idle</th></tr></thead><tbody>';
   for (const r of rows) {
     const cls = r.state === "ready" ? "ready" : (r.state === "loading" ? "loading" : "empty");
-    html += "<tr><td>" + esc(r.name) + "</td><td>" + esc(r.model || "-") + "</td>" +
+    html += "<tr><td>" + esc(r.name) + "</td>" +
+      "<td>" + nodeBadge(r.node || "local", false) + "</td>" +
+      "<td>" + esc(r.model || "-") + "</td>" +
       '<td><span class="pill ' + cls + '">' + esc(r.state) + "</span></td>" +
       '<td class="num">' + num(r.in_flight, 0) + "</td>" +
       '<td class="num">' + num(r.idle_for_s, 0) + "s</td></tr>";
@@ -566,84 +669,86 @@ function renderSlots(s, reserve, resources) {
   setHTMLIfChanged($("slots"), note + html);
 }
 
-// Issue #33: the coordinator host summary plus the topology of every remote
-// worker node. Both null means the fetch failed. An empty list keeps the
-// single-machine dashboard compact: host strip plus one muted line, no table.
+// Issues #33/#51: uniform stacked cards for the coordinator host and every
+// remote worker. Single-machine setups keep the local host card plus one muted
+// line; multi-node setups stack worker cards with identical layout and zero
+// horizontal scrolling.
 function renderNodes(host, list) {
   if (host === null && (list === null || list === undefined)) {
     setHTMLIfChanged($("nodes"), '<span class="muted">unavailable</span>');
     return;
   }
-  // Issue #50: remember the configured nodes so the live filter bar can show
-  // a tab per node even before that node serves a request.
   liveKnownNodes.clear();
   liveKnownNodes.add("local");
-  if (Array.isArray(list)) {
-    for (const n of list) if (n && n.name) liveKnownNodes.add(n.name);
-  }
-  if (lastLive) renderLive(lastLive);
-  let html = host && typeof host === "object" ? nodeHostStrip(host) : "";
-  if (!Array.isArray(list) || list.length === 0) {
+  lastNodesList = Array.isArray(list) ? list : [];
+  for (const n of lastNodesList) if (n && n.name) liveKnownNodes.add(n.name);
+  let cards = "";
+  if (host && typeof host === "object") cards += nodeHostCard(host);
+  for (const n of lastNodesList) cards += nodeWorkerCard(n);
+  let html = cards ? '<div class="node-list">' + cards + "</div>" : "";
+  if (!lastNodesList.length) {
     html += '<div class="muted" style="margin-top:8px">no remote nodes configured</div>';
-    setHTMLIfChanged($("nodes"), html);
-    return;
   }
-  html += "<table><thead><tr><th>node</th><th>state</th><th>allowance</th><th>models</th>" +
-    "<th>routing</th><th>security</th><th>url</th><th>health</th></tr></thead><tbody>";
-  for (const n of list) html += nodeRow(n);
-  html += "</tbody></table>";
   setHTMLIfChanged($("nodes"), html);
+  if (lastLive) renderLive(lastLive);
+  updateHostScopeBadges();
+  if (lastHealth) renderHealth(lastHealth);
 }
 
-// State pill shared by the host strip and the worker rows: the health
-// monitor reports "down" or "healthy", the dashboard shows "ready".
+// State pill shared by the host and worker cards: the health monitor reports
+// "down" or "healthy", the dashboard shows "ready".
 function nodeStatePill(state) {
   const down = state === "down";
   return '<span class="pill ' + (down ? "down" : "ready") + '">' +
     (down ? "down" : "ready") + "</span>";
 }
 
-// Slot allowance line shared by the host strip and the worker rows: memory,
-// in-flight vs max concurrency, and the slot names when there are any.
-function nodeAllowance(n, memDefault, includeSlots) {
-  let s = num(n.memory_gib, memDefault) + " GiB, " +
-    num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active";
-  if (includeSlots !== false && Array.isArray(n.slots) && n.slots.length) {
-    s += ", " + esc(n.slots.join(", "));
+// Deduplicated slot list rendered once per node card.
+function nodeSlotsLine(slots) {
+  const uniq = [];
+  const seen = new Set();
+  for (const s of Array.isArray(slots) ? slots : []) {
+    if (s && !seen.has(s)) { seen.add(s); uniq.push(s); }
   }
-  return s;
+  return uniq.length ? '<span class="node-metric muted">slots: ' + esc(uniq.join(", ")) + "</span>" : "";
 }
 
-// The compact coordinator host summary strip: role, name, state, URL, slot
-// allowance, loaded models, and the non-secret admin auth / discovery badges.
-function nodeHostStrip(host) {
-  const models = Array.isArray(host.models) && host.models.length
-    ? '<span class="muted">models: ' + esc(host.models.join(", ")) + "</span>"
-    : "";
-  const slots = Array.isArray(host.slots) && host.slots.length
-    ? '<span class="muted">slots: ' + esc(host.slots.join(", ")) + "</span>"
-    : "";
+// Coordinator host card: same three-row layout as workers so the node stack
+// reads cohesively.
+function nodeHostCard(host) {
+  const slots = Array.isArray(host.slots) ? host.slots : [];
+  const models = Array.isArray(host.models) ? host.models : [];
   const auth = '<span class="pill ' + (host.admin_auth ? "ready" : "empty") + '">' +
     (host.admin_auth ? "admin auth" : "open (localhost)") + "</span>";
   const disc = host.discovery_mode
     ? '<span class="pill sec">discovery: ' + esc(host.discovery_mode) + "</span>"
     : "";
-  return '<div class="node-host">' +
-    '<span class="pill host">host</span>' +
+  return '<div class="node-item node-host">' +
+    '<div class="node-top">' + nodeStatePill(host.state) +
     "<strong>" + esc(host.name || "local") + "</strong>" +
-    nodeStatePill(host.state) +
-    '<span class="muted">' + esc(host.url || "") + "</span>" +
-    "<span>" + nodeAllowance(host, 1, false) + "</span>" +
-    slots + models +
-    '<span class="node-badges">' + auth + disc + "</span>" +
+    '<span class="pill host">host</span>' +
+    '<span class="muted node-url">' + esc(host.url || "") + "</span>" +
     // Issue #50: jump straight to this node's feeds in the Live card.
     '<button type="button" class="head-action node-live-jump" data-live-node="local">Live feed</button>' +
+    "</div>" +
+    '<div class="node-metrics">' +
+    '<span class="node-metric">' + num(host.memory_gib, 1) + " GiB, " +
+    num(host.in_flight, 0) + "/" + num(host.max_concurrency, 0) + " active</span>" +
+    nodeSlotsLine(slots) +
+    (models.length
+      ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
+      : '<span class="node-metric muted">idle</span>') +
+    "</div>" +
+    '<div class="node-meta node-badges">' + auth + disc + "</div>" +
     "</div>";
 }
 
-// One remote worker row: routing metadata, allowance, models, the
-// non-secret security badges, URL, and recent health.
-function nodeRow(n) {
+// One remote worker card: non-secret security/source/tags badges, conditional
+// weight/priority when non-default, and failure diagnostics only when failing.
+function nodeWorkerCard(n) {
+  const slots = Array.isArray(n.slots) ? n.slots : [];
+  const models = Array.isArray(n.models) ? n.models : [];
+  const down = n.state === "down";
   const badges = [];
   const tCls = n.transport === "https" ? "ready" : n.transport === "http" ? "warn" : "empty";
   badges.push('<span class="pill ' + tCls + '">' + esc(n.transport || "unknown") + "</span>");
@@ -652,29 +757,40 @@ function nodeRow(n) {
     ? '<span class="pill sec">signed</span>'
     : '<span class="muted">unsigned</span>');
   if (n.identity_pinned) badges.push('<span class="pill sec">pinned</span>');
-  const tags = Array.isArray(n.tags) && n.tags.length
-    ? ' <span class="muted">' + esc(n.tags.join(", ")) + "</span>"
-    : "";
-  const disabled = n.enabled === false ? ' <span class="pill empty">disabled</span>' : "";
-  return "<tr><td>" + esc(n.name) +
-    ' <span class="pill worker">worker</span>' +
-    ' <span class="pill ' + (n.source === "discovered" ? "ready" : "empty") + '">' +
-    esc(n.source || "static") + "</span>" +
-    disabled +
+  badges.push('<span class="pill ' + (n.source === "discovered" ? "ready" : "empty") + '">' +
+    esc(n.source || "static") + "</span>");
+  if (Array.isArray(n.tags) && n.tags.length) {
+    for (const t of n.tags) badges.push('<span class="pill empty">' + esc(t) + "</span>");
+  }
+  let meta = badges.join("");
+  const w = num(n.weight, 1), p = num(n.priority, 0);
+  if (w !== 1 || p !== 0) meta += ' <span class="muted">w' + w + " p" + p + "</span>";
+  const fails = num(n.consecutive_failures, 0);
+  if (fails > 0 || down) {
+    meta += ' <span class="err node-err">' + fails + " failure(s)";
+    if (n.last_error) meta += ": " + esc(n.last_error);
+    meta += "</span>";
+  }
+  return '<div class="node-item node-worker' + (down ? " node-down" : "") + '">' +
+    '<div class="node-top">' + nodeStatePill(n.state) +
+    "<strong>" + esc(n.name) + "</strong>" +
+    '<span class="pill worker">worker</span>' +
+    (n.enabled === false ? '<span class="pill empty">disabled</span>' : "") +
+    '<span class="muted node-url">' + esc(n.url || "") + "</span>" +
     // Issue #50: jump straight to this node's feeds in the Live card.
-    ' <button type="button" class="head-action node-live-jump" data-live-node="' +
-    esc(n.name) + '">Live feed</button>' + "</td>" +
-    "<td>" + nodeStatePill(n.state) + "</td>" +
-    "<td>" + nodeAllowance(n, 0) + "</td>" +
-    "<td>" + (Array.isArray(n.models) && n.models.length
-      ? esc(n.models.join(", "))
-      : '<span class="muted">-</span>') + "</td>" +
-    "<td>w" + num(n.weight, 1) + " p" + num(n.priority, 0) + tags + "</td>" +
-    '<td><span class="node-badges">' + badges.join("") + "</span></td>" +
-    "<td>" + esc(n.url) + "</td>" +
-    "<td>" + num(n.consecutive_failures, 0) +
-    (n.last_error ? ' <span class="muted">' + esc(n.last_error) + "</span>"
-      : ' <span class="muted">-</span>') + "</td></tr>";
+    '<button type="button" class="head-action node-live-jump" data-live-node="' +
+    esc(n.name) + '">Live feed</button>' +
+    "</div>" +
+    '<div class="node-metrics">' +
+    '<span class="node-metric">' + num(n.memory_gib, 0) + " GiB, " +
+    num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active</span>" +
+    nodeSlotsLine(slots) +
+    (models.length
+      ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
+      : '<span class="node-metric muted">idle</span>') +
+    "</div>" +
+    '<div class="node-meta node-badges">' + meta + "</div>" +
+    "</div>";
 }
 
 function renderQueue(q) {
@@ -683,6 +799,7 @@ function renderQueue(q) {
     return;
   }
   const models = q.models || {};
+  lastQueueModels = models;
   const keys = Object.keys(models);
   const reserve = q.reserve_waiting || [];
   const holds = q.holds || [];
@@ -693,7 +810,7 @@ function renderQueue(q) {
       '<table><thead><tr><th>model</th><th class="num">waited</th><th>last check</th></tr></thead><tbody>';
     for (const r of reserve) {
       html += "<tr><td>" + esc(r.model || "-") + "</td>" +
-        '<td class="num">' + num(r.waited_s, 0) + "s</td>" +
+        '<td class="num">' + Math.round(num(r.waited_s, 0)) + "s</td>" +
         "<td>" + esc(r.reason || "-") + "</td></tr>";
     }
     html += "</tbody></table>";
@@ -706,11 +823,13 @@ function renderQueue(q) {
       const steps = h.steps_declared
         ? num(h.steps_done, 0) + "/" + num(h.steps_declared, 0)
         : num(h.steps_done, 0);
-      html += "<tr><td>" + esc(h.task) + "</td><td>" + esc(h.slot || "-") + "</td>" +
+      const node = h.node || slotNodeMap.get(h.slot) || "local";
+      html += "<tr><td>" + esc(h.task) + '</td><td><div class="cell-nodes"><span>' + esc(h.slot || "-") +
+        "</span>" + nodeBadge(node, false) + "</div></td>" +
         "<td>" + esc(h.model || "-") + "</td>" +
         '<td class="num">' + num(h.rounds, 0) + "</td>" +
         '<td class="num">' + steps + "</td>" +
-        '<td class="num">' + num(h.age_s, 0) + "s</td></tr>";
+        '<td class="num">' + Math.round(num(h.age_s, 0)) + "s</td></tr>";
     }
     html += "</tbody></table>";
   }
@@ -719,17 +838,18 @@ function renderQueue(q) {
       '<table><thead><tr><th>task</th><th>model</th><th class="num">waiting</th></tr></thead><tbody>';
     for (const t of taskQueue) {
       html += "<tr><td>" + esc(t.task) + "</td><td>" + esc(t.model || "-") + "</td>" +
-        '<td class="num">' + num(t.wait_s, 0) + "s</td></tr>";
+        '<td class="num">' + Math.round(num(t.wait_s, 0)) + "s</td></tr>";
     }
     html += "</tbody></table>";
   }
   if (keys.length) {
-    html += "<table><thead><tr><th>model</th>" +
+    html += "<table><thead><tr><th>model</th><th>node</th>" +
       '<th class="num">waiting</th><th class="num">in-flight</th><th class="num">oldest</th>' +
       "</tr></thead><tbody>";
     for (const k of keys) {
       const m = models[k] || {};
       html += "<tr><td>" + esc(k) + "</td>" +
+        "<td>" + formatModelNodes(k) + "</td>" +
         '<td class="num">' + num(m.waiting, 0) + "</td>" +
         '<td class="num">' + num(m.in_flight, 0) + "</td>" +
         '<td class="num">' + num(m.oldest_wait_ms, 0) + "ms</td></tr>";
@@ -738,6 +858,7 @@ function renderQueue(q) {
   }
   if (!html) html = '<span class="muted">no models</span>';
   setHTMLIfChanged($("queue"), html);
+  if (lastHistoryModels) renderModelsCard(lastHistoryModels);
 }
 
 // ---- Live view (issue #17): one column per running slot, prompt on top and
@@ -760,9 +881,9 @@ function nodeSort(a, b) {
   return a.localeCompare(b);
 }
 
-function nodeBadge(node) {
-  return '<span class="pill live-node' + (node === "local" ? "" : " live-node-worker") + '">' +
-    esc(node) + "</span>";
+function nodeBadge(node, muted) {
+  return '<span class="pill live-node' + (node === "local" ? "" : " live-node-worker") +
+    (muted ? " live-node-muted" : "") + '">' + esc(node) + "</span>";
 }
 
 function nodeFeedLabel(node) {
@@ -1208,13 +1329,15 @@ async function refresh() {
     getJSON("/admin/live"),
     getJSON("/admin/resources"),
   ]);
-  renderHealth(health);
+  // Issue #51: populate slotNodeMap and lastNodesList before Health, Queue,
+  // and History render their per-node rollups and badges.
   renderSlots(slots, (queue && queue.reserve_waiting) || [], resources);
-  renderQueue(queue);
   renderNodes(
     nodes && nodes.__error === undefined ? (nodes.host || null) : null,
     nodes && nodes.__error === undefined ? nodes.nodes : null,
   );
+  renderHealth(health);
+  renderQueue(queue);
   renderUsage(usage);
   renderLive(live);
 }
@@ -1284,10 +1407,14 @@ function stopPolling() {
   if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
 }
 function applySnapshot(m) {
-  renderHealth(m.health || {});
-  renderSlots(m.slots || {}, (m.queue && m.queue.reserve_waiting) || [], m.resources);
-  renderQueue(m.queue || {});
+  const qObj = Object.assign({}, m.queue || {});
+  // Issue #51: Rust WS snapshots place holds and task_queue at the top level.
+  if (qObj.holds === undefined && m.holds !== undefined) qObj.holds = m.holds;
+  if (qObj.task_queue === undefined && m.task_queue !== undefined) qObj.task_queue = m.task_queue;
+  renderSlots(m.slots || {}, qObj.reserve_waiting || [], m.resources);
   renderNodes(m.host || null, m.nodes || []);
+  renderHealth(m.health || {});
+  renderQueue(qObj);
   renderUsage(m.usage || {});
   renderLive(m.live);
 }
@@ -1505,13 +1632,34 @@ function legend(id, items) {
   setHTMLIfChanged($(id), items.map(it => '<span><i style="background:' + it[1] + '"></i>' + esc(it[0]) + "</span>").join(""));
 }
 
+// Issue #51: extracted so Queue updates can refresh live node badges on the
+// Model performance table without waiting for the next history poll.
+function renderModelsCard(models) {
+  if (!models || !models.length) {
+    lastHistoryModels = null;
+    emptyChart("ch-models", "not enough data yet");
+    return;
+  }
+  lastHistoryModels = models;
+  const maxReq = Math.max(...models.map(m => m.requests), 1);
+  setHTMLIfChanged($("ch-models"),
+    '<table><thead><tr><th>model</th><th>node</th><th class="num">requests</th><th class="num">tok/s</th><th class="num">first token</th><th>use</th></tr></thead><tbody>' +
+    models.map(m => "<tr><td>" + esc(m.model) + "</td><td>" + formatModelNodes(m.model) +
+      '</td><td class="num">' + m.requests + '</td><td class="num">' + fmtNum(m.tok_s) +
+      '</td><td class="num">' + (m.ttft_ms === null || m.ttft_ms === undefined ? "-" : fmtNum(m.ttft_ms) + " ms") +
+      '</td><td><div style="background:' + COLORS[2] + ";height:8px;border-radius:2px;width:" + Math.round(100 * m.requests / maxReq) + '%"></div></td></tr>').join("") +
+    "</tbody></table>");
+}
+
 function renderHistory(h) {
   if (!h || h.__error !== undefined) {
+    lastHistoryModels = null;
     for (const id of ["ch-share", "ch-effort", "ch-models", "ch-load", "ch-savings"]) emptyChart(id, "history unavailable");
     return;
   }
   const range = h.range, t = h.t || [];
   if (!h.enough) {
+    lastHistoryModels = null;
     for (const id of ["ch-share", "ch-models", "ch-load", "ch-savings"]) emptyChart(id, "not enough data yet");
   } else {
     const cs = h.cloud_share;
@@ -1520,16 +1668,9 @@ function renderHistory(h) {
       { kind: "stack", color: COLORS[0], values: cs.local_requests },
       { kind: "stack", color: COLORS[1], values: cs.cloud_requests },
     ]);
-    const models = h.models || [];
-    if (!models.length) emptyChart("ch-models", "not enough data yet");
-    else {
-      const maxReq = Math.max(...models.map(m => m.requests), 1);
-      setHTMLIfChanged($("ch-models"), "<table><thead><tr><th>model</th><th class=\"num\">requests</th><th class=\"num\">tok/s</th><th class=\"num\">first token</th><th>use</th></tr></thead><tbody>" +
-        models.map(m => "<tr><td>" + esc(m.model) + '</td><td class="num">' + m.requests + '</td><td class="num">' + fmtNum(m.tok_s) + '</td><td class="num">' + (m.ttft_ms === null || m.ttft_ms === undefined ? "-" : fmtNum(m.ttft_ms) + " ms") +
-          '</td><td><div style="background:' + COLORS[2] + ";height:8px;border-radius:2px;width:" + Math.round(100 * m.requests / maxReq) + '%"></div></td></tr>').join("") + "</tbody></table>");
-    }
+    renderModelsCard(h.models || []);
     const r = h.resources, q = h.queue;
-    legend("lg-load", [["queue depth", COLORS[2]], ["RAM used GiB", COLORS[0]], ["VRAM used GiB", COLORS[3]], ["RAM ceiling (total - reserve)", COLORS[4]]]);
+    legend("lg-load", loadLegendItems());
     drawChart("ch-load", t, range, [
       { color: COLORS[2], values: q.depth },
       { color: COLORS[0], values: r.ram_used_gib },
@@ -2555,9 +2696,14 @@ mod tests {
             "running stat comes before idle timeout stat"
         );
 
-        // Conditional nodes: only rendered when num(h.nodes, 0) > 0.
+        // Conditional nodes: only rendered when remote nodes exist; shows
+        // healthy/total rollup once the node list arrives, falling back to
+        // raw count beforehand.
         assert!(body.contains("num(h.nodes, 0) > 0"));
         assert!(body.contains("stat(num(h.nodes, 0), \"nodes\")"));
+        assert!(body.contains("nodes online (1 host + "));
+        assert!(body.contains("lastHealth = h;"));
+        assert!(body.contains("updateHostScopeBadges();"));
     }
 
     #[tokio::test]
@@ -2764,26 +2910,24 @@ mod tests {
         assert!(html.contains("identity_pinned"));
         assert!(html.contains("ca_verified"));
 
-        // renderNodes takes the host summary plus the worker list and renders
-        // a compact host strip; a single-machine install stays compact with no
-        // worker table.
+        // Issues #33/#51: renderNodes takes the host summary plus the worker
+        // list and renders uniform stacked cards; a single-machine install
+        // stays compact with no worker cards.
         assert!(html.contains("function renderNodes(host, list)"));
-        assert!(html.contains("function nodeHostStrip(host)"));
-        assert!(html.contains("function nodeRow(n)"));
+        assert!(html.contains("function nodeHostCard(host)"));
+        assert!(html.contains("function nodeWorkerCard(n)"));
         assert!(html.contains("no remote nodes configured"));
-        assert!(html.contains("node-host"));
+        assert!(html.contains("node-list"));
+        assert!(html.contains("node-item node-host"));
+        assert!(html.contains("node-item node-worker"));
         assert!(html.contains("node-badges"));
 
-        // Host strip badges: admin auth vs open localhost, plus discovery mode.
+        // Host card badges: admin auth vs open localhost, plus discovery mode.
         assert!(html.contains("admin auth"));
         assert!(html.contains("open (localhost)"));
         assert!(html.contains("discovery: "));
 
-        // Worker table columns and the non-secret security badges.
-        assert!(html.contains("<th>allowance</th>"));
-        assert!(html.contains("<th>routing</th>"));
-        assert!(html.contains("<th>security</th>"));
-        assert!(html.contains("<th>health</th>"));
+        // Worker card non-secret security and role badges.
         assert!(html.contains("pill sec\">CA</span>"));
         assert!(html.contains("pill sec\">signed</span>"));
         assert!(html.contains("unsigned"));
@@ -2801,8 +2945,85 @@ mod tests {
         assert!(html.contains("headers: authHeaders()"));
         assert!(html.contains("initDiscover();"));
 
-        // The nodes table scrolls horizontally inside the card.
+        // The card containers keep overflow-x: auto as a safety net.
         assert!(html.contains("#slots, #queue, #nodes, #ch-models"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_multinode_cards_cohesive_layout() {
+        let resp = handle().await;
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+
+        // Shared multi-node state across Slots, Queue, Nodes, Health, Models.
+        assert!(html.contains("let lastHealth = null;"));
+        assert!(html.contains("let lastNodesList = null;"));
+        assert!(html.contains("let lastQueueModels = {};"));
+        assert!(html.contains("const slotNodeMap = new Map();"));
+        assert!(html.contains("function hasRemoteNodes()"));
+
+        // Slots card: node column and slot -> node lookup map.
+        assert!(html.contains("slotNodeMap.set(r.name, r.node || \"local\")"));
+        assert!(html.contains("<th>slot</th><th>node</th><th>model</th>"));
+        assert!(html.contains("nodeBadge(r.node || \"local\", false)"));
+
+        // Queue card: node column for active/eligible nodes and hold badges.
+        assert!(html.contains("lastQueueModels = models;"));
+        assert!(html.contains("function formatModelNodes(modelName)"));
+        assert!(html.contains("m.eligible_nodes"));
+        assert!(html.contains("nodeBadge(n, false)"));
+        assert!(html.contains("nodeBadge(n, true)"));
+        assert!(html.contains("slotNodeMap.get(h.slot)"));
+        assert!(html.contains("renderModelsCard(lastHistoryModels)"));
+
+        // Host-scoped telemetry badges and local load legend suffix.
+        assert!(html.contains("id=\"monitor-scope\""));
+        assert!(html.contains("id=\"energy-scope\""));
+        assert!(html.contains("id=\"load-scope\""));
+        assert!(html.contains("function updateHostScopeBadges()"));
+        assert!(html.contains("function loadLegendItems()"));
+        assert!(html.contains("hasRemoteNodes() ? \" (local)\" : \"\""));
+        assert!(html.contains("legend(\"lg-load\", loadLegendItems())"));
+
+        // Nodes card: uniform 3-row cards and conditional routing/errors.
+        assert!(html.contains("node-top"));
+        assert!(html.contains("node-metrics"));
+        assert!(html.contains("node-meta"));
+        assert!(html.contains("function nodeSlotsLine(slots)"));
+        assert!(html.contains("node-down"));
+        assert!(html.contains("w !== 1 || p !== 0"));
+        assert!(html.contains("consecutive_failures"));
+        assert!(html.contains("data-live-node=\"local\""));
+
+        // Models card: extracted renderer with node column.
+        assert!(html.contains("function renderModelsCard(models)"));
+        assert!(html.contains("<th>model</th><th>node</th><th class=\"num\">requests</th>"));
+
+        // Refresh and WS snapshot ordering: Slots and Nodes run before Health
+        // and Queue, and applySnapshot merges top-level holds/task_queue.
+        let r_start = html
+            .find("async function refresh()")
+            .expect("refresh present");
+        let r_end = html[r_start..].find("\n}").expect("refresh end");
+        let r_body = &html[r_start..r_start + r_end];
+        assert!(r_body.find("renderSlots(").unwrap() < r_body.find("renderHealth(").unwrap());
+        assert!(r_body.find("renderNodes(").unwrap() < r_body.find("renderQueue(").unwrap());
+
+        let s_start = html
+            .find("function applySnapshot(m)")
+            .expect("applySnapshot present");
+        let s_end = html[s_start..].find("\n}").expect("applySnapshot end");
+        let s_body = &html[s_start..s_start + s_end];
+        assert!(s_body.contains("m.holds"));
+        assert!(s_body.contains("m.task_queue"));
+        assert!(s_body.find("renderSlots(").unwrap() < s_body.find("renderHealth(").unwrap());
+        assert!(s_body.find("renderNodes(").unwrap() < s_body.find("renderQueue(").unwrap());
+
+        // Live view markers remain intact for test_live_nodes.py extraction.
+        assert!(html.contains("// ---- Live view"));
+        assert!(html.contains("function nodeSort(a, b)"));
+        assert!(html.contains("function nodeBadge(node, muted)"));
+        assert!(html.contains("function nodeFeedLabel(node)"));
     }
 
     #[tokio::test]

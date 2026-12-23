@@ -293,9 +293,13 @@ pub async fn queue(State(state): State<AppState>, headers: HeaderMap) -> Respons
     require_admin!(state, headers);
     // Merge the live scheduler snapshot with the persistent task holds and the
     // FIFO task queue, so one call shows what is running, what is claimed, and
-    // what is blocked (issue #16).
+    // what is blocked (issue #16). Each hold carries the node its slot lives
+    // on (issue #51).
     let mut body = state.scheduler.snapshot_queue();
-    let holds = state.task_holds.list_holds().await.unwrap_or_default();
+    let holds = crate::scheduler::attribute_holds_to_nodes(
+        &state.scheduler,
+        state.task_holds.list_holds().await.unwrap_or_default(),
+    );
     let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
     if let Some(obj) = body.as_object_mut() {
         obj.insert("holds".to_string(), json!(holds));

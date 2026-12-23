@@ -300,10 +300,12 @@ class SchedulerFailover:
     # -- health-driven state (issue #2) -------------------------------------
 
     def slot_node(self, slot_name: str) -> str:
-        """The node a slot belongs to; "local" when the slot has no node."""
+        """The node a slot belongs to; "local" when the slot has no node or is
+        unknown to the scheduler (issue #51: also used for task-hold
+        attribution in GET /admin/queue and the dashboard snapshot)."""
         with self.cond:
             slot = self.slots.get(slot_name)
-            return str(slot["node"]) if slot else "local"
+            return str(slot["node"] or "local") if slot else "local"
 
     def mark_node_down(self, node: str) -> None:
         """Mark a node down: no slot on it receives new work, and every idle

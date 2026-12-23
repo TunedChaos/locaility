@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
 
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
@@ -25,9 +26,7 @@ function parseArgs(argv) {
   return out;
 }
 
-function assert(cond, msg) {
-  if (!cond) throw new Error(msg);
-}
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
 function resolvePlaywrightModule() {
   if (process.env.PLAYWRIGHT_MODULE) {
@@ -296,6 +295,7 @@ async function initialRender(browser, sink, url) {
     btns.filter((b) => !document.getElementById(b.getAttribute('aria-controls') || '')).map((b) => b.getAttribute('aria-controls'))
   );
   assert(bad.length === 0, 'collapse aria-controls missing targets: ' + bad.join(', '));
+  await assertSingleMachineHostScopesHidden(page, assert);
   await context.close();
 }
 
@@ -573,7 +573,7 @@ async function monitorButtons(browser, sink, url) {
 async function liveCard(browser, sink, url) {
   const sink2 = { pageerrors: [], consoleErrors: [], http5xx: [] };
   const { context, page } = await newPage(browser, sink2, { width: 1440, height: 900 });
-  await page.route('**/dashboard/ws', (route) => route.abort());
+  await page.addInitScript(() => { window.WebSocket = undefined; });
   await page.route('**/admin/live**', (route) =>
     route.fulfill({
       status: 200,
@@ -735,6 +735,7 @@ async function main() {
     ['card_groups_full_lifecycle', () => cardGroups(browser, sink, args.url)],
     ['monitor_forensics_buttons', () => monitorButtons(browser, sink, args.url)],
     ['live_card_buttons', () => liveCard(browser, sink, args.url)],
+    ['multinode_cards_and_zero_overflow', () => multinodeCards(browser, sink, args.url, { assert, newPage, assertNoOverflow, collapseToggle })],
     ['reset_layout', () => resetLayout(browser, sink, args.url)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);
@@ -744,7 +745,4 @@ async function main() {
   console.log('OK: dashboard playwright suite complete');
 }
 
-main().catch((err) => {
-  console.error(err && err.stack ? err.stack : String(err));
-  process.exit(1);
-});
+main().catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });

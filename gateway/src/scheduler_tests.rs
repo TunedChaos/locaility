@@ -230,6 +230,79 @@ fn running_counts_in_flight_queued_counts_waiting_only() {
     assert_eq!(sched.total_queued(), 0);
 }
 
+// -- multi-node queue attribution (issue #51) --------------------------------
+
+#[test]
+fn snapshot_queue_reports_serving_and_eligible_nodes() {
+    let mut models = BTreeMap::new();
+    models.insert("m".to_string(), model_spec(10.0, None, 1));
+    let cfg = test_cfg(
+        vec![
+            slot_cfg("slot1", Some("worker-a"), 20.0, 1),
+            slot_cfg("slot2", Some("worker-b"), 20.0, 1),
+            slot_cfg("slot3", Some("worker-c"), 20.0, 1),
+            slot_cfg("slot4", None, 5.0, 1), // too small for m, never eligible
+        ],
+        models,
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        // slot1 ready with m, slot2 loading m; slot3 fits but is empty.
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+        st.slots[1].state = SlotState::Loading;
+        st.slots[1].model = Some("m".to_string());
+    }
+    let snap = sched.snapshot_queue();
+    let m = &snap["models"]["m"];
+    // Serving now: worker-a (ready) and worker-b (loading), sorted and unique.
+    assert_eq!(m["nodes"], json!(["worker-a", "worker-b"]));
+    // Eligible: any node with a fitting slot, including the idle worker-c.
+    assert_eq!(
+        m["eligible_nodes"],
+        json!(["worker-a", "worker-b", "worker-c"])
+    );
+}
+
+#[test]
+fn snapshot_queue_normalizes_empty_node_to_local() {
+    let mut models = BTreeMap::new();
+    models.insert("m".to_string(), model_spec(10.0, None, 1));
+    let cfg = test_cfg(vec![slot_cfg("slot1", None, 20.0, 1)], models);
+    let sched = Scheduler::new(cfg, Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].node = String::new(); // force an empty node label
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("m".to_string());
+    }
+    let snap = sched.snapshot_queue();
+    assert_eq!(snap["models"]["m"]["nodes"], json!(["local"]));
+    assert_eq!(snap["models"]["m"]["eligible_nodes"], json!(["local"]));
+    // slot_node normalizes an empty node and reports "local" for unknown slots.
+    assert_eq!(sched.slot_node("slot1"), "local");
+    assert_eq!(sched.slot_node("nosuch"), "local");
+}
+
+#[test]
+fn attribute_holds_to_nodes_labels_each_hold_slot() {
+    let mut models = BTreeMap::new();
+    models.insert("m".to_string(), model_spec(10.0, None, 1));
+    let cfg = test_cfg(vec![slot_cfg("slot1", Some("worker-a"), 20.0, 1)], models);
+    let sched = Scheduler::new(cfg, Controller::Static);
+    let holds = vec![
+        json!({"task": "t1", "slot": "slot1"}),
+        json!({"task": "t2", "slot": "unknown"}),
+    ];
+    let out = attribute_holds_to_nodes(&sched, holds);
+    assert_eq!(out[0]["node"], json!("worker-a"));
+    assert_eq!(out[1]["node"], json!("local"));
+    // The original hold fields are preserved.
+    assert_eq!(out[0]["task"], json!("t1"));
+    assert_eq!(out[1]["slot"], json!("unknown"));
+}
+
 #[test]
 fn restore_holds_reapplies_claims_after_restart() {
     let cfg = hold_cfg();

@@ -45,7 +45,7 @@ except ImportError:
     import selector, slots as slotmod  # type: ignore
     from task_holds import TaskHoldConfig, TaskHolds, TaskRequest  # type: ignore
 
-VERSION = "0.6.56"
+VERSION = "0.6.57"
 
 PROXY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/embeddings")
 
@@ -1160,10 +1160,27 @@ class Scheduler(node_health.SchedulerFailover):
             models = {}
             for model in self.cfg["models"]:
                 queue = self.queues.get(model)
+                # Issue #51 multi-node attribution: "nodes" lists the nodes
+                # serving this model right now (a ready or loading slot holds
+                # it); "eligible_nodes" lists the nodes that could serve it
+                # (any slot that fits the model). Both are sorted and unique,
+                # with an empty slot node normalized to "local".
+                nodes = sorted({
+                    slot["node"] or "local"
+                    for slot in self.slots.values()
+                    if slot["model"] == model and slot["state"] in ("ready", "loading")
+                })
+                eligible_nodes = sorted({
+                    slot["node"] or "local"
+                    for slot in self.slots.values()
+                    if self._fits(slot, model)
+                })
                 models[model] = {
                     "waiting": len(queue) if queue else 0,
                     "in_flight": self.model_in_flight.get(model, 0),
                     "oldest_wait_ms": int((now - queue[0].arrival) * 1000) if queue else 0,
+                    "nodes": nodes,
+                    "eligible_nodes": eligible_nodes,
                 }
         # Reserve waiters are process-wide (the CLI load paths share the gate),
         # so the list comes from the gate, not the scheduler state.
@@ -1173,8 +1190,12 @@ class Scheduler(node_health.SchedulerFailover):
         holds = self.task_holds
         if holds is not None:
             # Persistent task holds and the FIFO task queue (issue #16), the
-            # same listings the dashboard and /admin/queue show.
-            payload["holds"] = holds.list_holds()
+            # same listings the dashboard and /admin/queue show. Each hold
+            # carries the node its slot lives on (issue #51).
+            payload["holds"] = [
+                {**hold, "node": self.slot_node(hold.get("slot") or "")}
+                for hold in holds.list_holds()
+            ]
             payload["task_queue"] = holds.list_queue()
         return payload
 

@@ -84,20 +84,37 @@ def raw_request(port: int, lines: List[str], body: bytes = b""):
 
 
 def _wait_healthy(base_url: str, proc: subprocess.Popen) -> None:
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 15
     last = None
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             out = proc.stdout.read() if proc.stdout else ""
             raise RuntimeError("process exited early:\n%s" % out)
         try:
-            if http_request(base_url + "/health", timeout=1)[0] == 200:
+            if http_request(base_url + "/health", timeout=2)[0] == 200:
                 return
             last = "not healthy yet"
         except OSError as exc:
             last = str(exc)
         time.sleep(0.1)
-    raise RuntimeError("service not healthy within 10s (last: %s)" % last)
+    raise RuntimeError("service not healthy within 15s (last: %s)" % last)
+
+
+def _cleanup_service(svc: Dict[str, Any]) -> None:
+    """Stop one spawned service and remove its temp dir (the same cleanup
+    tearDownModule does per key), so a service that never becomes healthy
+    does not leak its subprocess or its pipe."""
+    proc = svc.get("proc")
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    if proc is not None and proc.stdout is not None:
+        proc.stdout.close()
+    shutil.rmtree(svc.get("tmp", ""), ignore_errors=True)
 
 
 def _spawn(cmd: List[str], env: Dict[str, str]) -> subprocess.Popen:
@@ -135,7 +152,12 @@ def _start_gateway(cfg: Dict[str, Any],
     proc = _spawn(cmd, env)
     gw = {"port": port, "tmp": tmp, "proc": proc,
           "base_url": "http://127.0.0.1:%d" % port}
-    _wait_healthy(gw["base_url"], proc)
+    try:
+        _wait_healthy(gw["base_url"], proc)
+    except Exception:
+        # Never become healthy: clean up so the subprocess does not leak.
+        _cleanup_service(gw)
+        raise
     return gw
 
 
@@ -158,7 +180,12 @@ def _start_node_agent() -> Dict[str, Any]:
                    "--config", config_path], env)
     node = {"port": port, "tmp": tmp, "proc": proc,
             "base_url": "http://127.0.0.1:%d" % port}
-    _wait_healthy(node["base_url"], proc)
+    try:
+        _wait_healthy(node["base_url"], proc)
+    except Exception:
+        # Never become healthy: clean up so the subprocess does not leak.
+        _cleanup_service(node)
+        raise
     return node
 
 
@@ -195,17 +222,9 @@ def setUpModule():
 
 def tearDownModule():
     for key in ("a", "b", "node"):
-        proc = _GW.get(key, {}).get("proc")
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-        if proc is not None and proc.stdout is not None:
-            proc.stdout.close()
-        shutil.rmtree(_GW.get(key, {}).get("tmp", ""), ignore_errors=True)
+        svc = _GW.get(key)
+        if svc is not None:
+            _cleanup_service(svc)
     fake = _GW.get("fake")
     if fake is not None:
         fake.stop()

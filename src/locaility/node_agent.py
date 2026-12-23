@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import signal
+import socketserver
 import sys
 import threading
 import urllib.parse
@@ -427,6 +428,19 @@ class NodeHTTPHandler(BaseHTTPRequestHandler):
             self._send_json(502, {"error": {"message": str(exc), "code": "backend_error"}})
 
 
+class NodeServer(ThreadingHTTPServer):
+    """The node agent's HTTP server (mirrors gateway.py GatewayServer)."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def server_bind(self):
+        # Skip HTTPServer's socket.getfqdn() lookup, which can stall for many seconds
+        # on machines without working reverse DNS (seen on macOS CI runners).
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="locaility-node", description="Worker node agent for LocAIlity")
     ap.add_argument("--host", default="127.0.0.1", help="bind host (default 127.0.0.1)")
@@ -494,7 +508,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     node_id = (args.node_id or "").strip() or (os.environ.get(NODE_ID_ENV) or "").strip() or None
     advertise = args.advertise_host or (None if is_loopback_host(args.host) else args.host)
     service = NodeService(config_path=args.config, advertise_host=advertise, node_id=node_id)
-    server = ThreadingHTTPServer((args.host, args.port), NodeHTTPHandler)
+    server = NodeServer((args.host, args.port), NodeHTTPHandler)
     server.bind_host = args.host  # type: ignore[attr-defined]
     server.service = service  # type: ignore[attr-defined]
     server.expected_token = token  # type: ignore[attr-defined]

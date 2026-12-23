@@ -14,14 +14,14 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from locaility import llm_ask, mcp_server, wait_client  # noqa: E402
+from locaility import llm_ask, mcp_server, node_agent, wait_client  # noqa: E402
 from locaility.runtime import RuntimeFailure  # noqa: E402
 
 _STATE = None
@@ -91,7 +91,7 @@ def setUpModule():
     _STATE = tempfile.mkdtemp(prefix="locaility-events-cli-")
     with open(os.path.join(_STATE, "config.json"), "w", encoding="utf-8") as f:
         json.dump({}, f)
-    _SERVER = ThreadingHTTPServer(("127.0.0.1", 0), _MockGateway)
+    _SERVER = node_agent.NodeServer(("127.0.0.1", 0), _MockGateway)
     threading.Thread(target=_SERVER.serve_forever, daemon=True).start()
     os.environ["LOCAILITY_STATE"] = _STATE
     os.environ["LOCAILITY_GATEWAY_URL"] = "http://127.0.0.1:%d" % _SERVER.server_address[1]

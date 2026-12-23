@@ -29,6 +29,7 @@ PASS_LINES = (
     "PASS: card_groups_full_lifecycle",
     "PASS: monitor_forensics_buttons",
     "PASS: live_card_buttons",
+    "PASS: multinode_cards_and_zero_overflow",
     "PASS: reset_layout",
     "PASS: admin_token_auth",
 )

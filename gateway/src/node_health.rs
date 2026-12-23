@@ -22,7 +22,7 @@ use crate::events::{NODE_DOWN, NODE_UP};
 use crate::http_client::http_json_ca;
 use crate::node_auth::verify_worker_identity;
 use crate::node_transport::{coordinator_headers, validate_node_transport_url};
-use crate::scheduler::{epoch_now, slot_by_name, Scheduler, SlotState};
+use crate::scheduler::{epoch_now, node_label, slot_by_name, Scheduler, SlotState};
 
 /// One monitored node's health state. Starts healthy: a node only goes down
 /// after enough consecutive probe failures or a mid-request transport failure.
@@ -298,12 +298,15 @@ pub fn spawn(
 // These live here, not in scheduler.rs, which is already over the line cap.
 
 impl Scheduler {
-    /// The node a slot belongs to; "local" when the slot has no node.
+    /// The node a slot belongs to; "local" when the slot has no node or is
+    /// unknown to the scheduler (issue #51: also used for task-hold
+    /// attribution in GET /admin/queue and the dashboard snapshot).
     pub fn slot_node(&self, slot_name: &str) -> String {
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        slot_by_name(&st, slot_name)
-            .map(|idx| st.slots[idx].node.clone())
-            .unwrap_or_else(|| "local".to_string())
+        match slot_by_name(&st, slot_name) {
+            Some(idx) => node_label(&st.slots[idx]),
+            None => "local".to_string(),
+        }
     }
 
     /// Mark a node down: no slot on it receives new work, and every idle
