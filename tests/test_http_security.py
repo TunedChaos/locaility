@@ -141,12 +141,22 @@ def _start_gateway(cfg: Dict[str, Any],
 
 def _start_node_agent() -> Dict[str, Any]:
     port = free_port()
+    tmp = tempfile.mkdtemp(prefix="locaility-httpsec-node-")
+    config_path = os.path.join(tmp, "config.json")
+    with open(config_path, "w", encoding="utf-8") as fh:
+        json.dump({
+            "runtime": "llamacpp",
+            "slots": [{"name": "slot1", "role": "general", "memory_gib": 10}],
+            "models": {},
+        }, fh)
     env = dict(os.environ)
     env["PYTHONPATH"] = SRC_DIR + os.pathsep + env.get("PYTHONPATH", "")
+    env["LOCAILITY_STATE"] = os.path.join(tmp, "state")
     env.pop("LOCAILITY_ADMIN_TOKEN", None)
     proc = _spawn([sys.executable, "-m", "locaility.node_agent",
-                   "--host", "127.0.0.1", "--port", str(port)], env)
-    node = {"port": port, "proc": proc,
+                   "--host", "127.0.0.1", "--port", str(port),
+                   "--config", config_path], env)
+    node = {"port": port, "tmp": tmp, "proc": proc,
             "base_url": "http://127.0.0.1:%d" % port}
     _wait_healthy(node["base_url"], proc)
     return node
@@ -167,16 +177,20 @@ def _base_cfg(fake_url: str) -> Dict[str, Any]:
 
 def setUpModule():
     fake = FakeBackend().start()
-    cfg_a = _base_cfg(fake.url)
-    cfg_a["gateway"]["allowed_hosts"] = [TRUSTED_HOST]
-    cfg_a["gateway"]["webhook_allowed_hosts"] = [HOOK_EXACT_HOST,
-                                                 HOOK_WILDCARD_ENTRY]
-    cfg_b = _base_cfg(fake.url)
-    cfg_b["gateway"]["admin_token_env"] = ADMIN_TOKEN_ENV
-    _GW.update(fake=fake,
-               a=_start_gateway(cfg_a),
-               b=_start_gateway(cfg_b, {ADMIN_TOKEN_ENV: ADMIN_TOKEN}),
-               node=_start_node_agent())
+    _GW["fake"] = fake
+    try:
+        cfg_a = _base_cfg(fake.url)
+        cfg_a["gateway"]["allowed_hosts"] = [TRUSTED_HOST]
+        cfg_a["gateway"]["webhook_allowed_hosts"] = [HOOK_EXACT_HOST,
+                                                     HOOK_WILDCARD_ENTRY]
+        cfg_b = _base_cfg(fake.url)
+        cfg_b["gateway"]["admin_token_env"] = ADMIN_TOKEN_ENV
+        _GW["a"] = _start_gateway(cfg_a)
+        _GW["b"] = _start_gateway(cfg_b, {ADMIN_TOKEN_ENV: ADMIN_TOKEN})
+        _GW["node"] = _start_node_agent()
+    except Exception:
+        tearDownModule()
+        raise
 
 
 def tearDownModule():
@@ -192,7 +206,9 @@ def tearDownModule():
         if proc is not None and proc.stdout is not None:
             proc.stdout.close()
         shutil.rmtree(_GW.get(key, {}).get("tmp", ""), ignore_errors=True)
-    _GW["fake"].stop()
+    fake = _GW.get("fake")
+    if fake is not None:
+        fake.stop()
 
 
 class HostAllowlistTests(unittest.TestCase):
