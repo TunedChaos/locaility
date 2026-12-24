@@ -28,7 +28,7 @@ The Health card lists slots, queued (waiting for a slot, never dispatched), runn
 
 The Nodes card renders topology from the `host` and `nodes` keys of the WebSocket snapshot and `GET /admin/nodes` as uniform stacked cards (`.node-list` / `.node-item`) for the local host and each remote worker:
 
-- **Top row**: state pill (`ready` or `down`), node name, role badge (`host` or `worker`, plus `disabled` when `enabled` is false), URL, and a **Live feed** jump button.
+- **Top row**: state pill (`ready` or `down`), node name, role badge (`host` or `worker`), installed LocAIlity version badge (`vX.Y.Z`, highlighted in amber when a worker's version differs from the host), optional `disabled` pill when `enabled` is false, URL, and a **Live feed** jump button.
 - **Metrics row**: slot memory allowance in GiB, `in_flight`/`max_concurrency` active count, slot names, live verified hardware capability summary (GPUs/VRAM, CPUs, RAM, free disk), and loaded models (or `idle`).
 - **Metadata row**: non-secret badges (admin auth and discovery mode on the host; discovery source `static` or `discovered`, `transport`, `CA`, `signed` or `unsigned`, `pinned`, tags, and conditional routing or failure details on workers).
 - A **Discover** button in the header runs `POST /admin/nodes/discover` and reports added, overridden and failed probes.

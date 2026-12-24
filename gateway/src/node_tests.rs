@@ -102,3 +102,17 @@ fn parses_transport_security_flags() {
     let a = parse_args(["--max-skew-s=45"].into_iter().map(str::to_string)).unwrap();
     assert_eq!(a.max_skew_s, 45);
 }
+
+#[tokio::test]
+async fn health_handler_reports_version_and_node_id() {
+    let state = test_state(Arc::new(EventBus::new()), None, Some("worker-1"));
+    let resp = health(axum::extract::State(state)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 16)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["status"], json!("ok"));
+    assert_eq!(body["version"], json!(crate::kit::VERSION));
+    assert_eq!(body["node_id"], json!("worker-1"));
+}

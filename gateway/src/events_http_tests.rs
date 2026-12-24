@@ -489,10 +489,21 @@ async fn node_events_intake_reemits_with_fresh_seq() {
     let resp = node_events_intake(State(state.clone()), HeaderMap::new(), uri.clone(), body).await;
     assert_eq!(resp.status(), 200);
     assert!(state.node_health.is_node_down("w1"));
+    let body =
+        bytes_body(&json!({"node": "w1", "type": "node.ready", "detail": {"version": "0.9.5"}}));
+    let resp = node_events_intake(State(state.clone()), HeaderMap::new(), uri.clone(), body).await;
+    assert_eq!(resp.status(), 200);
+    assert!(!state.node_health.is_node_down("w1"));
+    let snap = state.node_health.snapshot(&[]);
+    let w1 = snap.iter().find(|e| e["name"] == "w1").unwrap();
+    assert_eq!(w1["version"], json!("0.9.5"));
+    // A legacy node.ready omitting version preserves the previously known version.
     let body = bytes_body(&json!({"node": "w1", "type": "node.ready"}));
     let resp = node_events_intake(State(state.clone()), HeaderMap::new(), uri, body).await;
     assert_eq!(resp.status(), 200);
-    assert!(!state.node_health.is_node_down("w1"));
+    let snap = state.node_health.snapshot(&[]);
+    let w1 = snap.iter().find(|e| e["name"] == "w1").unwrap();
+    assert_eq!(w1["version"], json!("0.9.5"));
 }
 
 #[tokio::test]

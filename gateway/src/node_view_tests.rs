@@ -213,6 +213,9 @@ fn build_nodes_payload_reports_host_and_workers() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert("w1".to_string());
+    state
+        .node_health
+        .record_probe_ok_with_version("w1", Some("0.9.4"));
     // w1 carries a signing key; w2 and w3 fall back to the token env, which
     // is set only for w3's var.
     let _key = crate::kit::test_env::EnvGuard::set("LOCAILITY_NODE_VIEW_KEY", "test-signing-key");
@@ -225,6 +228,7 @@ fn build_nodes_payload_reports_host_and_workers() {
     assert_eq!(host["name"], json!("local"));
     assert_eq!(host["role"], json!("host"));
     assert_eq!(host["state"], json!("healthy"));
+    assert_eq!(host["version"], json!(crate::kit::VERSION));
     assert_eq!(host["url"], json!("http://127.0.0.1:18770"));
     assert_eq!(host["slots"], json!(["host-a"]));
     assert_eq!(host["memory_gib"], json!(8.0));
@@ -252,10 +256,12 @@ fn build_nodes_payload_reports_host_and_workers() {
     assert_eq!(w1["ca_verified"], json!(false));
     // Health-monitor keys survive the enrichment.
     assert_eq!(w1["state"], json!("healthy"));
+    assert_eq!(w1["version"], json!("0.9.4"));
     assert!(w1["url"].is_string());
     assert!(w1.get("last_checked_at").is_some());
 
     let w2 = entries.iter().find(|e| e["name"] == "w2").unwrap();
+    assert_eq!(w2["version"], Value::Null);
     assert_eq!(w2["role"], json!("worker"));
     assert_eq!(w2["source"], json!("static"));
     assert_eq!(w2["transport"], json!("https"));

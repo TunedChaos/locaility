@@ -376,3 +376,68 @@ async fn acquire_prefers_healthy_sibling_over_down_node() {
     let (dispatch, _guard) = sched.acquire("m", None).await.unwrap();
     assert_eq!(dispatch.slot_name, "slot2");
 }
+
+#[test]
+fn snapshot_tracks_version_and_preserves_across_failures() {
+    let health = NodeHealth::new();
+    health.ensure_node("worker-a", "http://192.0.2.11:8080");
+    assert_eq!(health.snapshot(&[])[0]["version"], Value::Null);
+
+    assert!(!health.record_probe_ok_with_version("worker-a", Some(" 0.9.5 ")));
+    assert_eq!(health.snapshot(&[])[0]["version"], json!("0.9.5"));
+
+    // Failures keep the last known version visible for diagnostics.
+    assert!(health.record_probe_failure("worker-a", "timeout", 1));
+    assert_eq!(health.snapshot(&[])[0]["version"], json!("0.9.5"));
+
+    // Legacy readiness events without version preserve the probed version.
+    assert!(health.record_event_ok("worker-a", None));
+    assert_eq!(health.snapshot(&[])[0]["version"], json!("0.9.5"));
+
+    // Readiness events carrying a valid version update immediately.
+    assert!(!health.record_event_ok("worker-a", Some("0.9.6")));
+    assert_eq!(health.snapshot(&[])[0]["version"], json!("0.9.6"));
+
+    // Control characters and overly long values are rejected.
+    assert_eq!(sanitize_version(Some("0.9.5\n")), None);
+    assert_eq!(sanitize_version(Some(&"a".repeat(65))), None);
+    assert_eq!(sanitize_version(Some("   ")), None);
+
+    // A full /health probe omitting version clears a rolled-back worker's stale version.
+    assert!(!health.record_probe_ok_with_version("worker-a", None));
+    assert_eq!(health.snapshot(&[])[0]["version"], Value::Null);
+}
+
+#[tokio::test]
+async fn probe_once_extracts_optional_version_from_worker_health() {
+    use axum::{routing::get, Json, Router};
+
+    let app_with_ver = Router::new().route(
+        "/health",
+        get(|| async { Json(json!({"status": "ok", "version": "0.9.5", "node_id": "w1"})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app_with_ver).await;
+    });
+    let mut node = node_cfg(&format!("http://{addr}"));
+    node.node_id = Some("w1".to_string());
+    let ver = probe_once("w1", &node, 3.0).await.unwrap();
+    assert_eq!(ver.as_deref(), Some("0.9.5"));
+    srv.abort();
+
+    let app_legacy = Router::new().route(
+        "/health",
+        get(|| async { Json(json!({"status": "ok", "slots": 1})) }),
+    );
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let srv2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app_legacy).await;
+    });
+    let legacy_node = node_cfg(&format!("http://{addr2}"));
+    let ver2 = probe_once("legacy", &legacy_node, 3.0).await.unwrap();
+    assert_eq!(ver2, None);
+    srv2.abort();
+}

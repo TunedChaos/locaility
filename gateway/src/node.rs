@@ -571,7 +571,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     events.emit_fields(
         NODE_READY,
         EventFields::new().node(node_id),
-        json!({"host": args.host, "port": args.port}),
+        json!({"host": args.host, "port": args.port, "version": crate::kit::VERSION}),
     );
     // Graceful shutdown (issue #34): announce draining, give the event pusher
     // a short flush window, then let the server drain open connections. Carry

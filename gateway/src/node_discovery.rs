@@ -258,8 +258,11 @@ pub async fn probe_seeds(state: &AppState) -> Vec<SeedProbe> {
         };
         state.node_health.ensure_node(&name, &node.url);
         match node_health::probe_once(&name, &node, timeout_s).await {
-            Ok(()) => {
-                if state.node_health.record_probe_ok(&name) {
+            Ok(version) => {
+                if state
+                    .node_health
+                    .record_probe_ok_with_version(&name, version.as_deref())
+                {
                     state.scheduler.mark_node_up(&name);
                 }
                 // Issue #60: probe live /hardware on join so the coordinator

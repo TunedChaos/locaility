@@ -142,6 +142,7 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         "name": "local",
         "role": "host",
         "state": "healthy",
+        "version": crate::kit::VERSION,
         "url": format!("http://{host_shown}:{port}"),
         "slots": host_slots,
         "gpu_slots": host_gpu_slots,
