@@ -1,5 +1,3 @@
-# Architecture and Hybrid Workflow
-
 How a LocAIlity session works: local models do the bulk, the cloud model adds only judgment local models cannot reliably provide, and every layer is built to keep the machine responsive.
 
 ## The local-first loop
@@ -49,7 +47,7 @@ At any level, the cloud model can send failures back to the local model as a con
 
 ## Heavy jobs and resources
 
-Compiles, test suites, container builds, and GPU jobs can compete with loaded models for RAM, VRAM, CPU, and disk I/O. Run them through `llm-use run -- <cmd> --errors-only` so models unload, the job runs niced with capped threads, and output lands in a log file instead of agent context. Resource reserves for the rest of the machine are set with `locaility install --resources PRESET`; see [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]].
+Compiles, test suites, container builds, and GPU jobs can compete with loaded models for RAM, VRAM, CPU, and disk I/O. Run them through `llm-use run --errors-only -- <cmd>` so models unload, the job runs niced with capped threads, and output lands in a log file instead of agent context. Resource reserves for the rest of the machine are set with `locaility install --resources PRESET`; see [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]].
 
 ## Canonical references
 

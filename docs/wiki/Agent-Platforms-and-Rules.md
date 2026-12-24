@@ -1,5 +1,3 @@
-# Agent Platforms and Rules
-
 One ruleset, many rule files. LocAIlity keeps the source of truth in
 [`rules/local-first.md`](https://github.com/flyingmongoose/locaility/blob/main/rules/local-first.md)
 and renders a copy into the global rules file that each agent platform
@@ -116,4 +114,4 @@ Rules alone are advisory. LocAIlity ships a deterministic, sub-millisecond Rust 
 - [`docs/rules-guide.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md): the full on-demand reference for the send-back loop, routing steps, review packets, task holds, and the stdio MCP server.
 - [[CLI and MCP Reference|CLI-and-MCP-Reference]] for every flag and tool name in one place.
 - [[Getting Started|Getting-Started]] for first install and detection.
-- [[Dashboard, ROI and Energy|Dashboard-ROI-and-Energy]] for proving the ratio moved.
+- [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]] for proving the ratio moved.

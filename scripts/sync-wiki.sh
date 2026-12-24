@@ -94,14 +94,20 @@ validate_source() {
 validate_sidebar() {
   local sidebar="$SRC_DIR/_Sidebar.md"
   [ -f "$sidebar" ] || return 0
-  local f page re
+  local f page re repo_re wiki_re
+  repo_re="$(re_escape "$REPO")"
   for f in "$SRC_DIR"/*.md; do
     [ -f "$f" ] || continue
     page="${f##*/}"
     case "$page" in _*|_Sidebar.md) continue ;; esac
     page="${page%.md}"
     re="$(re_escape "$page")"
-    if ! grep -qE "\[\[[^]]*\|$re\]\]|\[\[$re\]\]|\($re(\.md)?\)" "$sidebar"; then
+    if [ "$page" = "Home" ]; then
+      wiki_re="https://github\.com/${repo_re}/wiki(/Home)?([)#?\`\"' ]|$)"
+    else
+      wiki_re="https://github\.com/${repo_re}/wiki/${re}([)#?\`\"' ]|$)"
+    fi
+    if ! grep -qE "\[\[[^]]*\|$re\]\]|\[\[$re\]\]|\($re(\.md)?\)|${wiki_re}" "$sidebar"; then
       err "page $page.md is not referenced in _Sidebar.md"
     fi
   done
@@ -109,9 +115,124 @@ validate_sidebar() {
 
 strip_code_fences() {
   awk '
-    /^```/ { in_fence = !in_fence; next }
+    /^[[:space:]]*```/ { in_fence = !in_fence; next }
     !in_fence { print }
   ' "$1"
+}
+
+emit_table_errors() {
+  awk -v repo="$REPO" '
+    function trim(s) {
+      sub(/^[ \t]+/, "", s)
+      sub(/[ \t]+$/, "", s)
+      return s
+    }
+    function ncols(line,  t, i, c, n, esc) {
+      t = trim(line)
+      if (substr(t, 1, 1) == "|") t = substr(t, 2)
+      if (substr(t, length(t), 1) == "|") t = substr(t, 1, length(t) - 1)
+      n = 0
+      esc = 0
+      for (i = 1; i <= length(t); i++) {
+        c = substr(t, i, 1)
+        if (esc) { esc = 0; continue }
+        if (c == "\\") { esc = 1; continue }
+        if (c == "|") n++
+      }
+      return n + 1
+    }
+    function is_delim(line,  t) {
+      t = trim(line)
+      if (substr(t, 1, 1) == "|") t = substr(t, 2)
+      if (substr(t, length(t), 1) == "|") t = substr(t, 1, length(t) - 1)
+      return (t ~ /^[ \t]*:?-+:?([ \t]*\|[ \t]*:?-+:?)*$/)
+    }
+    function report_piped(line, lineno,  pos, rest, s, close_at, body, p, i, lab, slug) {
+      pos = 1
+      while (1) {
+        rest = substr(line, pos)
+        s = index(rest, "[[")
+        if (s == 0) break
+        rest = substr(rest, s + 2)
+        close_at = index(rest, "]]")
+        if (close_at == 0) break
+        body = substr(rest, 1, close_at - 1)
+        p = 0
+        for (i = 1; i <= length(body); i++) {
+          if (substr(body, i, 1) == "|" && (i == 1 || substr(body, i - 1, 1) != "\\")) {
+            p = i
+          }
+        }
+        if (p > 0) {
+          lab = trim(substr(body, 1, p - 1))
+          slug = trim(substr(body, p + 1))
+          sub(/#.*/, "", slug)
+          sub(/\?.*/, "", slug)
+          sub(/\.md$/, "", slug)
+          if (lab == "") lab = slug
+          printf "line %d: piped wiki link [[%s]] inside a Markdown table breaks GFM rendering; use [%s](https://github.com/%s/wiki/%s) instead\n", lineno, body, lab, repo, slug
+        }
+        pos = pos + s + 1 + close_at + 1
+      }
+    }
+    BEGIN { infence = 0; state = 0; cand = ""; cand_nr = 0; hdr = 0 }
+    { sub(/\r$/, "") }
+    /^[[:space:]]*```/ { infence = !infence; state = 0; cand = ""; cand_nr = 0; hdr = 0; next }
+    infence { next }
+    {
+      if ($0 ~ /^[ \t]*\|/) {
+        if (state == 0) {
+          cand = $0
+          cand_nr = NR
+          state = 1
+          next
+        }
+        if (state == 1) {
+          if (is_delim($0)) {
+            hdr = ncols(cand)
+            state = 2
+            report_piped(cand, cand_nr)
+            if (ncols($0) != hdr) {
+              printf "line %d: table delimiter row has %d columns but the header row has %d\n", NR, ncols($0), hdr
+            }
+            next
+          }
+          cand = $0
+          cand_nr = NR
+          next
+        }
+        if (state == 2) {
+          report_piped($0, NR)
+          n = ncols($0)
+          if (n != hdr) {
+            printf "line %d: table row has %d columns but the header row has %d\n", NR, n, hdr
+          }
+          next
+        }
+      }
+      state = 0
+      cand = ""
+      cand_nr = 0
+      hdr = 0
+    }
+  ' "$1"
+}
+
+validate_tables() {
+  local f rel out msg
+  for f in "$SRC_DIR"/*.md; do
+    [ -f "$f" ] || continue
+    rel="${f#"$SRC_DIR"/}"
+    out="$(emit_table_errors "$f")"
+    if [ -n "$out" ]; then
+      while IFS= read -r msg; do
+        [ -n "$msg" ] || continue
+        err "$rel: $msg"
+      done <<EOF
+$out
+EOF
+    fi
+  done
 }
 
 validate_links() {
@@ -130,6 +251,62 @@ validate_links() {
       file="$SRC_DIR/$target.md"
       [ -f "$file" ] || err "$rel: broken wiki link $link (expected $target.md)"
     done < <(strip_code_fences "$f" | grep -oE '\[\[[^]]+\]\]' || true)
+
+    # Reject relative Markdown links outside inline code spans: bare relative
+    # targets break on /wiki without a trailing slash and in docs/wiki/ views.
+    while IFS= read -r link; do
+      [ -n "$link" ] || continue
+      case "$link" in
+        http://*|https://*|mailto:*|\#*|/*) : ;;
+        *)
+          err "$rel: relative Markdown link '$link' breaks on /wiki without a trailing slash; use a full https://github.com/${REPO}/wiki/<Slug> URL or [[Label|Slug]] outside tables"
+          ;;
+      esac
+    done < <(
+      strip_code_fences "$f" \
+        | sed 's/`[^`]*`/CODE/g' \
+        | grep -oE '\[[^]]+\]\([^)]+\)' \
+        | sed -E 's/^\[[^]]*\]\(//; s/\)$//; s/[[:space:]]+$//; s/^<//; s/>$//' \
+        || true
+    )
+  done
+}
+
+validate_wiki_urls() {
+  local repo_re f rel url slug target
+  repo_re="$(re_escape "$REPO")"
+  for f in "$SRC_DIR"/*.md; do
+    [ -f "$f" ] || continue
+    rel="${f#"$SRC_DIR"/}"
+    while IFS= read -r url; do
+      [ -n "$url" ] || continue
+      url="${url%%[.,;:)]}"
+      case "$url" in
+        */_new|*/_new/*|*/_new\?*|"https://github.com/${REPO}/wiki/_new"*)
+          err "$rel: wiki URL points at the new-page form: $url"
+          continue
+          ;;
+      esac
+      slug="${url#https://github.com/${REPO}/wiki}"
+      slug="${slug%%\#*}"
+      slug="${slug%%\?*}"
+      slug="${slug#/}"
+      slug="${slug%/}"
+      case "$slug" in
+        ""|Home) target="$SRC_DIR/Home.md"; slug="Home" ;;
+        _*|*/_*)
+          err "$rel: wiki URL points at an internal wiki route: $url"
+          continue
+          ;;
+        *) target="$SRC_DIR/$slug.md" ;;
+      esac
+      [ -f "$target" ] || err "$rel: broken wiki URL $url (expected $slug.md)"
+    done < <(
+      strip_code_fences "$f" \
+        | sed 's/`[^`]*`/CODE/g' \
+        | grep -oE "https://github\.com/${repo_re}/wiki(/[^)\`\"' >]*)?" \
+        || true
+    )
   done
 }
 
@@ -149,8 +326,41 @@ validate_repo_links() {
       path="${path%%\?*}"
       path="${path%%[.,;:]}"
       [ -n "$path" ] || { err "$rel: repo link without a path: $link"; continue; }
-      [ -e "$REPO_ROOT/$path" ] || err "$rel: broken repo link to $path"
+      case "$link" in
+        */blob/main/*)
+          if [ ! -e "$REPO_ROOT/$path" ]; then
+            err "$rel: broken repo link to $path"
+          elif [ -d "$REPO_ROOT/$path" ]; then
+            err "$rel: repo link uses blob/main for directory $path; use tree/main/$path"
+          elif [ ! -f "$REPO_ROOT/$path" ]; then
+            err "$rel: repo link target is not a regular file: $path"
+          fi
+          ;;
+        */tree/main/*)
+          if [ ! -e "$REPO_ROOT/$path" ]; then
+            err "$rel: broken repo link to $path"
+          elif [ -f "$REPO_ROOT/$path" ]; then
+            err "$rel: repo link uses tree/main for file $path; use blob/main/$path"
+          elif [ ! -d "$REPO_ROOT/$path" ]; then
+            err "$rel: repo link target is not a directory: $path"
+          fi
+          ;;
+      esac
     done < <(strip_code_fences "$f" | grep -oE "https://github\.com/${repo_re}/(blob|tree)/main/[^)>\`\"' ]+" || true)
+  done
+}
+
+validate_headings() {
+  local f rel page first
+  for f in "$SRC_DIR"/*.md; do
+    [ -f "$f" ] || continue
+    rel="${f#"$SRC_DIR"/}"
+    page="${rel%.md}"
+    case "$page" in Home|_*) continue ;; esac
+    first="$(sed -e 's/\r$//' "$f" | awk 'NF { print; exit }')"
+    case "$first" in
+      '# '*) err "$rel: redundant leading H1 heading (GitHub Wiki renders the page title above the body): $first" ;;
+    esac
   done
 }
 
@@ -170,8 +380,11 @@ validate_all() {
   info "validating $SRC_DIR (mode: $MODE)"
   validate_source || true
   validate_sidebar
+  validate_tables
   validate_links
+  validate_wiki_urls
   validate_repo_links
+  validate_headings
   validate_dashes
   if [ "$ERRORS" -gt 0 ]; then
     die "validation failed with $ERRORS error(s); nothing was pushed"

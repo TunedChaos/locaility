@@ -1,16 +1,14 @@
-# Troubleshooting and FAQ
-
 When something misbehaves, do not guess. Run the deterministic checks first, read the exact error code, then apply the matching fix below.
 
 ## First diagnostic commands
 
 | Command | What it tells you |
 | --- | --- |
-| `locaility doctor` | Eight deterministic checks: version sync, runtime binary, GPUs, PATH links, download lock, SQLite WAL, rule drift, gateway health. |
+| `locaility doctor` | Deterministic health checks: 8 baseline checks (version sync, runtime binary, GPUs, PATH links, download lock, SQLite WAL, rule drift, gateway health) plus conditional `rules_audit` and `hardware_drift` checks. |
 | `llm-use status` | Slots, loaded models, and the gateway URL agents should point at. |
 | `llm-use top` | Live slot, queue, and load view. |
 | `locaility rules check` | Whether every rule file is current. A non-zero exit lists the files to update. |
-| `bin/locaility --version` | Repository version versus installed version. |
+| `locaility --version` | Installed version (or `bin/locaility --version` in a checkout to compare repository versus installed version). |
 | `llm-ask usage --days 7` | How much work stayed local over the last week. |
 
 Run `locaility doctor` before changing anything. It is the fastest triage path.
@@ -26,11 +24,12 @@ The config and the usage database live in the state directory:
 Inside it:
 
 - `config.json`, the static settings the gateway reads (ports, `slots`, `models`, `gateway`, `resources`, `nodes`). The Rust gateway also accepts TOML.
-- `locaility.db`, the SQLite usage database in WAL mode: `usage`, `models`, `model_capabilities`, `downloads`, `task_holds`, and `task_queue` tables. The active request queue is memory only and never touches disk.
+- `locaility.db`, the SQLite usage database in WAL mode: `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `keeps`, `monitor_samples`, and `monitor_events` tables (counts and metadata only; never prompt or response text).
+- `queue.db`, the private (`0600`) SQLite WAL queue store for crash-durable Upcoming queued prompts and non-retryable cancellation (optional Valkey backend, or memory-only with `queue_store.persist_queued_prompts: false`).
 - `server.log` and `logs/last-run.log` (combined output captured by `llm-use run`).
 - `app-identity-cache.json`, the app-aware reservation cache, capped at 512 entries.
 
-Deleting the state directory starts over. To remove only the agent rules and keep the config, run `bin/locaility rules remove --all`.
+Deleting the state directory starts over. To remove only the agent rules and keep the config, run `locaility rules remove --all`.
 
 ## Common problems
 
@@ -57,7 +56,7 @@ Deleting the state directory starts over. To remove only the agent rules and kee
 
 - `429 queue_full`: that model already holds `gateway.max_queue` (default 64) waiting requests. The response includes `Retry-After`.
 - `503 queue_timeout`: the request waited longer than `gateway.queue_timeout_s` (default 600).
-- `413 model_too_large`: the model's `memory_gib` fits no slot. Run `bin/locaility plan` for a wider layout.
+- `413 model_too_large`: the model's `memory_gib` fits no slot. Run `locaility plan` for a wider layout.
 - `502 backend_error`: the backend failed to load or was unreachable; the slot moves to error then empty, and the next request retries.
 - A swap happens only when the current model has no queued or in-flight work. This is deliberate: it stops two busy models from thrashing a slot.
 - A slot claimed by a task is never handed to another task. Inspect holds with `GET /admin/queue`, release one with `llm-use release TASK`, or clear them all with bare `llm-use down`.
@@ -88,9 +87,9 @@ See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/
 
 **Can I use several agents at once?** Yes, that is the point. All agents point at one OpenAI-compatible base URL. The gateway keeps loaded models inside the slot budget, queues per model in FIFO order, caps concurrency per slot, swaps only when a slot is idle, and attributes usage via `X-LOCAILITY-Agent`. See [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md).
 
-**How do I update?** `bin/locaility update`, which backs up the config and every rule file it changes and keeps the saved layout and iteration level. `bin/locaility update-check` runs once per day and never downloads models.
+**How do I update?** `locaility update`, which backs up the config and every rule file it changes and keeps the saved layout and iteration level. `locaility update-check` runs once per day and never downloads models.
 
-**How do I uninstall?** Remove the rules with `bin/locaility rules remove --all` (it strips only the marked block from each file), then delete the state directory. See the Undo section of [INSTALL.md](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md).
+**How do I uninstall?** Remove the rules with `locaility rules remove --all` (it strips only the marked block from each file), then delete the state directory. See the Undo section of [INSTALL.md](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md).
 
 **Where do I see the money saved?** Open the `/dashboard` page the gateway serves for health, slots, queue, and usage ROI. More in [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]].
 
