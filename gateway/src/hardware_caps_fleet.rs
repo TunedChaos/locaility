@@ -47,10 +47,15 @@ pub(crate) fn fits_model_live(
 ) -> bool {
     let spec = cfg.models.get(model);
     let mem = cfg.model_mem(model);
-    let reserves = cfg.reserves();
-    let eff = effective_slot_mem(caps, &reserves, &st.slots, slot);
-    eff >= mem
-        && !caps.is_blocked_for(&slot.node, &slot.device, mem)
+    let bypass_mem = spec.is_some_and(|m| m.bypasses_mem_cap(&cfg.runtime));
+    let mem_ok = if bypass_mem {
+        true
+    } else {
+        let reserves = cfg.reserves();
+        let eff = effective_slot_mem(caps, &reserves, &st.slots, slot);
+        eff >= mem && !caps.is_blocked_for(&slot.node, &slot.device, mem)
+    };
+    mem_ok
         && spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &slot.device))
         && crate::scheduler::allowed_by_pin(cfg, slot, spec)
 }

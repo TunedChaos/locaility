@@ -133,7 +133,7 @@ fn app_note_for(picked_mem: f64, app_budget: Option<f64>, app_note: Option<&str>
 }
 
 fn slot_fits_model(cfg: &Config, s: &SlotSnapshot, spec: &ModelSpec) -> bool {
-    s.memory_gib >= spec.memory_gib
+    (spec.bypasses_mem_cap(&cfg.runtime) || s.memory_gib >= spec.memory_gib)
         && crate::sched_nodes::pin_matches_slot(
             cfg,
             &s.name,
@@ -213,7 +213,7 @@ pub fn select_model(
             if has_slots {
                 effective_slots.iter().any(|s| slot_fits_model(cfg, s, m))
             } else {
-                m.memory_gib <= max_slot_mem
+                m.bypasses_mem_cap(&cfg.runtime) || m.memory_gib <= max_slot_mem
             }
         })
         .collect();
@@ -227,7 +227,7 @@ pub fn select_model(
             let within: Vec<(&String, &ModelSpec)> = fitting
                 .iter()
                 .copied()
-                .filter(|(_, m)| m.memory_gib <= b)
+                .filter(|(_, m)| m.bypasses_mem_cap(&cfg.runtime) || m.memory_gib <= b)
                 .collect();
             if within.is_empty() {
                 fitting
@@ -271,6 +271,22 @@ pub fn select_model(
             }
         }
         None => pool,
+    };
+
+    // Exclude disk-offload models from automatic `llm-use pick` unless no
+    // RAM/VRAM-resident model qualifies, so slow mmap streaming does not
+    // hijack interactive turns.
+    let pool: Vec<(&String, &ModelSpec)> = {
+        let resident: Vec<(&String, &ModelSpec)> = pool
+            .iter()
+            .copied()
+            .filter(|(_, m)| !m.allow_disk_offload)
+            .collect();
+        if resident.is_empty() {
+            pool
+        } else {
+            resident
+        }
     };
 
     let (mut target_tier, keywords) = match req.task.as_deref() {

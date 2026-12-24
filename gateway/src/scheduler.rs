@@ -244,30 +244,33 @@ impl Scheduler {
             let mut fits_elsewhere = false;
             let mut down_fit_nodes: Vec<String> = Vec::new();
             let mut blocked_cap: Option<crate::resources::HardwareCapacityError> = None;
+            let bypass_mem = spec.is_some_and(|m| m.bypasses_mem_cap(&cfg.runtime));
             for slot in &st.slots {
                 let device_ok =
                     spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &slot.device));
                 if !(device_ok && allowed_by_pin(&cfg, slot, spec)) {
                     continue;
                 }
-                let eff_mem = crate::hardware_caps::effective_slot_mem(
-                    &self.inner.node_caps,
-                    &reserves,
-                    &st.slots,
-                    slot,
-                );
-                if eff_mem < mem {
-                    continue;
-                }
-                if let Some(cap_err) =
-                    self.inner
-                        .node_caps
-                        .capacity_block_error(&slot.node, &slot.device, mem)
-                {
-                    if blocked_cap.is_none() {
-                        blocked_cap = Some(cap_err);
+                if !bypass_mem {
+                    let eff_mem = crate::hardware_caps::effective_slot_mem(
+                        &self.inner.node_caps,
+                        &reserves,
+                        &st.slots,
+                        slot,
+                    );
+                    if eff_mem < mem {
+                        continue;
                     }
-                    continue;
+                    if let Some(cap_err) =
+                        self.inner
+                            .node_caps
+                            .capacity_block_error(&slot.node, &slot.device, mem)
+                    {
+                        if blocked_cap.is_none() {
+                            blocked_cap = Some(cap_err);
+                        }
+                        continue;
+                    }
                 }
                 any_fit = true;
                 if placeable(&st, slot, exclude) {

@@ -56,6 +56,9 @@ pub fn hf_hub_dir() -> PathBuf {
 }
 
 pub fn is_downloaded(model: &ModelSpec) -> bool {
+    if model.has_external_url() {
+        return true;
+    }
     let Some(src) = model.source.as_deref() else {
         return false;
     };
@@ -111,6 +114,10 @@ const CPU_STRIP_INI_KEYS: &[&str] = &[
     "split-mode",
 ];
 
+/// INI keys stripped when `allow_disk_offload = true` so llama.cpp keeps
+/// memory-mapped streaming enabled instead of pinning the full model in RAM.
+const DISK_OFFLOAD_STRIP_INI_KEYS: &[&str] = &["no-mmap", "mlock"];
+
 /// The INI block for one model in a models preset (shared by the full preset
 /// and the per-slot CPU preset, issue #27).
 fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
@@ -130,11 +137,25 @@ fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
     if let Some(ctx) = m.context {
         lines.push(format!("ctx-size = {ctx}"));
     }
+    let mut has_mmap = false;
     for (k, v) in &m.preset {
         if cpu_only && CPU_STRIP_INI_KEYS.contains(&k.as_str()) {
             continue;
         }
+        if m.allow_disk_offload && DISK_OFFLOAD_STRIP_INI_KEYS.contains(&k.as_str()) {
+            continue;
+        }
+        if k == "mmap" {
+            has_mmap = true;
+            if m.allow_disk_offload {
+                lines.push("mmap = true".to_string());
+                continue;
+            }
+        }
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
+    }
+    if m.allow_disk_offload && !has_mmap {
+        lines.push("mmap = true".to_string());
     }
     lines
 }
@@ -170,6 +191,9 @@ pub fn render_models_ini(cfg: &Config) -> String {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
     for (name, m) in &cfg.models {
+        if m.has_external_url() {
+            continue;
+        }
         lines.extend(model_ini_section(name, m, false));
     }
     lines.push(String::new());
@@ -185,6 +209,9 @@ pub fn render_slot_models_ini(cfg: &Config, model_name: &str) -> String {
     let Some(m) = cfg.models.get(model_name) else {
         return String::new();
     };
+    if m.has_external_url() {
+        return String::new();
+    }
     let mut lines = vec![
         "version = 1".to_string(),
         String::new(),

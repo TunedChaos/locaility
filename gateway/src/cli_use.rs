@@ -123,6 +123,8 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             for (name, m) in &cfg.models {
                 let state = if let Some(s) = loaded.get(name) {
                     format!("loaded in {s}")
+                } else if m.has_external_url() {
+                    "external".to_string()
                 } else if runtime::is_downloaded(m) {
                     "downloaded".to_string()
                 } else {

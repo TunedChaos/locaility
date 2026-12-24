@@ -181,9 +181,19 @@ pub struct ModelSpec {
     /// Model repo id or local GGUF/model path.
     #[serde(default)]
     pub source: Option<String>,
-    /// Backend base URL for the "static" runtime.
+    /// Backend base URL for the "static" runtime or per-model external
+    /// OpenAI-compatible server passthrough under native runtimes (for example
+    /// Ollama, LM Studio, KTransformers, or an AirLLM HTTP wrapper).
     #[serde(default)]
     pub url: Option<String>,
+    /// Allow non-loopback plaintext http:// when routing this model via `url`
+    /// under a native runtime (loopback http and https are always allowed).
+    #[serde(default)]
+    pub allow_plaintext: bool,
+    /// Opt this model into disk-backed streaming (for example llama.cpp mmap
+    /// from NVMe SSD), bypassing strict RAM/VRAM slot-fit ceilings.
+    #[serde(default)]
+    pub allow_disk_offload: bool,
     /// Backend-reported model name; replaces "model" in the forwarded body.
     #[serde(default)]
     pub api_model: Option<String>,
@@ -248,6 +258,8 @@ impl Default for ModelSpec {
         Self {
             source: None,
             url: None,
+            allow_plaintext: false,
+            allow_disk_offload: false,
             api_model: None,
             memory_gib: 0.0,
             size_gib: None,
@@ -272,6 +284,27 @@ impl Default for ModelSpec {
             replica_policy: default_replica_policy(),
             raw: Value::Null,
         }
+    }
+}
+
+impl ModelSpec {
+    /// Trimmed external OpenAI-compatible base URL when configured.
+    pub fn external_url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+    }
+
+    /// True when this model routes to an externally managed OpenAI-compatible
+    /// server instead of spawning or managing a local slot process.
+    pub fn has_external_url(&self) -> bool {
+        self.external_url().is_some()
+    }
+
+    /// True when strict slot RAM/VRAM capacity gates are bypassed for this
+    /// model (either explicitly opted into disk-backed `mmap` streaming via
+    /// `allow_disk_offload`, or routed to an external OpenAI server via `url`
+    /// under a non-`static` native runtime).
+    pub fn bypasses_mem_cap(&self, runtime: &str) -> bool {
+        self.allow_disk_offload || (runtime != "static" && self.has_external_url())
     }
 }
 
