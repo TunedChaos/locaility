@@ -25,9 +25,11 @@ locaility install --dry-run  # show every change, write nothing
 locaility install            # layout, config, script links, rule files
 locaility install --layout ID --resources shared --iteration-level 2
 locaility update             # refresh; reuses the saved rules choices
+locaility update --self [--version X.Y.Z]  # download verified release binary, swap atomically, and refresh links
 locaility update-check       # is the installed copy behind the clone?
+locaility completions bash|zsh|fish|powershell  # emit shell completion script for all 7 entry points
 locaility rules check        # are the managed rule blocks current?
-locaility rules audit        # read-only rule hygiene check (size, truncation, duplicates, backups)
+locaility rules audit [--prune-backups [--dry-run]]  # rule hygiene check and legacy inline backup cleanup
 locaility rules install      # render and write rules into each platform file (--worker-platform, --exclude-platform)
 locaility rules remove       # strip the managed blocks back out
 locaility hook <event>       # native Rust lifecycle hook handler (session-start|pre-invocation|pre-tool-use|post-tool-use|stop)

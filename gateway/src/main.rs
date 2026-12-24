@@ -14,6 +14,7 @@ mod app_guard_tests;
 mod app_identity;
 mod bench;
 mod cli_ask;
+mod cli_completions;
 mod cli_install;
 pub(crate) mod cli_install_win;
 mod cli_kit;
@@ -21,6 +22,7 @@ mod cli_plan;
 mod cli_review;
 mod cli_rules;
 mod cli_run;
+mod cli_self_update;
 mod cli_top;
 mod cli_usage;
 mod cli_use;
@@ -355,7 +357,7 @@ fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
         Some(
             "detect" | "plan" | "rules" | "hook" | "hooks" | "install" | "update" | "version"
             | "--version" | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
-            | "review-packet" | "monitor" | "energy" | "release-notes",
+            | "review-packet" | "monitor" | "energy" | "completions" | "release-notes",
         ) => ("kit", false),
         Some("node") => ("node", true),
         Some("find") => ("find", true),

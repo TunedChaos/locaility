@@ -13,6 +13,10 @@ use crate::cli_kit::{
 };
 use crate::rules;
 
+pub(crate) fn rule_backup_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("backups").join("rules")
+}
+
 pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
     let Some(action) = argv.first().map(String::as_str) else {
         eprintln!("locaility rules: expected list | check | audit | install | remove");
@@ -249,6 +253,7 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
             }
         }
         "install" => {
+            let backup_dir = rule_backup_dir(state_dir);
             write_rules_list_with_roles(
                 &selected,
                 &text,
@@ -257,6 +262,7 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
                 &cfg,
                 &worker_platforms,
                 &exclude_platforms,
+                Some(&backup_dir),
             );
             if dry_run {
                 println!("(dry run: nothing was written)");
@@ -264,6 +270,7 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
             0
         }
         "remove" => {
+            let backup_dir = rule_backup_dir(state_dir);
             for p in &selected {
                 let Some((target, _)) = rule_target(p, project.as_deref()) else {
                     continue;
@@ -271,7 +278,7 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
                 if !target.exists() {
                     continue;
                 }
-                match rules::remove_target(&target, dry_run) {
+                match rules::remove_target_with_backup_dir(&target, dry_run, Some(&backup_dir)) {
                     Ok(res) => {
                         let verb = if dry_run && res.action != "unchanged" {
                             format!("would {}", res.action)
@@ -295,6 +302,7 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_rules_list_with_roles(
     plats: &[PlatformEntry],
     text: &str,
@@ -303,6 +311,7 @@ pub(crate) fn write_rules_list_with_roles(
     cfg: &Value,
     cli_workers: &[String],
     cli_excludes: &[String],
+    backup_dir: Option<&Path>,
 ) {
     for p in plats {
         let Some((target, fmt)) = rule_target(p, project) else {
@@ -323,7 +332,7 @@ pub(crate) fn write_rules_list_with_roles(
             );
             continue;
         };
-        match rules::write_target(&target, rendered, &fmt, dry_run) {
+        match rules::write_target_with_backup_dir(&target, rendered, &fmt, dry_run, backup_dir) {
             Ok(res) => {
                 let verb = if dry_run && res.action != "unchanged" {
                     format!("would {}", res.action)

@@ -213,6 +213,16 @@ pub fn write_target(
     fmt: &str,
     dry_run: bool,
 ) -> Result<TargetResult, String> {
+    write_target_with_backup_dir(path, rules_text, fmt, dry_run, None)
+}
+
+pub fn write_target_with_backup_dir(
+    path: &Path,
+    rules_text: &str,
+    fmt: &str,
+    dry_run: bool,
+    backup_dir: Option<&Path>,
+) -> Result<TargetResult, String> {
     let real = real_target_path(path);
     let existing = if real.is_file() {
         Some(
@@ -245,7 +255,10 @@ pub fn write_target(
     }
     let mut backup = None;
     if existing.is_some() {
-        let bak = kit::backup_file(&real, None, &clock::utc_compact_stamp())?;
+        let bak = kit::backup_file(&real, backup_dir, &clock::utc_compact_stamp())?;
+        if let Some(dir) = backup_dir {
+            let _ = kit::prune_backup_dir(dir, &real, kit::RULE_BACKUP_KEEP);
+        }
         backup = Some(bak.display().to_string());
     }
     let mode_src = if existing.is_some() {
@@ -261,7 +274,11 @@ pub fn write_target(
     })
 }
 
-pub fn remove_target(path: &Path, dry_run: bool) -> Result<TargetResult, String> {
+pub fn remove_target_with_backup_dir(
+    path: &Path,
+    dry_run: bool,
+    backup_dir: Option<&Path>,
+) -> Result<TargetResult, String> {
     let real = real_target_path(path);
     if !real.is_file() {
         return Ok(TargetResult {
@@ -287,7 +304,10 @@ pub fn remove_target(path: &Path, dry_run: bool) -> Result<TargetResult, String>
             backup: None,
         });
     }
-    let bak = kit::backup_file(&real, None, &clock::utc_compact_stamp())?;
+    let bak = kit::backup_file(&real, backup_dir, &clock::utc_compact_stamp())?;
+    if let Some(dir) = backup_dir {
+        let _ = kit::prune_backup_dir(dir, &real, kit::RULE_BACKUP_KEEP);
+    }
     if new_content.trim().is_empty() {
         fs::remove_file(&real).map_err(|e| format!("cannot remove {}: {e}", real.display()))?;
     } else {
