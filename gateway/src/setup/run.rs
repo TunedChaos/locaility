@@ -240,6 +240,54 @@ fn configure_interactive(
                 mark_status(cfg, "harness_migrate", "configured")?;
             }
         }
+        "models_cleanup" => {
+            let answer = prompt_line(
+                "Enable unused-model pruning recommendations? (true/false, skip)",
+                "true",
+            );
+            if answer.trim().eq_ignore_ascii_case("skip") {
+                mark_status(cfg, "models_cleanup", "skipped")?;
+                println!("   skipped");
+                return Ok(());
+            }
+            match super::options::apply_option_setting(cfg, "prune_unused", &answer) {
+                Ok(v) => {
+                    mark_status(cfg, "models_cleanup", "configured")?;
+                    if !opts.dry_run {
+                        let _ = super::options::mark_option_seen(state_dir, cfg, "prune_unused");
+                    }
+                    println!("   set models_cleanup.prune_unused = {v}");
+                }
+                Err(e) => {
+                    mark_status(cfg, "models_cleanup", "skipped")?;
+                    println!("   {e}; skipped");
+                }
+            }
+        }
+        "energy_ups" => {
+            let answer = prompt_line(
+                "Enable UPS wall-power telemetry and on-battery model unload? (true/false, skip)",
+                "false",
+            );
+            if answer.trim().eq_ignore_ascii_case("skip") {
+                mark_status(cfg, "energy_ups", "skipped")?;
+                println!("   skipped");
+                return Ok(());
+            }
+            match super::options::apply_option_setting(cfg, "ups_enabled", &answer) {
+                Ok(v) => {
+                    mark_status(cfg, "energy_ups", "configured")?;
+                    if !opts.dry_run {
+                        let _ = super::options::mark_option_seen(state_dir, cfg, "ups_enabled");
+                    }
+                    println!("   set energy.ups.enabled = {v}");
+                }
+                Err(e) => {
+                    mark_status(cfg, "energy_ups", "skipped")?;
+                    println!("   {e}; skipped");
+                }
+            }
+        }
         _ => {}
     }
     Ok(())

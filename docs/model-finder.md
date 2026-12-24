@@ -11,11 +11,13 @@ llm-find caps                           # capability catalog and what covers eac
 llm-find need "transcribe meetings"     # resolve a workload, list Hugging Face candidates that fit
 llm-find need code --node worker-a      # rank candidates against a remote worker's slots and free disk
 llm-find need code --explain            # same, with score parts and memory estimates
+llm-find challengers --role code        # discover external challengers vs installed incumbents + bench history
 llm-find get org/repo --capability code # dry run: files, size, estimate, fitting slot, guards
 llm-find get org/repo --capability code --node worker-a  # remote dry run against worker-a
 llm-find get org/repo --capability code --download --agent NAME
 llm-find get org/repo --capability code --node worker-a --download  # only after user approval
 llm-find get org/repo --capability code --download --schedule   # queue for quiet hours
+llm-find prune [--days 30] [--min-requests 1] [--apply --yes]  # list or remove unused model entries
 llm-find pending                        # queued downloads
 llm-find run-pending                    # run the oldest queued download if inside quiet hours
 llm-find remove NAME [--yes]            # only entries llm-find added
@@ -78,9 +80,31 @@ When remote `locaility-node` workers are configured on the coordinator, pass `--
 - `llm-find get ... --node <name>` is always dry-run by default (`POST /admin/nodes/<name>/download/plan` -> worker `POST /models/plan`), writing zero files and reporting target node name, download size, memory estimate vs slot budget, free disk before/after, quiet-hours status, and blockers.
 - Agents must present all four figures (target node name, download size, memory estimate vs target worker slot budget, and remote worker free disk space) and obtain explicit user approval before running `--download` (or `--schedule` / `--now`). Only one download runs at a time per worker node.
 
+## External challenger discovery (`llm-find challengers`)
+
+`llm-find challengers` compares your installed role incumbents (and their recorded local `locaility bench` pass rates and throughput in `locaility.db`) against external model sources (Hugging Face, Ollama library metadata, and curated public coding/reasoning/triage/writing benchmark leaderboards, plus optional `LOCAILITY_BENCHMARK_FEED` JSON files):
+
+```sh
+llm-find challengers --role code                    # query all sources for fitting code challengers
+llm-find challengers --source leaderboard --json    # machine-readable report from leaderboard data
+llm-find challengers --role reasoning --node worker-a  # evaluate against a remote worker's budgets
+```
+
+The command is strictly read-only and is also available as the `locaility_challengers` MCP tool. Every candidate includes download size, estimated memory vs slot budget, free disk space, score delta vs the incumbent, and the exact `llm-find get` dry-run and `locaility bench` commands. Always ask the user before downloading, and promote a challenger only after it wins `locaility bench INCUMBENT CHALLENGER --role ROLE --promote` locally on your hardware.
+
+For offline testing, set `LOCAILITY_CHALLENGER_FIXTURE` to a JSON fixture file.
+
+## Unused-model pruning (`llm-find prune`)
+
+`llm-find prune` reads local request history from `locaility.db` and recommends removing configured models that had fewer than `min_requests` (default `1`) requests in the last `window_days` (default `30`):
+
+- Always preserves active models regardless of size, `default_model`, models listed in `models_cleanup.keep_models`, and any model that is the sole provider of a capability or role.
+- When `locaility.db` has no local request history yet, preserves all models safely.
+- Dry run by default; applying requires `--apply --yes` and backs up `config.json` before removing candidate entries (weight files in the Hugging Face cache are left untouched).
+- Controlled by `models_cleanup.prune_unused` (default `true`, configurable via `locaility install --prune-unused true|false` or `locaility setup --set prune_unused=false`). When `false`, `--apply` refuses unless `--force` is passed.
+
 ## Known gaps (TODO)
 
 - The model registry and capabilities live in the config file for now; the Rust gateway moves them to the `models` and `model_capabilities` tables (docs/gateway-spec.md, section 7).
 - Completed downloads are also logged to `downloads.jsonl` in the state directory; this will fold into the database.
 - MoE active-parameter detection relies on the repo name or config fields; repos that publish neither are treated as dense (a safe overestimate for offload).
-- Hugging Face search is keyword and pipeline based; benchmark results are not used for ranking yet.

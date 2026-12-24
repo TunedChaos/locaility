@@ -87,6 +87,9 @@ pub struct EnergyConfig {
     /// Longest time a model load waits for a surplus window. Default 300 s.
     #[serde(default = "default_surplus_max_wait_s")]
     pub surplus_max_wait_s: f64,
+    /// Optional USB HID UPS telemetry and on-battery model protection (issue #65).
+    #[serde(default)]
+    pub ups: UpsConfig,
 }
 
 fn default_enabled() -> bool {
@@ -120,6 +123,7 @@ impl Default for EnergyConfig {
             cpu_tdp_w: None,
             prefer_surplus_windows: true,
             surplus_max_wait_s: default_surplus_max_wait_s(),
+            ups: UpsConfig::default(),
         }
     }
 }
@@ -224,6 +228,7 @@ pub fn load_config(config_path: Option<&Path>) -> EnergyConfig {
     {
         cfg.surplus_max_wait_s = v;
     }
+    cfg.ups = ups::parse_ups_config(m);
     cfg
 }
 
@@ -235,6 +240,7 @@ pub(super) fn config_path(state_dir: &Path) -> std::path::PathBuf {
 mod report;
 mod sensors;
 mod store;
+pub mod ups;
 
 pub use report::{build_payload, cmd_energy};
 #[cfg(test)]
@@ -248,6 +254,10 @@ pub use sensors::{now_epoch, read_reading, EnergyReading, Rapl};
 pub use store::{
     build_sample, insert_sample, integrate, latest_sample, migrate, prune, sample_before,
     samples_in_range, EnergySample, WhState,
+};
+pub use ups::{
+    latest_ups_snapshot, publish_ups_snapshot, read_ups, ups_load_block_reason, UpsConfig,
+    UpsTracker, UpsTransition,
 };
 
 // ---------------------------------------------------------------------------
@@ -307,6 +317,7 @@ pub fn spawn_sampler(state: crate::state::AppState) {
     let cfg_path = gateway_config_path(&state);
     tokio::spawn(async move {
         let mut rapl = Rapl::default();
+        let mut ups_tracker = UpsTracker::default();
         let mut prev: Option<(i64, EnergyReading, WhState)> = None;
         let mut last_prune = 0i64;
         loop {
@@ -318,7 +329,62 @@ pub fn spawn_sampler(state: crate::state::AppState) {
             let interval = cfg.interval_s.max(1);
             tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
             let now = now_epoch();
-            let reading = read_reading(&cfg, &mut rapl, now).await;
+            let mut reading = read_reading(&cfg, &mut rapl, now).await;
+            let ups_reading = if cfg.ups.enabled {
+                let ups_cfg = cfg.ups.clone();
+                tokio::task::spawn_blocking(move || read_ups(&ups_cfg))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if let Some(ref ur) = ups_reading {
+                reading.wall_w = ur.wall_w;
+            }
+            if cfg.ups.enabled {
+                let transition = ups_tracker.update(&cfg.ups, ups_reading.as_ref(), now);
+                let block = ups_tracker.block_reason(&cfg.ups);
+                publish_ups_snapshot(
+                    ups_reading.clone(),
+                    ups_tracker.is_on_battery_active(),
+                    block.clone(),
+                    now,
+                );
+                match transition {
+                    UpsTransition::EnteredBattery { immediate, reason } => {
+                        eprintln!("locaility-gateway: UPS on battery: {reason}");
+                        let unloaded = if cfg.ups.unload_on_battery {
+                            state.scheduler.unload_local_for_ups(immediate).await
+                        } else {
+                            Vec::new()
+                        };
+                        state.events.emit(
+                            crate::events::ENERGY_UPS_ON_BATTERY,
+                            json!({
+                                "reason": reason,
+                                "immediate": immediate,
+                                "unloaded_slots": unloaded,
+                                "ups": ups_reading,
+                            }),
+                        );
+                    }
+                    UpsTransition::RestoredOnline { reason } => {
+                        eprintln!("locaility-gateway: UPS line power restored: {reason}");
+                        state.events.emit(
+                            crate::events::ENERGY_UPS_ON_LINE,
+                            json!({
+                                "reason": reason,
+                                "ups": ups_reading,
+                            }),
+                        );
+                        state.scheduler.notify_waiters();
+                    }
+                    UpsTransition::None => {}
+                }
+            } else {
+                publish_ups_snapshot(None, false, None, now);
+            }
             let (wh, elapsed) = integrate(prev.take(), now, reading, interval);
             prev = Some((now, reading, wh));
             let sample = build_sample(now, &reading, wh, elapsed.max(0.0));

@@ -20,6 +20,7 @@ use crate::service;
 use crate::version;
 
 mod cmd;
+pub mod options;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,8 @@ pub(crate) const FEATURE_IDS: &[&str] = &[
     "service",
     "harness",
     "harness_migrate",
+    "models_cleanup",
+    "energy_ups",
 ];
 pub(crate) const MARK_STATUSES: &[&str] = &["configured", "skipped"];
 
@@ -177,6 +180,28 @@ pub(crate) fn inspect_with_service_path(
         "no migration sources found on this machine".to_string()
     };
 
+    let prune_val = cfg
+        .pointer("/models_cleanup/prune_unused")
+        .and_then(Value::as_bool);
+    let prune_summary = match prune_val {
+        Some(true) => {
+            "unused-model pruning enabled (models_cleanup.prune_unused = true)".to_string()
+        }
+        Some(false) => {
+            "unused-model pruning disabled (models_cleanup.prune_unused = false)".to_string()
+        }
+        None => "unused-model pruning uses the default (true)".to_string(),
+    };
+
+    let ups_val = cfg.pointer("/energy/ups/enabled").and_then(Value::as_bool);
+    let ups_summary = match ups_val {
+        Some(true) => {
+            "UPS wall-power telemetry and on-battery model auto-unload enabled".to_string()
+        }
+        Some(false) => "UPS awareness disabled (energy.ups.enabled = false)".to_string(),
+        None => "UPS wall-power telemetry and on-battery unload disabled by default".to_string(),
+    };
+
     vec![
         item(
             "idle_timeout",
@@ -231,6 +256,24 @@ pub(crate) fn inspect_with_service_path(
             migrate_summary,
             "locaility harness migrate".into(),
             migrate_applicable,
+        ),
+        item(
+            "models_cleanup",
+            "Unused-model pruning",
+            prune_val.is_some(),
+            cfg,
+            prune_summary,
+            "locaility setup --set prune_unused=true".into(),
+            true,
+        ),
+        item(
+            "energy_ups",
+            "UPS power awareness",
+            ups_val.is_some(),
+            cfg,
+            ups_summary,
+            "locaility setup --set ups_enabled=true".into(),
+            true,
         ),
     ]
 }

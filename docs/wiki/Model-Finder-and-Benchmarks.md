@@ -51,6 +51,8 @@ A bare `get` never writes. Add `--download` only after the dry run reports a fit
 ```sh
 llm-find pending                        # queued downloads
 llm-find run-pending                    # run the oldest queued download if inside quiet hours
+llm-find challengers --role code        # external challengers vs incumbents and bench history
+llm-find prune [--apply --yes]          # flag or remove unused redundant model entries
 llm-find remove NAME [--yes]            # only entries llm-find added
 ```
 
@@ -111,7 +113,9 @@ Config, all optional:
 - Other kinds (speech, image, audio tools) get a virtual environment under the state directory's `tools/` folder (uv when available, else `python -m venv`) plus an entry under `tools`. Install recipes are data in `rules/capabilities.json` under `recipes`; `--pip` and `--run` override them.
 - If the gateway is running, the finder calls `POST /admin/reload` so the model is usable without a restart. With llama.cpp, the router picks up a new model the next time no other model is loaded.
 
-## Replacing a model: locaility bench
+## Replacing a model: llm-find challengers and locaility bench
+
+Run `llm-find challengers --role ROLE` (or MCP `locaility_challengers`) to discover external challengers from Hugging Face, Ollama, and public benchmarks that fit your slots and disk budget, compared against installed incumbents and recorded `locaility.db` benchmark scores.
 
 Replace an installed model for a role only after a challenger wins a benchmark for that role on this hardware. Claimed scores and download counts are not evidence.
 
@@ -131,6 +135,5 @@ A model review benchmarks one challenger at a time and keeps it only if it wins.
 - Model registry and capabilities live in the config file for now; the gateway moves them to the `models` and `model_capabilities` tables.
 - Completed downloads are logged to `downloads.jsonl` in the state directory and will fold into the database.
 - MoE active-parameter detection relies on the repo name or config fields; repos that publish neither are treated as dense, which is a safe overestimate for offload.
-- Hugging Face search is keyword and pipeline based; benchmark results are not used for ranking yet.
 
 Troubleshooting for exit codes 4 through 9: [[Troubleshooting and FAQ|Troubleshooting-and-FAQ]].

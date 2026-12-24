@@ -6,9 +6,7 @@
 use std::path::Path;
 
 use rusqlite::{params, Connection};
-#[cfg(test)]
-use serde_json::json;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// One row per run. `details_json` carries the full per-case payload so the
 /// table stays flat while nothing is lost.
@@ -105,9 +103,7 @@ pub fn insert_run(conn: &Connection, row: &BenchRow) -> Result<i64, String> {
     Ok(conn.last_insert_rowid())
 }
 
-/// One stored run, newest first when `limit` is set. Test-only for now; a
-/// future `bench history` view will read through this.
-#[cfg(test)]
+/// One stored run, newest first when `limit` is set.
 pub fn recent_runs(conn: &Connection, limit: Option<i64>) -> Result<Vec<Value>, String> {
     let sql = match limit {
         Some(n) if n > 0 => format!(

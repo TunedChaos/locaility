@@ -3,12 +3,14 @@
 //! download safety guards, and model registration.
 
 pub mod actions;
+pub mod challengers;
 pub mod commands;
 pub mod commands_write;
 pub mod estimate;
 pub mod get;
 pub mod hf;
 pub mod hf_rank;
+pub mod prune;
 pub mod remote;
 pub mod tool_recipe;
 
@@ -58,9 +60,11 @@ const USAGE: &str = "llm-find: workload-based model finder and downloader.
   llm-find installed [--json]                 configured models and tools, installed or not
   llm-find caps [--json]                      capability catalog and who covers it
   llm-find need <words...> [--node N] [--limit N] [--all] [--json] [--gated] [--max-gb X] [--explain]
+  llm-find challengers [--role ROLE] [--source all|hf|ollama|leaderboard] [--node N] [--limit N] [--max-gb X] [--json]
   llm-find get <repo> --capability CAP [--node N] [--quant Q] [--name N] [--ctx N] [--slot S]
              [--agent A] [--download] [--now] [--schedule] [--json] [--max-gb X]
              [--include GLOB] [--pip PKGS] [--python VER] [--run CMD]
+  llm-find prune [--days N] [--min-requests N] [--apply] [--yes] [--force] [--json]
   llm-find remove NAME [--yes]                remove an entry llm-find added
   llm-find pending [--json]                   queued downloads
   llm-find run-pending [--force] [--json]     run the oldest pending download";
@@ -94,7 +98,9 @@ pub async fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "installed" => commands::cmd_installed(&argv[1..], &state_dir),
         "caps" => commands::cmd_caps(&argv[1..], &state_dir),
         "need" => commands::cmd_need(&argv[1..], &state_dir).await,
+        "challengers" => challengers::cmd_challengers(&argv[1..], &state_dir).await,
         "get" => commands_write::cmd_get(&argv[1..], &state_dir).await,
+        "prune" => prune::cmd_prune(&argv[1..], &state_dir),
         "remove" => commands_write::cmd_remove(&argv[1..], &state_dir).await,
         "pending" => commands_write::cmd_pending(&argv[1..], &state_dir),
         "run-pending" => commands_write::cmd_run_pending(&argv[1..], &state_dir),

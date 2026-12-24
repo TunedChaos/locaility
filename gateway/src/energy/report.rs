@@ -73,9 +73,11 @@ pub struct RangeSummary {
     pub gpu_kwh: Option<f64>,
     pub cpu_kwh: Option<f64>,
     pub total_kwh: Option<f64>,
+    pub wall_kwh: Option<f64>,
     pub generation_kwh: Option<f64>,
     pub net_kwh: Option<f64>,
     pub cost: Option<f64>,
+    pub wall_cost: Option<f64>,
     pub net_cost: Option<f64>,
     pub currency: String,
     pub surplus_seconds: f64,
@@ -116,13 +118,21 @@ pub fn summarize(
     } else {
         None
     };
+    let wall_seen = rows.iter().any(|r| r.wall_w.is_some())
+        || baseline.as_ref().is_some_and(|b| b.wall_w.is_some());
+    let wall_kwh = if wall_seen {
+        segment_kwh(baseline.as_ref().map(|b| b.wall_wh), &rows, |r| r.wall_wh)
+    } else {
+        None
+    };
     let total_kwh = match (gpu_kwh, cpu_kwh) {
         (Some(g), Some(c)) => Some(g + c),
         (Some(g), None) => Some(g),
         (None, Some(c)) => Some(c),
         _ => None,
     };
-    let net_kwh = match (total_kwh, generation_kwh) {
+    let net_base_kwh = wall_kwh.or(total_kwh);
+    let net_kwh = match (net_base_kwh, generation_kwh) {
         (Some(t), Some(g)) => Some(t - g),
         _ => None,
     };
@@ -130,6 +140,7 @@ pub fn summarize(
         .cost_per_kwh
         .zip(total_kwh)
         .map(|(rate, kwh)| kwh * rate);
+    let wall_cost = cfg.cost_per_kwh.zip(wall_kwh).map(|(rate, kwh)| kwh * rate);
     let net_cost = cfg.cost_per_kwh.zip(net_kwh).map(|(rate, kwh)| kwh * rate);
     let surplus_share = if covered > 0.0 {
         Some(surplus_seconds / covered)
@@ -143,9 +154,11 @@ pub fn summarize(
         gpu_kwh,
         cpu_kwh,
         total_kwh,
+        wall_kwh,
         generation_kwh,
         net_kwh,
         cost,
+        wall_cost,
         net_cost,
         currency: cfg.currency.clone(),
         surplus_seconds,
@@ -219,6 +232,19 @@ fn config_summary(cfg: &EnergyConfig) -> Value {
         "cpu_tdp_w": cfg.cpu_tdp_w,
         "prefer_surplus_windows": cfg.prefer_surplus_windows,
         "surplus_max_wait_s": cfg.surplus_max_wait_s,
+        "ups": if cfg.ups.enabled {
+            json!({
+                "enabled": true,
+                "provider": cfg.ups.provider,
+                "target": cfg.ups.target,
+                "unload_on_battery": cfg.ups.unload_on_battery,
+                "on_battery_grace_s": cfg.ups.on_battery_grace_s,
+                "resume_min_battery_pct": cfg.ups.resume_min_battery_pct,
+                "low_battery_pct": cfg.ups.low_battery_pct,
+            })
+        } else {
+            Value::Null
+        },
     })
 }
 
@@ -228,11 +254,13 @@ fn sample_json(s: &EnergySample) -> Value {
         "gpu_w": s.gpu_w,
         "cpu_w": s.cpu_w,
         "total_w": s.total_w,
+        "wall_w": s.wall_w,
         "generation_w": s.generation_w,
         "net_w": s.net_w,
         "interval_s": s.interval_s,
         "gpu_wh": s.gpu_wh,
         "cpu_wh": s.cpu_wh,
+        "wall_wh": s.wall_wh,
         "generation_wh": s.generation_wh,
         "cpu_estimated": s.cpu_estimated,
     })
@@ -246,9 +274,11 @@ fn summary_json(s: &RangeSummary) -> Value {
         "gpu_kwh": s.gpu_kwh,
         "cpu_kwh": s.cpu_kwh,
         "total_kwh": s.total_kwh,
+        "wall_kwh": s.wall_kwh,
         "generation_kwh": s.generation_kwh,
         "net_kwh": s.net_kwh,
         "cost": s.cost,
+        "wall_cost": s.wall_cost,
         "net_cost": s.net_cost,
         "currency": s.currency,
         "surplus_seconds": s.surplus_seconds,
@@ -257,7 +287,7 @@ fn summary_json(s: &RangeSummary) -> Value {
 }
 
 /// The `/admin/energy` payload: latest reading, range summary, config
-/// summary, and the scheduling hint.
+/// summary, optional UPS telemetry, and the scheduling hint.
 pub fn build_payload(
     conn: &Connection,
     cfg: &EnergyConfig,
@@ -274,12 +304,25 @@ pub fn build_payload(
     let latest = latest_sample(conn)?;
     let summary = summarize(conn, cfg, range, now)?;
     let hint = scheduling_hint(cfg, latest.as_ref(), app_guard_defer(state_dir));
+    let ups_payload = if cfg.ups.enabled {
+        let snap = super::latest_ups_snapshot();
+        json!({
+            "enabled": true,
+            "on_battery_active": snap.on_battery_active,
+            "block_reason": snap.block_reason,
+            "updated_ts": snap.updated_ts,
+            "reading": snap.reading,
+        })
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "now": now,
         "range": range,
         "latest": latest.as_ref().map(sample_json),
         "summary": summary_json(&summary),
         "config": config_summary(cfg),
+        "ups": ups_payload,
         "hint": {
             "heavy_jobs_preferred": hint.heavy_jobs_preferred,
             "hint": hint.hint,
@@ -361,6 +404,9 @@ fn cmd_energy_status(
                 fmt_w(l["cpu_w"].as_f64()),
                 fmt_w(l["total_w"].as_f64())
             );
+            if let Some(wall) = l["wall_w"].as_f64() {
+                println!("  wall (UPS) {}", fmt_w(Some(wall)));
+            }
             if l["cpu_estimated"].as_bool() == Some(true) {
                 println!("  cpu watts are estimated from CPU utilization (RAPL not readable)");
             }
@@ -380,6 +426,27 @@ fn cmd_energy_status(
         fmt_kwh(s["generation_kwh"].as_f64()),
         fmt_kwh(s["net_kwh"].as_f64()),
     );
+    if let Some(wall_kwh) = s["wall_kwh"].as_f64() {
+        println!(
+            "  {} wall (UPS) {}",
+            s["range"].as_str().unwrap_or(&range),
+            fmt_kwh(Some(wall_kwh))
+        );
+    }
+    if let Some(ups) = payload["ups"].as_object() {
+        if let Some(r) = ups.get("reading").and_then(Value::as_object) {
+            let st = r.get("state").and_then(Value::as_str).unwrap_or("UNKNOWN");
+            let pct = r
+                .get("battery_pct")
+                .and_then(Value::as_f64)
+                .map(|p| format!(" {p:.0}%"))
+                .unwrap_or_default();
+            println!("  ups: {st}{pct}");
+        }
+        if let Some(reason) = ups.get("block_reason").and_then(Value::as_str) {
+            println!("  ups gate: {reason}");
+        }
+    }
     if let Some(cost) = s["cost"].as_f64() {
         let cur = s["currency"].as_str().unwrap_or("USD");
         println!("  cost {cost:.2} {cur}");

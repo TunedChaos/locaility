@@ -25,6 +25,8 @@ fn legacy_config_reports_everything_unconfigured() {
             ("service", "unconfigured"),
             ("harness", "unconfigured"),
             ("harness_migrate", "unconfigured"),
+            ("models_cleanup", "unconfigured"),
+            ("energy_ups", "unconfigured"),
         ]
     );
     assert!(!items[5].applicable);

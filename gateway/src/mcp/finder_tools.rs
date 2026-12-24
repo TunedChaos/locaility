@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::finder::challengers::{discover_challengers, ChallengerOpts};
 use crate::finder::commands::{need_report, NeedOpts};
 use crate::finder::get::{execute_get_json, GetRequest};
 use crate::mcp::tools::{tool_err, tool_ok};
@@ -55,6 +56,21 @@ pub(super) fn definitions() -> Value {
                 "required": ["repo", "capability"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "locaility_challengers",
+            "description": "Discover external challenger models (Hugging Face, Ollama, public benchmark leaderboards) that may outperform installed incumbents for a role while fitting slot memory and disk budgets. Read-only: returns download size, estimated memory, free disk space, local bench history, and dry-run/bench commands. Always ask the user before downloading and promote only after winning locaility bench.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string", "description": "Optional role to evaluate (e.g. 'code', 'triage', 'writing', 'reasoning'). Defaults to configured roles."},
+                    "source": {"type": "string", "description": "External sources to query: 'all' (default), 'hf', 'ollama', 'leaderboard', or comma-separated list."},
+                    "node": {"type": "string", "description": "Optional remote worker node name to evaluate candidates against."},
+                    "limit": {"type": "integer", "description": "Max challenger candidates per role (default 5)."},
+                    "max_gb": {"type": "number", "description": "Override slot memory budget in GiB."}
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -64,6 +80,7 @@ pub(super) async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<V
     match name {
         "locaility_need" => Some(call_need(args, state_dir).await),
         "locaility_find_get" => Some(call_find_get(args, state_dir).await),
+        "locaility_challengers" => Some(call_challengers(args, state_dir).await),
         _ => None,
     }
 }
@@ -209,6 +226,36 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
                 "isError": code != 0,
             })
         }
+        Err(e) => tool_err(e.msg),
+    }
+}
+
+async fn call_challengers(args: &Value, state_dir: &Path) -> Value {
+    let opts = ChallengerOpts {
+        role: args
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        source: args
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("all")
+            .to_string(),
+        node: args
+            .get("node")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        limit: args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize,
+        max_gb: args.get("max_gb").and_then(Value::as_f64),
+    };
+    match discover_challengers(&opts, state_dir).await {
+        Ok(report) => tool_ok(serde_json::to_string(&report).unwrap_or_default()),
         Err(e) => tool_err(e.msg),
     }
 }
