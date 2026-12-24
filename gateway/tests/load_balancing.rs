@@ -64,7 +64,7 @@ async fn capacity_normalized_weighted_dispatch_and_nodes_load_ratio() {
     let mut handles = Vec::new();
     for i in 0..4 {
         handles.push(tokio::spawn(async move {
-            chat_req(port, "alpha", &format!("sleep:450 req-{i}"), &[]).await
+            chat_req(port, "alpha", &format!("sleep:900 req-{i}"), &[]).await
         }));
         assert!(
             wait_running(port, (i + 1) as i64, Duration::from_secs(3)).await,
