@@ -105,7 +105,7 @@ ca_cert = ""                                # optional custom CA bundle
 timeout_s = 5.0
 ```
 
-Manage at runtime with admin-authenticated `GET /admin/webhooks`, `POST /admin/webhooks`, and `DELETE /admin/webhooks`. Secrets are always referenced by environment variable name and never stored in config.
+Manage at runtime with admin-authenticated `GET /admin/webhooks`, `POST /admin/webhooks`, and `DELETE /admin/webhooks/{id}`. Secrets are always referenced by environment variable name and never stored in config.
 
 Runtime-registered hooks face extra lockdown: the target host must be loopback or listed in `gateway.webhook_allowed_hosts` (exact case-insensitive match, or a leading wildcard for subdomains), secret env var names must start with `LOCAILITY_WEBHOOK_`, and `ca_cert` cannot be set. Violations are rejected with 400 before registration. Static config-file hooks are unaffected. See [[Security, Licensing, and Contributing|Security-Licensing-and-Contributing]].
 

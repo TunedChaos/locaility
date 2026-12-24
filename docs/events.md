@@ -194,8 +194,7 @@ retrying when a queued prompt is cancelled by the user).
 
 ### MCP: locaility_wait
 
-MCP clients (including the Python backup server) call the `locaility_wait`
-tool instead of looping over `locaility_status`:
+MCP clients call the `locaility_wait` tool instead of looping over `locaility_status`:
 
 ```json
 {"name": "locaility_wait",

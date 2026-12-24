@@ -82,7 +82,7 @@ See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/
 
 ## FAQ
 
-**Does LocAIlity log my prompts?** No. Prompt and response text is never stored. The usage table records timestamps, agent, model, slot, token counts, timings, and outcome only. The live view keeps a bounded in-memory buffer per slot and never writes to the database or logs.
+**Does LocAIlity log my prompts?** `locaility.db` and logs never store prompt or response text; the `usage` table records timestamps, agent, model, slot, token counts, timings, and outcome only, and active live output stays in a bounded in-memory buffer per slot. Waiting queued prompts are mirrored after `secret_guard` redaction in the separate private (`0600`) `queue.db` store for dashboard inspection and crash recovery, and are removed immediately via RAII guards when finished, cancelled, disconnected, or timed out; set `queue_store.persist_queued_prompts: false` to keep queued prompts strictly in memory.
 
 **Can I verify prebuilt binaries or build from source?** Yes. Every release ships `SHA256SUMS` plus SLSA build-provenance attestations verifiable with `gh attestation verify`, and `--from-source` compiles `gateway/` locally with `cargo build --release --locked` whenever you prefer a local build.
 

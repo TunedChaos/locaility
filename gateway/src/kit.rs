@@ -411,8 +411,8 @@ mod tests {
             "server_share_AGENTS.md"
         );
         assert_eq!(
-            sanitize_backup_prefix_str("/home/alice/.claude/CLAUDE.md"),
-            "home_alice_.claude_CLAUDE.md"
+            sanitize_backup_prefix_str("/opt/workspace/.claude/CLAUDE.md"),
+            "opt_workspace_.claude_CLAUDE.md"
         );
     }
 }

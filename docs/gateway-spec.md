@@ -1,10 +1,10 @@
 # Gateway specification
 
-Status: version 0.8 (frozen v1 public interface contract in `docs/interface-contract.json`; upgrade paths in `docs/migrations.md`). The gateway is the standalone Rust single binary (`locaility-gateway`, tokio and axum, rusqlite with bundled SQLite in WAL mode) in `gateway/`, which implements this spec in full and is verified by the Rust black-box integration suite in `gateway/tests/`.
+Status: version 0.9 (frozen v1 public interface contract in `docs/interface-contract.json`; upgrade paths in `docs/migrations.md`). The gateway is the standalone Rust single binary (`locaility-gateway`, tokio and axum, rusqlite with bundled SQLite in WAL mode) in `gateway/`, which implements this spec in full and is verified by the Rust black-box integration suite in `gateway/tests/`.
 
 ### Distribution
 
-LocAIlity ships signed prebuilt release binaries (Linux `x86_64`/`aarch64`, macOS `arm64`, Windows `x86_64`) with `SHA256SUMS` and SLSA build-provenance attestations, installed via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew (`packaging/homebrew/locaility.rb`). Building from source remains a first-class option via `scripts/install.sh --from-source` or `locaility install --from-source` (`cargo build --release --locked` under nice with capped jobs; minimum Rust version comes from `rust-version` in `gateway/Cargo.toml`). The binary manages supported local runtimes directly (`gateway/src/runtime/`), with `LOCAILITY_RUNTIME_HOOK` available as an optional override hook. (The legacy Python backup gateway was removed in 0.7.2; `v0.7.0` is the final release that included it.)
+LocAIlity ships signed prebuilt release binaries (Linux `x86_64`/`aarch64`, macOS `arm64`, Windows `x86_64`) with `SHA256SUMS`, SLSA build-provenance attestations, and a release-rendered Homebrew formula (`locaility.rb` generated from `packaging/homebrew/locaility.rb` and `SHA256SUMS`), installed via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew. Building from source remains a first-class option via `scripts/install.sh --from-source` or `locaility install --from-source` (`cargo build --release --locked` under nice with capped jobs; minimum Rust version comes from `rust-version` in `gateway/Cargo.toml`). The binary manages supported local runtimes directly (`gateway/src/runtime/`), with `LOCAILITY_RUNTIME_HOOK` available as an optional override hook. (The legacy Python backup gateway was removed in 0.7.2; `v0.7.0` is the final release that included it.)
 
 ## 1. Why this exists
 
@@ -89,7 +89,9 @@ Status codes the gateway itself produces:
 | Code | code field | When |
 |---|---|---|
 | 400 | invalid_request | Body is not JSON or has no "model". |
+| 400 | secret_detected | `gateway.secret_guard` is `"block"` and the request body matched a secret pattern (names detected kinds only, never the secret bytes). |
 | 404 | model_not_found | "model" is not in config. |
+| 410 | prompt_cancelled_by_user | The queued prompt was cancelled before dispatch via `POST /admin/queue/{request_id}/cancel` or `llm-use cancel` (non-retryable; sets `X-LOCAILITY-Cancelled: true`, `X-LOCAILITY-Do-Not-Retry: true`, and `do_not_resubmit: true`, with no `Retry-After`). |
 | 413 | model_too_large | The model's memory_gib does not fit any slot (under configured or verified live hardware capacity). |
 | 413 | hardware_capacity_exceeded | The model exceeds live physical memory minus reserve on the target node (`need > live_total - reserve`). Fails fast without waiting `queue_timeout_s` and triggers coordinator failover when another healthy fitting node is available; the error object carries a structured `capacity` payload. |
 | 429 | queue_full | The model's queue already holds gateway.max_queue requests. Includes Retry-After. |
@@ -111,7 +113,9 @@ Admin endpoints live under /admin. If the environment variable named by gateway.
 |---|---|---|---|
 | GET | /admin/version | | `{"version", "api_version": 1, "supported_api_versions": [1], "config_schema_version": 1, "usage_db_schema_version": 3, "queue_db_schema_version": 1, "cli_contract_version": 1, "mcp_contract_version": 1}`. Machine-readable contract discovery for clients and scripts. |
 | GET | /admin/slots | | {"slots": [{"name", "role", "memory_gib", "max_concurrency", "model", "state", "in_flight", "last_used"}]}. state is one of empty, loading, ready, unloading, error. |
-| GET | /admin/nodes | | {"host": {"name", "role", "state", "url", "slots", "memory_gib", "max_concurrency", "in_flight", "models", "admin_auth", "discovery_mode", "hardware"?}, "nodes": [{"name", "url", "state", "consecutive_failures", "last_error", "last_ok_at", "last_checked_at", "down_since", "slots", "source", "tags", "weight", "priority", "enabled", "memory_gib", "max_concurrency", "in_flight", "models", "transport", "signed", "identity_pinned", "ca_verified", "hardware"?}]}. The local host summary plus the health state of every configured remote node (state is healthy or down), enriched with routing metadata, non-secret security indicators, and (when probed in the Rust gateway) an additive live `hardware` capability/drift summary (docs/distributed.md). |
+| GET | /admin/nodes | | {"host": {"name", "role", "state", "url", "slots", "memory_gib", "max_concurrency", "in_flight", "models", "admin_auth", "discovery_mode", "hardware"?}, "nodes": [{"name", "url", "state", "consecutive_failures", "last_error", "last_ok_at", "last_checked_at", "down_since", "slots", "source", "tags", "weight", "priority", "enabled", "memory_gib", "max_concurrency", "in_flight", "models", "transport", "signed", "identity_pinned", "ca_verified", "hardware"?}]}. The local host summary plus the health state of every configured remote node (state is healthy or down), enriched with routing metadata, non-secret security indicators, and (when probed) an additive live `hardware` capability/drift summary (docs/distributed.md). |
+| POST | /admin/nodes/discover | | Runs a discovery pass (`discovery.mode` of `static`, `file`, or `env`), merges discovered workers without overriding static `nodes`, and returns added, overridden, and failed probe counts. |
+| POST | /admin/nodes/events | HMAC-signed worker event payload | Receives forwarded worker lifecycle events (`slot.*`, `task.*`, `node.ready`, `node.draining`) signed with the node signing key and re-emits them on the coordinator event bus. |
 | GET | /admin/nodes/{name}/models | | Proxies worker `GET /models`: returns free disk space, configured/downloaded models and tools, per-slot memory budgets, `allow_downloads` opt-in status, and `download_running` lock status for the named worker. |
 | POST | /admin/nodes/{name}/download/plan | {"repo", "capability", "quant"?, "name"?, "ctx"?, "slot"?, "max_gb"?, "include"?} | Strictly dry-run remote evaluation (proxies worker `POST /models/plan`, strips any download/confirmed flags, writes zero files): returns `download_size_gib`, `memory_estimate_gib`, `slot_budget_gib`, `disk_free_before_gib`, `disk_free_after_gib`, `quiet_hours`, `inside_quiet`, `fits`, `blocked`, and `allow_downloads`. |
 | POST | /admin/nodes/{name}/download | {"repo", "capability", "confirmed": true, "now"?, "schedule"?, ...} | Proxies worker `POST /models/download` after verifying `"confirmed": true` (`400 confirmation_required` otherwise). Returns `403 downloads_disabled` unless the worker opted in (`--allow-downloads` / `allow_downloads: true`), `409 download_in_progress` if another download holds the worker lock, and emits `download.*` lifecycle events on the event bus. |
@@ -124,8 +128,16 @@ Admin endpoints live under /admin. If the environment variable named by gateway.
 | POST | /admin/nodes/{name}/stage | {"model", "source_node"?} | Copies a locally installed or peer-installed model file over authenticated + HMAC-signed LAN to worker `{name}` (`POST /models/stage` with streaming SHA-256 verification and atomic rename; never downloads from the internet). Emits `model.staged`. |
 | POST | /admin/load | {"model", "slot"?} | Loads now (waits for the slot to be idle, does not cut in-flight work). 200 with the slot entry. |
 | POST | /admin/unload | {"model"} or {"slot"} or {"all": true} | Unloads once idle. Queued requests for that model stay queued and will trigger a reload. |
-| GET | /admin/usage | since (ISO 8601 or epoch seconds), group_by (model, agent, tag, day) | {"local_requests", "skipped", "local_ratio", "groups": [{"key", "requests", "prompt_tokens", "completion_tokens", "avg_queue_ms", "avg_latency_ms"}]} |
+| GET | /admin/usage | since (ISO 8601 or epoch seconds), group_by (model, agent, tag, day) | {"local_requests", "skipped", "local_ratio", "groups": [{"key", "requests", "prompt_tokens", "completion_tokens", "avg_queue_ms", "avg_latency_ms"}], plus transparent ROI breakdown fields} |
 | POST | /admin/usage/skip | {"agent", "tag", "reason", "model"?} | Records a non-local "skip" (work sent to a cloud model on purpose). 201. |
+| POST | /admin/usage/cloud | {"agent", "task_id", "model"?, "tag"?, "tokens_in", "tokens_out", "cached_tokens"?, "reason"?, "escalation"?} | Records cloud token usage and escalations into `cloud_usage` for honest net ROI accounting (`llm-ask cloud`). 201. |
+| GET | /admin/history | range (`1m`, `5m`, `15m`, `30m`, `1h`, `24h`, `7d`, `30d`) | Downsampled time series (at most 240 points per series) for local vs cloud share, task effort, model performance, queue and load, and savings (docs/dashboard.md). |
+| GET | /admin/resources | | Live host RAM, VRAM, disk, CPU reserve budgets, app-guard active process assessment, and reserve headroom status (docs/resources.md). |
+| GET | /admin/monitor | around? (epoch seconds), window_s?, limit? | Host hardware telemetry samples (`monitor_samples`) and OOM/crash forensics events (`monitor_events`) for `/dashboard` and `locaility monitor`. |
+| GET | /admin/energy | range (`today`, `24h`, `7d`, `30d`) | GPU, CPU (RAPL or estimated), optional UPS wall-plug wattage/battery state, local generation, net draw, kWh/cost totals, and surplus-window status (docs/energy.md). |
+| GET | /admin/webhooks | | Lists configured static and runtime-registered outgoing event webhooks (secrets redacted to env-var names only; docs/events.md). |
+| POST | /admin/webhooks | {"id"?, "url", "events", "token_env"?, "signing_key_env"?, "timeout_s"?} | Registers a runtime webhook subject to `gateway.webhook_allowed_hosts`, `LOCAILITY_WEBHOOK_*` env-var prefix, and no `ca_cert` override. 201. |
+| DELETE | /admin/webhooks/{id} | | Removes a runtime-registered webhook by id (`404` if not found; static config webhooks cannot be deleted at runtime). |
 | POST | /admin/reload | | Re-reads the config file and applies model changes without a restart: {"added", "removed", "changed", "restart_needed"}. New models are usable at once; a removed model stops accepting requests and stays loaded until evicted or unloaded. Slot and port changes are reported in restart_needed, not applied. llm-find calls this after it registers a model. |
 | POST | /admin/tasks/{id}/release | | Ends one task's hold and clears the scheduler's claim on its slot(s): {"released": [[task, slot], ...], "task"}. Returns 200 with an empty released list when the task holds nothing. llm-use release TASK calls this. |
 | POST | /admin/tasks/{id}/heartbeat | | Refreshes a remote task's hold so it does not expire: {"task", "heartbeated"}. 404 when the task holds nothing. |
@@ -145,7 +157,7 @@ Each slot keeps only a bounded buffer in memory: the last 16 KiB of prompt and o
 
 ## 4. Config
 
-Static, user-edited settings live in a config file. The kit keeps its config as JSON (config.json in the state directory), because Python 3.9 has no TOML parser in its standard library. locaility install writes that JSON file. The Rust gateway accepts the same JSON config and TOML as well. Dynamic state (usage history, model registry, download state) never goes in the config file; it goes in the database (section 7). The keys, shown as JSON:
+Static, user-edited settings live in a config file (`config.json` in the state directory, written by `locaility install`; the gateway accepts both JSON and TOML by file extension). Dynamic state (usage history, download state, task holds, benchmarks, and monitor/energy telemetry) never goes in the config file; it goes in the database (section 7). The keys, shown as JSON:
 
 ```json
 {
@@ -224,19 +236,19 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 
 ## 5. Queue and swap semantics
 
-These rules are normative. Both implementations must follow them.
+These rules are normative.
 
 1. Admission. Unknown model: 404. Model fits no slot: 413. Queue for that model at max_queue: 429. Otherwise the request joins the tail of that model's FIFO queue with its arrival time.
 2. Dispatch. A model is dispatchable when it is ready in a slot and the slot has in_flight below max_concurrency. When multiple ready slots have free capacity for the model, the scheduler picks the slot with the lowest in_flight count (ties broken by slot order). Requests leave a model's queue strictly in arrival order.
 3. Placement. When the head of a model's queue cannot dispatch because the model is not loaded (or because `max_replicas > 1`, all ready replicas are saturated, and an empty fitting slot exists), the scheduler picks a slot: first an empty slot that fits (smallest that fits), else (only when no replica is loaded yet) an evictable slot that fits. A slot is evictable when it has in_flight 0 and its model has no waiting requests. Among evictable slots, the least recently used goes first.
-4. Busy-slot, prompt/context/history-aware, and multi-node selection (`model: "auto"`, `llm-use pick --plan`, `llm-use plan-task`, `locaility_pick`, `locaility_plan`). Selection inspects prompt complexity signals, estimated minimum context tokens, historical usage/benchmark performance from `locaility.db`, live slot occupancy (`in_flight`, `max_concurrency`), node health, and `models.<name>.pin` compatibility (`slot`, `node:<name>`, `device:cpu|gpu`, `tag:<tag>`). Precedence is deterministic: (1) warm idle healthy ideal-tier slot that fits required context, (2) idle dedicated CPU slot for `small` tier or idle empty/warm compatible slot on another healthy node when the primary warm slot is saturated, (3) warm busy reuse when no idle compatible alternative exists (respecting `--allow-swap`). Multi-step strategy selection (`--plan` / `--allow-chain`) chooses `single-small`, `single-large`, swap-cost-gated `chain` (`draft -> critique -> revise`), or `parallel` fan-out across idle slots. Unhealthy nodes are excluded whenever healthy candidates exist. JSON output preserves `model`, `tier`, `loaded_slot`, `would_swap`, `reason` and adds `node`, `slot`, `in_flight`, `max_concurrency`, `busy`, and `parallel_ready`.
+3b. Busy-slot, prompt/context/history-aware, and multi-node selection (`model: "auto"`, `llm-use pick --plan`, `llm-use plan-task`, `locaility_pick`, `locaility_plan`). Selection inspects prompt complexity signals, estimated minimum context tokens, historical usage/benchmark performance from `locaility.db`, live slot occupancy (`in_flight`, `max_concurrency`), node health, and `models.<name>.pin` compatibility (`slot`, `node:<name>`, `device:cpu|gpu`, `tag:<tag>`). Precedence is deterministic: (1) warm idle healthy ideal-tier slot that fits required context, (2) idle dedicated CPU slot for `small` tier or idle empty/warm compatible slot on another healthy node when the primary warm slot is saturated, (3) warm busy reuse when no idle compatible alternative exists (respecting `--allow-swap`). Multi-step strategy selection (`--plan` / `--allow-chain`) chooses `single-small`, `single-large`, swap-cost-gated `chain` (`draft -> critique -> revise`), or `parallel` fan-out across idle slots. Unhealthy nodes are excluded whenever healthy candidates exist. JSON output preserves `model`, `tier`, `loaded_slot`, `would_swap`, `reason` and adds `node`, `slot`, `in_flight`, `max_concurrency`, `busy`, and `parallel_ready`.
 4. Fairness across models. When several models are waiting for slots, the one whose head request arrived first is placed first. A model is never evicted while it has waiting or in-flight requests, so a swap only happens when the current model has gone idle. This prevents thrashing between two busy models: each drains its queue before giving up the slot.
 5. Swap. Swap means unload the old model (state unloading), then load the new one (state loading). Only one load runs per slot at a time; requests for a model that is already loading wait for that load rather than starting another. With the llamacpp runtime, slots share one router process and load or unload through its API; with vllm, sglang, and mlx, each slot runs its own server process on its own port (backend_port plus slot index).
 6. Load failure. The slot goes to state error and then empty. For transient backend failures, every request waiting for that model gets 502 and the next request tries again. For permanent physical capacity failures (HTTP 413 `hardware_capacity_exceeded`), the coordinator records a per-node capacity block (cleared on the next verified `/hardware` probe): if another healthy fitting slot exists, queued waiters stay queued and fail over to it; otherwise waiting requests fail immediately with 413 `hardware_capacity_exceeded`.
 7. Timeouts. A request still queued after queue_timeout_s gets 503 and is removed. Time spent proxying is not limited by the gateway; clients set their own timeouts.
 8. Client disconnect. A queued request whose client disconnects is removed from the queue. A disconnect during proxying closes the backend connection and frees the concurrency slot.
-9. Active queue vs durable prompt store. Scheduler dispatch state (waiting tickets, in-flight counts, slot assignments) lives only in memory: VecDeque per model behind the scheduler lock, tokio channels to wake waiters in the Rust gateway, and queued jobs are never auto-replayed after a crash. For dashboard inspection and crash visibility, queued prompt metadata and redacted prompt text are mirrored into the separate `QueueStore` (`queue.db` WAL `0600` by default, optional Valkey, or memory-only when `queue_store.persist_queued_prompts: false`), cleaned up via RAII guards on completion/cancel/disconnect/timeout, and converted to `interrupted` rows on startup after a crash so users can copy or dismiss them. On start the gateway assumes every slot is empty, asks each backend what it has loaded, and adopts what it finds. Task holds are persistent (see Task holds below), because a task must keep its slot across restarts.
-10. Queued prompt cancellation (`POST /admin/queue/{request_id}/cancel`, `llm-use cancel`). Cancelling a queued request checks and marks cancellation atomically under the scheduler lock before dispatch: if the request is still waiting, it is removed from the queue and its waiter wakes immediately with HTTP `410 Gone` (`code: "prompt_cancelled_by_user"`, `retryable: false`, `do_not_resubmit: true`, `X-LOCAILITY-Cancelled: true`, `X-LOCAILITY-Do-Not-Retry: true`, optional `X-LOCAILITY-Cancel-Reason`, no `Retry-After`), emits `task.cancelled`, and fires any `X-LOCAILITY-Callback-Url`. If the request has already been dispatched and is running, cancellation is refused with `409 Conflict` (`prompt_already_running`) and execution continues undisturbed.
+9. Active queue vs durable prompt store. Scheduler dispatch state (waiting tickets, in-flight counts, slot assignments) lives only in memory: VecDeque per model behind the scheduler lock, tokio channels to wake waiters, and queued jobs are never auto-replayed after a crash. For dashboard inspection and crash visibility, queued prompt metadata and redacted prompt text are mirrored into the separate `QueueStore` (`queue.db` WAL `0600` by default, optional Valkey, or memory-only when `queue_store.persist_queued_prompts: false`), cleaned up via RAII guards on completion/cancel/disconnect/timeout, and converted to `interrupted` rows on startup after a crash so users can copy or dismiss them. On start the gateway assumes every slot is empty, asks each backend what it has loaded, and adopts what it finds. Task holds are persistent (see Task holds below), because a task must keep its slot across restarts.
+9b. Queued prompt cancellation (`POST /admin/queue/{request_id}/cancel`, `llm-use cancel`). Cancelling a queued request checks and marks cancellation atomically under the scheduler lock before dispatch: if the request is still waiting, it is removed from the queue and its waiter wakes immediately with HTTP `410 Gone` (`code: "prompt_cancelled_by_user"`, `retryable: false`, `do_not_resubmit: true`, `X-LOCAILITY-Cancelled: true`, `X-LOCAILITY-Do-Not-Retry: true`, optional `X-LOCAILITY-Cancel-Reason`, no `Retry-After`), emits `task.cancelled`, and fires any `X-LOCAILITY-Callback-Url`. If the request has already been dispatched and is running, cancellation is refused with `409 Conflict` (`prompt_already_running`) and execution continues undisturbed.
 10. Idle unload. Optional gateway.idle_timeout_s (default 900 seconds; 0 disables): a ready slot with no traffic for that long is unloaded, checked every gateway.idle_check_interval_s. The evictable rule above protects in-flight work and queued requests, so the reaper only frees slots nothing is using. Unloading never releases a task hold (rule 13). llm-use down releases every task hold (rule 15), unloads everything, and stops backends.
 
 ### Task holds
@@ -263,16 +275,16 @@ Prompt and response text is never stored.
 
 | Data | Where | Why |
 |---|---|---|
-| Static settings (ports, slots, models the user configured, timeouts) | JSON config file (the Rust gateway also accepts TOML), user-edited | Rarely changes, human-owned. |
-| Active queue, in-flight counts, slot assignments | Memory only | See section 5, rule 9. |
-| Task holds and blocked-task queue | SQLite tables task_holds and task_queue | A task keeps its slot claim across requests, restarts, and crashes (section 5, Task holds). |
-| Finished request records (usage and queue history) | SQLite table usage | Needed for usage reports. |
-| Model registry and capabilities | SQLite tables models and model_capabilities | The model finder asks multi-attribute questions such as "smallest installed model with vision that fits in 8 GiB". |
-| Download state | SQLite table downloads | Survives restarts so a half-finished download is not forgotten or started twice. |
+| Static settings (ports, slots, models, capabilities, timeouts, nodes) | Config file (`config.json` or `config.toml`), user-edited | Rarely changes, human-owned. |
+| Active dispatch queue, in-flight counts, slot assignments | Memory only | See section 5, rule 9. |
+| Queued prompt inspection and crash recovery | Separate `queue.db` table `queue_entries` (mode `0600`, or optional Valkey, or memory-only when `queue_store.persist_queued_prompts: false`) | Dashboard Upcoming view and post-crash copy/dismiss without auto-replay (rule 9). |
+| Task holds and blocked-task queue | `locaility.db` tables `task_holds` and `task_queue` | A task keeps its slot claim across requests, restarts, and crashes (section 5, Task holds). |
+| Finished request records, cloud spend, effort, and queue/resource history | `locaility.db` tables `usage`, `cloud_usage`, `effort_events`, `resource_samples` | Counts-only ROI reports and `/dashboard` history charts. |
+| Host telemetry, OOM forensics, energy, benchmarks, and downloads | `locaility.db` tables `monitor_samples`, `monitor_events`, `energy_samples`, `benchmarks`, `downloads` | Survives restarts for forensics, energy integration, challenger history, and download tracking. |
 
 ### 7.2 Engine and settings
 
-Rust gateway: rusqlite with the bundled SQLite build (no system library needed). Python prototype: the standard library sqlite3 module with the same settings. Every connection runs:
+The gateway uses rusqlite with the bundled SQLite build (no system library needed). Every connection runs:
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -289,53 +301,59 @@ Considered alternative: redb (pure Rust key-value store) with postcard serializa
 
 ### 7.3 Frozen schema (v3 `locaility.db`, v1 `queue.db`)
 
-The authoritative column-level schema manifest for both `locaility.db` (schema version `3`, including `schema_version`, `schema_migrations`, `usage`, `models`, `model_capabilities`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `monitor_samples`, `monitor_events`, `energy_samples`, and `energy_config`) and `queue.db` (schema version `1`, including `queue_schema_version`, `queue_schema_migrations`, and `queued_prompts`) is frozen in `docs/interface-contract.json` and enforced by `gateway/tests/interface_freeze.rs` and `scripts/check-interface-freeze.sh`. Startup migrations run forward automatically and reject newer-than-supported database versions fail-closed; see `docs/migrations.md`. Core tables:
+The authoritative column-level schema manifest for both `locaility.db` (schema version `3`, containing `schema_version`, `schema_migrations`, `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `monitor_samples`, and `monitor_events`) and `queue.db` (schema version `1`, containing `schema_version`, `schema_migrations`, and `queue_entries`) is frozen in `docs/interface-contract.json` and enforced by `gateway/tests/interface_freeze.rs` and `scripts/check-interface-freeze.sh`. Startup migrations run forward automatically and reject newer-than-supported database versions fail-closed; see `docs/migrations.md`. Core tables:
 
 ```sql
+-- locaility.db (schema_version 3, counts and telemetry only; zero prompt text)
 CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE schema_migrations (
+  version     INTEGER PRIMARY KEY,
+  applied_at  TEXT NOT NULL,
+  description TEXT NOT NULL
+);
 
 CREATE TABLE usage (                -- one row per finished request or skip
-  id                INTEGER PRIMARY KEY,
-  ts                TEXT    NOT NULL,              -- UTC ISO 8601, when it finished
-  kind              TEXT    NOT NULL CHECK (kind IN ('local', 'skip')),
-  agent             TEXT    NOT NULL DEFAULT 'unknown',
-  tag               TEXT,
-  model             TEXT,
-  slot              TEXT,
-  endpoint          TEXT,
-  status            INTEGER,                       -- HTTP status returned to the client
-  outcome           TEXT,                          -- ok, backend_error, queue_timeout, queue_full, disconnected
-  prompt_tokens     INTEGER,
-  completion_tokens INTEGER,
-  queue_ms          INTEGER,
-  latency_ms        INTEGER,
-  stream            INTEGER NOT NULL DEFAULT 0,
-  reason            TEXT                           -- skip rows only
+  id                   INTEGER PRIMARY KEY,
+  ts                   TEXT    NOT NULL,              -- UTC ISO 8601, when it finished
+  kind                 TEXT    NOT NULL CHECK (kind IN ('local', 'skip')),
+  agent                TEXT    NOT NULL DEFAULT 'unknown',
+  tag                  TEXT,
+  model                TEXT,
+  slot                 TEXT,
+  endpoint             TEXT,
+  status               INTEGER,                       -- HTTP status returned to the client
+  outcome              TEXT,                          -- ok, backend_error, queue_timeout, queue_full, disconnected
+  prompt_tokens        INTEGER,
+  completion_tokens    INTEGER,
+  queue_ms             INTEGER,
+  latency_ms           INTEGER,
+  stream               INTEGER NOT NULL DEFAULT 0,
+  reason               TEXT,                          -- skip rows only
+  ttft_ms              INTEGER,
+  rounds               INTEGER,
+  task_id              TEXT,
+  clean_first_pass     INTEGER,
+  cached_prompt_tokens INTEGER,
+  is_retry             INTEGER
 );
 CREATE INDEX usage_ts    ON usage (ts);
 CREATE INDEX usage_model ON usage (model, ts);
 CREATE INDEX usage_agent ON usage (agent, ts);
+CREATE INDEX usage_task  ON usage (task_id);
 
-CREATE TABLE models (               -- registry: configured, installed, or known candidates
-  name          TEXT PRIMARY KEY,
-  source        TEXT NOT NULL,                   -- repo id or local path
-  runtime       TEXT NOT NULL,                   -- llamacpp, vllm, sglang, mlx
-  params_b      REAL,
-  quant         TEXT,
-  size_gib      REAL,                            -- on disk
-  memory_gib    REAL,                            -- estimated total at the default context
-  context       INTEGER,
-  installed     INTEGER NOT NULL DEFAULT 0,
-  updated_at    TEXT NOT NULL
+CREATE TABLE cloud_usage (          -- cloud spend and escalation tracking per task
+  id            INTEGER PRIMARY KEY,
+  ts            TEXT    NOT NULL,
+  agent         TEXT    NOT NULL DEFAULT 'unknown',
+  task_id       TEXT    NOT NULL,
+  model         TEXT,
+  tag           TEXT,
+  tokens_in     INTEGER NOT NULL DEFAULT 0,
+  tokens_out    INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  reason        TEXT,
+  escalation    INTEGER NOT NULL DEFAULT 0
 );
-
-CREATE TABLE model_capabilities (   -- many per model: code, general, vision, speech, embeddings, tools
-  model       TEXT NOT NULL REFERENCES models (name) ON DELETE CASCADE,
-  capability  TEXT NOT NULL,
-  score       REAL,                              -- optional benchmark result on this hardware
-  PRIMARY KEY (model, capability)
-);
-CREATE INDEX model_capabilities_cap ON model_capabilities (capability);
 
 CREATE TABLE downloads (
   id           INTEGER PRIMARY KEY,
@@ -370,23 +388,35 @@ CREATE TABLE task_queue (             -- blocked tasks in FIFO order; section 5
   queued_at REAL NOT NULL,
   last_seen REAL NOT NULL
 );
+
+-- queue.db (schema_version 1, private mode 0600, opt-out via queue_store.persist_queued_prompts: false)
+CREATE TABLE queue_entries (
+  request_id     TEXT PRIMARY KEY,
+  model          TEXT NOT NULL,
+  endpoint       TEXT NOT NULL DEFAULT '',
+  agent          TEXT NOT NULL DEFAULT '',
+  task_id        TEXT,
+  step           INTEGER,
+  steps_declared INTEGER,
+  prompt_preview TEXT NOT NULL DEFAULT '',
+  prompt_full    TEXT NOT NULL DEFAULT '',
+  status         TEXT NOT NULL,
+  enqueued_at_ms INTEGER NOT NULL,
+  updated_at_ms  INTEGER NOT NULL,
+  slot           TEXT,
+  node           TEXT
+);
 ```
 
-Example finder query: smallest installed model with vision that fits an 8 GiB slot.
-
-```sql
-SELECT m.name FROM models m JOIN model_capabilities c ON c.model = m.name
-WHERE c.capability = 'vision' AND m.installed = 1 AND m.memory_gib <= 8
-ORDER BY m.memory_gib LIMIT 1;
-```
+See `docs/interface-contract.json` for the complete column definitions of `effort_events`, `resource_samples`, `energy_samples`, `benchmarks`, `monitor_samples`, and `monitor_events`.
 
 Retention: usage rows are kept; a user command can prune by age. The database stays small (a usage row is well under 200 bytes, so a million requests is roughly 150 MB at most, and typical home use is a few MB per year).
 
-The Rust gateway imports an existing usage.jsonl (written by older llm-ask versions) once on first start.
+The gateway imports an existing usage.jsonl (written by older llm-ask versions) once on first start.
 
 ### 7.4 Memory footprint
 
-- Target for the Rust gateway: under about 10 MB resident memory at idle and under light load, including the 2 MB SQLite cache.
+- Target: under about 10 MB resident memory at idle and under light load, including the 2 MB SQLite cache.
 - The gateway never opens, reads, or maps model weight files; only the backends touch them.
 - Request and response bodies are streamed through, not buffered, except for scanning the final usage chunk.
 - The queue holds only small ticket structs; bodies of waiting requests stay in the client connection until dispatch where the framework allows it.
@@ -394,7 +424,7 @@ The Rust gateway imports an existing usage.jsonl (written by older llm-ask versi
 
 ## 8. Conformance tests
 
-`gateway/tests/` is black-box (`gateway_http.rs`, `http_security.rs`, `events_and_history.rs`, `cli_and_version.rs`, `interface_freeze.rs`). Each integration test starts an in-process fake OpenAI-compatible backend (`gateway/tests/common/mod.rs`), writes a config using runtime `"static"` pointing at it, and launches the compiled `locaility-gateway` binary via `cargo test --manifest-path gateway/Cargo.toml --locked`.
+`gateway/tests/` is black-box (`gateway_http.rs`, `http_security.rs`, `events_and_history.rs`, `cli_and_version.rs`, `interface_freeze.rs`, `protocol_conformance.rs`, `queue_cancel.rs`, `strategy_placement.rs`, `platform_installer.rs`, `self_update_completions.rs`, `chaos_soak.rs`). Each integration test starts an in-process fake OpenAI-compatible backend (`gateway/tests/common/mod.rs`), writes a config using runtime `"static"` pointing at it, and launches the compiled `locaility-gateway` binary via `cargo test --manifest-path gateway/Cargo.toml --locked`.
 
 Storage is not part of the HTTP contract; the suite verifies health, config reload, `/v1/models`, 404 and 400 errors, proxying with usage passthrough, streaming passthrough, FIFO order under a concurrency cap of one, swap only after the slot is idle, 429 on a full queue, 503 on queue timeout, usage records and skip records, admin slots/queue/load/unload, localhost Host/CSRF/Content-Type/SSRF hardening, events SSE/wait/webhooks, TTFT/rounds/history, dashboard WebSocket snapshots and live feeds, and standalone zero-Python CLI execution.
 

@@ -51,7 +51,7 @@ The Live card has one column per running slot: a trimmed prompt preview with an 
 
 ## Usage monitor and forensics
 
-The Usage Monitor card shows the usage view of recorded requests and their forensics events (`.mon-event`, `.mon-latest`). Everything is derived from usage rows in SQLite, so it survives restarts and stays counts-only. For the full command surface, see [[CLI and MCP Reference|CLI-and-MCP-Reference]].
+The Usage Monitor card displays host hardware telemetry (CPU, RAM, swap, VRAM, GPU power, and top processes from `monitor_samples`) alongside OOM-kill and crash forensics events (`.mon-event`, `.mon-latest` from `monitor_events`), served via `GET /admin/monitor` and inspectable from the CLI with `locaility monitor`. All telemetry lives in `locaility.db`, survives restarts, and stores zero prompt or response text. For the full command surface, see [[CLI and MCP Reference|CLI-and-MCP-Reference]].
 
 ## History graphs and time ranges
 

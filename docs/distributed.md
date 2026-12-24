@@ -2,8 +2,8 @@
 
 LocAIlity supports two complementary ways to scale across multiple GPUs and networked machines:
 
-- **Mode A (Scale-Out Multi-Slot / Multi-Node Pool)** -- implemented on this branch: one coordinator gateway (the Rust `locaility-gateway` multi-call core by default, driving backends and `locaility-node` directly in Rust with zero Python subprocesses per swap; the Python modules are kept as backup only) schedules slots across multiple GPUs on one host and/or multiple networked machines (`locaility-node`), routing requests to ready replicas with least-in-flight load balancing and optional replica scale-out (`max_replicas`).
-- **Mode B (Scale-Up Cross-Node Sharding)** -- config hooks plus roadmap: splitting a single model that exceeds any single node's VRAM across multiple machines (`llama.cpp` RPC, `vLLM` + Ray, `SGLang` multi-node, `MLX` distributed).
+- **Mode A (Scale-Out Multi-Slot / Multi-Node Pool)**: one coordinator gateway (the standalone Rust `locaility-gateway` multi-call binary driving backends and `locaility-node` directly) schedules slots across multiple GPUs on one host and/or multiple networked machines (`locaility-node`), routing requests to ready replicas with least-in-flight load balancing and optional replica scale-out (`max_replicas`).
+- **Mode B (Scale-Up Cross-Node Sharding)**: config hooks plus roadmap for splitting a single model that exceeds any single node's VRAM across multiple machines (`llama.cpp` RPC, `vLLM` + Ray, `SGLang` multi-node, `MLX` distributed).
 
 ## 1. Mode A vs Mode B: When to Use Which
 
@@ -280,7 +280,7 @@ Automatic cluster bootstrap over SSH/Ray/RPC is left for a follow-up milestone o
 
 ## 6. Transport Security
 
-Coordinator-to-worker traffic gets three layers of protection on top of bearer auth (issue #5): HMAC-SHA256 request signing with replay protection, TLS with an optional custom CA bundle, and a plaintext-HTTP refusal policy. Both the Rust gateway (default) and the Python backup implement identical behavior; `GET /health` stays unauthenticated on both sides so liveness probes keep working.
+Coordinator-to-worker traffic gets three layers of protection on top of bearer auth (issue #5): HMAC-SHA256 request signing with replay protection, TLS with an optional custom CA bundle, and a plaintext-HTTP refusal policy. `GET /health` stays unauthenticated on both coordinator and worker so liveness probes keep working.
 
 ### Request signing (HMAC-SHA256)
 
@@ -313,7 +313,7 @@ On the coordinator side, every request is signed whenever a signing key is avail
 ### TLS and plaintext refusal
 
 - **https URLs are always allowed.** Set `"url": "https://gpu-a:18770"` and terminate TLS with your reverse proxy, or use WireGuard/Tailscale/SSH tunnels for network-level encryption.
-- **`ca_cert`** pins a custom CA bundle for self-signed or internal-CA certificates: `"ca_cert": "/etc/locaility/ca.pem"`. The Rust gateway passes it to curl as `--cacert` (via a 0600 temporary config file so the URL never appears in the process list); the Python client builds an SSL context with `ssl.create_default_context(cafile=...)`.
+- **`ca_cert`** pins a custom CA bundle for self-signed or internal-CA certificates: `"ca_cert": "/etc/locaility/ca.pem"`. The gateway passes it to curl as `--cacert` (via a 0600 temporary config file so the URL never appears in the process list).
 - **Plaintext http on a non-loopback host is refused.** The coordinator raises an error before connecting unless the node entry sets `"allow_plaintext": true`. Loopback (`http://127.0.0.1`, `localhost`, `[::1]`) is always allowed without any opt-in. Any other scheme (for example `ftp://`) is refused.
 
 ### Full hardened example

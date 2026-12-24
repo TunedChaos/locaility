@@ -1,14 +1,17 @@
 # packaging/homebrew/locaility.rb
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Homebrew formula for LocAIlity (standalone Rust multi-call binary).
-# Release automation publishes the tarballs and SHA256SUMS on GitHub Releases;
-# update `version` and each `sha256` from SHA256SUMS when publishing to a tap.
+# Reference Homebrew formula template for LocAIlity (standalone Rust multi-call
+# binary). Every GitHub Release runs scripts/render-homebrew-formula.sh against
+# dist/SHA256SUMS and attaches a ready-to-install `locaility.rb` asset with real
+# version and SHA-256 digests:
+#   curl -fsSLO https://github.com/flyingmongoose/locaility/releases/latest/download/locaility.rb
+#   brew install --formula ./locaility.rb
 
 class Locaility < Formula
   desc "Local-first AI gateway, scheduler, and agent workflow toolkit"
   homepage "https://github.com/flyingmongoose/locaility"
-  version "0.7.2"
+  version "0.9.2"
   license "AGPL-3.0-or-later"
 
   on_macos do

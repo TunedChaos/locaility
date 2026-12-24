@@ -33,7 +33,13 @@ Install the signed prebuilt binary on Linux/macOS:
 curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | bash
 ```
 
-Or on Windows PowerShell (or use Homebrew via `packaging/homebrew/locaility.rb`):
+Or with Homebrew (macOS Apple Silicon and Linux, using the verified release formula):
+
+```sh
+curl -fsSLO https://github.com/flyingmongoose/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
+```
+
+Or on Windows PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.ps1 | iex

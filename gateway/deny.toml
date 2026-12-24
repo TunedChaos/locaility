@@ -1,0 +1,41 @@
+# gateway/deny.toml
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Supply-chain policy for the Rust gateway binary (v0.9.2).
+# Enforced in CI via `cargo-deny check advisories licenses sources`.
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+# Permissive-only allowlist covering third-party crates in Cargo.lock.
+# Any third-party copyleft dependency fails CI to protect LocAIlity's
+# dual-licensing model; only the root `locaility-gateway` crate itself is
+# exempted for AGPL-3.0-or-later.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+exceptions = [
+  { allow = ["AGPL-3.0-or-later"], crate = "locaility-gateway" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

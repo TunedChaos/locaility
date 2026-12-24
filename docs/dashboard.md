@@ -92,7 +92,7 @@ Task effort: a client marks a task by sending an `X-LOCAILITY-Task` header (up t
 
 ## Database migration
 
-On start, the gateway applies an additive migration from schema version 1 to 2: nullable columns ttft_ms, rounds, task_id and clean_first_pass on usage, plus the resource_samples and effort_events tables. Nothing is dropped or rewritten, and existing rows are kept.
+On start, the gateway runs forward-only schema migrations automatically for `locaility.db` (currently frozen at schema version `3`, covering `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `monitor_samples`, `monitor_events`, `downloads`, `task_holds`, `task_queue`, and `benchmarks`) and `queue.db` (schema version `1`, `queue_entries`), rejecting newer-than-supported schema versions fail-closed. Nothing is dropped or rewritten, and existing rows are kept; see [docs/migrations.md](migrations.md).
 
 ## Local distributed test
 
@@ -159,10 +159,13 @@ verify every interactive control on `/dashboard`:
   Slots/Queue/Models node badges, Health degraded rollup, and host-scoped
   telemetry badges.
 
-Run it directly against the Rust gateway binary (requires Node.js and Playwright):
+Run the end-to-end Playwright wrapper directly against the compiled gateway binary (requires Node.js, `sqlite3`, and Playwright):
 
-    node tests/dashboard_playwright.mjs
-    node tests/dashboard_playwright_multinode.mjs
+    ./scripts/run-dashboard-playwright.sh
+
+Or point `tests/dashboard_playwright.mjs` at already-running open and admin-token-protected gateway instances:
+
+    node tests/dashboard_playwright.mjs --url http://127.0.0.1:18765/dashboard --auth-url http://127.0.0.1:18767/dashboard --token "$LOCAILITY_ADMIN_TOKEN"
 
 When Playwright or Chromium is not installed (for example on bare CI runners),
 the script skips cleanly (exit code `77`). You can point it at a specific module

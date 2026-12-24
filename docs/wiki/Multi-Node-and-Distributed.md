@@ -2,8 +2,8 @@ LocAIlity scales in two independent directions. Pick the one that matches your g
 
 | Goal | Mode | Status |
 |---|---|---|
-| 2 to 4 models or replicas concurrently across 2/3/4 GPUs on one box | Mode A (same-host slots) | Ready |
-| Pool GPUs on a workstation plus LAN or Tailscale machines | Mode A (`locaility-node`) | Ready (experimental) |
+| 2 to 4 models or replicas concurrently across 2/3/4 GPUs on one box | Mode A (same-host slots) | Experimental / community-verified ([#8](https://github.com/flyingmongoose/locaility/issues/8)) |
+| Pool GPUs on a workstation plus LAN or Tailscale machines | Mode A (`locaility-node`) | Verified on real hardware |
 | Serve one model larger than any single machine VRAM | Mode B (cross-node sharding) | Config hooks ready; orchestrator on roadmap |
 
 The key insight for Mode A: **weights never cross the network during inference.** Each node loads models onto its own GPUs; only HTTP prompts and streamed tokens travel between the coordinator gateway and the node backend. That is why ordinary LAN or an encrypted overlay link is enough.
@@ -83,9 +83,9 @@ A background loop probes `GET <node url>/health` every `gateway.node_health_inte
 - The implicit `local` node never fails over and is never probed, so single-machine installs keep plain `502 backend_error` behavior.
 - Mid-stream dropout cannot change the status line, so the gateway emits one OpenAI-shaped SSE error event with `code: node_unavailable`, logs the failure, and closes the stream.
 
-Inspect state with `GET /admin/nodes`, which returns a `host` summary plus one enriched entry per remote node: health state and failure count, slot allowance, loaded models, `source`, routing fields, non-secret badges (`transport`, `signed`, `identity_pinned`, `ca_verified`), and (in the Rust gateway once probed) a live `hardware` capability and drift summary. Token and signing-key values never appear. See [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]] for the Nodes card and Discover button.
+Inspect state with `GET /admin/nodes`, which returns a `host` summary plus one enriched entry per remote node: health state and failure count, slot allowance, loaded models, `source`, routing fields, non-secret badges (`transport`, `signed`, `identity_pinned`, `ca_verified`), and (once probed) a live `hardware` capability and drift summary. Token and signing-key values never appear. See [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]] for the Nodes card and Discover button.
 
-On worker join, periodic health checks, `locaility install`/`update`, and `locaility doctor`, the Rust coordinator probes each worker's `GET /hardware` endpoint for full `HardwareInfo` (RAM, disk, GPU VRAM/unified memory, profile, timestamp). Older workers omitting the new fields still work with an explicit `capability unverified` warning and configured-budget fallback. If a worker rejects a load with HTTP `413 hardware_capacity_exceeded`, the coordinator marks a per-node capacity block and fails over to another healthy fitting node without blind retries until a fresh verified `/hardware` probe succeeds.
+On worker join, periodic health checks, `locaility install`/`update`, and `locaility doctor`, the coordinator probes each worker's `GET /hardware` endpoint for full `HardwareInfo` (RAM, disk, GPU VRAM/unified memory, profile, timestamp). Older workers omitting the new fields still work with an explicit `capability unverified` warning and configured-budget fallback. If a worker rejects a load with HTTP `413 hardware_capacity_exceeded`, the coordinator marks a per-node capacity block and fails over to another healthy fitting node without blind retries until a fresh verified `/hardware` probe succeeds.
 
 `llm-use pick` and `locaility_pick` use live per-node slot occupancy (`in_flight` / `max_concurrency`), node health, and model `pin` rules (`slot`, `node:<name>`, `device:cpu`/`device:gpu`, `tag:<tag>`) to route onto warm or idle fitting slots across healthy nodes and report `node`, `slot`, `busy`, and `parallel_ready` hints without hardcoding hostnames in prompts.
 

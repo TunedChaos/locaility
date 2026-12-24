@@ -17,7 +17,7 @@ One standalone Rust binary, seven command names. Install a signed prebuilt relea
 ## locaility
 
 ```sh
-locaility --version          # compare against the VERSION file in the clone
+locaility --version          # installed version (and checkout VERSION when run via bin/locaility)
 locaility version --json     # binary version plus frozen interface contract versions
 locaility detect             # hardware detected and which profile fits
 locaility plan               # slot layouts that fit, with example model sizes
@@ -26,7 +26,7 @@ locaility install            # layout, config, script links, rule files
 locaility install --layout ID --resources shared --iteration-level 2
 locaility update             # refresh; reuses the saved rules choices
 locaility update --self [--version X.Y.Z]  # download verified release binary, swap atomically, and refresh links
-locaility update-check       # is the installed copy behind the clone?
+locaility update-check       # check whether a newer release or checkout version is available
 locaility completions bash|zsh|fish|powershell  # emit shell completion script for all 7 entry points
 locaility rules check        # are the managed rule blocks current?
 locaility rules audit [--prune-backups [--dry-run]]  # rule hygiene check and legacy inline backup cleanup
@@ -76,8 +76,9 @@ llm-use gateway stop             # gateway only
 ```sh
 llm-ask my-model "Summarize this file" -f notes.md   # answer only, no preamble
 llm-ask auto --task TASK [--plan --allow-chain] "draft the changelog"  # resolver picks model or multi-step strategy
+llm-ask chain ...                # run multi-step chained local passes (model:prompt stages)
 llm-ask skip                     # record a deliberate cloud call (agent, tag, reason)
-llm-ask cloud                    # same record path for cloud work
+llm-ask cloud                    # record cloud token spend and escalations for net ROI
 llm-ask usage --days 7           # local versus non-local ratio
 llm-ask my-model --notify-url URL "Summarize this"   # per-request completion callback
 ```
@@ -139,13 +140,16 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /dashboard`, `/dashboard/ws` | Self-contained live page and WebSocket snapshot. |
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
-| `POST /admin/queue/{request_id}/cancel`, `/dismiss` | Cancel a queued prompt (`410` to client, `409` if already running) or dismiss a crash-recovered interrupted entry. |
-| `POST /admin/plan`, `/admin/plan/{task_id}/release` | Dynamic per-subtask GPU/CPU and multi-node placement with optional non-disruptive apply and temporary TTL leases. |
+| `GET /admin/resources`, `/admin/monitor`, `/admin/energy` | Host reserve headroom and app-guard status, crash/OOM forensics samples and events, and power/UPS/surplus telemetry. |
+| `POST /admin/nodes/discover`, `/admin/nodes/events` | Trigger node discovery (`static`/`file`/`env`) and ingest HMAC-signed worker lifecycle events. |
+| `POST /admin/queue/{request_id}/cancel`, `POST /admin/queue/{request_id}/dismiss` | Cancel a queued prompt (`410` to client, `409` if already running) or dismiss a crash-recovered interrupted entry. |
+| `POST /admin/plan`, `POST /admin/plan/{task_id}/release` | Dynamic per-subtask GPU/CPU and multi-node placement with optional non-disruptive apply and temporary TTL leases. |
 | `POST /admin/nodes/{name}/stage` | Authenticated + HMAC-signed LAN model staging with streaming SHA-256 verification (never internet downloads). |
-| `POST /admin/load`, `/admin/unload`, `/admin/reload` | Slot control and config reload. |
-| `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
-| `GET /admin/usage`, `POST /admin/usage/skip` | Usage report (including transparent ROI breakdown: first-pass vs retry churn vs escalations) and skip records. |
-| `POST /admin/tasks/{id}/release`, `/heartbeat`, `/admin/tasks/release-all` | Task hold control. |
+| `POST /admin/load`, `POST /admin/unload`, `POST /admin/reload` | Slot control and config reload. |
+| `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `POST /admin/nodes/{name}/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
+| `GET /admin/usage`, `POST /admin/usage/skip`, `POST /admin/usage/cloud` | Usage report (transparent ROI breakdown: first-pass vs retry churn vs escalations), skip records, and cloud spend records. |
+| `GET /admin/webhooks`, `POST /admin/webhooks`, `DELETE /admin/webhooks/{id}` | List, register, and remove runtime event webhooks (subject to `gateway.webhook_allowed_hosts`). |
+| `POST /admin/tasks/{id}/release`, `POST /admin/tasks/{id}/heartbeat`, `POST /admin/tasks/release-all` | Task hold control. |
 
 Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
 

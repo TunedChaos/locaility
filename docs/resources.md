@@ -1,6 +1,6 @@
 # Resource reserves
 
-The `resources` section of the state config (`config.json` in the LocAIlity state directory) decides how much RAM, VRAM, CPU and disk the kit leaves free for the rest of the machine. The capacity planner, `llm-find` budgets, the finder disk check, model loads and the llama.cpp thread count all read it. The Rust gateway and the Python backup use the same rules.
+The `resources` section of the state config (`config.json` in the LocAIlity state directory) decides how much RAM, VRAM, CPU and disk the kit leaves free for the rest of the machine. The capacity planner, `llm-find` budgets, the finder disk check, model loads and the llama.cpp thread count all read it.
 
 ## Presets
 
@@ -62,7 +62,7 @@ How long a load waits is set by `resources.load_queue_timeout_s` in the state co
 - `0` restores the old behavior: a refused load fails immediately with the reserve message.
 - After the timeout the load fails with an error that says it waited for the resource reserve and timed out, and includes the last reserve reason.
 
-## Live hardware capability checks (Rust gateway)
+## Live hardware capability checks
 
 Hardware capability is checked live rather than frozen at install time:
 
@@ -71,7 +71,7 @@ Hardware capability is checked live rather than frozen at install time:
 - **Short-TTL hardware profile refresh**: `hardware::cached_profile()` refreshes on a 15-second TTL instead of a process-lifetime lock, so GPU hot-plug, eGPU attach/detach, and GPU resets take effect without restarting the gateway.
 - **Install, update, and doctor drift checks**: `locaility install`, `locaility update`, and `locaility doctor` probe live hardware for the local host and every configured remote node, reporting clear upgrade, downgrade, profile-drift, or unverified-capability warnings against configured `slots[].memory_gib` and `profile` without silently rewriting `config.json`. Plain `locaility update` preserves user-pinned slot budgets and configured remote worker slots unless `--reconfigure` (or an explicit `--layout` / `--profile`) is passed.
 
-The dashboard shows current waiters in the Slots and Queue cards when the list is non-empty, and GET `/admin/queue` (and the WebSocket snapshot) reports them as `reserve_waiting`: a list of `{model, waited_s, reason}` merged across both device lanes in arrival order. The Rust gateway and the Python backup behave the same way.
+The dashboard shows current waiters in the Slots and Queue cards when the list is non-empty, and GET `/admin/queue` (and the WebSocket snapshot) reports them as `reserve_waiting`: a list of `{model, waited_s, reason}` merged across both device lanes in arrival order.
 
 ## Device targeting and per-slot idle behavior
 

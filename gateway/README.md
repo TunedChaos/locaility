@@ -7,12 +7,12 @@ The production Rust core for LocAIlity: a single stripped binary (`locaility-gat
 - `llm-use`: slot/model load, unload, status, `top` (live slot and queue view), `pick <task>`, `run [--json] [--errors-only] [--notify-url URL] [--on-done CMD] -- <cmd>` intensive-task wrapper (builds, tests, media/data/compute jobs; unloads models, captures logs, pushes completion notifications), and daemon lifecycle CLI.
 - `llm-ask`: local chat/chain client, `skip` logger, and `usage` SQLite report CLI.
 - `llm-find`: workload-based model finder (capability resolution, HF candidate ranking, guarded downloads).
-- `locaility-gateway mcp` (`locaility-mcp`): lightweight stdio JSON-RPC 2.0 MCP server exposing `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_need`, and `locaility_find_get`.
-- `locaility` (`kit`): installer, detect, plan, rules, harness, service, setup, doctor, bench, update, version (the Python `bin/locaility` launcher forwards these to this binary).
+- `locaility-gateway mcp` (`locaility-mcp`): lightweight stdio JSON-RPC 2.0 MCP server exposing all 14 tools (`locaility_status`, `locaility_list`, `locaility_pick`, `locaility_plan`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_wait`, `locaility_need`, `locaility_find_get`, and `locaility_challengers`).
+- `locaility` (`kit`): installer, `detect`, `plan`, `rules` (`check`/`audit`/`install`/`remove`), `hook`/`hooks`, `harness`, `service`, `setup`, `doctor`, `bench`, `monitor`, `energy`, `review-packet`, `release-notes`, `completions`, `update` (`--self`), `update-check`, and `version` (the thin POSIX `bin/locaility` checkout wrapper forwards to this binary).
 
-The Python modules in `src/locaility/` remain as the installer/bootstrap (`locaility`) and the explicit backup gateway (`--gateway python`). Set `LOCAILITY_RUNTIME_HOOK` to override the native Rust controller with a custom hook command.
+Standalone Rust only (zero Python dependency; legacy `--gateway python` was retired in `0.7.2`, last shipped in `v0.7.0`). Set `LOCAILITY_RUNTIME_HOOK` to override the native Rust controller with a custom hook command.
 
-Source only: the project never ships compiled binaries. The installer builds this crate on your machine (see `INSTALL.md`).
+Signed prebuilt release binaries (Linux `x86_64`/`aarch64`, macOS `arm64`, Windows `x86_64`) are published on GitHub Releases with `SHA256SUMS`, SLSA build provenance attestations, and a rendered Homebrew `locaility.rb` formula. Building from source remains a first-class option via `--from-source` (see `INSTALL.md`).
 
 ## Build
 
@@ -33,4 +33,4 @@ The config may be JSON or TOML (by file extension), with the same keys.
 
     cargo test --locked
     cargo clippy --locked --all-targets -- -D warnings
-    cd .. && LOCAILITY_GATEWAY_CMD="gateway/target/release/locaility-gateway --config {config} --state-dir {state}" python3 -m unittest tests.test_gateway_http -v
+    cd .. && ./scripts/check-interface-freeze.sh && ./scripts/check-docs-sync.sh && ./scripts/check-no-python.sh && ./scripts/check-file-size.sh
