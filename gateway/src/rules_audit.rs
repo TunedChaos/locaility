@@ -147,6 +147,7 @@ fn is_backup_filename(name: &str, target_filename: Option<&str>) -> bool {
     if lower.ends_with(".bak")
         || lower.contains(".bak-")
         || lower.contains(".bak.")
+        || lower.contains(".locaility-bak")
         || lower.ends_with('~')
         || lower.ends_with(".orig")
     {
@@ -154,7 +155,9 @@ fn is_backup_filename(name: &str, target_filename: Option<&str>) -> bool {
     }
     if let Some(tf) = target_filename {
         let tf_low = tf.to_ascii_lowercase();
-        if lower.starts_with(&format!("{tf_low}.bak")) {
+        if lower.starts_with(&format!("{tf_low}.bak"))
+            || lower.starts_with(&format!("{tf_low}.locaility-bak"))
+        {
             return true;
         }
     }
@@ -189,6 +192,7 @@ fn scan_backup_files(
             let tf_low = tf.to_ascii_lowercase();
             let low = name.to_ascii_lowercase();
             if low.starts_with(&format!("{tf_low}.bak"))
+                || low.starts_with(&format!("{tf_low}.locaility-bak"))
                 || low == format!("{tf_low}~")
                 || low == format!("{tf_low}.orig")
             {

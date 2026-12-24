@@ -188,7 +188,9 @@ pub fn remove_block(existing: Option<&str>) -> Result<String, String> {
     let Some((begin, end)) = find_block(cur)? else {
         return Ok(cur.to_string());
     };
-    let prefix = if cur[..begin].ends_with("\n\n") {
+    let prefix = if cur[..begin].ends_with("\r\n\r\n") {
+        &cur[..begin - 2]
+    } else if cur[..begin].ends_with("\n\n") {
         &cur[..begin - 1]
     } else {
         &cur[..begin]

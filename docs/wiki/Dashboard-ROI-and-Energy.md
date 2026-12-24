@@ -76,7 +76,7 @@ Notes:
 
 ## ROI and savings
 
-The Savings graph converts local tokens served instead of a cloud model into an estimated cost using the configured cloud prices. Because the underlying data is counts and token totals only, no prompt or output text is needed to produce the estimate. Pair it with the energy figures below for a true operating cost picture, and see [[Architecture and Hybrid Workflow|Architecture-and-Hybrid-Workflow]] for how cloud skips are decided.
+The Savings graph converts local tokens served instead of a cloud model into an estimated cost using the configured cloud prices. Because the underlying data is counts and token totals only, no prompt or output text is needed to produce the estimate. Transparent ROI accounting (`GET /admin/usage` and `llm-ask usage`) also separates clean first-pass local work from retry churn and cloud escalations so net cloud reduction stays honest; see [docs/benchmark-ab.md](https://github.com/flyingmongoose/locaility/blob/main/docs/benchmark-ab.md) for the reproducible 12-task A/B harness (`scripts/bench-ab.sh`). Pair it with the energy figures below for a true operating cost picture, and see [[Architecture and Hybrid Workflow|Architecture-and-Hybrid-Workflow]] for how cloud skips are decided.
 
 ## Card groups and layout
 

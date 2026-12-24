@@ -49,6 +49,9 @@ Paths come from [`rules/platforms.json`](https://github.com/flyingmongoose/locai
 
 Cursor is the only entry with a null target and the `mdc` format. Project
 targets are `md` -> `AGENTS.md` and `cursor` -> `.cursor/rules/local-first.mdc`.
+All 23 platforms (dry-run, backup-first, double-install idempotency, user-content
+preservation, and uninstall) are verified automatically on every CI run; see
+[`docs/platform-install-matrix.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/platform-install-matrix.md).
 
 ## Rendered variants per iteration level
 
@@ -73,9 +76,12 @@ stored as `rules.max_rounds` and `rules.max_send_backs` in `config.json`.
 | Command | What it does |
 | --- | --- |
 | `locaility rules check` | report which platforms were detected and whether the managed block is current |
-| `locaility rules install` | write or refresh the managed block; accepts `--project DIR`, `--platform ID`, `--all`, plus the three render flags |
+| `locaility rules audit` | read-only hygiene check for oversized/near-truncation files, duplicate local-first sections, and stale backup clutter (also surfaced in `locaility doctor`) |
+| `locaility rules install` | write or refresh the managed block; accepts `--project DIR`, `--platform ID`, `--worker-platform ID`, `--exclude-platform ID`, `--all`, plus the three render flags |
 | `locaility rules remove` | take the managed block back out of the target files |
-| `locaility install` / `locaility update` | full setup path, and both accept `--iteration-level`, `--max-rounds`, `--max-send-backs` |
+| `locaility install` / `locaility update` | full setup path, preserving saved `rules.platform_roles` and render flags (`--iteration-level`, `--max-rounds`, `--max-send-backs`, `--worker-platform`, `--exclude-platform`) |
+
+Worker-harness role profiles (`--worker-platform`, `--exclude-platform`, or `rules.platform_roles` / `rules.worker_mode` in `config.json`) install a compact worker-only rules block (or skip the file) for harnesses invoked as local coding workers so they do not waste context on orchestrator delegation rules.
 
 Cursor project install, the one case with no global file:
 
@@ -87,22 +93,15 @@ That writes `DIR/.cursor/rules/local-first.mdc`. Always ask before editing a
 client rules or MCP configuration file you do not own; otherwise print the
 exact snippet and let the user paste it.
 
-## Hard enforcement via lifecycle hooks
+## Hard enforcement via native Rust lifecycle hooks
 
-Rules alone are advisory. Harnesses with session hooks can wire the same
-ruleset in at four points, and `locaility harness` is the command that
-sets this up for the active harness:
+Rules alone are advisory. LocAIlity ships a deterministic, sub-millisecond Rust hook handler (`locaility hook <event>`) and platform adapter installer (`locaility hooks install | check | remove` for `claude`, `antigravity`, `cursor`, and `generic`) inside the standalone `locaility-gateway` binary, with zero external runtime dependencies and fail-open behavior whenever the gateway is stopped:
 
-- `SessionStart`: run the daily `locaility update-check` before the first
-  prompt of the day. It is cheap, never downloads models, and runs at most
-  once per day. If a newer version exists, ask before updating.
-- `PreInvocation`: run `llm-use pick <task> --json` for the incoming prompt
-  so the agent sees the right model tier and slot state before starting.
-- `PreToolUse`: block calls that violate the rules until a local pass has
-  run, namely starting `llama-server` or model servers directly, CI polling
-  loops, and large direct edits that should have gone local first.
-- `Stop`: remind the agent to run `llm-use down` before reporting back,
-  unless another queued task needs a model right away.
+- `locaility hook session-start`: run the daily `locaility update-check` before the first prompt of the day (at most once per day, never downloads models or auto-updates).
+- `locaility hook pre-invocation`: classify task tier (`small`/`medium`/`large`) and run swap-aware `selector::select_model` against live `/admin/slots` (falling back offline) to inject a one-line routing hint with zero cloud tokens.
+- `locaility hook pre-tool-use`: block direct model-server launches, CI polling loops, unapproved model downloads, and large direct code edits (default >25 lines via `hooks.max_direct_edit_lines`) before a local pass or `llm-ask skip` is recorded.
+- `locaility hook post-tool-use`: track per-session local-pass usage and active model state in `<state-dir>/hook-state.json`.
+- `locaility hook stop`: probe `/admin/slots` and `/admin/queue` and remind the agent to run `llm-use down` when idle loaded models remain with an empty queue.
 
 Enforcement is backed by observability. Gateway telemetry at `/dashboard`
 plus `llm-ask usage --days N` show whether the local versus non-local ratio

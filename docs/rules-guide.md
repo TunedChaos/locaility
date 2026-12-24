@@ -18,7 +18,7 @@ At render time the renderer:
 2. Substitutes `{level}` (the selected level name), `{max_rounds}`, and `{max_send_backs}`.
 3. Collapses runs of blank lines so the output stays tight.
 
-The renderer lives in `gateway/src/rules.rs` (the rules file is embedded via `include_str!` in `gateway/src/kit.rs`). Pick the level with `--iteration-level` on `locaility install`, `locaility update`, or `locaility rules install`. Defaults: level `iterate`, `max_rounds` 5, `max_send_backs` 3.
+The renderer lives in `gateway/src/rules.rs` (the rules file is embedded via `include_str!` in `gateway/src/kit.rs`). Pick the level with `--iteration-level` on `locaility install`, `locaility update`, or `locaility rules install`. Defaults: level `iterate`, `max_rounds` 5, `max_send_backs` 3. See `docs/platform-install-matrix.md` for the full 23-platform target path and automated install/uninstall verification matrix.
 
 ## The cloud-to-local send-back loop
 

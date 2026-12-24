@@ -40,9 +40,11 @@ llm-find get org/repo --capability code                       # dry run: files, 
 llm-find get org/repo --capability code --download --agent NAME
 llm-find get org/repo --capability code --download --schedule # queue for quiet hours
 llm-find get org/repo --capability code --download --now      # skip the quiet-hour wait
+llm-find need code --node worker-a                            # inspect fitting candidates for a remote worker
+llm-find get org/repo --capability code --node worker-a       # dry-run remote plan (--download requires worker --allow-downloads and explicit approval)
 ```
 
-A bare `get` never writes. Add `--download` only after the dry run reports a fitting slot and enough disk, and after the user has approved with the size, memory estimate, and free disk stated.
+A bare `get` never writes. Add `--download` only after the dry run reports a fitting slot and enough disk, and after the user has approved with the target node (if remote), size, memory estimate, and free disk stated.
 
 ## Queue, pending work, cleanup
 

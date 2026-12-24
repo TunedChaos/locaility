@@ -28,8 +28,11 @@ locaility install --layout ID --resources shared --iteration-level 2
 locaility update             # refresh; reuses the saved rules choices
 locaility update-check       # is the installed copy behind the clone?
 locaility rules check        # are the managed rule blocks current?
-locaility rules install      # render and write rules into each platform file
+locaility rules audit        # read-only rule hygiene check (size, truncation, duplicates, backups)
+locaility rules install      # render and write rules into each platform file (--worker-platform, --exclude-platform)
 locaility rules remove       # strip the managed blocks back out
+locaility hook <event>       # native Rust lifecycle hook handler (session-start|pre-invocation|pre-tool-use|post-tool-use|stop)
+locaility hooks install|check|remove --platform claude|antigravity|cursor|generic
 locaility doctor             # install health check
 locaility setup              # guided setup
 locaility bench              # challenger benchmarks (Rust binary required)
@@ -47,7 +50,7 @@ locaility monitor            # live resource and usage view
 llm-use up                       # backends plus gateway; prints the URL agents use
 llm-use status                   # slot and gateway snapshot
 llm-use list                     # configured models and their slots
-llm-use pick                     # pick the model that fits the current budget
+llm-use pick                     # pick the best model across healthy local and remote nodes/slots (pin- and busy-aware)
 llm-use load MODEL               # load now, waits for an idle slot
 llm-use unload MODEL             # unload once the slot is idle
 llm-use top                      # live slot and queue view
@@ -82,10 +85,10 @@ Passes chain: each stage prints only the answer, so the next stage consumes it d
 llm-find status        # downloader state and quiet hours
 llm-find installed     # registered models with capabilities and memory fit
 llm-find caps          # capabilities the kit knows how to resolve
-llm-find need CODE     # map a workload to capabilities and fitting candidates
-llm-find get ORG/REPO --capability vision                      # dry run: what would be downloaded and registered
-llm-find get ORG/REPO --capability vision --download --now     # fetch now
-llm-find get ORG/REPO --capability vision --download --schedule  # wait for quiet hours
+llm-find need CODE [--node NAME] # map a workload to capabilities and fitting candidates (local or remote worker)
+llm-find get ORG/REPO --capability vision [--node NAME]         # dry run: what would be downloaded and registered
+llm-find get ORG/REPO --capability vision --download --now      # fetch now (after explicit user approval)
+llm-find get ORG/REPO --capability vision --download --schedule # wait for quiet hours
 llm-find remove NAME   # drop a registered model
 llm-find pending       # queued downloads
 llm-find run-pending   # run the queue
@@ -101,7 +104,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 |---|---|
 | `locaility_status` | Gateway health: slots, queued, running, idle timeout, nodes. |
 | `locaility_list` | Configured models with loaded state and slot. |
-| `locaility_pick` | Best model for the current slot budget. |
+| `locaility_pick` | Best model across healthy local and remote nodes/slots (with busy, pin, and parallel hints). |
 | `locaility_run` | Heavy task wrapper, equivalent to `llm-use run`. |
 | `locaility_ask` | One local pass, equivalent to `llm-ask`. |
 | `locaility_unload` | Unload a model or slot once idle. |
@@ -109,8 +112,8 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_usage` | Local versus non-local usage report. |
 | `locaility_log_errors` | Failure tail from a captured heavy-job log. |
 | `locaility_wait` | Blocking wait (returns a structured timeout notice on expiry). |
-| `locaility_need` | Workload to capabilities and fitting candidates. |
-| `locaility_find_get` | Download and register a candidate. |
+| `locaility_need` | Workload to capabilities and fitting candidates (optional `node` for remote workers). |
+| `locaility_find_get` | Dry-run plan or approved download and registration (optional `node` for remote workers). |
 
 ## Gateway HTTP API
 
@@ -127,7 +130,8 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views. |
 | `POST /admin/load`, `/admin/unload`, `/admin/reload` | Slot control and config reload. |
-| `GET /admin/usage`, `POST /admin/usage/skip` | Usage report and skip records. |
+| `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
+| `GET /admin/usage`, `POST /admin/usage/skip` | Usage report (including transparent ROI breakdown: first-pass vs retry churn vs escalations) and skip records. |
 | `POST /admin/tasks/{id}/release`, `/heartbeat`, `/admin/tasks/release-all` | Task hold control. |
 
 Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`. Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, and `X-LOCAILITY-Failover`. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
