@@ -169,6 +169,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
         &json!({
             "status": "ok",
             "version": VERSION,
+            "api_version": crate::schema::ADMIN_API_VERSION,
             "slots": cfg.slots.len(),
             "queued": queued,
             "running": running,

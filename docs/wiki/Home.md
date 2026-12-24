@@ -19,7 +19,7 @@ The goal: **minimize total cloud model usage without lowering the quality of the
 | [Architecture and Hybrid Workflow](https://github.com/flyingmongoose/locaility/wiki/Architecture-and-Hybrid-Workflow) | How the local-first loop, gateway, and iteration levels fit together. |
 | [Hardware Profiles and Resources](https://github.com/flyingmongoose/locaility/wiki/Hardware-Profiles-and-Resources) | Slot layouts for your hardware, resource reserves, app-aware guard. |
 | [Multi-Node and Distributed](https://github.com/flyingmongoose/locaility/wiki/Multi-Node-and-Distributed) | Pooling GPUs across machines with `locaility-node`. |
-| [CLI and MCP Reference](https://github.com/flyingmongoose/locaility/wiki/CLI-and-MCP-Reference) | Command cheat sheets, 13 MCP tools, gateway endpoints. |
+| [CLI and MCP Reference](https://github.com/flyingmongoose/locaility/wiki/CLI-and-MCP-Reference) | Command cheat sheets, 14 MCP tools, gateway endpoints. |
 | [Agent Platforms and Rules](https://github.com/flyingmongoose/locaility/wiki/Agent-Platforms-and-Rules) | The 22 supported platforms plus generic `AGENTS.md` and how rules get installed. |
 | [Dashboard, ROI, and Energy](https://github.com/flyingmongoose/locaility/wiki/Dashboard-ROI-and-Energy) | Live dashboard, usage ROI, energy tracking. |
 | [Model Finder and Benchmarks](https://github.com/flyingmongoose/locaility/wiki/Model-Finder-and-Benchmarks) | Finding and downloading models with `llm-find`, challenger benchmarks. |
@@ -46,6 +46,7 @@ Running from a source checkout before linking onto `PATH`? Prefix the first four
 This wiki is a task-oriented handbook. The canonical, always-current specifications live in the repository and are linked from every page here:
 
 - [`docs/gateway-spec.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md): HTTP API, config keys, queue and swap rules.
+- [`docs/interface-contract.json`](https://github.com/flyingmongoose/locaility/blob/main/docs/interface-contract.json) and [`docs/migrations.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/migrations.md): frozen public interface contract and upgrade/migration playbook.
 - [`docs/rules-guide.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md): the full rules reference.
 - [`docs/distributed.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md): multi-node pooling and transport security.
 - [`docs/events.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/events.md): event-driven announcements.

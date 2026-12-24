@@ -1,6 +1,6 @@
 # Gateway specification
 
-Status: version 0.7. The gateway is the standalone Rust single binary (`locaility-gateway`, tokio and axum, rusqlite with bundled SQLite in WAL mode) in `gateway/`, which implements this spec in full and is verified by the Rust black-box integration suite in `gateway/tests/`.
+Status: version 0.8 (frozen v1 public interface contract in `docs/interface-contract.json`; upgrade paths in `docs/migrations.md`). The gateway is the standalone Rust single binary (`locaility-gateway`, tokio and axum, rusqlite with bundled SQLite in WAL mode) in `gateway/`, which implements this spec in full and is verified by the Rust black-box integration suite in `gateway/tests/`.
 
 ### Distribution
 
@@ -101,14 +101,15 @@ Backend status codes and bodies are otherwise passed through unchanged.
 
 ### 3.2 Health
 
-GET /health returns 200 {"status": "ok", "version": str, "slots": int, "queued": int, "running": int, "idle_timeout_s": int, "nodes": int}. queued counts waiting requests only (never dispatched ones); running counts in-flight requests across all slots; idle_timeout_s is the gateway-level idle auto-unload timeout; nodes is the number of configured remote nodes. The /dashboard/ws snapshot carries the same health fields (section 3.4).
+GET /health returns 200 {"status": "ok", "version": str, "api_version": int, "slots": int, "queued": int, "running": int, "idle_timeout_s": int, "nodes": int}. api_version is the frozen integer admin API contract version (currently 1). queued counts waiting requests only (never dispatched ones); running counts in-flight requests across all slots; idle_timeout_s is the gateway-level idle auto-unload timeout; nodes is the number of configured remote nodes. The /dashboard/ws snapshot carries the same health fields (section 3.4).
 
 ### 3.3 Admin
 
-Admin endpoints live under /admin. If the environment variable named by gateway.admin_token_env is set, admin requests must send Authorization: Bearer <token>; otherwise they are open on localhost only. Every request additionally passes the strict Host allowlist and CSRF/Content-Type gauntlet (gateway.allowed_hosts, issue #53); GET /admin/live enforces admin auth first (401) and then the live-content rules (403 live_forbidden).
+Admin endpoints live under /admin. If the environment variable named by gateway.admin_token_env is set, admin requests must send Authorization: Bearer <token>; otherwise they are open on localhost only. Every request additionally passes the strict Host allowlist and CSRF/Content-Type gauntlet (gateway.allowed_hosts, issue #53); GET /admin/live enforces admin auth first (401) and then the live-content rules (403 live_forbidden). Every /admin/* response includes the header `X-LOCAILITY-API-Version: 1`; clients may send `X-LOCAILITY-API-Version: 1` (or `v1`) to pin the contract version, and unsupported values return `400` with `code: "unsupported_api_version"` (see `docs/migrations.md` and `docs/interface-contract.json`).
 
 | Method | Path | Body or query | Result |
 |---|---|---|---|
+| GET | /admin/version | | `{"version", "api_version": 1, "supported_api_versions": [1], "config_schema_version": 1, "usage_db_schema_version": 3, "queue_db_schema_version": 1, "cli_contract_version": 1, "mcp_contract_version": 1}`. Machine-readable contract discovery for clients and scripts. |
 | GET | /admin/slots | | {"slots": [{"name", "role", "memory_gib", "max_concurrency", "model", "state", "in_flight", "last_used"}]}. state is one of empty, loading, ready, unloading, error. |
 | GET | /admin/nodes | | {"host": {"name", "role", "state", "url", "slots", "memory_gib", "max_concurrency", "in_flight", "models", "admin_auth", "discovery_mode", "hardware"?}, "nodes": [{"name", "url", "state", "consecutive_failures", "last_error", "last_ok_at", "last_checked_at", "down_since", "slots", "source", "tags", "weight", "priority", "enabled", "memory_gib", "max_concurrency", "in_flight", "models", "transport", "signed", "identity_pinned", "ca_verified", "hardware"?}]}. The local host summary plus the health state of every configured remote node (state is healthy or down), enriched with routing metadata, non-secret security indicators, and (when probed in the Rust gateway) an additive live `hardware` capability/drift summary (docs/distributed.md). |
 | GET | /admin/nodes/{name}/models | | Proxies worker `GET /models`: returns free disk space, configured/downloaded models and tools, per-slot memory budgets, `allow_downloads` opt-in status, and `download_running` lock status for the named worker. |
@@ -148,6 +149,7 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 
 ```json
 {
+  "schema_version": 1,
   "runtime": "llamacpp",
   "host": "127.0.0.1",
   "backend_port": 18766,
@@ -198,6 +200,7 @@ Static, user-edited settings live in a config file. The kit keeps its config as 
 }
 ```
 
+- schema_version: integer config schema version (current frozen v1 value: `1`). Legacy `0.x` configs that omit `schema_version` or set `0` are accepted with a startup warning and treated as v1; values greater than `1` fail fast before binding so an older binary never corrupts a newer config (see `docs/migrations.md`). `locaility install` stamps `"schema_version": 1` automatically.
 - runtime: llamacpp, vllm, sglang, mlx, or static. static means each model has a "url" and the controller does not start processes; it is used by the test suite and for servers you manage yourself. A static model may set "load_delay_ms" to simulate swap time.
 - slots: written by the capacity planner (locaility install or locaility plan). memory_gib is the budget for the model plus its KV cache. max_concurrency is the number of requests the gateway lets through to that slot at once. Optional distributed fields: `node` (node key from `nodes`, default `"local"`), `gpus` (explicit GPU indices or UUIDs pinned to that slot), and `pipeline_parallel_size` (default 1).
 - nodes: optional map `{name: {"url": "http://host:18770", "token_env": "LOCAILITY_NODE_TOKEN", "timeout_s": 900}}` for remote `locaility-node` workers.
@@ -284,7 +287,9 @@ mmap stays off on purpose: llama.cpp memory-maps GGUF weight files, and a databa
 
 Considered alternative: redb (pure Rust key-value store) with postcard serialization, which has a similarly small footprint and no C dependency. SQL won because the two main readers are filters and aggregates: the model finder filters by capability, memory fit, and installed state, and the usage report groups by model, agent, tag, and day. Both are one SQL query each and would be hand-written scans over a key-value store.
 
-### 7.3 Draft schema
+### 7.3 Frozen schema (v3 `locaility.db`, v1 `queue.db`)
+
+The authoritative column-level schema manifest for both `locaility.db` (schema version `3`, including `schema_version`, `schema_migrations`, `usage`, `models`, `model_capabilities`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `monitor_samples`, `monitor_events`, `energy_samples`, and `energy_config`) and `queue.db` (schema version `1`, including `queue_schema_version`, `queue_schema_migrations`, and `queued_prompts`) is frozen in `docs/interface-contract.json` and enforced by `gateway/tests/interface_freeze.rs` and `scripts/check-interface-freeze.sh`. Startup migrations run forward automatically and reject newer-than-supported database versions fail-closed; see `docs/migrations.md`. Core tables:
 
 ```sql
 CREATE TABLE schema_version (version INTEGER NOT NULL);
@@ -389,7 +394,7 @@ The Rust gateway imports an existing usage.jsonl (written by older llm-ask versi
 
 ## 8. Conformance tests
 
-`gateway/tests/` is black-box (`gateway_http.rs`, `http_security.rs`, `events_and_history.rs`, `cli_and_version.rs`). Each integration test starts an in-process fake OpenAI-compatible backend (`gateway/tests/common/mod.rs`), writes a config using runtime `"static"` pointing at it, and launches the compiled `locaility-gateway` binary via `cargo test --manifest-path gateway/Cargo.toml --locked`.
+`gateway/tests/` is black-box (`gateway_http.rs`, `http_security.rs`, `events_and_history.rs`, `cli_and_version.rs`, `interface_freeze.rs`). Each integration test starts an in-process fake OpenAI-compatible backend (`gateway/tests/common/mod.rs`), writes a config using runtime `"static"` pointing at it, and launches the compiled `locaility-gateway` binary via `cargo test --manifest-path gateway/Cargo.toml --locked`.
 
 Storage is not part of the HTTP contract; the suite verifies health, config reload, `/v1/models`, 404 and 400 errors, proxying with usage passthrough, streaming passthrough, FIFO order under a concurrency cap of one, swap only after the slot is idle, 429 on a full queue, 503 on queue timeout, usage records and skip records, admin slots/queue/load/unload, localhost Host/CSRF/Content-Type/SSRF hardening, events SSE/wait/webhooks, TTFT/rounds/history, dashboard WebSocket snapshots and live feeds, and standalone zero-Python CLI execution.
 

@@ -220,31 +220,7 @@ impl UsageDb {
                  PRAGMA busy_timeout = 5000;",
             )
             .map_err(|e| format!("pragma batch failed: {}", e))?;
-            conn.execute_batch(&schema())
-                .map_err(|e| format!("schema failed: {}", e))?;
-            let version: i64 = conn
-                .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
-                .map_err(|e| e.to_string())?;
-            if version == 0 {
-                conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
-                    .map_err(|e| e.to_string())?;
-            }
-            // Additive dashboard migration (effort_events, resource_samples,
-            // and the ttft/rounds/task columns on older databases). Non-fatal:
-            // a failure only degrades the history graphs.
-            if let Err(e) = crate::history::migrate(&conn) {
-                eprintln!("locaility: history migration: {e}");
-            }
-            // Additive usage-monitor migration (monitor_samples, monitor_events).
-            // Non-fatal: a failure only degrades the monitor card.
-            if let Err(e) = crate::monitor::migrate(&conn) {
-                eprintln!("locaility: monitor migration: {e}");
-            }
-            // Additive energy migration (energy_samples). Non-fatal: a
-            // failure only degrades the energy card.
-            if let Err(e) = crate::energy::migrate(&conn) {
-                eprintln!("locaility: energy migration: {e}");
-            }
+            crate::schema::migrate_usage_db(&conn)?;
         }
         import_jsonl(&conn, state_dir);
         Ok(Self {

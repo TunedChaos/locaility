@@ -18,6 +18,7 @@ One standalone Rust binary, seven command names. Install a signed prebuilt relea
 
 ```sh
 locaility --version          # compare against the VERSION file in the clone
+locaility version --json     # binary version plus frozen interface contract versions
 locaility detect             # hardware detected and which profile fits
 locaility plan               # slot layouts that fit, with example model sizes
 locaility install --dry-run  # show every change, write nothing
@@ -131,7 +132,8 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /v1/models` | All configured models, with loaded flag and slot. |
 | `POST /v1/messages` | Anthropic shape; point `ANTHROPIC_BASE_URL` at the gateway. |
 | `POST /v1/responses` | OpenAI Responses shape, same queue and usage path. |
-| `GET /health` | Status, version, slots, queued, running, idle timeout, nodes. |
+| `GET /health` | Status, version, `api_version`, slots, queued, running, idle timeout, nodes. |
+| `GET /admin/version` | Frozen contract versions (`api_version`, `config_schema_version`, `usage_db_schema_version`, `queue_db_schema_version`, `cli_contract_version`, `mcp_contract_version`). |
 | `GET /dashboard`, `/dashboard/ws` | Self-contained live page and WebSocket snapshot. |
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
@@ -143,6 +145,6 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /admin/usage`, `POST /admin/usage/skip` | Usage report (including transparent ROI breakdown: first-pass vs retry churn vs escalations) and skip records. |
 | `POST /admin/tasks/{id}/release`, `/heartbeat`, `/admin/tasks/release-all` | Task hold control. |
 
-Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`. Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, and `X-LOCAILITY-Failover`. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
+Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
 
-Full contract, status codes, queue and swap rules, and SQLite schema: [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md). Live content, charts, and ROI: [docs/dashboard.md](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md) and [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]]. Node health and failover: [[Multi-Node and Distributed|Multi-Node-and-Distributed]].
+Full contract, status codes, queue and swap rules, and SQLite schema: [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md), [docs/interface-contract.json](https://github.com/flyingmongoose/locaility/blob/main/docs/interface-contract.json), and [docs/migrations.md](https://github.com/flyingmongoose/locaility/blob/main/docs/migrations.md). Live content, charts, and ROI: [docs/dashboard.md](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md) and [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]]. Node health and failover: [[Multi-Node and Distributed|Multi-Node-and-Distributed]].

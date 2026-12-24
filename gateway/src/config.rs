@@ -12,6 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::config_normalize::{is_loopback_host, DashboardConfig};
 use crate::config_normalize::{normalize_models, serde_value_from};
 
 /// One remote worker node entry in "nodes" (docs/distributed.md).
@@ -150,31 +151,11 @@ fn default_replica_policy() -> String {
     "spread".to_string()
 }
 
-/// The "dashboard" block (issue #17): presentation-only settings for
-/// /dashboard. All fields have defaults.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct DashboardConfig {
-    /// Whether the gateway tracks and serves live prompt/output content for
-    /// running slots. None means the effective default: true only when
-    /// gateway.host is a loopback address.
-    pub live_content: Option<bool>,
-    /// Maximum lines kept per live prompt or output pane. None means 500.
-    pub live_max_lines: Option<usize>,
-}
-
-impl DashboardConfig {
-    /// Effective dashboard.live_max_lines, default 500, clamped to 20..=20000.
-    pub fn live_max_lines(&self) -> usize {
-        self.live_max_lines
-            .unwrap_or(crate::live::DEFAULT_MAX_LINES)
-            .clamp(20, 20_000)
-    }
-}
-
 /// Top-level config with defaults applied.
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub schema_version: u32,
+    pub raw_schema_version: u32,
     pub runtime: String,
     pub host: String,
     pub backend_port: u16,
@@ -214,6 +195,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            schema_version: crate::schema::CONFIG_SCHEMA_VERSION,
+            raw_schema_version: crate::schema::CONFIG_SCHEMA_VERSION,
             runtime: default_runtime(),
             host: default_host(),
             backend_port: default_backend_port(),
@@ -587,6 +570,9 @@ impl Default for ModelSpec {
 /// Raw on-disk shape before normalization.
 #[derive(Debug, Deserialize)]
 struct RawConfig {
+    #[serde(default)]
+    #[allow(dead_code)]
+    schema_version: Option<u32>,
     #[serde(default = "default_runtime")]
     runtime: String,
     #[serde(default = "default_host")]
@@ -661,24 +647,38 @@ impl Config {
             serde_json::from_str(&text)
                 .map_err(|e| format!("cannot parse JSON {}: {}", path.display(), e))?
         };
+        let raw_schema_version = crate::schema::validate_config_schema_version(&value)
+            .map_err(|e| format!("invalid config {}: {}", path.display(), e))?;
         let raw: RawConfig = serde_value_from(&value)
             .map_err(|e| format!("invalid config {}: {}", path.display(), e))?;
-        Ok(Self::from_raw(raw, Some(path.to_path_buf())))
+        Ok(Self::from_raw(
+            raw,
+            raw_schema_version,
+            Some(path.to_path_buf()),
+        ))
     }
 
     /// Parse and normalize a config from an in-memory JSON value.
     pub fn from_value(value: &Value) -> Result<Self, String> {
+        let raw_schema_version = crate::schema::validate_config_schema_version(value)
+            .map_err(|e| format!("invalid config: {e}"))?;
         let raw: RawConfig = serde_value_from(value).map_err(|e| format!("invalid config: {e}"))?;
-        Ok(Self::from_raw(raw, None))
+        Ok(Self::from_raw(raw, raw_schema_version, None))
     }
 
-    fn from_raw(raw: RawConfig, source_path: Option<std::path::PathBuf>) -> Self {
+    fn from_raw(
+        raw: RawConfig,
+        raw_schema_version: u32,
+        source_path: Option<std::path::PathBuf>,
+    ) -> Self {
         let gateway = raw.gateway.unwrap_or_default();
         let dashboard = raw.dashboard.unwrap_or_default();
         let discovery = raw.discovery.unwrap_or_default();
         let slots = raw.slots.unwrap_or_default();
         let models = normalize_models(raw.models.as_ref());
         Self {
+            schema_version: crate::schema::CONFIG_SCHEMA_VERSION,
+            raw_schema_version,
             runtime: raw.runtime,
             host: raw.host,
             backend_port: raw.backend_port,
@@ -728,17 +728,6 @@ impl Config {
             .live_content
             .unwrap_or_else(|| is_loopback_host(&self.gateway.host))
     }
-}
-
-/// True when a host string is a loopback address: "localhost" (any case) or
-/// any IP literal in the loopback range (127.0.0.0/8, ::1).
-pub fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim();
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]

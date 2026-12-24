@@ -588,6 +588,7 @@ pub(crate) fn cmd_install_with_info(
     }
 
     if !dry_run {
+        crate::schema::stamp_config_schema_version(&mut cfg_val);
         if let Err(e) = kit::atomic_write(
             &state_dir.join("config.json"),
             serde_json::to_string_pretty(&cfg_val)

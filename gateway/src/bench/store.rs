@@ -26,7 +26,7 @@ pub struct BenchRow {
     pub details: Value,
 }
 
-const SCHEMA: &str = "
+pub(crate) const BENCHMARKS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS benchmarks (
   id INTEGER PRIMARY KEY,
   ts TEXT NOT NULL,
@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS benchmarks (
   details_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS benchmarks_role_ts ON benchmarks (role, ts);";
+
+const SCHEMA: &str = BENCHMARKS_SCHEMA;
 
 /// Open (or create) <state_dir>/locaility.db, apply pragmas and schema.
 pub fn open(state_dir: &Path) -> Result<Connection, String> {

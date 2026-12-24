@@ -94,6 +94,7 @@ mod sanitize;
 mod sched_admin;
 mod sched_nodes;
 mod scheduler;
+mod schema;
 mod secrets;
 mod selector;
 mod service;
@@ -218,6 +219,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/embeddings", post(proxy::proxy))
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
+        .route("/admin/version", get(schema::admin_version))
         .route("/admin/slots", get(admin::slots))
         .route("/admin/nodes", get(admin::nodes))
         .route("/admin/nodes/discover", post(admin::nodes_discover))
