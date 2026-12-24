@@ -13,7 +13,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="flyingmongoose/locaility"
+REPO="TunedChaos/locaility"
 
 usage() {
   cat <<'EOF'

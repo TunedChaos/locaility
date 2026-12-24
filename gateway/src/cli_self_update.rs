@@ -22,7 +22,7 @@ use crate::http_client;
 use crate::kit;
 use crate::node_staging;
 
-const DEFAULT_REPO: &str = "flyingmongoose/locaility";
+const DEFAULT_REPO: &str = "TunedChaos/locaility";
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]

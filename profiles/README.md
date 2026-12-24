@@ -5,9 +5,9 @@
 | Profile | Hardware | Runtime | Slot concurrency | Verification status |
 |---|---|---|---|---|
 | [llamacpp-single](llamacpp-single.md) | one NVIDIA or AMD GPU, 4 GiB or more | llama.cpp (router mode) | 1 per slot | Verified on real hardware (Linux `x86_64` AMD/NVIDIA) |
-| [multi-gpu](multi-gpu.md) | two or more NVIDIA or AMD GPUs | vLLM or SGLang | 8 per slot | Experimental / community-verified ([#8](https://github.com/flyingmongoose/locaility/issues/8)) |
+| [multi-gpu](multi-gpu.md) | two or more NVIDIA or AMD GPUs | vLLM or SGLang | 8 per slot | Experimental / community-verified ([#8](https://github.com/TunedChaos/locaility/issues/8)) |
 | [distributed](distributed.md) | networked multi-node / mixed GPUs | Coordinator + `locaility-node` | per-slot | Verified on real hardware |
-| [mlx-apple](mlx-apple.md) | Apple Silicon | MLX | 1 per slot | Experimental / community-verified ([#7](https://github.com/flyingmongoose/locaility/issues/7)) |
+| [mlx-apple](mlx-apple.md) | Apple Silicon | MLX | 1 per slot | Experimental / community-verified ([#7](https://github.com/TunedChaos/locaility/issues/7)) |
 | [cpu](cpu.md) | no usable GPU | llama.cpp on CPU | 1 per slot | Verified on real hardware |
 
 Every profile uses the same config format (see docs/gateway-spec.md, section 4): a `slots` list from the capacity planner and a `models` map. Model names in these files are placeholders, not recommendations.

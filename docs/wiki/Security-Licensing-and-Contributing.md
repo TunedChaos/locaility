@@ -84,20 +84,20 @@ Multi-node setups add per-node transport, signing, identity pinning, and CA veri
 `ca_verified`) alongside health state. Runtime-registered webhooks are limited to hosts listed in
 `gateway.webhook_allowed_hosts`, their secret environment variables must start with
 `LOCAILITY_WEBHOOK_`, and runtime hooks cannot set a CA bundle: custom CA bundles belong in
-`config.json`. See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md)
+`config.json`. See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md)
 and [[Multi-Node and Distributed|Multi-Node-and-Distributed]].
 
 ## Dual licensing
 
 LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
-[NOTICE](https://github.com/flyingmongoose/locaility/blob/main/NOTICE):
+[NOTICE](https://github.com/TunedChaos/locaility/blob/main/NOTICE):
 
 | Track | Covers | License |
 |---|---|---|
-| Code | `gateway/` (except `gateway/README.md`), `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE) |
-| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE-APACHE) |
+| Code | `gateway/` (except `gateway/README.md`), `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/TunedChaos/locaility/blob/main/LICENSE) |
+| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
 
-GitHub Wiki pages live in [docs/wiki](https://github.com/flyingmongoose/locaility/tree/main/docs/wiki)
+GitHub Wiki pages live in [docs/wiki](https://github.com/TunedChaos/locaility/tree/main/docs/wiki)
 under Apache-2.0 and auto-sync to the Wiki on pushes to `main`. Edit them there, not in the Wiki UI.
 
 ### Commercial licensing
@@ -108,7 +108,7 @@ plus optional support, SLAs, signed binaries, and SBOMs. All 105 transitive Rust
 permissive (MIT, Apache-2.0, BSD, Zlib, Unicode-3.0) with zero copyleft dependencies, so a
 commercial deployment carries no third-party copyleft obligations beyond LocAIlity's own terms.
 Request terms from `support@tunedchaos.com` with your scope and support needs. Details in
-[COMMERCIAL-LICENSE.md](https://github.com/flyingmongoose/locaility/blob/main/COMMERCIAL-LICENSE.md).
+[COMMERCIAL-LICENSE.md](https://github.com/TunedChaos/locaility/blob/main/COMMERCIAL-LICENSE.md).
 
 ## Trademark policy
 
@@ -125,11 +125,11 @@ or endorsement.
 
 Forks are welcome with conditions: use a distinct name and branding, remove LocAIlity logos and
 marks, and state clearly that the project is an unofficial fork or derivative. Full text in
-[TRADEMARK.md](https://github.com/flyingmongoose/locaility/blob/main/TRADEMARK.md).
+[TRADEMARK.md](https://github.com/TunedChaos/locaility/blob/main/TRADEMARK.md).
 
 ## Contributing
 
-[CONTRIBUTING.md](https://github.com/flyingmongoose/locaility/blob/main/CONTRIBUTING.md) is the
+[CONTRIBUTING.md](https://github.com/TunedChaos/locaility/blob/main/CONTRIBUTING.md) is the
 full policy. The short version:
 
 - Branch names: `feat/*`, `fix/*`, `docs/*`, and similar prefixes such as `refactor/*`, `test/*`.
@@ -141,11 +141,11 @@ full policy. The short version:
   logic DRY.
 - Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
 - Any behavior or flag change updates `README.md` and the relevant `docs/` files in the same PR,
-  including the [gateway spec](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md)
+  including the [gateway spec](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md)
   when it covers the behavior.
 - Wiki edits are verified with `./scripts/sync-wiki.sh --dry-run`.
 
-Run the full release preflight (or individual verification checks) before opening a pull request; see [STABILITY.md](https://github.com/flyingmongoose/locaility/blob/main/STABILITY.md) for the `1.x` compatibility contract and [docs/release-checklist.md](https://github.com/flyingmongoose/locaility/blob/main/docs/release-checklist.md) for the full release checklist:
+Run the full release preflight (or individual verification checks) before opening a pull request; see [STABILITY.md](https://github.com/TunedChaos/locaility/blob/main/STABILITY.md) for the `1.x` compatibility contract and [docs/release-checklist.md](https://github.com/TunedChaos/locaility/blob/main/docs/release-checklist.md) for the full release checklist:
 
 ```sh
 ./scripts/release-preflight.sh --base origin/main

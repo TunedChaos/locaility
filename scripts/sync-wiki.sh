@@ -6,7 +6,7 @@
 set -euo pipefail
 
 MODE="dry-run"
-REPO="${GITHUB_REPOSITORY:-flyingmongoose/locaility}"
+REPO="${GITHUB_REPOSITORY:-TunedChaos/locaility}"
 SOURCE="docs/wiki"
 REMOTE_URL=""
 ERRORS=0
@@ -25,7 +25,7 @@ Usage: scripts/sync-wiki.sh [options]
   --dry-run          Validate only (default); never clones or pushes.
   --push             Validate, clone the wiki repo, sync *.md, commit and push.
   --repo OWNER/REPO  Repo used to build the wiki URL (default: $GITHUB_REPOSITORY
-                     or flyingmongoose/locaility).
+                     or TunedChaos/locaility).
   --source DIR       Wiki source directory (default: docs/wiki).
   --remote-url URL   Explicit wiki git URL; overrides tokens and --repo.
   -h, --help         Show this help.

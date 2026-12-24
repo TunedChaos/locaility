@@ -18,7 +18,7 @@
 #   --bin-dir DIR     Install directory. Default: $HOME/.local/bin
 #   --from-source     Build from a local checkout, or clone and build via
 #                     cargo build --release --locked.
-#   --repo OWNER/REPO GitHub repository. Default: flyingmongoose/locaility
+#   --repo OWNER/REPO GitHub repository. Default: TunedChaos/locaility
 #   --dry-run         Print the plan and exit without changing anything.
 #   --yes, -y         Skip the confirmation prompt.
 #   --no-verify       Skip SHA256 verification (never the default).
@@ -37,7 +37,7 @@ fi
 
 PROGRAM="locaility-gateway"
 ARCHIVE_BINARY="locaility-gateway"
-DEFAULT_REPO="flyingmongoose/locaility"
+DEFAULT_REPO="TunedChaos/locaility"
 DEFAULT_VERSION="latest"
 CHECKSUMS_FILE="SHA256SUMS"
 MULTI_CALL_LINKS="locaility locaility-node llm-use llm-ask llm-find locaility-mcp"

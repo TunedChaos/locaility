@@ -29,7 +29,7 @@
 
 ## Repository Links
 
-- [README](https://github.com/flyingmongoose/locaility/blob/main/README.md)
-- [INSTALL.md](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md)
-- [docs/](https://github.com/flyingmongoose/locaility/tree/main/docs)
-- [profiles/](https://github.com/flyingmongoose/locaility/tree/main/profiles)
+- [README](https://github.com/TunedChaos/locaility/blob/main/README.md)
+- [INSTALL.md](https://github.com/TunedChaos/locaility/blob/main/INSTALL.md)
+- [docs/](https://github.com/TunedChaos/locaility/tree/main/docs)
+- [profiles/](https://github.com/TunedChaos/locaility/tree/main/profiles)

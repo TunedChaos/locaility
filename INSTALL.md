@@ -56,19 +56,19 @@ Ask the user which install method they prefer:
 - **Prebuilt signed release binary (recommended, zero toolchain required):**
   - Linux / macOS (works with `bash` or POSIX `sh`; verifies `SHA256SUMS` fail-closed and installs all 7 multi-call links into `~/.local/bin`):
     ```sh
-    curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/TunedChaos/locaility/main/scripts/install.sh | bash
     ```
     (From a local checkout, run `./scripts/install.sh`.)
   - Homebrew (macOS Apple Silicon and Linux, using the release formula generated with real `SHA256SUMS` digests):
     ```sh
-    curl -fsSLO https://github.com/flyingmongoose/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
+    curl -fsSLO https://github.com/TunedChaos/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
     ```
   - Windows PowerShell:
     ```powershell
-    irm https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.ps1 | iex
+    irm https://raw.githubusercontent.com/TunedChaos/locaility/main/scripts/install.ps1 | iex
     ```
     (From a local checkout, run `.\scripts\install.ps1`.)
-  - Verify SLSA build provenance with `gh attestation verify <archive> --repo flyingmongoose/locaility`.
+  - Verify SLSA build provenance with `gh attestation verify <archive> --repo TunedChaos/locaility`.
 - **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked --manifest-path gateway/Cargo.toml` inside a checkout (requires Rust 1.89+). If no Rust toolchain is present, ASK before installing Rust via `rustup`.
 
 Make sure `~/.local/bin` (or the chosen `--bin-dir`) is on `PATH` so `locaility`, `llm-use`, `llm-ask`, and `llm-find` resolve directly. You can also generate shell completions with `locaility completions <bash|zsh|fish|powershell>`.

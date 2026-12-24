@@ -1,6 +1,6 @@
 # Profile: mlx-apple (Apple Silicon, MLX)
 
-> **Status: Experimental / community-verified.** Apple Silicon detection, unified-memory sizing, macOS `arm64` prebuilt binaries, and `mlx_lm.server` process orchestration are verified by automated unit and mock tests in CI, while live Apple Silicon hardware testing is community-verified. Please share real-hardware test reports or fixes on [issue #7](https://github.com/flyingmongoose/locaility/issues/7).
+> **Status: Experimental / community-verified.** Apple Silicon detection, unified-memory sizing, macOS `arm64` prebuilt binaries, and `mlx_lm.server` process orchestration are verified by automated unit and mock tests in CI, while live Apple Silicon hardware testing is community-verified. Please share real-hardware test reports or fixes on [issue #7](https://github.com/TunedChaos/locaility/issues/7).
 
 For Macs with Apple Silicon. Memory is unified, so the GPU budget is a share of system RAM. Each slot runs its own `mlx_lm.server` process.
 

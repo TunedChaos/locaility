@@ -1,9 +1,9 @@
-[![Release](https://img.shields.io/github/v/release/flyingmongoose/locaility?include_prereleases&sort=semver&label=release)](https://github.com/flyingmongoose/locaility/releases)
-[![CI (main)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/flyingmongoose/locaility/actions/workflows/ci.yml?query=branch%3Amain)
-[![Release workflow](https://github.com/flyingmongoose/locaility/actions/workflows/release.yml/badge.svg)](https://github.com/flyingmongoose/locaility/actions/workflows/release.yml)
-[![Last Commit](https://img.shields.io/github/last-commit/flyingmongoose/locaility/main)](https://github.com/flyingmongoose/locaility/commits/main)
-[![Open Issues](https://img.shields.io/github/issues/flyingmongoose/locaility)](https://github.com/flyingmongoose/locaility/issues)
-[![GitHub Stars](https://img.shields.io/github/stars/flyingmongoose/locaility?style=flat)](https://github.com/flyingmongoose/locaility/stargazers)
+[![Release](https://img.shields.io/github/v/release/TunedChaos/locaility?include_prereleases&sort=semver&label=release)](https://github.com/TunedChaos/locaility/releases)
+[![CI (main)](https://github.com/TunedChaos/locaility/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TunedChaos/locaility/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release workflow](https://github.com/TunedChaos/locaility/actions/workflows/release.yml/badge.svg)](https://github.com/TunedChaos/locaility/actions/workflows/release.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/TunedChaos/locaility/main)](https://github.com/TunedChaos/locaility/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/TunedChaos/locaility)](https://github.com/TunedChaos/locaility/issues)
+[![GitHub Stars](https://img.shields.io/github/stars/TunedChaos/locaility?style=flat)](https://github.com/TunedChaos/locaility/stargazers)
 
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange?logo=rust)](gateway/Cargo.toml)
 [![Platforms: Linux | macOS | Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](INSTALL.md)
@@ -71,7 +71,7 @@ flowchart LR
 | `docs/resources.md` | RAM, VRAM, CPU thread, and disk reserve presets and app-guard behavior. |
 | `docs/rules-guide.md` | Detailed on-demand reference for the rules: rendered variants, the send-back loop, routing steps, review packets, heavy-job task holds, the optional MCP server, resource reserves, usage logging, benchmark promotion, rule hygiene auditing, and native Rust hook enforcement. |
 | `docs/platform-install-matrix.md` | Full 23-platform rule installer and uninstaller matrix (`rules/platforms.json` paths, formats, worker capability, truncation limits, and automated test coverage). |
-| `docs/wiki/` | Source pages for the [GitHub Wiki](https://github.com/flyingmongoose/locaility/wiki) handbook (Apache-2.0), validated in CI and auto-synced on pushes to `main` via `scripts/sync-wiki.sh`. |
+| `docs/wiki/` | Source pages for the [GitHub Wiki](https://github.com/TunedChaos/locaility/wiki) handbook (Apache-2.0), validated in CI and auto-synced on pushes to `main` via `scripts/sync-wiki.sh`. |
 | `gateway/` | Source for the single standalone Rust multi-call binary (`locaility-gateway`), linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find` on install. Signed prebuilt release binaries are published on GitHub Releases (`SHA256SUMS` plus SLSA build provenance), and `--from-source` builds locally from `gateway/`. The `bin/` entries are thin POSIX shell wrappers for running inside a checkout. |
 | `scripts/install.sh` | Deterministic Linux/macOS installer: downloads the matching release archive, verifies `SHA256SUMS` (fail-closed), installs `locaility-gateway`, and creates the 6 multi-call symlinks (`--from-source` builds locally). |
 | `scripts/install.ps1` | Deterministic Windows PowerShell installer with `SHA256SUMS` verification and multi-call symlink/hardlink/`.cmd` shims (`-FromSource` builds locally). |
@@ -93,8 +93,8 @@ flowchart LR
 | Tier | Platforms, profiles, and features | Verification notes |
 |---|---|---|
 | **Verified on real hardware** | `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker with signed/pinned transport, health/failover, and LAN staging), and `cpu` / `1-hybrid` CPU slots | Exercised end-to-end on live hardware across releases; see [`STABILITY.md`](STABILITY.md) and [`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md). |
-| **Verified in CI** | Signed prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); `energy.ups` NUT/`upower` telemetry and on-battery model auto-unload | Covered by automated unit, black-box HTTP/CLI/MCP, chaos/soak, Playwright dashboard, and offline mock tests on GitHub runners (live USB HID UPS check tracked in [#75](https://github.com/flyingmongoose/locaility/issues/75)). |
-| **Experimental / community-verified** | `mlx-apple` (Apple Silicon unified memory with `mlx_lm.server`, [#7](https://github.com/flyingmongoose/locaility/issues/7)) and `multi-gpu` (single-host multi-GPU vLLM and SGLang tensor/pipeline parallel, [#8](https://github.com/flyingmongoose/locaility/issues/8)) | Hardware detection, sizing, GPU pinning, and orchestration are unit-tested and mock-tested in CI; real-hardware test reports and PRs are welcome on `#7` and `#8`. |
+| **Verified in CI** | Signed prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); `energy.ups` NUT/`upower` telemetry and on-battery model auto-unload | Covered by automated unit, black-box HTTP/CLI/MCP, chaos/soak, Playwright dashboard, and offline mock tests on GitHub runners (live USB HID UPS check tracked in [#75](https://github.com/TunedChaos/locaility/issues/75)). |
+| **Experimental / community-verified** | `mlx-apple` (Apple Silicon unified memory with `mlx_lm.server`, [#7](https://github.com/TunedChaos/locaility/issues/7)) and `multi-gpu` (single-host multi-GPU vLLM and SGLang tensor/pipeline parallel, [#8](https://github.com/TunedChaos/locaility/issues/8)) | Hardware detection, sizing, GPU pinning, and orchestration are unit-tested and mock-tested in CI; real-hardware test reports and PRs are welcome on `#7` and `#8`. |
 
 ### Measured local performance (`v0.9.x`, 12 deterministic tasks)
 
@@ -109,16 +109,16 @@ Reproducible real-hardware runs of `./scripts/bench-ab.sh --mode local --max-rou
 
 LocAIlity `v0.9.6` is the `1.0` Release Candidate. The core contracts (`config` v1, `locaility.db` v3, `queue.db` v1, `/admin` v1, 7 CLI entry points, 14 MCP tools) are frozen under [`STABILITY.md`](STABILITY.md). Before tagging `v1.0.0`, real-world community verification is open on three hardware and install gates:
 
-- **Fresh clean-machine `INSTALL.md` walkthroughs (Linux, macOS, Windows):** try installing strictly from [`INSTALL.md`](INSTALL.md) and report any friction on [#14](https://github.com/flyingmongoose/locaility/issues/14).
-- **Apple Silicon (`mlx-apple`):** verify `mlx_lm.server` unified-memory detection, slot budgeting, and hot-swap behavior on M1/M2/M3/M4 Macs on [#7](https://github.com/flyingmongoose/locaility/issues/7).
-- **Single-host multi-GPU (`vllm` / `sglang`):** verify multi-GPU isolation, tensor/pipeline parallel layouts, and concurrent replica routing on [#8](https://github.com/flyingmongoose/locaility/issues/8).
+- **Fresh clean-machine `INSTALL.md` walkthroughs (Linux, macOS, Windows):** try installing strictly from [`INSTALL.md`](INSTALL.md) and report any friction on [#14](https://github.com/TunedChaos/locaility/issues/14).
+- **Apple Silicon (`mlx-apple`):** verify `mlx_lm.server` unified-memory detection, slot budgeting, and hot-swap behavior on M1/M2/M3/M4 Macs on [#7](https://github.com/TunedChaos/locaility/issues/7).
+- **Single-host multi-GPU (`vllm` / `sglang`):** verify multi-GPU isolation, tensor/pipeline parallel layouts, and concurrent replica routing on [#8](https://github.com/TunedChaos/locaility/issues/8).
 
 ## Get started
 
 Copy this into any agent:
 
 ```text
-Install or update LocAIlity by following INSTALL.md in this repository (https://github.com/flyingmongoose/locaility). Refresh the clone if applicable, compare the installed version (locaility --version) with the repository version (the VERSION file), and verify rule files are current (locaility rules check): install if LocAIlity is not installed, update if the installed version is older, sync any missing or stale rules (including your own platform) and apply them in this session, or tell me if both version and rules are already current. The steps work for any agent, coding or not. If you can run shell commands, follow them directly. If you cannot run commands, walk me through the same steps and questions, ask me to run each command, and continue from the output I give you. Never skip a step marked ASK.
+Install or update LocAIlity by following INSTALL.md in this repository (https://github.com/TunedChaos/locaility). Refresh the clone if applicable, compare the installed version (locaility --version) with the repository version (the VERSION file), and verify rule files are current (locaility rules check): install if LocAIlity is not installed, update if the installed version is older, sync any missing or stale rules (including your own platform) and apply them in this session, or tell me if both version and rules are already current. The steps work for any agent, coding or not. If you can run shell commands, follow them directly. If you cannot run commands, walk me through the same steps and questions, ask me to run each command, and continue from the output I give you. Never skip a step marked ASK.
 ```
 
 ## Quick start
@@ -126,19 +126,19 @@ Install or update LocAIlity by following INSTALL.md in this repository (https://
 Install the signed standalone binary (Linux/macOS):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/TunedChaos/locaility/main/scripts/install.sh | bash
 ```
 
 Or with Homebrew (macOS Apple Silicon and Linux, using the verified release formula):
 
 ```sh
-curl -fsSLO https://github.com/flyingmongoose/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
+curl -fsSLO https://github.com/TunedChaos/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
 ```
 
 Or on Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/TunedChaos/locaility/main/scripts/install.ps1 | iex
 ```
 
 To build from source instead, pass `--from-source` (`-FromSource` on Windows) or run `locaility install --from-source` inside a clone. Then configure slots and rules:

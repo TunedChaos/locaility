@@ -5,29 +5,29 @@
 # binary). Every GitHub Release runs scripts/render-homebrew-formula.sh against
 # dist/SHA256SUMS and attaches a ready-to-install `locaility.rb` asset with real
 # version and SHA-256 digests:
-#   curl -fsSLO https://github.com/flyingmongoose/locaility/releases/latest/download/locaility.rb
+#   curl -fsSLO https://github.com/TunedChaos/locaility/releases/latest/download/locaility.rb
 #   brew install --formula ./locaility.rb
 
 class Locaility < Formula
   desc "Local-first AI gateway, scheduler, and agent workflow toolkit"
-  homepage "https://github.com/flyingmongoose/locaility"
+  homepage "https://github.com/TunedChaos/locaility"
   version "0.9.2"
   license "AGPL-3.0-or-later"
 
   on_macos do
     on_arm do
-      url "https://github.com/flyingmongoose/locaility/releases/download/v#{version}/locaility-v#{version}-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/TunedChaos/locaility/releases/download/v#{version}/locaility-v#{version}-aarch64-apple-darwin.tar.gz"
       sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/flyingmongoose/locaility/releases/download/v#{version}/locaility-v#{version}-aarch64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/TunedChaos/locaility/releases/download/v#{version}/locaility-v#{version}-aarch64-unknown-linux-gnu.tar.gz"
       sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS"
     end
     on_intel do
-      url "https://github.com/flyingmongoose/locaility/releases/download/v#{version}/locaility-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
+      url "https://github.com/TunedChaos/locaility/releases/download/v#{version}/locaility-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS"
     end
   end

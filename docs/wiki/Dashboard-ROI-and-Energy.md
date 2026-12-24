@@ -1,6 +1,6 @@
 `GET /dashboard` serves one self-contained page: plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN and no build step. It covers health, slots, queue, usage, the live prompt/output grid, history graphs, savings and energy.
 
-Canonical references: [docs/dashboard.md](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md) and [docs/energy.md](https://github.com/flyingmongoose/locaility/blob/main/docs/energy.md).
+Canonical references: [docs/dashboard.md](https://github.com/TunedChaos/locaility/blob/main/docs/dashboard.md) and [docs/energy.md](https://github.com/TunedChaos/locaility/blob/main/docs/energy.md).
 
 ## Mental model
 
@@ -75,7 +75,7 @@ Notes:
 
 ## ROI and savings
 
-The Savings graph converts local tokens served instead of a cloud model into an estimated cost using the configured cloud prices. Because the underlying data is counts and token totals only, no prompt or output text is needed to produce the estimate. Transparent ROI accounting (`GET /admin/usage` and `llm-ask usage`) also separates clean first-pass local work from retry churn and cloud escalations so net cloud reduction stays honest; see [docs/benchmark-ab.md](https://github.com/flyingmongoose/locaility/blob/main/docs/benchmark-ab.md) for the reproducible 12-task A/B harness (`scripts/bench-ab.sh`). Pair it with the energy figures below for a true operating cost picture, and see [[Architecture and Hybrid Workflow|Architecture-and-Hybrid-Workflow]] for how cloud skips are decided.
+The Savings graph converts local tokens served instead of a cloud model into an estimated cost using the configured cloud prices. Because the underlying data is counts and token totals only, no prompt or output text is needed to produce the estimate. Transparent ROI accounting (`GET /admin/usage` and `llm-ask usage`) also separates clean first-pass local work from retry churn and cloud escalations so net cloud reduction stays honest; see [docs/benchmark-ab.md](https://github.com/TunedChaos/locaility/blob/main/docs/benchmark-ab.md) for the reproducible 12-task A/B harness (`scripts/bench-ab.sh`). Pair it with the energy figures below for a true operating cost picture, and see [[Architecture and Hybrid Workflow|Architecture-and-Hybrid-Workflow]] for how cloud skips are decided.
 
 ## Card groups and layout
 
@@ -101,7 +101,7 @@ GPU and CPU power is sampled, integrated into kWh and compared against local gen
 
 - CPU watts come from RAPL counters under `/sys/class/powercap/intel-rapl:*/energy_uj`. When unreadable and `energy.cpu_estimate` is true (default), watts are estimated as `budget * (0.15 + 0.85 * cpu_utilization)`, where budget is `energy.cpu_tdp_w`, else a readable RAPL package power limit, else 65 W.
 - Estimated samples are flagged `"cpu_estimated": true` in `/admin/energy`, labelled "cpu now (estimated)" on the dashboard, and noted by `locaility energy status`. Set `energy.cpu_estimate` to false to leave CPU watts empty instead.
-- Real RAPL readings without root are opt-in via a udev rule granting a group read access; see [docs/energy.md](https://github.com/flyingmongoose/locaility/blob/main/docs/energy.md) for the exact commands and the privacy caveat.
+- Real RAPL readings without root are opt-in via a udev rule granting a group read access; see [docs/energy.md](https://github.com/TunedChaos/locaility/blob/main/docs/energy.md) for the exact commands and the privacy caveat.
 - Ranges: `today` starts at local midnight; `24h`, `7d` and `30d` are rolling windows, selectable from the Energy card.
 
 Key config:
@@ -121,4 +121,4 @@ Key config:
 | `energy.ups.provider` | `auto` | `nut`, `upower`, or `auto` |
 | `energy.ups.unload_on_battery` | true | Unload local models and defer new GPU loads after `on_battery_grace_s` on battery (`OB`) |
 
-Surplus scheduling: when a generation source is configured and the latest fresh sample shows net draw above `energy.surplus_threshold_w`, the scheduler holds new model loads until a surplus window appears, ending the hold after `energy.surplus_max_wait_s`. Requests for an already loaded model are never held. When `energy.ups.enabled` is true, the Energy card also shows wall-plug wattage, UPS state (`OL`/`OB` and battery percent), and `wall kWh`/cost (hidden when disabled), emits `energy.ups_on_battery` / `energy.ups_on_line`, and auto-unloads local models on sustained battery power. See [[Events and Automation|Events-and-Automation]] and [docs/energy.md](https://github.com/flyingmongoose/locaility/blob/main/docs/energy.md).
+Surplus scheduling: when a generation source is configured and the latest fresh sample shows net draw above `energy.surplus_threshold_w`, the scheduler holds new model loads until a surplus window appears, ending the hold after `energy.surplus_max_wait_s`. Requests for an already loaded model are never held. When `energy.ups.enabled` is true, the Energy card also shows wall-plug wattage, UPS state (`OL`/`OB` and battery percent), and `wall kWh`/cost (hidden when disabled), emits `energy.ups_on_battery` / `energy.ups_on_line`, and auto-unloads local models on sustained battery power. See [[Events and Automation|Events-and-Automation]] and [docs/energy.md](https://github.com/TunedChaos/locaility/blob/main/docs/energy.md).

@@ -21,7 +21,7 @@ The level decides how far local models go before a cloud model is used. Pick at 
 
 ## Send-backs
 
-At any level, the cloud model can send failures back to the local model as a concise fix plan instead of fixing directly, up to `--max-send-backs` per prompt (default 3; `0` disables). When the local fix-round cap is hit, the cloud model gets a short summary of what still fails (commands run, remaining errors), not the whole context. Full loop details: [`docs/rules-guide.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md).
+At any level, the cloud model can send failures back to the local model as a concise fix plan instead of fixing directly, up to `--max-send-backs` per prompt (default 3; `0` disables). When the local fix-round cap is hit, the cloud model gets a short summary of what still fails (commands run, remaining errors), not the whole context. Full loop details: [`docs/rules-guide.md`](https://github.com/TunedChaos/locaility/blob/main/docs/rules-guide.md).
 
 ## Components
 
@@ -51,5 +51,5 @@ Compiles, test suites, container builds, and GPU jobs can compete with loaded mo
 
 ## Canonical references
 
-- [`docs/gateway-spec.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md): queue rules, swap semantics, config keys, SQLite schema.
-- [`docs/rules-guide.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md): rendered variants, send-back loop, routing steps, benchmark promotion.
+- [`docs/gateway-spec.md`](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md): queue rules, swap semantics, config keys, SQLite schema.
+- [`docs/rules-guide.md`](https://github.com/TunedChaos/locaility/blob/main/docs/rules-guide.md): rendered variants, send-back loop, routing steps, benchmark promotion.

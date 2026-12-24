@@ -3,9 +3,9 @@ This page walks from an empty machine to a working local model setup.
 ## Requirements
 
 - Linux, macOS, or Windows (native). No Python or Rust runtime required when using prebuilt signed release binaries.
-- A model runtime for your profile: llama.cpp, vLLM, SGLang, or MLX (see [`profiles/`](https://github.com/flyingmongoose/locaility/tree/main/profiles)).
+- A model runtime for your profile: llama.cpp, vLLM, SGLang, or MLX (see [`profiles/`](https://github.com/TunedChaos/locaility/tree/main/profiles)).
 - Optional: Rust toolchain (`rustup` / `cargo`) if you prefer building from source via `scripts/install.sh --from-source` or `locaility install --from-source`.
-- **Hardware verification status:** `llamacpp-single` (Linux `x86_64` AMD/NVIDIA), `distributed` (`locaility-node` LAN pooling), and `cpu` / `1-hybrid` are verified on real hardware. Prebuilt binaries for Linux, macOS (`arm64`), and Windows are verified in CI. `mlx-apple` ([#7](https://github.com/flyingmongoose/locaility/issues/7)) and `multi-gpu` vLLM/SGLang ([#8](https://github.com/flyingmongoose/locaility/issues/8)) are **experimental / community-verified**; see [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]].
+- **Hardware verification status:** `llamacpp-single` (Linux `x86_64` AMD/NVIDIA), `distributed` (`locaility-node` LAN pooling), and `cpu` / `1-hybrid` are verified on real hardware. Prebuilt binaries for Linux, macOS (`arm64`), and Windows are verified in CI. `mlx-apple` ([#7](https://github.com/TunedChaos/locaility/issues/7)) and `multi-gpu` vLLM/SGLang ([#8](https://github.com/TunedChaos/locaility/issues/8)) are **experimental / community-verified**; see [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]].
 
 ## Install with an agent
 
@@ -13,7 +13,7 @@ Copy this into any agent, coding or not:
 
 ```text
 Install or update LocAIlity by following INSTALL.md in this repository
-(https://github.com/flyingmongoose/locaility). Refresh the clone if applicable, compare the
+(https://github.com/TunedChaos/locaility). Refresh the clone if applicable, compare the
 installed version (locaility --version) with the repository version (the VERSION file), and
 verify rule files are current (locaility rules check): install if LocAIlity is not installed,
 update if the installed version is older, sync any missing or stale rules (including your own
@@ -23,26 +23,26 @@ them directly. If you cannot run commands, walk me through the same steps and qu
 to run each command, and continue from the output I give you. Never skip a step marked ASK.
 ```
 
-The full agent-led flow, including the `doctor` checks and the `setup --json` output, is in [`INSTALL.md`](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md).
+The full agent-led flow, including the `doctor` checks and the `setup --json` output, is in [`INSTALL.md`](https://github.com/TunedChaos/locaility/blob/main/INSTALL.md).
 
 ## Install by hand
 
 Install the signed prebuilt binary on Linux/macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/TunedChaos/locaility/main/scripts/install.sh | bash
 ```
 
 Or with Homebrew (macOS Apple Silicon and Linux, using the verified release formula):
 
 ```sh
-curl -fsSLO https://github.com/flyingmongoose/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
+curl -fsSLO https://github.com/TunedChaos/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
 ```
 
 Or on Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/TunedChaos/locaility/main/scripts/install.ps1 | iex
 ```
 
 Then configure slots and rules:
@@ -65,7 +65,7 @@ Running directly from a source checkout before `locaility` is on `PATH`? Use `bi
 
 ## Add a model
 
-Add models to the config (the profile files in [`profiles/`](https://github.com/flyingmongoose/locaility/tree/main/profiles) show example entries), or let the model finder do it:
+Add models to the config (the profile files in [`profiles/`](https://github.com/TunedChaos/locaility/tree/main/profiles) show example entries), or let the model finder do it:
 
 ```sh
 llm-find need "code assistant"      # rank candidates by memory fit against your slots
