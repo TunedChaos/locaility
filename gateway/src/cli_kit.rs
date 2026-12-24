@@ -392,9 +392,14 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     match argv[0].as_str() {
         "--version" | "version" => {
             if argv.iter().any(|a| a == "--json") {
+                let kit_ver = version::kit_version(&state_dir);
                 println!(
                     "{}",
-                    json!({"kit": version::kit_version(&state_dir), "installed": version::installed_version(&state_dir)})
+                    json!({
+                        "kit": kit_ver,
+                        "installed": version::installed_version(&state_dir),
+                        "interfaces": crate::schema::interface_versions_json(&kit_ver),
+                    })
                 );
             } else {
                 println!("{}", version::version_text(&state_dir));

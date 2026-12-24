@@ -50,6 +50,21 @@ jobs:
           else
             ./scripts/bump-version --check
           fi
+      - name: Interface freeze check
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            ./scripts/check-interface-freeze.sh --base "$PR_BASE"
+          elif [ "$REF_NAME" = "main" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            ./scripts/check-interface-freeze.sh --base "$BEFORE"
+          else
+            ./scripts/check-interface-freeze.sh
+          fi
       - name: Wiki validation (dry-run)
         shell: bash
         run: ./scripts/sync-wiki.sh --dry-run

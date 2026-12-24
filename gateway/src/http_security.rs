@@ -385,6 +385,7 @@ pub async fn gateway_guard(
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         (cfg.gateway.host.clone(), cfg.gateway.allowed_hosts.clone())
     };
+    let is_admin = crate::schema::is_admin_path(request.uri().path());
     match enforce_security(
         request.method(),
         request.headers(),
@@ -392,7 +393,18 @@ pub async fn gateway_guard(
         &allowed,
         false,
     ) {
-        Ok(()) => next.run(request).await,
+        Ok(()) => {
+            if let Some(resp) =
+                crate::schema::check_admin_api_request(request.uri().path(), request.headers())
+            {
+                return resp;
+            }
+            let mut resp = next.run(request).await;
+            if is_admin {
+                crate::schema::apply_admin_api_version_header(&mut resp);
+            }
+            resp
+        }
         Err(err) => err.into_response(),
     }
 }

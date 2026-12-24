@@ -1,0 +1,393 @@
+{
+  "description": "Frozen public interface contract for LocAIlity (issue #13). Additive changes within a major interface version must update this manifest; breaking removals or renames require bumping the corresponding contract version and documenting the upgrade path in docs/migrations.md.",
+  "contract_versions": {
+    "config_schema_version": 1,
+    "usage_db_schema_version": 3,
+    "queue_db_schema_version": 1,
+    "admin_api_version": 1,
+    "cli_contract_version": 1,
+    "mcp_contract_version": 1
+  },
+  "config": {
+    "schema_version": 1,
+    "formats": ["json", "toml"],
+    "raw_config_fields": [
+      "backend_port",
+      "busy_timeout",
+      "dashboard",
+      "default_model",
+      "defaults",
+      "discovery",
+      "gateway",
+      "gpus",
+      "host",
+      "load_timeout",
+      "models",
+      "nice",
+      "no_gpu_pinning",
+      "nodes",
+      "profile",
+      "python",
+      "resources",
+      "rpc_workers",
+      "runtime",
+      "schema_version",
+      "server_args",
+      "server_bin",
+      "slots",
+      "start_timeout",
+      "tensor_split",
+      "threads",
+      "webhooks"
+    ],
+    "subsystem_blocks": [
+      "energy",
+      "harness",
+      "layout",
+      "models_cleanup",
+      "monitor",
+      "queue_store",
+      "rules"
+    ]
+  },
+  "databases": {
+    "locaility.db": {
+      "schema_version": 3,
+      "tables": {
+        "benchmarks": [
+          "id",
+          "ts",
+          "role",
+          "incumbent",
+          "challenger",
+          "incumbent_pass_rate",
+          "challenger_pass_rate",
+          "incumbent_tok_s",
+          "challenger_tok_s",
+          "incumbent_ttft_ms",
+          "challenger_ttft_ms",
+          "winner",
+          "promoted",
+          "details_json"
+        ],
+        "cloud_usage": [
+          "id",
+          "ts",
+          "agent",
+          "task_id",
+          "model",
+          "tag",
+          "tokens_in",
+          "tokens_out",
+          "cached_tokens",
+          "reason",
+          "escalation"
+        ],
+        "downloads": [
+          "id",
+          "model",
+          "source",
+          "state",
+          "bytes_total",
+          "bytes_done",
+          "started_at",
+          "finished_at",
+          "error"
+        ],
+        "effort_events": [
+          "id",
+          "ts",
+          "task_id",
+          "agent",
+          "rounds",
+          "clean_first_pass",
+          "tokens",
+          "wall_ms"
+        ],
+        "energy_samples": [
+          "ts",
+          "gpu_w",
+          "cpu_w",
+          "total_w",
+          "generation_w",
+          "net_w",
+          "interval_s",
+          "gpu_wh",
+          "cpu_wh",
+          "generation_wh",
+          "cpu_estimated",
+          "wall_w",
+          "wall_wh"
+        ],
+        "monitor_events": [
+          "id",
+          "ts",
+          "kind",
+          "process",
+          "pid",
+          "source",
+          "summary"
+        ],
+        "monitor_samples": [
+          "ts",
+          "resolution_s",
+          "cpu_pct",
+          "ram_total_gib",
+          "ram_used_gib",
+          "ram_avail_gib",
+          "swap_total_gib",
+          "swap_used_gib",
+          "vram_total_gib",
+          "vram_used_gib",
+          "gpu_util_pct",
+          "gpu_power_w",
+          "top_procs_json"
+        ],
+        "resource_samples": [
+          "ts",
+          "queue_depth",
+          "in_flight",
+          "ram_total_gib",
+          "ram_avail_gib",
+          "vram_total_gib",
+          "vram_free_gib",
+          "cpu_pct"
+        ],
+        "schema_migrations": [
+          "version",
+          "applied_at",
+          "description"
+        ],
+        "schema_version": [
+          "version"
+        ],
+        "task_holds": [
+          "task_id",
+          "slot_name",
+          "model",
+          "owner_pid",
+          "owner_host",
+          "steps_declared",
+          "steps_done",
+          "rounds",
+          "created_at",
+          "last_seen"
+        ],
+        "task_queue": [
+          "task_id",
+          "model",
+          "queued_at",
+          "last_seen"
+        ],
+        "usage": [
+          "id",
+          "ts",
+          "kind",
+          "agent",
+          "tag",
+          "model",
+          "slot",
+          "endpoint",
+          "status",
+          "outcome",
+          "prompt_tokens",
+          "completion_tokens",
+          "queue_ms",
+          "latency_ms",
+          "stream",
+          "reason",
+          "ttft_ms",
+          "rounds",
+          "task_id",
+          "clean_first_pass",
+          "cached_prompt_tokens",
+          "is_retry"
+        ]
+      }
+    },
+    "queue.db": {
+      "schema_version": 1,
+      "tables": {
+        "queue_entries": [
+          "request_id",
+          "model",
+          "endpoint",
+          "agent",
+          "task_id",
+          "step",
+          "steps_declared",
+          "prompt_preview",
+          "prompt_full",
+          "status",
+          "enqueued_at_ms",
+          "updated_at_ms",
+          "slot",
+          "node"
+        ],
+        "schema_migrations": [
+          "version",
+          "applied_at",
+          "description"
+        ],
+        "schema_version": [
+          "id",
+          "version"
+        ]
+      }
+    }
+  },
+  "admin_api": {
+    "version": 1,
+    "version_header": "X-LOCAILITY-API-Version",
+    "endpoints": [
+      { "path": "/admin/energy", "methods": ["GET"] },
+      { "path": "/admin/history", "methods": ["GET"] },
+      { "path": "/admin/live", "methods": ["GET"] },
+      { "path": "/admin/load", "methods": ["POST"] },
+      { "path": "/admin/monitor", "methods": ["GET"] },
+      { "path": "/admin/nodes", "methods": ["GET"] },
+      { "path": "/admin/nodes/discover", "methods": ["POST"] },
+      { "path": "/admin/nodes/events", "methods": ["POST"] },
+      { "path": "/admin/nodes/{name}/download", "methods": ["POST"] },
+      { "path": "/admin/nodes/{name}/download/plan", "methods": ["POST"] },
+      { "path": "/admin/nodes/{name}/models", "methods": ["GET"] },
+      { "path": "/admin/nodes/{name}/stage", "methods": ["POST"] },
+      { "path": "/admin/plan", "methods": ["POST"] },
+      { "path": "/admin/plan/{task_id}/release", "methods": ["POST"] },
+      { "path": "/admin/queue", "methods": ["GET"] },
+      { "path": "/admin/queue/{request_id}/cancel", "methods": ["POST"] },
+      { "path": "/admin/queue/{request_id}/dismiss", "methods": ["POST"] },
+      { "path": "/admin/reload", "methods": ["POST"] },
+      { "path": "/admin/resources", "methods": ["GET"] },
+      { "path": "/admin/slots", "methods": ["GET"] },
+      { "path": "/admin/tasks/release-all", "methods": ["POST"] },
+      { "path": "/admin/tasks/{id}/heartbeat", "methods": ["POST"] },
+      { "path": "/admin/tasks/{id}/release", "methods": ["POST"] },
+      { "path": "/admin/unload", "methods": ["POST"] },
+      { "path": "/admin/usage", "methods": ["GET"] },
+      { "path": "/admin/usage/cloud", "methods": ["POST"] },
+      { "path": "/admin/usage/skip", "methods": ["POST"] },
+      { "path": "/admin/version", "methods": ["GET"] },
+      { "path": "/admin/webhooks", "methods": ["GET", "POST"] },
+      { "path": "/admin/webhooks/{id}", "methods": ["DELETE"] }
+    ]
+  },
+  "cli": {
+    "version": 1,
+    "binaries": [
+      "llm-ask",
+      "llm-find",
+      "llm-use",
+      "locaility",
+      "locaility-gateway",
+      "locaility-mcp",
+      "locaility-node"
+    ],
+    "locaility_commands": [
+      "bench",
+      "detect",
+      "doctor",
+      "energy",
+      "harness",
+      "hook",
+      "hooks",
+      "install",
+      "monitor",
+      "plan",
+      "release-notes",
+      "review-packet",
+      "rules",
+      "service",
+      "setup",
+      "update",
+      "update-check",
+      "version"
+    ],
+    "llm_use_commands": [
+      "cancel",
+      "down",
+      "gateway",
+      "list",
+      "load",
+      "pick",
+      "plan-task",
+      "release",
+      "run",
+      "status",
+      "top",
+      "unload",
+      "up",
+      "wait"
+    ],
+    "llm_ask_commands": [
+      "chain",
+      "cloud",
+      "skip",
+      "usage"
+    ],
+    "llm_find_commands": [
+      "caps",
+      "challengers",
+      "get",
+      "installed",
+      "need",
+      "pending",
+      "prune",
+      "remove",
+      "run-pending",
+      "status"
+    ],
+    "gateway_flags": [
+      "--allow-insecure-lan",
+      "--config",
+      "--help",
+      "--host",
+      "--port",
+      "--state-dir",
+      "--version"
+    ],
+    "node_flags": [
+      "--advertise-host",
+      "--allow-downloads",
+      "--allow-insecure-lan",
+      "--allow-plaintext",
+      "--allow-unsigned",
+      "--config",
+      "--coordinator-event-url",
+      "--help",
+      "--host",
+      "--max-skew-s",
+      "--node-id",
+      "--port",
+      "--require-signed",
+      "--signing-key-env",
+      "--state-dir",
+      "--token-env",
+      "--version"
+    ],
+    "mcp_flags": [
+      "--help",
+      "--state-dir",
+      "--version"
+    ]
+  },
+  "mcp": {
+    "version": 1,
+    "tools": [
+      "locaility_ask",
+      "locaility_challengers",
+      "locaility_find_get",
+      "locaility_list",
+      "locaility_log_errors",
+      "locaility_need",
+      "locaility_pick",
+      "locaility_plan",
+      "locaility_run",
+      "locaility_skip",
+      "locaility_status",
+      "locaility_unload",
+      "locaility_usage",
+      "locaility_wait"
+    ]
+  }
+}

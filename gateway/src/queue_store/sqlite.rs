@@ -12,8 +12,6 @@ use super::{
     DB_FILENAME,
 };
 
-pub const QUEUE_DB_SCHEMA_VERSION: i64 = 1;
-
 const SQL_SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS schema_version (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -62,15 +60,7 @@ impl SqliteQueueStore {
              PRAGMA busy_timeout=5000;",
         )?;
         conn.execute_batch(SQL_SCHEMA)?;
-        let version: i64 =
-            conn.query_row("SELECT version FROM schema_version WHERE id = 1", [], |r| {
-                r.get(0)
-            })?;
-        if version > QUEUE_DB_SCHEMA_VERSION {
-            return Err(QueueStoreError::Config(format!(
-                "queue.db schema_version {version} is newer than supported version {QUEUE_DB_SCHEMA_VERSION}"
-            )));
-        }
+        crate::schema::migrate_queue_db(&conn).map_err(QueueStoreError::Config)?;
         // Restrict companion WAL/SHM files if already present.
         set_mode(&path.with_extension("db-wal"), 0o600);
         set_mode(&path.with_extension("db-shm"), 0o600);

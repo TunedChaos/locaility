@@ -499,24 +499,24 @@ pub fn log_download(args: &LogDownloadArgs<'_>) {
     }
 }
 
+pub(crate) const DOWNLOADS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS downloads (
+    id INTEGER PRIMARY KEY,
+    model TEXT NOT NULL,
+    source TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'failed', 'cancelled')),
+    bytes_total INTEGER,
+    bytes_done INTEGER,
+    started_at TEXT,
+    finished_at TEXT,
+    error TEXT
+);";
+
 pub fn open_downloads_db(state_dir: &Path) -> Result<Connection, FindError> {
     let _ = fs::create_dir_all(state_dir);
     let conn = Connection::open(state_dir.join("locaility.db"))
         .map_err(|e| FindError::new(format!("cannot open locaility.db: {e}"), 2))?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS downloads (
-            id INTEGER PRIMARY KEY,
-            model TEXT NOT NULL,
-            source TEXT NOT NULL,
-            state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'failed', 'cancelled')),
-            bytes_total INTEGER,
-            bytes_done INTEGER,
-            started_at TEXT,
-            finished_at TEXT,
-            error TEXT
-        );",
-    )
-    .map_err(|e| FindError::new(format!("downloads schema error: {e}"), 2))?;
+    conn.execute_batch(DOWNLOADS_SCHEMA)
+        .map_err(|e| FindError::new(format!("downloads schema error: {e}"), 2))?;
     Ok(conn)
 }
 
