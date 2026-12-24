@@ -45,6 +45,8 @@ pub const DOWNLOAD_STARTED: &str = "download.started";
 pub const DOWNLOAD_COMPLETED: &str = "download.completed";
 pub const DOWNLOAD_SCHEDULED: &str = "download.scheduled";
 pub const DOWNLOAD_FAILED: &str = "download.failed";
+pub const ENERGY_UPS_ON_BATTERY: &str = "energy.ups_on_battery";
+pub const ENERGY_UPS_ON_LINE: &str = "energy.ups_on_line";
 
 /// Capacity of the replay ring buffer and of the broadcast channel. Both are
 /// bounded so a slow or absent consumer can never grow memory without limit.

@@ -34,7 +34,7 @@ locaility rules remove       # strip the managed blocks back out
 locaility hook <event>       # native Rust lifecycle hook handler (session-start|pre-invocation|pre-tool-use|post-tool-use|stop)
 locaility hooks install|check|remove --platform claude|antigravity|cursor|generic
 locaility doctor             # install health check
-locaility setup              # guided setup
+locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility bench              # challenger benchmarks (Rust binary required)
 locaility harness            # agent harness (Rust binary required)
 locaility service            # service wrapper (Rust binary required)
@@ -86,9 +86,11 @@ llm-find status        # downloader state and quiet hours
 llm-find installed     # registered models with capabilities and memory fit
 llm-find caps          # capabilities the kit knows how to resolve
 llm-find need CODE [--node NAME] # map a workload to capabilities and fitting candidates (local or remote worker)
+llm-find challengers [--role R]  # external challengers (HF, Ollama, benchmarks) vs incumbents and local bench history
 llm-find get ORG/REPO --capability vision [--node NAME]         # dry run: what would be downloaded and registered
 llm-find get ORG/REPO --capability vision --download --now      # fetch now (after explicit user approval)
 llm-find get ORG/REPO --capability vision --download --schedule # wait for quiet hours
+llm-find prune [--apply --yes]   # recommend or remove unused redundant model entries (keeps active/sole providers)
 llm-find remove NAME   # drop a registered model
 llm-find pending       # queued downloads
 llm-find run-pending   # run the queue
@@ -96,7 +98,7 @@ llm-find run-pending   # run the queue
 
 Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/flyingmongoose/locaility/blob/main/docs/model-finder.md).
 
-## The 12 MCP tools
+## The 13 MCP tools
 
 `locaility-gateway mcp` (also reachable as `locaility-mcp`) exposes:
 
@@ -114,6 +116,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_wait` | Blocking wait (returns a structured timeout notice on expiry). |
 | `locaility_need` | Workload to capabilities and fitting candidates (optional `node` for remote workers). |
 | `locaility_find_get` | Dry-run plan or approved download and registration (optional `node` for remote workers). |
+| `locaility_challengers` | External challenger discovery vs installed incumbents and local bench scores. |
 
 ## Gateway HTTP API
 

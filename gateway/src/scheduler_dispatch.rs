@@ -337,6 +337,14 @@ pub(super) fn try_place(
     if deferred_by(cfg, caps, st, model, head_arrival, slot_idx) {
         return None;
     }
+    // UPS on-battery protection (issue #65): hold new local GPU model loads
+    // until line power returns and optional battery recovery threshold is met.
+    let target_slot = &st.slots[slot_idx];
+    let is_local_gpu =
+        (target_slot.node.is_empty() || target_slot.node == "local") && target_slot.device != "cpu";
+    if is_local_gpu && crate::energy::ups_load_block_reason().is_some() {
+        return None;
+    }
     // Surplus windows: hold a new model load while generation data shows
     // no surplus, bounded by energy.surplus_max_wait_s so nothing starves.
     if crate::energy::defer_load_for_surplus(head_arrival.elapsed().as_secs_f64()) {

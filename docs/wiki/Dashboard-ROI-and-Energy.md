@@ -118,5 +118,8 @@ Key config:
 | `energy.surplus_threshold_w` | 0 | Net watts at or below this count as surplus |
 | `energy.prefer_surplus_windows` | true | Hold new model loads outside surplus windows |
 | `energy.surplus_max_wait_s` | 300 | Longest hold waiting for a surplus window |
+| `energy.ups.enabled` | false | Optional NUT/`upower` wall-power telemetry and on-battery model auto-unload |
+| `energy.ups.provider` | `auto` | `nut`, `upower`, or `auto` |
+| `energy.ups.unload_on_battery` | true | Unload local models and defer new GPU loads after `on_battery_grace_s` on battery (`OB`) |
 
-Surplus scheduling: when a generation source is configured and the latest fresh sample shows net draw above `energy.surplus_threshold_w`, the scheduler holds new model loads until a surplus window appears, ending the hold after `energy.surplus_max_wait_s`. Requests for an already loaded model are never held. See [[Events and Automation|Events-and-Automation]] for how the scheduler interacts with automation.
+Surplus scheduling: when a generation source is configured and the latest fresh sample shows net draw above `energy.surplus_threshold_w`, the scheduler holds new model loads until a surplus window appears, ending the hold after `energy.surplus_max_wait_s`. Requests for an already loaded model are never held. When `energy.ups.enabled` is true, the Energy card also shows wall-plug wattage, UPS state (`OL`/`OB` and battery percent), and `wall kWh`/cost (hidden when disabled), emits `energy.ups_on_battery` / `energy.ups_on_line`, and auto-unloads local models on sustained battery power. See [[Events and Automation|Events-and-Automation]] and [docs/energy.md](https://github.com/flyingmongoose/locaility/blob/main/docs/energy.md).

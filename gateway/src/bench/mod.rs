@@ -9,7 +9,7 @@
 
 mod promote;
 mod report;
-mod store;
+pub mod store;
 mod stream;
 mod suites;
 mod verify;

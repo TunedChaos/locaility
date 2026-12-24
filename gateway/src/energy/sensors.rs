@@ -133,6 +133,8 @@ pub struct EnergyReading {
     pub gpu_w: Option<f64>,
     pub cpu_w: Option<f64>,
     pub generation_w: Option<f64>,
+    /// Whole-system wall draw from an optional UPS sensor (issue #65).
+    pub wall_w: Option<f64>,
     /// True when cpu_w is an estimate from utilization, not a sensor.
     pub cpu_estimated: bool,
 }
@@ -145,6 +147,7 @@ pub fn read_sensors(rapl: &mut Rapl, now: i64) -> EnergyReading {
             gpu_w: gpu,
             cpu_w: cpu,
             generation_w: None,
+            wall_w: None,
             cpu_estimated: false,
         };
     }
@@ -152,6 +155,7 @@ pub fn read_sensors(rapl: &mut Rapl, now: i64) -> EnergyReading {
         gpu_w: gpu_power_w(),
         cpu_w: rapl.read(now),
         generation_w: None,
+        wall_w: None,
         cpu_estimated: false,
     }
 }

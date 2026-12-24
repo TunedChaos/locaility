@@ -422,10 +422,26 @@ function renderEnergy(e) {
   const cfg = e.config || {};
   const cur = cfg.currency || "USD";
   const range = e.summary ? e.summary.range : curEnergyRange;
+  const ups = e.ups || null;
+  let upsStats = "";
+  if (ups && ups.enabled) {
+    const r = ups.reading || {};
+    const st = r.state || "UNKNOWN";
+    const pct = r.battery_pct !== null && r.battery_pct !== undefined ? " " + Math.round(r.battery_pct) + "%" : "";
+    upsStats += stat(fmtMon(l.wall_w !== undefined && l.wall_w !== null ? l.wall_w : r.wall_w, " W", 0), "wall now (UPS)");
+    upsStats += stat(st + pct, "UPS state", st === "OB" ? "err" : "");
+    if (s.wall_kwh !== null && s.wall_kwh !== undefined) {
+      upsStats += stat(energyKwh(s.wall_kwh), "wall kWh " + range);
+    }
+    if (s.wall_cost !== null && s.wall_cost !== undefined) {
+      upsStats += stat(Number(s.wall_cost).toFixed(2) + " " + cur, "wall cost " + range);
+    }
+  }
   setHTMLIfChanged($("energy-stats"),
     stat(fmtMon(l.gpu_w, " W", 0), "gpu now") +
     stat(fmtMon(l.cpu_w, " W", 0), l.cpu_estimated ? "cpu now (estimated)" : "cpu now") +
     stat(fmtMon(l.total_w, " W", 0), "total now") +
+    upsStats +
     stat(fmtMon(l.generation_w, " W", 0), "generation now") +
     stat(fmtMon(l.net_w, " W", 0), "net now") +
     stat(energyKwh(s.total_kwh), "kWh " + range) +
@@ -433,6 +449,7 @@ function renderEnergy(e) {
       : stat(Number(s.cost).toFixed(2) + " " + cur, "cost " + range)));
   const h = e.hint || {};
   let hint = h.hint || "";
+  if (ups && ups.block_reason) hint = ups.block_reason + (hint ? " | " + hint : "");
   if (h.defer_heavy_jobs) hint += " (app guard: defer heavy jobs)";
   setHTMLIfChanged($("energy-hint"), hint ? esc(hint) : "");
 }

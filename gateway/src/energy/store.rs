@@ -21,29 +21,41 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS energy_samples (
   gpu_wh REAL,
   cpu_wh REAL,
   generation_wh REAL,
-  cpu_estimated INTEGER NOT NULL DEFAULT 0
+  cpu_estimated INTEGER NOT NULL DEFAULT 0,
+  wall_w REAL,
+  wall_wh REAL NOT NULL DEFAULT 0.0
 );";
 
 /// Additive migration, called next to `monitor::migrate` in `UsageDb::new`.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA)
         .map_err(|e| format!("energy migration failed: {e}"))?;
-    let has: bool = conn
+    let cols: Vec<String> = conn
         .prepare("PRAGMA table_info(energy_samples)")
         .and_then(|mut st| {
-            let names: Vec<String> = st
+            Ok(st
                 .query_map([], |r| r.get::<_, String>(1))?
                 .filter_map(Result::ok)
-                .collect();
-            Ok(names.iter().any(|n| n == "cpu_estimated"))
+                .collect())
         })
-        .unwrap_or(false);
-    if !has {
+        .unwrap_or_default();
+    if !cols.iter().any(|n| n == "cpu_estimated") {
         conn.execute(
             "ALTER TABLE energy_samples ADD COLUMN cpu_estimated INTEGER NOT NULL DEFAULT 0",
             [],
         )
         .map_err(|e| format!("energy migration add cpu_estimated: {e}"))?;
+    }
+    if !cols.iter().any(|n| n == "wall_w") {
+        conn.execute("ALTER TABLE energy_samples ADD COLUMN wall_w REAL", [])
+            .map_err(|e| format!("energy migration add wall_w: {e}"))?;
+    }
+    if !cols.iter().any(|n| n == "wall_wh") {
+        conn.execute(
+            "ALTER TABLE energy_samples ADD COLUMN wall_wh REAL NOT NULL DEFAULT 0.0",
+            [],
+        )
+        .map_err(|e| format!("energy migration add wall_wh: {e}"))?;
     }
     Ok(())
 }
@@ -63,6 +75,7 @@ pub struct WhState {
     pub gpu_wh: f64,
     pub cpu_wh: f64,
     pub generation_wh: f64,
+    pub wall_wh: f64,
 }
 
 /// A stored sample row.
@@ -80,6 +93,10 @@ pub struct EnergySample {
     pub generation_wh: f64,
     /// True when cpu_w came from the utilization estimate.
     pub cpu_estimated: bool,
+    /// Optional UPS wall draw in watts (issue #65).
+    pub wall_w: Option<f64>,
+    /// Cumulative integrated wall Wh since boot.
+    pub wall_wh: f64,
 }
 
 /// Integrate one reading into the cumulative Wh state. `prev` is the prior
@@ -112,6 +129,9 @@ pub fn integrate(
         if let Some(w) = avg(prev_r.generation_w, cur.generation_w) {
             wh.generation_wh += w * hours;
         }
+        if let Some(w) = avg(prev_r.wall_w, cur.wall_w) {
+            wh.wall_wh += w * hours;
+        }
     }
     (wh, elapsed)
 }
@@ -121,14 +141,15 @@ pub fn insert_sample(conn: &Connection, s: &EnergySample) -> Result<(), String> 
     conn.execute(
         "INSERT INTO energy_samples
            (ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-            gpu_wh, cpu_wh, generation_wh, cpu_estimated)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            gpu_wh, cpu_wh, generation_wh, cpu_estimated, wall_w, wall_wh)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(ts) DO UPDATE SET
            gpu_w=excluded.gpu_w, cpu_w=excluded.cpu_w, total_w=excluded.total_w,
            generation_w=excluded.generation_w, net_w=excluded.net_w,
            interval_s=excluded.interval_s, gpu_wh=excluded.gpu_wh,
            cpu_wh=excluded.cpu_wh, generation_wh=excluded.generation_wh,
-           cpu_estimated=excluded.cpu_estimated",
+           cpu_estimated=excluded.cpu_estimated, wall_w=excluded.wall_w,
+           wall_wh=excluded.wall_wh",
         rusqlite::params![
             s.ts,
             s.gpu_w,
@@ -140,7 +161,9 @@ pub fn insert_sample(conn: &Connection, s: &EnergySample) -> Result<(), String> 
             s.gpu_wh,
             s.cpu_wh,
             s.generation_wh,
-            s.cpu_estimated as i64
+            s.cpu_estimated as i64,
+            s.wall_w,
+            s.wall_wh
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -155,7 +178,8 @@ pub fn build_sample(ts: i64, r: &EnergyReading, wh: WhState, interval_s: f64) ->
         (None, Some(c)) => Some(c),
         (None, None) => None,
     };
-    let net_w = match (total_w, r.generation_w) {
+    let net_base = r.wall_w.or(total_w);
+    let net_w = match (net_base, r.generation_w) {
         (Some(t), Some(g)) => Some(t - g),
         _ => None,
     };
@@ -171,7 +195,27 @@ pub fn build_sample(ts: i64, r: &EnergyReading, wh: WhState, interval_s: f64) ->
         cpu_wh: wh.cpu_wh,
         generation_wh: wh.generation_wh,
         cpu_estimated: r.cpu_estimated,
+        wall_w: r.wall_w,
+        wall_wh: wh.wall_wh,
     }
+}
+
+fn row_to_sample(row: &rusqlite::Row<'_>) -> rusqlite::Result<EnergySample> {
+    Ok(EnergySample {
+        ts: row.get(0)?,
+        gpu_w: row.get(1)?,
+        cpu_w: row.get(2)?,
+        total_w: row.get(3)?,
+        generation_w: row.get(4)?,
+        net_w: row.get(5)?,
+        interval_s: row.get(6)?,
+        gpu_wh: row.get(7)?,
+        cpu_wh: row.get(8)?,
+        generation_wh: row.get(9)?,
+        cpu_estimated: row.get::<_, i64>(10).unwrap_or(0) != 0,
+        wall_w: row.get(11).unwrap_or(None),
+        wall_wh: row.get(12).unwrap_or(0.0),
+    })
 }
 
 /// Latest stored row, newest first.
@@ -179,24 +223,10 @@ pub fn latest_sample(conn: &Connection) -> Result<Option<EnergySample>, String> 
     let row = conn
         .query_row(
             "SELECT ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-                    gpu_wh, cpu_wh, generation_wh, cpu_estimated
+                    gpu_wh, cpu_wh, generation_wh, cpu_estimated, wall_w, wall_wh
              FROM energy_samples ORDER BY ts DESC LIMIT 1",
             [],
-            |row| {
-                Ok(EnergySample {
-                    ts: row.get(0)?,
-                    gpu_w: row.get(1)?,
-                    cpu_w: row.get(2)?,
-                    total_w: row.get(3)?,
-                    generation_w: row.get(4)?,
-                    net_w: row.get(5)?,
-                    interval_s: row.get(6)?,
-                    gpu_wh: row.get(7)?,
-                    cpu_wh: row.get(8)?,
-                    generation_wh: row.get(9)?,
-                    cpu_estimated: row.get::<_, i64>(10).unwrap_or(0) != 0,
-                })
-            },
+            row_to_sample,
         )
         .ok();
     Ok(row)
@@ -211,7 +241,7 @@ pub fn samples_in_range(
 ) -> Result<Vec<EnergySample>, String> {
     let mut sql = String::from(
         "SELECT ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-                gpu_wh, cpu_wh, generation_wh, cpu_estimated
+                gpu_wh, cpu_wh, generation_wh, cpu_estimated, wall_w, wall_wh
          FROM energy_samples WHERE ts >= ?1 AND ts <= ?2 ORDER BY ts ASC",
     );
     if let Some(l) = limit {
@@ -219,21 +249,7 @@ pub fn samples_in_range(
     }
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(rusqlite::params![from, to], |row| {
-            Ok(EnergySample {
-                ts: row.get(0)?,
-                gpu_w: row.get(1)?,
-                cpu_w: row.get(2)?,
-                total_w: row.get(3)?,
-                generation_w: row.get(4)?,
-                net_w: row.get(5)?,
-                interval_s: row.get(6)?,
-                gpu_wh: row.get(7)?,
-                cpu_wh: row.get(8)?,
-                generation_wh: row.get(9)?,
-                cpu_estimated: row.get::<_, i64>(10).unwrap_or(0) != 0,
-            })
-        })
+        .query_map(rusqlite::params![from, to], row_to_sample)
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for r in rows {
@@ -247,24 +263,10 @@ pub fn sample_before(conn: &Connection, ts: i64) -> Result<Option<EnergySample>,
     let row = conn
         .query_row(
             "SELECT ts, gpu_w, cpu_w, total_w, generation_w, net_w, interval_s,
-                    gpu_wh, cpu_wh, generation_wh, cpu_estimated
+                    gpu_wh, cpu_wh, generation_wh, cpu_estimated, wall_w, wall_wh
              FROM energy_samples WHERE ts <= ?1 ORDER BY ts DESC LIMIT 1",
             [ts],
-            |row| {
-                Ok(EnergySample {
-                    ts: row.get(0)?,
-                    gpu_w: row.get(1)?,
-                    cpu_w: row.get(2)?,
-                    total_w: row.get(3)?,
-                    generation_w: row.get(4)?,
-                    net_w: row.get(5)?,
-                    interval_s: row.get(6)?,
-                    gpu_wh: row.get(7)?,
-                    cpu_wh: row.get(8)?,
-                    generation_wh: row.get(9)?,
-                    cpu_estimated: row.get::<_, i64>(10).unwrap_or(0) != 0,
-                })
-            },
+            row_to_sample,
         )
         .ok();
     Ok(row)

@@ -110,7 +110,7 @@ Decide whether MCP is worthwhile for your agent platform:
 - Shell-capable agents (CLI/IDE coding agents) should prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, no client MCP tool timeouts); MCP is optional.
 - Non-shell or MCP-first agents benefit from registering the server with their client.
 
-Twelve tools are exposed, in advertising order:
+Thirteen tools are exposed, in advertising order:
 
 | Tool | Purpose |
 | --- | --- |
@@ -126,6 +126,7 @@ Twelve tools are exposed, in advertising order:
 | `locaility_wait` | Block until a gateway event matches. |
 | `locaility_need` | Find a model for a capability no installed model covers. |
 | `locaility_find_get` | Native download pipeline for a found model. |
+| `locaility_challengers` | Discover external challenger models vs incumbents and bench history. |
 
 Example client registration snippet:
 
@@ -159,9 +160,17 @@ Always ask the user before editing any client MCP configuration file, or provide
 - `locaility.db` stays counts-only; run logs live in files under the state directory's `logs/`.
 - For ROI audits, combine the usage numbers with the gateway's live telemetry at `/dashboard` (see `docs/dashboard.md`): token share, slot occupancy, queue waits, and model swap frequency show whether cloud usage is actually going down.
 
-## Model replacement: locaility bench
+## Model replacement: llm-find challengers and locaility bench
+
+Discover external challenger models claiming to beat installed role incumbents with `llm-find challengers --role ROLE` (or MCP `locaility_challengers`), which checks Hugging Face, Ollama, and public benchmark leaderboards against slot memory, free disk space, and recorded `locaility.db` benchmark scores. Present download size, memory estimate, and free disk space to the user before downloading any challenger.
 
 Replace an installed model for a role only after a challenger wins a benchmark for that role on this hardware. Do not accept popularity or claimed scores as evidence.
+
+## Workspace hygiene, unused-model pruning, and post-update prompts
+
+- **Workspace cleanup**: after each task or step, delete temporary/scratch files, backup copies, one-off scripts, screenshots, and logs you created that are not needed to continue or finish the project.
+- **Unused-model pruning**: `models_cleanup.prune_unused` (default `true`, configurable via `locaility install --prune-unused` or `locaility setup --set prune_unused=...`) lets `llm-find prune` suggest removing unused model entries while preserving active high-quality models regardless of size, default models, `keep_models`, and sole capability providers.
+- **Post-update config prompts**: `locaility update` checks `<state-dir>/setup-state.json` for newly introduced config options. Interactive updates walk through them directly; non-interactive updates emit a `locaility.option_prompts.v1` JSON payload (also queryable via `locaility setup --pending-options`) so agents can present choices to the user and apply them via `locaility setup --set ID=VALUE` or dismiss them with `locaility setup --ack-options`.
 
 `locaility bench` runs the same deterministic suite against both models through the gateway, scores them with a strict verifier, and promotes a challenger only when its pass rate is strictly higher, or its pass rate is equal with at least 10 percent higher throughput. With `--promote`, a winning challenger takes over the role. A newer model that only claims to beat an installed one for an existing role is not swapped in: note it for a scheduled or manual model review, which benchmarks one challenger at a time and keeps it only if it wins. Never remove a model without that review.
 

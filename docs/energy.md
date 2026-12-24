@@ -70,3 +70,60 @@ scheduling is unchanged.
 | `energy.cpu_tdp_w` | detect | CPU power budget for the estimate |
 | `energy.prefer_surplus_windows` | true | Hold new model loads outside surplus windows |
 | `energy.surplus_max_wait_s` | 300 | Longest hold for a surplus window |
+| `energy.ups.enabled` | false | Enable optional UPS wall-power telemetry and on-battery protection |
+| `energy.ups.provider` | `auto` | UPS backend: `nut`, `upower`, or `auto` (tries NUT, then upower) |
+| `energy.ups.target` | unset | NUT target (`ups@host`, e.g. `ups@localhost`) or UPower device path |
+| `energy.ups.unload_on_battery` | true | Automatically unload local models and defer new GPU loads on battery |
+| `energy.ups.on_battery_grace_s` | 8 | Debounce seconds on battery before unloading (ignores short voltage sags) |
+| `energy.ups.low_battery_pct` | 20 | Battery percentage threshold for immediate unload (also triggers on NUT `LB`) |
+| `energy.ups.resume_min_battery_pct` | unset | Minimum battery charge (%) required after returning to line power (`OL`) before allowing new GPU loads |
+
+## Optional UPS wall-power telemetry and on-battery protection
+
+When a machine runs on a USB HID UPS, enabling `energy.ups` provides two capabilities:
+
+1. **Whole-system wall-plug wattage**: Reads real wall draw from NUT (`ups.realpower`, falling back to `ups.load * ups.realpower.nominal / 100.0` when only load percent and nominal watts are exposed) or `upower` (`energy-rate`). Wall wattage is recorded alongside component GPU/CPU watts in `energy_samples` (`wall_w`, `wall_wh`), integrated into `wall_kwh` and `wall_cost` in `/admin/energy`, preferred for net power when present, and displayed in `locaility energy status` and the dashboard Energy card (completely hidden when UPS is disabled).
+2. **On-battery model auto-unload**: Monitors `OL` (on line) vs `OB` (on battery) state. Brief transfers shorter than `on_battery_grace_s` (default 8 seconds) are ignored. Once sustained on battery, LocAIlity unloads loaded local models (draining in-flight requests gracefully unless NUT reports `LB` or battery drops to/below `low_battery_pct`, which triggers an immediate unload), emits `energy.ups_on_battery`, and defers or rejects new local GPU loads until line power returns (`OL`) and optional `resume_min_battery_pct` is met, then emits `energy.ups_on_line`.
+
+### Example `config.json`
+
+```json
+"energy": {
+  "enabled": true,
+  "cost_per_kwh": 0.16,
+  "ups": {
+    "enabled": true,
+    "provider": "auto",
+    "target": "ups@localhost",
+    "unload_on_battery": true,
+    "on_battery_grace_s": 8,
+    "low_battery_pct": 20,
+    "resume_min_battery_pct": 50
+  }
+}
+```
+
+### Setting up NUT (`upsc`) on Linux
+
+Install `nut` (`nut-client` + `nut-server` with `usbhid-ups`), configure `/etc/nut/ups.conf` for your USB HID UPS, start `nut-driver` and `nut-server`, and verify with:
+
+```sh
+upsc ups@localhost
+```
+
+Look for `ups.status` (`OL` / `OB` / `OB LB`), `battery.charge`, and either `ups.realpower` or both `ups.load` and `ups.realpower.nominal`. Set `energy.ups.provider` to `"nut"` (or `"auto"`) and `energy.ups.target` to `"ups@localhost"`.
+
+### Setting up `upower` on Linux
+
+If UPower already exposes your USB UPS without NUT, list devices and inspect the UPS object:
+
+```sh
+upower -e
+upower -i /org/freedesktop/UPower/devices/ups_hiddev0
+```
+
+Set `energy.ups.provider` to `"upower"` (or `"auto"`). Leaving `energy.ups.target` unset picks the first `/ups_` device automatically, or pass the exact UPower object path.
+
+### Offline testing
+
+Set `LOCAILITY_TEST_UPS` to a JSON object such as `{"state":"OB","wall_w":145.0,"battery_pct":82.0,"low_battery":false}` to test on-battery transitions and wall-power reporting without physical UPS hardware.

@@ -79,7 +79,7 @@ stored as `rules.max_rounds` and `rules.max_send_backs` in `config.json`.
 | `locaility rules audit` | read-only hygiene check for oversized/near-truncation files, duplicate local-first sections, and stale backup clutter (also surfaced in `locaility doctor`) |
 | `locaility rules install` | write or refresh the managed block; accepts `--project DIR`, `--platform ID`, `--worker-platform ID`, `--exclude-platform ID`, `--all`, plus the three render flags |
 | `locaility rules remove` | take the managed block back out of the target files |
-| `locaility install` / `locaility update` | full setup path, preserving saved `rules.platform_roles` and render flags (`--iteration-level`, `--max-rounds`, `--max-send-backs`, `--worker-platform`, `--exclude-platform`) |
+| `locaility install` / `locaility update` | full setup path, preserving saved `rules.platform_roles` and render flags (`--iteration-level`, `--max-rounds`, `--max-send-backs`, `--prune-unused`, `--worker-platform`, `--exclude-platform`); updates surface newly introduced unseen config options (`locaility setup --pending-options` / `--set` / `--ack-options`) |
 
 Worker-harness role profiles (`--worker-platform`, `--exclude-platform`, or `rules.platform_roles` / `rules.worker_mode` in `config.json`) install a compact worker-only rules block (or skip the file) for harnesses invoked as local coding workers so they do not waste context on orchestrator delegation rules.
 

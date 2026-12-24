@@ -25,6 +25,7 @@ fn reading(gpu: Option<f64>, cpu: Option<f64>, gen: Option<f64>) -> EnergyReadin
     EnergyReading {
         gpu_w: gpu,
         cpu_w: cpu,
+        wall_w: None,
         generation_w: gen,
         cpu_estimated: false,
     }
@@ -270,12 +271,14 @@ fn insert_at(conn: &Connection, ts: i64, net: Option<f64>, gen: Option<f64>, gpu
         ts,
         gpu_w: Some(100.0),
         cpu_w: Some(20.0),
+        wall_w: None,
         total_w: Some(120.0),
         generation_w: gen,
         net_w: net,
         interval_s: 10.0,
         gpu_wh,
         cpu_wh: gpu_wh / 5.0,
+        wall_wh: 0.0,
         generation_wh: gpu_wh / 2.0,
         cpu_estimated: false,
     };
@@ -437,6 +440,7 @@ fn insert_and_latest_roundtrip() {
         WhState {
             gpu_wh: 1.0,
             cpu_wh: 2.0,
+            wall_wh: 0.0,
             generation_wh: 0.5,
         },
         10.0,

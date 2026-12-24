@@ -33,7 +33,8 @@ Every event is a JSON object:
 Concrete types: `slot.open`, `slot.idle`, `slot.ready`, `slot.loading`,
 `slot.error`, `queue.enqueued`, `queue.drained`, `task.started`,
 `task.completed`, `task.failed`, `task.hold.released`, `node.ready`,
-`node.up`, `node.down`, `node.draining`, `node.discovered`, `gateway.ready`,
+`node.up`, `node.down`, `node.draining`, `node.discovered`,
+`energy.ups_on_battery`, `energy.ups_on_line`, `gateway.ready`,
 `gateway.reloaded`, `gateway.stopping`.
 
 Short aliases expand server-side, so `--for done` and `--for
@@ -48,7 +49,7 @@ task.completed,task.failed` are equivalent:
 | `draining` | `node.draining` |
 
 Filters also accept trailing-`*` prefix wildcards: `slot.*`, `task.*`,
-`node.*`, and a bare `*` for everything.
+`node.*`, `energy.*`, and a bare `*` for everything.
 
 ## Transports
 

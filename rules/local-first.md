@@ -36,7 +36,9 @@ This machine uses the {level} level:
 
 - Wrap builds, tests, and heavy jobs with `llm-use run --errors-only -- <cmd>` (unloads models, keeps the slot task hold, runs niced, prints only error lines; `--keep-loaded` for fast warm checks, `--notify-url` / `--on-done` for detached jobs).
 - Run `llm-use down` when finished, unless another queued task needs a model immediately.
-- Run `locaility update-check` daily before the first prompt; ask before updating.
+- Clean up temporary, scratch, backup, and log files you created that are not needed to continue or finish the project after each task or step.
+- Keep model storage lean: respect `models_cleanup.prune_unused` (inspect unused models with `llm-find prune`; preserve active high-quality models, default models, and sole capability providers).
+- Run `locaility update-check` daily before the first prompt; ask before updating, and relay any new configuration options reported by `locaility setup --pending-options` to the user.
 - Log non-trivial cloud skips with `llm-ask skip --agent NAME --reason trivial|live-call|voice|current-facts|model-unavailable|other`; inspect the share with `llm-ask usage --days N`.
 
 ## Exceptions and guardrails
@@ -45,6 +47,6 @@ This machine uses the {level} level:
 - Never send secrets, credentials, API keys, or tokens to any model that does not need them.
 - Stay within the slot budget; load/unload only via `llm-use` or the gateway (never start model servers directly; never launch `locaility-gateway mcp` detached).
 - Ask the user before any model download (`llm-find get REPO --capability CAP` dry run; state download size, memory estimate, free disk space; one download at a time).
-- Replace a role's installed model only after a challenger wins `locaility bench` on this hardware.
+- Discover challenger models against external benchmarks (`llm-find challengers --role ROLE`) and replace a role's installed model only after a challenger wins `locaility bench` on this hardware.
 - On CI failures, keep the failure conversation, logs, and artifacts intact until a passing run confirms the fix.
 - Full workflows, resource reserves, MCP setup, and hook-based enforcement: see `docs/rules-guide.md`.

@@ -84,6 +84,18 @@ impl Scheduler {
                     None => self.pick_slot_for_admin(&st, model)?,
                 }
             };
+            // Issue #65: block new local GPU loads when the UPS is on battery.
+            {
+                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let slot = &st.slots[idx];
+                let is_local_gpu =
+                    (slot.node.is_empty() || slot.node == "local") && slot.device != "cpu";
+                if is_local_gpu {
+                    if let Some(reason) = crate::energy::ups_load_block_reason() {
+                        return Err(GatewayError::backend_error(reason));
+                    }
+                }
+            }
             // Wait for the slot to go idle before touching it. The state lock
             // is released across the wait: wait_idle re-locks on each poll.
             let slot_label = {
@@ -303,6 +315,56 @@ impl Scheduler {
                     idle_reap_due(slot, idle_timeout_s, epoch_now()) && evictable(&st, slot)
                 };
                 if !idle_ok {
+                    continue;
+                }
+                let slot = &mut st.slots[idx];
+                slot.state = SlotState::Unloading;
+                (slot.model.clone(), slot.name.clone())
+            };
+            let handle = tokio::spawn(run_unload(
+                Arc::clone(&self.inner),
+                idx,
+                model_name,
+                slot_name.clone(),
+            ));
+            let _ = handle.await;
+            unloaded.push(slot_name);
+        }
+        unloaded
+    }
+
+    /// Wake queued waiters (e.g. after UPS line power returns).
+    pub fn notify_waiters(&self) {
+        self.inner.notify.notify_waiters();
+    }
+
+    /// Unload loaded local slots when the UPS switches to battery power (issue #65).
+    /// When `immediate` is false, waits cleanly for in-flight work to finish; when
+    /// true (low battery), unloads without waiting.
+    pub async fn unload_local_for_ups(&self, immediate: bool) -> Vec<String> {
+        let _guard = self.inner.admin_lock.lock().await;
+        let deadline = tokio::time::Instant::now() + ADMIN_WAIT_S;
+        let targets: Vec<usize> = {
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| {
+                    (slot.node.is_empty() || slot.node == "local")
+                        && slot.model.is_some()
+                        && slot.state != SlotState::Empty
+                })
+                .map(|(idx, _)| idx)
+                .collect()
+        };
+        let mut unloaded = Vec::new();
+        for idx in targets {
+            if !immediate && !wait_idle(&self.inner, idx, deadline).await {
+                continue;
+            }
+            let (model_name, slot_name) = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.slots[idx].model.is_none() {
                     continue;
                 }
                 let slot = &mut st.slots[idx];

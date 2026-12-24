@@ -61,6 +61,7 @@ pub(crate) fn cmd_install_with_info(
     let mut level_arg: Option<&'static str> = None;
     let mut rounds_arg: Option<usize> = None;
     let mut send_backs_arg: Option<usize> = None;
+    let mut prune_unused_arg: Option<bool> = None;
     let mut from_source = false;
     let mut no_build = false;
     let mut harness_arg: Option<String> = None;
@@ -179,6 +180,22 @@ pub(crate) fn cmd_install_with_info(
                 });
                 match res {
                     Ok(n) => send_backs_arg = Some(n),
+                    Err(e) => {
+                        eprintln!("locaility: {e}");
+                        return 2;
+                    }
+                }
+            }
+            "--prune-unused" => {
+                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                    match v.trim().to_ascii_lowercase().as_str() {
+                        "true" | "yes" | "on" | "1" => Ok(true),
+                        "false" | "no" | "off" | "0" => Ok(false),
+                        _ => Err(format!("--prune-unused must be true or false, got '{v}'")),
+                    }
+                });
+                match res {
+                    Ok(b) => prune_unused_arg = Some(b),
                     Err(e) => {
                         eprintln!("locaility: {e}");
                         return 2;
@@ -327,6 +344,20 @@ pub(crate) fn cmd_install_with_info(
                 }
             }
         }
+        if prune_unused_arg.is_none() {
+            let answer = prompt_line(
+                "Enable unused-model pruning recommendations? (true/false)",
+                "true",
+            );
+            match answer.trim().to_ascii_lowercase().as_str() {
+                "" | "true" | "yes" | "on" | "1" => prune_unused_arg = Some(true),
+                "false" | "no" | "off" | "0" => prune_unused_arg = Some(false),
+                _ => {
+                    println!("--prune-unused must be true or false");
+                    return 2;
+                }
+            }
+        }
     }
     let level = level_arg.unwrap_or(saved_level);
     let rounds = rounds_arg.unwrap_or(saved_rounds);
@@ -421,6 +452,14 @@ pub(crate) fn cmd_install_with_info(
         }
     }
     obj.insert("rules".into(), Value::Object(rules_map));
+    if !is_update || prune_unused_arg.is_some() {
+        let prune_enabled = prune_unused_arg.unwrap_or(true);
+        let cleanup_val = obj.entry("models_cleanup").or_insert_with(|| json!({}));
+        if !cleanup_val.is_object() {
+            *cleanup_val = json!({});
+        }
+        cleanup_val["prune_unused"] = json!(prune_enabled);
+    }
 
     if preserve_existing_slots {
         println!(
@@ -471,6 +510,21 @@ pub(crate) fn cmd_install_with_info(
     if let Err(e) = crate::setup::run_progressive(state_dir, &mut cfg_val, &profile, &setup_opts) {
         eprintln!("locaility: setup step failed: {e}");
         return 2;
+    }
+
+    if is_update {
+        let interactive = !yes && io::stdin().is_terminal();
+        if let Err(e) = crate::setup::options::run_post_update_option_prompts(
+            state_dir,
+            &mut cfg_val,
+            interactive,
+            dry_run,
+        ) {
+            eprintln!("locaility: option prompt step failed: {e}");
+            return 2;
+        }
+    } else if !dry_run {
+        let _ = crate::setup::options::mark_all_seen(state_dir, &cfg_val);
     }
 
     // Setup may have adjusted rules.max_send_backs, so re-read the final
