@@ -69,7 +69,7 @@ fn update_preserves_user_pinned_slots_and_remote_worker_slots() {
     });
     fs::write(&cfg_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
 
-    let argv: Vec<String> = ["--yes", "--gateway", "python", "--no-rules", "--no-link"]
+    let argv: Vec<String> = ["--yes", "--no-rules", "--no-link"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -103,17 +103,10 @@ fn reconfigure_rebuilds_local_slots_while_keeping_remote_slots() {
     });
     fs::write(&cfg_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
 
-    let argv: Vec<String> = [
-        "--yes",
-        "--reconfigure",
-        "--gateway",
-        "python",
-        "--no-rules",
-        "--no-link",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let argv: Vec<String> = ["--yes", "--reconfigure", "--no-rules", "--no-link"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let code = cmd_install_with_info(&argv, &dir, true, Some(sample_hw(24, "llamacpp-single")));
     assert_eq!(code, 0);
 
@@ -204,4 +197,44 @@ async fn fleet_hardware_drift_detects_local_upgrade_and_remote_downgrade() {
     );
 
     task.abort();
+}
+
+#[test]
+fn gateway_python_flag_is_retired_with_exit_2() {
+    let dir = temp_state("retired-python");
+    let argv: Vec<String> = ["--yes", "--gateway", "python", "--no-rules", "--no-link"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let code = cmd_install_with_info(&argv, &dir, false, Some(sample_hw(24, "llamacpp-single")));
+    assert_eq!(code, 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_build_installs_current_binary_and_multicall_links() {
+    let dir = temp_state("nobuild");
+    let bin_dir = dir.join("bin");
+    let argv: Vec<String> = [
+        "--yes",
+        "--no-build",
+        "--no-rules",
+        "--bin-dir",
+        bin_dir.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let code = cmd_install_with_info(&argv, &dir, false, Some(sample_hw(24, "llamacpp-single")));
+    assert_eq!(code, 0);
+    let exe_name = if cfg!(windows) {
+        "locaility-gateway.exe"
+    } else {
+        "locaility-gateway"
+    };
+    assert!(bin_dir.join(exe_name).is_file());
+    let after: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+    assert_eq!(after["gateway"]["impl"], "rust");
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -39,9 +39,11 @@ fn presets_and_overrides() {
 
 #[test]
 fn skip_env_disables_check() {
+    let _lock = crate::kit::test_env::lock_env();
     let _g = crate::kit::test_env::EnvGuard::set("LOCAILITY_SKIP_RESERVE_CHECK", "1");
     let dir = crate::kit::test_env::unique_temp_dir("locaility-reserve-test");
     assert!(super::check_load(&dir, Some(1e9)).is_ok());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

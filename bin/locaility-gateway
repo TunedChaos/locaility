@@ -1,35 +1,78 @@
-#!/usr/bin/env python3
+#!/bin/sh
+# bin/locaility-gateway
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Launcher for locaility.gateway (and locaility.mcp_server when called with 'mcp').
-Works from a checkout or through a symlink in your PATH."""
-import os
-import sys
+# POSIX wrapper that locates and execs the Rust locaility-gateway binary.
+set -eu
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "src"))
+if [ "${_LOCAILITY_SHIM_ACTIVE:-0}" = "1" ]; then
+  printf 'locaility-gateway: Rust binary not found; build with cargo build --release --manifest-path gateway/Cargo.toml or run scripts/install.sh\n' >&2
+  exit 127
+fi
 
-if sys.argv[1:2] == ["mcp"]:
-    if sys.argv[2:] in (["--version"], ["-V"]):
-        from locaility import version  # noqa: E402
+SELF=$0
+while [ -L "$SELF" ]; do
+  DIR=$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)
+  TARGET=$(readlink "$SELF" 2>/dev/null || break)
+  case "$TARGET" in
+    /*) SELF=$TARGET ;;
+    *)  SELF=$DIR/$TARGET ;;
+  esac
+done
+SELF_DIR=$(CDPATH='' cd -- "$(dirname -- "$SELF")" && pwd)
+SELF_ABS="$SELF_DIR/$(basename -- "$SELF")"
+KIT=$(CDPATH='' cd -- "$SELF_DIR/.." && pwd)
 
-        print(version.version_text())
-        sys.exit(0)
-    from locaility.mcp_server import main as mcp_main  # noqa: E402
+is_real_bin() {
+  cand=$1
+  [ -n "$cand" ] && [ -f "$cand" ] && [ -x "$cand" ] || return 1
+  if [ "$cand" -ef "$SELF_ABS" ] 2>/dev/null; then
+    return 1
+  fi
+  cdir=$(CDPATH='' cd -- "$(dirname -- "$cand")" 2>/dev/null && pwd || true)
+  [ "$cdir" != "$SELF_DIR" ] || return 1
+  return 0
+}
 
-    sys.exit(mcp_main())
+find_bin() {
+  if [ -n "${LOCAILITY_RUST_BIN:-}" ] && is_real_bin "$LOCAILITY_RUST_BIN"; then
+    printf '%s\n' "$LOCAILITY_RUST_BIN"
+    return 0
+  fi
+  for cand in \
+    "$KIT/gateway/target/release/locaility-gateway" \
+    "$KIT/gateway/target/release/locaility-gateway.exe" \
+    "$KIT/gateway/target/debug/locaility-gateway" \
+    "$KIT/gateway/target/debug/locaility-gateway.exe" \
+    "${HOME:-}/.local/bin/locaility-gateway" \
+    "${HOME:-}/.local/bin/locaility-gateway.exe"
+  do
+    if is_real_bin "$cand"; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  OLD_IFS=$IFS
+  IFS=:
+  for dir in ${PATH:-}; do
+    [ -n "$dir" ] || continue
+    for ext in "" ".exe"; do
+      cand="$dir/locaility-gateway$ext"
+      if is_real_bin "$cand"; then
+        IFS=$OLD_IFS
+        printf '%s\n' "$cand"
+        return 0
+      fi
+    done
+  done
+  IFS=$OLD_IFS
+  return 1
+}
 
-from locaility.gateway import main  # noqa: E402
+BIN=$(find_bin || true)
+if [ -z "$BIN" ]; then
+  printf 'locaility-gateway: Rust binary not found; build with cargo build --release --manifest-path gateway/Cargo.toml or run scripts/install.sh\n' >&2
+  exit 127
+fi
 
-
-def _version_requested():
-    # --version / -V print the same text as the Rust binary, from the root VERSION file.
-    if sys.argv[1:] in (["--version"], ["-V"]) or (sys.argv[1:2] == ["mcp"] and sys.argv[2:] in (["--version"], ["-V"])):
-        from locaility import version
-
-        print(version.version_text())
-        return True
-    return False
-
-if __name__ == "__main__":
-    if _version_requested():
-        sys.exit(0)
-    sys.exit(main())
+export _LOCAILITY_SHIM_ACTIVE=1
+exec "$BIN" "$@"

@@ -32,7 +32,7 @@ Run the full suite before opening a pull request:
 
 ```sh
 cargo test --manifest-path gateway/Cargo.toml --locked
-python3 -m unittest discover -s tests -v
+./scripts/check-no-python.sh
 ```
 
 ## Contributor License Agreement (CLA)

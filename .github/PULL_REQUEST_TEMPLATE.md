@@ -5,7 +5,7 @@
 ## Checklist
 
 - [ ] Targets `dev` (unless promoting a release to `main`)
-- [ ] Tests pass (`cargo test --manifest-path gateway/Cargo.toml --locked` and `python3 -m unittest discover -s tests -v`)
+- [ ] Tests pass (`cargo test --manifest-path gateway/Cargo.toml --locked` and `./scripts/check-no-python.sh`)
 - [ ] `./scripts/scrub-check.sh` reports `scrub: clean`
 - [ ] Updated `README.md` and relevant `docs/` files if behavior, flags, config, or APIs changed
 

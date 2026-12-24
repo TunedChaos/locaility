@@ -32,7 +32,7 @@ When one machine has 2, 3, 4, or 8 GPUs (homogeneous or mixed):
 
 ## 3. Load Distribution Across GPUs and Nodes
 
-Both the Python reference gateway (`src/locaility/gateway.py`) and the Rust production gateway (`gateway/src/scheduler.rs`) now share these rules:
+The Rust gateway scheduler (`gateway/src/scheduler.rs`) applies these rules:
 
 - **Pinning (`models.<name>.pin`)**: accepts either a single slot name (`"slot1"`) or a list (`["slot1", "slot2"]`). Entries prefixed with `node:` (for example `"node:workstation"`) match any slot whose `node` equals that name, and `tag:` entries (for example `"tag:fast"`) match any slot whose node carries that tag in its `nodes.<name>.tags` list. List entries are OR-ed: a slot accepts the model when any pin matches.
 - **Weighted least-load dispatch**: when a model is `ready` in multiple slots with free concurrency (`in_flight < max_concurrency`), the scheduler ranks candidates by weighted load ratio: `slot in_flight / (max_concurrency * node weight)`, where weight comes from `nodes.<name>.weight` (0 or negative weights treated as 1.0, unknown nodes get the neutral 1.0). Ties break by node `priority` (higher wins), then raw slot `in_flight`, then slot order. A single node makes every ratio tie, so single-machine behavior stays identical to the old least-in-flight rule.
@@ -145,7 +145,7 @@ Authentication failures return a clear JSON error (`{"error": {"message": "...",
 
 ### Step C (optional): let discovery find the nodes for you
 
-Hard-coding machine names in `config.json` works, but for larger pools it is easier to keep the node list in a separate source the coordinator reads at startup, on demand, or on a refresh interval. Both gateways (Rust default and Python backup) implement identical behavior in `gateway/src/node_discovery.rs` and `src/locaility/node_discovery.py`.
+Hard-coding machine names in `config.json` works, but for larger pools it is easier to keep the node list in a separate source the coordinator reads at startup, on demand, or on a refresh interval (implemented in `gateway/src/node_discovery.rs`).
 
 Add a `discovery` block to the coordinator's `config.json`:
 
@@ -406,34 +406,17 @@ In addition to liveness (`/health`), the Rust coordinator and `locaility-node` e
 Run everything without GPUs or multiple machines:
 
 ```sh
-python3 -m unittest tests/test_distributed.py tests/test_planner.py tests/test_hardware.py tests/test_slots_usage.py tests/test_node_auth.py tests/test_node_transport.py tests/test_node_failover.py tests/test_node_failover_live.py tests/test_node_view.py tests/test_admin_nodes_payload.py tests/test_distributed_routing.py tests/test_distributed_scheduling.py tests/test_distributed_routing_live.py -v
-cargo test --manifest-path gateway/Cargo.toml --lib
-cargo clippy --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path gateway/Cargo.toml --locked
+cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
 ```
 
-`tests/test_distributed.py` covers:
-- 2x, 3x (`1`, `2-mixed`, `3`), 4x, 8x H100 and heterogeneous H100 + RTX 4090 planning
-- `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, `GGML_VK_VISIBLE_DEVICES` isolation and vLLM/SGLang/llama.cpp distributed CLI flags
-- `nodes.plan_cluster` multi-node slot assembly
-- `node_agent` bearer auth guard + in-process `NodeService` load/unload/URL-rewrite behavior
-- In-process `gateway.Scheduler` tests for least-in-flight dispatch, `max_replicas` scale-out, and `pin` enforcement
-
-`tests/test_node_auth.py` covers node authentication: `parse_tokens`, multi-token `check_bearer` (rotation and revocation), `check_bearer_reason`, `verify_worker_identity`, `resolve_node`, and a real local HTTP worker that accepts valid tokens, rejects missing or wrong tokens with 401, accepts a rotated secondary token then rejects it once removed, and accepts or rejects the worker based on `node_id`.
-
-`tests/test_node_transport.py` covers transport security (issue #5): SHA-256/HMAC test vectors (RFC 4231), the canonical request format, nonce generation, sign/verify round trips, tampered-body/wrong-key/stale-timestamp/replay rejection, signing-key rotation, the replay cache bounds, node URL transport validation, `default_require_signed` defaults, `normalize_nodes` transport fields, and a live local worker that accepts signed coordinator requests (including the real `NodeClient`), rejects unsigned and tampered ones with 401, and keeps `/health` unauthenticated. The Rust equivalents live in `gateway/src/node_transport.rs` and share the same vectors for parity.
-
-`tests/test_node_failover.py` covers node health and mid-request failover (issue #2) in-process: probe threshold down and recovery, down-node placement and exclude rules, the `node_unavailable` fast-fail, and the proxy failover helpers (usage rows, slot cleanup, no cascade). `tests/test_node_failover_live.py` covers the same behaviors against a live local gateway and fake workers: probe-driven down and recovery on `/admin/nodes`, the `node_unavailable` fast-fail when a model only fits on a down node, pre-header failover to a healthy sibling with the `X-LOCAILITY-Failover` header, mid-stream dropout reported as an SSE error event, and the `/admin/nodes` plus dashboard WebSocket snapshot transitions. The Rust equivalents live in `gateway/src/node_health.rs`, `gateway/src/node_failover.rs`, and `gateway/src/node_health_tests.rs`.
-
-`tests/test_distributed_routing.py` covers node discovery and routing metadata (issue #1, Python parity of Pass A) in-process: both discovery document shapes, file and env sources, static-wins collision merging, the enriched `/admin/nodes` helper fields, seed probing (healthy, dead, and unmatched seeds), startup discovery, and the background refresh loop. `tests/test_node_view.py` covers the shared node-view payload builder (issue #33) in-process: transport classification, slot rollup, and the host/worker payload construction. `tests/test_admin_nodes_payload.py` verifies the `GET /admin/nodes` contract through the same builder: the host summary plus one enriched worker entry per remote node carrying the routing fields, the slot allowance, and the non-secret security badges, with token and signing-key values never leaking into the payload. The Rust equivalents live in `gateway/src/node_view.rs` and `gateway/src/node_view_tests.rs`. `tests/test_distributed_scheduling.py` covers the scheduler side through `acquire()`: weighted dispatch prefers higher-weight nodes on equal in-flight load, tie-breaks by raw in-flight then priority then slot order, `enabled: false` nodes are excluded from placement and dispatch, `"tag:<tag>"` pin matching (OR semantics with slot and `node:` pins), and `replica_policy` spread/pack/prefer_local placement choices. `tests/test_distributed_routing_live.py` runs the same discovery flow against a real gateway subprocess: startup discovery merges and probes seeds before the first request, `POST /admin/nodes/discover` reports overridden-not-added names with seed results, and static entries keep their url and weight while winning collisions. Shared fixtures live in `tests/distributed_support.py` (not collected by `unittest discover`). The Rust equivalents live in `gateway/src/node_discovery.rs`, `gateway/src/node_discovery_tests.rs`, `gateway/src/sched_nodes.rs`, and `gateway/src/sched_nodes_tests.rs`.
-
-And on a host without `HTTP_PROXY` intercepting `127.0.0.1`, run the black-box HTTP conformance suite against both gateways:
-
-```sh
-python3 -m unittest tests.test_gateway_http -v
-cargo build --release --manifest-path gateway/Cargo.toml --locked
-LOCAILITY_GATEWAY_CMD="gateway/target/release/locaility-gateway --config {config} --state-dir {state}" \
-  python3 -m unittest tests.test_gateway_http -v
-```
+The Rust unit and integration test suites cover:
+- Multi-GPU planning (2x, 3x `1`/`2-mixed`/`3`, 4x, 8x, and heterogeneous GPUs), `CUDA_VISIBLE_DEVICES`/`HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`/`GGML_VK_VISIBLE_DEVICES` isolation, and vLLM/SGLang/llama.cpp distributed CLI flags (`gateway/src/planner.rs`, `gateway/src/runtime/`).
+- Node authentication (`gateway/src/node_auth.rs`): token parsing, multi-token rotation and revocation, worker identity checks, and HTTP 401 enforcement.
+- Transport security (`gateway/src/node_transport.rs`): SHA-256/HMAC RFC 4231 test vectors, canonical request signing/verification, nonce replay cache bounds, key rotation, and URL transport validation.
+- Node health and mid-request failover (`gateway/src/node_health.rs`, `gateway/src/node_failover.rs`, `gateway/src/node_health_tests.rs`): probe-driven down and recovery, `node_unavailable` fast-fail, pre-header failover with `X-LOCAILITY-Failover`, and mid-stream dropout SSE error handling.
+- Node discovery, routing metadata, and node-view payloads (`gateway/src/node_discovery.rs`, `gateway/src/node_discovery_tests.rs`, `gateway/src/node_view.rs`, `gateway/src/node_view_tests.rs`, `gateway/src/sched_nodes.rs`, `gateway/src/sched_nodes_tests.rs`): file/env discovery, static-wins collision merging, weighted least-load dispatch, `tag:`/`node:` pin matching, and `spread`/`pack`/`prefer_local` replica placement.
+- Black-box HTTP, WebSocket, security, and standalone CLI suites (`gateway/tests/gateway_http.rs`, `gateway/tests/http_security.rs`, `gateway/tests/events_and_history.rs`, `gateway/tests/cli_and_version.rs`).
 
 ### Tier 2: Colleague Real-Hardware Playbook
 

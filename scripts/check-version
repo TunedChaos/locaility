@@ -1,106 +1,149 @@
-#!/usr/bin/env python3
+#!/usr/bin/env bash
 # scripts/check-version
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Fail unless VERSION is in sync and increased since BASE.
+#
+# Fail unless VERSION is in sync and increased since BASE.
+#
+#   scripts/check-version [--each-commit] [BASE]
+#
+# BASE defaults to HEAD~1. CI passes the previous commit on main or dev (push)
+# or the pull request base. For a multi-commit push, no commit in BASE..HEAD
+# may lower VERSION below its parent(s) with --each-commit, and the final commit
+# at HEAD must strictly increase VERSION above BASE. If BASE has no VERSION file
+# yet, any valid VERSION passes. Read-only: it never writes files.
+#
+# Pure bash and git. No python. Portable across GNU coreutils, BSD userland
+# (macOS), and Git Bash on Windows.
 
-  scripts/check-version [BASE]
+set -u
 
-BASE defaults to HEAD~1. CI passes the previous commit on main or dev (push) or the
-pull request base. For a multi-commit push, no commit in BASE..HEAD may lower
-VERSION below its parent(s), and the final commit at HEAD must strictly increase
-VERSION above BASE. If BASE has no VERSION file yet, any valid VERSION passes.
-Read-only: it never writes files.
-"""
-import os
-import subprocess
-import sys
+if [ -n "${LOCAILITY_ROOT:-}" ]; then
+  ROOT=$LOCAILITY_ROOT
+else
+  ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+fi
 
-ROOT = os.environ.get("LOCAILITY_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VERSION_FILE=$ROOT/VERSION
 
+git() {
+  command git -C "$ROOT" "$@"
+}
 
-def git(*args):
-    return subprocess.run(["git", "-C", ROOT] + list(args), capture_output=True, text=True)
+is_semver() {
+  [ $# -eq 1 ] || return 1
+  [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
 
+# Exact semver tuple comparison. Prints 1, 0, or -1 for "a vs b".
+semver_cmp() {
+  local a_major a_rest a_minor a_patch b_major b_rest b_minor b_patch
+  a_major=${1%%.*}; a_rest=${1#*.}; a_minor=${a_rest%%.*}; a_patch=${a_rest#*.}
+  b_major=${2%%.*}; b_rest=${2#*.}; b_minor=${b_rest%%.*}; b_patch=${b_rest#*.}
+  if [ "$((10#$a_major))" -lt "$((10#$b_major))" ]; then printf -- '-1\n'; return 0; fi
+  if [ "$((10#$a_major))" -gt "$((10#$b_major))" ]; then printf '1\n'; return 0; fi
+  if [ "$((10#$a_minor))" -lt "$((10#$b_minor))" ]; then printf -- '-1\n'; return 0; fi
+  if [ "$((10#$a_minor))" -gt "$((10#$b_minor))" ]; then printf '1\n'; return 0; fi
+  if [ "$((10#$a_patch))" -lt "$((10#$b_patch))" ]; then printf -- '-1\n'; return 0; fi
+  if [ "$((10#$a_patch))" -gt "$((10#$b_patch))" ]; then printf '1\n'; return 0; fi
+  printf '0\n'
+}
 
-def parse(text):
-    parts = (text or "").strip().split(".")
-    if len(parts) != 3 or not all(p.isdigit() for p in parts):
-        return None
-    return tuple(int(p) for p in parts)
+version_at() {
+  local raw
+  raw=$(git show "$1:VERSION" 2>/dev/null | sed -n '1p' | tr -d '\r' |
+    sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  is_semver "$raw" || return 1
+  printf '%s\n' "$raw"
+}
 
-
-def version_at(rev):
-    out = git("show", rev + ":VERSION")
-    if out.returncode != 0:
-        return None, None
-    raw = out.stdout.strip()
-    return parse(raw), raw
-
-
-def main(argv):
-    each_commit = False
-    args = []
-    for a in argv:
-        if a == "--each-commit":
-            each_commit = True
-        else:
-            args.append(a)
-    base = args[0] if args else "HEAD~1"
-    sync = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "bump-version"), "--check"],
-                          capture_output=True, text=True)
-    print(sync.stdout.strip() or sync.stderr.strip())
-    if sync.returncode != 0:
-        return 1
-    with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as f:
-        now = parse(f.read())
-    if now is None:
-        print("VERSION is not a valid X.Y.Z semver")
-        return 1
-    if git("rev-parse", "--verify", "--quiet", base + "^{commit}").returncode != 0:
-        print("base %s not found; skipping the increase check" % base)
+main() {
+  local each_commit=0 base="" arg out rc now before commits commit_count=0 sha cur parents parent pver
+  for arg in "$@"; do
+    case $arg in
+      --each-commit) each_commit=1 ;;
+      -h|--help|help)
+        printf 'usage: scripts/check-version [--each-commit] [BASE]\n'
         return 0
-    before, before_raw = version_at(base)
-    if before is None:
-        print("base %s has no VERSION file; %s accepted" % (base, ".".join(map(str, now))))
-        return 0
+        ;;
+      --*)
+        printf 'check-version: unknown option %s\n' "$arg" >&2
+        return 2
+        ;;
+      *)
+        if [ -n "$base" ]; then
+          printf 'check-version: too many arguments\n' >&2
+          return 2
+        fi
+        base=$arg
+        ;;
+    esac
+  done
+  [ -n "$base" ] || base=HEAD~1
 
-    revs_out = git("rev-list", "--first-parent", "--reverse", "%s..HEAD" % base)
-    commits = [line.strip() for line in revs_out.stdout.splitlines() if line.strip()]
-    if not commits:
-        if now > before:
-            print("version increased: %s -> %s" % (before_raw, ".".join(map(str, now))))
-            return 0
-        print("VERSION %s was not increased since %s (%s); run scripts/bump-version"
-              % (".".join(map(str, now)), base, before_raw))
-        return 1
+  if [ -x "$ROOT/scripts/bump-version" ]; then
+    out=$(LOCAILITY_ROOT="$ROOT" "$ROOT/scripts/bump-version" --check 2>&1)
+  else
+    out=$(LOCAILITY_ROOT="$ROOT" bash "$ROOT/scripts/bump-version" --check 2>&1)
+  fi
+  rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] || return 1
 
-    # Check every commit along BASE..HEAD against its parent(s) so batched pushes
-    # cannot skip bumps.
-    for sha in (commits if each_commit else []):
-        cur, cur_raw = version_at(sha)
-        if cur is None:
-            print("commit %s has missing or invalid VERSION" % sha[:7])
-            return 1
-        parents_out = git("show", "-s", "--format=%P", sha)
-        parents = [p for p in parents_out.stdout.strip().split() if p]
-        for parent in parents:
-            pver, praw = version_at(parent)
-            if pver is None:
-                continue
-            if cur < pver:
-                print("commit %s lowered VERSION %s (parent %s was %s)"
-                      % (sha[:7], cur_raw, parent[:7], praw))
-                return 1
+  now=$(sed -n '1p' "$VERSION_FILE" 2>/dev/null | tr -d '\r' |
+    sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  if ! is_semver "$now"; then
+    printf 'VERSION is not a valid X.Y.Z semver\n'
+    return 1
+  fi
 
-    if now <= before:
-        print("VERSION %s was not increased since %s (%s); run scripts/bump-version"
-              % (".".join(map(str, now)), base, before_raw))
-        return 1
-
-    print("version increased: %s -> %s (%d commit(s) checked)"
-          % (before_raw, ".".join(map(str, now)), len(commits)))
+  if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
+    printf 'base %s not found; skipping the increase check\n' "$base"
     return 0
+  fi
 
+  before=$(version_at "$base") || {
+    printf 'base %s has no VERSION file; %s accepted\n' "$base" "$now"
+    return 0
+  }
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+  commits=$(git rev-list --first-parent --reverse "$base..HEAD" 2>/dev/null)
+
+  if [ -n "$commits" ]; then
+    while IFS= read -r sha; do
+      [ -n "$sha" ] || continue
+      commit_count=$((commit_count + 1))
+      if [ "$each_commit" -eq 1 ]; then
+        cur=$(version_at "$sha") || {
+          printf 'commit %s has missing or invalid VERSION\n' "${sha:0:7}"
+          return 1
+        }
+        parents=$(git show -s --format=%P "$sha" 2>/dev/null)
+        for parent in $parents; do
+          pver=$(version_at "$parent") || continue
+          if [ "$(semver_cmp "$cur" "$pver")" -lt 0 ]; then
+            printf 'commit %s lowered VERSION %s (parent %s was %s)\n' \
+              "${sha:0:7}" "$cur" "${parent:0:7}" "$pver"
+            return 1
+          fi
+        done
+      fi
+    done <<EOF
+$commits
+EOF
+  fi
+
+  if [ "$(semver_cmp "$now" "$before")" -le 0 ]; then
+    printf 'VERSION %s was not increased since %s (%s); run scripts/bump-version\n' \
+      "$now" "$base" "$before"
+    return 1
+  fi
+
+  if [ "$commit_count" -gt 0 ]; then
+    printf 'version increased: %s -> %s (%d commit(s) checked)\n' "$before" "$now" "$commit_count"
+  else
+    printf 'version increased: %s -> %s\n' "$before" "$now"
+  fi
+  return 0
+}
+
+main "$@"

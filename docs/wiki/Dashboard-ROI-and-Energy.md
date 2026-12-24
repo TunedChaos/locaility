@@ -89,7 +89,7 @@ The Savings graph converts local tokens served instead of a cloud model into an 
 
 ## Admin auth and network safety
 
-- Token env var name comes from `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`). Generate one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
+- Token env var name comes from `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`). Generate one with `openssl rand -base64 32`.
 - Send it as `Authorization: Bearer <token>`, or as the first WebSocket message, a JSON object with a `token` field within 5 seconds. Never in the URL; `?token=...` is ignored.
 - Store it in an environment variable or a systemd `EnvironmentFile` with `0600` permissions, never in `config.json` or git.
 - Admin responses carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Requests pass a strict Host allowlist (`gateway.allowed_hosts`), and mutating requests and WebSocket upgrades pass CSRF and JSON Content-Type checks.

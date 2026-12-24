@@ -16,7 +16,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  PYTHONUTF8: "1"
 
 jobs:
 
@@ -26,9 +25,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.x"
+      - name: No tracked Python policy check
+        shell: bash
+        run: ./scripts/check-no-python.sh
       - name: VERSION check
         shell: bash
         env:
@@ -38,41 +37,19 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            python3 scripts/check-version "$PR_BASE"
-          elif [ "$REF_NAME" = "main" ] || [ "$REF_NAME" = "dev" ]; then
+            ./scripts/check-version "$PR_BASE"
+          elif [ "$REF_NAME" = "main" ]; then
             if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-              python3 scripts/check-version --each-commit "$BEFORE"
+              ./scripts/check-version --each-commit "$BEFORE"
             else
-              python3 scripts/check-version HEAD~1
+              ./scripts/check-version HEAD~1
             fi
           else
-            python3 scripts/bump-version --check
+            ./scripts/bump-version --check
           fi
       - name: Wiki validation (dry-run)
         shell: bash
         run: ./scripts/sync-wiki.sh --dry-run
-  python:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.x"]
-        include:
-          # Python 3.9 is not published for the newest Ubuntu image, so use the
-          # last LTS image that still has it.
-          - os: ubuntu-22.04
-            python: "3.9"
-          - os: windows-latest
-            python: "3.9"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Unit tests
-        shell: bash
-        run: python -m unittest discover -s tests -v
 
   rust:
     runs-on: ${{ matrix.os }}
@@ -92,9 +69,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: gateway
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.x"
       - name: cargo fmt
         shell: bash
         run: cargo fmt --check
@@ -107,34 +81,106 @@ jobs:
       - name: cargo test
         shell: bash
         run: cargo test --locked
-      - name: Binary smoke check
+      - name: Standalone binary smoke check (no Python required)
         shell: bash
         working-directory: .
         run: |
+          set -euo pipefail
           EXT=""; if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
-          GW="gateway/target/release/locaility-gateway${EXT}"
+          GW="$(pwd)/gateway/target/release/locaility-gateway${EXT}"
+          STATE="$(mktemp -d)"
+          trap 'rm -rf "$STATE"' EXIT
           "$GW" --version
-          STATE=$(mktemp -d)
-          # doctor exits 1 when a check fails (expected on a fresh CI machine);
-          # what matters here is that the binary runs and prints valid JSON.
-          LOCAILITY_STATE="$STATE" "$GW" doctor --json > doctor.json || true
-          python -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8'))" doctor.json
-      - name: Python unit test suite (macOS)
-        if: matrix.os == 'macos-latest'
-        shell: bash
-        working-directory: .
-        run: python -m unittest discover -s tests -v
-      - name: Gateway HTTP black-box suite
-        shell: bash
-        working-directory: .
-        run: |
-          EXT=""; if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
-          export LOCAILITY_GATEWAY_CMD="gateway/target/release/locaility-gateway${EXT} --config {config} --state-dir {state}"
-          python -m unittest tests.test_gateway_http -v
-      - name: Rust vs Python CLI parity suite
+          "$GW" kit --version
+          "$GW" use --version
+          "$GW" ask --version
+          "$GW" find --version
+          "$GW" node --version
+          "$GW" mcp --version
+          LOCAILITY_STATE="$STATE" "$GW" kit detect --json > "$STATE/detect.json"
+          LOCAILITY_STATE="$STATE" "$GW" kit plan --json > "$STATE/plan.json"
+          LOCAILITY_STATE="$STATE" "$GW" doctor --json > "$STATE/doctor.json" || true
+          grep -q '"checks"' "$STATE/doctor.json"
+          grep -q '"profile"' "$STATE/detect.json"
+      - name: Deterministic installer verification (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         working-directory: .
         run: |
-          EXT=""; if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
-          export LOCAILITY_RUST_BIN="gateway/target/release/locaility-gateway${EXT}"
-          python -m unittest tests.test_rust_parity -v
+          set -euo pipefail
+          VER="$(tr -d '[:space:]' < VERSION)"
+          OS="$(uname -s)"
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64|amd64) ARCH="x86_64" ;;
+            aarch64|arm64) ARCH="aarch64" ;;
+          esac
+          if [ "$OS" = "Darwin" ]; then
+            TRIPLE="${ARCH}-apple-darwin"
+          else
+            TRIPLE="${ARCH}-unknown-linux-gnu"
+          fi
+          ARCHIVE="locaility-v${VER}-${TRIPLE}.tar.gz"
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          mkdir -p "$WORK/archive" "$WORK/bin"
+          tar -czf "$WORK/archive/$ARCHIVE" -C gateway/target/release locaility-gateway
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "$WORK/archive" && sha256sum "$ARCHIVE" > SHA256SUMS)
+          else
+            (cd "$WORK/archive" && shasum -a 256 "$ARCHIVE" > SHA256SUMS)
+          fi
+          # Fresh install
+          LOCAILITY_ARCHIVE_DIR="$WORK/archive" ./scripts/install.sh --version "$VER" --bin-dir "$WORK/bin" --yes
+          "$WORK/bin/locaility-gateway" --version
+          "$WORK/bin/locaility" --version
+          "$WORK/bin/llm-use" --version
+          "$WORK/bin/llm-ask" --version
+          "$WORK/bin/llm-find" --version
+          "$WORK/bin/locaility-node" --version
+          "$WORK/bin/locaility-mcp" --version
+          # Upgrade over existing install
+          LOCAILITY_ARCHIVE_DIR="$WORK/archive" ./scripts/install.sh --version "$VER" --bin-dir "$WORK/bin" --yes
+          # Fail closed on tampered checksum
+          printf '0000000000000000000000000000000000000000000000000000000000000000  %s\n' "$ARCHIVE" > "$WORK/archive/SHA256SUMS"
+          if LOCAILITY_ARCHIVE_DIR="$WORK/archive" ./scripts/install.sh --version "$VER" --bin-dir "$WORK/bin2" --yes; then
+            echo "ERROR: installer accepted tampered SHA256SUMS" >&2
+            exit 1
+          fi
+      - name: Deterministic installer verification (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = (Get-Content -Raw VERSION).Trim()
+          $archive = "locaility-v$ver-x86_64-pc-windows-msvc.zip"
+          $work = Join-Path ([System.IO.Path]::GetTempPath()) ("locaility-ci-inst-" + [Guid]::NewGuid().ToString("N"))
+          $archDir = Join-Path $work "archive"
+          $binDir = Join-Path $work "bin"
+          New-Item -ItemType Directory -Path $archDir, $binDir -Force | Out-Null
+          try {
+            $zipPath = Join-Path $archDir $archive
+            Compress-Archive -Path "gateway\target\release\locaility-gateway.exe" -DestinationPath $zipPath -Force
+            $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath (Join-Path $archDir "SHA256SUMS") -Value "$hash  $archive" -Encoding ASCII
+            $env:LOCAILITY_ARCHIVE_DIR = $archDir
+            & .\scripts\install.ps1 -Version $ver -BinDir $binDir -Yes
+            & (Join-Path $binDir "locaility-gateway.exe") --version
+            if ($LASTEXITCODE -ne 0) { throw "locaility-gateway.exe --version failed" }
+            # Upgrade over existing install
+            & .\scripts\install.ps1 -Version $ver -BinDir $binDir -Yes
+            # Fail closed on tampered checksum
+            Set-Content -LiteralPath (Join-Path $archDir "SHA256SUMS") -Value ("0" * 64 + "  $archive") -Encoding ASCII
+            $binDir2 = Join-Path $work "bin2"
+            $tamperRejected = $false
+            try {
+              & .\scripts\install.ps1 -Version $ver -BinDir $binDir2 -Yes
+            } catch {
+              $tamperRejected = $true
+            }
+            $global:LASTEXITCODE = 0
+            if (-not $tamperRejected) { throw "installer accepted tampered SHA256SUMS" }
+          } finally {
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+          }

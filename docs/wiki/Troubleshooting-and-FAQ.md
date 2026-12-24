@@ -74,18 +74,17 @@ See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/
 - A worker refused to bind a non-loopback address? Set `LOCAILITY_NODE_TOKEN`, pass `--token-env`, or pass `--allow-insecure-lan` explicitly.
 - Failed-over requests carry `X-LOCAILITY-Failover: old-slot->new-slot`, so a retry is visible rather than mysterious.
 
-### No Rust toolchain available
+### Installing without a Rust toolchain
 
-- Rust is the enforced default; the installer builds `gateway/` with `cargo build --release --locked` and checks `rust-version` in `gateway/Cargo.toml`.
-- To select the Python backup gateway: `--gateway python` or `--no-build` at install, or choice `2` at the interactive prompt. `--gateway auto` allows fallback but warns.
-- In Python backup mode (`--gateway python`), `locaility`, `locaility-node`, `locaility-mcp` (`locaility-gateway mcp`), `llm-use` (including `run` and `top`), `llm-ask`, `llm-find`, `doctor`, and `setup` all work without Rust; only `harness`, `service`, and `bench` require the Rust binary.
-- `llm-use` and `llm-ask` run whichever implementation the config selects (`gateway.impl`, with `gateway.binary` for the Rust one), and both must pass the same black-box suite in `tests/test_gateway_http.py`.
+- Prebuilt signed release binaries are published for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`) with `SHA256SUMS` and SLSA build-provenance attestations. Use `scripts/install.sh`, `scripts/install.ps1`, or Homebrew (`packaging/homebrew/locaility.rb`).
+- Building from source remains a first-class option via `--from-source` (`cargo build --release --locked` checking `rust-version` in `gateway/Cargo.toml`).
+- The legacy Python backup gateway (`--gateway python`) was removed in `0.7.2`. If you specifically need the old Python prototype, check out release tag `v0.7.0`.
 
 ## FAQ
 
 **Does LocAIlity log my prompts?** No. Prompt and response text is never stored. The usage table records timestamps, agent, model, slot, token counts, timings, and outcome only. The live view keeps a bounded in-memory buffer per slot and never writes to the database or logs.
 
-**Why does the project ship source only?** Compiled binaries are never distributed. The installer builds the gateway on your machine and fails rather than silently downgrading, so you always know what is running and can audit it.
+**Can I verify prebuilt binaries or build from source?** Yes. Every release ships `SHA256SUMS` plus SLSA build-provenance attestations verifiable with `gh attestation verify`, and `--from-source` compiles `gateway/` locally with `cargo build --release --locked` whenever you prefer a local build.
 
 **Can I use several agents at once?** Yes, that is the point. All agents point at one OpenAI-compatible base URL. The gateway keeps loaded models inside the slot budget, queues per model in FIFO order, caps concurrency per slot, swaps only when a slot is idle, and attributes usage via `X-LOCAILITY-Agent`. See [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md).
 

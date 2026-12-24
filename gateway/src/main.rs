@@ -74,6 +74,7 @@ mod planner;
 mod protocols;
 mod proxy;
 mod reaper;
+mod release_notes;
 mod reserve_gate;
 mod resources;
 mod rules;
@@ -309,7 +310,7 @@ fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
         Some(
             "detect" | "plan" | "rules" | "install" | "update" | "version" | "--version"
             | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
-            | "review-packet" | "monitor" | "energy",
+            | "review-packet" | "monitor" | "energy" | "release-notes",
         ) => ("kit", false),
         Some("node") => ("node", true),
         Some("find") => ("find", true),
@@ -347,6 +348,10 @@ fn main() {
     } else {
         rest
     };
+    if args_vec.len() == 1 && matches!(args_vec[0].as_str(), "--version" | "-V") {
+        println!("{}", version::version_text(&default_state_dir()));
+        return;
+    }
 
     if mode == "kit" {
         std::process::exit(cli_kit::run(args_vec, default_state_dir()));
