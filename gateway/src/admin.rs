@@ -455,6 +455,10 @@ pub async fn usage_cloud(
     let cached_tokens = int_field(&body, "cached_tokens")
         .unwrap_or(0)
         .min(tokens_in);
+    let escalation = body
+        .get("escalation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let record = crate::usage::CloudUsageRecord {
         ts: Some(clock::utc_now_iso()),
         agent: Some(str_field(&body, "agent").unwrap_or("unknown").to_string()),
@@ -465,11 +469,13 @@ pub async fn usage_cloud(
         tokens_out,
         cached_tokens,
         reason: str_field(&body, "reason").map(str::to_string),
+        escalation,
     };
     let echo = json!({
         "ts": record.ts, "agent": record.agent, "task_id": record.task_id,
         "model": record.model, "tag": record.tag, "tokens_in": tokens_in,
         "tokens_out": tokens_out, "cached_tokens": cached_tokens, "reason": record.reason,
+        "escalation": escalation,
     });
     state.usage.append_cloud(record).await;
     json_response(StatusCode::CREATED, &json!({"recorded": echo}))

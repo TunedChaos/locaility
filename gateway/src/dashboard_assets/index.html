@@ -1,0 +1,186 @@
+<!doctype html>
+<!-- gateway/src/dashboard_assets/index.html -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>locaility gateway</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%233fb950'/%3E%3C/svg%3E">
+<style>
+/*__DASHBOARD_STYLE__*/
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>locaility gateway</h1>
+  <span class="muted" id="status">connecting...</span>
+  <span style="flex:1"></span>
+  <input id="token" type="password" placeholder="admin token (optional)" autocomplete="off">
+  <button id="save">save</button>
+  <button type="button" id="reset-layout" title="Restore the default card order, groups, and expand every card">Reset layout</button>
+</header>
+
+<div class="dash-toolbar">
+  <span class="muted" style="font-size:12px">History range</span>
+  <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
+  <details class="pop" id="rangepop">
+    <summary title="Choose which ranges are shown">ranges</summary>
+    <div class="popbody" id="rangeopts"></div>
+  </details>
+  <span style="flex:1"></span>
+  <input id="new-group-name" type="text" placeholder="New group name" maxlength="48" aria-label="New group name">
+  <button type="button" id="add-group" title="Create a new card group">+ New group</button>
+</div>
+
+<div class="dash" id="dash">
+  <div class="card" data-section-id="health" data-default="open">
+    <div class="card-head">
+      <h2>Health</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-health"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-health">
+      <div class="stat" id="health"><span class="muted">loading</span></div>
+    </div>
+  </div>
+  <div class="card" data-section-id="savings" data-default="open">
+    <div class="card-head">
+      <h2>Savings</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-savings"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-savings">
+      <div class="chart" id="ch-savings"><span class="muted">loading</span></div>
+    </div>
+  </div>
+  <div class="card" data-section-id="usage" data-default="open">
+    <div class="card-head">
+      <h2>Usage ROI</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-usage"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-usage">
+      <div class="stat" id="usage"><span class="muted">loading</span></div>
+    </div>
+  </div>
+
+<section class="card dash-full" id="live-section" data-section-id="live" data-default="open">
+  <div class="card-head">
+    <h2>Live</h2>
+    <button type="button" class="collapse" aria-expanded="true" aria-controls="body-live"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+  </div>
+  <div class="card-body" id="body-live">
+    <div id="live-node-bar" class="live-node-bar" hidden></div>
+    <div class="live-grid" id="live-grid"><div class="muted live-note">No models actively serving.</div></div>
+  </div>
+</section>
+
+
+  <div class="card" data-section-id="slots" data-default="open">
+    <div class="card-head">
+      <h2>Slots</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-slots"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-slots">
+      <div id="slots"><span class="muted">loading</span></div>
+    </div>
+  </div>
+  <div class="card" data-section-id="queue" data-default="open">
+    <div class="card-head">
+      <h2>Queue</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-queue"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-queue">
+      <div id="queue"><span class="muted">loading</span></div>
+    </div>
+  </div>
+  <div class="card" data-section-id="nodes" data-default="open">
+    <div class="card-head">
+      <h2>Nodes</h2>
+      <button type="button" id="nodes-discover" class="head-action" title="Run node discovery now">Discover</button>
+      <span id="nodes-discover-msg" class="muted" style="font-size:12px"></span>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-nodes"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-nodes">
+      <div id="nodes"><span class="muted">loading</span></div>
+    </div>
+  </div>
+  <div class="card" data-section-id="models" data-default="open">
+    <div class="card-head">
+      <h2>Model performance</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-models"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-models">
+      <div class="chart" id="ch-models"><span class="muted">loading</span></div>
+    </div>
+  </div>
+
+  <div class="card" data-section-id="monitor" data-default="open">
+    <div class="card-head">
+      <h2>Usage Monitor</h2>
+      <span id="monitor-scope" class="pill host host-scope" hidden title="Hardware metrics from the local coordinator host">local</span>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-monitor"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body stack" id="body-monitor">
+      <div class="stat" id="monitor-stats"><span class="muted">loading</span></div>
+      <div id="monitor-procs"></div>
+      <div id="monitor-events"></div>
+      <div id="monitor-forensics"></div>
+    </div>
+  </div>
+
+  <div class="card" data-section-id="energy" data-default="open">
+    <div class="card-head">
+      <h2>Energy</h2>
+      <span id="energy-scope" class="pill host host-scope" hidden title="Power and energy metrics from the local coordinator host">local</span>
+      <div class="seg" id="energy-ranges" role="group" aria-label="Energy time range" style="margin-left:auto"></div>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-energy"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body stack" id="body-energy">
+      <div class="stat" id="energy-stats"><span class="muted">loading</span></div>
+      <div id="energy-hint" class="muted"></div>
+    </div>
+  </div>
+
+
+<section class="card-group graphs dash-full" data-section-id="history" data-default="open" data-group-id="history">
+  <div class="gbar group-head">
+    <h2 class="group-title">History</h2>
+    <span class="pill empty group-count">3</span>
+    <button type="button" class="head-action group-rename" title="Rename this group">Rename</button>
+    <button type="button" class="head-action group-delete" title="Delete this group; its cards move back to the dashboard">Delete</button>
+    <button type="button" class="collapse" aria-expanded="true" aria-controls="body-history"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+  </div>
+  <div class="card-body group-body grid charts" id="body-history" data-drop-group="history">
+      <div class="card wide" data-section-id="share" data-default="open">
+        <div class="card-head">
+          <h2>Local vs cloud share</h2>
+          <button type="button" class="collapse" aria-expanded="true" aria-controls="body-share"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+        </div>
+        <div class="card-body" id="body-share"><div class="legend" id="lg-share"></div><div class="chart" id="ch-share"></div></div>
+      </div>
+      <div class="card" data-section-id="effort" data-default="open">
+        <div class="card-head">
+          <h2>Effort</h2>
+          <button type="button" class="collapse" aria-expanded="true" aria-controls="body-effort"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+        </div>
+        <div class="card-body" id="body-effort"><div class="chart" id="ch-effort"></div></div>
+      </div>
+      <div class="card" data-section-id="load" data-default="open">
+        <div class="card-head">
+          <h2>Queue and load</h2>
+          <span id="load-scope" class="pill host host-scope" hidden title="RAM and VRAM metrics from the local coordinator host">local</span>
+          <button type="button" class="collapse" aria-expanded="true" aria-controls="body-load"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+        </div>
+        <div class="card-body" id="body-load"><div class="legend" id="lg-load"></div><div class="chart" id="ch-load"></div></div>
+      </div>
+  </div>
+</section>
+
+  <div id="new-group-drop" class="muted">Drop a card here to create a new group</div>
+</div>
+<footer>live updates over WebSocket (/dashboard/ws), falling back to polling every 2s</footer>
+
+<script>
+/*__DASHBOARD_SCRIPT__*/
+</script>
+</body>
+</html>

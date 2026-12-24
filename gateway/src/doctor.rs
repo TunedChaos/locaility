@@ -24,6 +24,7 @@ const DOCTOR_USAGE: &str = "locaility doctor [--json]: check this install for pr
 
 Checks: version_sync, runtime_bin, hardware_gpus, path_links,
         download_lock, sqlite_wal, rule_drift, gateway_health,
+        rules_audit (when config.json exists),
         and hardware_drift (when config.json configures slots/profile/nodes).
 
 Exit code: 0 when everything is ok or warn, 1 when any check fails.";
@@ -113,6 +114,9 @@ pub fn collect(state_dir: &Path) -> Vec<Check> {
         rule_drift_check(state_dir),
         gateway_health_check(&cfg),
     ];
+    if let Some(audit) = crate::rules_audit::doctor_check(state_dir) {
+        checks.push(audit);
+    }
     if let Some(drift) = hardware_drift_check(state_dir, &cfg) {
         checks.push(drift);
     }

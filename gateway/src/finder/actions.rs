@@ -157,14 +157,10 @@ pub fn machine_state(cfg: &Value, state_dir: &Path, max_gb: Option<f64>) -> Mach
 
 pub fn download_lock_held(state_dir: &Path) -> bool {
     let lock_path = state_dir.join("download.lock");
-    let _ = fs::create_dir_all(state_dir);
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-    else {
+    if !lock_path.exists() {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
         return false;
     };
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))

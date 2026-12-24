@@ -292,12 +292,13 @@ pub fn need_report(
     })
 }
 
-pub fn cmd_need(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
+pub async fn cmd_need(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
     let mut limit = 8usize;
     let mut all = false;
     let mut as_json = false;
     let mut gated = false;
     let mut max_gb: Option<f64> = None;
+    let mut node_arg: Option<String> = None;
     let mut explain = false;
     let mut words = Vec::new();
 
@@ -315,6 +316,10 @@ pub fn cmd_need(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
                 let s = take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?;
                 max_gb = Some(s.parse().map_err(|_| FindError::new("bad --max-gb", 2))?);
             }
+            "--node" => {
+                node_arg =
+                    Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?);
+            }
             "--all" => all = true,
             "--json" => as_json = true,
             "--gated" => gated = true,
@@ -330,7 +335,12 @@ pub fn cmd_need(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
         return Err(FindError::new("usage: llm-find need <words...>", 2));
     }
 
-    let report = need_report(&words, &NeedOpts { max_gb, all, gated }, state_dir)?;
+    let opts = NeedOpts { max_gb, all, gated };
+    let report = if let Some(ref node) = node_arg {
+        crate::finder::remote::remote_need_report(node, &words, &opts, state_dir).await?
+    } else {
+        need_report(&words, &opts, state_dir)?
+    };
 
     if as_json {
         println!(
@@ -393,7 +403,13 @@ pub fn cmd_need(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
                 );
             }
         }
-        println!("  reminder: dry run first with \"llm-find get <repo> --capability {cap}\"");
+        if let Some(ref node) = node_arg {
+            println!(
+                "  reminder: dry run first with \"llm-find get <repo> --capability {cap} --node {node}\""
+            );
+        } else {
+            println!("  reminder: dry run first with \"llm-find get <repo> --capability {cap}\"");
+        }
     }
     Ok(0)
 }

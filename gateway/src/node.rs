@@ -30,7 +30,7 @@ const NODE_ID_HEADER: &str = "x-locaility-node-id";
 /// the worker event pusher can forward the draining event to the coordinator.
 const DRAIN_FLUSH: Duration = Duration::from_millis(250);
 
-const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-insecure-lan] [--allow-plaintext]
+const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-downloads] [--allow-insecure-lan] [--allow-plaintext]
 
 Options:
   --host HOST            bind host (default 127.0.0.1)
@@ -41,6 +41,7 @@ Options:
   --token-env VAR        env var holding bearer token(s); comma-separated for rotation (default LOCAILITY_NODE_TOKEN)
   --node-id ID           stable worker identity echoed to the coordinator (default: $LOCAILITY_NODE_ID)
   --coordinator-event-url URL  push lifecycle events to this coordinator URL (overrides config gateway.coordinator_event_url)
+  --allow-downloads      opt in to coordinator-triggered model downloads on this worker (default disabled)
   --allow-insecure-lan   allow non-loopback bind without token
   --allow-plaintext      allow plaintext http for --coordinator-event-url on non-loopback hosts
   --require-signed       reject requests without a valid HMAC signature
@@ -59,6 +60,8 @@ pub struct NodeArgs {
     pub token_env: String,
     pub node_id: Option<String>,
     pub coordinator_event_url: Option<String>,
+    /// Opt in to coordinator-triggered model downloads on this worker (issue #59).
+    pub allow_downloads: bool,
     pub allow_insecure_lan: bool,
     /// Allow plaintext http for the coordinator event URL on non-loopback
     /// hosts. Request auth stays governed by `allow_insecure_lan` alone.
@@ -79,6 +82,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         token_env: DEFAULT_TOKEN_ENV.to_string(),
         node_id: None,
         coordinator_event_url: None,
+        allow_downloads: false,
         allow_insecure_lan: false,
         allow_plaintext: false,
         require_signed: false,
@@ -93,6 +97,10 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         };
         if key == "--help" || key == "-h" {
             return Err(String::new());
+        }
+        if key == "--allow-downloads" {
+            args.allow_downloads = true;
+            continue;
         }
         if key == "--allow-insecure-lan" {
             args.allow_insecure_lan = true;
@@ -210,6 +218,7 @@ pub fn rewrite_advertise_url(url: &str, advertise_host: Option<&str>) -> String 
 #[derive(Clone)]
 pub(crate) struct NodeState {
     pub(crate) rt: Arc<Mutex<NativeRuntime>>,
+    pub(crate) state_dir: PathBuf,
     expected_token: Option<String>,
     pub(crate) advertise_host: Option<String>,
     node_id: Option<String>,
@@ -223,6 +232,16 @@ pub(crate) struct NodeState {
     /// event surface (/events, /events/ws, /events/wait), and the optional
     /// push to the coordinator.
     pub(crate) events: Arc<EventBus>,
+    /// Opt-in gate for coordinator-triggered remote downloads (issue #59).
+    pub(crate) allow_downloads: bool,
+    /// Worker-wide single-download lock so only one download runs at a time (issue #59).
+    pub(crate) download_gate: Arc<Mutex<()>>,
+}
+
+impl NodeState {
+    pub(crate) fn node_id_opt(&self) -> Option<String> {
+        self.node_id.clone()
+    }
 }
 
 /// Build a NodeState for tests: a default runtime, the given event bus, and
@@ -234,21 +253,59 @@ pub(crate) fn test_state(
     token: Option<&str>,
     node_id: Option<&str>,
 ) -> NodeState {
+    test_state_with_options(events, token, node_id, std::env::temp_dir(), false, false)
+}
+
+#[cfg(test)]
+pub(crate) fn test_state_with_options(
+    events: Arc<EventBus>,
+    token: Option<&str>,
+    node_id: Option<&str>,
+    state_dir: PathBuf,
+    allow_downloads: bool,
+    require_signed: bool,
+) -> NodeState {
     let token = token.filter(|t| !t.is_empty()).map(str::to_string);
     NodeState {
         rt: Arc::new(Mutex::new(NativeRuntime::new(
             Config::default(),
-            std::env::temp_dir(),
+            state_dir.clone(),
         ))),
+        state_dir,
         expected_token: token.clone(),
         advertise_host: None,
         node_id: node_id.filter(|s| !s.is_empty()).map(str::to_string),
-        require_signed: false,
+        require_signed,
         signing_key: token.unwrap_or_default(),
         max_skew_s: node_transport::DEFAULT_MAX_SKEW_S,
         replay: Arc::new(Mutex::new(ReplayCache::new())),
         events,
+        allow_downloads,
+        download_gate: Arc::new(Mutex::new(())),
     }
+}
+
+/// Build the full axum router for `locaility-node` (shared by `run()` and tests).
+pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/hardware", get(hardware_info))
+        .route("/slots", get(slots_info))
+        .route("/models", get(crate::node_models::models_info))
+        .route("/models/plan", post(crate::node_models::plan_model))
+        .route("/models/download", post(crate::node_models::download_model))
+        .route("/load", post(load_slot))
+        .route("/unload", post(unload_slot))
+        .route("/down", post(down_all))
+        .route("/events", get(crate::events_node::node_events_sse))
+        .route("/events/ws", get(crate::events_node::node_events_ws))
+        .route("/events/wait", get(crate::events_node::node_events_wait))
+        // Issue #53: Host allowlist + CSRF checks for the node agent.
+        .layer(axum::middleware::from_fn_with_state(
+            bind_host,
+            crate::http_security::node_guard,
+        ))
+        .with_state(state)
 }
 
 pub(crate) fn json_reply(status: StatusCode, body: Value) -> Response {
@@ -440,9 +497,12 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             return 2;
         }
     }
+    let allow_downloads =
+        args.allow_downloads || crate::node_models::config_allow_downloads(&config_path);
     let node_id = args.node_id.filter(|s| !s.is_empty());
     let state = NodeState {
-        rt: Arc::new(Mutex::new(NativeRuntime::new(cfg, state_dir))),
+        rt: Arc::new(Mutex::new(NativeRuntime::new(cfg, state_dir.clone()))),
+        state_dir,
         expected_token,
         advertise_host,
         node_id: node_id.clone(),
@@ -451,6 +511,8 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         max_skew_s: args.max_skew_s,
         replay: Arc::new(Mutex::new(ReplayCache::new())),
         events: Arc::clone(&events),
+        allow_downloads,
+        download_gate: Arc::new(Mutex::new(())),
     };
     // Worker-mode event pusher (issue #34): forward matching bus events to
     // the coordinator, signed with the first configured signing key.
@@ -461,24 +523,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             .filter(|k| !k.is_empty());
         crate::events_io::spawn_worker_event_pusher(Arc::clone(&events), url, push_key);
     }
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/hardware", get(hardware_info))
-        .route("/slots", get(slots_info))
-        .route("/load", post(load_slot))
-        .route("/unload", post(unload_slot))
-        .route("/down", post(down_all))
-        .route("/events", get(crate::events_node::node_events_sse))
-        .route("/events/ws", get(crate::events_node::node_events_ws))
-        .route("/events/wait", get(crate::events_node::node_events_wait))
-        // Issue #53: Host allowlist + CSRF checks for the node agent. The
-        // bind host is the only allowlisted non-loopback name (the node
-        // agent has no allowed_hosts config).
-        .layer(axum::middleware::from_fn_with_state(
-            args.host.clone(),
-            crate::http_security::node_guard,
-        ))
-        .with_state(state);
+    let app = node_router(state, args.host.clone());
 
     let listener = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
         Ok(l) => l,

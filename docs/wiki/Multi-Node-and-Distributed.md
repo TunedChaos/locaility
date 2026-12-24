@@ -89,7 +89,17 @@ Inspect state with `GET /admin/nodes`, which returns a `host` summary plus one e
 
 On worker join, periodic health checks, `locaility install`/`update`, and `locaility doctor`, the Rust coordinator probes each worker's `GET /hardware` endpoint for full `HardwareInfo` (RAM, disk, GPU VRAM/unified memory, profile, timestamp). Older workers omitting the new fields still work with an explicit `capability unverified` warning and configured-budget fallback. If a worker rejects a load with HTTP `413 hardware_capacity_exceeded`, the coordinator marks a per-node capacity block and fails over to another healthy fitting node without blind retries until a fresh verified `/hardware` probe succeeds.
 
-## 5. Worker event forwarding
+`llm-use pick` and `locaility_pick` use live per-node slot occupancy (`in_flight` / `max_concurrency`), node health, and model `pin` rules (`slot`, `node:<name>`, `device:cpu`/`device:gpu`, `tag:<tag>`) to route onto warm or idle fitting slots across healthy nodes and report `node`, `slot`, `busy`, and `parallel_ready` hints without hardcoding hostnames in prompts.
+
+## 5. Remote worker model inspection and opt-in downloads
+
+Operators and agents can inspect worker storage and slot capacity or trigger approved model downloads through the coordinator without SSHing into worker hosts:
+
+- Workers expose `GET /models`, `POST /models/plan` (strictly dry-run, zero writes), and `POST /models/download` behind bearer + HMAC + `node_id` auth (`401` first). `POST /models/download` returns `403 downloads_disabled` unless the worker explicitly opted in via `--allow-downloads` or `allow_downloads: true` in worker `config.json`.
+- Coordinator admin endpoints: `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, and `POST /admin/nodes/{name}/download` (requires `"confirmed": true`, enforces single-download lock `409 download_in_progress`, reloads config after registration, and emits `download.*` events).
+- CLI and MCP: `llm-find need <workload> --node <name>`, `llm-find get <repo> --capability <cap> --node <name>` (dry-run by default; `--download` after explicit user approval stating node name, download size, memory estimate vs slot budget, and remote free disk), and the optional `node` parameter on `locaility_need` / `locaility_find_get`.
+
+## 6. Worker event forwarding
 
 Workers can push lifecycle events back to the coordinator so one place sees the whole pool: `slot.*` and `task.*`, plus `node.ready` and `node.draining`.
 
@@ -100,7 +110,7 @@ locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20 \
 
 `--coordinator-event-url` overrides `gateway.coordinator_event_url` (which also works for the gateway itself, with its push key from `gateway.coordinator_signing_key_env`). The URL must be https or plaintext http on loopback; pass `--allow-plaintext` for a non-loopback coordinator or the worker exits with code 2. Pushes are HMAC-signed with the worker node signing key and verified at `POST /admin/nodes/events`, then re-emitted locally so `llm-use wait` and the `locaility_wait` MCP tool see worker events too. On `SIGTERM` or `SIGINT` a worker announces `node.draining` and waits a grace period so the coordinator can shed load first. Event transports and schema: see [[Events and Automation|Events-and-Automation]].
 
-## 6. Mode B: cross-node sharding config hooks
+## 7. Mode B: cross-node sharding config hooks
 
 For one model too large for any single node:
 
@@ -110,11 +120,12 @@ For one model too large for any single node:
 
 Automatic SSH/Ray/RPC cluster bootstrap is a later milestone; Mode A is verified first.
 
-## 7. Quick verification
+## 8. Quick verification
 
 1. `POST /admin/nodes/discover` or `/admin/reload`, then confirm `state: healthy` in `GET /admin/nodes`.
 2. Load a model into the remote slot and send a test request; check `X-LOCAILITY-Slot` points at the remote slot.
 3. On the worker, `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv` to confirm distinct backend PIDs on the GPUs pinned by `slots[].gpus`.
 4. Stop the worker and re-request: expect a fast `503 node_unavailable`, not a hang.
+5. For a repeatable multi-host test (skipped in CI with exit `77` when unconfigured), run `scripts/distributed-network-test.sh --node a=<url> --node b=<url> --model <name>` (optionally with `--drop-node` and `--drop-cmd` to verify live mid-run dropout failover). See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md).
 
 Next: [[CLI and MCP Reference|CLI-and-MCP-Reference]] for flag detail, [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]] for sizing, [[Troubleshooting and FAQ|Troubleshooting-and-FAQ]] for handshake and skew failures, and [[Security, Licensing, and Contributing|Security-Licensing-and-Contributing]] for credential handling rules.

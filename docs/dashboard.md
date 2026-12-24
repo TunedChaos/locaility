@@ -61,7 +61,15 @@ GET /admin/history?range=RANGE returns downsampled series for one range. Ranges:
 | Effort | effort_events table: tasks, average rounds, clean first pass rate, average tokens and wall time. Filled by the gateway from the X-LOCAILITY-Task header and successful local generations |
 | Model performance | usage rows per model: requests, tokens per second, time to first token when recorded |
 | Queue and load | resource_samples: queue depth, RAM used, VRAM used, CPU, with the RAM ceiling (total minus the configured reserve) drawn as a dashed line |
-| Savings | local tokens served instead of a cloud model, and an estimated cost from the configured cloud prices |
+| Savings | first-pass local tokens served instead of a cloud model, gross upper-bound cost equivalent, separate fix-loop retry churn, and recorded cloud spend and escalations |
+
+### Transparent ROI accounting
+
+To prevent local fix-loop retries from inflating estimated cloud savings:
+
+- **First-pass vs retry churn**: each local generation row records `rounds` and `is_retry` (`0` for first-pass `rounds <= 1`, `1` for fix-loop retries `rounds > 1`). Only first-pass local tokens feed `est_cloud_saved_usd` / `est_gross_cloud_saved_usd` (labeled `est. gross saved (upper bound)` in the dashboard and `savings_basis: "gross_upper_bound_first_pass"` in JSON). Retry requests, retry tokens, `retry_ratio`, `retry_pct`, and `est_retry_churn_usd` are reported separately so loop overhead stays visible.
+- **Cloud spend and escalations**: rows recorded via `POST /admin/usage/cloud` or `llm-ask cloud` populate `est_cloud_spend_usd` and `est_net_saved_usd` (`est_gross_cloud_saved_usd - est_cloud_spend_usd`). Any cloud row explicitly marked with `escalation: true` (`--escalation`), carrying a reason containing `escalat`, or sharing a `task_id` with an earlier local request is counted under `escalation_requests`, `escalation_tokens_in`, `escalation_tokens_out`, and `est_escalation_spend_usd`.
+- **Reproducible real-task A/B evidence**: see [docs/benchmark-ab.md](benchmark-ab.md) for the 12-task coding, debugging, refactoring, and review benchmark comparing cloud-only execution against LocAIlity's local-first workflow.
 
 The gateway samples queue depth, RAM, VRAM and CPU every 10 seconds into resource_samples and keeps 31 days.
 

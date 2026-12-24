@@ -1,0 +1,373 @@
+// gateway/src/scheduler_dispatch.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Slot placement, eviction, pin enforcement, fairness deferral, and load dispatch for `crate::scheduler`.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::{json, Value};
+
+use crate::config::{Config, ModelSpec};
+
+use super::types::{epoch_now, placeable, usable_for, Dispatch, Inner, Slot, SlotState, State};
+use super::Scheduler;
+
+// -- helpers; the caller holds the state mutex -----------------------------
+
+/// A slot accepts the model when no pin is set, when a pin names the slot or
+/// its node ("node:<name>"), when a "device:cpu"/"device:gpu" pin matches the
+/// slot's effective device (issue #27), or when a "tag:<tag>" pin matches one
+/// of the node's configured tags (issue #1).
+pub(crate) fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
+    crate::sched_nodes::pin_matches_slot(cfg, &slot.name, &slot.node, &slot.device, &[], spec)
+}
+
+/// The node label shown for a slot in the queue snapshot and in task-hold
+/// attribution (issue #51): "local" when the slot has no configured node.
+/// Shared with the Scheduler::slot_node failover method in node_health.rs.
+pub(crate) fn node_label(slot: &Slot) -> String {
+    if slot.node.is_empty() {
+        "local".to_string()
+    } else {
+        slot.node.clone()
+    }
+}
+
+/// Attribute each task hold to the node its slot lives on (issue #51): every
+/// hold entry gains a "node" field. Shared by GET /admin/queue and the
+/// dashboard snapshot so both report the same shape. A hold whose slot is
+/// unknown to the scheduler is attributed to "local".
+pub(crate) fn attribute_holds_to_nodes(sched: &Scheduler, holds: Vec<Value>) -> Vec<Value> {
+    holds
+        .into_iter()
+        .map(|mut hold| {
+            let slot = hold.get("slot").and_then(Value::as_str).unwrap_or_default();
+            hold["node"] = json!(sched.slot_node(slot));
+            hold
+        })
+        .collect()
+}
+
+pub(crate) fn ready_slot(st: &State, model: &str) -> Option<usize> {
+    st.slots
+        .iter()
+        .position(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Ready)
+}
+
+pub(super) fn ready_slots(
+    st: &State,
+    model: &str,
+    task: Option<&str>,
+    exclude: &[String],
+) -> Vec<usize> {
+    st.slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s.model.as_deref() == Some(model)
+                && s.state == SlotState::Ready
+                && usable_for(s, task)
+                && placeable(st, s, exclude)
+        })
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+pub(super) fn loading_slot(st: &State, model: &str) -> Option<usize> {
+    st.slots
+        .iter()
+        .position(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Loading)
+}
+
+pub(super) fn loading_count(st: &State, model: &str) -> usize {
+    st.slots
+        .iter()
+        .filter(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Loading)
+        .count()
+}
+
+pub(crate) fn slot_by_name(st: &State, name: &str) -> Option<usize> {
+    st.slots.iter().position(|s| s.name == name)
+}
+
+/// A slot is evictable when it has no in-flight work and its model has no
+/// waiting requests (spec 5.3).
+pub(crate) fn evictable(st: &State, slot: &Slot) -> bool {
+    if slot.in_flight != 0 {
+        return false;
+    }
+    match slot.model.as_deref() {
+        Some(model) => !st.queues.get(model).is_some_and(|queue| !queue.is_empty()),
+        None => true,
+    }
+}
+
+/// Smallest empty fitting slot, else the least-recently-used evictable ready
+/// slot that fits. Slots claimed by another task stay off limits; a slot the
+/// task itself holds is preferred so the task keeps its claim. Empty slots
+/// are chosen by the model's replica placement policy (issue #1). Slots on
+/// down or disabled nodes and explicitly excluded slots (failover) are never
+/// chosen.
+pub(crate) fn pick_slot(
+    cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
+    st: &State,
+    model: &str,
+    task: Option<&str>,
+    exclude: &[String],
+) -> Option<usize> {
+    let fits_idx: Vec<usize> = st
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| {
+            crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
+                && usable_for(slot, task)
+                && placeable(st, slot, exclude)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    // Own-claimed slots sort first, then the model's replica placement policy
+    // (issue #1): the policy key, the node's weighted load ratio, and finally
+    // smallest memory, which keeps single-node behavior identical.
+    let policy = cfg
+        .models
+        .get(model)
+        .map_or("spread", |m| m.replica_policy.as_str());
+    let empty: Vec<usize> = fits_idx
+        .iter()
+        .copied()
+        .filter(|&idx| st.slots[idx].state == SlotState::Empty)
+        .collect();
+    if let Some(idx) = empty.into_iter().min_by(|&a, &b| {
+        let own = |i: usize| st.slots[i].held_by.as_deref() == task && task.is_some();
+        own(b).cmp(&own(a)).then_with(|| {
+            crate::sched_nodes::replica_rank(st, policy, model, &st.slots[a], &st.slots[b])
+        })
+    }) {
+        return Some(idx);
+    }
+    let candidates: Vec<usize> = fits_idx
+        .iter()
+        .copied()
+        .filter(|&idx| st.slots[idx].state == SlotState::Ready && evictable(st, &st.slots[idx]))
+        .collect();
+    candidates.into_iter().min_by(|&a, &b| {
+        // Own-claimed slots first, then Python's sort on (last_used is None,
+        // last_used or 0.0).
+        let key = |idx: usize| {
+            let slot = &st.slots[idx];
+            let own = slot.held_by.as_deref() == task && task.is_some();
+            (
+                !own,
+                slot.last_used.is_none(),
+                slot.last_used.unwrap_or(0.0),
+            )
+        };
+        let (a_own, a_none, a_used) = key(a);
+        let (b_own, b_none, b_used) = key(b);
+        a_own
+            .cmp(&b_own)
+            .then_with(|| a_none.cmp(&b_none))
+            .then_with(|| a_used.total_cmp(&b_used))
+    })
+}
+
+/// True when the model has waiters but neither a ready nor a loading slot.
+pub(super) fn waiting_for_placement(st: &State, model: &str) -> bool {
+    if !st.queues.get(model).is_some_and(|queue| !queue.is_empty()) {
+        return false;
+    }
+    if ready_slot(st, model).is_some() {
+        return false;
+    }
+    loading_slot(st, model).is_none()
+}
+
+/// Fairness (spec 5.4): defer when another model's head ticket arrived
+/// earlier and could also use this very slot.
+pub(super) fn deferred_by(
+    cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
+    st: &State,
+    head_model: &str,
+    head_arrival: Instant,
+    slot_idx: usize,
+) -> bool {
+    let slot = &st.slots[slot_idx];
+    st.queues.iter().any(|(other, queue)| {
+        if other == head_model || queue.is_empty() {
+            return false;
+        }
+        let head = &queue[0];
+        head.arrival < head_arrival
+            && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, other)
+            && waiting_for_placement(st, other)
+    })
+}
+
+/// Hand a ready slot with free capacity to the head ticket, preferring one
+/// this task already holds, then the least weighted-loaded node (issue #1:
+/// node in-flight total / node weight), then higher node priority, then the
+/// least in-flight slot. Returns the dispatch details or None. A dispatched
+/// task claims an unclaimed slot. Slots on down or disabled nodes and
+/// excluded slots (failover) are never dispatched to.
+pub(super) fn try_dispatch(
+    st: &mut State,
+    model: &str,
+    ticket_id: u64,
+    arrival: Instant,
+    task: Option<&str>,
+    exclude: &[String],
+) -> Option<Dispatch> {
+    let idx = st
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| {
+            slot.model.as_deref() == Some(model)
+                && slot.state == SlotState::Ready
+                && slot.in_flight < slot.max_concurrency
+                && usable_for(slot, task)
+                && placeable(st, slot, exclude)
+        })
+        .min_by(|(_, a), (_, b)| {
+            // Own-claimed slots first, then the node's weighted load ratio,
+            // then node priority (higher wins), then least in flight. min_by
+            // keeps the first minimum, so slot order breaks remaining ties
+            // and single-node behavior stays identical to the old rule.
+            let own = |s: &Slot| s.held_by.as_deref() == task && task.is_some();
+            own(b)
+                .cmp(&own(a))
+                .then_with(|| {
+                    let (ra, pa) = crate::sched_nodes::dispatch_rank(st, a);
+                    let (rb, pb) = crate::sched_nodes::dispatch_rank(st, b);
+                    ra.total_cmp(&rb).then_with(|| pa.cmp(&pb))
+                })
+                .then_with(|| a.in_flight.cmp(&b.in_flight))
+        })
+        .map(|(idx, _)| idx)?;
+    {
+        let slot = &mut st.slots[idx];
+        slot.in_flight += 1;
+        slot.last_used = Some(epoch_now());
+        // Bind the hold on dispatch: the task claims the slot it first runs
+        // on; the claim survives unloads (spec: persistent task holds).
+        if let (Some(task), None) = (task, &slot.held_by) {
+            slot.held_by = Some(task.to_string());
+        }
+    }
+    *st.model_in_flight.entry(model.to_string()).or_insert(0) += 1;
+    if let Some(queue) = st.queues.get_mut(model) {
+        if queue.front().is_some_and(|ticket| ticket.id == ticket_id) {
+            queue.pop_front();
+        }
+    }
+    let slot = &st.slots[idx];
+    Some(Dispatch {
+        slot_name: slot.name.clone(),
+        base_url: slot.base_url.clone().unwrap_or_default(),
+        queue_ms: arrival.elapsed().as_millis() as i64,
+        api_model: slot.api_model.clone(),
+    })
+}
+
+/// What a placement decision needs in order to start a load outside the lock.
+pub(super) struct StartLoad {
+    pub(super) slot_idx: usize,
+    pub(super) slot_name: String,
+    pub(super) previous: Option<String>,
+    pub(super) spec: ModelSpec,
+}
+
+/// Start a load for the head ticket's model when a slot is available. Returns
+/// the load to spawn; the caller spawns it after releasing the mutex. Slots
+/// claimed by another task are never chosen; the task's own claimed slot is
+/// preferred. Scale-out replicas follow the model's replica placement policy
+/// (issue #1). Slots on down or disabled nodes and excluded slots (failover)
+/// are never chosen.
+pub(super) fn try_place(
+    cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
+    st: &mut State,
+    model: &str,
+    head_arrival: Instant,
+    task: Option<&str>,
+    exclude: &[String],
+) -> Option<StartLoad> {
+    let spec = cfg.models.get(model)?.clone();
+    let ready = ready_slots(st, model, task, exclude);
+    let loading = loading_count(st, model);
+    let slot_idx = if ready.is_empty() {
+        if loading > 0 {
+            return None;
+        }
+        pick_slot(cfg, caps, st, model, task, exclude)?
+    } else {
+        let max_replicas = spec.max_replicas.max(1);
+        if ready.len() + loading >= max_replicas {
+            return None;
+        }
+        if ready
+            .iter()
+            .any(|&idx| st.slots[idx].in_flight < st.slots[idx].max_concurrency)
+        {
+            return None;
+        }
+        st.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.state == SlotState::Empty
+                    && crate::hardware_caps::fits_model_live(cfg, caps, st, s, model)
+                    && usable_for(s, task)
+                    && placeable(st, s, exclude)
+            })
+            .min_by(|(_, a), (_, b)| {
+                // Own-claimed slots first, then the replica placement policy
+                // (issue #1): policy key, node weighted load ratio, smallest
+                // memory last so single-node behavior is unchanged.
+                let own = |s: &Slot| s.held_by.as_deref() == task && task.is_some();
+                own(b).cmp(&own(a)).then_with(|| {
+                    crate::sched_nodes::replica_rank(st, spec.replica_policy.as_str(), model, a, b)
+                })
+            })
+            .map(|(idx, _)| idx)?
+    };
+    if deferred_by(cfg, caps, st, model, head_arrival, slot_idx) {
+        return None;
+    }
+    // Surplus windows: hold a new model load while generation data shows
+    // no surplus, bounded by energy.surplus_max_wait_s so nothing starves.
+    if crate::energy::defer_load_for_surplus(head_arrival.elapsed().as_secs_f64()) {
+        return None;
+    }
+    let previous = st.slots[slot_idx].model.clone();
+    let slot = &mut st.slots[slot_idx];
+    slot.state = SlotState::Loading;
+    slot.model = Some(model.to_string());
+    slot.api_model = None;
+    slot.base_url = None;
+    slot.last_error = None;
+    Some(StartLoad {
+        slot_idx,
+        slot_name: slot.name.clone(),
+        previous,
+        spec,
+    })
+}
+
+// -- loads and unloads run with the lock released ---------------------------
+
+/// Spawn the load task for a placement decision; the controller runs
+/// outside the state lock inside run_load.
+pub(super) fn begin_load(inner: &Arc<Inner>, start: StartLoad, model: &str) {
+    tokio::spawn(crate::sched_admin::run_load(
+        Arc::clone(inner),
+        start.slot_idx,
+        model.to_string(),
+        start.spec,
+        start.previous,
+        start.slot_name,
+    ));
+}

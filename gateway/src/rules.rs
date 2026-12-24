@@ -18,6 +18,10 @@ pub const DEFAULT_LEVEL: &str = "iterate";
 pub const DEFAULT_MAX_ROUNDS: usize = 5;
 pub const DEFAULT_MAX_SEND_BACKS: usize = 3;
 
+/// Minimal managed block for harnesses marked with the `worker` role (issue #64).
+/// Avoids wasting context on cloud-orchestrator routing or causing self-delegation.
+pub const WORKER_RULES_TEXT: &str = "# Local Worker Role\n\nYou are running as a local first-pass coding worker invoked by an orchestrator.\nExecute the requested edits, builds, linters, and tests directly in this workspace; do not delegate back to yourself or invoke cloud-orchestrator routing commands.";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TargetResult {
     pub path: String,
@@ -184,7 +188,9 @@ pub fn remove_block(existing: Option<&str>) -> Result<String, String> {
     let Some((begin, end)) = find_block(cur)? else {
         return Ok(cur.to_string());
     };
-    let prefix = if cur[..begin].ends_with("\n\n") {
+    let prefix = if cur[..begin].ends_with("\r\n\r\n") {
+        &cur[..begin - 2]
+    } else if cur[..begin].ends_with("\n\n") {
         &cur[..begin - 1]
     } else {
         &cur[..begin]

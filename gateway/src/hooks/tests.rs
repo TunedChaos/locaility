@@ -1,0 +1,392 @@
+// gateway/src/hooks/tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Unit and integration tests for `locaility hook` and `locaility hooks` (#63).
+
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+use super::eval::{evaluate_hook, HookEvent, HookOpts};
+use super::install::{cmd_hooks, run_platform_action, HookPlatform};
+use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
+
+#[test]
+fn session_start_runs_once_per_day_and_never_auto_updates() {
+    let dir = unique_temp_dir("locaility-hook-session");
+    let _ = crate::version::record_installed(&dir, "0.1.0");
+    let r1 = evaluate_hook(
+        HookEvent::SessionStart,
+        &json!({}),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(r1["decision"], "allow");
+    assert_eq!(r1["continue"], true);
+    assert_eq!(r1["status"], "update-available");
+    assert_eq!(r1["update_available"], true);
+    assert!(r1["additionalContext"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Ask the user before running any update"));
+
+    // Second invocation on the same day is skipped without network or mutation.
+    let r2 = evaluate_hook(
+        HookEvent::SessionStart,
+        &json!({}),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(r2["status"], "skipped");
+    assert_eq!(r2["update_available"], false);
+    assert_eq!(
+        crate::version::installed_version(&dir).as_deref(),
+        Some("0.1.0")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pre_invocation_fails_open_when_gateway_stopped_and_picks_from_config() {
+    let _lock = lock_env();
+    let _gw = EnvGuard::set("LOCAILITY_GATEWAY_URL", "http://127.0.0.1:1");
+    let dir = unique_temp_dir("locaility-hook-pre-inv");
+    std::fs::write(
+        dir.join("config.json"),
+        json!({
+            "slots": [{"name": "slot1", "role": "general", "memory_gib": 24.0}],
+            "models": {
+                "small-fast": {"source": "org/small:Q4_K_M", "memory_gib": 6.0, "tier": "small", "roles": ["triage"]},
+                "coder-32b": {"source": "org/coder:Q4_K_M", "memory_gib": 20.0, "tier": "large", "roles": ["code"]}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let res = evaluate_hook(
+        HookEvent::PreInvocation,
+        &json!({"prompt": "triage these compiler error logs"}),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(res["decision"], "allow");
+    assert_eq!(res["gateway_online"], false);
+    assert_eq!(res["pick"]["model"], "small-fast");
+    assert!(res["additionalContext"]
+        .as_str()
+        .unwrap_or("")
+        .contains("pick=small-fast"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
+    let _lock = lock_env();
+    let _no_dl = EnvGuard::remove("LOCAILITY_DOWNLOAD_APPROVED");
+    let dir = unique_temp_dir("locaility-hook-pre-tool");
+
+    // 1. Direct model-server launch is blocked, while searching for its name is allowed.
+    let srv_block = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "tool_input": {"command": "llama-server --model foo.gguf --port 8080"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(srv_block["decision"], "block");
+    assert_eq!(srv_block["rule"], "direct_model_server");
+
+    let grep_ok = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "tool_input": {"command": "rg llama-server gateway/src"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(grep_ok["decision"], "allow");
+
+    // 2. Shell CI polling loop is blocked; gh run watch is allowed.
+    let poll_block = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "tool_input": {"command": "while true; do gh run list; sleep 10; done"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(poll_block["decision"], "block");
+    assert_eq!(poll_block["rule"], "ci_polling_loop");
+
+    let watch_ok = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "tool_input": {"command": "gh run watch 12345 --exit-status"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(watch_ok["decision"], "allow");
+
+    // 3. Unapproved llm-find get --download is blocked; dry-run is allowed.
+    let dl_block = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "tool_input": {"command": "llm-find get org/repo --capability code --download"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(dl_block["decision"], "block");
+    assert_eq!(dl_block["rule"], "unapproved_download");
+
+    let dl_dry_ok = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "tool_input": {"command": "llm-find get org/repo --capability code"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(dl_dry_ok["decision"], "allow");
+
+    // 4. Large direct code edit (>25 lines) is blocked until post-tool-use records a local pass.
+    let big_code = (0..30)
+        .map(|i| format!("let x_{i} = {i};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let edit_payload = json!({
+        "session_id": "s1",
+        "tool_name": "write_file",
+        "tool_input": {"Path": "/repo/src/lib.rs", "Content": big_code}
+    });
+    let edit_block = evaluate_hook(
+        HookEvent::PreToolUse,
+        &edit_payload,
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(edit_block["decision"], "block");
+    assert_eq!(edit_block["rule"], "large_direct_edit");
+
+    // Small edit (<=25 lines) or non-code file is allowed even before a local pass.
+    let small_ok = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "edit_file",
+            "tool_input": {"Path": "/repo/src/lib.rs", "Replacement": "let a = 1;\nlet b = 2;\n"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(small_ok["decision"], "allow");
+
+    // Record local pass via post-tool-use.
+    let post = evaluate_hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "tool_input": {"command": "llm-ask qwen4 \"draft module\""}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(post["session_state"]["local_pass_ran"], true);
+    assert_eq!(post["session_state"]["active_model"], "qwen4");
+
+    // Now the same large code edit is allowed!
+    let edit_after = evaluate_hook(
+        HookEvent::PreToolUse,
+        &edit_payload,
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(edit_after["decision"], "allow");
+
+    // llm-ask skip also unlocks large direct edits in a fresh session.
+    let _ = evaluate_hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "session_id": "s2",
+            "tool_name": "run_command",
+            "tool_input": {"command": "llm-ask skip --agent claude --reason model-unavailable"}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    let edit_s2 = evaluate_hook(
+        HookEvent::PreToolUse,
+        &json!({
+            "session_id": "s2",
+            "tool_name": "write_file",
+            "tool_input": {"Path": "/repo/src/lib.rs", "Content": big_code}
+        }),
+        &dir,
+        &HookOpts::default(),
+    );
+    assert_eq!(edit_s2["decision"], "allow");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stop_hook_fails_open_offline_and_reminds_when_idle_model_loaded() {
+    let _lock = lock_env();
+    let dir = unique_temp_dir("locaility-hook-stop");
+
+    // 1. Offline gateway fails open cleanly.
+    {
+        let _gw = EnvGuard::set("LOCAILITY_GATEWAY_URL", "http://127.0.0.1:1");
+        let off = evaluate_hook(HookEvent::Stop, &json!({}), &dir, &HookOpts::default());
+        assert_eq!(off["decision"], "allow");
+        assert_eq!(off["continue"], true);
+        assert_eq!(off["gateway_online"], false);
+    }
+
+    // 2. Live gateway with idle ready model and empty queue emits reminder.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        use axum::{routing::get, Json, Router};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/admin/slots",
+                get(|| async {
+                    Json(json!({
+                        "slots": [{"name": "slot1", "state": "ready", "model": "qwen4", "in_flight": 0}]
+                    }))
+                }),
+            )
+            .route(
+                "/admin/queue",
+                get(|| async { Json(json!({"models": {}, "holds": [], "task_queue": []})) }),
+            );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let _gw = EnvGuard::set("LOCAILITY_GATEWAY_URL", format!("http://{addr}"));
+        let check_dir = dir.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            evaluate_hook(HookEvent::Stop, &json!({}), &check_dir, &HookOpts::default())
+        })
+        .await
+        .unwrap();
+        assert_eq!(res["decision"], "remind");
+        assert_eq!(res["continue"], true);
+        assert_eq!(res["gateway_online"], true);
+        assert_eq!(res["idle_models"], json!(["qwen4"]));
+        assert!(res["additionalContext"]
+            .as_str()
+            .unwrap_or("")
+            .contains("llm-use down"));
+
+        handle.abort();
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hooks_install_check_remove_and_dry_run_across_all_adapters() {
+    let dir = unique_temp_dir("locaility-hooks-adapters");
+    for platform in HookPlatform::all() {
+        let target = dir.join(format!("{}.json", platform.id()));
+
+        // Seed existing unrelated user hook to verify preservation.
+        if *platform == HookPlatform::Claude {
+            std::fs::write(
+                &target,
+                json!({
+                    "theme": "dark",
+                    "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo user-hook"}]}]}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        // 1. Dry-run writes nothing.
+        let before = std::fs::read_to_string(&target).ok();
+        let dry = run_platform_action(*platform, &target, "install", true).unwrap();
+        assert_eq!(dry["dry_run"], true);
+        assert_eq!(std::fs::read_to_string(&target).ok(), before);
+
+        // 2. Check reports missing/stale before install.
+        let chk0 = run_platform_action(*platform, &target, "check", false).unwrap();
+        assert_ne!(chk0["status"], "ok");
+
+        // 3. Real install succeeds, is idempotent, and preserves user hooks.
+        let inst = run_platform_action(*platform, &target, "install", false).unwrap();
+        assert!(matches!(inst["action"].as_str(), Some("create" | "update")));
+        let chk1 = run_platform_action(*platform, &target, "check", false).unwrap();
+        assert_eq!(chk1["status"], "ok");
+        let inst2 = run_platform_action(*platform, &target, "install", false).unwrap();
+        assert_eq!(inst2["action"], "unchanged");
+
+        if *platform == HookPlatform::Claude {
+            let parsed: Value =
+                serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+            assert_eq!(parsed["theme"], "dark");
+            assert_eq!(
+                parsed["hooks"]["PreToolUse"].as_array().map(Vec::len),
+                Some(2)
+            );
+        }
+
+        // 4. Dry-run remove writes nothing.
+        let after_inst = std::fs::read_to_string(&target).unwrap();
+        let dry_rm = run_platform_action(*platform, &target, "remove", true).unwrap();
+        assert_eq!(dry_rm["action"], "remove");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), after_inst);
+
+        // 5. Real remove strips ONLY LocAIlity hooks and preserves user settings.
+        let rm = run_platform_action(*platform, &target, "remove", false).unwrap();
+        assert_eq!(rm["action"], "remove");
+        if *platform == HookPlatform::Claude {
+            let parsed: Value =
+                serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+            assert_eq!(parsed["theme"], "dark");
+            let pre = parsed["hooks"]["PreToolUse"].as_array().unwrap();
+            assert_eq!(pre.len(), 1);
+            assert!(pre[0].to_string().contains("echo user-hook"));
+        } else {
+            assert!(!target.exists());
+        }
+    }
+
+    // CLI wrapper with --out and --dry-run exits cleanly.
+    let out_file = dir.join("cli-generic.json");
+    let rc = cmd_hooks(
+        &[
+            "install".into(),
+            "--platform".into(),
+            "generic".into(),
+            "--out".into(),
+            out_file.display().to_string(),
+            "--dry-run".into(),
+            "--json".into(),
+        ],
+        &dir,
+    );
+    assert_eq!(rc, 0);
+    assert!(!out_file.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

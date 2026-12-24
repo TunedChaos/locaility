@@ -91,11 +91,40 @@ pub(crate) trait ChunkTranslator: Send {
     }
 }
 
-/// An adapter's two reply translations: `buffered` turns a whole JSON reply
-/// into the native shape, `streaming` translates SSE chunks as they arrive.
+/// An adapter's reply translations: `buffered` turns a whole JSON reply into
+/// the native shape, `streaming` translates SSE chunks as they arrive, and
+/// `error_response` formats upstream non-2xx errors in the adapter's native
+/// error envelope.
 pub(crate) struct ReplyTranslator {
     pub buffered: fn(&Value, &str) -> Value,
     pub streaming: Box<dyn ChunkTranslator>,
+    pub error_response: fn(StatusCode, &str) -> Response,
+}
+
+/// Extract a human-readable error message from a non-2xx upstream body.
+fn upstream_error_message(payload: &[u8], status: StatusCode) -> String {
+    if let Ok(json) = serde_json::from_slice::<Value>(payload) {
+        if let Some(msg) = json
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return msg.to_string();
+        }
+        if let Some(msg) = json
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return msg.to_string();
+        }
+    }
+    let raw = String::from_utf8_lossy(payload).trim().to_string();
+    if !raw.is_empty() {
+        return raw.chars().take(512).collect();
+    }
+    format!("upstream backend returned HTTP {}", status.as_u16())
 }
 
 /// The shared pipeline for a translated chat-completions request: resolve the
@@ -130,6 +159,12 @@ pub(crate) async fn run_translated_chat(
             Ok(triple) => triple,
             Err(resp) => return resp,
         };
+    let mut in_flight = proxy::InFlightGuard::new(
+        state,
+        dispatch.slot_name.clone(),
+        record.clone(),
+        inference_started,
+    );
 
     // A hook runtime may serve the model under a different name; rewrite the
     // "model" field so the backend sees the name it knows (spec 3.1).
@@ -161,15 +196,20 @@ pub(crate) async fn run_translated_chat(
             headers,
             stream,
             inference_started,
+            &mut in_flight,
         )
         .await
         {
             Ok(sent) => sent,
-            Err(err_resp) => return err_resp,
+            Err(err_resp) => {
+                in_flight.disarm();
+                return err_resp;
+            }
         };
     let live_req_id = live_prompt.map(|prompt_text| {
         proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text)
     });
+    in_flight.set_live_req_id(live_req_id);
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     // Issue #2: the client can see a request that failed over to a sibling
@@ -191,6 +231,37 @@ pub(crate) async fn run_translated_chat(
         );
     }
 
+    // Non-2xx upstream errors (issue #55): never translate an upstream error
+    // body into a 200-shaped message/response or SSE stream. Buffer the error
+    // payload, finalize slot/live/task bookkeeping, and format in native shape.
+    if !status.is_success() {
+        let payload = resp
+            .into_body()
+            .collect()
+            .await
+            .map(|c| c.to_bytes())
+            .unwrap_or_default();
+        let message = upstream_error_message(&payload, status);
+        record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+        let task_id = record.task_id.clone();
+        state.usage.append_record(record).await;
+        if let Some(id) = live_req_id {
+            state.live.remove_slot_if(&dispatch.slot_name, Some(id));
+        }
+        in_flight.disarm();
+        state.scheduler.release(&dispatch.slot_name);
+        if let Some(task) = task_id {
+            proxy::finalize_task_hold(state, &task, &dispatch.slot_name).await;
+        }
+        let mut err_resp = (translator.error_response)(status, &message);
+        for (name, value) in &resp_headers {
+            if name.as_str().starts_with("x-locaility-") {
+                let _ = err_resp.headers_mut().insert(name.clone(), value.clone());
+            }
+        }
+        return err_resp;
+    }
+
     if stream {
         resp_headers.insert(
             axum::http::header::CONTENT_TYPE,
@@ -201,6 +272,7 @@ pub(crate) async fn run_translated_chat(
             HeaderValue::from_static("close"),
         );
         let mut source = Box::pin(resp.into_body().into_data_stream());
+        in_flight.disarm();
         let mut finalizer = proxy::StreamFinalizer::new(
             state,
             dispatch.slot_name.clone(),
@@ -273,6 +345,7 @@ pub(crate) async fn run_translated_chat(
                     // error event before closing. The local slot keeps the
                     // raw error passthrough.
                     if node_failover::failover_applies(&failover_state, &finalizer.slot_name) {
+                        finalizer.mark_failed();
                         finalizer.finalize();
                         node_failover::mark_failed_slot(
                             &failover_state,
@@ -288,6 +361,7 @@ pub(crate) async fn run_translated_chat(
                             )),
                         ))));
                     }
+                    finalizer.mark_failed();
                     finalizer.finalize();
                     return std::task::Poll::Ready(Some(Err(_err)));
                 }
@@ -333,11 +407,15 @@ pub(crate) async fn run_translated_chat(
         headers,
         inference_started,
         failed_over_slot.is_none(),
+        &mut in_flight,
     )
     .await
     {
         Ok(result) => result,
-        Err(err_resp) => return err_resp,
+        Err(err_resp) => {
+            in_flight.disarm();
+            return err_resp;
+        }
     };
     // Issue #2: the body collect failed over to a sibling slot, so the
     // dispatch now points at the retry; refresh the slot/queue headers and
@@ -361,6 +439,7 @@ pub(crate) async fn run_translated_chat(
             if let Some(id) = live_req_id {
                 state.live.remove_slot_if(&dispatch.slot_name, Some(id));
             }
+            in_flight.disarm();
             return backend_unreachable(state, &mut record, &dispatch, inference_started).await;
         }
     };
@@ -370,6 +449,7 @@ pub(crate) async fn run_translated_chat(
     state.usage.append_record(record).await;
     // Live view (issue #17): finalize before releasing the slot.
     proxy::finish_live_request(state, &dispatch, &payload, live_req_id);
+    in_flight.disarm();
     state.scheduler.release(&dispatch.slot_name);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {

@@ -9,9 +9,12 @@ llm-find status                         # memory budget, slots, disk, quiet hour
 llm-find installed                      # configured models and tools, downloaded or not
 llm-find caps                           # capability catalog and what covers each capability
 llm-find need "transcribe meetings"     # resolve a workload, list Hugging Face candidates that fit
+llm-find need code --node worker-a      # rank candidates against a remote worker's slots and free disk
 llm-find need code --explain            # same, with score parts and memory estimates
 llm-find get org/repo --capability code # dry run: files, size, estimate, fitting slot, guards
+llm-find get org/repo --capability code --node worker-a  # remote dry run against worker-a
 llm-find get org/repo --capability code --download --agent NAME
+llm-find get org/repo --capability code --node worker-a --download  # only after user approval
 llm-find get org/repo --capability code --download --schedule   # queue for quiet hours
 llm-find pending                        # queued downloads
 llm-find run-pending                    # run the oldest queued download if inside quiet hours
@@ -66,6 +69,14 @@ Config, all optional:
 - Text models (GGUF) are added to `models` in the kit config with `added_by: llm-find`, an estimated `memory_gib`, their capability as role, and `pin` when `--slot` is given. The config is backed up once per run.
 - Other model kinds (speech, image, audio tools) get a virtual environment under the state directory's `tools/` folder (uv when available, else `python -m venv`) and an entry under `tools`. Install recipes (Python version, packages, run template) are data in `rules/capabilities.json` under `recipes`; `--pip` and `--run` override them.
 - If the gateway is running, the finder calls `POST /admin/reload`, so the new model is usable without a restart. With llama.cpp, the router picks up a new model the next time no other model is loaded (the kit restarts the router with the new presets automatically at that point).
+
+## Remote worker downloads (`--node`)
+
+When remote `locaility-node` workers are configured on the coordinator, pass `--node <name>` (or `node` in MCP `locaility_need` / `locaility_find_get`) to evaluate candidates and plan or run downloads on that worker through the coordinator admin API:
+
+- Workers reject remote downloads with HTTP `403` by default unless opted in with `locaility-node --allow-downloads` or `allow_downloads: true` in worker `config.json`. Authentication (`401`) is always enforced before checking `allow_downloads`.
+- `llm-find get ... --node <name>` is always dry-run by default (`POST /admin/nodes/<name>/download/plan` -> worker `POST /models/plan`), writing zero files and reporting target node name, download size, memory estimate vs slot budget, free disk before/after, quiet-hours status, and blockers.
+- Agents must present all four figures (target node name, download size, memory estimate vs target worker slot budget, and remote worker free disk space) and obtain explicit user approval before running `--download` (or `--schedule` / `--now`). Only one download runs at a time per worker node.
 
 ## Known gaps (TODO)
 

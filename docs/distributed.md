@@ -230,6 +230,19 @@ Weights and priorities take effect on `/admin/reload` and after discovery withou
 
 - **`GET /admin/nodes`** (enriched): `{"host": ..., "nodes": [...]}`. The `host` summary describes the local gateway: name, role (`"host"`), state, URL, its own slots, the slot allowance (`memory_gib`, `max_concurrency`, `in_flight`), loaded models, whether admin auth is on (`admin_auth`), and the `discovery_mode`. Each `nodes` entry is the remote worker's health snapshot (state, failure count, last error, timestamps, slots) enriched with `source` (`"static"` or `"discovered"`), the routing fields (`tags`, `weight`, `priority`, `enabled`) with config defaults for missing fields, the slot allowance (`memory_gib`, `max_concurrency`, `in_flight`), the loaded models (`models`), and the non-secret security indicators: `transport` (`"https"`, `"http-loopback"`, or `"http"`), `signed` (a signing key or the fallback token env is configured), `identity_pinned` (a `node_id` is configured), and `ca_verified` (the https certificate is verified). When live hardware capability has been probed (Rust gateway), `host` and each probed worker entry also include an additive `hardware` object (`verified`, `profile`, `ram_total_bytes`, `ram_available_bytes`, `disk_free_bytes`, `gpu_count`, `gpus`, `probed_at_ms`, `capacity_blocked`, `drift`). Token and signing-key values never appear in the payload. The same `host` and `nodes` payload travels in the /dashboard/ws snapshot and feeds the dashboard Nodes card (docs/dashboard.md).
 
+### Remote worker model inspection and opt-in downloads
+
+The coordinator can inspect remote worker storage/slot capacity and trigger explicitly approved model downloads without SSHing into worker hosts:
+
+- **Worker opt-in guardrail:** `locaility-node` exposes `GET /models`, `POST /models/plan` (strictly dry-run, never writes files), and `POST /models/download`. Every endpoint enforces bearer token, optional HMAC request signing, and `node_id` identity verification **first** (`401` on auth failure). After authentication, `POST /models/download` returns `403 downloads_disabled` by default unless the worker explicitly opted in via `--allow-downloads` or `allow_downloads: true` (or `node.allow_downloads: true`) in worker `config.json`.
+- **Confirmation, lock serialization, and events:** `POST /models/download` requires `"confirmed": true` in the request body (`400 confirmation_required` otherwise), holds a per-worker single-download lock (`409 download_in_progress` if another download is active), runs niced, honors `"now": true` vs quiet-hours `"schedule": true`, reloads worker config after registration, and emits `download.started`, `download.completed`, `download.scheduled`, and `download.failed` events.
+- **Coordinator admin proxy endpoints** (protected by admin bearer auth and Host/Origin/Content-Type security guards):
+  - `GET /admin/nodes/{name}/models`
+  - `POST /admin/nodes/{name}/download/plan` (strictly dry-run)
+  - `POST /admin/nodes/{name}/download` (requires `"confirmed": true`)
+- **CLI and MCP surface:** `llm-find need <workload> --node <name>`, `llm-find get <repo> --capability <cap> --node <name>` (dry-run by default; `--download`, `--now`, `--schedule` after approval), and the optional `node` parameter on MCP `locaility_need` and `locaility_find_get`.
+- **Strict user-approval contract:** Before invoking `--download` (or MCP `download: true`) for any remote node, agents must present the dry-run plan and obtain explicit user approval covering: (1) target remote node name, (2) download size, (3) memory estimate vs target worker slot budget, and (4) remote worker free disk space. Downloads never start silently.
+
 ### Worker event forwarding
 
 Workers can push their lifecycle events to the coordinator so one place sees the whole pool: `slot.*` and `task.*` events, plus `node.ready` and `node.draining`. Enable it per worker with `locaility-node --coordinator-event-url <url>` (this overrides the config key `gateway.coordinator_event_url`, which also works for the gateway itself, with its push key read from `gateway.coordinator_signing_key_env`). The coordinator URL must use https, or plaintext http on a loopback host; pass `--allow-plaintext` to push plaintext http to a non-loopback coordinator (the worker refuses to start without it, exit code 2). Pushes are HMAC-signed with the worker's node signing key when one is configured (same mechanism as request signing in section 6), and the coordinator verifies them against the configured node keys. The coordinator receives events at `POST /admin/nodes/events` (admin bearer or a valid node signature, same intake as the other `/admin/nodes` endpoints) and re-emits them locally, so `llm-use wait` and the `locaility_wait` MCP tool on the coordinator see worker events too. On `SIGTERM` or `SIGINT` a worker announces `node.draining` and waits a short grace period before exiting, so the coordinator can shed load from a draining node instead of failing requests on it. The full event surface (event schema, SSE/WebSocket/one-shot-wait transports, Unix socket, webhooks, and per-request callbacks) is in `docs/events.md`.
@@ -390,7 +403,7 @@ In addition to liveness (`/health`), the Rust coordinator and `locaility-node` e
 - **Full worker `/hardware` payload**: `locaility-node GET /hardware` returns the full `HardwareInfo` JSON (`os`, `arch`, `cpu`, `cpu_count`, `ram_total_bytes`, `ram_available_bytes`, `disk_free_bytes`, GPU `vram_total_mib`/`vram_free_mib`/`unified`, `gpu_count`, `profile`, `probed_at_ms`).
 - **Mixed-version compatibility**: older worker nodes that return only the legacy subset (`{os, arch, cpu_count, gpus, gpu_count}`) continue working. The coordinator logs a `capability unverified` warning listing the missing fields, marks `hardware.verified: false`, and falls back to configured `slots[].memory_gib`.
 - **When probes run**: live hardware is probed during `locaility install`, `locaility update`, and `locaility doctor` (surfacing upgrade, downgrade, profile-drift, or unverified warnings without silently rewriting `config.json`), on seed join (`POST /admin/nodes/discover` and startup discovery), and on periodic healthy cycles in the background health loop.
-- **Live scheduling and selection**: the coordinator's scheduler and model selector (`selector.rs`, `/admin/slots`, `llm-use pick`) consult verified live per-node capacity in memory so GPU/RAM upgrades unlock larger models and downgrades block oversized dispatches without editing `config.json`.
+- **Live scheduling and selection**: the coordinator's scheduler and model selector (`selector.rs`, `/admin/slots`, `llm-use pick`, `locaility_pick`) consult verified live per-node capacity, live `in_flight` / `max_concurrency` occupancy, node health, and model `pin` rules (`slot`, `node:<name>`, `device:cpu`/`device:gpu`, `tag:<tag>`). When a primary warm slot is saturated (`in_flight >= max_concurrency`), selection spills onto an idle warm or empty fitting compatible slot on another healthy node (or dedicated CPU slot), excludes unhealthy nodes whenever healthy candidates exist, and emits additive availability fields (`node`, `slot`, `in_flight`, `max_concurrency`, `busy`, `parallel_ready`) alongside existing `PickResult` fields without hardcoding node names in prompts.
 - **Fail-fast failover on `413 hardware_capacity_exceeded`**: when a worker rejects `POST /load` with HTTP `413` (`hardware_capacity_exceeded`, because `need > live_total - reserve`), the coordinator records a per-node capacity block so subsequent requests skip blind retries on that worker, and immediately fails over queued waiters to another healthy fitting node when available. The block clears automatically as soon as a fresh verified `/hardware` probe succeeds.
 
 ### Observability
@@ -418,7 +431,29 @@ The Rust unit and integration test suites cover:
 - Node discovery, routing metadata, and node-view payloads (`gateway/src/node_discovery.rs`, `gateway/src/node_discovery_tests.rs`, `gateway/src/node_view.rs`, `gateway/src/node_view_tests.rs`, `gateway/src/sched_nodes.rs`, `gateway/src/sched_nodes_tests.rs`): file/env discovery, static-wins collision merging, weighted least-load dispatch, `tag:`/`node:` pin matching, and `spread`/`pack`/`prefer_local` replica placement.
 - Black-box HTTP, WebSocket, security, and standalone CLI suites (`gateway/tests/gateway_http.rs`, `gateway/tests/http_security.rs`, `gateway/tests/events_and_history.rs`, `gateway/tests/cli_and_version.rs`).
 
-### Tier 2: Colleague Real-Hardware Playbook
+### Tier 2: Local & Networked Multi-Host Verification Scripts (Skipped in CI)
+
+Two repeatable shell scripts live under `scripts/` and exit `77` (skipped) whenever their local model or remote node inputs are not configured (so CI skips them cleanly):
+
+- **Single-machine loopback test (`scripts/distributed-local-test.sh`):** starts two local `locaility-node` processes (`gpu-node` and `cpu-node`) plus an isolated coordinator on spare loopback ports (`18981` to `18986`) and verifies scale-out across both slots, `/admin/nodes` metadata, and optional file discovery (`LOCAILITY_DIST_TEST_DISCOVERY=1`).
+- **Multi-host networked test (`scripts/distributed-network-test.sh`):** connects an isolated temporary coordinator (default port `18991`, overridable via `--port`) to two or more running `locaility-node` instances on separate machines supplied strictly through CLI flags (`--node NAME=URL`) or `LOCAILITY_TEST_NODES` (zero committed config or hardcoded network addresses). It verifies:
+  1. All configured remote nodes probe healthy in `GET /admin/nodes`.
+  2. Concurrent `/v1/chat/completions` requests are served by more than one distinct node (checked via `X-LOCAILITY-Slot`).
+  3. Mid-run node dropout failover: with `--drop-node NAME --drop-cmd CMD` (and optional `--restore-cmd CMD`), knocks a worker offline mid-run, verifies `/admin/nodes` marks it `down`, confirms traffic fails over to surviving healthy node(s), and optionally verifies recovery. Without `--drop-cmd`, reloads an unreachable canary peer to confirm down-node isolation while healthy nodes continue serving.
+
+```sh
+# Example against two remote workers over HTTPS (or WireGuard/Tailscale with --allow-plaintext):
+LOCAILITY_NODE_TOKEN="replace-with-cluster-secret" \
+  scripts/distributed-network-test.sh \
+    --node worker-a=https://gpu-a.example.com:18770 \
+    --node worker-b=https://gpu-b.example.com:18770 \
+    --model small \
+    --drop-node worker-a \
+    --drop-cmd "ssh gpu-a.example.com 'systemctl --user stop locaility-node'" \
+    --restore-cmd "ssh gpu-a.example.com 'systemctl --user start locaility-node'"
+```
+
+### Tier 3: Colleague Real-Hardware Playbook
 
 On a 2, 3, or 4 GPU machine (for example 2-4x NVIDIA H100):
 

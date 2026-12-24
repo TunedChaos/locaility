@@ -41,6 +41,10 @@ pub const GATEWAY_READY: &str = "gateway.ready";
 #[allow(dead_code)]
 pub const GATEWAY_RELOADED: &str = "gateway.reloaded";
 pub const GATEWAY_STOPPING: &str = "gateway.stopping";
+pub const DOWNLOAD_STARTED: &str = "download.started";
+pub const DOWNLOAD_COMPLETED: &str = "download.completed";
+pub const DOWNLOAD_SCHEDULED: &str = "download.scheduled";
+pub const DOWNLOAD_FAILED: &str = "download.failed";
 
 /// Capacity of the replay ring buffer and of the broadcast channel. Both are
 /// bounded so a slow or absent consumer can never grow memory without limit.

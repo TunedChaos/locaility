@@ -20,6 +20,7 @@ pub(super) fn definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "workload": {"type": "string", "description": "Plain-language description of the workload (e.g. 'transcribe meeting audio', 'summarize long documents')."},
+                    "node": {"type": "string", "description": "Optional remote worker node name (as configured in nodes) to evaluate candidates against instead of this machine."},
                     "max_gb": {"type": "number", "description": "Override the memory budget in GiB."},
                     "limit": {"type": "integer", "description": "Max candidates per capability (default 8)."},
                     "all": {"type": "boolean", "description": "Include capabilities that are already covered (default false)."},
@@ -31,12 +32,13 @@ pub(super) fn definitions() -> Value {
         },
         {
             "name": "locaility_find_get",
-            "description": "Run the llm-find get pipeline for one Hugging Face repo: memory/disk/quiet-hours guards, then (with download=true) the download with verification and registration in the config. Dry run by default; always ask the user before setting download=true, regardless of model size. The result includes the exact commands a real run would execute.",
+            "description": "Run the llm-find get pipeline for one Hugging Face repo: memory/disk/quiet-hours guards, then (with download=true) the download with verification and registration in the config. Dry run by default; always ask the user for explicit approval (presenting target node name, download size, memory estimate vs slot budget, and free disk space) before setting download=true, regardless of model size. Pass optional node to plan or trigger an explicitly approved download on a remote locaility-node worker.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repo": {"type": "string", "description": "Hugging Face repo id (e.g. 'bartowski/Llama-3.2-3B-Instruct-GGUF')."},
                     "capability": {"type": "string", "description": "Capability key from locaility_need or llm-find caps (e.g. 'code', 'speech-to-text')."},
+                    "node": {"type": "string", "description": "Optional remote worker node name (omitting preserves local behavior). Worker downloads require opt-in (--allow-downloads) and explicit user approval."},
                     "name": {"type": "string", "description": "Config name override (default derived from the repo)."},
                     "quant": {"type": "string", "description": "gguf quant label (default: best fitting)."},
                     "slot": {"type": "string", "description": "Restrict fit checks to one configured slot."},
@@ -78,6 +80,25 @@ async fn call_need(args: &Value, state_dir: &Path) -> Value {
         all: args.get("all").and_then(Value::as_bool).unwrap_or(false),
         gated: args.get("gated").and_then(Value::as_bool).unwrap_or(false),
     };
+    let node = args
+        .get("node")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(node_name) = node {
+        return match crate::finder::remote::remote_need_report(&node_name, &words, &opts, state_dir)
+            .await
+        {
+            Ok(mut report) => {
+                for rows in report.candidates.values_mut() {
+                    rows.truncate(limit);
+                }
+                tool_ok(serde_json::to_string(&report).unwrap_or_default())
+            }
+            Err(e) => tool_err(e.msg),
+        };
+    }
     // need_report does blocking Hugging Face I/O; keep the async runtime responsive.
     let state_dir = state_dir.to_path_buf();
     let res = tokio::task::spawn_blocking(move || need_report(&words, &opts, &state_dir)).await;
@@ -150,6 +171,36 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .to_string(),
         run: args.get("run").and_then(Value::as_str).map(str::to_string),
     };
+    let node = args
+        .get("node")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(node_name) = node {
+        return match crate::finder::remote::remote_get_json(&node_name, &req, state_dir).await {
+            Ok((status, mut result)) => {
+                let code = if status >= 400 && result.get("error").is_some() {
+                    result
+                        .get("error")
+                        .and_then(|e| e.get("exit_code"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(1)
+                } else {
+                    result.get("code").and_then(Value::as_i64).unwrap_or(0)
+                };
+                if result.is_object() {
+                    result["code"] = json!(code);
+                    result["http_status"] = json!(status);
+                }
+                json!({
+                    "content": [{"type": "text", "text": result.to_string()}],
+                    "isError": status >= 400 || code != 0,
+                })
+            }
+            Err(e) => tool_err(e.msg),
+        };
+    }
     match execute_get_json(req, state_dir).await {
         Ok((code, mut result)) => {
             result["code"] = json!(code);

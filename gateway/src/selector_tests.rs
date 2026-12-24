@@ -4,7 +4,7 @@
 //! keep that file under the 750-line limit. Wired in via
 //! #[path = "selector_tests.rs"].
 use super::*;
-use crate::config::SlotConfig;
+use crate::config::{Config, SlotConfig};
 use crate::kit::test_env::{lock_env, EnvGuard};
 
 /// Pin the app-guard process scan and state dir so select_model tests are
@@ -93,6 +93,7 @@ fn single_slot_reuses_warm_large_model_unless_allow_swap() {
         model: Some("qwen4".into()),
         ready: true,
         device: "gpu".into(),
+        ..SlotSnapshot::default()
     }];
     let reuse = select_model(
         &cfg,
@@ -132,6 +133,7 @@ fn empty_slot_after_unload_picks_small_model_for_triage() {
         model: None,
         ready: false,
         device: "gpu".into(),
+        ..SlotSnapshot::default()
     }];
     let pick = select_model(
         &cfg,
@@ -159,6 +161,7 @@ fn multi_slot_prefers_warm_small_for_triage_and_warm_large_for_code() {
             model: Some("qwen4".into()),
             ready: true,
             device: "gpu".into(),
+            ..SlotSnapshot::default()
         },
         SlotSnapshot {
             name: "slot2".into(),
@@ -166,6 +169,7 @@ fn multi_slot_prefers_warm_small_for_triage_and_warm_large_for_code() {
             model: Some("small-7b".into()),
             ready: true,
             device: "gpu".into(),
+            ..SlotSnapshot::default()
         },
     ];
     let triage = select_model(
@@ -206,6 +210,7 @@ fn no_apps_picks_large_model_for_code() {
         model: None,
         ready: false,
         device: "gpu".into(),
+        ..SlotSnapshot::default()
     }];
     let pick = select_model(
         &cfg,
@@ -238,6 +243,7 @@ fn app_guard_budget_downsizes_and_annotates() {
         model: None,
         ready: false,
         device: "gpu".into(),
+        ..SlotSnapshot::default()
     }];
     let pick = select_model(
         &cfg,
@@ -276,6 +282,7 @@ fn explicit_memory_budget_filters_without_app_note() {
         model: None,
         ready: false,
         device: "gpu".into(),
+        ..SlotSnapshot::default()
     }];
     let pick = select_model(
         &cfg,
@@ -327,6 +334,7 @@ fn small_task_prefers_empty_cpu_slot_over_warm_gpu_slot() {
             model: Some("qwen4".into()),
             ready: true,
             device: "gpu".into(),
+            ..SlotSnapshot::default()
         },
         SlotSnapshot {
             name: "slot2".into(),
@@ -334,6 +342,7 @@ fn small_task_prefers_empty_cpu_slot_over_warm_gpu_slot() {
             model: None,
             ready: false,
             device: "cpu".into(),
+            ..SlotSnapshot::default()
         },
     ];
     let pick = select_model(
@@ -369,6 +378,7 @@ fn large_task_ignores_cpu_slot_and_uses_gpu_slot() {
             model: None,
             ready: false,
             device: "gpu".into(),
+            ..SlotSnapshot::default()
         },
         SlotSnapshot {
             name: "slot2".into(),
@@ -376,6 +386,7 @@ fn large_task_ignores_cpu_slot_and_uses_gpu_slot() {
             model: None,
             ready: false,
             device: "cpu".into(),
+            ..SlotSnapshot::default()
         },
     ];
     let pick = select_model(
@@ -391,4 +402,303 @@ fn large_task_ignores_cpu_slot_and_uses_gpu_slot() {
     // A code task is a Large tier: the small CPU slot must not take it.
     assert_eq!(pick.model, "qwen4");
     assert_eq!(pick.tier, Tier::Large);
+}
+
+#[test]
+fn busy_primary_slot_spills_to_idle_worker_warm_and_empty_slots() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let mut cfg = base_cfg();
+    cfg.models.insert(
+        "coder-worker".into(),
+        mk_spec("org/Coder-32B-GGUF:Q4_K_M", 18.0, &["code"]),
+    );
+
+    // Case 1: primary slot1 (local) is saturated, worker-a slot2 is warm and idle.
+    let slots_warm = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            node: "local".into(),
+            memory_gib: 20.4,
+            model: Some("qwen4".into()),
+            ready: true,
+            in_flight: 1,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "slot2".into(),
+            node: "worker-a".into(),
+            memory_gib: 20.4,
+            model: Some("coder-worker".into()),
+            ready: true,
+            in_flight: 0,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+    ];
+    let pick = select_model(
+        &cfg,
+        &slots_warm,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pick.model, "coder-worker");
+    assert_eq!(pick.node.as_deref(), Some("worker-a"));
+    assert_eq!(pick.slot.as_deref(), Some("slot2"));
+    assert_eq!(pick.loaded_slot.as_deref(), Some("slot2"));
+    assert!(!pick.busy);
+    assert!(pick.parallel_ready);
+    assert!(!pick.would_swap);
+
+    // Case 2: primary slot1 (local) is saturated, worker-a slot2 is empty and fits coder-worker.
+    let slots_empty = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            node: "local".into(),
+            memory_gib: 20.4,
+            model: Some("qwen4".into()),
+            ready: true,
+            in_flight: 1,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "slot2".into(),
+            node: "worker-a".into(),
+            memory_gib: 20.4,
+            model: None,
+            ready: false,
+            in_flight: 0,
+            max_concurrency: 2,
+            ..SlotSnapshot::default()
+        },
+    ];
+    let pick2 = select_model(
+        &cfg,
+        &slots_empty,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pick2.model, "coder-worker");
+    assert_eq!(pick2.node.as_deref(), Some("worker-a"));
+    assert_eq!(pick2.slot.as_deref(), Some("slot2"));
+    assert_eq!(pick2.loaded_slot, None);
+    assert_eq!(pick2.in_flight, 0);
+    assert_eq!(pick2.max_concurrency, 2);
+    assert!(!pick2.busy);
+    assert!(pick2.parallel_ready);
+    assert!(!pick2.would_swap);
+}
+
+#[test]
+fn busy_single_slot_reuses_warm_model_without_thrashing() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let cfg = base_cfg();
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        node: "local".into(),
+        memory_gib: 20.4,
+        model: Some("qwen4".into()),
+        ready: true,
+        in_flight: 1,
+        max_concurrency: 1,
+        ..SlotSnapshot::default()
+    }];
+    let reuse = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("triage".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(reuse.model, "qwen4");
+    assert_eq!(reuse.node.as_deref(), Some("local"));
+    assert_eq!(reuse.slot.as_deref(), Some("slot1"));
+    assert_eq!(reuse.in_flight, 1);
+    assert_eq!(reuse.max_concurrency, 1);
+    assert!(reuse.busy);
+    assert!(!reuse.parallel_ready);
+    assert!(!reuse.would_swap);
+}
+
+#[test]
+fn unhealthy_node_is_excluded_when_healthy_candidate_exists() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let mut cfg = base_cfg();
+    let mut pinned_worker = mk_spec("org/Worker-32B-GGUF:Q4_K_M", 18.0, &["code"]);
+    pinned_worker.pin = Some(serde_json::json!("node:worker-down"));
+    cfg.models.insert("worker-32b".into(), pinned_worker);
+
+    let slots = vec![
+        SlotSnapshot {
+            name: "slot-w".into(),
+            node: "worker-down".into(),
+            memory_gib: 24.0,
+            model: Some("worker-32b".into()),
+            ready: true,
+            node_healthy: false,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "slot1".into(),
+            node: "local".into(),
+            memory_gib: 20.4,
+            model: None,
+            ready: false,
+            node_healthy: true,
+            ..SlotSnapshot::default()
+        },
+    ];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("code".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pick.model, "qwen4");
+    assert_eq!(pick.node.as_deref(), Some("local"));
+    assert_eq!(pick.slot.as_deref(), Some("slot1"));
+    assert!(pick.parallel_ready);
+}
+
+#[test]
+fn model_pins_slot_node_and_tag_are_strictly_enforced() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let mut cfg = Config::default();
+    let mut tagged = mk_spec("org/Tagged-7B-GGUF:Q4_K_M", 5.0, &["triage"]);
+    tagged.pin = Some(serde_json::json!("tag:fast-pool"));
+    cfg.models.insert("tagged-7b".into(), tagged);
+
+    let mut local_only = mk_spec("org/Local-7B-GGUF:Q4_K_M", 5.0, &["triage"]);
+    local_only.pin = Some(serde_json::json!("node:local"));
+    cfg.models.insert("local-7b".into(), local_only);
+
+    let slots = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            node: "local".into(),
+            memory_gib: 16.0,
+            model: Some("local-7b".into()),
+            ready: true,
+            in_flight: 1,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "slot2".into(),
+            node: "worker-fast".into(),
+            memory_gib: 16.0,
+            model: None,
+            ready: false,
+            node_tags: vec!["fast-pool".into()],
+            ..SlotSnapshot::default()
+        },
+    ];
+    let pick = select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("triage".into()),
+            ..PickRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pick.model, "tagged-7b");
+    assert_eq!(pick.node.as_deref(), Some("worker-fast"));
+    assert_eq!(pick.slot.as_deref(), Some("slot2"));
+
+    // A model whose pin matches no slot is never selected.
+    let mut unreachable_cfg = Config::default();
+    let mut impossible = mk_spec("org/Impossible-7B-GGUF:Q4_K_M", 5.0, &["triage"]);
+    impossible.pin = Some(serde_json::json!("slot-missing"));
+    unreachable_cfg
+        .models
+        .insert("impossible".into(), impossible);
+    assert!(select_model(
+        &unreachable_cfg,
+        &slots,
+        &|_| true,
+        &PickRequest {
+            task: Some("triage".into()),
+            ..PickRequest::default()
+        },
+    )
+    .is_err());
+}
+
+#[test]
+fn selection_tie_breaking_and_json_shape_are_deterministic() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let mut cfg = Config::default();
+    cfg.models.insert(
+        "m-alpha".into(),
+        mk_spec("org/Alpha-7B-GGUF:Q4_K_M", 5.0, &["triage"]),
+    );
+    cfg.models.insert(
+        "m-beta".into(),
+        mk_spec("org/Beta-7B-GGUF:Q4_K_M", 5.0, &["triage"]),
+    );
+    let slots = vec![
+        SlotSnapshot {
+            name: "slot-b".into(),
+            node: "worker-b".into(),
+            memory_gib: 12.0,
+            model: Some("m-beta".into()),
+            ready: true,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "slot-a".into(),
+            node: "worker-a".into(),
+            memory_gib: 12.0,
+            model: Some("m-alpha".into()),
+            ready: true,
+            ..SlotSnapshot::default()
+        },
+    ];
+    let req = PickRequest {
+        task: Some("triage".into()),
+        ..PickRequest::default()
+    };
+    let p1 = select_model(&cfg, &slots, &|_| true, &req).unwrap();
+    let p2 = select_model(&cfg, &slots, &|_| true, &req).unwrap();
+    assert_eq!(p1.model, "m-alpha");
+    assert_eq!(p1.slot.as_deref(), Some("slot-a"));
+    assert_eq!(p1.node.as_deref(), Some("worker-a"));
+    assert_eq!(
+        serde_json::to_value(&p1).unwrap(),
+        serde_json::to_value(&p2).unwrap()
+    );
+    let json = serde_json::to_value(&p1).unwrap();
+    for key in [
+        "model",
+        "tier",
+        "loaded_slot",
+        "would_swap",
+        "reason",
+        "node",
+        "slot",
+        "in_flight",
+        "max_concurrency",
+        "busy",
+        "parallel_ready",
+    ] {
+        assert!(json.get(key).is_some(), "missing key {key}: {json}");
+    }
 }

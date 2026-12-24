@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "description": "Reproducible 12-task coding, debugging, refactoring, and review/docs benchmark for comparing cloud-only execution against LocAIlity iterate mode.",
+  "tasks": [
+    {
+      "id": "code-semver",
+      "category": "coding",
+      "verifier": "rust_test",
+      "prompt": "Write ONLY valid Rust code (no prose outside a single fenced rust block) defining `pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)>` and `pub fn cmp_semver(a: &str, b: &str) -> Option<std::cmp::Ordering>`. Strip an optional leading 'v'. Reject extra dots, empty parts, leading plus/minus, or non-digits.",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; use std::cmp::Ordering; #[test] fn parses_valid() { assert_eq!(parse_semver(\"1.2.3\"), Some((1,2,3))); assert_eq!(parse_semver(\"v0.10.2\"), Some((0,10,2))); } #[test] fn rejects_invalid() { assert_eq!(parse_semver(\"1.2\"), None); assert_eq!(parse_semver(\"1.2.3.4\"), None); assert_eq!(parse_semver(\"+1.2.3\"), None); assert_eq!(parse_semver(\"1..3\"), None); } #[test] fn compares() { assert_eq!(cmp_semver(\"0.9.9\", \"0.10.0\"), Some(Ordering::Less)); assert_eq!(cmp_semver(\"v1.0.0\", \"1.0.0\"), Some(Ordering::Equal)); assert_eq!(cmp_semver(\"bad\", \"1.0.0\"), None); } }"
+    },
+    {
+      "id": "code-ratelimit",
+      "category": "coding",
+      "verifier": "rust_test",
+      "prompt": "Write ONLY valid Rust code defining `pub struct TokenBucket` with `pub fn new(capacity: f64, refill_per_sec: f64) -> Self` (starts full at `capacity`) and `pub fn allow(&mut self, now_sec: f64, cost: f64) -> bool`. Refill tokens based on `elapsed = (now_sec - last_sec).max(0.0)` capped at `capacity`, then deduct `cost` and return true if `tokens >= cost`, else false.",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; #[test] fn burst_and_refill() { let mut b = TokenBucket::new(5.0, 2.0); assert!(b.allow(0.0, 3.0)); assert!(b.allow(0.0, 2.0)); assert!(!b.allow(0.0, 1.0)); assert!(b.allow(1.0, 2.0)); assert!(!b.allow(1.0, 0.5)); assert!(b.allow(10.0, 5.0)); assert!(!b.allow(10.0, 0.1)); } }"
+    },
+    {
+      "id": "code-json-escape",
+      "category": "coding",
+      "verifier": "rust_test",
+      "prompt": "Write ONLY valid Rust code defining `pub fn json_escape(s: &str) -> String` that returns the escaped contents (without surrounding quotes) per RFC 8259: escape '\"', '\\\\', '\\n', '\\r', '\\t', '\\u{0008}' (\\b), '\\u{000c}' (\\f), and any other control char < 0x20 as lowercase `\\u00xx`.",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; #[test] fn escapes_specials() { assert_eq!(json_escape(\"a\\\"b\\\\c\"), \"a\\\\\\\"b\\\\\\\\c\"); assert_eq!(json_escape(\"x\\ny\\rz\\t\"), \"x\\\\ny\\\\rz\\\\t\"); assert_eq!(json_escape(\"\\u{0008}\\u{000c}\\u{0001}\"), \"\\\\b\\\\f\\\\u0001\"); assert_eq!(json_escape(\"plain 123\"), \"plain 123\"); } }"
+    },
+    {
+      "id": "debug-offbyone",
+      "category": "debugging",
+      "verifier": "rust_test",
+      "prompt": "Fix the bug(s) in this Rust binary search function and return ONLY the fixed Rust code:\n```rust\npub fn bsearch(nums: &[i32], target: i32) -> Option<usize> {\n    let mut lo = 0usize;\n    let mut hi = nums.len() - 1;\n    while lo < hi {\n        let mid = (lo + hi) / 2;\n        if nums[mid] == target { return Some(mid); }\n        if nums[mid] < target { lo = mid; } else { hi = mid; }\n    }\n    None\n}\n```",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; #[test] fn handles_edges() { assert_eq!(bsearch(&[], 5), None); assert_eq!(bsearch(&[5], 5), Some(0)); assert_eq!(bsearch(&[5], 4), None); assert_eq!(bsearch(&[1,3,5,7], 1), Some(0)); assert_eq!(bsearch(&[1,3,5,7], 7), Some(3)); assert_eq!(bsearch(&[1,3,5,7], 4), None); assert_eq!(bsearch(&[1,3,5,7], 9), None); } }"
+    },
+    {
+      "id": "debug-utf8-slice",
+      "category": "debugging",
+      "verifier": "rust_test",
+      "prompt": "Fix the UTF-8 slicing panic in this Rust function so it truncates to at most `max_bytes` UTF-8 bytes without splitting a character boundary, appending \"...\" ONLY when truncation occurred (total byte length of returned string must still be <= `max_bytes`, or empty if `max_bytes == 0`, or truncated prefix without \"...\" if `max_bytes <= 3`). Return ONLY valid Rust code:\n```rust\npub fn truncate_utf8(s: &str, max_bytes: usize) -> String {\n    if s.len() <= max_bytes { return s.to_string(); }\n    format!(\"{}...\", &s[..max_bytes - 3])\n}\n```",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; #[test] fn safe_utf8() { assert_eq!(truncate_utf8(\"hello\", 10), \"hello\"); assert_eq!(truncate_utf8(\"hello world\", 8), \"hello...\"); let s = \"a\\u{1f600}b\"; let out = truncate_utf8(s, 5); assert!(out.len() <= 5); assert!(out.ends_with(\"...\")); assert_eq!(truncate_utf8(\"abcdef\", 0), \"\"); assert!(truncate_utf8(\"\\u{1f600}abc\", 3).len() <= 3); } }"
+    },
+    {
+      "id": "debug-cache-ttl",
+      "category": "debugging",
+      "verifier": "rust_test",
+      "prompt": "Fix the expiration bugs in this Rust TTL cache so `get` returns `None` when `now_ms >= expires_at_ms` (and evicts expired entries), `len_live(now_ms)` counts only non-expired entries, and `put` overwrites existing keys cleanly. Return ONLY valid Rust code:\n```rust\nuse std::collections::HashMap;\npub struct TtlCache {\n    entries: HashMap<String, (String, u64)>,\n}\nimpl TtlCache {\n    pub fn new() -> Self { Self { entries: HashMap::new() } }\n    pub fn put(&mut self, key: &str, val: &str, now_ms: u64, ttl_ms: u64) {\n        self.entries.insert(key.to_string(), (val.to_string(), now_ms + ttl_ms));\n    }\n    pub fn get(&mut self, key: &str, _now_ms: u64) -> Option<String> {\n        self.entries.get(key).map(|(v, _)| v.clone())\n    }\n    pub fn len_live(&self, _now_ms: u64) -> usize {\n        self.entries.len()\n    }\n}\n```",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; #[test] fn ttl_expiry() { let mut c = TtlCache::new(); c.put(\"k\", \"v1\", 100, 50); assert_eq!(c.get(\"k\", 149).as_deref(), Some(\"v1\")); assert_eq!(c.len_live(149), 1); assert_eq!(c.len_live(150), 0); assert_eq!(c.get(\"k\", 150), None); c.put(\"k\", \"v2\", 200, 100); assert_eq!(c.get(\"k\", 250).as_deref(), Some(\"v2\")); } }"
+    },
+    {
+      "id": "refactor-guard-clauses",
+      "category": "refactoring",
+      "verifier": "rust_test",
+      "prompt": "Refactor this nested Rust function into flat early-return guard clauses while preserving exact behavior and error messages. Return ONLY valid Rust code:\n```rust\npub fn validate_slot(name: &str, memory_gib: f64, max_conc: usize) -> Result<(), String> {\n    if !name.is_empty() {\n        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {\n            if memory_gib > 0.0 && memory_gib.is_finite() {\n                if max_conc >= 1 && max_conc <= 64 {\n                    Ok(())\n                } else {\n                    Err(\"max_concurrency out of range\".to_string())\n                }\n            } else {\n                Err(\"memory_gib must be positive\".to_string())\n            }\n        } else {\n            Err(\"invalid slot name\".to_string())\n        }\n    } else {\n        Err(\"slot name required\".to_string())\n    }\n}\n```",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; #[test] fn preserves_errors() { assert_eq!(validate_slot(\"\", 8.0, 1).unwrap_err(), \"slot name required\"); assert_eq!(validate_slot(\"bad name\", 8.0, 1).unwrap_err(), \"invalid slot name\"); assert_eq!(validate_slot(\"slot1\", 0.0, 1).unwrap_err(), \"memory_gib must be positive\"); assert_eq!(validate_slot(\"slot1\", f64::NAN, 1).unwrap_err(), \"memory_gib must be positive\"); assert_eq!(validate_slot(\"slot1\", 8.0, 0).unwrap_err(), \"max_concurrency out of range\"); assert_eq!(validate_slot(\"slot1\", 8.0, 65).unwrap_err(), \"max_concurrency out of range\"); assert!(validate_slot(\"slot_1-a\", 16.0, 4).is_ok()); } }"
+    },
+    {
+      "id": "refactor-dedup-linear",
+      "category": "refactoring",
+      "verifier": "rust_test",
+      "prompt": "Refactor this O(n^2) order-preserving deduplication function to O(n) average time using HashSet while preserving exact signature and output order. Return ONLY valid Rust code:\n```rust\npub fn dedup_keep_order(items: &[String]) -> Vec<String> {\n    let mut out = Vec::new();\n    for item in items {\n        if !out.contains(item) {\n            out.push(item.clone());\n        }\n    }\n    out\n}\n```",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; use std::time::Instant; #[test] fn order_and_speed() { let sample: Vec<String> = [\"b\",\"a\",\"b\",\"c\",\"a\"].iter().map(|s| s.to_string()).collect(); assert_eq!(dedup_keep_order(&sample), vec![\"b\",\"a\",\"c\"]); let big: Vec<String> = (0..30000).map(|i| format!(\"item-{}\", i % 15000)).collect(); let t0 = Instant::now(); let res = dedup_keep_order(&big); assert_eq!(res.len(), 15000); assert!(t0.elapsed().as_millis() < 500, \"too slow: {:?}\", t0.elapsed()); } }"
+    },
+    {
+      "id": "refactor-config-parse",
+      "category": "refactoring",
+      "verifier": "rust_test",
+      "prompt": "Write ONLY valid Rust code implementing `pub fn parse_kv_lines(input: &str) -> Result<std::collections::BTreeMap<String, String>, String>`. Ignore blank lines and lines whose trimmed text starts with '#'. Split each remaining line on the first '=' into trimmed key and trimmed value. Return Err if a line has no '=', has an empty key, or repeats an already-seen key.",
+      "harness": "#[cfg(test)] mod bench_tests { use super::*; #[test] fn parses_and_rejects() { let m = parse_kv_lines(\"# comment\\n\\n host = 127.0.0.1 \\nurl = http://a=b\\n\").unwrap(); assert_eq!(m.get(\"host\").map(String::as_str), Some(\"127.0.0.1\")); assert_eq!(m.get(\"url\").map(String::as_str), Some(\"http://a=b\")); assert!(parse_kv_lines(\"no_equals\").is_err()); assert!(parse_kv_lines(\"=val\").is_err()); assert!(parse_kv_lines(\"a=1\\na=2\").is_err()); } }"
+    },
+    {
+      "id": "review-sql-injection",
+      "category": "review",
+      "verifier": "json_review",
+      "prompt": "Review this Rust handler snippet and return ONLY a raw JSON object (no markdown fences) with shape `{\"findings\": [{\"category\": \"sql_injection\"|\"panic\"|\"timeout\", \"line\": <number>, \"fix\": \"<short fix>\"}]}` identifying all 3 bugs:\n1: fn lookup_user(conn: &Connection, req: &Request) -> String {\n2:   let id = req.header(\"x-user-id\").unwrap();\n3:   let sql = format!(\"SELECT name FROM users WHERE id = '{}'\", id);\n4:   let client = reqwest::blocking::Client::new();\n5:   let _ = client.get(\"http://audit.internal/ping\").send();\n6:   conn.query_row(&sql, [], |r| r.get(0)).unwrap_or_default()\n7: }",
+      "required_categories": ["sql_injection", "panic", "timeout"]
+    },
+    {
+      "id": "docs-changelog",
+      "category": "docs",
+      "verifier": "markdown_changelog",
+      "prompt": "Generate concise Markdown release notes for v0.8.0 from these commits. Use exact H2 headings `## Added`, `## Fixed`, and `## Breaking`. Include issue numbers `#101`, `#102`, and `#103`. Do NOT use em-dashes or en-dashes anywhere.\nCommits:\n- feat(gateway): add streaming tool call index map (#101)\n- fix(proxy): release slot hold on mid-stream client disconnect (#102)\n- feat(cli)!: drop legacy Python gateway flag --py-fallback (#103)",
+      "required_tokens": ["## Added", "## Fixed", "## Breaking", "#101", "#102", "#103"]
+    },
+    {
+      "id": "docs-cli-help",
+      "category": "docs",
+      "verifier": "cli_help",
+      "prompt": "Write concise plain-text CLI help output for `locaility wait` covering flags `--model <NAME>`, `--slot <NAME>`, `--timeout <SEC>` (default 60), `--json`, and exit codes `0` (ready), `2` (usage error), and `124` (timeout). Keep every line <= 88 characters and do NOT use em-dashes or en-dashes.",
+      "required_tokens": ["--model", "--slot", "--timeout", "60", "--json", "124"]
+    }
+  ]
+}
