@@ -157,6 +157,25 @@ pub fn atomic_write(
 /// Default number of backups retained per target file in `<state_dir>/backups/rules/`.
 pub const RULE_BACKUP_KEEP: usize = 5;
 
+fn sanitize_backup_prefix_str(raw: &str) -> String {
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\"))
+        .unwrap_or(raw);
+    let sanitized: String = stripped
+        .chars()
+        .filter(|&c| c != ':')
+        .map(|c| {
+            if matches!(c, '/' | '\\' | '?' | '*' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    sanitized.trim_start_matches('_').to_string()
+}
+
 /// Canonicalize `path` (or its parent when `path` does not exist yet) and turn
 /// it into a filesystem-safe prefix shared by `backup_file` and `prune_backup_dir`.
 pub fn sanitize_backup_prefix(path: &Path) -> String {
@@ -169,13 +188,7 @@ pub fn sanitize_backup_prefix(path: &Path) -> String {
             _ => path.to_path_buf(),
         }
     });
-    let sanitized: String = abs
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
-        .filter(|&c| c != ':')
-        .collect();
-    sanitized.trim_start_matches('_').to_string()
+    sanitize_backup_prefix_str(&abs.to_string_lossy())
 }
 
 /// Backup `path` using `.locaility-bak-<stamp>` (or into `backup_dir`), avoiding collisions.
@@ -385,5 +398,21 @@ mod tests {
         assert!(created_b.is_file(), "unrelated target backup must remain");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_backup_prefix_strips_windows_verbatim_and_invalid_chars() {
+        assert_eq!(
+            sanitize_backup_prefix_str(r"\\?\C:\Users\alice\.claude\CLAUDE.md"),
+            "C_Users_alice_.claude_CLAUDE.md"
+        );
+        assert_eq!(
+            sanitize_backup_prefix_str(r"\\?\UNC\server\share\AGENTS.md"),
+            "server_share_AGENTS.md"
+        );
+        assert_eq!(
+            sanitize_backup_prefix_str("/home/alice/.claude/CLAUDE.md"),
+            "home_alice_.claude_CLAUDE.md"
+        );
     }
 }
