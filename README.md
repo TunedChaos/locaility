@@ -48,6 +48,8 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 | `docs/gateway-spec.md` | Gateway HTTP API, queue and swap rules, config, storage, and SQLite schema. |
 | `docs/interface-contract.json` | Machine-readable frozen v1 interface contract (config keys, SQLite tables, `/admin/*` endpoints, CLI subcommands, MCP tools) enforced in CI by `scripts/check-interface-freeze.sh`. |
 | `docs/migrations.md` | Upgrade, compatibility, and rollback guide across config `schema_version`, `locaility.db`, `queue.db`, `/admin` API versions, CLIs, and multi-node clusters. |
+| `docs/release-checklist.md` | Repeatable pre-release, publication, and post-release operator verification checklist (automated via `scripts/release-preflight.sh`). |
+| `STABILITY.md` | 1.x Semantic Versioning stability promise, frozen public contracts, deprecation policy, security defaults promise, and hardware verification tiers. |
 | `docs/resources.md` | RAM, VRAM, CPU thread, and disk reserve presets and app-guard behavior. |
 | `docs/rules-guide.md` | Detailed on-demand reference for the rules: rendered variants, the send-back loop, routing steps, review packets, heavy-job task holds, the optional MCP server, resource reserves, usage logging, benchmark promotion, rule hygiene auditing, and native Rust hook enforcement. |
 | `docs/platform-install-matrix.md` | Full 23-platform rule installer and uninstaller matrix (`rules/platforms.json` paths, formats, worker capability, truncation limits, and automated test coverage). |
@@ -72,9 +74,18 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 
 | Tier | Platforms, profiles, and features | Verification notes |
 |---|---|---|
-| **Verified on real hardware** | `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker with signed/pinned transport, health/failover, and LAN staging), and `cpu` / `1-hybrid` CPU slots | Exercised end-to-end on live hardware across releases. |
-| **Verified in CI** | Signed prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); `energy.ups` NUT/`upower` telemetry and on-battery model auto-unload | Covered by automated unit, black-box HTTP/CLI/MCP, and offline mock tests on GitHub runners (live USB HID UPS check tracked in [#75](https://github.com/flyingmongoose/locaility/issues/75)). |
+| **Verified on real hardware** | `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker with signed/pinned transport, health/failover, and LAN staging), and `cpu` / `1-hybrid` CPU slots | Exercised end-to-end on live hardware across releases; see [`STABILITY.md`](STABILITY.md) and [`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md). |
+| **Verified in CI** | Signed prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); `energy.ups` NUT/`upower` telemetry and on-battery model auto-unload | Covered by automated unit, black-box HTTP/CLI/MCP, chaos/soak, Playwright dashboard, and offline mock tests on GitHub runners (live USB HID UPS check tracked in [#75](https://github.com/flyingmongoose/locaility/issues/75)). |
 | **Experimental / community-verified** | `mlx-apple` (Apple Silicon unified memory with `mlx_lm.server`, [#7](https://github.com/flyingmongoose/locaility/issues/7)) and `multi-gpu` (single-host multi-GPU vLLM and SGLang tensor/pipeline parallel, [#8](https://github.com/flyingmongoose/locaility/issues/8)) | Hardware detection, sizing, GPU pinning, and orchestration are unit-tested and mock-tested in CI; real-hardware test reports and PRs are welcome on `#7` and `#8`. |
+
+### Measured local performance (`v0.9.x`, 12 deterministic tasks)
+
+Reproducible real-hardware runs of `./scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` on a two-node Linux workstation setup (full per-task tables and methodology in [`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md) and [`docs/benchmark-ab.md`](docs/benchmark-ab.md)):
+
+| Local Tier | Pass Rate | First-Pass | Retry Ratio | Total Wall Time | Gross Cloud-Equiv | Excluded Retry Churn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Large (35B-A3B MoE, 4-bit, local 24 GiB GPU) | **12 / 12 (100%)** | 11 / 12 (91.7%) | 12.3% (1 retry) | 56.71 s (4.73 s / task) | `$0.1479` | `$0.0131` |
+| Small (0.6B dense, LAN 8 GiB worker GPU) | **3 / 12 (25%)** | 1 / 12 (8.3%) | 84.2% (38 retries) | 428.20 s (5.33 s avg on passes) | `$0.2661` | `$0.9846` |
 
 ## Get started
 
@@ -153,6 +164,7 @@ The iteration level decides how far local models go before a cloud model is used
 ## Tests
 
 ```sh
+./scripts/release-preflight.sh                           # full release preflight (fmt, clippy, cargo-deny, tests, freeze, docs, scrub, wiki)
 cargo test --manifest-path gateway/Cargo.toml --locked   # Rust unit and black-box integration tests
 ./scripts/check-interface-freeze.sh                      # verifies public config, DB, API, CLI, and MCP contracts
 ./scripts/check-docs-sync.sh                             # verifies doc links, contract parity, and policy rules
@@ -176,7 +188,7 @@ Usable for hardware detection, capacity planning, rule installation, model manag
 LocAIlity uses two licenses. See `NOTICE` for details.
 
 - **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the checkout wrappers, the installer and packaging scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/`). Full text in `LICENSE`.
-- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
+- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
 
 ## Commercial Licensing and Contributions
 

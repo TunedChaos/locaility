@@ -2,7 +2,9 @@
 
 This document defines LocAIlity's frozen public interface contracts, the rules
 for evolving them safely, and step-by-step upgrade procedures from earlier `0.x`
-versions.
+versions. See [`STABILITY.md`](../STABILITY.md) for the `1.x` stability promise
+and deprecation policy, and [`docs/release-checklist.md`](release-checklist.md)
+for release verification.
 
 Licensed under the Apache License, Version 2.0. See `LICENSE-DOCS`.
 
