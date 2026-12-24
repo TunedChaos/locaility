@@ -287,7 +287,9 @@ async fn dashboard_nodes_card_shows_topology_and_discover() {
     // stays compact with no worker cards.
     assert!(html.contains("function renderNodes(host, list)"));
     assert!(html.contains("function nodeHostCard(host)"));
-    assert!(html.contains("function nodeWorkerCard(n)"));
+    assert!(html.contains("function nodeWorkerCard(n, hostVersion)"));
+    assert!(html.contains("function nodeVersionPill(ver, hostVer)"));
+    assert!(html.contains("node-ver"));
     assert!(html.contains("no remote nodes configured"));
     assert!(html.contains("node-list"));
     assert!(html.contains("node-item node-host"));

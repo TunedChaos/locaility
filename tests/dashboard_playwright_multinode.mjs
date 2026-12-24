@@ -21,6 +21,7 @@ function buildFixtures() {
     name: 'local',
     role: 'host',
     state: 'healthy',
+    version: '0.9.5',
     url: 'http://127.0.0.1:18765',
     slots: ['slot1', 'slot2'],
     memory_gib: 24,
@@ -33,6 +34,7 @@ function buildFixtures() {
   const gpu = {
     name: 'worker-gpu',
     url: 'https://198.51.100.10:18770',
+    version: '0.9.5',
     state: 'healthy',
     consecutive_failures: 0,
     last_error: null,
@@ -54,6 +56,7 @@ function buildFixtures() {
   const down = {
     name: 'worker-backup',
     url: 'http://198.51.100.11:18770',
+    version: '0.9.4',
     state: 'down',
     consecutive_failures: 3,
     last_error: 'connection refused',
@@ -185,7 +188,14 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   assert((await page.locator('#nodes .node-item.node-worker').count()) === 2, 'expected 2 worker cards');
   assert((await page.locator('#nodes table').count()) === 0, 'unexpected table inside #nodes');
 
+  const hostVer = page.locator('.node-item.node-host .node-ver').first();
+  assert((await hostVer.innerText()).trim() === 'v0.9.5', 'host card missing v0.9.5 version pill');
+  assert(!(await hostVer.evaluate((el) => el.classList.contains('warn'))), 'host version pill must not warn');
+
   const gpuCard = page.locator('.node-item.node-worker').filter({ hasText: 'worker-gpu' }).first();
+  const gpuVer = gpuCard.locator('.node-ver').first();
+  assert((await gpuVer.innerText()).trim() === 'v0.9.5', 'worker-gpu missing v0.9.5 version pill');
+  assert(!(await gpuVer.evaluate((el) => el.classList.contains('warn'))), 'matching worker version must not warn');
   const gpuText = await gpuCard.innerText();
   for (const bit of ['w2 p10', 'https', 'CA', 'signed', 'pinned', 'discovered', 'gpu', 'fast']) {
     assert(gpuText.includes(bit), 'worker-gpu card missing ' + bit + ': ' + gpuText);
@@ -193,6 +203,10 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   assert(!gpuText.includes('failure(s)'), 'healthy worker-gpu should hide failure text');
 
   const downCard = page.locator('.node-item.node-worker').filter({ hasText: 'worker-backup' }).first();
+  const downVer = downCard.locator('.node-ver').first();
+  assert((await downVer.innerText()).trim() === 'v0.9.4', 'worker-backup missing v0.9.4 version pill');
+  assert(await downVer.evaluate((el) => el.classList.contains('warn')), 'mismatched worker version must warn');
+  assert((await downVer.getAttribute('title') || '').includes('host v0.9.5'), 'mismatched worker title missing host version');
   assert(await downCard.evaluate((el) => el.classList.contains('node-down')), 'worker-backup missing .node-down');
   assert((await downCard.locator('.pill').filter({ hasText: 'disabled' }).count()) >= 1, 'worker-backup missing disabled pill');
   const errText = await downCard.locator('.node-err').first().innerText();

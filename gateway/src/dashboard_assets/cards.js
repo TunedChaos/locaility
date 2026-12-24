@@ -211,8 +211,9 @@ function renderNodes(host, list) {
   lastNodesList = Array.isArray(list) ? list : [];
   for (const n of lastNodesList) if (n && n.name) liveKnownNodes.add(n.name);
   let cards = "";
+  const hostVersion = host && typeof host === "object" ? host.version : null;
   if (host && typeof host === "object") cards += nodeHostCard(host);
-  for (const n of lastNodesList) cards += nodeWorkerCard(n);
+  for (const n of lastNodesList) cards += nodeWorkerCard(n, hostVersion);
   let html = cards ? '<div class="node-list">' + cards + "</div>" : "";
   if (!lastNodesList.length) {
     html += '<div class="muted" style="margin-top:8px">no remote nodes configured</div>';
@@ -229,6 +230,24 @@ function nodeStatePill(state) {
   const down = state === "down";
   return '<span class="pill ' + (down ? "down" : "ready") + '">' +
     (down ? "down" : "ready") + "</span>";
+}
+
+// Installed LocAIlity version pill for host and worker cards. Highlights
+// worker version skew in amber when it differs from the coordinator host.
+function nodeVersionPill(ver, hostVer) {
+  if (typeof ver !== "string") return "";
+  const clean = ver.trim().replace(/^v/i, "");
+  if (!clean) return "";
+  const cleanHost = typeof hostVer === "string"
+    ? hostVer.trim().replace(/^v/i, "")
+    : "";
+  const mismatch = cleanHost && clean !== cleanHost;
+  const cls = mismatch ? "warn" : "empty";
+  const title = mismatch
+    ? "version mismatch (host v" + cleanHost + ")"
+    : "LocAIlity version";
+  return '<span class="pill ' + cls + ' node-ver" title="' + esc(title) +
+    '">v' + esc(clean) + "</span>";
 }
 
 // Deduplicated slot list rendered once per node card.
@@ -274,6 +293,7 @@ function nodeHostCard(host) {
     '<div class="node-top">' + nodeStatePill(host.state) +
     "<strong>" + esc(host.name || "local") + "</strong>" +
     '<span class="pill host">host</span>' +
+    nodeVersionPill(host.version, null) +
     '<span class="muted node-url">' + esc(host.url || "") + "</span>" +
     // Issue #50: jump straight to this node's feeds in the Live card.
     '<button type="button" class="head-action node-live-jump" data-live-node="local">Live feed</button>' +
@@ -293,7 +313,7 @@ function nodeHostCard(host) {
 
 // One remote worker card: non-secret security/source/tags badges, conditional
 // weight/priority when non-default, and failure diagnostics only when failing.
-function nodeWorkerCard(n) {
+function nodeWorkerCard(n, hostVersion) {
   const slots = Array.isArray(n.slots) ? n.slots : [];
   const models = Array.isArray(n.models) ? n.models : [];
   const down = n.state === "down";
@@ -323,6 +343,7 @@ function nodeWorkerCard(n) {
     '<div class="node-top">' + nodeStatePill(n.state) +
     "<strong>" + esc(n.name) + "</strong>" +
     '<span class="pill worker">worker</span>' +
+    nodeVersionPill(n.version, hostVersion) +
     (n.enabled === false ? '<span class="pill empty">disabled</span>' : "") +
     '<span class="muted node-url">' + esc(n.url || "") + "</span>" +
     // Issue #50: jump straight to this node's feeds in the Live card.

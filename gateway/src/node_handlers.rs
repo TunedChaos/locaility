@@ -22,7 +22,12 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
     reply(
         &state,
         StatusCode::OK,
-        json!({"status": "ok", "runtime": guard.cfg.runtime, "slots": slots.len()}),
+        json!({
+            "status": "ok",
+            "version": crate::kit::VERSION,
+            "runtime": guard.cfg.runtime,
+            "slots": slots.len(),
+        }),
     )
 }
 

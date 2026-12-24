@@ -309,7 +309,12 @@ pub async fn node_events_intake(
             )
         }
         events::NODE_READY | events::NODE_UP => {
-            state.node_health.record_probe_ok(node);
+            let ver = body
+                .get("detail")
+                .and_then(|d| d.get("version"))
+                .and_then(Value::as_str)
+                .or_else(|| str_field(&body, "version"));
+            state.node_health.record_event_ok(node, ver);
             state.scheduler.mark_node_up(node);
             state.events.emit_fields(
                 events::NODE_UP,

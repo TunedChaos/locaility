@@ -24,12 +24,30 @@ use crate::node_auth::verify_worker_identity;
 use crate::node_transport::{coordinator_headers, validate_node_transport_url};
 use crate::scheduler::{epoch_now, node_label, slot_by_name, Scheduler, SlotState};
 
+const MAX_VERSION_LEN: usize = 64;
+
+/// Normalize a worker-reported version string: trim whitespace, reject empty
+/// strings, control characters, and overly long values so untrusted responses
+/// cannot bloat node cards or logs.
+fn sanitize_version(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_VERSION_LEN {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 /// One monitored node's health state. Starts healthy: a node only goes down
 /// after enough consecutive probe failures or a mid-request transport failure.
 #[derive(Debug, Clone, Default)]
 struct NodeEntry {
     name: String,
     url: String,
+    version: Option<String>,
     down: bool,
     consecutive_failures: u32,
     last_ok_at: Option<String>,
@@ -107,9 +125,11 @@ impl NodeHealth {
         self.lock().get(name).is_some_and(|e| e.down)
     }
 
-    /// Record a successful probe. Returns true on the down -> healthy
-    /// transition so the caller can re-enable the node's slots.
-    pub fn record_probe_ok(&self, name: &str) -> bool {
+    /// Shared helper for recording a healthy signal. When `version_update` is
+    /// `Some(v)`, replaces `entry.version` with `v` (used by full `/health`
+    /// probes so upgrades and rollbacks reflect the live binary). When `None`,
+    /// preserves any previously known version.
+    fn record_ok_inner(&self, name: &str, version_update: Option<Option<String>>) -> bool {
         let mut nodes = self.lock();
         let entry = nodes
             .entry(name.to_string())
@@ -122,7 +142,30 @@ impl NodeHealth {
         entry.last_error = None;
         entry.last_checked_at = Some(now);
         entry.down_since = None;
+        if let Some(v) = version_update {
+            entry.version = v;
+        }
         was_down
+    }
+
+    /// Record a successful probe without changing any recorded version. Returns
+    /// true on the down -> healthy transition so the caller can re-enable the
+    /// node's slots.
+    pub fn record_probe_ok(&self, name: &str) -> bool {
+        self.record_ok_inner(name, None)
+    }
+
+    /// Record a successful `/health` probe along with the worker's reported
+    /// version (or `None` for legacy workers that omit `"version"`).
+    pub fn record_probe_ok_with_version(&self, name: &str, version: Option<&str>) -> bool {
+        self.record_ok_inner(name, Some(sanitize_version(version)))
+    }
+
+    /// Record a worker readiness event (`node.ready`/`node.up`). Updates the
+    /// recorded version only when a valid version string is supplied so legacy
+    /// events never clear a probed version.
+    pub fn record_event_ok(&self, name: &str, version: Option<&str>) -> bool {
+        self.record_ok_inner(name, sanitize_version(version).map(Some))
     }
 
     /// Record a failed probe. The node goes down once it has failed at
@@ -183,6 +226,7 @@ impl NodeHealth {
             let mut obj = serde_json::Map::new();
             obj.insert("name".into(), json!(entry.name));
             obj.insert("url".into(), json!(entry.url));
+            obj.insert("version".into(), json!(entry.version));
             obj.insert(
                 "state".into(),
                 json!(if entry.down { "down" } else { "healthy" }),
@@ -205,9 +249,14 @@ impl NodeHealth {
 /// One health probe: GET `<node url>/health` with the same transport rules
 /// as every other coordinator request (issue #5 URL validation, bearer +
 /// HMAC signing via `coordinator_headers`, private-CA bundle, and the
-/// worker identity echo from issue #4). Ok(()) when the node answered 200
-/// with a matching identity; Err with the reason otherwise.
-pub async fn probe_once(name: &str, node: &NodeConfig, timeout_s: f64) -> Result<(), String> {
+/// worker identity echo from issue #4). Returns Ok(version) when the node
+/// answered 200 with a matching identity (version is None for legacy workers
+/// that omit `"version"`); Err with the reason otherwise.
+pub async fn probe_once(
+    name: &str,
+    node: &NodeConfig,
+    timeout_s: f64,
+) -> Result<Option<String>, String> {
     validate_node_transport_url(&node.url, node.allow_plaintext)?;
     let url = format!("{}/health", node.url.trim_end_matches('/'));
     let hdrs = coordinator_headers(
@@ -231,7 +280,9 @@ pub async fn probe_once(name: &str, node: &NodeConfig, timeout_s: f64) -> Result
     }
     let body_id = body.get("node_id").and_then(Value::as_str);
     verify_worker_identity(node.node_id.as_deref(), None, body_id, name)?;
-    Ok(())
+    Ok(sanitize_version(
+        body.get("version").and_then(Value::as_str),
+    ))
 }
 
 /// Spawn the background health loop and return its join handle; the caller
@@ -284,8 +335,8 @@ pub fn spawn(
                 }
                 for (name, node) in &nodes {
                     match probe_once(name, node, timeout_s).await {
-                        Ok(()) => {
-                            if health.record_probe_ok(name) {
+                        Ok(version) => {
+                            if health.record_probe_ok_with_version(name, version.as_deref()) {
                                 scheduler.mark_node_up(name);
                                 eprintln!("locaility-gateway: node '{name}' recovered (healthy)");
                             }
