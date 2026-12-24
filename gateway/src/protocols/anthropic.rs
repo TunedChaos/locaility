@@ -8,10 +8,14 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use crate::protocols::{self, ChunkTranslator};
+use crate::protocols;
 use crate::state::AppState;
+
+#[path = "anthropic_stream.rs"]
+mod stream;
+pub(crate) use stream::AnthropicTranslator;
 
 /// POST /v1/messages handler.
 pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -45,16 +49,27 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
         protocols::ReplyTranslator {
             buffered: translate_response,
             streaming: Box::new(AnthropicTranslator::new(&requested_model)),
+            error_response: anthropic_error_response,
         },
     )
     .await
 }
 
 /// Anthropic-style error JSON: {"type":"error","error":{"type":...,"message":...}}.
-fn anthropic_error_response(status: StatusCode, message: &str) -> Response {
+pub(crate) fn anthropic_error_response(status: StatusCode, message: &str) -> Response {
+    let err_type = match status.as_u16() {
+        400 => "invalid_request_error",
+        401 => "authentication_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        529 => "overloaded_error",
+        _ => "api_error",
+    };
     let body = json!({
         "type": "error",
-        "error": { "type": "invalid_request_error", "message": message },
+        "error": { "type": err_type, "message": message },
     });
     crate::error::json_response(status, &body)
 }
@@ -92,7 +107,25 @@ pub(crate) fn translate_request(req: &Value) -> Result<Value, String> {
         obj.insert("tools".to_string(), translate_tools(tools)?);
     }
     if let Some(choice) = req.get("tool_choice") {
+        if choice
+            .get("disable_parallel_tool_use")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            obj.insert("parallel_tool_calls".to_string(), Value::Bool(false));
+        }
         obj.insert("tool_choice".to_string(), translate_tool_choice(choice)?);
+    }
+    if let Some(rf) = req.get("response_format") {
+        obj.insert("response_format".to_string(), rf.clone());
+    } else if let Some(fmt) = req
+        .get("output_config")
+        .and_then(|c| c.get("format"))
+        .or_else(|| req.get("output_format"))
+    {
+        if let Some(rf) = translate_output_format(fmt)? {
+            obj.insert("response_format".to_string(), rf);
+        }
     }
     if let Some(user) = protocols::body_user(req) {
         obj.insert("user".to_string(), Value::String(user));
@@ -165,8 +198,9 @@ fn translate_messages(messages: Option<&Value>) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// User content: text blocks become one user message, tool_result blocks
-/// become tool messages (each with its own tool_call_id).
+/// User content: tool_result blocks become tool messages first (immediately
+/// following the assistant tool_calls turn, per OpenAI chat-completions rules),
+/// followed by one user message for any text blocks.
 fn translate_user_content(content: &Value) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     let mut text_parts = Vec::new();
@@ -174,9 +208,10 @@ fn translate_user_content(content: &Value) -> Result<Vec<Value>, String> {
         match block.get("type").and_then(Value::as_str) {
             Some("tool_result") => {
                 let tool_call_id = block
-                    .get("tool_call_id")
+                    .get("tool_use_id")
+                    .or_else(|| block.get("tool_call_id"))
                     .and_then(Value::as_str)
-                    .ok_or("tool_result block has no \"tool_call_id\"")?;
+                    .ok_or("tool_result block has no \"tool_use_id\"")?;
                 out.push(json!({
                     "role": "tool",
                     "tool_call_id": tool_call_id,
@@ -187,13 +222,14 @@ fn translate_user_content(content: &Value) -> Result<Vec<Value>, String> {
         }
     }
     if !text_parts.is_empty() {
-        out.insert(0, json!({"role": "user", "content": text_parts.join("\n")}));
+        out.push(json!({"role": "user", "content": text_parts.join("\n")}));
     }
     Ok(out)
 }
 
-/// Assistant content: text becomes one assistant message, tool_use blocks
-/// become one assistant message carrying the tool_calls array.
+/// Assistant content: text and tool_use blocks combine into one assistant
+/// message (as OpenAI chat-completions backends expect). Thinking and
+/// redacted_thinking blocks are skipped cleanly.
 fn translate_assistant_content(content: &Value) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     let mut text_parts = Vec::new();
@@ -224,27 +260,82 @@ fn translate_assistant_content(content: &Value) -> Result<Vec<Value>, String> {
             _ => text_parts.push(block_text(&block, "assistant")?),
         }
     }
-    if !text_parts.is_empty() {
-        out.push(json!({"role": "assistant", "content": text_parts.join("\n")}));
-    }
     if !tool_calls.is_empty() {
+        let content_val = if text_parts.is_empty() {
+            Value::Null
+        } else {
+            Value::String(text_parts.join("\n"))
+        };
         out.push(json!({
             "role": "assistant",
-            "content": Value::Null,
+            "content": content_val,
             "tool_calls": tool_calls,
         }));
+    } else if !text_parts.is_empty() {
+        out.push(json!({"role": "assistant", "content": text_parts.join("\n")}));
     }
     Ok(out)
 }
 
-/// The text of a tool_result content: a string or text blocks joined.
+/// The text of a tool_result content: a string, text/mixed blocks joined, or
+/// a JSON fallback so non-text tool results never crash multi-turn replay.
 fn block_content_text(content: Option<&Value>) -> Result<String, String> {
     match content {
         None | Some(Value::Null) => Ok(String::new()),
-        Some(content) => blocks_text(
-            &content_blocks(content, "tool_result \"content\"")?,
-            "tool_result",
-        ),
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(Value::Array(blocks)) => {
+            let mut parts = Vec::new();
+            for block in blocks {
+                if let Value::String(text) = block {
+                    parts.push(text.clone());
+                } else if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    parts.push(text.to_string());
+                } else {
+                    parts.push(serde_json::to_string(block).unwrap_or_default());
+                }
+            }
+            Ok(parts.join("\n"))
+        }
+        Some(other) => Ok(serde_json::to_string(other).unwrap_or_default()),
+    }
+}
+
+/// Translate Anthropic structured-output config (`output_config.format` or
+/// `output_format`) into OpenAI `response_format`.
+fn translate_output_format(fmt: &Value) -> Result<Option<Value>, String> {
+    let Some(map) = fmt.as_object() else {
+        return Err("output format must be a JSON object".to_string());
+    };
+    match map.get("type").and_then(Value::as_str) {
+        Some("text") => Ok(None),
+        Some("json_object") => Ok(Some(json!({"type": "json_object"}))),
+        Some("json_schema") => {
+            let schema = map
+                .get("schema")
+                .or_else(|| map.get("json_schema").and_then(|j| j.get("schema")))
+                .cloned()
+                .ok_or("json_schema output format has no \"schema\"")?;
+            let name = map
+                .get("name")
+                .or_else(|| map.get("json_schema").and_then(|j| j.get("name")))
+                .and_then(Value::as_str)
+                .unwrap_or("response");
+            let strict = map
+                .get("strict")
+                .or_else(|| map.get("json_schema").and_then(|j| j.get("strict")))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Ok(Some(json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": name,
+                    "strict": strict,
+                    "schema": schema,
+                }
+            })))
+        }
+        Some(other) => Err(format!("unsupported output format type \"{other}\"")),
+        None => Err("output format has no \"type\"".to_string()),
     }
 }
 
@@ -298,13 +389,23 @@ fn translate_tool_choice(choice: &Value) -> Result<Value, String> {
 // -- response translation ----------------------------------------------------
 
 /// OpenAI finish_reason -> Anthropic stop_reason.
-fn map_finish_reason(reason: &str) -> &'static str {
+pub(super) fn map_finish_reason(reason: &str) -> &'static str {
     match reason {
         "stop" => "end_turn",
         "length" => "max_tokens",
         "tool_calls" | "function_call" => "tool_use",
+        "content_filter" => "refusal",
+        "stop_sequence" => "stop_sequence",
         _ => "end_turn",
     }
+}
+
+/// Extract reasoning text from an OpenAI-compatible message or delta object.
+pub(super) fn reasoning_text(obj: &Value) -> Option<&str> {
+    obj.get("reasoning_content")
+        .or_else(|| obj.get("reasoning"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 /// Translate a buffered OpenAI chat-completions reply into Anthropic Messages
@@ -316,7 +417,11 @@ pub(crate) fn translate_response(openai_json: &Value, requested_model: &str) -> 
         .and_then(|choices| choices.first());
     let message = choice.and_then(|choice| choice.get("message"));
     let mut blocks = Vec::new();
+    let mut saw_tool_use = false;
     if let Some(message) = message {
+        if let Some(thinking) = reasoning_text(message) {
+            blocks.push(json!({"type": "thinking", "thinking": thinking}));
+        }
         if let Some(text) = message.get("content").and_then(Value::as_str) {
             if !text.is_empty() {
                 blocks.push(json!({"type": "text", "text": text}));
@@ -325,15 +430,25 @@ pub(crate) fn translate_response(openai_json: &Value, requested_model: &str) -> 
         if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
             for call in calls {
                 blocks.push(tool_use_block(call));
+                saw_tool_use = true;
             }
         }
     }
-    let stop_reason = choice
+    let mut stop_reason = choice
         .and_then(|choice| choice.get("finish_reason"))
         .and_then(Value::as_str)
         .map(map_finish_reason)
         .unwrap_or("end_turn");
-    let (input_tokens, output_tokens) = usage_counts(openai_json.get("usage"));
+    if saw_tool_use && stop_reason == "end_turn" {
+        stop_reason = "tool_use";
+    }
+    let (input_tokens, output_tokens, cached_tokens) = usage_counts_with_cache(openai_json);
+    let mut usage = Map::new();
+    usage.insert("input_tokens".to_string(), json!(input_tokens));
+    usage.insert("output_tokens".to_string(), json!(output_tokens));
+    if cached_tokens > 0 {
+        usage.insert("cache_read_input_tokens".to_string(), json!(cached_tokens));
+    }
     json!({
         "id": protocols::make_id("msg"),
         "type": "message",
@@ -342,14 +457,14 @@ pub(crate) fn translate_response(openai_json: &Value, requested_model: &str) -> 
         "content": blocks,
         "stop_reason": stop_reason,
         "stop_sequence": Value::Null,
-        "usage": {
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-        },
+        "usage": Value::Object(usage),
     })
 }
 
-/// One OpenAI tool_call -> Anthropic tool_use block with parsed input.
+/// One OpenAI tool_call -> Anthropic tool_use block with parsed object input.
+/// Empty arguments become `{}`; valid non-object JSON is wrapped under `_value`;
+/// malformed JSON is preserved under `_raw` with `_parse_error: true` rather
+/// than silently discarding truncated arguments.
 fn tool_use_block(call: &Value) -> Value {
     let id = call.get("id").and_then(Value::as_str).unwrap_or("");
     let function = call.get("function");
@@ -360,8 +475,17 @@ fn tool_use_block(call: &Value) -> Value {
     let arguments = function
         .and_then(|function| function.get("arguments"))
         .and_then(Value::as_str)
-        .unwrap_or("{}");
-    let input: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+        .unwrap_or("");
+    let trimmed = arguments.trim();
+    let input: Value = if trimmed.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_str::<Value>(trimmed) {
+            Ok(Value::Object(map)) => Value::Object(map),
+            Ok(other) => json!({"_value": other}),
+            Err(_) => json!({"_raw": arguments, "_parse_error": true}),
+        }
+    };
     json!({
         "type": "tool_use",
         "id": id,
@@ -370,222 +494,43 @@ fn tool_use_block(call: &Value) -> Value {
     })
 }
 
-/// prompt/completion token counts from an OpenAI usage object (0 when absent).
-fn usage_counts(usage: Option<&Value>) -> (i64, i64) {
+/// Prompt, completion, and cached prompt token counts from an OpenAI reply or
+/// SSE chunk (supporting OpenAI `prompt_tokens_details.cached_tokens`,
+/// `cached_tokens`, `cache_read_input_tokens`, and llama.cpp `timings.cache_n`).
+pub(super) fn usage_counts_with_cache(obj: &Value) -> (i64, i64, i64) {
+    let usage = obj.get("usage");
     let input = usage
-        .and_then(|usage| usage.get("prompt_tokens"))
+        .and_then(|u| u.get("prompt_tokens").or_else(|| u.get("input_tokens")))
         .and_then(Value::as_i64)
         .unwrap_or(0);
     let output = usage
-        .and_then(|usage| usage.get("completion_tokens"))
+        .and_then(|u| {
+            u.get("completion_tokens")
+                .or_else(|| u.get("output_tokens"))
+        })
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    (input, output)
-}
-
-// -- streaming translation ---------------------------------------------------
-
-/// Translates OpenAI chat-completions SSE chunks into Anthropic Messages
-/// events. Emits message_start on the first chunk, content_block_start /
-/// content_block_delta for text and tool calls, then content_block_stop,
-/// message_delta, and message_stop when the backend says [DONE].
-pub(crate) struct AnthropicTranslator {
-    msg_id: String,
-    model: String,
-    started: bool,
-    /// Index of the currently open content block, or None when none is open.
-    open_index: Option<u32>,
-    /// True while the open block is a tool_use block receiving input_json_delta.
-    open_tool: bool,
-    next_index: u32,
-    /// The OpenAI tool_calls index of the open tool block, for delta matching.
-    open_call_index: Option<u64>,
-    stop_reason: &'static str,
-    output_tokens: Option<i64>,
-}
-
-impl AnthropicTranslator {
-    pub(crate) fn new(model: &str) -> Self {
-        Self {
-            msg_id: protocols::make_id("msg"),
-            model: model.to_string(),
-            started: false,
-            open_index: None,
-            open_tool: false,
-            next_index: 0,
-            open_call_index: None,
-            stop_reason: "end_turn",
-            output_tokens: None,
-        }
-    }
-
-    fn message_start(&mut self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&protocols::sse_event(
-            Some("message_start"),
-            &json!({
-                "type": "message_start",
-                "message": {
-                    "id": self.msg_id,
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [],
-                    "model": self.model,
-                    "stop_reason": Value::Null,
-                    "stop_sequence": Value::Null,
-                    "usage": {"input_tokens": 0, "output_tokens": 0},
-                },
-            }),
-        ));
-        self.started = true;
-    }
-
-    fn open_text_block(&mut self, out: &mut Vec<u8>) {
-        if self.open_index.is_some() {
-            self.close_block(out);
-        }
-        let index = self.next_index;
-        self.next_index += 1;
-        self.open_index = Some(index);
-        self.open_tool = false;
-        self.open_call_index = None;
-        out.extend_from_slice(&protocols::sse_event(
-            Some("content_block_start"),
-            &json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {"type": "text", "text": ""},
-            }),
-        ));
-    }
-
-    fn open_tool_block(&mut self, out: &mut Vec<u8>, call: &Value, call_index: u64) {
-        if self.open_index.is_some() {
-            self.close_block(out);
-        }
-        let index = self.next_index;
-        self.next_index += 1;
-        self.open_index = Some(index);
-        self.open_tool = true;
-        self.open_call_index = Some(call_index);
-        let id = call.get("id").and_then(Value::as_str).unwrap_or("");
-        let name = call
-            .get("function")
-            .and_then(|function| function.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        out.extend_from_slice(&protocols::sse_event(
-            Some("content_block_start"),
-            &json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": id,
-                    "name": name,
-                    "input": {},
-                },
-            }),
-        ));
-    }
-
-    fn close_block(&mut self, out: &mut Vec<u8>) {
-        if let Some(index) = self.open_index.take() {
-            out.extend_from_slice(&protocols::sse_event(
-                Some("content_block_stop"),
-                &json!({"type": "content_block_stop", "index": index}),
-            ));
-            self.open_tool = false;
-            self.open_call_index = None;
-        }
-    }
-}
-
-impl ChunkTranslator for AnthropicTranslator {
-    fn translate_chunk(&mut self, chunk: &Value, out: &mut Vec<u8>) {
-        if !self.started {
-            self.message_start(out);
-        }
-        if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
-            if let Some(tokens) = usage.get("completion_tokens").and_then(Value::as_i64) {
-                self.output_tokens = Some(tokens);
-            }
-        }
-        let Some(choice) = chunk
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|choices| choices.first())
-        else {
-            return;
-        };
-        if let Some(delta) = choice.get("delta") {
-            if let Some(text) = delta.get("content").and_then(Value::as_str) {
-                if !text.is_empty() {
-                    if self.open_index.is_none() || self.open_tool {
-                        self.open_text_block(out);
-                    }
-                    let index = self.open_index.unwrap_or(0);
-                    out.extend_from_slice(&protocols::sse_event(
-                        Some("content_block_delta"),
-                        &json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": {"type": "text_delta", "text": text},
-                        }),
-                    ));
-                }
-            }
-            if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
-                for call in calls {
-                    let call_index = call.get("index").and_then(Value::as_u64).unwrap_or(0);
-                    let same_tool = self.open_tool && self.open_call_index == Some(call_index);
-                    if !same_tool {
-                        self.open_tool_block(out, call, call_index);
-                    }
-                    let arguments = call
-                        .get("function")
-                        .and_then(|function| function.get("arguments"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if !arguments.is_empty() {
-                        let index = self.open_index.unwrap_or(0);
-                        out.extend_from_slice(&protocols::sse_event(
-                            Some("content_block_delta"),
-                            &json!({
-                                "type": "content_block_delta",
-                                "index": index,
-                                "delta": {
-                                    "type": "input_json_delta",
-                                    "partial_json": arguments,
-                                },
-                            }),
-                        ));
-                    }
-                }
-            }
-        }
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-            self.stop_reason = map_finish_reason(reason);
-        }
-    }
-
-    fn translate_done(&mut self, out: &mut Vec<u8>) {
-        self.close_block(out);
-        out.extend_from_slice(&protocols::sse_event(
-            Some("message_delta"),
-            &json!({
-                "type": "message_delta",
-                "delta": {
-                    "stop_reason": self.stop_reason,
-                    "stop_sequence": Value::Null,
-                },
-                "usage": {"output_tokens": self.output_tokens.unwrap_or(0)},
-            }),
-        ));
-        out.extend_from_slice(&protocols::sse_event(
-            Some("message_stop"),
-            &json!({"type": "message_stop"}),
-        ));
-    }
+    let cached_raw = usage
+        .and_then(|u| {
+            u.get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .or_else(|| u.get("cached_tokens"))
+                .or_else(|| u.get("cache_read_input_tokens"))
+                .and_then(Value::as_i64)
+        })
+        .or_else(|| {
+            obj.get("timings")
+                .and_then(|t| t.get("cache_n"))
+                .and_then(Value::as_i64)
+        })
+        .unwrap_or(0)
+        .max(0);
+    let cached = if input > 0 {
+        cached_raw.min(input)
+    } else {
+        cached_raw
+    };
+    (input, output, cached)
 }
 
 #[cfg(test)]

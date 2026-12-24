@@ -124,6 +124,12 @@ pub async fn proxy(
             Ok(triple) => triple,
             Err(resp) => return resp,
         };
+    let mut in_flight = InFlightGuard::new(
+        &state,
+        dispatch.slot_name.clone(),
+        record.clone(),
+        inference_started,
+    );
 
     // Task lifecycle (issue #34): the slot is held and execution begins.
     let (free, queued) = scheduler_counts(&state.scheduler);
@@ -166,11 +172,13 @@ pub async fn proxy(
             &headers,
             stream,
             inference_started,
+            &mut in_flight,
         )
         .await
         {
             Ok(sent) => sent,
             Err(err_resp) => {
+                in_flight.disarm();
                 let node = state.scheduler.slot_node(&dispatch.slot_name);
                 emit_task_outcome(
                     &state.events,
@@ -186,6 +194,7 @@ pub async fn proxy(
         };
     let live_req_id = live_prompt
         .map(|prompt_text| start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text));
+    in_flight.set_live_req_id(live_req_id);
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     // Issue #2: the client can see a request that failed over to a sibling
@@ -211,6 +220,7 @@ pub async fn proxy(
         // dropped, because the handler returns before the body is consumed.
         let _ = resp_headers.insert(CONNECTION, HeaderValue::from_static("close"));
         let mut source = Box::pin(resp.into_body().into_data_stream());
+        in_flight.disarm();
         let mut finalizer = StreamFinalizer::new(
             &state,
             dispatch.slot_name.clone(),
@@ -316,11 +326,13 @@ pub async fn proxy(
         &headers,
         inference_started,
         failed_over_slot.is_none(),
+        &mut in_flight,
     )
     .await
     {
         Ok(result) => result,
         Err(err_resp) => {
+            in_flight.disarm();
             if let Some(id) = live_req_id {
                 state.live.remove_slot_if(&dispatch.slot_name, Some(id));
             }
@@ -372,6 +384,7 @@ pub async fn proxy(
     // Live view (issue #17): finalize before releasing the slot so the next
     // queued turn cannot race with this request's completion.
     finish_live_request(&state, &dispatch, &payload, live_req_id);
+    in_flight.disarm();
     state.scheduler.release(&dispatch.slot_name);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
@@ -400,7 +413,9 @@ pub(crate) use helpers::{
 use helpers::{backend_url, extract_agent, extract_task};
 use helpers::{emit_task_outcome, extract_callback_url, new_request_id, scheduler_counts};
 use stream_util::scan_usage_line;
-pub(crate) use stream_util::{absorb_usage, chunk_has_content, take_usage, StreamFinalizer};
+pub(crate) use stream_util::{
+    absorb_usage, chunk_has_content, take_usage, InFlightGuard, StreamFinalizer,
+};
 
 #[cfg(test)]
 #[path = "proxy_tests.rs"]

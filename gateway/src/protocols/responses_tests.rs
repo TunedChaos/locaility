@@ -151,4 +151,93 @@ fn translates_tool_stream() {
         last["response"]["output"][0]["arguments"],
         json!("{\"a\":1}")
     );
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "response.function_call_arguments.done"));
+}
+
+#[test]
+fn translates_structured_output_reasoning_parallel_replay_and_incomplete() {
+    let req = json!({
+        "model": "qwen4",
+        "reasoning": {"effort": "high"},
+        "text": {"format": {"type": "json_schema", "name": "plan", "schema": {"type": "object"}, "strict": true}},
+        "input": [
+            {"type": "message", "role": "user", "content": "run both"},
+            {"type": "message", "role": "assistant", "content": "working"},
+            {"type": "function_call", "call_id": "c1", "name": "f1", "arguments": "{}"},
+            {"type": "function_call", "call_id": "c2", "name": "f2", "arguments": "{\"k\":1}"},
+            {"type": "function_call_output", "call_id": "c1", "output": [{"type": "input_text", "text": "r1"}]},
+            {"type": "function_call_output", "call_id": "c2", "output": {"text": "r2"}}
+        ]
+    });
+    let chat = translate_request(&req).unwrap();
+    assert_eq!(chat["reasoning_effort"], json!("high"));
+    assert_eq!(chat["response_format"]["type"], json!("json_schema"));
+    assert_eq!(
+        chat["response_format"]["json_schema"]["name"],
+        json!("plan")
+    );
+    let msgs = chat["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 4);
+    assert_eq!(msgs[1]["role"], json!("assistant"));
+    assert_eq!(msgs[1]["content"], json!("working"));
+    assert_eq!(msgs[1]["tool_calls"].as_array().unwrap().len(), 2);
+    assert_eq!(msgs[2]["content"], json!("r1"));
+    assert_eq!(msgs[3]["content"], json!("r2"));
+
+    let openai = json!({
+        "choices": [{
+            "message": {
+                "reasoning_content": "thinking hard",
+                "content": "partial",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "empty", "arguments": ""}}
+                ]
+            },
+            "finish_reason": "length"
+        }],
+        "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "prompt_tokens_details": {"cached_tokens": 40}
+        }
+    });
+    let resp = translate_response(&openai, "qwen4");
+    assert_eq!(resp["status"], json!("incomplete"));
+    assert_eq!(
+        resp["incomplete_details"]["reason"],
+        json!("max_output_tokens")
+    );
+    assert_eq!(resp["output"][0]["type"], json!("reasoning"));
+    assert_eq!(
+        resp["output"][0]["summary"][0]["text"],
+        json!("thinking hard")
+    );
+    assert_eq!(resp["output"][2]["arguments"], json!("{}"));
+    assert_eq!(
+        resp["usage"]["input_tokens_details"]["cached_tokens"],
+        json!(40)
+    );
+
+    let events = stream_events(&[
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan \"}}]}",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":10}}}",
+    ]);
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "response.reasoning_summary_text.delta"));
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "response.reasoning_summary_text.done"));
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "response.output_text.done"));
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], json!("response.incomplete"));
+    assert_eq!(last["response"]["status"], json!("incomplete"));
+    assert_eq!(
+        last["response"]["usage"]["input_tokens_details"]["cached_tokens"],
+        json!(10)
+    );
 }

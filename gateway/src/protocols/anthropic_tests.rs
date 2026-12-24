@@ -43,13 +43,15 @@ fn translates_system_blocks_and_tool_result() {
         chat["messages"][0],
         json!({"role": "system", "content": "sys one\nsys two"})
     );
+    // tool_result messages precede follow-up user text so OpenAI/llama.cpp
+    // chat templates see tool outputs immediately after assistant tool_calls.
+    assert_eq!(chat["messages"][1]["role"], json!("tool"));
+    assert_eq!(chat["messages"][1]["tool_call_id"], json!("t1"));
+    assert_eq!(chat["messages"][1]["content"], json!("42"));
     assert_eq!(
-        chat["messages"][1],
+        chat["messages"][2],
         json!({"role": "user", "content": "run it"})
     );
-    assert_eq!(chat["messages"][2]["role"], json!("tool"));
-    assert_eq!(chat["messages"][2]["tool_call_id"], json!("t1"));
-    assert_eq!(chat["messages"][2]["content"], json!("42"));
     assert_eq!(chat["stop"], json!(["END"]));
 }
 
@@ -58,7 +60,7 @@ fn translates_assistant_tool_use_and_tools() {
     let req = json!({
         "model": "m",
         "tools": [{"name": "get_weather", "description": "d", "input_schema": {"type": "object"}}],
-        "tool_choice": {"type": "tool", "name": "get_weather"},
+        "tool_choice": {"type": "tool", "name": "get_weather", "disable_parallel_tool_use": true},
         "messages": [{"role": "assistant", "content": [
             {"type": "text", "text": "checking"},
             {"type": "tool_use", "id": "tu1", "name": "get_weather", "input": {"city": "NY"}},
@@ -67,14 +69,16 @@ fn translates_assistant_tool_use_and_tools() {
     let chat = translate_request(&req).unwrap();
     assert_eq!(chat["tools"][0]["type"], json!("function"));
     assert_eq!(chat["tools"][0]["function"]["name"], json!("get_weather"));
+    assert_eq!(chat["parallel_tool_calls"], json!(false));
     assert_eq!(
         chat["tool_choice"],
         json!({"type": "function", "function": {"name": "get_weather"}})
     );
+    assert_eq!(chat["messages"].as_array().unwrap().len(), 1);
     assert_eq!(chat["messages"][0]["role"], json!("assistant"));
     assert_eq!(chat["messages"][0]["content"], json!("checking"));
-    assert_eq!(chat["messages"][1]["tool_calls"][0]["id"], json!("tu1"));
-    let args = chat["messages"][1]["tool_calls"][0]["function"]["arguments"]
+    assert_eq!(chat["messages"][0]["tool_calls"][0]["id"], json!("tu1"));
+    let args = chat["messages"][0]["tool_calls"][0]["function"]["arguments"]
         .as_str()
         .unwrap();
     assert_eq!(
@@ -121,10 +125,110 @@ fn maps_finish_reasons() {
         ("stop", "end_turn"),
         ("length", "max_tokens"),
         ("tool_calls", "tool_use"),
+        ("content_filter", "refusal"),
+        ("stop_sequence", "stop_sequence"),
         ("weird", "end_turn"),
     ] {
         assert_eq!(map_finish_reason(from), to);
     }
+}
+
+#[test]
+fn translates_structured_output_thinking_cache_and_malformed_args() {
+    let req = json!({
+        "model": "qwen4",
+        "output_config": {
+            "format": {
+                "type": "json_schema",
+                "name": "verdict",
+                "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+            }
+        },
+        "messages": [{"role": "user", "content": "check"}]
+    });
+    let chat = translate_request(&req).unwrap();
+    assert_eq!(chat["response_format"]["type"], json!("json_schema"));
+    assert_eq!(
+        chat["response_format"]["json_schema"]["name"],
+        json!("verdict")
+    );
+
+    let openai = json!({
+        "choices": [{
+            "message": {
+                "reasoning_content": "step 1",
+                "content": "calling",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "empty_fn", "arguments": ""}},
+                    {"id": "c2", "type": "function", "function": {"name": "broken_fn", "arguments": "{\"path\":\"foo"}}
+                ]
+            },
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": 120,
+            "completion_tokens": 30,
+            "prompt_tokens_details": {"cached_tokens": 80}
+        }
+    });
+    let resp = translate_response(&openai, "qwen4");
+    assert_eq!(
+        resp["content"][0],
+        json!({"type": "thinking", "thinking": "step 1"})
+    );
+    assert_eq!(
+        resp["content"][1],
+        json!({"type": "text", "text": "calling"})
+    );
+    assert_eq!(resp["content"][2]["input"], json!({}));
+    assert_eq!(resp["content"][3]["input"]["_parse_error"], json!(true));
+    assert_eq!(
+        resp["content"][3]["input"]["_raw"],
+        json!("{\"path\":\"foo")
+    );
+    // Forced to tool_use even when backend reported "stop".
+    assert_eq!(resp["stop_reason"], json!("tool_use"));
+    assert_eq!(resp["usage"]["cache_read_input_tokens"], json!(80));
+}
+
+#[test]
+fn translates_interleaved_parallel_tools_and_thinking_stream() {
+    let events = stream_events(&[
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm \"}}]}",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"ok\"}}]}",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"t0\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"p\\\":\"}}]}}]}",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"t1\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"q\\\":\"}}]}}]}",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a\\\"}\"}}]}}]}",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"\\\"b\\\"}\"}}]},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":12,\"prompt_tokens_details\":{\"cached_tokens\":30}}}",
+    ]);
+    let starts: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "content_block_start")
+        .collect();
+    assert_eq!(starts.len(), 3);
+    assert_eq!(starts[0]["content_block"]["type"], json!("thinking"));
+    assert_eq!(starts[1]["content_block"]["id"], json!("t0"));
+    assert_eq!(starts[2]["content_block"]["id"], json!("t1"));
+    let idx1 = starts[1]["index"].as_u64().unwrap();
+    let idx2 = starts[2]["index"].as_u64().unwrap();
+    let p0: String = events
+        .iter()
+        .filter(|e| e["type"] == "content_block_delta" && e["index"].as_u64() == Some(idx1))
+        .filter_map(|e| e["delta"]["partial_json"].as_str())
+        .collect();
+    let p1: String = events
+        .iter()
+        .filter(|e| e["type"] == "content_block_delta" && e["index"].as_u64() == Some(idx2))
+        .filter_map(|e| e["delta"]["partial_json"].as_str())
+        .collect();
+    assert_eq!(p0, "{\"p\":\"a\"}");
+    assert_eq!(p1, "{\"q\":\"b\"}");
+    let delta = events
+        .iter()
+        .find(|e| e["type"] == "message_delta")
+        .unwrap();
+    assert_eq!(delta["delta"]["stop_reason"], json!("tool_use"));
+    assert_eq!(delta["usage"]["cache_read_input_tokens"], json!(30));
 }
 
 #[test]

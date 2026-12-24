@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,14 @@ pub struct FakeBackendState {
     pub prompt_tokens: AtomicU64,
     pub completion_tokens: AtomicU64,
     pub reply_text: Mutex<String>,
+    /// Optional scripted non-stream JSON responses (FIFO queue, popped once per request).
+    pub scripted_responses: Mutex<VecDeque<(u16, Value)>>,
+    /// Optional scripted SSE frame lists (FIFO queue; each inner Vec is raw SSE lines).
+    pub scripted_streams: Mutex<VecDeque<Vec<String>>>,
+    /// Counts streams whose receiver closed before completion (proving upstream abort).
+    pub aborted_streams: AtomicU64,
+    /// Counts streams that finished sending every frame.
+    pub completed_streams: AtomicU64,
 }
 
 impl FakeBackendState {
@@ -39,7 +48,22 @@ impl FakeBackendState {
             prompt_tokens: AtomicU64::new(7),
             completion_tokens: AtomicU64::new(3),
             reply_text: Mutex::new(String::new()),
+            scripted_responses: Mutex::new(VecDeque::new()),
+            scripted_streams: Mutex::new(VecDeque::new()),
+            aborted_streams: AtomicU64::new(0),
+            completed_streams: AtomicU64::new(0),
         }
+    }
+
+    pub fn push_response(&self, status: u16, body: Value) {
+        self.scripted_responses
+            .lock()
+            .unwrap()
+            .push_back((status, body));
+    }
+
+    pub fn push_stream(&self, lines: Vec<String>) {
+        self.scripted_streams.lock().unwrap().push_back(lines);
     }
 }
 
@@ -280,12 +304,32 @@ async fn fake_chat(State(st): State<FakeState>, Json(body): Json<Value>) -> Resp
     });
 
     if body.get("stream").and_then(Value::as_bool) == Some(true) {
+        let scripted = st.state.scripted_streams.lock().unwrap().pop_front();
         let first_delay = st.state.first_token_delay_ms.load(Ordering::SeqCst);
         let full_reply = format!("echo: {content}");
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+        let state_ref = Arc::clone(&st.state);
         tokio::spawn(async move {
             if first_delay > 0 {
                 tokio::time::sleep(Duration::from_millis(first_delay)).await;
+            }
+            if let Some(lines) = scripted {
+                for line in lines {
+                    let frame = if line.ends_with("\n\n") {
+                        line
+                    } else {
+                        format!("{line}\n\n")
+                    };
+                    if tx.send(Ok(Bytes::from(frame))).await.is_err() {
+                        state_ref.aborted_streams.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    if chunkgap_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(chunkgap_ms)).await;
+                    }
+                }
+                state_ref.completed_streams.fetch_add(1, Ordering::SeqCst);
+                return;
             }
             if chunkgap_ms > 0 {
                 let bytes = full_reply.as_bytes();
@@ -297,36 +341,64 @@ async fn fake_chat(State(st): State<FakeState>, Json(body): Json<Value>) -> Resp
                     } else {
                         json!({"content": piece})
                     };
-                    let _ = tx
+                    if tx
                         .send(Ok(sse_chunk(&model, delta, Value::Null, Value::Null)))
-                        .await;
+                        .await
+                        .is_err()
+                    {
+                        state_ref.aborted_streams.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
                     tokio::time::sleep(Duration::from_millis(chunkgap_ms)).await;
                 }
             } else {
-                let _ = tx
+                if tx
                     .send(Ok(sse_chunk(
                         &model,
                         json!({"role": "assistant", "content": "hi "}),
                         Value::Null,
                         Value::Null,
                     )))
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    state_ref.aborted_streams.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
                 if bodygap_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(bodygap_ms)).await;
                 }
-                let _ = tx
+                if tx
                     .send(Ok(sse_chunk(
                         &model,
                         json!({"content": "there"}),
                         Value::Null,
                         Value::Null,
                     )))
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    state_ref.aborted_streams.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
             }
-            let _ = tx
+            if tx
                 .send(Ok(sse_chunk(&model, json!({}), json!("stop"), usage)))
-                .await;
-            let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+                .await
+                .is_err()
+            {
+                state_ref.aborted_streams.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            if tx
+                .send(Ok(Bytes::from_static(b"data: [DONE]\n\n")))
+                .await
+                .is_err()
+            {
+                state_ref.aborted_streams.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            state_ref.completed_streams.fetch_add(1, Ordering::SeqCst);
         });
         return (
             [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
@@ -337,6 +409,11 @@ async fn fake_chat(State(st): State<FakeState>, Json(body): Json<Value>) -> Resp
 
     if bodygap_ms > 0 {
         tokio::time::sleep(Duration::from_millis(bodygap_ms)).await;
+    }
+
+    if let Some((code, payload)) = st.state.scripted_responses.lock().unwrap().pop_front() {
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
+        return (status, Json(payload)).into_response();
     }
 
     let override_text = st.state.reply_text.lock().unwrap().clone();

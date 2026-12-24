@@ -94,6 +94,7 @@ pub(crate) async fn send_with_failover(
     headers: &HeaderMap,
     stream: bool,
     started: Instant,
+    in_flight: &mut proxy::InFlightGuard,
 ) -> Result<
     (
         hyper::Response<hyper::body::Incoming>,
@@ -122,6 +123,7 @@ pub(crate) async fn send_with_failover(
     // No failover for the local node or unconfigured slots: the reference's
     // 502 backend_error path (record appended, slot released there).
     if !failover_applies(state, &dispatch.slot_name) {
+        in_flight.disarm();
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
     retry_on_sibling(
@@ -136,6 +138,7 @@ pub(crate) async fn send_with_failover(
         stream,
         started,
         "transport failure",
+        in_flight,
     )
     .await
 }
@@ -164,6 +167,7 @@ pub(crate) async fn collect_or_failover(
     headers: &HeaderMap,
     started: Instant,
     allow_failover: bool,
+    in_flight: &mut proxy::InFlightGuard,
 ) -> Result<(Bytes, Option<String>), Response> {
     if let Ok(collected) = resp.into_body().collect().await {
         return Ok((collected.to_bytes(), None));
@@ -171,6 +175,7 @@ pub(crate) async fn collect_or_failover(
     // No failover for the local node or unconfigured slots, and none when
     // the send already failed over: plain 502.
     if !allow_failover || !failover_applies(state, &dispatch.slot_name) {
+        in_flight.disarm();
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
     let (retry_resp, retry_dispatch, retry_started, failed_slot) = retry_on_sibling(
@@ -185,6 +190,7 @@ pub(crate) async fn collect_or_failover(
         false,
         started,
         "mid-response failure",
+        in_flight,
     )
     .await?;
     // The retry took over: the caller's dispatch is now the retry's, so the
@@ -193,7 +199,10 @@ pub(crate) async fn collect_or_failover(
     // The retry's body may also die mid-transfer: no further failover.
     match retry_resp.into_body().collect().await {
         Ok(collected) => Ok((collected.to_bytes(), failed_slot)),
-        Err(_) => Err(proxy::backend_unreachable(state, record, dispatch, retry_started).await),
+        Err(_) => {
+            in_flight.disarm();
+            Err(proxy::backend_unreachable(state, record, dispatch, retry_started).await)
+        }
     }
 }
 
@@ -214,6 +223,7 @@ async fn retry_on_sibling(
     stream: bool,
     failed_started: Instant,
     reason: &str,
+    in_flight: &mut proxy::InFlightGuard,
 ) -> Result<
     (
         hyper::Response<hyper::body::Incoming>,
@@ -226,6 +236,7 @@ async fn retry_on_sibling(
     // Record the failed attempt, then clean the slot up: release first
     // (in-flight count back to zero), then mark the node down so release's
     // down-node cleanup empties the slot, and invalidate it as well.
+    in_flight.disarm();
     record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
     record.outcome = Some("backend_error".to_string());
     record.latency_ms = Some(failed_started.elapsed().as_millis() as i64);
@@ -255,6 +266,7 @@ async fn retry_on_sibling(
         Ok(triple) => triple,
         Err(err_resp) => return Err(err_resp),
     };
+    in_flight.rearm(&retry_dispatch.slot_name, retry_started);
     // The retry slot may serve the model under a different name (hook
     // runtimes); rewrite the body's model field like the first attempt.
     let mut retry_raw = raw.clone();
@@ -286,6 +298,7 @@ async fn retry_on_sibling(
         }
         // The retry failed too: no further failover, plain 502.
         Ok(None) | Err(_) => {
+            in_flight.disarm();
             Err(proxy::backend_unreachable(state, record, &retry_dispatch, retry_started).await)
         }
     }

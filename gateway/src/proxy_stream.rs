@@ -37,11 +37,90 @@ pub(crate) struct StreamFinalizer {
     /// Set when the stream died mid-flight: the terminal event is
     /// task.failed even though the reply headers were already 200.
     failed: bool,
+    /// Set when dropped before the stream finished (client disconnected or
+    /// cancelled mid-stream): marks outcome as "disconnected" and releases any
+    /// active task hold so cancelled clients never strand slots.
+    disconnected: bool,
     /// Mutable while the stream runs: the translating stream wrapper copies
     /// prompt/completion token counts into it as chunks pass through.
     pub(crate) record: UsageRecord,
     started: Instant,
     finalized: bool,
+}
+
+/// RAII cancellation guard covering the window between `acquire_dispatch`
+/// (which increments `in_flight` and may bind a task hold) and either stream
+/// handoff (`StreamFinalizer`) or explicit `scheduler.release`. If the client
+/// disconnects while awaiting backend headers or a buffered response body,
+/// dropping this guard frees `in_flight`, clears live view state, records
+/// `outcome = "disconnected"`, and releases the cancelled task's hold.
+pub(crate) struct InFlightGuard {
+    usage: std::sync::Arc<UsageDb>,
+    scheduler: crate::scheduler::Scheduler,
+    task_holds: crate::task_holds::TaskHolds,
+    live: std::sync::Arc<crate::live::LiveTracker>,
+    slot_name: String,
+    live_req_id: Option<u64>,
+    record: UsageRecord,
+    started: Instant,
+    armed: bool,
+}
+
+impl InFlightGuard {
+    pub(crate) fn new(
+        state: &AppState,
+        slot_name: String,
+        record: UsageRecord,
+        started: Instant,
+    ) -> Self {
+        Self {
+            usage: std::sync::Arc::clone(&state.usage),
+            scheduler: state.scheduler.clone(),
+            task_holds: state.task_holds.clone(),
+            live: std::sync::Arc::clone(&state.live),
+            slot_name,
+            live_req_id: None,
+            record,
+            started,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn set_live_req_id(&mut self, id: Option<u64>) {
+        self.live_req_id = id;
+    }
+
+    pub(crate) fn rearm(&mut self, slot_name: &str, started: Instant) {
+        self.slot_name = slot_name.to_string();
+        self.record.slot = Some(slot_name.to_string());
+        self.live_req_id = None;
+        self.started = started;
+        self.armed = true;
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        self.record.outcome = Some("disconnected".to_string());
+        self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
+        self.usage.append_sync(&self.record);
+        if let Some(id) = self.live_req_id {
+            self.live.remove_slot_if(&self.slot_name, Some(id));
+        }
+        self.scheduler.release(&self.slot_name);
+        if let Some(task) = self.record.task_id.clone() {
+            let _ = self.task_holds.release_sync(&task);
+            self.scheduler.release_task_hold(&task);
+        }
+    }
 }
 
 impl StreamFinalizer {
@@ -67,6 +146,7 @@ impl StreamFinalizer {
             request_id: new_request_id(),
             callback_url: None,
             failed: false,
+            disconnected: false,
             record,
             started,
             finalized: false,
@@ -97,19 +177,33 @@ impl StreamFinalizer {
             return;
         }
         self.finalized = true;
+        if self.disconnected {
+            self.failed = true;
+            self.record.outcome = Some("disconnected".to_string());
+        }
         self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
         self.usage.append_record_sync(&mut self.record);
         // Finalize live state BEFORE releasing the slot so a queued turn
         // starting immediately cannot race with this completion.
-        self.live
-            .finish_request_if(&self.slot_name, self.live_req_id, None);
+        if self.disconnected {
+            if let Some(id) = self.live_req_id {
+                self.live.remove_slot_if(&self.slot_name, Some(id));
+            }
+        } else {
+            self.live
+                .finish_request_if(&self.slot_name, self.live_req_id, None);
+        }
         self.scheduler.release(&self.slot_name);
-        // Task hold (issue #16): count this round. finalize runs in sync
-        // context (Drop and the stream poll), so use the sync core; an
-        // auto-release (declared steps done or the fix-round cap) clears the
-        // scheduler's claim on the slot.
+        // Task hold (issue #16 / #55): on normal completion count one round and
+        // preserve multi-round holds until steps_done or fix_round_cap; on
+        // client disconnect/cancellation release the task's hold so a cancelled
+        // client never strands the slot.
         if let Some(task) = self.record.task_id.clone() {
-            if let Ok(Some(released)) = self.task_holds.finalize_sync(&task, &self.slot_name) {
+            if self.disconnected {
+                let _ = self.task_holds.release_sync(&task);
+                self.scheduler.release_task_hold(&task);
+            } else if let Ok(Some(released)) = self.task_holds.finalize_sync(&task, &self.slot_name)
+            {
                 self.scheduler.release_task_hold(&released);
             }
         }
@@ -129,7 +223,10 @@ impl StreamFinalizer {
 
 impl Drop for StreamFinalizer {
     fn drop(&mut self) {
-        self.finalize();
+        if !self.finalized {
+            self.disconnected = true;
+            self.finalize();
+        }
     }
 }
 
@@ -186,6 +283,7 @@ pub(crate) fn chunk_has_content(obj: &Value) -> bool {
         nonempty(delta.get("content"))
             || nonempty(delta.get("text"))
             || nonempty(delta.get("reasoning_content"))
+            || nonempty(delta.get("reasoning"))
             || delta
                 .get("tool_calls")
                 .and_then(Value::as_array)

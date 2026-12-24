@@ -5,14 +5,18 @@
 //! the Responses wire format. Errors use the gateway's GatewayError shape.
 
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::error::GatewayError;
-use crate::protocols::{self, ChunkTranslator};
+use crate::protocols;
 use crate::state::AppState;
+
+#[path = "responses_stream.rs"]
+mod stream;
+pub(crate) use stream::ResponsesTranslator;
 
 /// POST /v1/responses handler.
 pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -42,9 +46,30 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
         protocols::ReplyTranslator {
             buffered: translate_response,
             streaming: Box::new(ResponsesTranslator::new(&requested_model)),
+            error_response: responses_error_response,
         },
     )
     .await
+}
+
+/// OpenAI-style error JSON for upstream non-2xx replies on /v1/responses.
+pub(crate) fn responses_error_response(status: StatusCode, message: &str) -> Response {
+    let (err_type, code) = match status.as_u16() {
+        400 => ("invalid_request_error", "invalid_request"),
+        401 => ("authentication_error", "unauthorized"),
+        403 => ("permission_error", "forbidden"),
+        404 => ("not_found_error", "not_found"),
+        429 => ("rate_limit_error", "rate_limit_exceeded"),
+        _ => ("server_error", "backend_error"),
+    };
+    let body = json!({
+        "error": {
+            "message": message,
+            "type": err_type,
+            "code": code,
+        }
+    });
+    crate::error::json_response(status, &body)
 }
 
 // -- request translation -----------------------------------------------------
@@ -77,6 +102,28 @@ pub(crate) fn translate_request(req: &Value) -> Result<Value, String> {
     if let Some(choice) = req.get("tool_choice") {
         obj.insert("tool_choice".to_string(), translate_tool_choice(choice)?);
     }
+    if let Some(parallel) = req.get("parallel_tool_calls").and_then(Value::as_bool) {
+        obj.insert("parallel_tool_calls".to_string(), Value::Bool(parallel));
+    }
+    if let Some(fmt) = req.get("text").and_then(|t| t.get("format")) {
+        if let Some(rf) = translate_text_format(fmt)? {
+            obj.insert("response_format".to_string(), rf);
+        }
+    } else if let Some(rf) = req.get("response_format") {
+        obj.insert("response_format".to_string(), rf.clone());
+    }
+    if let Some(effort) = req
+        .get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str)
+    {
+        if matches!(effort, "minimal" | "low" | "medium" | "high") {
+            obj.insert(
+                "reasoning_effort".to_string(),
+                Value::String(effort.to_string()),
+            );
+        }
+    }
     if let Some(user) = protocols::body_user(req) {
         obj.insert("user".to_string(), Value::String(user));
     }
@@ -87,7 +134,10 @@ pub(crate) fn translate_request(req: &Value) -> Result<Value, String> {
 }
 
 /// The "input" field: a string prompt or an array of items (message,
-/// function_call, function_call_output).
+/// function_call, function_call_output). Consecutive function_call items
+/// (and any immediately preceding assistant text message) are merged into a
+/// single OpenAI assistant message carrying `tool_calls`, matching OpenAI and
+/// llama.cpp chat-template expectations for parallel tool call replay.
 fn translate_input(input: Option<&Value>) -> Result<Vec<Value>, String> {
     let input = input.ok_or("request body has no \"input\"")?;
     if let Value::String(text) = input {
@@ -96,11 +146,30 @@ fn translate_input(input: Option<&Value>) -> Result<Vec<Value>, String> {
     let items = input
         .as_array()
         .ok_or("\"input\" must be a string or an array")?;
-    let mut out = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
     for item in items {
         match item.get("type").and_then(Value::as_str) {
             None | Some("message") => out.extend(translate_message_item(item)?),
-            Some("function_call") => out.push(translate_function_call(item)?),
+            Some("function_call") => {
+                let call = translate_function_call_entry(item)?;
+                let merge_into_last = out.last().is_some_and(|prev| {
+                    prev.get("role").and_then(Value::as_str) == Some("assistant")
+                });
+                if merge_into_last {
+                    let prev = out.last_mut().unwrap();
+                    if let Some(arr) = prev.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                        arr.push(call);
+                    } else if let Some(map) = prev.as_object_mut() {
+                        map.insert("tool_calls".to_string(), Value::Array(vec![call]));
+                    }
+                } else {
+                    out.push(json!({
+                        "role": "assistant",
+                        "content": Value::Null,
+                        "tool_calls": [call],
+                    }));
+                }
+            }
             Some("function_call_output") => out.push(translate_function_call_output(item)?),
             // Reasoning items carry encrypted content the backend cannot
             // verify; skip them rather than failing (issue #40).
@@ -140,8 +209,8 @@ fn translate_message_item(item: &Value) -> Result<Vec<Value>, String> {
     Ok(vec![json!({"role": role, "content": text})])
 }
 
-/// A function_call item -> an assistant message with one tool_call.
-fn translate_function_call(item: &Value) -> Result<Value, String> {
+/// A function_call item -> one OpenAI tool_calls entry.
+fn translate_function_call_entry(item: &Value) -> Result<Value, String> {
     let call_id = item
         .get("call_id")
         .or_else(|| item.get("id"))
@@ -156,17 +225,14 @@ fn translate_function_call(item: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .unwrap_or("{}");
     Ok(json!({
-        "role": "assistant",
-        "content": Value::Null,
-        "tool_calls": [{
-            "id": call_id,
-            "type": "function",
-            "function": {"name": name, "arguments": arguments},
-        }],
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
     }))
 }
 
-/// A function_call_output item -> a tool message.
+/// A function_call_output item -> a tool message. Accepts string, part array,
+/// `{text: ...}`, or any JSON value without dropping data.
 fn translate_function_call_output(item: &Value) -> Result<Value, String> {
     let call_id = item
         .get("call_id")
@@ -175,13 +241,62 @@ fn translate_function_call_output(item: &Value) -> Result<Value, String> {
     let content = match item.get("output") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => {
+            let mut texts = Vec::new();
+            for part in parts {
+                if let Value::String(s) = part {
+                    texts.push(s.clone());
+                } else if let Some(s) = part.get("text").and_then(Value::as_str) {
+                    texts.push(s.to_string());
+                } else {
+                    texts.push(serde_json::to_string(part).unwrap_or_default());
+                }
+            }
+            texts.join("\n")
+        }
         Some(other) => other
             .get("text")
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+            .map(str::to_string)
+            .unwrap_or_else(|| serde_json::to_string(other).unwrap_or_default()),
     };
     Ok(json!({"role": "tool", "tool_call_id": call_id, "content": content}))
+}
+
+/// Translate Responses `text.format` into OpenAI chat-completions `response_format`.
+fn translate_text_format(fmt: &Value) -> Result<Option<Value>, String> {
+    let Some(map) = fmt.as_object() else {
+        return Err("\"text.format\" must be an object".to_string());
+    };
+    match map.get("type").and_then(Value::as_str) {
+        Some("text") => Ok(None),
+        Some("json_object") => Ok(Some(json!({"type": "json_object"}))),
+        Some("json_schema") => {
+            let schema = map
+                .get("schema")
+                .cloned()
+                .ok_or("text.format \"json_schema\" has no \"schema\"")?;
+            let name = map
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("response");
+            let mut spec = Map::new();
+            spec.insert("name".to_string(), Value::String(name.to_string()));
+            spec.insert("schema".to_string(), schema);
+            if let Some(strict) = map.get("strict").and_then(Value::as_bool) {
+                spec.insert("strict".to_string(), Value::Bool(strict));
+            }
+            if let Some(desc) = map.get("description").and_then(Value::as_str) {
+                spec.insert("description".to_string(), Value::String(desc.to_string()));
+            }
+            Ok(Some(json!({
+                "type": "json_schema",
+                "json_schema": Value::Object(spec),
+            })))
+        }
+        Some(other) => Err(format!("unsupported text.format type \"{other}\"")),
+        None => Err("\"text.format\" has no \"type\"".to_string()),
+    }
 }
 
 /// Responses tools (flat or nested function form) -> OpenAI function tools.
@@ -223,6 +338,7 @@ fn translate_tool_choice(choice: &Value) -> Result<Value, String> {
         Value::Object(map) => {
             let name = map
                 .get("name")
+                .or_else(|| map.get("function").and_then(|f| f.get("name")))
                 .and_then(Value::as_str)
                 .ok_or("tool_choice has no \"name\"")?;
             Ok(json!({"type": "function", "function": {"name": name}}))
@@ -233,38 +349,89 @@ fn translate_tool_choice(choice: &Value) -> Result<Value, String> {
 
 // -- response translation ----------------------------------------------------
 
-/// Token counts for a Responses usage object (0 when absent).
-fn usage_counts(usage: Option<&Value>) -> (i64, i64) {
+/// Token counts (input, output, cached) from an OpenAI reply or SSE chunk.
+pub(super) fn usage_counts_with_cache(obj: &Value) -> (i64, i64, i64) {
+    let usage = obj.get("usage");
     let input = usage
-        .and_then(|usage| usage.get("input_tokens"))
+        .and_then(|u| u.get("input_tokens").or_else(|| u.get("prompt_tokens")))
         .and_then(Value::as_i64)
-        .or_else(|| {
-            usage
-                .and_then(|u| u.get("prompt_tokens"))
-                .and_then(Value::as_i64)
-        })
         .unwrap_or(0);
     let output = usage
-        .and_then(|usage| usage.get("output_tokens"))
+        .and_then(|u| {
+            u.get("output_tokens")
+                .or_else(|| u.get("completion_tokens"))
+        })
         .and_then(Value::as_i64)
-        .or_else(|| {
-            usage
-                .and_then(|u| u.get("completion_tokens"))
+        .unwrap_or(0);
+    let cached_raw = usage
+        .and_then(|u| {
+            u.get("input_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .or_else(|| {
+                    u.get("prompt_tokens_details")
+                        .and_then(|d| d.get("cached_tokens"))
+                })
+                .or_else(|| u.get("cached_tokens"))
                 .and_then(Value::as_i64)
         })
-        .unwrap_or(0);
-    (input, output)
+        .or_else(|| {
+            obj.get("timings")
+                .and_then(|t| t.get("cache_n"))
+                .and_then(Value::as_i64)
+        })
+        .unwrap_or(0)
+        .max(0);
+    let cached = if input > 0 {
+        cached_raw.min(input)
+    } else {
+        cached_raw
+    };
+    (input, output, cached)
 }
 
-/// A Responses usage object from token counts.
-fn usage_from_counts(input: i64, output: i64) -> Value {
-    json!({"input_tokens": input, "output_tokens": output, "total_tokens": input + output})
+/// A Responses usage object from token counts (including input_tokens_details
+/// only when cached > 0).
+pub(super) fn usage_from_counts(input: i64, output: i64, cached: i64) -> Value {
+    let mut obj = Map::new();
+    obj.insert("input_tokens".to_string(), json!(input));
+    obj.insert("output_tokens".to_string(), json!(output));
+    obj.insert("total_tokens".to_string(), json!(input + output));
+    if cached > 0 {
+        obj.insert(
+            "input_tokens_details".to_string(),
+            json!({"cached_tokens": cached}),
+        );
+    }
+    Value::Object(obj)
 }
 
-/// A Responses usage object from an OpenAI usage object.
-fn usage_object(usage: Option<&Value>) -> Value {
-    let (input, output) = usage_counts(usage);
-    usage_from_counts(input, output)
+/// Extract reasoning text from an OpenAI-compatible message or delta object.
+pub(super) fn reasoning_text(obj: &Value) -> Option<&str> {
+    obj.get("reasoning_content")
+        .or_else(|| obj.get("reasoning"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// Map an OpenAI finish_reason to a Responses `(status, incomplete_reason)`.
+pub(super) fn status_from_finish_reason(
+    reason: Option<&str>,
+) -> (&'static str, Option<&'static str>) {
+    match reason {
+        Some("length") => ("incomplete", Some("max_output_tokens")),
+        Some("content_filter") => ("incomplete", Some("content_filter")),
+        _ => ("completed", None),
+    }
+}
+
+/// Normalize a tool_call arguments string: empty/whitespace becomes `"{}"`,
+/// while non-empty strings (including malformed JSON) are preserved verbatim.
+pub(super) fn normalize_arguments(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        raw.to_string()
+    }
 }
 
 /// One OpenAI tool_call -> a Responses function_call output item.
@@ -278,13 +445,15 @@ fn function_call_item(call: &Value) -> Value {
     let arguments = function
         .and_then(|f| f.get("arguments"))
         .and_then(Value::as_str)
-        .unwrap_or("{}");
+        .map(normalize_arguments)
+        .unwrap_or_else(|| "{}".to_string());
     json!({
         "type": "function_call",
         "id": protocols::make_id("fc"),
         "call_id": id,
         "name": name,
         "arguments": arguments,
+        "status": "completed",
     })
 }
 
@@ -299,6 +468,14 @@ pub(crate) fn translate_response(openai_json: &Value, requested_model: &str) -> 
     let mut output = Vec::new();
     let mut output_text = String::new();
     if let Some(message) = message {
+        if let Some(reasoning) = reasoning_text(message) {
+            output.push(json!({
+                "type": "reasoning",
+                "id": protocols::make_id("rs"),
+                "status": "completed",
+                "summary": [{"type": "summary_text", "text": reasoning}],
+            }));
+        }
         if let Some(text) = message.get("content").and_then(Value::as_str) {
             if !text.is_empty() {
                 output_text = text.to_string();
@@ -317,299 +494,26 @@ pub(crate) fn translate_response(openai_json: &Value, requested_model: &str) -> 
             }
         }
     }
-    json!({
-        "id": protocols::make_id("resp"),
-        "object": "response",
-        "status": "completed",
-        "model": requested_model,
-        "output": output,
-        "output_text": output_text,
-        "usage": usage_object(openai_json.get("usage")),
-    })
-}
-
-// -- streaming translation ---------------------------------------------------
-
-/// One tool_call item being streamed: keyed by the OpenAI tool_calls index.
-struct OpenTool {
-    call_index: u64,
-    output_index: u32,
-    item_id: String,
-    call_id: String,
-    name: String,
-    args: String,
-}
-
-/// Translates OpenAI chat-completions SSE chunks into Responses API events:
-/// response.created on the first chunk, output_item.added / output_text.delta
-/// / function_call_arguments.delta while content streams, output_item.done and
-/// response.completed when the backend says [DONE].
-pub(crate) struct ResponsesTranslator {
-    resp_id: String,
-    model: String,
-    started: bool,
-    /// Index assigned to the next output item.
-    next_index: u32,
-    /// The message item currently open: (output_index, item_id, text so far).
-    open_msg: Option<(u32, String, String)>,
-    /// Tool items currently open.
-    open_tools: Vec<OpenTool>,
-    /// Finished items, replayed inside response.completed.
-    done_items: Vec<Value>,
-    /// All text deltas so far, for output_text in the completed response.
-    full_text: String,
-    input_tokens: i64,
-    output_tokens: i64,
-}
-
-impl ResponsesTranslator {
-    pub(crate) fn new(model: &str) -> Self {
-        Self {
-            resp_id: protocols::make_id("resp"),
-            model: model.to_string(),
-            started: false,
-            next_index: 0,
-            open_msg: None,
-            open_tools: Vec::new(),
-            done_items: Vec::new(),
-            full_text: String::new(),
-            input_tokens: 0,
-            output_tokens: 0,
-        }
+    let finish_reason = choice
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(Value::as_str);
+    let (status, incomplete_reason) = status_from_finish_reason(finish_reason);
+    let (input, out_tok, cached) = usage_counts_with_cache(openai_json);
+    let mut resp = Map::new();
+    resp.insert("id".to_string(), json!(protocols::make_id("resp")));
+    resp.insert("object".to_string(), json!("response"));
+    resp.insert("status".to_string(), json!(status));
+    if let Some(reason) = incomplete_reason {
+        resp.insert("incomplete_details".to_string(), json!({"reason": reason}));
     }
-
-    /// The response object as it stands now, for the created event.
-    fn response_skeleton(&self) -> Value {
-        json!({
-            "id": self.resp_id,
-            "object": "response",
-            "status": "in_progress",
-            "model": self.model,
-            "output": [],
-            "output_text": Value::Null,
-            "usage": usage_from_counts(0, 0),
-        })
-    }
-
-    /// The completed response object, for the terminal event.
-    fn response_final(&self) -> Value {
-        json!({
-            "id": self.resp_id,
-            "object": "response",
-            "status": "completed",
-            "model": self.model,
-            "output": self.done_items.clone(),
-            "output_text": self.full_text.clone(),
-            "usage": usage_from_counts(self.input_tokens, self.output_tokens),
-        })
-    }
-
-    fn emit_created(&mut self, out: &mut Vec<u8>) {
-        if self.started {
-            return;
-        }
-        self.started = true;
-        out.extend_from_slice(&protocols::sse_event(
-            Some("response.created"),
-            &json!({"type": "response.created", "response": self.response_skeleton()}),
-        ));
-    }
-
-    fn open_msg_item(&mut self, out: &mut Vec<u8>) {
-        let index = self.next_index;
-        self.next_index += 1;
-        let item_id = protocols::make_id("msg");
-        out.extend_from_slice(&protocols::sse_event(
-            Some("response.output_item.added"),
-            &json!({
-                "type": "response.output_item.added",
-                "output_index": index,
-                "item": {
-                    "type": "message",
-                    "id": item_id,
-                    "role": "assistant",
-                    "status": "in_progress",
-                    "content": [{"type": "output_text", "text": ""}],
-                },
-            }),
-        ));
-        self.open_msg = Some((index, item_id, String::new()));
-    }
-
-    fn open_tool_item(&mut self, out: &mut Vec<u8>, call: &Value, call_index: u64) {
-        let index = self.next_index;
-        self.next_index += 1;
-        let item_id = protocols::make_id("fc");
-        let call_id = call.get("id").and_then(Value::as_str).unwrap_or("");
-        let name = call
-            .get("function")
-            .and_then(|f| f.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        out.extend_from_slice(&protocols::sse_event(
-            Some("response.output_item.added"),
-            &json!({
-                "type": "response.output_item.added",
-                "output_index": index,
-                "item": {
-                    "type": "function_call",
-                    "id": item_id,
-                    "call_id": call_id,
-                    "name": name,
-                    "arguments": "",
-                },
-            }),
-        ));
-        self.open_tools.push(OpenTool {
-            call_index,
-            output_index: index,
-            item_id,
-            call_id: call_id.to_string(),
-            name: name.to_string(),
-            args: String::new(),
-        });
-    }
-
-    /// Close the open message item with its accumulated text.
-    fn close_msg(&mut self, out: &mut Vec<u8>) {
-        let Some((index, item_id, text)) = self.open_msg.take() else {
-            return;
-        };
-        let item = json!({
-            "type": "message",
-            "id": item_id,
-            "role": "assistant",
-            "status": "completed",
-            "content": [{"type": "output_text", "text": text}],
-        });
-        out.extend_from_slice(&protocols::sse_event(
-            Some("response.output_item.done"),
-            &json!({
-                "type": "response.output_item.done",
-                "output_index": index,
-                "item": item.clone(),
-            }),
-        ));
-        self.done_items.push(item);
-    }
-
-    /// Close one open tool item with its accumulated arguments.
-    fn close_tool(&mut self, out: &mut Vec<u8>, tool: OpenTool) {
-        let item = json!({
-            "type": "function_call",
-            "id": tool.item_id,
-            "call_id": tool.call_id,
-            "name": tool.name,
-            "arguments": tool.args,
-        });
-        out.extend_from_slice(&protocols::sse_event(
-            Some("response.output_item.done"),
-            &json!({
-                "type": "response.output_item.done",
-                "output_index": tool.output_index,
-                "item": item.clone(),
-            }),
-        ));
-        self.done_items.push(item);
-    }
-}
-
-impl ChunkTranslator for ResponsesTranslator {
-    fn translate_chunk(&mut self, chunk: &Value, out: &mut Vec<u8>) {
-        self.emit_created(out);
-        if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
-            let (input, output) = usage_counts(Some(usage));
-            if input > 0 {
-                self.input_tokens = input;
-            }
-            if output > 0 {
-                self.output_tokens = output;
-            }
-        }
-        let Some(choice) = chunk
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|choices| choices.first())
-        else {
-            return;
-        };
-        let Some(delta) = choice.get("delta") else {
-            return;
-        };
-        if let Some(text) = delta.get("content").and_then(Value::as_str) {
-            if !text.is_empty() {
-                if self.open_msg.is_none() {
-                    self.open_msg_item(out);
-                }
-                let (index, item_id) = {
-                    let open = self.open_msg.as_mut().unwrap();
-                    open.2.push_str(text);
-                    (open.0, open.1.clone())
-                };
-                self.full_text.push_str(text);
-                out.extend_from_slice(&protocols::sse_event(
-                    Some("response.output_text.delta"),
-                    &json!({
-                        "type": "response.output_text.delta",
-                        "item_id": item_id,
-                        "output_index": index,
-                        "content_index": 0,
-                        "delta": text,
-                    }),
-                ));
-            }
-        }
-        if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
-            for call in calls {
-                let call_index = call.get("index").and_then(Value::as_u64).unwrap_or(0);
-                if !self
-                    .open_tools
-                    .iter()
-                    .any(|tool| tool.call_index == call_index)
-                {
-                    self.open_tool_item(out, call, call_index);
-                }
-                let arguments = call
-                    .get("function")
-                    .and_then(|f| f.get("arguments"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if arguments.is_empty() {
-                    continue;
-                }
-                if let Some(tool) = self
-                    .open_tools
-                    .iter_mut()
-                    .find(|tool| tool.call_index == call_index)
-                {
-                    tool.args.push_str(arguments);
-                    let (index, item_id) = (tool.output_index, tool.item_id.clone());
-                    out.extend_from_slice(&protocols::sse_event(
-                        Some("response.function_call_arguments.delta"),
-                        &json!({
-                            "type": "response.function_call_arguments.delta",
-                            "item_id": item_id,
-                            "output_index": index,
-                            "delta": arguments,
-                        }),
-                    ));
-                }
-            }
-        }
-    }
-
-    fn translate_done(&mut self, out: &mut Vec<u8>) {
-        self.emit_created(out);
-        self.close_msg(out);
-        let tools = std::mem::take(&mut self.open_tools);
-        for tool in tools {
-            self.close_tool(out, tool);
-        }
-        out.extend_from_slice(&protocols::sse_event(
-            Some("response.completed"),
-            &json!({"type": "response.completed", "response": self.response_final()}),
-        ));
-    }
+    resp.insert("model".to_string(), json!(requested_model));
+    resp.insert("output".to_string(), Value::Array(output));
+    resp.insert("output_text".to_string(), json!(output_text));
+    resp.insert(
+        "usage".to_string(),
+        usage_from_counts(input, out_tok, cached),
+    );
+    Value::Object(resp)
 }
 
 #[cfg(test)]
