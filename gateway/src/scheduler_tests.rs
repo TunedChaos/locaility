@@ -269,6 +269,7 @@ fn running_counts_in_flight_queued_counts_waiting_only() {
                 id: 1,
                 arrival: Instant::now(),
                 error: None,
+                request_id: None,
             });
     }
     assert_eq!(sched.queued_and_running(), (1, 1));

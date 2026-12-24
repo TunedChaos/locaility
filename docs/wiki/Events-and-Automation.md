@@ -28,9 +28,9 @@ Every event is one JSON object with these fields:
 | `free_slots` / `queued` | Counts after the change |
 | `detail` | Human-readable context |
 
-Concrete types: `slot.open`, `slot.idle`, `slot.ready`, `slot.loading`, `slot.error`, `queue.enqueued`, `queue.drained`, `task.started`, `task.completed`, `task.failed`, `task.hold.released`, `node.ready`, `node.up`, `node.down`, `node.draining`, `node.discovered`, `gateway.ready`, `gateway.reloaded`, `gateway.stopping`.
+Concrete types: `slot.open`, `slot.idle`, `slot.ready`, `slot.loading`, `slot.error`, `queue.enqueued`, `queue.drained`, `task.started`, `task.completed`, `task.failed`, `task.cancelled`, `task.hold.released`, `node.ready`, `node.up`, `node.down`, `node.draining`, `node.discovered`, `energy.ups_on_battery`, `energy.ups_on_line`, `gateway.ready`, `gateway.reloaded`, `gateway.stopping`.
 
-Short aliases expand server-side (`done` = completed + failed), and filters accept trailing-`*` wildcards: `slot.*`, `task.*`, `node.*`, or a bare `*`.
+Short aliases expand server-side (`done` = completed + failed + cancelled; `cancelled` = `task.cancelled`), and filters accept trailing-`*` wildcards: `slot.*`, `task.*`, `node.*`, `energy.*`, or a bare `*`.
 
 ## Blocking wait from the CLI
 
@@ -116,7 +116,7 @@ Runtime-registered hooks face extra lockdown: the target host must be loopback o
 No webhook registration needed: send `X-LOCAILITY-Callback-Url: <url>` on a single inference request. The callback host must be loopback or in `gateway.webhook_allowed_hosts`; a rejected callback is skipped and the host is logged, never the URL.
 
 ```sh
-# Gateway posts task.completed / task.failed per chain step (plaintext allowed on loopback; use https otherwise):
+# Gateway posts task.completed / task.failed / task.cancelled per chain step (plaintext allowed on loopback; use https otherwise):
 llm-ask qwen4 --notify-url http://127.0.0.1:8080/hooks/run "summarize this"
 
 # Local shell hook after the last step:

@@ -4,13 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
+import { liveUpcomingCard } from './dashboard_playwright_upcoming.mjs';
 
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
 const ENERGY_IDS = ['today', '24h', '7d', '30d'];
 const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
-const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button'];
+const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button', '#live-upcoming-toggle', '#live-upcoming-select', '#live-upcoming-prev', '#live-upcoming-next', '#live-upcoming-expand', '#live-upcoming-cancel', '#live-upcoming-confirm', '#live-upcoming-keep', 'button.live-int-copy', 'button.live-int-dismiss'];
 
 function parseArgs(argv) {
   const out = { url: '', authUrl: '', token: '' };
@@ -709,10 +710,7 @@ async function adminTokenAuth(browser, sink, opts) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.url) {
-    console.error('usage: node tests/dashboard_playwright.mjs --url <open-gateway-url> [--auth-url <auth-gateway-url> --token <token>]');
-    process.exit(2);
-  }
+  if (!args.url) { console.error('usage: node tests/dashboard_playwright.mjs --url <open-gateway-url> [--auth-url <auth-gateway-url> --token <token>]'); process.exit(2); }
   const pwPath = resolvePlaywrightModule();
   if (!pwPath) {
     console.error('playwright not found: set PLAYWRIGHT_MODULE or install playwright');
@@ -735,6 +733,7 @@ async function main() {
     ['card_groups_full_lifecycle', () => cardGroups(browser, sink, args.url)],
     ['monitor_forensics_buttons', () => monitorButtons(browser, sink, args.url)],
     ['live_card_buttons', () => liveCard(browser, sink, args.url)],
+    ['live_upcoming_and_cancel', () => liveUpcomingCard(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
     ['multinode_cards_and_zero_overflow', () => multinodeCards(browser, sink, args.url, { assert, newPage, assertNoOverflow, collapseToggle })],
     ['reset_layout', () => resetLayout(browser, sink, args.url)],
   ];

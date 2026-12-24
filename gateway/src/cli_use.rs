@@ -21,15 +21,16 @@ const USAGE: &str = "llm-use: load, unload, and inspect local models within the 
   llm-use NAME                     same as load
   llm-use unload [NAME]            unload one model, or all models
   llm-use release TASK             end a task's slot hold (frees the slot it claimed)
+  llm-use cancel REQUEST_ID [--reason R]  cancel a queued prompt before it starts running
   llm-use up | down [opts]         start the backend (and gateway if enabled) | release holds, unload everything, stop backends
   llm-use run [opts] -- CMD...     unload models, run CMD niced, save output to log file
   llm-use top [--once] [--interval N]  live terminal view of gateway health, slots, queue, usage
-  llm-use wait [opts]              block until a gateway event matches (--for open|idle|ready|drained|done|completed|failed|TYPES --model --node --task --timeout SECS --since SEQ --no-immediate --stream --json --on-event CMD)
+  llm-use wait [opts]              block until a gateway event matches (--for open|idle|ready|drained|done|completed|failed|cancelled|TYPES --model --node --task --timeout SECS --since SEQ --no-immediate --stream --json --on-event CMD)
   llm-use gateway start|stop|status";
 
 const COMMANDS: &[&str] = &[
-    "list", "status", "pick", "load", "unload", "release", "up", "down", "run", "top", "wait",
-    "gateway", "-h", "--help", "help",
+    "list", "status", "pick", "load", "unload", "release", "cancel", "up", "down", "run", "top",
+    "wait", "gateway", "-h", "--help", "help",
 ];
 
 #[path = "cli_use_gateway.rs"]
@@ -394,6 +395,67 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             eprintln!("llm-use: unloaded {}", name.unwrap_or("all models"));
             0
+        }
+        "cancel" => {
+            let reason = match take_opt(&mut argv, "--reason") {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("llm-use: {e}");
+                    return 2;
+                }
+            };
+            let Some(request_id) = argv.get(1).map(String::as_str) else {
+                eprintln!("llm-use: cancel needs a queued request_id");
+                return 2;
+            };
+            if !gw {
+                eprintln!("llm-use: gateway is not up; nothing to cancel");
+                return 5;
+            }
+            let url = format!(
+                "{}/admin/queue/{}/cancel",
+                gateway_url(&cfg),
+                http_client::url_encode_component(request_id)
+            );
+            let body = match reason {
+                Some(r) => json!({"reason": r}),
+                None => json!({}),
+            };
+            match http_client::post_json(&url, &admin_headers(&cfg), &body, 30.0).await {
+                Ok((200..=299, res)) => {
+                    let model = res.get("model").and_then(Value::as_str).unwrap_or("?");
+                    let r = res
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("user_cancelled");
+                    eprintln!(
+                        "llm-use: cancelled queued prompt {request_id} (model: {model}, reason: {r})"
+                    );
+                    0
+                }
+                Ok((409, _)) => {
+                    eprintln!(
+                        "llm-use: prompt {request_id} is already running and cannot be cancelled via queue cancel"
+                    );
+                    1
+                }
+                Ok((404, _)) => {
+                    eprintln!("llm-use: no queued prompt with request_id '{request_id}'");
+                    2
+                }
+                Ok((code, res)) => {
+                    let msg = res
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    eprintln!("llm-use: gateway HTTP {code} {msg}");
+                    5
+                }
+                Err(e) => {
+                    eprintln!("llm-use: gateway: {e}");
+                    5
+                }
+            }
         }
         "release" => {
             let Some(task) = argv.get(1).map(String::as_str) else {

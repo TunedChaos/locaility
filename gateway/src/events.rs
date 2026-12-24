@@ -31,6 +31,7 @@ pub const QUEUE_DRAINED: &str = "queue.drained";
 pub const TASK_STARTED: &str = "task.started";
 pub const TASK_COMPLETED: &str = "task.completed";
 pub const TASK_FAILED: &str = "task.failed";
+pub const TASK_CANCELLED: &str = "task.cancelled";
 pub const TASK_HOLD_RELEASED: &str = "task.hold.released";
 pub const NODE_READY: &str = "node.ready";
 pub const NODE_UP: &str = "node.up";
@@ -115,7 +116,12 @@ pub fn expand_type(raw: &str) -> Vec<String> {
         "drained" => vec![QUEUE_DRAINED.to_string()],
         "completed" => vec![TASK_COMPLETED.to_string()],
         "failed" => vec![TASK_FAILED.to_string()],
-        "done" => vec![TASK_COMPLETED.to_string(), TASK_FAILED.to_string()],
+        "cancelled" => vec![TASK_CANCELLED.to_string()],
+        "done" => vec![
+            TASK_COMPLETED.to_string(),
+            TASK_FAILED.to_string(),
+            TASK_CANCELLED.to_string(),
+        ],
         "draining" => vec![NODE_DRAINING.to_string()],
         other => vec![other.to_string()],
     };

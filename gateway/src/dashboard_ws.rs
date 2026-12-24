@@ -101,9 +101,16 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
 /// fixed disabled shape that leaks nothing.
 pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
     if allowed {
-        json!({"enabled": true, "max_lines": state.live.max_lines(), "slots": state.live.snapshot()})
+        let (upcoming, interrupted) = state.queue_store.snapshot_json();
+        json!({
+            "enabled": true,
+            "max_lines": state.live.max_lines(),
+            "slots": state.live.snapshot(),
+            "upcoming": upcoming,
+            "interrupted": interrupted,
+        })
     } else {
-        json!({"enabled": false, "slots": []})
+        json!({"enabled": false, "slots": [], "upcoming": [], "interrupted": []})
     }
 }
 
@@ -200,6 +207,7 @@ async fn serve(
         has_token,
     );
     let mut live_rx = state.live.subscribe();
+    let mut queue_rx = state.queue_store.subscribe();
     let mut live_dirty = false;
     let mut last = snapshot(&state, live_payload(&state, live_allowed)).await;
     if socket
@@ -258,6 +266,13 @@ async fn serve(
             // The throttled tick below pushes it at most every LIVE_THROTTLE.
             live = live_rx.recv(), if live_allowed => {
                 if live.is_ok() {
+                    live_dirty = true;
+                }
+            }
+            // A queued prompt arrived, started, cancelled, or was dismissed
+            // (issues #45, #46): mark the live view dirty so Upcoming updates.
+            q_ev = queue_rx.recv(), if live_allowed => {
+                if q_ev.is_ok() {
                     live_dirty = true;
                 }
             }

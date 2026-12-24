@@ -18,7 +18,8 @@ use crate::config::{Config, SlotConfig};
 use crate::controller::Controller;
 use crate::events::{
     expand_type, snapshot_event, type_matches, types_match, EventBus, EventFields, EventFilter,
-    EVENT_CAP, NODE_DOWN, NODE_UP, SLOT_OPEN, SLOT_READY, TASK_COMPLETED, TASK_FAILED,
+    EVENT_CAP, NODE_DOWN, NODE_UP, SLOT_OPEN, SLOT_READY, TASK_CANCELLED, TASK_COMPLETED,
+    TASK_FAILED,
 };
 use crate::events_http::{wait_replay_or_live, wait_response};
 use crate::node;
@@ -178,6 +179,7 @@ fn expand_type_maps_aliases() {
     assert_eq!(expand_type("drained"), vec!["queue.drained"]);
     assert_eq!(expand_type("completed"), vec![TASK_COMPLETED]);
     assert_eq!(expand_type("failed"), vec![TASK_FAILED]);
+    assert_eq!(expand_type("cancelled"), vec![TASK_CANCELLED]);
     assert_eq!(expand_type("draining"), vec!["node.draining"]);
     assert_eq!(expand_type("  ready  "), vec![SLOT_READY]);
     // Unknown types (including wildcards) pass through untouched.
@@ -186,11 +188,12 @@ fn expand_type_maps_aliases() {
 }
 
 #[test]
-fn expand_type_done_fans_out_to_both_outcomes() {
+fn expand_type_done_fans_out_to_all_terminal_outcomes() {
     let got = expand_type("done");
-    assert_eq!(got.len(), 2);
+    assert_eq!(got.len(), 3);
     assert!(got.contains(&TASK_COMPLETED.to_string()));
     assert!(got.contains(&TASK_FAILED.to_string()));
+    assert!(got.contains(&TASK_CANCELLED.to_string()));
 }
 
 #[test]

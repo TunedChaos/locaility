@@ -55,6 +55,7 @@ llm-use load MODEL               # load now, waits for an idle slot
 llm-use unload MODEL             # unload once the slot is idle
 llm-use top                      # live slot and queue view
 llm-use wait                     # block until a slot, queue, task, or node event
+llm-use cancel REQUEST_ID [--reason R]  # cancel a queued prompt before dispatch (non-retryable 410)
 llm-use release TASK             # end one task's slot hold
 llm-use run -- <cmd>             # heavy job wrapper: unloads models, captures logs
 llm-use run --errors-only -- <cmd>   # print just the sliced failure tail
@@ -131,7 +132,8 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /health` | Status, version, slots, queued, running, idle timeout, nodes. |
 | `GET /dashboard`, `/dashboard/ws` | Self-contained live page and WebSocket snapshot. |
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
-| `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views. |
+| `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
+| `POST /admin/queue/{request_id}/cancel`, `/dismiss` | Cancel a queued prompt (`410` to client, `409` if already running) or dismiss a crash-recovered interrupted entry. |
 | `POST /admin/load`, `/admin/unload`, `/admin/reload` | Slot control and config reload. |
 | `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
 | `GET /admin/usage`, `POST /admin/usage/skip` | Usage report (including transparent ROI breakdown: first-pass vs retry churn vs escalations) and skip records. |

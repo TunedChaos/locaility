@@ -32,20 +32,20 @@ Every event is a JSON object:
 
 Concrete types: `slot.open`, `slot.idle`, `slot.ready`, `slot.loading`,
 `slot.error`, `queue.enqueued`, `queue.drained`, `task.started`,
-`task.completed`, `task.failed`, `task.hold.released`, `node.ready`,
-`node.up`, `node.down`, `node.draining`, `node.discovered`,
+`task.completed`, `task.failed`, `task.cancelled`, `task.hold.released`,
+`node.ready`, `node.up`, `node.down`, `node.draining`, `node.discovered`,
 `energy.ups_on_battery`, `energy.ups_on_line`, `gateway.ready`,
 `gateway.reloaded`, `gateway.stopping`.
 
 Short aliases expand server-side, so `--for done` and `--for
-task.completed,task.failed` are equivalent:
+task.completed,task.failed,task.cancelled` are equivalent:
 
 | Alias | Expands to |
 |---|---|
 | `open` / `idle` / `ready` / `loading` / `error` | `slot.open` / `slot.idle` / `slot.ready` / `slot.loading` / `slot.error` |
 | `drained` | `queue.drained` |
-| `completed` / `failed` | `task.completed` / `task.failed` |
-| `done` | `task.completed` and `task.failed` |
+| `completed` / `failed` / `cancelled` | `task.completed` / `task.failed` / `task.cancelled` |
+| `done` | `task.completed`, `task.failed`, and `task.cancelled` |
 | `draining` | `node.draining` |
 
 Filters also accept trailing-`*` prefix wildcards: `slot.*`, `task.*`,
@@ -133,7 +133,8 @@ the round finishes, without registering a webhook: send the
 loopback hosts only). The callback host must be loopback or listed in
 `gateway.webhook_allowed_hosts`; a rejected callback is skipped (the host is
 logged, never the URL). `llm-ask --notify-url` sets this header for you; the
-gateway posts `task.completed` or `task.failed` per chain step.
+gateway posts `task.completed`, `task.failed`, or `task.cancelled` (with
+`status: "cancelled"` and `do_not_resubmit: true`) per chain step.
 
 ### Worker to coordinator
 
@@ -185,9 +186,10 @@ llm-ask qwen4 --notify-url http://192.0.2.10:8080/hooks/run "summarize this"
 llm-ask qwen4 --on-done 'echo "done: $LOCAILITY_TASK_STATUS"' "summarize this"
 ```
 
-`--on-done` runs after the last step with `LOCAILITY_TASK_STATUS` (`ok` or
-`error`), `LOCAILITY_MODEL`, and `LOCAILITY_TASK_ID` set. It is best-effort
-and never changes the exit code.
+`--on-done` runs after the last step with `LOCAILITY_TASK_STATUS` (`ok`,
+`cancelled`, or `error`), `LOCAILITY_MODEL`, and `LOCAILITY_TASK_ID` set. It is
+best-effort and never changes the exit code (`llm-ask` exits `6` without
+retrying when a queued prompt is cancelled by the user).
 
 ### MCP: locaility_wait
 

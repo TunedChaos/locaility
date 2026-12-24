@@ -49,6 +49,15 @@ The Live grid has one column per running slot: the prompt (a preview showing the
 
 Each live slot carries the node that owns it (a `node` field; a slot without one reads as `local`), and every column shows a small badge with that node. When more than one node has feeds, a filter bar appears above the grid with an All tab and one tab per node ("local" first, then alphabetical), each with a feed count. Selecting a node shows only its columns in a flat grid; the All view groups columns into per-node sections. The choice lives in memory only, and a selected node that disappears falls back to All. Column DOM nodes are never rebuilt on refresh, so streaming output and scroll position survive. The Nodes card gets a "Live feed" jump link on the host strip and every worker row: clicking it selects that node, expands the Live card when it is collapsed, and scrolls it into view.
 
+### Upcoming queued prompts, cancel, and crash recovery
+
+Below the active columns, the Live card includes an **Upcoming** panel backed by the gateway's crash-durable `QueueStore` (`<state-dir>/queue.db` SQLite WAL with `0600` permissions by default, optional Valkey backend, or memory-only via `queue_store.persist_queued_prompts: false`):
+
+- **Auto-collapse and selection stability**: when nothing is queued or interrupted, the panel collapses to a compact `Upcoming (0 queued)` bar. When prompts enter the queue it auto-opens (unless manually collapsed), presenting an ordered selector (`#pos | model | wait | agent/task | snippet`), `Prev`/`Next` navigation, and a `Show full prompt` toggle. Selection pins by `request_id` so queue shifts never jump the viewer to another prompt.
+- **Inline-confirmed Cancel (queued only)**: clicking **Cancel queued prompt** reveals an inline **Confirm cancel** / **Keep** bar (no browser `confirm()` dialog) that calls `POST /admin/queue/{request_id}/cancel`. The waiting client immediately receives HTTP `410 Gone` (`prompt_cancelled_by_user`, `X-LOCAILITY-Do-Not-Retry: true`, `do_not_resubmit: true`) so agents do not retry or escalate to cloud. Once a prompt starts executing, cancellation is refused with `409 Conflict` (`prompt_already_running`).
+- **Crash-recovered Interrupted prompts**: if the gateway restarts after an abrupt crash while prompts were queued or running, those rows are marked `interrupted` (never auto-replayed) and appear in an **Interrupted (crash recovered)** list with **Copy prompt** and **Dismiss** (`POST /admin/queue/{request_id}/dismiss`) actions.
+- **Privacy and gating**: `upcoming` and `interrupted` obey the exact same live-content rules as active feeds (`dashboard.live_content` + loopback/admin token), and prompts pass through `secret_guard` before persistence so raw secrets never touch `queue.db` or Valkey.
+
 When an admin token is configured (gateway.admin_token_env, default LOCAILITY_ADMIN_TOKEN), the browser sends the saved token as its first message, a JSON object with a token field, within 5 seconds. A request that already carries a valid Authorization: Bearer header is accepted directly. The token is never put in the URL. The gateway binds to loopback by default, the same as the rest of the dashboard.
 
 ## History graphs
@@ -122,7 +131,8 @@ Rules to keep tokens safe:
 
 ## End-to-end Playwright testing
 
-`tests/dashboard_playwright.mjs` (and `tests/dashboard_playwright_multinode.mjs`)
+`tests/dashboard_playwright.mjs` (plus `tests/dashboard_playwright_upcoming.mjs`
+and `tests/dashboard_playwright_multinode.mjs`)
 run headless Chromium against isolated temporary gateway instances (one open
 with seeded SQLite monitor and energy rows, one admin-token protected) and
 verify every interactive control on `/dashboard`:

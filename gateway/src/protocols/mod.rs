@@ -99,6 +99,7 @@ pub(crate) struct ReplyTranslator {
     pub buffered: fn(&Value, &str) -> Value,
     pub streaming: Box<dyn ChunkTranslator>,
     pub error_response: fn(StatusCode, &str) -> Response,
+    pub cancel_response: Option<fn(&GatewayError) -> Response>,
 }
 
 /// Extract a human-readable error message from a non-2xx upstream body.
@@ -153,17 +154,50 @@ pub(crate) async fn run_translated_chat(
     };
     let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
     let task_req = proxy::extract_task_request(headers);
+    let request_id = proxy::new_request_id();
+    let callback_url = proxy::extract_callback_url_validated(state, headers);
+    let queue_guard = proxy::enqueue_queued_prompt(
+        state,
+        &request_id,
+        &model,
+        endpoint,
+        &record,
+        task_req.as_ref(),
+        &chat_body,
+    );
 
-    let (dispatch, _guard, inference_started) =
-        match proxy::acquire_dispatch(state, &model, &mut record, task_req.as_ref()).await {
-            Ok(triple) => triple,
-            Err(resp) => return resp,
-        };
+    let (dispatch, _guard, inference_started) = match proxy::acquire_dispatch_for_request(
+        state,
+        &model,
+        &mut record,
+        task_req.as_ref(),
+        &request_id,
+        callback_url.as_deref(),
+        translator.cancel_response,
+    )
+    .await
+    {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
+    };
     let mut in_flight = proxy::InFlightGuard::new(
         state,
         dispatch.slot_name.clone(),
         record.clone(),
         inference_started,
+    )
+    .with_queue(request_id.clone(), queue_guard);
+    let (free, queued) = proxy::scheduler_counts(&state.scheduler);
+    state.events.emit_fields(
+        crate::events::TASK_STARTED,
+        crate::events::EventFields::new()
+            .slot(Some(dispatch.slot_name.clone()))
+            .node(Some(state.scheduler.slot_node(&dispatch.slot_name)))
+            .model(Some(model.as_str()))
+            .task(record.task_id.clone())
+            .request(Some(request_id.as_str()))
+            .counts(free, queued),
+        serde_json::json!({ "endpoint": endpoint, "stream": stream }),
     );
 
     // A hook runtime may serve the model under a different name; rewrite the
@@ -248,7 +282,7 @@ pub(crate) async fn run_translated_chat(
         if let Some(id) = live_req_id {
             state.live.remove_slot_if(&dispatch.slot_name, Some(id));
         }
-        in_flight.disarm();
+        in_flight.finish_queue_tracking();
         state.scheduler.release(&dispatch.slot_name);
         if let Some(task) = task_id {
             proxy::finalize_task_hold(state, &task, &dispatch.slot_name).await;
@@ -272,14 +306,16 @@ pub(crate) async fn run_translated_chat(
             HeaderValue::from_static("close"),
         );
         let mut source = Box::pin(resp.into_body().into_data_stream());
-        in_flight.disarm();
+        let handed_queue = in_flight.handoff_to_stream();
         let mut finalizer = proxy::StreamFinalizer::new(
             state,
             dispatch.slot_name.clone(),
             record,
             inference_started,
             live_req_id,
-        );
+        )
+        .with_task_events(request_id.clone(), callback_url)
+        .with_queue_guard(handed_queue);
         // Live view (issue #17): tap the backend SSE payloads (pre-translation,
         // so the deltas are plain OpenAI chunks) as they are consumed.
         let live = proxy::live_enabled(state).then(|| state.live.clone());
@@ -446,10 +482,20 @@ pub(crate) async fn run_translated_chat(
     proxy::take_usage(&openai_json, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
     let task_id = record.task_id.clone();
+    let node = state.scheduler.slot_node(&dispatch.slot_name);
+    proxy::emit_task_outcome(
+        &state.events,
+        &state.scheduler,
+        &record,
+        Some(&node),
+        &request_id,
+        callback_url.as_deref(),
+        record.status.is_some_and(|s| s >= 400),
+    );
     state.usage.append_record(record).await;
     // Live view (issue #17): finalize before releasing the slot.
     proxy::finish_live_request(state, &dispatch, &payload, live_req_id);
-    in_flight.disarm();
+    in_flight.finish_queue_tracking();
     state.scheduler.release(&dispatch.slot_name);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {

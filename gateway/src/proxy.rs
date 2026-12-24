@@ -94,42 +94,40 @@ pub async fn proxy(
     // Issue #34: every proxied request gets a unique request id and an
     // optional one-shot callback URL for task-outcome notifications.
     let request_id = new_request_id();
-    // Issue #53: validate the callback URL against the webhook allowlist at
-    // extraction time (plaintext callbacks stay loopback-only). Rejections
-    // log the host only, never the full URL, and skip dispatch.
-    let callback_url = match extract_callback_url(&headers) {
-        None => None,
-        Some(url) => {
-            let allowed = state
-                .config
-                .read()
-                .map(|c| c.gateway.webhook_allowed_hosts.clone())
-                .unwrap_or_default();
-            if crate::http_security::validate_webhook_target_url(&url, false, &allowed).is_ok() {
-                Some(url)
-            } else {
-                match crate::http_security::url_host(&url) {
-                    Some(host) => eprintln!(
-                        "locaility: callback to host '{host}' not allowed; add it to gateway.webhook_allowed_hosts"
-                    ),
-                    None => eprintln!("locaility: ignoring malformed callback URL header"),
-                }
-                None
-            }
-        }
-    };
+    let callback_url = extract_callback_url_validated(&state, &headers);
+    // Issue #45: persist sanitized, resolved prompt before acquiring a slot;
+    // RAII guard deletes the row on completion, error, disconnect, or cancel.
+    let queue_guard = enqueue_queued_prompt(
+        &state,
+        &request_id,
+        &model,
+        &path,
+        &record,
+        task_req.as_ref(),
+        &body_json,
+    );
 
-    let (dispatch, _guard, inference_started) =
-        match acquire_dispatch(&state, &model, &mut record, task_req.as_ref()).await {
-            Ok(triple) => triple,
-            Err(resp) => return resp,
-        };
+    let (dispatch, _guard, inference_started) = match acquire_dispatch_for_request(
+        &state,
+        &model,
+        &mut record,
+        task_req.as_ref(),
+        &request_id,
+        callback_url.as_deref(),
+        None,
+    )
+    .await
+    {
+        Ok(triple) => triple,
+        Err(resp) => return resp,
+    };
     let mut in_flight = InFlightGuard::new(
         &state,
         dispatch.slot_name.clone(),
         record.clone(),
         inference_started,
-    );
+    )
+    .with_queue(request_id.clone(), queue_guard);
 
     // Task lifecycle (issue #34): the slot is held and execution begins.
     let (free, queued) = scheduler_counts(&state.scheduler);
@@ -220,7 +218,7 @@ pub async fn proxy(
         // dropped, because the handler returns before the body is consumed.
         let _ = resp_headers.insert(CONNECTION, HeaderValue::from_static("close"));
         let mut source = Box::pin(resp.into_body().into_data_stream());
-        in_flight.disarm();
+        let handed_queue = in_flight.handoff_to_stream();
         let mut finalizer = StreamFinalizer::new(
             &state,
             dispatch.slot_name.clone(),
@@ -228,7 +226,8 @@ pub async fn proxy(
             inference_started,
             live_req_id,
         )
-        .with_task_events(request_id.clone(), callback_url);
+        .with_task_events(request_id.clone(), callback_url)
+        .with_queue_guard(handed_queue);
         // Live view (issue #17): tap the same lines the usage scanner reads.
         let live = live_enabled(&state).then(|| state.live.clone());
         let mut live_tokens = 0u64;
@@ -384,7 +383,7 @@ pub async fn proxy(
     // Live view (issue #17): finalize before releasing the slot so the next
     // queued turn cannot race with this request's completion.
     finish_live_request(&state, &dispatch, &payload, live_req_id);
-    in_flight.disarm();
+    in_flight.finish_queue_tracking();
     state.scheduler.release(&dispatch.slot_name);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
@@ -404,14 +403,15 @@ mod helpers;
 mod stream_util;
 
 pub(crate) use helpers::{
-    acquire_dispatch, acquire_dispatch_excluding, apply_secret_guard, backend_unreachable,
-    build_locaility_headers, extract_task_request, finalize_task_hold, finish_live_request,
-    init_usage_record, json_truthy, live_enabled, parse_json_body, post_backend_raw,
-    resolve_model_and_rewrite, rewrite_api_model, stamp_record, start_live_tracking,
+    acquire_dispatch_excluding, acquire_dispatch_for_request, apply_secret_guard,
+    backend_unreachable, build_locaility_headers, emit_task_outcome, enqueue_queued_prompt,
+    extract_callback_url_validated, extract_task_request, finalize_task_hold, finish_live_request,
+    init_usage_record, json_truthy, live_enabled, new_request_id, parse_json_body,
+    post_backend_raw, resolve_model_and_rewrite, rewrite_api_model, scheduler_counts, stamp_record,
+    start_live_tracking,
 };
 #[cfg(test)]
 use helpers::{backend_url, extract_agent, extract_task};
-use helpers::{emit_task_outcome, extract_callback_url, new_request_id, scheduler_counts};
 use stream_util::scan_usage_line;
 pub(crate) use stream_util::{
     absorb_usage, chunk_has_content, take_usage, InFlightGuard, StreamFinalizer,

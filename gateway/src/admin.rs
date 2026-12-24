@@ -283,9 +283,16 @@ pub async fn live(
             &json!({"error": {"message": "live content is disabled or the caller is not allowed to see it", "type": "gateway", "code": "live_forbidden"}}),
         );
     }
+    let (upcoming, interrupted) = state.queue_store.snapshot_json();
     json_response(
         StatusCode::OK,
-        &json!({"enabled": enabled, "max_lines": state.live.max_lines(), "slots": state.live.snapshot()}),
+        &json!({
+            "enabled": enabled,
+            "max_lines": state.live.max_lines(),
+            "slots": state.live.snapshot(),
+            "upcoming": upcoming,
+            "interrupted": interrupted,
+        }),
     )
 }
 

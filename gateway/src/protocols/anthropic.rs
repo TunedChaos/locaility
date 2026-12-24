@@ -50,9 +50,41 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
             buffered: translate_response,
             streaming: Box::new(AnthropicTranslator::new(&requested_model)),
             error_response: anthropic_error_response,
+            cancel_response: Some(anthropic_cancelled_response),
         },
     )
     .await
+}
+
+/// Anthropic-style non-retryable 410 Gone response when a queued prompt is
+/// cancelled by the user (issue #46).
+pub(crate) fn anthropic_cancelled_response(err: &crate::error::GatewayError) -> Response {
+    let reason = err.cancel_reason.as_deref().unwrap_or("user_cancelled");
+    let body = json!({
+        "type": "error",
+        "error": {
+            "type": "cancelled_error",
+            "code": err.code,
+            "retryable": false,
+            "do_not_resubmit": true,
+            "cancel_reason": reason,
+            "message": err.message,
+        }
+    });
+    let mut resp = crate::error::json_response(StatusCode::GONE, &body);
+    let headers = resp.headers_mut();
+    let _ = headers.insert(
+        "X-LOCAILITY-Cancelled",
+        axum::http::HeaderValue::from_static("true"),
+    );
+    let _ = headers.insert(
+        "X-LOCAILITY-Do-Not-Retry",
+        axum::http::HeaderValue::from_static("true"),
+    );
+    if let Ok(val) = axum::http::HeaderValue::from_str(reason) {
+        let _ = headers.insert("X-LOCAILITY-Cancel-Reason", val);
+    }
+    resp
 }
 
 /// Anthropic-style error JSON: {"type":"error","error":{"type":...,"message":...}}.

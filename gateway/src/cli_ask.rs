@@ -197,6 +197,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     let mut last_reasoning = String::new();
     // Last resolved model of the invocation, for the --on-done hook (issue #34).
     let mut last_model = String::new();
+    let mut was_cancelled = false;
     // Issue #16: one task id for the whole invocation so a chain keeps the
     // same slot claim across its steps; the gateway releases it when the
     // declared steps are done (or the fix-round cap is reached).
@@ -293,13 +294,22 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             let t0 = Instant::now();
             let url = format!("{endpoint}/v1/chat/completions");
-            let (status, res) = match http_client::post_json(&url, &hdrs, &body, TIMEOUT_S).await {
-                Ok(pair) => pair,
-                Err(e) => {
-                    eprintln!("llm-ask: server not reachable: {e}");
-                    break 'run 4;
-                }
-            };
+            let (status, res, resp_hdrs) =
+                match http_client::post_json_with_headers(&url, &hdrs, &body, TIMEOUT_S).await {
+                    Ok(triple) => triple,
+                    Err(e) => {
+                        eprintln!("llm-ask: server not reachable: {e}");
+                        break 'run 4;
+                    }
+                };
+            if let Some(reason) = http_client::cancelled_prompt_reason(status, &resp_hdrs, &res) {
+                was_cancelled = true;
+                eprintln!(
+                    "llm-ask: queued prompt cancelled by user (reason: {reason}). {}",
+                    crate::error::CANCELLED_PROMPT_MESSAGE
+                );
+                break 'run 6;
+            }
             if status >= 400 || res.get("error").is_some_and(|v| !v.is_null()) {
                 eprintln!("llm-ask: HTTP {status}: {res}");
                 break 'run 4;
@@ -400,7 +410,14 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     // Issue #34: local completion hook, best-effort and never affecting the
     // exit code.
     if let Some(hook) = opts.on_done.as_deref() {
-        run_on_done(hook, code, &last_model, &task_id);
+        let status_label = if code == 0 {
+            "ok"
+        } else if was_cancelled {
+            "cancelled"
+        } else {
+            "error"
+        };
+        run_on_done(hook, status_label, &last_model, &task_id);
     }
     code
 }
@@ -408,7 +425,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
 /// Run the --on-done shell command after the invocation finishes (issue
 /// #34): `sh -c` on Unix, `cmd /C` on Windows, with the task status, model,
 /// and task id in the environment. A hook failure is logged, never fatal.
-fn run_on_done(hook: &str, code: i32, model: &str, task_id: &str) {
+fn run_on_done(hook: &str, status_label: &str, model: &str, task_id: &str) {
     #[cfg(unix)]
     let mut c = {
         let mut cmd = std::process::Command::new("sh");
@@ -422,12 +439,9 @@ fn run_on_done(hook: &str, code: i32, model: &str, task_id: &str) {
         cmd.arg("/C").raw_arg(format!("\"{hook}\""));
         cmd
     };
-    c.env(
-        "LOCAILITY_TASK_STATUS",
-        if code == 0 { "ok" } else { "error" },
-    )
-    .env("LOCAILITY_MODEL", model)
-    .env("LOCAILITY_TASK_ID", task_id);
+    c.env("LOCAILITY_TASK_STATUS", status_label)
+        .env("LOCAILITY_MODEL", model)
+        .env("LOCAILITY_TASK_ID", task_id);
     match c.spawn() {
         Ok(mut child) => {
             if let Ok(st) = child.wait() {
@@ -534,7 +548,14 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     }
     let t0 = Instant::now();
     let url = format!("{endpoint}/v1/chat/completions");
-    let (status, res) = http_client::post_json(&url, &hdrs, &body, TIMEOUT_S).await?;
+    let (status, res, resp_hdrs) =
+        http_client::post_json_with_headers(&url, &hdrs, &body, TIMEOUT_S).await?;
+    if let Some(reason) = http_client::cancelled_prompt_reason(status, &resp_hdrs, &res) {
+        return Err(format!(
+            "prompt_cancelled_by_user (reason: {reason}): {}",
+            crate::error::CANCELLED_PROMPT_MESSAGE
+        ));
+    }
     if status >= 400 || res.get("error").is_some_and(|v| !v.is_null()) {
         return Err(format!("HTTP {status}: {res}"));
     }

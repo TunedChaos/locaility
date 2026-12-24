@@ -62,10 +62,12 @@ function renderLive(live) {
     liveNote(grid, live && live.__error === 403
       ? "Live content disabled or restricted."
       : "Live view unavailable.");
+    if (typeof renderLiveUpcoming === "function") renderLiveUpcoming(live);
     return;
   }
   if (live.enabled === false) {
     liveNote(grid, "Live content disabled or restricted.");
+    if (typeof renderLiveUpcoming === "function") renderLiveUpcoming(live);
     return;
   }
   // Issue #50: keep the latest valid payload so filter changes and "Live feed"
@@ -94,6 +96,7 @@ function renderLive(live) {
     if (!seen.has(name)) { entry.col.remove(); liveCols.delete(name); }
   }
   layoutLive(byNode);
+  if (typeof renderLiveUpcoming === "function") renderLiveUpcoming(live);
 }
 
 // Issue #50: the node filter tabs above the live grid, "All" plus every known
