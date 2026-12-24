@@ -112,6 +112,8 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 | Gross cloud-equivalent upper bound | $0.1614 | N/A |
 | Retry churn cost excluded from savings | $0.0000 | N/A |
 
-### Notes on Retry Churn Under Tighter Token Budgets or Harder Models
+### Notes on Retry Churn Under Tighter Token Budgets or Smaller Models
 
-In an earlier calibration run where `debug-cache-ttl` hit the 2,400-token reasoning ceiling on round 1 before emitting the closing code block, the deterministic `rustc` verifier caught the truncated output and triggered a second local round (`550` retry input tokens, `1,016` retry output tokens), which passed cleanly on round 2 (`19.95 s` total, zero cloud escalation). Under LocAIlity's separated ROI accounting, those `1,566` retry tokens are isolated as `retry` overhead (`est_retry_churn_usd`) rather than added to the gross cloud-equivalent savings figure, keeping reported savings honest even when smaller local models need 2 to 5 fix rounds.
+For a full side-by-side `v0.9.x` multi-tier measurement comparing a large-tier 35B-A3B MoE model on a local 24 GiB GPU (`12 / 12` passed in `56.71 s`, `1` retry round, `12.3%` retry ratio, `$0.0131` excluded retry churn) against a small-tier 0.6B dense model routed over LAN to an 8 GiB worker GPU (`3 / 12` passed, `38` retry rounds, `84.2%` retry ratio, `$0.9846` excluded retry churn), see [`docs/benchmarks/results-v0.9.md`](benchmarks/results-v0.9.md).
+
+In an earlier calibration run where `debug-cache-ttl` hit the 2,400-token reasoning ceiling on round 1 before emitting the closing code block, the deterministic `rustc` verifier caught the truncated output and triggered a second local round (`550` retry input tokens, `1,016` retry output tokens), which passed cleanly on round 2 (`19.95 s` total, zero cloud escalation). Under LocAIlity's separated ROI accounting, retry tokens are always isolated as `retry` overhead (`est_retry_churn_usd`) rather than added to the gross cloud-equivalent savings figure, keeping reported savings honest even when smaller local models need 2 to 5 fix rounds.

@@ -95,7 +95,7 @@ LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
 | Track | Covers | License |
 |---|---|---|
 | Code | `gateway/` (except `gateway/README.md`), `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE) |
-| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE-APACHE) |
+| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/flyingmongoose/locaility/blob/main/LICENSE-APACHE) |
 
 GitHub Wiki pages live in [docs/wiki](https://github.com/flyingmongoose/locaility/tree/main/docs/wiki)
 under Apache-2.0 and auto-sync to the Wiki on pushes to `main`. Edit them there, not in the Wiki UI.
@@ -145,11 +145,18 @@ full policy. The short version:
   when it covers the behavior.
 - Wiki edits are verified with `./scripts/sync-wiki.sh --dry-run`.
 
-Run the full verification checks before opening a pull request:
+Run the full release preflight (or individual verification checks) before opening a pull request; see [STABILITY.md](https://github.com/flyingmongoose/locaility/blob/main/STABILITY.md) for the `1.x` compatibility contract and [docs/release-checklist.md](https://github.com/flyingmongoose/locaility/blob/main/docs/release-checklist.md) for the full release checklist:
+
+```sh
+./scripts/release-preflight.sh --base origin/main
+```
+
+Or run each gate individually:
 
 ```sh
 cargo fmt --manifest-path gateway/Cargo.toml --check
 cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
+cargo-deny --manifest-path gateway/Cargo.toml --locked check advisories licenses sources
 cargo test --manifest-path gateway/Cargo.toml --locked
 ./scripts/check-interface-freeze.sh
 ./scripts/check-docs-sync.sh

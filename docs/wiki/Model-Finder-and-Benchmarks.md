@@ -121,9 +121,20 @@ Replace an installed model for a role only after a challenger wins a benchmark f
 
 A model review benchmarks one challenger at a time and keeps it only if it wins. Never remove a model without that review.
 
+## Measured local performance (`v0.9.x`, 12 deterministic tasks)
+
+Real-hardware runs of `scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` on a two-node Linux setup demonstrate why tier routing and separated retry accounting matter (full tables in [`docs/benchmarks/results-v0.9.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/benchmarks/results-v0.9.md)):
+
+| Local Tier | Pass Rate | First-Pass | Retry Ratio | Wall Time | Gross Cloud-Equiv | Excluded Retry Churn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Large (35B-A3B MoE, local 24 GiB GPU) | 12 / 12 (100%) | 11 / 12 (91.7%) | 12.3% (1 retry) | 56.71 s | `$0.1479` | `$0.0131` |
+| Small (0.6B dense, LAN 8 GiB worker GPU) | 3 / 12 (25%) | 1 / 12 (8.3%) | 84.2% (38 retries) | 428.20 s | `$0.2661` | `$0.9846` |
+
 ## Canonical files
 
 - [`docs/model-finder.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/model-finder.md): full finder spec, TODO list, and known gaps.
+- [`docs/benchmarks/results-v0.9.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/benchmarks/results-v0.9.md): anonymized real-hardware multi-tier A/B benchmark results.
+- [`docs/benchmark-ab.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/benchmark-ab.md): A/B benchmark methodology and separated ROI accounting.
 - [`rules/capabilities.json`](https://github.com/flyingmongoose/locaility/blob/main/rules/capabilities.json): capability catalog and tool install recipes.
 - [`rules/bench_suites.json`](https://github.com/flyingmongoose/locaility/blob/main/rules/bench_suites.json): bench suite definitions.
 - [`docs/rules-guide.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md): routing steps, heavy jobs, enforcement hooks.
