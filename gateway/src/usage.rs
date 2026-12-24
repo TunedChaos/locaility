@@ -31,11 +31,12 @@ CREATE TABLE IF NOT EXISTS usage (
   stream INTEGER NOT NULL DEFAULT 0,
   reason TEXT,
   ttft_ms INTEGER, rounds INTEGER, task_id TEXT, clean_first_pass INTEGER,
-  cached_prompt_tokens INTEGER
+  cached_prompt_tokens INTEGER, is_retry INTEGER
 );
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 CREATE INDEX IF NOT EXISTS usage_model ON usage (model, ts);
 CREATE INDEX IF NOT EXISTS usage_agent ON usage (agent, ts);
+CREATE INDEX IF NOT EXISTS usage_task ON usage (task_id);
 ";
 
 /// Cloud-side usage metering per task (issue #18). CREATE TABLE IF NOT EXISTS
@@ -52,7 +53,8 @@ CREATE TABLE IF NOT EXISTS cloud_usage (
   tokens_in INTEGER NOT NULL DEFAULT 0,
   tokens_out INTEGER NOT NULL DEFAULT 0,
   cached_tokens INTEGER NOT NULL DEFAULT 0,
-  reason TEXT
+  reason TEXT,
+  escalation INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS cloud_usage_ts ON cloud_usage (ts);
 CREATE INDEX IF NOT EXISTS cloud_usage_task ON cloud_usage (task_id);
@@ -93,10 +95,10 @@ pub(crate) fn schema() -> String {
     format!("{SCHEMA_BASE}{CLOUD_USAGE_DDL}{TASK_TABLE_DDL}")
 }
 
-const COLUMNS: &str = "ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, queue_ms, latency_ms, stream, reason, ttft_ms, rounds, task_id, clean_first_pass, cached_prompt_tokens";
+const COLUMNS: &str = "ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, queue_ms, latency_ms, stream, reason, ttft_ms, rounds, task_id, clean_first_pass, cached_prompt_tokens, is_retry";
 
 const CLOUD_COLUMNS: &str =
-    "ts, agent, task_id, model, tag, tokens_in, tokens_out, cached_tokens, reason";
+    "ts, agent, task_id, model, tag, tokens_in, tokens_out, cached_tokens, reason, escalation";
 
 /// group_by name -> SQL key expression (mirrors usage_db.GROUPS).
 fn group_expr(group_by: &str) -> &'static str {
@@ -135,6 +137,9 @@ pub struct UsageRecord {
     /// OpenAI `prompt_tokens_details.cached_tokens`, `cached_tokens`, or
     /// llama.cpp `timings.cache_n`. NULL when the backend does not report it.
     pub cached_prompt_tokens: Option<i64>,
+    /// 1 when this local generation is a fix-loop retry (rounds > 1), 0 for
+    /// first-pass local work, NULL on older rows (derived from `rounds > 1`).
+    pub is_retry: Option<i64>,
 }
 
 impl Default for UsageRecord {
@@ -160,6 +165,7 @@ impl Default for UsageRecord {
             task_id: None,
             clean_first_pass: None,
             cached_prompt_tokens: None,
+            is_retry: None,
         }
     }
 }
@@ -178,6 +184,9 @@ pub struct CloudUsageRecord {
     pub tokens_out: i64,
     pub cached_tokens: i64,
     pub reason: Option<String>,
+    /// True when this cloud call escalated a task that already ran locally or
+    /// was explicitly tagged as an escalation (issue #56).
+    pub escalation: bool,
 }
 
 /// SQLite-backed usage log. Cheap to clone (an Arc inside).
@@ -372,10 +381,19 @@ impl UsageDb {
                 task_id: row.get(17)?,
                 clean_first_pass: row.get(18)?,
                 cached_prompt_tokens: row.get(19)?,
+                is_retry: row.get(20)?,
             })
         })
         .map(|rows| rows.filter_map(Result::ok).collect())
         .unwrap_or_default()
+    }
+
+    /// Aggregate cloud usage and escalation totals since `since_epoch` (UTC)
+    /// for CLI usage reporting (`llm-ask usage`, issue #56).
+    pub(crate) fn cloud_totals_since(&self, since_epoch: Option<i64>) -> CloudTotals {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let since = since_epoch.map(clock::epoch_to_utc_iso);
+        roi::query_cloud_totals(&conn, since.as_deref())
     }
 }
 
@@ -390,7 +408,7 @@ fn insert_record(conn: &Connection, record: &UsageRecord) -> bool {
         Some(a) if !a.is_empty() => a.to_string(),
         _ => "unknown".to_string(),
     };
-    let placeholders = vec!["?"; 20].join(", ");
+    let placeholders = vec!["?"; 21].join(", ");
     let sql = format!("INSERT INTO usage ({}) VALUES ({})", COLUMNS, placeholders);
     conn.execute(
         &sql,
@@ -415,6 +433,7 @@ fn insert_record(conn: &Connection, record: &UsageRecord) -> bool {
             record.task_id.as_deref(),
             record.clean_first_pass,
             record.cached_prompt_tokens,
+            record.is_retry,
         ],
     )
     .is_ok()
@@ -427,7 +446,12 @@ fn insert_cloud_record(conn: &Connection, record: &CloudUsageRecord) -> bool {
         Some(a) if !a.is_empty() => a.to_string(),
         _ => "unknown".to_string(),
     };
-    let placeholders = ["?"; 9].join(", ");
+    let is_escalation = record.escalation
+        || record
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.to_ascii_lowercase().contains("escalat"));
+    let placeholders = ["?"; 10].join(", ");
     let sql = format!(
         "INSERT INTO cloud_usage ({}) VALUES ({})",
         CLOUD_COLUMNS, placeholders
@@ -444,6 +468,7 @@ fn insert_cloud_record(conn: &Connection, record: &CloudUsageRecord) -> bool {
             record.tokens_out,
             record.cached_tokens,
             record.reason.as_deref(),
+            i64::from(is_escalation),
         ],
     )
     .is_ok()
@@ -494,6 +519,7 @@ pub(crate) fn record_successful_local(conn: &Connection, record: &mut UsageRecor
     let rounds = count_task_rounds(conn, &task_id) + 1;
     record.rounds = Some(rounds);
     record.clean_first_pass = Some(i64::from(rounds == 1));
+    record.is_retry = Some(i64::from(rounds > 1));
     if !insert_record(conn, record) {
         return false;
     }
@@ -581,9 +607,9 @@ fn upsert_effort(conn: &Connection, task_id: &str, rounds: i64) {
 #[path = "usage_roi.rs"]
 mod roi;
 
-pub(crate) use roi::round4;
 use roi::{build_report, empty_report, import_jsonl};
 pub use roi::{price_local_savings, roi_fields, RoiTotals};
+pub(crate) use roi::{query_cloud_totals, round4, CloudTotals};
 
 #[cfg(test)]
 #[path = "usage_tests.rs"]

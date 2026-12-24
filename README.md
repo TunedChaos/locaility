@@ -41,6 +41,7 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 | `bin/llm-find` | Workload-based model finder (Rust): resolves workloads to capabilities, lists fitting Hugging Face candidates, and downloads plus registers models and tools (dry run by default, quiet-hours aware). |
 | `profiles/` | llama.cpp single GPU, vLLM or SGLang multi-GPU, MLX on Apple Silicon, CPU-only, and distributed multi-node (`profiles/distributed.md`). |
 | `docs/dashboard.md` | Live `/dashboard` WebSocket stream, history charts, usage monitor, and admin auth defaults. |
+| `docs/benchmark-ab.md` | Transparent ROI accounting (separating first-pass work from retry churn and cloud escalations) and the reproducible 12-task A/B benchmark (`scripts/bench-ab.sh`). |
 | `docs/distributed.md` | Same-machine multi-GPU isolation, networked `locaility-node` pooling, transport security, load balancing, node health checks and mid-request failover, and hardware test playbook. |
 | `docs/events.md` | Event-driven announcements: `llm-use wait` and `locaility_wait` blocking waits, SSE/WebSocket/Unix socket streams, webhooks, and per-request completion callbacks. |
 | `docs/energy.md` | Energy tracking, CPU watt estimates, and surplus-window scheduling. |

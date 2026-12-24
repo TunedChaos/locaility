@@ -113,6 +113,7 @@ pub fn cmd_cloud(argv: &[String], db: &UsageDb) -> i32 {
     let mut model: Option<String> = None;
     let mut tag: Option<String> = None;
     let mut reason: Option<String> = None;
+    let mut escalation = false;
     let mut i = 0;
     while i < argv.len() {
         let (key, inline) = match argv[i].split_once('=') {
@@ -162,6 +163,9 @@ pub fn cmd_cloud(argv: &[String], db: &UsageDb) -> i32 {
                     reason = Some(v);
                 }
             }
+            "--escalation" => {
+                escalation = true;
+            }
             _ => {}
         }
         i += 1;
@@ -182,6 +186,7 @@ pub fn cmd_cloud(argv: &[String], db: &UsageDb) -> i32 {
         // Cached tokens are a subset of the input tokens; clamp to keep rows honest.
         cached_tokens: cached.min(tokens_in),
         reason,
+        escalation,
     };
     if !db.append_cloud_sync(&rec) {
         eprintln!("llm-ask cloud: could not record cloud usage");
@@ -249,11 +254,23 @@ fn summarize_rows(rows: &[UsageRecord]) -> UsageSummary {
             let ct = r.completion_tokens.unwrap_or(0);
             let latency = r.latency_ms.unwrap_or(0);
             let secs = latency as f64 / 1000.0;
+            let cached = r.cached_prompt_tokens.unwrap_or(0);
             roi.ok += 1;
             roi.prompt += pt;
             roi.completion += ct;
             roi.latency_ms += latency;
-            roi.cached += r.cached_prompt_tokens.unwrap_or(0);
+            roi.cached += cached;
+            if r.rounds.unwrap_or(1) > 1 || r.is_retry.unwrap_or(0) != 0 {
+                roi.retry_requests += 1;
+                roi.retry_prompt += pt;
+                roi.retry_cached += cached;
+                roi.retry_completion += ct;
+            } else {
+                roi.first_pass_requests += 1;
+                roi.first_pass_prompt += pt;
+                roi.first_pass_cached += cached;
+                roi.first_pass_completion += ct;
+            }
             if r.queue_ms.is_some_and(|q| q < 500) {
                 roi.warm += 1;
             }
@@ -353,7 +370,16 @@ pub fn cmd_usage(argv: &[String], db: &UsageDb) -> i32 {
             print_table(&[title, "calls", "prompt", "completion", "seconds"], rows);
         }
     }
-    let window = summarize_rows(&db.raw_rows_since(Some(dcut)));
+    let mut window = summarize_rows(&db.raw_rows_since(Some(dcut)));
+    let cloud = db.cloud_totals_since(Some(dcut));
+    window.roi.cloud_requests = cloud.requests;
+    window.roi.cloud_tokens_in = cloud.tokens_in;
+    window.roi.cloud_tokens_out = cloud.tokens_out;
+    window.roi.cloud_cached = cloud.cached;
+    window.roi.escalation_requests = cloud.escalation_requests;
+    window.roi.escalation_tokens_in = cloud.escalation_tokens_in;
+    window.roi.escalation_tokens_out = cloud.escalation_tokens_out;
+    window.roi.escalation_cached = cloud.escalation_cached;
     let total = window.local + window.nonlocal;
     let share = if total > 0 {
         100.0 * window.local as f64 / total as f64
@@ -372,10 +398,16 @@ pub fn cmd_usage(argv: &[String], db: &UsageDb) -> i32 {
         gw.cloud_output_usd_per_1m,
     );
     println!(
-        "Estimated cloud saved (last {days_eff} days): ${:.4} at {:.1}/{:.1} USD per 1M in/out tokens, local avg {:.1} tok/s, {:.0}% warm-hit",
+        "Estimated gross cloud saved (upper bound, first-pass only, last {days_eff} days): ${:.4} at {:.1}/{:.1} USD per 1M in/out tokens, net est. ${:.4}, cloud spend ${:.4} ({} escalations), retry ratio {:.1}% ({} retries, ${:.4} churn), local avg {:.1} tok/s, {:.0}% warm-hit",
         roi["est_cloud_saved_usd"].as_f64().unwrap_or(0.0),
         gw.cloud_input_usd_per_1m,
         gw.cloud_output_usd_per_1m,
+        roi["est_net_saved_usd"].as_f64().unwrap_or(0.0),
+        roi["est_cloud_spend_usd"].as_f64().unwrap_or(0.0),
+        roi["escalation_requests"].as_i64().unwrap_or(0),
+        roi["retry_pct"].as_f64().unwrap_or(0.0),
+        roi["retry_requests"].as_i64().unwrap_or(0),
+        roi["est_retry_churn_usd"].as_f64().unwrap_or(0.0),
         roi["avg_tok_s"].as_f64().unwrap_or(0.0),
         roi["warm_hit_pct"].as_f64().unwrap_or(0.0),
     );

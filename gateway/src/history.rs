@@ -63,12 +63,17 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         ("task_id", "TEXT"),
         ("clean_first_pass", "INTEGER"),
         ("cached_prompt_tokens", "INTEGER"),
+        ("is_retry", "INTEGER"),
     ] {
         if !has_column(conn, "usage", col) {
             conn.execute(&format!("ALTER TABLE usage ADD COLUMN {col} {ty}"), [])
                 .map_err(|e| format!("migration add usage.{col}: {e}"))?;
         }
     }
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS usage_task ON usage (task_id)",
+        [],
+    );
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS resource_samples (
   ts INTEGER PRIMARY KEY,
@@ -91,10 +96,17 @@ CREATE TABLE IF NOT EXISTS effort_events (
 CREATE INDEX IF NOT EXISTS effort_ts ON effort_events (ts);",
     )
     .map_err(|e| format!("migration tables: {e}"))?;
-    // Cloud-side usage metering (issue #18). CREATE TABLE IF NOT EXISTS keeps
+    // Cloud-side usage metering (issue #18 / #56). CREATE TABLE IF NOT EXISTS keeps
     // this additive and idempotent, like the tables above; no version bump.
     conn.execute_batch(crate::usage::CLOUD_USAGE_DDL)
         .map_err(|e| format!("migration cloud_usage: {e}"))?;
+    if !has_column(conn, "cloud_usage", "escalation") {
+        conn.execute(
+            "ALTER TABLE cloud_usage ADD COLUMN escalation INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("migration add cloud_usage.escalation: {e}"))?;
+    }
     let current: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",
@@ -267,11 +279,15 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
     let mut skip_tok = vec![0i64; n_buckets];
     let mut wait_sum = vec![0i64; n_buckets];
     let mut wait_n = vec![0i64; n_buckets];
-    // Range-level splits for the shared savings calc (issue #18).
-    let (mut local_prompt, mut local_completion, mut local_cached) = (0i64, 0i64, 0i64);
+    // Range-level splits for the shared savings calc (issue #18 / #56):
+    // separate first-pass local work from fix-loop retry churn.
+    let (mut local_prompt, mut local_cached) = (0i64, 0i64);
+    let (mut fp_req, mut fp_prompt, mut fp_completion, mut fp_cached) = (0i64, 0i64, 0i64, 0i64);
+    let (mut retry_req, mut retry_prompt, mut retry_completion, mut retry_cached) =
+        (0i64, 0i64, 0i64, 0i64);
     let mut rows_seen = 0usize;
     if let Ok(mut st) = conn.prepare(
-        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(cached_prompt_tokens, 0), queue_ms FROM usage WHERE ts >= ? ORDER BY ts",
+        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(cached_prompt_tokens, 0), queue_ms, COALESCE(rounds, 1), COALESCE(is_retry, 0) FROM usage WHERE ts >= ? AND (kind = 'skip' OR outcome IS NULL OR outcome = 'ok') ORDER BY ts",
     ) {
         if let Ok(rows) = st.query_map(params![start_iso], |r| {
             Ok((
@@ -281,9 +297,11 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
                 r.get::<_, i64>(3)?,
                 r.get::<_, i64>(4)?,
                 r.get::<_, Option<i64>>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
             ))
         }) {
-            for (ts, kind, prompt, completion, cached, q) in rows.flatten() {
+            for (ts, kind, prompt, completion, cached, q, rounds, is_retry) in rows.flatten() {
                 let Some(i) = ts.and_then(idx) else { continue };
                 rows_seen += 1;
                 if kind == "skip" {
@@ -293,8 +311,18 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
                     local_req[i] += 1;
                     local_tok[i] += prompt + completion;
                     local_prompt += prompt;
-                    local_completion += completion;
                     local_cached += cached;
+                    if rounds > 1 || is_retry != 0 {
+                        retry_req += 1;
+                        retry_prompt += prompt;
+                        retry_completion += completion;
+                        retry_cached += cached;
+                    } else {
+                        fp_req += 1;
+                        fp_prompt += prompt;
+                        fp_completion += completion;
+                        fp_cached += cached;
+                    }
                 }
                 if let Some(q) = q {
                     wait_sum[i] += q;
@@ -400,32 +428,61 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
         .map(|i| start + (i as i64) * bucket)
         .collect();
     let local_total: i64 = local_tok.iter().sum();
-    // Recorded cloud-side usage in this range (issue #18).
-    let (cloud_req, cloud_in, cloud_out, cloud_cached) = conn
-        .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), \
-             COALESCE(SUM(cached_tokens), 0) FROM cloud_usage WHERE ts >= ?",
-            params![start_iso],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .unwrap_or((0, 0, 0, 0));
-    // One shared savings calc (issue #18): cached prompt tokens priced at
-    // 10% of the input rate, everything else at the full rates.
+    // Recorded cloud-side usage and escalations in this range (issue #18 / #56).
+    let cloud = crate::usage::query_cloud_totals(conn, Some(&start_iso));
+    // Shared savings calc (issue #18 / #56): only first-pass local work counts
+    // toward gross upper-bound cloud savings; retry churn and recorded cloud
+    // spend/escalations are priced separately for transparency.
     let new_prompt = (local_prompt - local_cached).max(0);
+    let fp_cached_clamped = fp_cached.min(fp_prompt.max(0));
+    let fp_new_prompt = (fp_prompt - fp_cached_clamped).max(0);
+    let retry_cached_clamped = retry_cached.min(retry_prompt.max(0));
+    let retry_new_prompt = (retry_prompt - retry_cached_clamped).max(0);
+    let cloud_cached_clamped = cloud.cached.min(cloud.tokens_in.max(0));
+    let cloud_new_in = (cloud.tokens_in - cloud_cached_clamped).max(0);
+    let esc_cached_clamped = cloud
+        .escalation_cached
+        .min(cloud.escalation_tokens_in.max(0));
+    let esc_new_in = (cloud.escalation_tokens_in - esc_cached_clamped).max(0);
+
     let saved = crate::usage::price_local_savings(
-        new_prompt,
-        local_cached,
-        local_completion,
+        fp_new_prompt,
+        fp_cached_clamped,
+        fp_completion,
         rates.0,
         rates.1,
     );
+    let retry_churn_usd = crate::usage::price_local_savings(
+        retry_new_prompt,
+        retry_cached_clamped,
+        retry_completion,
+        rates.0,
+        rates.1,
+    );
+    let cloud_spend_usd = crate::usage::price_local_savings(
+        cloud_new_in,
+        cloud_cached_clamped,
+        cloud.tokens_out,
+        rates.0,
+        rates.1,
+    );
+    let escalation_spend_usd = crate::usage::price_local_savings(
+        esc_new_in,
+        esc_cached_clamped,
+        cloud.escalation_tokens_out,
+        rates.0,
+        rates.1,
+    );
+    let net_saved_usd = saved - cloud_spend_usd;
+    let first_pass_tokens = fp_prompt + fp_completion;
+    let retry_tokens = retry_prompt + retry_completion;
+    let total_local_reqs = fp_req + retry_req;
+    let retry_ratio = if total_local_reqs > 0 {
+        retry_req as f64 / total_local_reqs as f64
+    } else {
+        0.0
+    };
+    let _ = local_total;
     let reserves = crate::resources::load(&crate::resources::state_dir());
     let ram_reserve = totals.0.map(|t| reserves.ram.gib(t));
     let vram_reserve = totals.1.map(|t| reserves.vram.gib(t));
@@ -466,16 +523,32 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
             "app_extra_vram_gib": app_guard.extra_vram_gib,
         },
         "savings": {
-            "cloud_tokens_avoided": local_total,
+            "cloud_tokens_avoided": first_pass_tokens,
+            "first_pass_tokens": first_pass_tokens,
+            "first_pass_requests": fp_req,
+            "retry_tokens": retry_tokens,
+            "retry_requests": retry_req,
+            "retry_ratio": (retry_ratio * 1000.0).round() / 1000.0,
+            "retry_pct": (retry_ratio * 1000.0).round() / 10.0,
             "new_prompt_tokens": new_prompt,
             "cached_prompt_tokens": local_cached,
             "est_cloud_saved_usd": crate::usage::round4(saved),
+            "est_first_pass_saved_usd": crate::usage::round4(saved),
+            "est_gross_cloud_saved_usd": crate::usage::round4(saved),
+            "est_retry_churn_usd": crate::usage::round4(retry_churn_usd),
+            "est_cloud_spend_usd": crate::usage::round4(cloud_spend_usd),
+            "est_escalation_spend_usd": crate::usage::round4(escalation_spend_usd),
+            "est_net_saved_usd": crate::usage::round4(net_saved_usd),
+            "savings_basis": "gross_upper_bound_first_pass",
             "is_estimate": true,
-            "cloud_requests": cloud_req,
-            "cloud_tokens_in": cloud_in,
-            "cloud_tokens_out": cloud_out,
-            "cloud_cached_tokens": cloud_cached,
-            "note": "local tokens served instead of a cloud model; est_cloud_saved_usd is an estimate",
+            "cloud_requests": cloud.requests,
+            "cloud_tokens_in": cloud.tokens_in,
+            "cloud_tokens_out": cloud.tokens_out,
+            "cloud_cached_tokens": cloud.cached,
+            "escalation_requests": cloud.escalation_requests,
+            "escalation_tokens_in": cloud.escalation_tokens_in,
+            "escalation_tokens_out": cloud.escalation_tokens_out,
+            "note": "gross upper-bound cloud equivalent of first-pass local work only; retry churn and cloud escalations are reported separately",
         },
         "rates": {"input_usd_per_1m": rates.0, "output_usd_per_1m": rates.1},
     }))
@@ -588,6 +661,25 @@ mod tests {
         assert_eq!(s["cloud_tokens_in"], 1200);
         assert_eq!(s["cloud_tokens_out"], 300);
         assert_eq!(s["cloud_cached_tokens"], 200);
+        assert_eq!(s["savings_basis"], "gross_upper_bound_first_pass");
+        assert_eq!(s["retry_requests"], 0);
+
+        // Add a round-2 fix-loop retry row and an escalation cloud row on the same task_id.
+        conn.execute(
+            "INSERT INTO usage (ts, kind, task_id, rounds, is_retry, prompt_tokens, completion_tokens) \
+             VALUES (?1, 'local', 'task-a', 2, 1, 5000, 2000)",
+            params![now_iso],
+        )
+        .unwrap();
+        let v2 = build(&conn, "30d", (3.0, 15.0)).unwrap();
+        let s2 = &v2["savings"];
+        // First-pass est_cloud_saved_usd MUST stay 0.0183 even after 7000 retry tokens.
+        assert!((s2["est_cloud_saved_usd"].as_f64().unwrap() - 0.0183).abs() < 1e-9);
+        assert_eq!(s2["retry_requests"], 1);
+        assert_eq!(s2["retry_tokens"], 7000);
+        assert!((s2["retry_ratio"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        assert!(s2["est_retry_churn_usd"].as_f64().unwrap() > 0.04);
+        assert_eq!(s2["escalation_requests"], 1);
     }
 
     #[test]

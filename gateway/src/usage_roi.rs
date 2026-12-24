@@ -4,14 +4,16 @@
 
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::clock;
 
-use super::{UsageRecord, COLUMNS};
+use super::UsageRecord;
 
 /// Token/latency totals over ok local rows, feeding the ROI estimates.
+/// Separates first-pass local work from fix-loop retry churn and cloud
+/// escalations so retry tokens never inflate cloud-savings figures (issue #56).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoiTotals {
     pub ok: i64,
@@ -21,12 +23,78 @@ pub struct RoiTotals {
     pub warm: i64,
     /// Prompt tokens served from the backend prompt cache (issue #18).
     pub cached: i64,
+    /// First-pass local work (`rounds <= 1` and `is_retry = 0`).
+    pub first_pass_requests: i64,
+    pub first_pass_prompt: i64,
+    pub first_pass_cached: i64,
+    pub first_pass_completion: i64,
+    /// Fix-loop retry churn (`rounds > 1` or `is_retry = 1`).
+    pub retry_requests: i64,
+    pub retry_prompt: i64,
+    pub retry_cached: i64,
+    pub retry_completion: i64,
     /// Recorded cloud-side usage rows (issue #18), for the dashboard's
     /// "cloud tokens alongside local tokens" figures.
     pub cloud_requests: i64,
     pub cloud_tokens_in: i64,
     pub cloud_tokens_out: i64,
     pub cloud_cached: i64,
+    /// Subset of `cloud_usage` attributed to escalations (explicitly marked,
+    /// reason mentioning escalation, or matching a local `task_id`).
+    pub escalation_requests: i64,
+    pub escalation_tokens_in: i64,
+    pub escalation_tokens_out: i64,
+    pub escalation_cached: i64,
+}
+
+/// Aggregated cloud usage and escalation counts from `cloud_usage` (issue #56).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CloudTotals {
+    pub requests: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub cached: i64,
+    pub escalation_requests: i64,
+    pub escalation_tokens_in: i64,
+    pub escalation_tokens_out: i64,
+    pub escalation_cached: i64,
+}
+
+/// Query total recorded cloud usage and escalation subset since an optional
+/// UTC ISO timestamp.
+pub(crate) fn query_cloud_totals(conn: &Connection, since: Option<&str>) -> CloudTotals {
+    let (where_sql, args): (&str, Vec<String>) = match since {
+        Some(s) => (" AND c.ts >= ?", vec![s.to_string()]),
+        None => ("", vec![]),
+    };
+    let esc_expr = "(COALESCE(c.escalation, 0) = 1 \
+        OR LOWER(COALESCE(c.reason, '')) LIKE '%escalat%' \
+        OR (c.task_id <> '' AND EXISTS (\
+            SELECT 1 FROM usage u WHERE u.task_id = c.task_id \
+            AND u.kind = 'local' AND (u.outcome IS NULL OR u.outcome = 'ok'))))";
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(c.tokens_in), 0), COALESCE(SUM(c.tokens_out), 0), \
+         COALESCE(SUM(c.cached_tokens), 0), \
+         COALESCE(SUM(CASE WHEN {esc} THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {esc} THEN c.tokens_in ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {esc} THEN c.tokens_out ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {esc} THEN c.cached_tokens ELSE 0 END), 0) \
+         FROM cloud_usage c WHERE 1=1{where_sql}",
+        esc = esc_expr,
+    );
+    conn.query_row(&sql, rusqlite::params_from_iter(args.iter()), |row| {
+        Ok(CloudTotals {
+            requests: row.get(0)?,
+            tokens_in: row.get(1)?,
+            tokens_out: row.get(2)?,
+            cached: row.get(3)?,
+            escalation_requests: row.get(4)?,
+            escalation_tokens_in: row.get(5)?,
+            escalation_tokens_out: row.get(6)?,
+            escalation_cached: row.get(7)?,
+        })
+    })
+    .unwrap_or_default()
 }
 
 /// Price one span of local work at cloud rates (the shared savings calc,
@@ -48,8 +116,9 @@ pub fn price_local_savings(
 /// Additive ROI fields shared by GET /admin/usage and `llm-ask usage`.
 /// Rates are USD per 1M tokens. avg_tok_s is 0 without latency data;
 /// warm_hit_pct counts ok local rows whose queue_ms is under 500 (or NULL).
-/// est_cloud_saved_usd prices cached prompt tokens at 10% of the input rate
-/// and is always an estimate (is_estimate: true).
+/// est_cloud_saved_usd / est_gross_cloud_saved_usd price first-pass local work
+/// only (excluding fix-loop retry churn) with cached prompt tokens at 10% of
+/// the input rate, and are explicitly marked as gross upper-bound estimates.
 pub fn roi_fields(t: &RoiTotals, in_rate: f64, out_rate: f64) -> Value {
     let avg_tok_s = if t.latency_ms > 0 {
         t.completion as f64 / (t.latency_ms as f64 / 1000.0)
@@ -63,20 +132,107 @@ pub fn roi_fields(t: &RoiTotals, in_rate: f64, out_rate: f64) -> Value {
     };
     let cached = t.cached.min(t.prompt.max(0));
     let new_prompt = (t.prompt - cached).max(0);
-    let saved = price_local_savings(new_prompt, cached, t.completion, in_rate, out_rate);
+
+    // Back-compat: if a caller populates aggregate `ok/prompt/completion`
+    // without explicit first-pass/retry splits, treat all work as first-pass.
+    let (
+        fp_req,
+        fp_prompt,
+        fp_cached_raw,
+        fp_comp,
+        retry_req,
+        retry_prompt,
+        retry_cached_raw,
+        retry_comp,
+    ) = if t.first_pass_requests == 0 && t.retry_requests == 0 && t.ok > 0 {
+        (t.ok, t.prompt, cached, t.completion, 0, 0, 0, 0)
+    } else {
+        (
+            t.first_pass_requests,
+            t.first_pass_prompt,
+            t.first_pass_cached,
+            t.first_pass_completion,
+            t.retry_requests,
+            t.retry_prompt,
+            t.retry_cached,
+            t.retry_completion,
+        )
+    };
+    let fp_cached = fp_cached_raw.min(fp_prompt.max(0));
+    let fp_new_prompt = (fp_prompt - fp_cached).max(0);
+    let retry_cached = retry_cached_raw.min(retry_prompt.max(0));
+    let retry_new_prompt = (retry_prompt - retry_cached).max(0);
+
+    let first_pass_saved =
+        price_local_savings(fp_new_prompt, fp_cached, fp_comp, in_rate, out_rate);
+    let retry_churn_usd = price_local_savings(
+        retry_new_prompt,
+        retry_cached,
+        retry_comp,
+        in_rate,
+        out_rate,
+    );
+
+    let cloud_cached = t.cloud_cached.min(t.cloud_tokens_in.max(0));
+    let cloud_new_in = (t.cloud_tokens_in - cloud_cached).max(0);
+    let cloud_spend_usd = price_local_savings(
+        cloud_new_in,
+        cloud_cached,
+        t.cloud_tokens_out,
+        in_rate,
+        out_rate,
+    );
+
+    let esc_cached = t.escalation_cached.min(t.escalation_tokens_in.max(0));
+    let esc_new_in = (t.escalation_tokens_in - esc_cached).max(0);
+    let escalation_spend_usd = price_local_savings(
+        esc_new_in,
+        esc_cached,
+        t.escalation_tokens_out,
+        in_rate,
+        out_rate,
+    );
+
+    let net_saved_usd = first_pass_saved - cloud_spend_usd;
+    let total_local = (fp_req + retry_req).max(t.ok);
+    let retry_ratio = if total_local > 0 {
+        retry_req as f64 / total_local as f64
+    } else {
+        0.0
+    };
+    let retry_pct = retry_ratio * 100.0;
+
     json!({
         "prompt_tokens": t.prompt,
         "completion_tokens": t.completion,
         "new_prompt_tokens": new_prompt,
         "cached_prompt_tokens": cached,
+        "first_pass_requests": fp_req,
+        "first_pass_prompt_tokens": fp_prompt,
+        "first_pass_completion_tokens": fp_comp,
+        "retry_requests": retry_req,
+        "retry_prompt_tokens": retry_prompt,
+        "retry_completion_tokens": retry_comp,
+        "retry_ratio": round3(retry_ratio),
+        "retry_pct": round1(retry_pct),
         "avg_tok_s": round2(avg_tok_s),
         "warm_hit_pct": round1(warm_hit_pct),
-        "est_cloud_saved_usd": round4(saved),
+        "est_cloud_saved_usd": round4(first_pass_saved),
+        "est_first_pass_saved_usd": round4(first_pass_saved),
+        "est_gross_cloud_saved_usd": round4(first_pass_saved),
+        "est_retry_churn_usd": round4(retry_churn_usd),
+        "est_cloud_spend_usd": round4(cloud_spend_usd),
+        "est_escalation_spend_usd": round4(escalation_spend_usd),
+        "est_net_saved_usd": round4(net_saved_usd),
+        "savings_basis": "gross_upper_bound_first_pass",
         "is_estimate": true,
         "cloud_requests": t.cloud_requests,
         "cloud_tokens_in": t.cloud_tokens_in,
         "cloud_tokens_out": t.cloud_tokens_out,
         "cloud_cached_tokens": t.cloud_cached,
+        "escalation_requests": t.escalation_requests,
+        "escalation_tokens_in": t.escalation_tokens_in,
+        "escalation_tokens_out": t.escalation_tokens_out,
     })
 }
 
@@ -86,6 +242,10 @@ fn round1(v: f64) -> f64 {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1_000.0).round() / 1_000.0
 }
 
 pub(crate) fn round4(v: f64) -> f64 {
@@ -167,13 +327,22 @@ pub(super) fn build_report(
         )
         .collect();
 
+    let retry_expr = "(COALESCE(rounds, 1) > 1 OR COALESCE(is_retry, 0) = 1)";
     let roi_sql = format!(
         "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), \
          COALESCE(SUM(latency_ms), 0), \
          COALESCE(SUM(CASE WHEN queue_ms < 500 THEN 1 ELSE 0 END), 0), \
-         COALESCE(SUM(cached_prompt_tokens), 0) \
-         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){}",
-        where_sql
+         COALESCE(SUM(cached_prompt_tokens), 0), \
+         COALESCE(SUM(CASE WHEN NOT {r} THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {r} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {r} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {r} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {r} THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {r} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {r} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {r} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0) \
+         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){where_sql}",
+        r = retry_expr,
     );
     let mut roi = conn
         .query_row(&roi_sql, rusqlite::params_from_iter(args.iter()), |row| {
@@ -184,29 +353,28 @@ pub(super) fn build_report(
                 latency_ms: row.get(3)?,
                 warm: row.get(4)?,
                 cached: row.get(5)?,
+                first_pass_requests: row.get(6)?,
+                first_pass_prompt: row.get(7)?,
+                first_pass_cached: row.get(8)?,
+                first_pass_completion: row.get(9)?,
+                retry_requests: row.get(10)?,
+                retry_prompt: row.get(11)?,
+                retry_cached: row.get(12)?,
+                retry_completion: row.get(13)?,
                 ..Default::default()
             })
         })
         .unwrap_or_default();
     roi.cached = roi.cached.min(roi.prompt.max(0));
-    let cloud_sql = format!(
-        "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), \
-         COALESCE(SUM(cached_tokens), 0) FROM cloud_usage WHERE 1=1{}",
-        where_sql
-    );
-    if let Ok(row) = conn.query_row(&cloud_sql, rusqlite::params_from_iter(args.iter()), |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, i64>(3)?,
-        ))
-    }) {
-        roi.cloud_requests = row.0;
-        roi.cloud_tokens_in = row.1;
-        roi.cloud_tokens_out = row.2;
-        roi.cloud_cached = row.3;
-    }
+    let cloud = query_cloud_totals(conn, since);
+    roi.cloud_requests = cloud.requests;
+    roi.cloud_tokens_in = cloud.tokens_in;
+    roi.cloud_tokens_out = cloud.tokens_out;
+    roi.cloud_cached = cloud.cached;
+    roi.escalation_requests = cloud.escalation_requests;
+    roi.escalation_tokens_in = cloud.escalation_tokens_in;
+    roi.escalation_tokens_out = cloud.escalation_tokens_out;
+    roi.escalation_cached = cloud.escalation_cached;
 
     let total = local + skipped;
     let mut report = json!({
@@ -312,44 +480,8 @@ pub(super) fn import_jsonl(conn: &Connection, state_dir: &Path) {
         }
         rows.push(record);
     }
-    let placeholders = vec!["?"; 20].join(", ");
-    let sql = format!("INSERT INTO usage ({}) VALUES ({})", COLUMNS, placeholders);
     for record in &rows {
-        let ts = record.ts.clone().unwrap_or_default();
-        let kind = if record.kind == "skip" {
-            "skip"
-        } else {
-            "local"
-        };
-        let agent = match record.agent.as_deref() {
-            Some(a) if !a.is_empty() => a.to_string(),
-            _ => "unknown".to_string(),
-        };
-        let _ = conn.execute(
-            &sql,
-            params![
-                ts,
-                kind,
-                agent,
-                record.tag.as_deref(),
-                record.model.as_deref(),
-                record.slot.as_deref(),
-                record.endpoint.as_deref(),
-                record.status,
-                record.outcome.as_deref(),
-                record.prompt_tokens,
-                record.completion_tokens,
-                record.queue_ms,
-                record.latency_ms,
-                record.stream as i64,
-                record.reason.as_deref(),
-                record.ttft_ms,
-                record.rounds,
-                record.task_id.as_deref(),
-                record.clean_first_pass,
-                record.cached_prompt_tokens,
-            ],
-        );
+        let _ = super::insert_record(conn, record);
     }
     // os.replace semantics: overwrite any existing target.
     let _ = std::fs::rename(&src, state_dir.join("usage.jsonl.imported"));

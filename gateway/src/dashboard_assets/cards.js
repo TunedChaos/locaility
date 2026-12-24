@@ -122,19 +122,25 @@ function renderUsage(u) {
     return;
   }
   const ratio = (num(u.local_ratio, 0) * 100).toFixed(1);
-  // Savings are always an estimate (issue #18): label them as such and show
-  // the cached vs new prompt token split plus any recorded cloud-side usage.
-  const est = u.is_estimate ? " (estimate)" : "";
+  // Savings are gross upper-bound estimates over first-pass local work only
+  // (issue #56); retry churn and recorded cloud spend/escalations stay visible
+  // alongside local share and warm-hit rate.
+  const retryTokens = num(u.retry_prompt_tokens, 0) + num(u.retry_completion_tokens, 0);
+  const escTokens = num(u.escalation_tokens_in, 0) + num(u.escalation_tokens_out, 0);
   setHTMLIfChanged($("usage"),
     stat(num(u.local_requests, 0), "local requests") +
     stat(num(u.skipped, 0), "skipped") +
     stat(ratio + "%", "local share") +
     stat(num(u.avg_tok_s, 0).toFixed(1), "avg tok/s") +
     stat(num(u.warm_hit_pct, 0).toFixed(0) + "%", "warm hit") +
-    stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "est. cloud saved" + est) +
+    stat(num(u.retry_pct, 0).toFixed(1) + "% (" + num(u.retry_requests, 0) + ")", "retry ratio") +
+    stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "est. gross saved (upper bound)") +
+    stat("$" + num(u.est_cloud_spend_usd, 0).toFixed(4), "est. cloud spend") +
+    stat("$" + num(u.est_net_saved_usd, 0).toFixed(4), "est. net saved (upper bound)") +
+    stat(fmtNum(retryTokens) + " ($" + num(u.est_retry_churn_usd, 0).toFixed(4) + ")", "retry churn") +
     stat(fmtNum(num(u.new_prompt_tokens, 0)) + " new / " + fmtNum(num(u.cached_prompt_tokens, 0)) + " cached", "prompt tokens") +
-    stat(fmtNum(num(u.cloud_tokens_in, 0) + num(u.cloud_tokens_out, 0)), "recorded cloud tokens") +
-    stat(num(u.cloud_requests, 0), "cloud requests"));
+    stat(fmtNum(num(u.cloud_tokens_in, 0) + num(u.cloud_tokens_out, 0)) + " (" + num(u.cloud_requests, 0) + " req)", "recorded cloud tokens") +
+    stat(num(u.escalation_requests, 0) + " (" + fmtNum(escTokens) + " tok)", "cloud escalations"));
 }
 
 function renderSlots(s, reserve, resources) {

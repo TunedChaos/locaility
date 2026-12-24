@@ -195,18 +195,22 @@ function renderHistory(h) {
       { color: COLORS[0], values: r.ram_used_gib },
       { color: COLORS[3], values: r.vram_used_gib },
     ], [{ value: r.ram_reserve_gib, total: r.ram_total_gib, color: COLORS[4] }]);
-    // Shared savings fields from the backend (issue #18); fall back to the
-    // naive average-rate calc for older payloads that lack them.
+    // Shared savings fields from the backend (issue #18 / #56): first-pass
+    // local work only, clearly labeled as a gross upper-bound estimate beside
+    // retry churn, recorded cloud spend, and escalations.
     const sv = h.savings || {};
     const saved = sv.cloud_tokens_avoided || 0;
     const rates = h.rates || {};
     const usd = sv.est_cloud_saved_usd !== undefined && sv.est_cloud_saved_usd !== null
       ? sv.est_cloud_saved_usd
       : saved * ((rates.input_usd_per_1m || 0) + (rates.output_usd_per_1m || 0)) / 2 / 1e6;
-    const est = sv.is_estimate ? " (estimate)" : "";
-    setHTMLIfChanged($("ch-savings"), '<div class="stat">' + stat(fmtNum(saved), "cloud tokens avoided") + stat("$" + usd.toFixed(4), "est. cost avoided" + est) +
+    setHTMLIfChanged($("ch-savings"), '<div class="stat">' +
+      stat(fmtNum(saved), "first-pass tokens local") +
+      stat("$" + usd.toFixed(4), "est. gross avoided (upper bound)") +
+      stat("$" + num(sv.est_cloud_spend_usd, 0).toFixed(4), "est. cloud spend") +
+      stat(num(sv.retry_pct, 0).toFixed(1) + "% (" + fmtNum(num(sv.retry_tokens, 0)) + " tok)", "retry churn") +
       stat(fmtNum(num(sv.new_prompt_tokens, 0)) + " new / " + fmtNum(num(sv.cached_prompt_tokens, 0)) + " cached", "prompt tokens") +
-      stat(fmtNum(num(sv.cloud_tokens_in, 0) + num(sv.cloud_tokens_out, 0)), "recorded cloud tokens") + "</div>");
+      stat(fmtNum(num(sv.cloud_tokens_in, 0) + num(sv.cloud_tokens_out, 0)) + " (" + num(sv.escalation_requests, 0) + " esc)", "recorded cloud tokens") + "</div>");
   }
   const ef = h.effort || {};
   if (!ef.tasks) emptyChart("ch-effort", "not enough data yet (no task effort recorded)");

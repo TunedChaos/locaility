@@ -416,7 +416,98 @@ async fn cloud_usage_rows_aggregate_into_report() {
     assert_eq!(report["cloud_tokens_in"], 2000);
     assert_eq!(report["cloud_tokens_out"], 400);
     assert_eq!(report["cloud_cached_tokens"], 200);
-    // Local ROI is untouched by cloud rows.
+    // Local ROI is untouched by cloud rows, while net saved reflects cloud spend.
     assert_eq!(report["est_cloud_saved_usd"].as_f64().unwrap(), 0.0);
+    assert!(report["est_cloud_spend_usd"].as_f64().unwrap() > 0.0);
+    assert_eq!(report["escalation_requests"], 0);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
+async fn separates_first_pass_from_retry_churn_and_cloud_escalations() {
+    let state = temp_state("roi-retry-esc");
+    let db = UsageDb::new(&state).unwrap();
+
+    // Round 1 of task-fix: first-pass local work (1000 prompt, 500 completion).
+    let mut r1 = UsageRecord {
+        kind: "local".into(),
+        agent: Some("coder".into()),
+        model: Some("qwen4".into()),
+        endpoint: Some("/v1/chat/completions".into()),
+        outcome: Some("ok".into()),
+        task_id: Some("task-fix".into()),
+        prompt_tokens: Some(1000),
+        completion_tokens: Some(500),
+        latency_ms: Some(1000),
+        queue_ms: Some(100),
+        ..Default::default()
+    };
+    assert!(db.append_record_sync(&mut r1));
+    assert_eq!(r1.is_retry, Some(0));
+
+    // Round 2 of task-fix: fix-loop retry churn (3000 prompt, 1500 completion).
+    // Must NOT inflate est_cloud_saved_usd!
+    let mut r2 = UsageRecord {
+        kind: "local".into(),
+        agent: Some("coder".into()),
+        model: Some("qwen4".into()),
+        endpoint: Some("/v1/chat/completions".into()),
+        outcome: Some("ok".into()),
+        task_id: Some("task-fix".into()),
+        prompt_tokens: Some(3000),
+        completion_tokens: Some(1500),
+        latency_ms: Some(2000),
+        queue_ms: Some(100),
+        ..Default::default()
+    };
+    assert!(db.append_record_sync(&mut r2));
+    assert_eq!(r2.rounds, Some(2));
+    assert_eq!(r2.is_retry, Some(1));
+
+    // Escalation cloud call on the same task_id (detected automatically via task_id)
+    // plus one standalone non-escalation cloud call on a different task.
+    db.append_cloud(CloudUsageRecord {
+        agent: Some("coder".into()),
+        task_id: Some("task-fix".into()),
+        tokens_in: 1000,
+        tokens_out: 200,
+        reason: Some("fix-loop-cap".into()),
+        ..Default::default()
+    })
+    .await;
+    db.append_cloud(CloudUsageRecord {
+        agent: Some("coder".into()),
+        task_id: Some("task-web".into()),
+        tokens_in: 500,
+        tokens_out: 100,
+        reason: Some("current-facts".into()),
+        ..Default::default()
+    })
+    .await;
+
+    let report = db.report_with_rates(None, "model", 3.0, 15.0).await;
+    assert_eq!(report["first_pass_requests"], 1);
+    assert_eq!(report["retry_requests"], 1);
+    assert_eq!(report["first_pass_prompt_tokens"], 1000);
+    assert_eq!(report["first_pass_completion_tokens"], 500);
+    assert_eq!(report["retry_prompt_tokens"], 3000);
+    assert_eq!(report["retry_completion_tokens"], 1500);
+    assert!((report["retry_ratio"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+    assert!((report["retry_pct"].as_f64().unwrap() - 50.0).abs() < 1e-9);
+    // First-pass only: (1000/1e6)*3 + (500/1e6)*15 = 0.0105.
+    assert!((report["est_cloud_saved_usd"].as_f64().unwrap() - 0.0105).abs() < 1e-9);
+    assert!((report["est_gross_cloud_saved_usd"].as_f64().unwrap() - 0.0105).abs() < 1e-9);
+    // Retry churn priced separately: (3000/1e6)*3 + (1500/1e6)*15 = 0.0315.
+    assert!((report["est_retry_churn_usd"].as_f64().unwrap() - 0.0315).abs() < 1e-9);
+    // Cloud spend total: (1500/1e6)*3 + (300/1e6)*15 = 0.0045 + 0.0045 = 0.009.
+    assert!((report["est_cloud_spend_usd"].as_f64().unwrap() - 0.009).abs() < 1e-9);
+    // Escalation subset: task-fix only: (1000/1e6)*3 + (200/1e6)*15 = 0.006.
+    assert_eq!(report["escalation_requests"], 1);
+    assert_eq!(report["escalation_tokens_in"], 1000);
+    assert_eq!(report["escalation_tokens_out"], 200);
+    assert!((report["est_escalation_spend_usd"].as_f64().unwrap() - 0.006).abs() < 1e-9);
+    // Net saved: 0.0105 - 0.009 = 0.0015.
+    assert!((report["est_net_saved_usd"].as_f64().unwrap() - 0.0015).abs() < 1e-9);
+    assert_eq!(report["savings_basis"], "gross_upper_bound_first_pass");
     let _ = std::fs::remove_dir_all(&state);
 }

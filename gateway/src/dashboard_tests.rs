@@ -440,3 +440,22 @@ async fn dashboard_monitor_collapse_fix_and_generic_card_groups() {
     assert!(html.contains("cursor: grab;"));
     assert!(html.contains("cursor: grabbing;"));
 }
+
+#[tokio::test]
+async fn dashboard_roi_separates_retry_churn_and_labels_upper_bound() {
+    let resp = handle().await;
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+
+    // Issue #56: dollar-equivalent figures are explicitly labeled as gross
+    // upper-bound estimates alongside retry ratio, retry churn, cloud spend,
+    // and escalations.
+    assert!(html.contains("est. gross saved (upper bound)"));
+    assert!(html.contains("est. net saved (upper bound)"));
+    assert!(html.contains("est. cloud spend"));
+    assert!(html.contains("retry ratio"));
+    assert!(html.contains("retry churn"));
+    assert!(html.contains("cloud escalations"));
+    assert!(html.contains("est. gross avoided (upper bound)"));
+    assert!(html.contains("first-pass tokens local"));
+}
