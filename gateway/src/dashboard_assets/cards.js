@@ -174,7 +174,9 @@ function renderSlots(s, reserve, resources) {
     '<th class="num">in-flight</th><th class="num">idle</th></tr></thead><tbody>';
   for (const r of rows) {
     const cls = r.state === "ready" ? "ready" : (r.state === "loading" ? "loading" : "empty");
-    html += "<tr><td>" + esc(r.name) + "</td>" +
+    const dev = (r.device || "gpu").toLowerCase() === "cpu" ? "cpu" : "gpu";
+    const devPill = '<span class="pill dev-' + dev + '">' + dev.toUpperCase() + "</span>";
+    html += '<tr><td><div class="cell-nodes"><span>' + esc(r.name) + "</span>" + devPill + "</div></td>" +
       "<td>" + nodeBadge(r.node || "local", false) + "</td>" +
       "<td>" + esc(r.model || "-") + "</td>" +
       '<td><span class="pill ' + cls + '">' + esc(r.state) + "</span></td>" +
@@ -229,6 +231,25 @@ function nodeSlotsLine(slots) {
   return uniq.length ? '<span class="node-metric muted">slots: ' + esc(uniq.join(", ")) + "</span>" : "";
 }
 
+function nodeHardwareLine(hw) {
+  if (!hw || typeof hw !== "object") return "";
+  const parts = [];
+  const gpus = num(hw.gpu_count, 0);
+  if (gpus > 0) {
+    const gmem = num(hw.vram_total_gib, num(hw.gpu_budget_gib, 0));
+    parts.push(gpus + " GPU" + (gpus === 1 ? "" : "s") + (gmem > 0 ? " " + gmem.toFixed(0) + " GiB" : ""));
+  }
+  const cpus = num(hw.cpu_count, 0);
+  if (cpus > 0) parts.push(cpus + " CPU");
+  const ram = num(hw.ram_total_gib, 0);
+  if (ram > 0) parts.push(ram.toFixed(0) + " GiB RAM");
+  const disk = num(hw.disk_free_gib, 0);
+  if (disk > 0) parts.push(disk.toFixed(0) + " GiB free");
+  if (!parts.length) return "";
+  const badge = hw.verified ? "" : ' <span class="pill warn">unverified</span>';
+  return '<span class="node-metric muted">hw: ' + esc(parts.join(", ")) + "</span>" + badge;
+}
+
 // Coordinator host card: same three-row layout as workers so the node stack
 // reads cohesively.
 function nodeHostCard(host) {
@@ -251,6 +272,7 @@ function nodeHostCard(host) {
     '<span class="node-metric">' + num(host.memory_gib, 1) + " GiB, " +
     num(host.in_flight, 0) + "/" + num(host.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
+    nodeHardwareLine(host.hardware) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +
@@ -301,6 +323,7 @@ function nodeWorkerCard(n) {
     '<span class="node-metric">' + num(n.memory_gib, 0) + " GiB, " +
     num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
+    nodeHardwareLine(n.hardware) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +

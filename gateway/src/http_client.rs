@@ -413,6 +413,141 @@ async fn http_json_curl(
     .map_err(|e| format!("curl task failed: {e}"))?
 }
 
+/// Binary-safe HTTP/HTTPS request with optional CA bundle and custom
+/// `Content-Type` (used for LAN model export/stage in issue #48).
+/// Returns `(status_code, response_bytes, response_headers)`.
+pub async fn http_raw_ca(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    payload: Vec<u8>,
+    content_type: Option<&str>,
+    timeout_s: f64,
+    ca_cert: Option<&str>,
+) -> Result<(u16, Vec<u8>, axum::http::HeaderMap), String> {
+    if url.starts_with("https://") {
+        let mut cfg_lines = vec![
+            format!(
+                "url = \"{}\"",
+                url.replace('\\', "\\\\").replace('"', "\\\"")
+            ),
+            format!("request = \"{}\"", method.to_ascii_uppercase()),
+        ];
+        if let Some(ct) = content_type {
+            cfg_lines.push(format!("header = \"Content-Type: {ct}\""));
+        }
+        for (k, v) in headers {
+            let safe_v = v.replace('\\', "\\\\").replace('"', "\\\"");
+            cfg_lines.push(format!("header = \"{k}: {safe_v}\""));
+        }
+        if let Some(ca) = ca_cert.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg_lines.push(format!(
+                "cacert = \"{}\"",
+                ca.replace('\\', "\\\\").replace('"', "\\\"")
+            ));
+        }
+        cfg_lines.push(format!("max-time = {:.0}", timeout_s.max(1.0)));
+        if matches!(
+            method.to_ascii_uppercase().as_str(),
+            "POST" | "PUT" | "PATCH"
+        ) {
+            cfg_lines.push("data-binary = \"@-\"".to_string());
+        }
+        let cfg = CurlConfigFile::new(&cfg_lines)?;
+        let cfg_path = cfg.path.clone();
+        let hdr_dump_path = std::env::temp_dir().join(format!(
+            "locaility-curl-hdr-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let url_s = url.to_string();
+        return tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut cmd = std::process::Command::new("curl");
+            cmd.arg("-sS")
+                .arg("-K")
+                .arg(&cfg_path)
+                .arg("-D")
+                .arg(&hdr_dump_path);
+            cmd.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("curl failed for {url_s}: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(&payload);
+            }
+            let out = child
+                .wait_with_output()
+                .map_err(|e| format!("curl error for {url_s}: {e}"))?;
+            let raw_hdrs = std::fs::read_to_string(&hdr_dump_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&hdr_dump_path);
+            let mut status = 0u16;
+            let mut resp_headers = axum::http::HeaderMap::new();
+            for line in raw_hdrs.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("HTTP/") {
+                    resp_headers.clear();
+                    status = rest
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(0);
+                } else if let Some((k, v)) = trimmed.split_once(':') {
+                    if let (Ok(name), Ok(val)) = (
+                        HeaderName::from_bytes(k.trim().as_bytes()),
+                        HeaderValue::from_str(v.trim()),
+                    ) {
+                        resp_headers.append(name, val);
+                    }
+                }
+            }
+            if !out.status.success() && status == 0 {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("curl failed for {url_s}: {}", err.trim()));
+            }
+            Ok((status, out.stdout, resp_headers))
+        })
+        .await
+        .map_err(|e| format!("curl task failed: {e}"))?;
+    }
+
+    let parsed_method = Method::from_bytes(method.as_bytes())
+        .map_err(|e| format!("invalid method {method}: {e}"))?;
+    let mut builder = Request::builder().method(parsed_method).uri(url);
+    if let Some(ct) = content_type {
+        builder = builder.header(CONTENT_TYPE, ct);
+    }
+    for (k, v) in headers {
+        let name =
+            HeaderName::from_bytes(k.as_bytes()).map_err(|e| format!("invalid header {k}: {e}"))?;
+        let val = HeaderValue::from_str(v).map_err(|e| format!("invalid header value: {e}"))?;
+        builder = builder.header(name, val);
+    }
+    let req = builder
+        .body(Full::new(Bytes::from(payload)))
+        .map_err(|e| format!("failed to build request for {url}: {e}"))?;
+    let client = build_backend_client();
+    let dur = Duration::from_secs_f64(timeout_s.max(0.1));
+    let resp = tokio::time::timeout(dur, client.request(req))
+        .await
+        .map_err(|_| format!("request to {url} timed out after {timeout_s:.1}s"))?
+        .map_err(|e| format!("request to {url} failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let resp_headers = resp.headers().clone();
+    let raw = tokio::time::timeout(dur, resp.into_body().collect())
+        .await
+        .map_err(|_| format!("reading body from {url} timed out"))?
+        .map_err(|e| format!("reading body from {url} failed: {e}"))?
+        .to_bytes()
+        .to_vec();
+    Ok((status, raw, resp_headers))
+}
+
 /// Percent-encode a string for use in a URL query component (RFC 3986):
 /// unreserved characters pass through, everything else becomes %XX.
 pub fn url_encode_component(s: &str) -> String {

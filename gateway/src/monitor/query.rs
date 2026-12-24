@@ -147,14 +147,15 @@ pub fn query_around(
 
 /// The most recent sample overall, or None when no samples exist.
 pub fn latest_sample(conn: &Connection) -> Result<Option<Value>, String> {
-    let v = conn
-        .query_row(
-            &format!("SELECT {SAMPLE_COLS} FROM monitor_samples ORDER BY ts DESC LIMIT 1"),
-            [],
-            sample_row_json,
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(Some(v))
+    match conn.query_row(
+        &format!("SELECT {SAMPLE_COLS} FROM monitor_samples ORDER BY ts DESC LIMIT 1"),
+        [],
+        sample_row_json,
+    ) {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The most recent events, newest first.

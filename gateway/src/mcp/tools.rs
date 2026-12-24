@@ -16,6 +16,8 @@ use crate::error_slice;
 use crate::http_client;
 use crate::runtime::{self, NativeRuntime};
 use crate::selector::{self, PickRequest, Tier};
+use crate::strategy::{self, PlanRequest};
+use crate::strategy_history;
 use crate::usage::UsageDb;
 
 /// Largest tail of a log file that locaility_log_errors reads (2 MiB).
@@ -37,13 +39,18 @@ pub(super) fn definitions() -> Value {
         },
         {
             "name": "locaility_pick",
-            "description": "Pick the best configured local model for a step/task considering tier (small/medium/large) and swap cost.",
+            "description": "Pick the best configured local model or multi-step strategy (single, chain, parallel) for a prompt/task considering tier, context window, historical performance, and swap cost.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "task": {"type": "string", "description": "Task or workload hint (e.g. triage, log, summarize, writing, code, reasoning)."},
                     "tier": {"type": "string", "enum": ["small", "medium", "large"]},
-                    "allow_swap": {"type": "boolean", "description": "Allow evicting a larger warm model in an occupied slot (default false)."}
+                    "allow_swap": {"type": "boolean", "description": "Allow evicting a larger warm model in an occupied slot (default false)."},
+                    "prompt": {"type": "string", "description": "Optional prompt text used to estimate context size and complexity."},
+                    "min_context": {"type": "integer", "description": "Optional minimum context window required (tokens)."},
+                    "plan": {"type": "boolean", "description": "Return a full multi-step StrategyPlan (single_small, single_large, chain, or parallel)."},
+                    "allow_chain": {"type": "boolean", "description": "Allow multi-model draft->critique->revise chain plans when swap cost is justified."},
+                    "subtasks": {"type": "array", "items": {"type": "string"}, "description": "Optional independent subtask hints for parallel fan-out planning."}
                 }
             }
         },
@@ -291,15 +298,66 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         },
         None => None,
     };
+    let history = strategy_history::load_model_perf_from_state_dir(state_dir);
+    let task = args.get("task").and_then(Value::as_str).map(str::to_string);
+    let prompt = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let min_context = args
+        .get("min_context")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let allow_swap = args
+        .get("allow_swap")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let allow_chain = args
+        .get("allow_chain")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let want_plan = args.get("plan").and_then(Value::as_bool).unwrap_or(false);
+    let subtasks: Vec<String> = args
+        .get("subtasks")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if want_plan || allow_chain || !subtasks.is_empty() {
+        let plan_req = PlanRequest {
+            task,
+            prompt: prompt.unwrap_or_default(),
+            tier,
+            min_context,
+            allow_swap,
+            allow_chain,
+            require_downloaded: true,
+            subtasks,
+            history: Some(history),
+            ..PlanRequest::default()
+        };
+        return match strategy::select_plan(&cfg, &snaps, &runtime::is_downloaded, &plan_req) {
+            Ok(plan) => tool_ok(serde_json::to_string(&plan).unwrap_or_default()),
+            Err(e) => tool_err(e),
+        };
+    }
+    let prompt_sig = prompt
+        .as_deref()
+        .map(|p| strategy::analyze_prompt(p, None, task.as_deref(), None, None, None));
     let req = PickRequest {
-        task: args.get("task").and_then(Value::as_str).map(str::to_string),
-        tier,
-        allow_swap: args
-            .get("allow_swap")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        task: task.or_else(|| prompt_sig.as_ref().map(|s| s.inferred_task.clone())),
+        tier: tier.or_else(|| prompt_sig.as_ref().map(|s| s.inferred_tier)),
+        allow_swap,
         require_downloaded: true,
         memory_budget_gib: None,
+        min_context: min_context.or_else(|| prompt_sig.as_ref().map(|s| s.min_context_tokens)),
+        history: Some(history),
     };
     match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
         Ok(pick) => tool_ok(serde_json::to_string(&pick).unwrap_or_default()),

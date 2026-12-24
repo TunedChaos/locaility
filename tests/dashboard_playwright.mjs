@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
 import { liveUpcomingCard } from './dashboard_playwright_upcoming.mjs';
+import { placementDeviceCards } from './dashboard_playwright_placement.mjs';
 
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
@@ -735,6 +736,7 @@ async function main() {
     ['live_card_buttons', () => liveCard(browser, sink, args.url)],
     ['live_upcoming_and_cancel', () => liveUpcomingCard(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
     ['multinode_cards_and_zero_overflow', () => multinodeCards(browser, sink, args.url, { assert, newPage, assertNoOverflow, collapseToggle })],
+    ['placement_device_and_hardware_cards', () => placementDeviceCards(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
     ['reset_layout', () => resetLayout(browser, sink, args.url)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);

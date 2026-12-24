@@ -67,6 +67,8 @@ pub struct AppState {
     pub webhooks: Arc<crate::events_io::WebhookRegistry>,
     /// Crash-durable queued and in-flight prompt store (issue #45).
     pub queue_store: Arc<crate::queue_store::QueueStore>,
+    /// Temporary slot placement leases from `POST /admin/plan` (issue #48).
+    pub placement_leases: Arc<crate::placement::PlacementLeaseTracker>,
 }
 
 impl AppState {
@@ -109,6 +111,7 @@ impl AppState {
             events: Arc::new(crate::events::EventBus::new()),
             webhooks: Arc::new(crate::events_io::WebhookRegistry::new(static_webhooks)),
             queue_store: Arc::new(crate::queue_store::QueueStore::in_memory()),
+            placement_leases: Arc::new(crate::placement::PlacementLeaseTracker::new()),
         }
     }
 

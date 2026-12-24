@@ -13,6 +13,7 @@ struct Candidate<'a> {
     name: &'a str,
     tier: Tier,
     cap_score: u8,
+    history_score: f64,
     mem_key: f64,
     warm_idle: Option<&'a SlotSnapshot>,
     warm_busy: Option<&'a SlotSnapshot>,
@@ -53,6 +54,7 @@ fn pick_order(
                 .cmp(&sb.map(|s| device_rank(&s.device, target_tier)))
         })
         .then_with(|| sa.map(|s| s.in_flight).cmp(&sb.map(|s| s.in_flight)))
+        .then_with(|| b.history_score.total_cmp(&a.history_score))
         .then_with(|| a.mem_key.total_cmp(&b.mem_key))
         .then_with(|| {
             sa.map(|s| s.name.as_str())
@@ -253,6 +255,24 @@ pub fn select_model(
         fitting
     };
 
+    // Context-window gating (issue #30): prefer models whose configured context
+    // covers `min_context`; if none do, keep the largest-context fallback pool.
+    let pool: Vec<(&String, &ModelSpec)> = match req.min_context.filter(|&n| n > 0) {
+        Some(min_ctx) => {
+            let matching: Vec<(&String, &ModelSpec)> = pool
+                .iter()
+                .copied()
+                .filter(|(_, m)| m.context.is_none_or(|c| c >= min_ctx))
+                .collect();
+            if matching.is_empty() {
+                pool
+            } else {
+                matching
+            }
+        }
+        None => pool,
+    };
+
     let (mut target_tier, keywords) = match req.task.as_deref() {
         Some(task) => task_target_tier(task),
         None => (Tier::Medium, Vec::new()),
@@ -324,10 +344,17 @@ pub fn select_model(
             } else {
                 spec.size_gib.unwrap_or(999.0)
             };
+            let history_score = req
+                .history
+                .as_ref()
+                .and_then(|h| h.get(name.as_str()))
+                .map(|s| s.composite_score())
+                .unwrap_or(0.0);
             Candidate {
                 name: name.as_str(),
                 tier: infer_tier(name, spec),
                 cap_score: capability_score(spec, &keywords),
+                history_score,
                 mem_key,
                 warm_idle,
                 warm_busy,

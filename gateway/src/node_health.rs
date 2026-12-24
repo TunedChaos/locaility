@@ -348,6 +348,22 @@ impl Scheduler {
         }
     }
 
+    /// The execution device ("gpu" or "cpu") of `slot_name`; defaults to "gpu".
+    pub fn slot_device(&self, slot_name: &str) -> String {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        match slot_by_name(&st, slot_name) {
+            Some(idx) => {
+                let d = st.slots[idx].device.trim();
+                if d.is_empty() {
+                    "gpu".to_string()
+                } else {
+                    d.to_ascii_lowercase()
+                }
+            }
+            None => "gpu".to_string(),
+        }
+    }
+
     /// Mark a node down: no slot on it receives new work, and every idle
     /// slot on it is emptied so a recovered node reloads clean and a healthy
     /// sibling can take over. Slots with in-flight requests keep serving

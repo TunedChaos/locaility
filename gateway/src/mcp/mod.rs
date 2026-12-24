@@ -9,6 +9,7 @@
 
 mod finder_tools;
 mod tools;
+mod tools_plan;
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -22,16 +23,19 @@ const MCP_USAGE: &str = "locaility-gateway mcp: newline-delimited stdio MCP serv
 
   locaility-gateway mcp [--state-dir DIR]
 
-Exposes locaility_status, locaility_list, locaility_pick, locaility_run,
-locaility_ask, locaility_unload, locaility_skip, locaility_usage,
+Exposes locaility_status, locaility_list, locaility_pick, locaility_plan,
+locaility_run, locaility_ask, locaility_unload, locaility_skip, locaility_usage,
 locaility_log_errors, locaility_need, and locaility_find_get over stdio
 JSON-RPC 2.0.";
 
-/// All tool definitions in advertising order: the core runtime tools first, then
-/// the finder tools.
+/// All tool definitions in advertising order: the core runtime tools, planning
+/// tools, and finder tools.
 fn all_definitions() -> Value {
     let mut defs = tools::definitions();
     if let Some(arr) = defs.as_array_mut() {
+        if let Some(extra) = tools_plan::definitions().as_array() {
+            arr.extend(extra.iter().cloned());
+        }
         if let Some(extra) = finder_tools::definitions().as_array() {
             arr.extend(extra.iter().cloned());
         }
@@ -46,6 +50,9 @@ async fn call_tool(
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
 ) -> Value {
     if let Some(res) = tools::call(name, args, state_dir, progress_tx).await {
+        return res;
+    }
+    if let Some(res) = tools_plan::call(name, args, state_dir).await {
         return res;
     }
     if let Some(res) = finder_tools::call(name, args, state_dir).await {
@@ -211,6 +218,7 @@ mod tests {
         assert!(names.contains(&"locaility_log_errors"));
         assert!(names.contains(&"locaility_need"));
         assert!(names.contains(&"locaility_find_get"));
+        assert!(names.contains(&"locaility_plan"));
     }
 
     #[test]

@@ -294,6 +294,11 @@ pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
         .route("/models", get(crate::node_models::models_info))
         .route("/models/plan", post(crate::node_models::plan_model))
         .route("/models/download", post(crate::node_models::download_model))
+        .route(
+            "/models/export/{name}",
+            get(crate::node_staging::export_model),
+        )
+        .route("/models/stage", post(crate::node_staging::stage_model))
         .route("/load", post(load_slot))
         .route("/unload", post(unload_slot))
         .route("/down", post(down_all))
@@ -359,16 +364,14 @@ pub(crate) fn unauthorized(state: &NodeState, headers: &HeaderMap, path: &str) -
 /// default limit).
 pub(crate) const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
-/// Verify the HMAC signature on a coordinator request (issue #5). Returns
-/// Some(response) when the request must be rejected, None when it may proceed.
-/// `body` is the exact request bytes (empty for bodyless endpoints). Logs the
-/// endpoint path and reason only; never keys, nonces, or signature values.
-pub(crate) async fn signature_guard(
+/// Verify the HMAC signature on a coordinator request using a precomputed body
+/// SHA-256 hex digest (used by streaming binary endpoints like `/models/stage`).
+pub(crate) async fn signature_guard_with_hash(
     state: &NodeState,
     method: &str,
     uri: &axum::http::Uri,
     headers: &HeaderMap,
-    body: &[u8],
+    body_sha256_hex: &str,
     path: &str,
 ) -> Option<Response> {
     if !node_transport::has_any_signature_header(headers) {
@@ -387,10 +390,10 @@ pub(crate) async fn signature_guard(
     };
     let now = node_transport::now_unix_s();
     let mut cache = state.replay.lock().await;
-    let result = node_transport::verify_request_signature(
+    let result = node_transport::verify_request_signature_with_hash(
         method,
         &path_and_query,
-        body,
+        body_sha256_hex,
         headers,
         &parse_tokens(&state.signing_key),
         state.max_skew_s,
@@ -408,6 +411,29 @@ pub(crate) async fn signature_guard(
             ))
         }
     }
+}
+
+/// Verify the HMAC signature on a coordinator request (issue #5). Returns
+/// Some(response) when the request must be rejected, None when it may proceed.
+/// `body` is the exact request bytes (empty for bodyless endpoints). Logs the
+/// endpoint path and reason only; never keys, nonces, or signature values.
+pub(crate) async fn signature_guard(
+    state: &NodeState,
+    method: &str,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+    path: &str,
+) -> Option<Response> {
+    signature_guard_with_hash(
+        state,
+        method,
+        uri,
+        headers,
+        &node_transport::sha256_hex(body),
+        path,
+    )
+    .await
 }
 
 pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {

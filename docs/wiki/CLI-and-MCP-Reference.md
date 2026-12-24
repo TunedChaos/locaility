@@ -50,7 +50,8 @@ locaility release-notes      # generate release changelog markdown
 llm-use up                       # backends plus gateway; prints the URL agents use
 llm-use status                   # slot and gateway snapshot
 llm-use list                     # configured models and their slots
-llm-use pick                     # pick the best model across healthy local and remote nodes/slots (pin- and busy-aware)
+llm-use pick [TASK] [--plan --prompt --ctx --subtasks --allow-chain]  # pick model or multi-step strategy across healthy nodes/slots
+llm-use plan-task [--task T --subtasks SPEC --allow-lan-stage --apply --release ID]  # dynamic GPU/CPU and multi-node placement
 llm-use load MODEL               # load now, waits for an idle slot
 llm-use unload MODEL             # unload once the slot is idle
 llm-use top                      # live slot and queue view
@@ -71,7 +72,7 @@ llm-use gateway stop             # gateway only
 
 ```sh
 llm-ask my-model "Summarize this file" -f notes.md   # answer only, no preamble
-llm-ask auto --task TASK "draft the changelog"       # resolver picks the model
+llm-ask auto --task TASK [--plan --allow-chain] "draft the changelog"  # resolver picks model or multi-step strategy
 llm-ask skip                     # record a deliberate cloud call (agent, tag, reason)
 llm-ask cloud                    # same record path for cloud work
 llm-ask usage --days 7           # local versus non-local ratio
@@ -99,7 +100,7 @@ llm-find run-pending   # run the queue
 
 Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/flyingmongoose/locaility/blob/main/docs/model-finder.md).
 
-## The 13 MCP tools
+## The 14 MCP tools
 
 `locaility-gateway mcp` (also reachable as `locaility-mcp`) exposes:
 
@@ -107,7 +108,8 @@ Registration is followed by a gateway config reload, so new models are usable at
 |---|---|
 | `locaility_status` | Gateway health: slots, queued, running, idle timeout, nodes. |
 | `locaility_list` | Configured models with loaded state and slot. |
-| `locaility_pick` | Best model across healthy local and remote nodes/slots (with busy, pin, and parallel hints). |
+| `locaility_pick` | Best model or multi-step strategy (`plan`, `prompt`, `min_context`, `allow_chain`, `subtasks`) across healthy nodes/slots. |
+| `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, optional `apply` + `release`, LAN staging plans, and download-approval guardrails). |
 | `locaility_run` | Heavy task wrapper, equivalent to `llm-use run`. |
 | `locaility_ask` | One local pass, equivalent to `llm-ask`. |
 | `locaility_unload` | Unload a model or slot once idle. |
@@ -134,6 +136,8 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
 | `POST /admin/queue/{request_id}/cancel`, `/dismiss` | Cancel a queued prompt (`410` to client, `409` if already running) or dismiss a crash-recovered interrupted entry. |
+| `POST /admin/plan`, `/admin/plan/{task_id}/release` | Dynamic per-subtask GPU/CPU and multi-node placement with optional non-disruptive apply and temporary TTL leases. |
+| `POST /admin/nodes/{name}/stage` | Authenticated + HMAC-signed LAN model staging with streaming SHA-256 verification (never internet downloads). |
 | `POST /admin/load`, `/admin/unload`, `/admin/reload` | Slot control and config reload. |
 | `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
 | `GET /admin/usage`, `POST /admin/usage/skip` | Usage report (including transparent ROI breakdown: first-pass vs retry churn vs escalations) and skip records. |

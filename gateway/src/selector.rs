@@ -6,11 +6,11 @@
 //! models while respecting live slot occupancy so single-slot setups avoid
 //! unloading a warm model just for one small triage check.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::ModelSpec;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     Small,
@@ -98,6 +98,11 @@ pub struct PickRequest {
     /// the budget from the app-guard assessment (issue #22); `Some(v)` uses v
     /// as the budget unconditionally.
     pub memory_budget_gib: Option<f64>,
+    /// Minimum required context window in tokens (issue #30).
+    pub min_context: Option<usize>,
+    /// Optional historical usage/benchmark performance map for tie-breaking (issue #30).
+    pub history:
+        Option<std::collections::BTreeMap<String, crate::strategy_history::ModelPerfStats>>,
 }
 
 #[derive(Clone, Debug, Serialize)]

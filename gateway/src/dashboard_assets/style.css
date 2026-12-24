@@ -168,6 +168,8 @@
   .pill.worker { color: #a371f7; border-color: #8957e566; }
   .pill.warn { color: #d29922; border-color: #d2992266; }
   .pill.sec { color: #39c5cf; border-color: #39c5cf66; }
+  .pill.dev-gpu { color: #3fb950; border-color: #2ea04366; }
+  .pill.dev-cpu { color: #d29922; border-color: #d2992266; }
   .head-action {
     background: #21262d; border: 1px solid #30363d; color: #e6edf3;
     border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer;

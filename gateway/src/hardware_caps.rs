@@ -119,14 +119,19 @@ impl NodeCapabilities {
         }
     }
 
-    #[cfg(test)]
-    pub fn get(&self, node: &str) -> Option<NodeCapability> {
+    /// Return a cloned live capability snapshot for `node`, if probed.
+    pub fn get_snapshot(&self, node: &str) -> Option<NodeCapability> {
         self.inner
             .lock()
             .expect("hardware caps lock poisoned")
             .nodes
             .get(node)
             .cloned()
+    }
+
+    #[cfg(test)]
+    pub fn get(&self, node: &str) -> Option<NodeCapability> {
+        self.get_snapshot(node)
     }
 
     /// Drop capabilities for nodes no longer in `keep`. The local node is
@@ -300,12 +305,26 @@ impl NodeCapabilities {
                 })
             })
             .collect();
+        let gpu_budget_gib = node_live_device_budget_gib(&cap.info, "gpu", reserves)
+            .map(|v| (v * 10.0).round() / 10.0);
+        let cpu_budget_gib = node_live_device_budget_gib(&cap.info, "cpu", reserves)
+            .map(|v| (v * 10.0).round() / 10.0);
+        let disk_free_gib = ((cap.info.disk_free_bytes as f64 / GIB as f64) * 10.0).round() / 10.0;
+        let ram_total_gib = ((cap.info.ram_total_bytes as f64 / GIB as f64) * 10.0).round() / 10.0;
         Some(json!({
             "verified": cap.verified,
+            "os": cap.info.os,
+            "arch": cap.info.arch,
+            "cpu": cap.info.cpu,
+            "cpu_count": cap.info.cpu_count,
             "profile": cap.info.profile,
             "ram_total_bytes": cap.info.ram_total_bytes,
+            "ram_total_gib": ram_total_gib,
             "ram_available_bytes": cap.info.ram_available_bytes,
             "disk_free_bytes": cap.info.disk_free_bytes,
+            "disk_free_gib": disk_free_gib,
+            "gpu_budget_gib": gpu_budget_gib,
+            "cpu_budget_gib": cpu_budget_gib,
             "gpu_count": cap.info.gpu_count,
             "gpus": cap.info.gpus,
             "probed_at_ms": cap.probed_at_ms,

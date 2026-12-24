@@ -10,13 +10,14 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::http_client;
 use crate::runtime::{self, NativeRuntime};
-use crate::selector::{self, PickRequest, Tier};
+use crate::selector;
 
 const USAGE: &str = "llm-use: load, unload, and inspect local models within the configured slot budget.
 
   llm-use list                     configured models, downloaded or not, where loaded, tier, tags, pick hint
   llm-use status                   runtime, gateway, slots and what each holds, queue
-  llm-use pick [TASK] [opts]       pick the best model for TASK (--tier small|medium|large --allow-swap --json)
+  llm-use pick [TASK] [opts]       pick the best model or strategy (--tier --prompt --ctx --subtasks --allow-chain --plan --allow-swap --json)
+  llm-use plan-task [opts]         compute or apply dynamic per-subtask placement (--task --subtasks --allow-swap --allow-lan-stage --apply --release ID --json)
   llm-use load NAME [--slot S]     load NAME into a slot (prints the API model id)
   llm-use NAME                     same as load
   llm-use unload [NAME]            unload one model, or all models
@@ -29,8 +30,23 @@ const USAGE: &str = "llm-use: load, unload, and inspect local models within the 
   llm-use gateway start|stop|status";
 
 const COMMANDS: &[&str] = &[
-    "list", "status", "pick", "load", "unload", "release", "cancel", "up", "down", "run", "top",
-    "wait", "gateway", "-h", "--help", "help",
+    "list",
+    "status",
+    "pick",
+    "plan-task",
+    "load",
+    "unload",
+    "release",
+    "cancel",
+    "up",
+    "down",
+    "run",
+    "top",
+    "wait",
+    "gateway",
+    "-h",
+    "--help",
+    "help",
 ];
 
 #[path = "cli_use_gateway.rs"]
@@ -131,51 +147,8 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             0
         }
-        "pick" => {
-            let allow_swap = argv.iter().any(|a| a == "--allow-swap");
-            let json_out = argv.iter().any(|a| a == "--json");
-            let tier_opt = match take_opt(&mut argv, "--tier") {
-                Ok(Some(raw)) => match Tier::parse(&raw) {
-                    Some(t) => Some(t),
-                    None => {
-                        eprintln!("llm-use: invalid --tier '{raw}' (use small, medium, or large)");
-                        return 2;
-                    }
-                },
-                Ok(None) => None,
-                Err(e) => {
-                    eprintln!("llm-use: {e}");
-                    return 2;
-                }
-            };
-            let task = argv
-                .iter()
-                .skip(1)
-                .find(|a| *a != "--allow-swap" && *a != "--json")
-                .cloned();
-            let snaps = collect_slot_snapshots(&cfg, &rt, gw).await;
-            let req = PickRequest {
-                task,
-                tier: tier_opt,
-                allow_swap,
-                require_downloaded: true,
-                memory_budget_gib: None,
-            };
-            match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
-                Ok(pick) => {
-                    if json_out {
-                        println!("{}", serde_json::to_string(&pick).unwrap_or_default());
-                    } else {
-                        println!("{}", pick.model);
-                    }
-                    0
-                }
-                Err(e) => {
-                    eprintln!("llm-use: {e}");
-                    2
-                }
-            }
-        }
+        "pick" => crate::cli_plan::cmd_pick(argv, &cfg, &rt, gw, &default_state_dir).await,
+        "plan-task" => crate::cli_plan::cmd_plan_task(argv, &cfg, &rt, gw).await,
         "status" => {
             let up = rt.running() && rt.healthy().await;
             println!(

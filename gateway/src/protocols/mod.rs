@@ -142,7 +142,7 @@ pub(crate) async fn run_translated_chat(
     stream: bool,
     mut translator: ReplyTranslator,
 ) -> Response {
-    let model = match proxy::resolve_model_and_rewrite(state, &mut chat_body) {
+    let model = match proxy::resolve_model_and_rewrite(state, headers, &mut chat_body) {
         Ok(model) => model,
         Err(err) => return err.into_response(),
     };
