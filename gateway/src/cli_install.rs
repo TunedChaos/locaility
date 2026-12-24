@@ -6,8 +6,6 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-#[cfg(windows)]
-use crate::cli_install_win::install_windows_entry;
 use crate::cli_kit::{
     load_config_json, load_platforms, render_rules_for, saved_rules_choice, select_platforms,
     take_opt_val,
