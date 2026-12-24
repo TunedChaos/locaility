@@ -15,31 +15,31 @@ The goal: **minimize total cloud model usage without lowering the quality of the
 
 | Page | What it covers |
 |---|---|
-| [[Getting Started|Getting-Started]] | Requirements, install flow, first model, health checks. |
-| [[Architecture and Hybrid Workflow|Architecture-and-Hybrid-Workflow]] | How the local-first loop, gateway, and iteration levels fit together. |
-| [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]] | Slot layouts for your hardware, resource reserves, app-aware guard. |
-| [[Multi-Node and Distributed|Multi-Node-and-Distributed]] | Pooling GPUs across machines with `locaility-node`. |
-| [[CLI and MCP Reference|CLI-and-MCP-Reference]] | Command cheat sheets, 12 MCP tools, gateway endpoints. |
-| [[Agent Platforms and Rules|Agent-Platforms-and-Rules]] | The 22 supported platforms plus generic `AGENTS.md` and how rules get installed. |
-| [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]] | Live dashboard, usage ROI, energy tracking. |
-| [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] | Finding and downloading models with `llm-find`, challenger benchmarks. |
-| [[Events and Automation|Events-and-Automation]] | Blocking waits, streams, webhooks, completion callbacks. |
-| [[Security, Licensing, and Contributing|Security-Licensing-and-Contributing]] | Security model, dual licensing, trademark, contribution rules. |
-| [[Troubleshooting and FAQ|Troubleshooting-and-FAQ]] | Common problems, exit codes, where logs live. |
+| [Getting Started](https://github.com/flyingmongoose/locaility/wiki/Getting-Started) | Requirements, install flow, first model, health checks. |
+| [Architecture and Hybrid Workflow](https://github.com/flyingmongoose/locaility/wiki/Architecture-and-Hybrid-Workflow) | How the local-first loop, gateway, and iteration levels fit together. |
+| [Hardware Profiles and Resources](https://github.com/flyingmongoose/locaility/wiki/Hardware-Profiles-and-Resources) | Slot layouts for your hardware, resource reserves, app-aware guard. |
+| [Multi-Node and Distributed](https://github.com/flyingmongoose/locaility/wiki/Multi-Node-and-Distributed) | Pooling GPUs across machines with `locaility-node`. |
+| [CLI and MCP Reference](https://github.com/flyingmongoose/locaility/wiki/CLI-and-MCP-Reference) | Command cheat sheets, 13 MCP tools, gateway endpoints. |
+| [Agent Platforms and Rules](https://github.com/flyingmongoose/locaility/wiki/Agent-Platforms-and-Rules) | The 22 supported platforms plus generic `AGENTS.md` and how rules get installed. |
+| [Dashboard, ROI, and Energy](https://github.com/flyingmongoose/locaility/wiki/Dashboard-ROI-and-Energy) | Live dashboard, usage ROI, energy tracking. |
+| [Model Finder and Benchmarks](https://github.com/flyingmongoose/locaility/wiki/Model-Finder-and-Benchmarks) | Finding and downloading models with `llm-find`, challenger benchmarks. |
+| [Events and Automation](https://github.com/flyingmongoose/locaility/wiki/Events-and-Automation) | Blocking waits, streams, webhooks, completion callbacks. |
+| [Security, Licensing, and Contributing](https://github.com/flyingmongoose/locaility/wiki/Security-Licensing-and-Contributing) | Security model, dual licensing, trademark, contribution rules. |
+| [Troubleshooting and FAQ](https://github.com/flyingmongoose/locaility/wiki/Troubleshooting-and-FAQ) | Common problems, exit codes, where logs live. |
 
 ## Quick start
 
 ```sh
-bin/locaility detect                 # what hardware you have and which profile fits
-bin/locaility plan                   # model slot layouts that fit, with example model sizes
-bin/locaility install --dry-run      # see every change first
-bin/locaility install                # choose a layout, write config, link scripts, write rule files
+locaility detect                     # what hardware you have and which profile fits
+locaility plan                       # model slot layouts that fit, with example model sizes
+locaility install --dry-run          # see every change first
+locaility install                    # choose a layout, write config, link commands, write rule files
 llm-use up                           # backend plus gateway; agents use the printed URL
 llm-ask my-model "Summarize this file" -f notes.md
 llm-use down                         # free the GPU when done
 ```
 
-If you are an agent, follow [`INSTALL.md`](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md) in the repository instead.
+Running from a source checkout before linking onto `PATH`? Prefix the first four commands with `bin/` (`bin/locaility ...`). If you are an agent, follow [`INSTALL.md`](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md) in the repository instead.
 
 ## Where the real docs live
 
@@ -49,7 +49,7 @@ This wiki is a task-oriented handbook. The canonical, always-current specificati
 - [`docs/rules-guide.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md): the full rules reference.
 - [`docs/distributed.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md): multi-node pooling and transport security.
 - [`docs/events.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/events.md): event-driven announcements.
-- [`docs/dashboard.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md), [`docs/energy.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/energy.md), [`docs/resources.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/resources.md), [`docs/model-finder.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/model-finder.md).
+- [`docs/dashboard.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md), [`docs/energy.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/energy.md), [`docs/resources.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/resources.md), [`docs/model-finder.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/model-finder.md), [`docs/benchmark-ab.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/benchmark-ab.md), [`docs/platform-install-matrix.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/platform-install-matrix.md).
 
 ## License
 

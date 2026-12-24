@@ -1,5 +1,3 @@
-# Getting Started
-
 This page walks from an empty machine to a working local model setup.
 
 ## Requirements
@@ -28,12 +26,16 @@ The full agent-led flow, including the `doctor` checks and the `setup --json` ou
 
 ## Install by hand
 
+Install the signed prebuilt binary with `scripts/install.sh` (Linux/macOS), `scripts/install.ps1` (Windows), or Homebrew, then run:
+
 ```sh
-bin/locaility detect                 # hardware detection: VRAM, GPUs, RAM, disk
-bin/locaility plan                   # slot layouts that fit, with example model sizes
-bin/locaility install --dry-run      # preview every change
-bin/locaility install                # pick a layout, write config, link commands, write rules
+locaility detect                     # hardware detection: VRAM, GPUs, RAM, disk
+locaility plan                       # slot layouts that fit, with example model sizes
+locaility install --dry-run          # preview every change
+locaility install                    # pick a layout, write config, link commands, write rules
 ```
+
+Running directly from a source checkout before `locaility` is on `PATH`? Use `bin/locaility` in place of `locaility`.
 
 `locaility install` does four things:
 

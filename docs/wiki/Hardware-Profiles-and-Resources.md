@@ -1,5 +1,3 @@
-# Hardware Profiles and Resources
-
 Pick the slot layout that matches your hardware, then keep enough headroom for the rest of the machine.
 
 ## Detect and plan
@@ -22,7 +20,7 @@ The planner offers layouts with headroom: one large model, two medium models, th
 | [mlx-apple](https://github.com/flyingmongoose/locaility/blob/main/profiles/mlx-apple.md) | Apple Silicon | MLX | 1 per slot |
 | [cpu](https://github.com/flyingmongoose/locaility/blob/main/profiles/cpu.md) | no usable GPU | llama.cpp on CPU | 1 per slot |
 
-The planner also offers opt-in layouts that are not profiles of their own, such as the hybrid GPU + CPU layout (planner option `1-hybrid`): one large GPU slot paired with one small dedicated CPU slot on `llamacpp-single` machines with enough spare RAM, so small tasks run on the CPU slot without evicting the warm GPU model. See [`profiles/README.md`](https://github.com/flyingmongoose/locaility/blob/main/profiles/README.md).
+The planner also offers opt-in layouts that are not profiles of their own, such as the [hybrid GPU + CPU layout](https://github.com/flyingmongoose/locaility/blob/main/profiles/hybrid-gpu-cpu.md) (planner option `1-hybrid`): one large GPU slot paired with one small dedicated CPU slot on `llamacpp-single` machines with enough spare RAM, so small tasks run on the CPU slot without evicting the warm GPU model. See [`profiles/README.md`](https://github.com/flyingmongoose/locaility/blob/main/profiles/README.md).
 
 ## Slot behavior
 

@@ -1,5 +1,3 @@
-# Security, Licensing, and Contributing
-
 LocAIlity is built to stay on your own machine: the gateway binds to 127.0.0.1 by default, keeps
 prompt and response text out of every persisted artifact, and ships signed release binaries with
 reproducible source builds (`--from-source`).

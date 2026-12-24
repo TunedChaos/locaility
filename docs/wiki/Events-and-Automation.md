@@ -1,5 +1,3 @@
-# Events and Automation
-
 LocAIlity lets you block on a condition instead of asking "done yet?" over and over. You state what you are waiting for (a free slot, a completed task, a drained queue) and the gateway wakes you when it happens, either immediately from its ring buffer or reactively when a new event arrives.
 
 Canonical spec: [docs/events.md](https://github.com/flyingmongoose/locaility/blob/main/docs/events.md)
@@ -28,7 +26,7 @@ Every event is one JSON object with these fields:
 | `free_slots` / `queued` | Counts after the change |
 | `detail` | Human-readable context |
 
-Concrete types: `slot.open`, `slot.idle`, `slot.ready`, `slot.loading`, `slot.error`, `queue.enqueued`, `queue.drained`, `task.started`, `task.completed`, `task.failed`, `task.cancelled`, `task.hold.released`, `node.ready`, `node.up`, `node.down`, `node.draining`, `node.discovered`, `energy.ups_on_battery`, `energy.ups_on_line`, `gateway.ready`, `gateway.reloaded`, `gateway.stopping`.
+Concrete types: `slot.open`, `slot.idle`, `slot.ready`, `slot.loading`, `slot.error`, `queue.enqueued`, `queue.drained`, `task.started`, `task.completed`, `task.failed`, `task.cancelled`, `task.hold.released`, `node.ready`, `node.up`, `node.down`, `node.draining`, `node.discovered`, `download.scheduled`, `download.started`, `download.completed`, `download.failed`, `energy.ups_on_battery`, `energy.ups_on_line`, `gateway.ready`, `gateway.reloaded`, `gateway.stopping`.
 
 Short aliases expand server-side (`done` = completed + failed + cancelled; `cancelled` = `task.cancelled`), and filters accept trailing-`*` wildcards: `slot.*`, `task.*`, `node.*`, `energy.*`, or a bare `*`.
 

@@ -1,5 +1,3 @@
-# CLI and MCP Reference
-
 One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles [gateway/](https://github.com/flyingmongoose/locaility/tree/main/gateway) with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). The [bin/](https://github.com/flyingmongoose/locaility/tree/main/bin) entries in a checkout are thin POSIX wrappers. Run any command with `--help` for its authoritative flag list.
 
 ## The seven entry points
@@ -35,11 +33,13 @@ locaility hook <event>       # native Rust lifecycle hook handler (session-start
 locaility hooks install|check|remove --platform claude|antigravity|cursor|generic
 locaility doctor             # install health check
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
-locaility bench              # challenger benchmarks (Rust binary required)
-locaility harness            # agent harness (Rust binary required)
-locaility service            # service wrapper (Rust binary required)
+locaility bench              # challenger benchmarks for one role
+locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
+locaility service            # run the gateway as a service (install|remove|status)
 locaility review-packet      # assemble a review packet for cloud review
-locaility monitor            # live resource and usage view
+locaility monitor            # crash forensics: samples and OOM events (around|events|status)
+locaility energy             # power draw, generation, and surplus hints (status|history)
+locaility release-notes      # generate release changelog markdown
 ```
 
 `--resources` takes the presets `dedicated`, `shared` (default), or `light`; `--iteration-level` takes `1`, `2`, `3` or `single`, `iterate`, `local-only`. `--max-rounds` and `--max-send-backs` apply to install, update, and rules install. Details: [[Agent Platforms and Rules|Agent-Platforms-and-Rules]] and [docs/rules-guide.md](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md).

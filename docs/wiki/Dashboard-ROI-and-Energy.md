@@ -1,5 +1,3 @@
-# Dashboard, ROI and Energy
-
 `GET /dashboard` serves one self-contained page: plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN and no build step. It covers health, slots, queue, usage, the live prompt/output grid, history graphs, savings and energy.
 
 Canonical references: [docs/dashboard.md](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md) and [docs/energy.md](https://github.com/flyingmongoose/locaility/blob/main/docs/energy.md).

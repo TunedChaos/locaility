@@ -1,5 +1,3 @@
-# Model Finder and Benchmarks
-
 `llm-find` answers two questions: do I already have a local model for this workload, and if not, which one fits this machine right now? It is read-only unless you pass `--download`. `locaility bench` answers the follow-up question: does a challenger actually beat the installed model for a role on this hardware?
 
 Both exist to keep model choices evidence-based instead of popularity-based.
@@ -132,8 +130,8 @@ A model review benchmarks one challenger at a time and keeps it only if it wins.
 
 ## Known gaps
 
-- Model registry and capabilities live in the config file for now; the gateway moves them to the `models` and `model_capabilities` tables.
-- Completed downloads are logged to `downloads.jsonl` in the state directory and will fold into the database.
+- Model registry and capabilities live in `config.json` rather than SQLite tables.
+- Scheduled download jobs live in the `downloads` SQLite table; completed download history is also appended to `downloads.jsonl` in the state directory.
 - MoE active-parameter detection relies on the repo name or config fields; repos that publish neither are treated as dense, which is a safe overestimate for offload.
 
 Troubleshooting for exit codes 4 through 9: [[Troubleshooting and FAQ|Troubleshooting-and-FAQ]].
