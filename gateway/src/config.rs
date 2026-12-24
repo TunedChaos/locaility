@@ -36,6 +36,8 @@ pub struct Config {
     pub slots: Vec<SlotConfig>,
     /// Models keyed by name. A BTreeMap keeps /v1/models deterministic.
     pub models: BTreeMap<String, ModelSpec>,
+    /// Heterogeneous virtual model pools keyed by logical model id (issue #78).
+    pub pools: BTreeMap<String, crate::pools::PoolConfig>,
     pub defaults: BTreeMap<String, Value>,
     pub server_bin: Option<String>,
     pub server_args: Vec<String>,
@@ -76,6 +78,7 @@ impl Default for Config {
             dashboard: DashboardConfig::default(),
             slots: Vec::new(),
             models: BTreeMap::new(),
+            pools: BTreeMap::new(),
             defaults: BTreeMap::new(),
             server_bin: None,
             server_args: Vec::new(),
@@ -323,6 +326,8 @@ struct RawConfig {
     #[serde(default)]
     nodes: BTreeMap<String, NodeConfig>,
     #[serde(default)]
+    pools: BTreeMap<String, crate::pools::PoolConfig>,
+    #[serde(default)]
     discovery: Option<DiscoveryConfig>,
     #[serde(default)]
     webhooks: Vec<WebhookConfig>,
@@ -356,11 +361,8 @@ impl Config {
             .map_err(|e| format!("invalid config {}: {}", path.display(), e))?;
         let raw: RawConfig = serde_value_from(&value)
             .map_err(|e| format!("invalid config {}: {}", path.display(), e))?;
-        Ok(Self::from_raw(
-            raw,
-            raw_schema_version,
-            Some(path.to_path_buf()),
-        ))
+        Self::from_raw(raw, raw_schema_version, Some(path.to_path_buf()))
+            .map_err(|e| format!("invalid config {}: {}", path.display(), e))
     }
 
     /// Parse and normalize a config from an in-memory JSON value.
@@ -368,20 +370,22 @@ impl Config {
         let raw_schema_version = crate::schema::validate_config_schema_version(value)
             .map_err(|e| format!("invalid config: {e}"))?;
         let raw: RawConfig = serde_value_from(value).map_err(|e| format!("invalid config: {e}"))?;
-        Ok(Self::from_raw(raw, raw_schema_version, None))
+        Self::from_raw(raw, raw_schema_version, None).map_err(|e| format!("invalid config: {e}"))
     }
 
     fn from_raw(
         raw: RawConfig,
         raw_schema_version: u32,
         source_path: Option<std::path::PathBuf>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let gateway = raw.gateway.unwrap_or_default();
+        gateway.load_balancing.validate()?;
         let dashboard = raw.dashboard.unwrap_or_default();
         let discovery = raw.discovery.unwrap_or_default();
         let slots = raw.slots.unwrap_or_default();
         let models = normalize_models(raw.models.as_ref());
-        Self {
+        crate::pools::validate_pools(&models, &raw.pools)?;
+        Ok(Self {
             schema_version: crate::schema::CONFIG_SCHEMA_VERSION,
             raw_schema_version,
             runtime: raw.runtime,
@@ -391,6 +395,7 @@ impl Config {
             dashboard,
             slots,
             models,
+            pools: raw.pools,
             defaults: raw.defaults,
             server_bin: raw.server_bin,
             server_args: raw.server_args,
@@ -411,7 +416,7 @@ impl Config {
             resources: raw.resources,
             profile: raw.profile,
             source_path,
-        }
+        })
     }
 
     /// Memory estimate for a model; 0 when unknown.

@@ -109,14 +109,14 @@ fn dispatch_rank_orders_by_load_then_priority() {
         slot("s3", "high", 2, 10),
     ]);
     sync_node_meta(&cfg, &mut st);
-    // Lower weighted load ratio ranks first; equal ratios break by higher
-    // priority (the returned priority is negated, so higher priority is lower).
+    // Lower capacity-normalized load ratio ranks first; equal ratios break by
+    // higher priority (returned priority is negated, so higher priority is lower).
     let (l1, p1) = dispatch_rank(&st, &st.slots[0]);
     let (l2, p2) = dispatch_rank(&st, &st.slots[1]);
     let (l3, p3) = dispatch_rank(&st, &st.slots[2]);
-    assert_eq!(l1, 8.0);
-    assert_eq!(l2, 1.0);
-    assert_eq!(l3, 2.0);
+    assert!((l1 - 0.8).abs() < 1e-9);
+    assert!((l2 - 0.1).abs() < 1e-9);
+    assert!((l3 - 0.2).abs() < 1e-9);
     assert!(l1 > l2);
     assert_eq!(p1, 0);
     assert_eq!(p3, -10);
@@ -124,10 +124,21 @@ fn dispatch_rank_orders_by_load_then_priority() {
                       // A zero or negative weight is treated as 1.0, never as infinity.
     st.node_routing.get_mut("heavy").unwrap().weight = 0.0;
     let (l_heavy, _) = dispatch_rank(&st, &st.slots[0]);
-    assert_eq!(l_heavy, 8.0);
+    assert!((l_heavy - 0.8).abs() < 1e-9);
     st.node_routing.get_mut("heavy").unwrap().weight = -3.0;
     let (l_heavy, _) = dispatch_rank(&st, &st.slots[0]);
-    assert_eq!(l_heavy, 8.0);
+    assert!((l_heavy - 0.8).abs() < 1e-9);
+}
+
+#[test]
+fn dispatch_rank_normalizes_by_max_concurrency() {
+    // Slot A (max_concurrency 4, 2 active -> 0.5) beats Slot B (max_concurrency 1, 1 active -> 1.0).
+    let st = state(vec![slot("a", "n1", 2, 4), slot("b", "n2", 1, 1)]);
+    let (ra, _) = dispatch_rank(&st, &st.slots[0]);
+    let (rb, _) = dispatch_rank(&st, &st.slots[1]);
+    assert!((ra - 0.5).abs() < 1e-9);
+    assert!((rb - 1.0).abs() < 1e-9);
+    assert!(ra < rb);
 }
 
 #[test]
@@ -140,11 +151,11 @@ fn dispatch_rank_unknown_nodes_get_neutral_defaults() {
             priority: 0,
         },
     );
-    // known: 4 in-flight / weight 2 = 2.0. ghost: no routing entry, neutral
-    // weight 1.0 and priority 0, so 0 / 1 = 0.0.
+    // known: 4 / (10 * 2.0) = 0.2. ghost: no routing entry, neutral
+    // weight 1.0 and priority 0, so 0 / (10 * 1.0) = 0.0.
     let (known_load, _) = dispatch_rank(&st, &st.slots[0]);
     let (ghost_load, ghost_pri) = dispatch_rank(&st, &st.slots[1]);
-    assert_eq!(known_load, 2.0);
+    assert!((known_load - 0.2).abs() < 1e-9);
     assert_eq!(ghost_load, 0.0);
     assert_eq!(ghost_pri, 0);
 }

@@ -69,6 +69,8 @@ pub struct AppState {
     pub queue_store: Arc<crate::queue_store::QueueStore>,
     /// Temporary slot placement leases from `POST /admin/plan` (issue #48).
     pub placement_leases: Arc<crate::placement::PlacementLeaseTracker>,
+    /// LLM-aware adaptive load balancer shared with the scheduler (issue #78).
+    pub lb: Arc<crate::lb::LoadBalancer>,
 }
 
 impl AppState {
@@ -80,17 +82,18 @@ impl AppState {
         task_holds: TaskHolds,
         config_path: Option<PathBuf>,
     ) -> Self {
-        let live_max_lines = config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .dashboard
-            .live_max_lines();
-        let static_webhooks = config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .webhooks
-            .clone();
+        let (live_max_lines, static_webhooks, initial_nodes) = {
+            let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+            (
+                cfg.dashboard.live_max_lines(),
+                cfg.webhooks.clone(),
+                cfg.nodes.clone(),
+            )
+        };
+        let node_health = crate::node_health::NodeHealth::new();
+        node_health.sync_config(&initial_nodes);
         let node_caps = scheduler.node_capabilities();
+        let lb = scheduler.load_balancer();
         Self {
             config,
             scheduler,
@@ -105,13 +108,14 @@ impl AppState {
                 tracker.set_max_lines(n);
                 Arc::new(tracker)
             },
-            node_health: Arc::new(crate::node_health::NodeHealth::new()),
+            node_health: Arc::new(node_health),
             node_caps,
             discovered_nodes: Arc::new(Mutex::new(BTreeSet::new())),
             events: Arc::new(crate::events::EventBus::new()),
             webhooks: Arc::new(crate::events_io::WebhookRegistry::new(static_webhooks)),
             queue_store: Arc::new(crate::queue_store::QueueStore::in_memory()),
             placement_leases: Arc::new(crate::placement::PlacementLeaseTracker::new()),
+            lb,
         }
     }
 

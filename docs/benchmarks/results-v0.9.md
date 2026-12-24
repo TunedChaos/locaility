@@ -99,3 +99,42 @@ llm-use down
 ```
 
 See [`docs/benchmark-ab.md`](../benchmark-ab.md) for the task definitions, deterministic verification rules, and optional `--mode cloud` comparison arm.
+
+## 6. Two-Host Load Balancing, KV-Prefix Affinity, and Virtual Pool Validation (`v0.9.4`)
+
+Measured on `locaility-gateway` `v0.9.4` across the same two-node LAN setup (local 24 GiB GPU `slot1` + LAN 8 GiB worker GPU `worker-gpu`, authenticated LAN transport) with default `gateway.load_balancing.mode: "adaptive"` (`min_samples: 3`).
+
+### 6.1 Adaptive Throughput Convergence (Replicated 0.6B Model)
+
+Both GPUs held a live replica of the 0.6B model (`max_concurrency: 1` per slot). After 4 concurrent warmup pairs (`samples = 4` per replica), EWMA telemetry converged on the real hardware speed ratio:
+
+| Slot | Hardware | Measured EWMA Decode | Samples | Sequential Independent Prompts Routed (6 total) | Route Header | Mean / p95 Wall Latency |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| `slot1` | Local 24 GiB GPU | **416.1 tok/s** | 4 | **6 / 6 (100%)** | `adaptive` | 92.8 ms / 100.2 ms |
+| `worker-gpu` | LAN 8 GiB worker GPU | **176.8 tok/s** | 4 | 0 / 6 (used on parallel bursts) | `adaptive` | (overflow / parallel capacity) |
+
+### 6.2 Multi-Turn KV-Prefix Affinity vs Prefix-Agnostic Weighted Dispatch
+
+Two concurrent 5-turn conversations with distinct ~2,800-token system prompts were interleaved with alternating submission order across both warm 0.6B replicas (`10` measured follow-up turns per arm, `28,035` total prompt tokens per arm):
+
+| Metric | Arm A: `weighted` (`prefix_affinity: false`) | Arm B: `adaptive` (`prefix_affinity: true`) | Improvement |
+| --- | ---: | ---: | ---: |
+| Route header distribution | `weighted`: 10 / 10 | `affinity`: **10 / 10 (100% follow-up hits, 0 spills)** | Exact prefix pinning |
+| Prompt tokens served from KV cache | 25,123 / 28,035 (**89.6%**) | 27,900 / 28,035 (**99.5%**) | +9.9 pp (+2,777 cached tok) |
+| Mean prompt prefill time (`prompt_ms`) | 37.6 ms | **22.9 ms** | **-39.1%** |
+| p95 prompt prefill time (`prompt_ms`) | 155.2 ms | **37.6 ms** | **-75.8% (4.1x faster)** |
+| Mean wall latency | 245.1 ms | **156.7 ms** | **-36.1%** |
+| p95 wall latency | 336.8 ms | **219.6 ms** | **-34.8%** |
+
+### 6.3 Heterogeneous Virtual Model Pool (`quality_first` Overflow)
+
+A virtual pool (`"pool:code"`, `strategy: "quality_first"`, `overflow_wait_ms: 400`, `advertise_in_models: true`) spanned the 35B-A3B MoE model on the local 24 GiB GPU (`slot1`) as primary and the 0.6B model on the LAN 8 GiB worker GPU (`worker-gpu`) as secondary:
+
+| Scenario | Requested Model | `X-LOCAILITY-Pool` | `X-LOCAILITY-Resolved-Model` | Target Slot | `X-LOCAILITY-Route` | Wall Latency |
+| --- | --- | --- | --- | --- | --- | ---: |
+| Model discovery (`GET /v1/models`) | `pool:code` advertised (`owned_by: "local-pool"`) | n/a | n/a | n/a | n/a | n/a |
+| Idle request | `pool:code` | `pool:code` | Large tier (35B-A3B) | `slot1` | `single-slot` | 643.8 ms |
+| Concurrent burst (primary, 320 tok) | `pool:code` | `pool:code` | Large tier (35B-A3B) | `slot1` | `single-slot` | 2,108.0 ms |
+| Concurrent burst (overflow, +250 ms) | `pool:code` | `pool:code` | Small tier (0.6B) | `worker-gpu` | `pool-overflow` | **413.3 ms** |
+
+During the concurrent burst, the secondary request bypassed an estimated ~1.86 s queue wait behind the primary generation and completed on the LAN worker GPU in 413.3 ms, incrementing `/admin/queue` `load_balancing.pool_overflows` cleanly.

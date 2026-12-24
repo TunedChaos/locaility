@@ -8,11 +8,13 @@
 #![allow(dead_code, unused_imports)]
 
 mod fake_backend;
+mod fake_node;
 mod http;
 mod procs;
 mod ws;
 
 pub use fake_backend::{FakeBackend, FakeBackendState};
+pub use fake_node::{chat_req, preload_slot, wait_running, FakeNode};
 pub use http::{get_req, http_req, post_json, raw_http, HttpResponse};
 pub use procs::{GatewayProc, NodeProc};
 pub use ws::WsClient;

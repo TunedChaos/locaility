@@ -206,47 +206,53 @@ pub(super) fn deferred_by(
     })
 }
 
-/// Hand a ready slot with free capacity to the head ticket, preferring one
-/// this task already holds, then the least weighted-loaded node (issue #1:
-/// node in-flight total / node weight), then higher node priority, then the
-/// least in-flight slot. Returns the dispatch details or None. A dispatched
-/// task claims an unclaimed slot. Slots on down or disabled nodes and
-/// excluded slots (failover) are never dispatched to.
+/// Hand a ready slot with free capacity to the head ticket, using adaptive
+/// EWMA ETA scoring and soft KV-prefix affinity when enabled (issue #78), or
+/// capacity-normalized weighted least-load fallback otherwise. Explicit task
+/// holds always take precedence. Single-slot installs hit the zero-overhead
+/// `single-slot` fast path.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn try_dispatch(
     st: &mut State,
+    lb: &crate::lb::LoadBalancer,
     model: &str,
     ticket_id: u64,
     arrival: Instant,
     task: Option<&str>,
     exclude: &[String],
+    hint: Option<&crate::lb::RoutingHint>,
 ) -> Option<Dispatch> {
-    let idx = st
-        .slots
-        .iter()
-        .enumerate()
-        .filter(|(_, slot)| {
-            slot.model.as_deref() == Some(model)
-                && slot.state == SlotState::Ready
-                && slot.in_flight < slot.max_concurrency
-                && usable_for(slot, task)
-                && placeable(st, slot, exclude)
-        })
-        .min_by(|(_, a), (_, b)| {
-            // Own-claimed slots first, then the node's weighted load ratio,
-            // then node priority (higher wins), then least in flight. min_by
-            // keeps the first minimum, so slot order breaks remaining ties
-            // and single-node behavior stays identical to the old rule.
-            let own = |s: &Slot| s.held_by.as_deref() == task && task.is_some();
-            own(b)
-                .cmp(&own(a))
-                .then_with(|| {
-                    let (ra, pa) = crate::sched_nodes::dispatch_rank(st, a);
-                    let (rb, pb) = crate::sched_nodes::dispatch_rank(st, b);
-                    ra.total_cmp(&rb).then_with(|| pa.cmp(&pb))
-                })
-                .then_with(|| a.in_flight.cmp(&b.in_flight))
-        })
-        .map(|(idx, _)| idx)?;
+    let mut total_ready_names = Vec::new();
+    let mut free = Vec::new();
+    for (idx, slot) in st.slots.iter().enumerate() {
+        if slot.model.as_deref() != Some(model)
+            || slot.state != SlotState::Ready
+            || !usable_for(slot, task)
+            || !placeable(st, slot, exclude)
+        {
+            continue;
+        }
+        total_ready_names.push(slot.name.clone());
+        if slot.in_flight < slot.max_concurrency {
+            let weight = crate::sched_nodes::node_weight(st, &slot.node);
+            let priority = st.node_routing.get(&slot.node).map_or(0, |m| m.priority);
+            free.push(crate::lb::ReadyCandidate {
+                slot_idx: idx,
+                slot_name: slot.name.clone(),
+                in_flight: slot.in_flight,
+                max_concurrency: slot.max_concurrency,
+                node_weight: weight,
+                node_priority: priority,
+                own_held: slot.held_by.as_deref() == task && task.is_some(),
+            });
+        }
+    }
+    let queued_ahead = st
+        .queues
+        .get(model)
+        .map_or(0, |q| q.len().saturating_sub(1));
+    let (idx, route_kind) =
+        lb.select_ready_slot(model, &free, &total_ready_names, queued_ahead, hint)?;
     {
         let slot = &mut st.slots[idx];
         slot.in_flight += 1;
@@ -278,6 +284,7 @@ pub(super) fn try_dispatch(
         base_url: slot.base_url.clone().unwrap_or_default(),
         queue_ms: arrival.elapsed().as_millis() as i64,
         api_model: slot.api_model.clone(),
+        route_kind,
     })
 }
 
@@ -295,9 +302,11 @@ pub(super) struct StartLoad {
 /// preferred. Scale-out replicas follow the model's replica placement policy
 /// (issue #1). Slots on down or disabled nodes and excluded slots (failover)
 /// are never chosen.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn try_place(
     cfg: &Config,
     caps: &crate::hardware_caps::NodeCapabilities,
+    lb: &crate::lb::LoadBalancer,
     st: &mut State,
     model: &str,
     head_arrival: Instant,
@@ -323,7 +332,8 @@ pub(super) fn try_place(
         {
             return None;
         }
-        st.slots
+        let target_idx = st
+            .slots
             .iter()
             .enumerate()
             .filter(|(_, s)| {
@@ -341,7 +351,31 @@ pub(super) fn try_place(
                     crate::sched_nodes::replica_rank(st, spec.replica_policy.as_str(), model, a, b)
                 })
             })
-            .map(|(idx, _)| idx)?
+            .map(|(idx, _)| idx)?;
+        // Queue-ETA vs cold-load scale-out gate (issue #78): avoid cold-loading
+        // a duplicate replica when waiting on the warm slot is faster and the
+        // queue has not built past scale_out_queue_depth.
+        let ready_load: Vec<(String, usize, usize)> = ready
+            .iter()
+            .map(|&idx| {
+                let s = &st.slots[idx];
+                (s.name.clone(), s.in_flight, s.max_concurrency)
+            })
+            .collect();
+        let queued_waiters = st
+            .queues
+            .get(model)
+            .map_or(0, std::collections::VecDeque::len);
+        if !lb.allow_scale_out(
+            model,
+            &ready_load,
+            &st.slots[target_idx].name,
+            spec.memory_gib,
+            queued_waiters,
+        ) {
+            return None;
+        }
+        target_idx
     };
     if deferred_by(cfg, caps, st, model, head_arrival, slot_idx) {
         return None;

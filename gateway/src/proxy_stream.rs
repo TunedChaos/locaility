@@ -19,6 +19,7 @@ use super::{emit_task_outcome, new_request_id};
 pub(crate) struct StreamFinalizer {
     usage: std::sync::Arc<UsageDb>,
     scheduler: crate::scheduler::Scheduler,
+    lb: std::sync::Arc<crate::lb::LoadBalancer>,
     task_holds: crate::task_holds::TaskHolds,
     /// Event bus for the terminal task event (issue #34).
     events: std::sync::Arc<crate::events::EventBus>,
@@ -120,6 +121,10 @@ impl InFlightGuard {
         }
     }
 
+    pub(crate) fn set_model(&mut self, model: &str) {
+        self.record.model = Some(model.to_string());
+    }
+
     pub(crate) fn disarm(&mut self) {
         self.armed = false;
     }
@@ -181,6 +186,7 @@ impl StreamFinalizer {
         Self {
             usage: std::sync::Arc::clone(&state.usage),
             scheduler: state.scheduler.clone(),
+            lb: std::sync::Arc::clone(&state.lb),
             task_holds: state.task_holds.clone(),
             events: std::sync::Arc::clone(&state.events),
             live: std::sync::Arc::clone(&state.live),
@@ -238,6 +244,15 @@ impl StreamFinalizer {
             self.record.outcome = Some("disconnected".to_string());
         }
         self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
+        if let Some(model) = self.record.model.as_deref() {
+            crate::lb::record_usage_feedback(
+                &self.lb,
+                &self.slot_name,
+                model,
+                &self.record,
+                self.failed,
+            );
+        }
         self.usage.append_record_sync(&mut self.record);
         // Finalize live state BEFORE releasing the slot so a queued turn
         // starting immediately cannot race with this completion.

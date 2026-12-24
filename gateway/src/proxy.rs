@@ -75,16 +75,20 @@ pub async fn proxy(
     } else {
         0
     };
+    // Privacy-safe KV-prefix routing hint (issue #78): hashes normalized
+    // prompt prefix (after redaction/sanitization) and drops raw text immediately.
+    let hint = crate::lb::extract_routing_hint(&headers, &body_json, &state.lb.config());
     // Remember the client's model string: raw is only re-serialized when
-    // auto-target resolution actually rewrites it (identical bytes otherwise).
+    // pool/auto-target resolution actually rewrites it (identical bytes otherwise).
     let requested_model = body_json
         .get("model")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let model = match resolve_model_and_rewrite(&state, &headers, &mut body_json) {
-        Ok(model) => model,
+    let target = match resolve_model_and_rewrite(&state, &headers, &mut body_json) {
+        Ok(target) => target,
         Err(err) => return err.into_response(),
     };
+    let mut model = target.model;
     if requested_model.as_deref() != Some(model.as_str()) || secrets_redacted > 0 || stripped > 0 {
         raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
     }
@@ -107,7 +111,7 @@ pub async fn proxy(
         &body_json,
     );
 
-    let (dispatch, _guard, inference_started) = match acquire_dispatch_for_request(
+    let (mut dispatch, _guard, inference_started) = match acquire_dispatch_for_request(
         &state,
         &model,
         &mut record,
@@ -115,12 +119,16 @@ pub async fn proxy(
         &request_id,
         callback_url.as_deref(),
         None,
+        Some(&hint),
     )
     .await
     {
         Ok(triple) => triple,
         Err(resp) => return resp,
     };
+    if target.pool_overflowed {
+        dispatch.route_kind = crate::lb::ROUTE_POOL_OVERFLOW;
+    }
     let mut in_flight = InFlightGuard::new(
         &state,
         dispatch.slot_name.clone(),
@@ -164,7 +172,9 @@ pub async fn proxy(
             &dispatch,
             &mut record,
             task_req.as_ref(),
-            &model,
+            &mut model,
+            target.pool.as_deref(),
+            Some(&hint),
             &path,
             &raw,
             &headers,
@@ -195,6 +205,12 @@ pub async fn proxy(
     in_flight.set_live_req_id(live_req_id);
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    crate::lb::stamp_lb_headers(
+        &mut resp_headers,
+        dispatch.route_kind,
+        target.pool.as_deref(),
+        target.resolved_via_alias_or_pool.then_some(model.as_str()),
+    );
     // Issue #2: the client can see a request that failed over to a sibling
     // slot after its first node died mid-request.
     if let Some(ref slot) = failed_over_slot {
@@ -319,7 +335,9 @@ pub async fn proxy(
         &mut dispatch,
         &mut record,
         task_req.as_ref(),
-        &model,
+        &mut model,
+        target.pool.as_deref(),
+        Some(&hint),
         &path,
         &raw,
         &headers,
@@ -348,10 +366,13 @@ pub async fn proxy(
             return err_resp;
         }
     };
-    // Issue #2: the body collect failed over to a sibling slot, so the
-    // dispatch now points at the retry; refresh the slot/queue headers and
-    // stamp the failover so the client sees which slot served the reply.
+    // Issue #2 / #78: the body collect failed over to a sibling or pool member,
+    // so refresh model/slot/queue/LB headers and stamp the failover.
     if let Some(ref failed_slot) = collect_failed_slot {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Model",
+            HeaderValue::from_str(&model).unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
         let _ = resp_headers.insert(
             "X-LOCAILITY-Slot",
             HeaderValue::from_str(&dispatch.slot_name)
@@ -363,9 +384,22 @@ pub async fn proxy(
             HeaderValue::from_str(&format!("{failed_slot}->{}", dispatch.slot_name))
                 .unwrap_or_else(|_| HeaderValue::from_static("")),
         );
+        crate::lb::stamp_lb_headers(
+            &mut resp_headers,
+            dispatch.route_kind,
+            target.pool.as_deref(),
+            target.resolved_via_alias_or_pool.then_some(model.as_str()),
+        );
     }
     absorb_usage(&payload, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+    crate::lb::record_usage_feedback(
+        &state.lb,
+        &dispatch.slot_name,
+        &model,
+        &record,
+        record.status.is_some_and(|s| s >= 500),
+    );
     let task_id = record.task_id.clone();
     // Task lifecycle (issue #34): terminal event before the usage row is
     // appended, so a coordinator woken by the callback can read /admin/usage.

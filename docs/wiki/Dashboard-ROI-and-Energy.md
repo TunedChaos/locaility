@@ -33,7 +33,7 @@ The Nodes card renders topology from the `host` and `nodes` keys of the WebSocke
 - **Metadata row**: non-secret badges (admin auth and discovery mode on the host; discovery source `static` or `discovered`, `transport`, `CA`, `signed` or `unsigned`, `pinned`, tags, and conditional routing or failure details on workers).
 - A **Discover** button in the header runs `POST /admin/nodes/discover` and reports added, overridden and failed probes.
 - With no remote nodes the card stays compact: the host card plus a muted "no remote nodes configured" line.
-- When remote workers are configured, consistent node badges (`local` vs worker name, or muted eligible nodes) also appear across **Slots**, **Queue** (models and task holds), **Model performance**, and **Live**, while **Usage Monitor**, **Energy**, and **Queue and load** carry a `local` scope badge for host hardware telemetry.
+- When remote workers are configured, consistent node badges (`local` vs worker name, or muted eligible nodes) also appear across **Slots**, **Queue** (models and task holds), **Model performance**, and **Live**, while **Usage Monitor**, **Energy**, and **Queue and load** carry a `local` scope badge for host hardware telemetry. **Slots** also displays inline EWMA `tok/s` and estimated wait pills once a slot completes requests, and **Queue** shows a compact load-balancing bar (mode, affinity hit rate, spills, pool overflows, scale-out skips) plus configured virtual model pools.
 
 Token values and signing keys never appear in payloads or on the page; only booleans do. See [[Multi-Node and Distributed|Multi-Node-and-Distributed]].
 

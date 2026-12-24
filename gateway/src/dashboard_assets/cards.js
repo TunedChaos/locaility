@@ -176,10 +176,20 @@ function renderSlots(s, reserve, resources) {
     const cls = r.state === "ready" ? "ready" : (r.state === "loading" ? "loading" : "empty");
     const dev = (r.device || "gpu").toLowerCase() === "cpu" ? "cpu" : "gpu";
     const devPill = '<span class="pill dev-' + dev + '">' + dev.toUpperCase() + "</span>";
+    let statePills = '<span class="pill ' + cls + '">' + esc(r.state) + "</span>";
+    if (r.ewma_tok_s !== undefined && r.ewma_tok_s !== null) {
+      statePills += '<span class="pill sec">' + Number(r.ewma_tok_s).toFixed(1) + " tok/s</span>";
+    }
+    if (num(r.est_wait_ms, 0) > 0) {
+      statePills += '<span class="pill empty">wait ' + num(r.est_wait_ms, 0) + "ms</span>";
+    }
+    if (num(r.consecutive_errors, 0) > 0) {
+      statePills += '<span class="pill down">' + num(r.consecutive_errors, 0) + " err</span>";
+    }
     html += '<tr><td><div class="cell-nodes"><span>' + esc(r.name) + "</span>" + devPill + "</div></td>" +
       "<td>" + nodeBadge(r.node || "local", false) + "</td>" +
       "<td>" + esc(r.model || "-") + "</td>" +
-      '<td><span class="pill ' + cls + '">' + esc(r.state) + "</span></td>" +
+      '<td><div class="cell-nodes">' + statePills + "</div></td>" +
       '<td class="num">' + num(r.in_flight, 0) + "</td>" +
       '<td class="num">' + num(r.idle_for_s, 0) + "s</td></tr>";
   }
@@ -343,7 +353,47 @@ function renderQueue(q) {
   const reserve = q.reserve_waiting || [];
   const holds = q.holds || [];
   const taskQueue = q.task_queue || [];
+  const lb = (q.load_balancing && typeof q.load_balancing === "object") ? q.load_balancing : null;
+  const pools = (q.pools && typeof q.pools === "object") ? q.pools : {};
+  const poolNames = Object.keys(pools);
   let html = "";
+  if (lb) {
+    const hits = num(lb.affinity_hits, 0);
+    const misses = num(lb.affinity_misses, 0);
+    const spills = num(lb.affinity_spills, 0);
+    const totalAff = hits + misses + spills;
+    let lbPills = '<span class="pill sec">LB: ' + esc(lb.mode || "adaptive") + "</span>";
+    if (totalAff > 0) {
+      const pct = Math.round((hits * 100) / totalAff);
+      lbPills += '<span class="pill ready">affinity ' + pct + "% (" + hits + "/" + totalAff + ")</span>";
+    }
+    if (spills > 0) lbPills += '<span class="pill warn">spills ' + spills + "</span>";
+    if (num(lb.pool_overflows, 0) > 0) {
+      lbPills += '<span class="pill warn">overflows ' + num(lb.pool_overflows, 0) + "</span>";
+    }
+    if (num(lb.scale_out_skips, 0) > 0) {
+      lbPills += '<span class="pill empty">scale-out skips ' + num(lb.scale_out_skips, 0) + "</span>";
+    }
+    html += '<div class="lb-bar">' + lbPills + "</div>";
+  }
+  if (poolNames.length) {
+    html += '<div class="muted" style="margin-bottom:4px">model pools</div><div class="pool-list">';
+    for (const pname of poolNames) {
+      const p = pools[pname] || {};
+      const members = Array.isArray(p.members) ? p.members : [];
+      let mPills = "";
+      for (const m of members) {
+        const mCls = m.ready ? "ready" : (m.healthy ? "empty" : "down");
+        const w = (m.est_wait_ms !== undefined && m.est_wait_ms !== null && m.est_wait_ms > 0)
+          ? " " + m.est_wait_ms + "ms" : "";
+        mPills += '<span class="pill ' + mCls + '">' + esc(m.model) + w + "</span>";
+      }
+      html += '<div class="pool-item"><div class="cell-nodes"><strong>' + esc(pname) +
+        '</strong><span class="pill sec">' + esc(p.strategy || "quality_first") + "</span>" +
+        mPills + "</div></div>";
+    }
+    html += "</div>";
+  }
   if (reserve.length) {
     html += '<div class="muted" style="margin-bottom:6px">waiting for resource reserve</div>' +
       '<table><thead><tr><th>model</th><th class="num">waited</th><th>last check</th></tr></thead><tbody>';
