@@ -3,9 +3,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, "feat/**", "fix/**", "refactor/**", "chore/**", "docs/**"]
+    branches: [main]
   pull_request:
-    branches: [main, dev]
+    branches: [main]
 
 permissions:
   contents: read
@@ -68,6 +68,15 @@ jobs:
       - name: Wiki validation (dry-run)
         shell: bash
         run: ./scripts/sync-wiki.sh --dry-run
+      - name: Privacy and hygiene scrub check
+        shell: bash
+        run: ./scripts/scrub-check.sh
+      - name: Documentation sync and contract parity check
+        shell: bash
+        run: ./scripts/check-docs-sync.sh
+      - name: Homebrew formula generator self-test
+        shell: bash
+        run: ./scripts/render-homebrew-formula.sh --check
 
   rust:
     runs-on: ${{ matrix.os }}
@@ -93,6 +102,14 @@ jobs:
       - name: cargo clippy
         shell: bash
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo-deny supply-chain check
+        if: runner.os == 'Linux'
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: gateway/Cargo.toml
+          arguments: --locked
+          command: check
+          command-arguments: advisories licenses sources
       - name: cargo build
         shell: bash
         run: cargo build --release --locked
@@ -165,6 +182,59 @@ jobs:
             echo "ERROR: installer accepted tampered SHA256SUMS" >&2
             exit 1
           fi
+      - name: Clean-room /bin/sh and INSTALL.md walkthrough smoke check
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          REPO="$(pwd)"
+          VER="$(tr -d '[:space:]' < VERSION)"
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64|amd64) ARCH="x86_64" ;;
+            aarch64|arm64) ARCH="aarch64" ;;
+          esac
+          ARCHIVE="locaility-v${VER}-${ARCH}-unknown-linux-gnu.tar.gz"
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          mkdir -p "$WORK/archive" "$WORK/home" "$WORK/cwd"
+          tar -czf "$WORK/archive/$ARCHIVE" -C gateway/target/release locaility-gateway
+          (cd "$WORK/archive" && sha256sum "$ARCHIVE" > SHA256SUMS)
+          (
+            cd "$WORK/cwd"
+            export HOME="$WORK/home"
+            export XDG_CONFIG_HOME="$WORK/home/.config"
+            export XDG_STATE_HOME="$WORK/home/.local/state"
+            export LOCAILITY_STATE="$WORK/home/.local/state/locaility"
+            export LOCAILITY_ARCHIVE_DIR="$WORK/archive"
+            /bin/sh "$REPO/scripts/install.sh" --version "$VER" --bin-dir "$WORK/home/.local/bin" --yes
+            export PATH="$WORK/home/.local/bin:$PATH"
+            locaility --version
+            locaility detect --json > "$WORK/detect.json"
+            locaility plan --json > "$WORK/plan.json"
+            locaility install --layout 1 --iteration-level 2 --resources shared --dry-run
+            locaility install --layout 1 --iteration-level 2 --resources shared --yes
+            locaility rules check
+            locaility setup --json > "$WORK/setup.json"
+            locaility doctor --json > "$WORK/doctor.json" || true
+            grep -q '"checks"' "$WORK/doctor.json"
+            grep -q '"profile"' "$WORK/detect.json"
+            grep -q '"items"' "$WORK/setup.json"
+            locaility rules remove --all
+          )
+      - name: Dashboard Playwright verification
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          PW_DIR="$(mktemp -d)"
+          trap 'rm -rf "$PW_DIR"' EXIT
+          npm install --no-save --prefix "$PW_DIR" playwright
+          "$PW_DIR/node_modules/.bin/playwright" install --with-deps chromium
+          PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright" \
+            ./scripts/run-dashboard-playwright.sh --bin "$(pwd)/gateway/target/release/locaility-gateway"
       - name: Deterministic installer verification (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

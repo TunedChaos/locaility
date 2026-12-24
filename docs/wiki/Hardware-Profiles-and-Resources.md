@@ -41,7 +41,7 @@ The `resources` config section keeps RAM, VRAM, CPU threads, and disk free for t
 
 Each reserve can be overridden in GiB, as a percentage, or as an object with `fraction` and `min_gib`; `reserved_cpu_threads` takes a thread count. Set a preset with `locaility install --resources PRESET` (`locaility update --resources PRESET --yes` to change it later). An invalid preset exits 2.
 
-In the Rust gateway, hardware capability is checked live across Linux (`/proc/meminfo` + GPU VRAM), macOS (`sysctl`/`vm_stat` + Apple Silicon unified memory), and Windows (`GlobalMemoryStatusEx` + GPU VRAM) using `model.memory_gib` (falling back to `size_gib`). Loads that exceed physical capacity minus reserve fail fast with HTTP `413 hardware_capacity_exceeded` instead of stalling for `queue_timeout_s`, while transient contention keeps FIFO reserve queueing. `locaility install`, `locaility update`, and `locaility doctor` probe live hardware across all configured nodes and surface upgrade, downgrade, or profile drift warnings without silently rewriting `config.json`.
+Hardware capability is checked live across Linux (`/proc/meminfo` + GPU VRAM), macOS (`sysctl`/`vm_stat` + Apple Silicon unified memory), and Windows (`GlobalMemoryStatusEx` + GPU VRAM) using `model.memory_gib` (falling back to `size_gib`). Loads that exceed physical capacity minus reserve fail fast with HTTP `413 hardware_capacity_exceeded` instead of stalling for `queue_timeout_s`, while transient contention keeps FIFO reserve queueing. `locaility install`, `locaility update`, and `locaility doctor` probe live hardware across all configured nodes and surface upgrade, downgrade, or profile drift warnings without silently rewriting `config.json`.
 
 ## Disk and download limits
 

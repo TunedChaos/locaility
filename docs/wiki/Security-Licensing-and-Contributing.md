@@ -1,6 +1,7 @@
 LocAIlity is built to stay on your own machine: the gateway binds to 127.0.0.1 by default, keeps
-prompt and response text out of every persisted artifact, and ships signed release binaries with
-reproducible source builds (`--from-source`).
+prompt and response text out of `locaility.db` and logs (with opt-out private `0600` `queue.db`
+storage for queued-prompt inspection), and ships signed release binaries with reproducible source
+builds (`--from-source`).
 This page covers the security posture, the dual license split, the trademark rules, and what a
 contributor must do before a pull request can merge.
 
@@ -53,14 +54,20 @@ Plain text, thinking and summary text, and tool call structures are preserved.
 
 ### What is stored, and what never is
 
-The SQLite database holds metadata and counts only. The `usage` table records timestamps, agent,
-tag, model, slot, endpoint, status, outcome, token totals, queue and latency times, and stream flag.
-Prompt and response text is never stored, and a million usage rows are roughly 150 MB at most.
+`locaility.db` holds metadata, telemetry, and counts only. The `usage` table records timestamps,
+agent, tag, model, slot, endpoint, status, outcome, token totals, queue and latency times, and
+stream flag. Prompt and response text is never written to `locaility.db` or logs, and a million
+usage rows are roughly 150 MB at most.
 
-Live content is the single place prompt text is exposed, and it is memory only: each slot keeps the
-last 16 KiB of prompt and output plus a 400-character preview, never written to the database or
-logs. `dashboard.live_content` turns it off entirely, and content is served only to loopback clients
-or to an admin-token holder.
+Active live streaming output stays strictly in memory: each slot keeps the last 16 KiB of prompt
+and output plus a 400-character preview. For crash-durable Upcoming queue inspection and
+non-retryable cancellation, waiting prompts are mirrored after `secret_guard` redaction into a
+separate private (`0600`) SQLite WAL store (`queue.db`, or optional Valkey) and deleted
+immediately on completion, cancel, disconnect, or timeout; set
+`queue_store.persist_queued_prompts: false` (or `backend: "memory"`) to keep queued prompts
+strictly in memory without creating `queue.db`. `dashboard.live_content` turns live prompt and
+output serving off entirely, and content is served only to loopback clients or to an admin-token
+holder.
 
 ### Signed release binaries and reproducible source builds
 
@@ -127,7 +134,7 @@ full policy. The short version:
 
 - Branch names: `feat/*`, `fix/*`, `docs/*`, and similar prefixes such as `refactor/*`, `test/*`.
   Commit messages are semantic (`feat: ...`, `fix: ...`, `docs: ...`).
-- Pull requests target the `dev` branch.
+- Pull requests target the `main` branch.
 - Hygiene: no em-dashes or en-dashes, no personal names, no private RFC1918 addresses, no hostnames.
   Verify with `./scripts/scrub-check.sh` and expect `scrub: clean`.
 - 750 lines is the cap per code file; refactor into short-named subdirectories past that, and keep
@@ -138,11 +145,18 @@ full policy. The short version:
   when it covers the behavior.
 - Wiki edits are verified with `./scripts/sync-wiki.sh --dry-run`.
 
-Run the full Rust suite and no-Python policy check before opening a pull request:
+Run the full verification checks before opening a pull request:
 
 ```sh
+cargo fmt --manifest-path gateway/Cargo.toml --check
+cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --manifest-path gateway/Cargo.toml --locked
+./scripts/check-interface-freeze.sh
+./scripts/check-docs-sync.sh
+./scripts/sync-wiki.sh --dry-run
 ./scripts/check-no-python.sh
+./scripts/check-file-size.sh
+./scripts/scrub-check.sh
 ```
 
 ### Contributor License Agreement

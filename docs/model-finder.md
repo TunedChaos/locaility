@@ -103,8 +103,7 @@ For offline testing, set `LOCAILITY_CHALLENGER_FIXTURE` to a JSON fixture file.
 - Dry run by default; applying requires `--apply --yes` and backs up `config.json` before removing candidate entries (weight files in the Hugging Face cache are left untouched).
 - Controlled by `models_cleanup.prune_unused` (default `true`, configurable via `locaility install --prune-unused true|false` or `locaility setup --set prune_unused=false`). When `false`, `--apply` refuses unless `--force` is passed.
 
-## Known gaps (TODO)
+## Known notes
 
-- The model registry and capabilities live in the config file for now; the Rust gateway moves them to the `models` and `model_capabilities` tables (docs/gateway-spec.md, section 7).
-- Completed downloads are also logged to `downloads.jsonl` in the state directory; this will fold into the database.
+- Configured models and their capabilities live in `config.json` (or `config.toml`), which remains human-editable and version-controlled under `schema_version: 1`; download state is tracked in the `downloads` table of `locaility.db` (with an append-only `downloads.jsonl` audit record in the state directory).
 - MoE active-parameter detection relies on the repo name or config fields; repos that publish neither are treated as dense (a safe overestimate for offload).

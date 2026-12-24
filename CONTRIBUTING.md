@@ -14,7 +14,7 @@ Thanks for your interest in improving LocAIlity!
 
 - Use semantic branch names: `feat/*`, `fix/*`, `docs/*` (and similar prefixes such as `refactor/*`, `test/*`).
 - Use semantic commit messages (`feat: ...`, `fix: ...`, `docs: ...`, ...).
-- Target the `dev` branch with pull requests.
+- Target the `main` branch with pull requests.
 
 ## Quality standards
 
@@ -31,9 +31,15 @@ Thanks for your interest in improving LocAIlity!
 Run the full suite before opening a pull request:
 
 ```sh
+cargo fmt --manifest-path gateway/Cargo.toml --check
+cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --manifest-path gateway/Cargo.toml --locked
+./scripts/check-interface-freeze.sh
+./scripts/check-docs-sync.sh
+./scripts/sync-wiki.sh --dry-run
 ./scripts/check-no-python.sh
 ./scripts/check-file-size.sh
+./scripts/scrub-check.sh
 ```
 
 ## Contributor License Agreement (CLA)

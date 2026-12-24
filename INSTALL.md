@@ -59,6 +59,10 @@ Ask the user which install method they prefer:
     curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | bash
     ```
     (From a local checkout, run `./scripts/install.sh`.)
+  - Homebrew (macOS Apple Silicon and Linux, using the release formula generated with real `SHA256SUMS` digests):
+    ```sh
+    curl -fsSLO https://github.com/flyingmongoose/locaility/releases/latest/download/locaility.rb && brew install --formula ./locaility.rb
+    ```
   - Windows PowerShell:
     ```powershell
     irm https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.ps1 | iex

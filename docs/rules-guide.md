@@ -110,7 +110,7 @@ Decide whether MCP is worthwhile for your agent platform:
 - Shell-capable agents (CLI/IDE coding agents) should prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, no client MCP tool timeouts); MCP is optional.
 - Non-shell or MCP-first agents benefit from registering the server with their client.
 
-Thirteen tools are exposed, in advertising order:
+Fourteen tools are exposed, in advertising order:
 
 | Tool | Purpose |
 | --- | --- |
@@ -118,7 +118,8 @@ Thirteen tools are exposed, in advertising order:
 | `locaility_ask` | Text pass through a local model. |
 | `locaility_status` | Gateway and slot status. |
 | `locaility_list` | Configured models, load state, tiers, pick hints. |
-| `locaility_pick` | Best model for a task description. |
+| `locaility_pick` | Best model or multi-step strategy for a task description. |
+| `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, optional apply/release and LAN staging). |
 | `locaility_unload` | Unload a model or the stack. |
 | `locaility_skip` | Record a skipped local pass with a reason. |
 | `locaility_usage` | Local vs non-local usage ratio. |
@@ -226,7 +227,7 @@ By default, `locaility rules audit` is read-only and reports:
 
 - `oversized` / `near_truncation`: rule files approaching or exceeding line/byte limits (including per-platform `truncation_bytes` from `rules/platforms.json`).
 - `duplicate_local_first`: manual or older local-first sections outside the `<!-- BEGIN locaility rules -->` managed block.
-- `backup_clutter`: stale `.bak-*` or `*.bak` files next to rule targets (flagged as warnings when the parent directory is auto-loaded by the agent harness).
+- `backup_clutter`: stale `*.locaility-bak-*`, `.bak-*`, or `*.bak` files next to rule targets (flagged as warnings when the parent directory is auto-loaded by the agent harness).
 
 New rule backups from `locaility install`, `locaility update`, and `locaility rules install` / `remove` are stored under `<state_dir>/backups/rules/` (pruned automatically to keep the 5 newest backups per target) so active platform rule directories stay clean. To remove legacy inline `*.locaility-bak-*` backups left by earlier versions, preview with `locaility rules audit --prune-backups --dry-run` and apply with `locaility rules audit --prune-backups` (only regular, non-symlink `*.locaility-bak-*` files are deleted; arbitrary user `*.bak` files are left untouched).
 
