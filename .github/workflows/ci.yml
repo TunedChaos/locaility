@@ -28,6 +28,9 @@ jobs:
       - name: No tracked Python policy check
         shell: bash
         run: ./scripts/check-no-python.sh
+      - name: File-size ratchet check
+        shell: bash
+        run: ./scripts/check-file-size.sh --strict-baseline
       - name: VERSION check
         shell: bash
         env:

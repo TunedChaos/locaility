@@ -1,0 +1,296 @@
+/* gateway/src/dashboard_assets/style.css */
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #0d1117; color: #e6edf3;
+  }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #6e7681; flex: 0 0 auto; }
+  .dot.up { background: #3fb950; }
+  .dot.down { background: #f85149; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  /* Top row: Health, Savings, Usage ROI in three equal columns; stacked on narrow screens. */
+  .grid.top { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 900px) { .grid.top { grid-template-columns: minmax(0, 1fr); } }
+  .grid.top .chart .empty { padding: 12px 0; }
+  /* Second row: Slots, Queue, Model performance; Model performance gets the most width. */
+  .grid.second { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 1.6fr); }
+  @media (max-width: 1200px) { .grid.second { grid-template-columns: minmax(0, 1fr); } }
+  .grid.second .chart .empty { padding: 12px 0; }
+  /* Narrower Slots and Queue cards: tighter cell padding and slightly smaller table text so no column is cut off. */
+  .grid.second th, .grid.second td { padding: 6px 5px; font-size: 12px; }
+  .grid.second .pill { padding: 1px 6px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; min-width: 0; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8b949e; margin: 0 0 12px; }
+  /* Collapsible sections (issue #17): every card/section has a header with a
+     toggle button; a .collapsed element hides its .card-body. */
+  /* Issue #49: the whole card header is the drag surface, not just the grip. */
+  .card-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
+    cursor: grab;
+  }
+  .card-head:active { cursor: grabbing; }
+  .card-head button:not(.drag-handle), .group-head button:not(.drag-handle) { cursor: pointer; }
+  .group-head input { cursor: text; }
+  .card-head h2 { margin: 0; }
+  [data-section-id].collapsed > .card-head, [data-section-id].collapsed > .gbar { margin-bottom: 0; }
+  /* Issue #42: collapsed or hidden bodies stay hidden no matter what display
+     rule a layout class (like .card-body.stack) would otherwise apply. */
+  [data-section-id].collapsed > .card-body, .card-body[hidden] { display: none !important; }
+  .collapse {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+    background: transparent; border: 1px solid transparent; color: #8b949e;
+    padding: 2px 8px; font-size: 12px; white-space: nowrap;
+  }
+  .collapse:hover { background: #21262d; border-color: #30363d; }
+  .collapse .chevron { display: inline-block; transition: transform .12s ease; }
+  [data-section-id].collapsed > .card-head .collapse .chevron,
+  [data-section-id].collapsed > .gbar .collapse .chevron { transform: rotate(-90deg); }
+  /* Live view (issue #17): one column per running slot, wrapping into new
+     prompt+output rows once the columns no longer fit at a readable width. */
+  .live-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
+    gap: 16px;
+  }
+  .live-note { padding: 24px 0; text-align: center; }
+  .live-col {
+    background: #0d1117; border: 1px solid #30363d; border-radius: 6px;
+    padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  }
+  .live-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .live-model { font-size: 13px; font-weight: 600; color: #e6edf3; }
+  .live-slot { color: #58a6ff; }
+  .live-meta { color: #8b949e; }
+  .live-prompt { background: #161b22; border: 1px solid #21262d; border-radius: 4px; padding: 8px; }
+  .live-prompt-preview { white-space: pre-wrap; word-break: break-word; max-height: 96px; overflow: hidden; }
+  .live-prompt-full { white-space: pre-wrap; word-break: break-word; margin-top: 8px; border-top: 1px solid #21262d; padding-top: 8px; max-height: 240px; overflow-y: auto; }
+  .live-expand { margin-top: 6px; padding: 2px 8px; font-size: 12px; }
+  /* Output panel sits directly under the prompt; fixed height so long
+     streams scroll inside the column instead of stretching the grid. */
+  .live-output {
+    background: #010409; border: 1px solid #21262d; border-radius: 4px;
+    padding: 8px; height: 200px; overflow-y: auto;
+  }
+  .live-output pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
+  /* Issue #50/#51: node-aware live feeds and multi-node dashboard cards. Node
+     badges share one visual language across Live, Nodes, Slots, Queue, and
+     Models: host is blue, worker is purple, muted gray is eligible-but-idle. */
+  .live-node-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .live-node-bar[hidden] { display: none; }
+  .live-node-bar .seg button { display: inline-flex; align-items: baseline; gap: 6px; }
+  .live-node-count { font-size: 11px; color: #8b949e; }
+  .live-node-bar .seg button[aria-pressed="true"] .live-node-count { color: #e6edf3; }
+  .pill.live-node { color: #58a6ff; border-color: #388bfd66; }
+  .pill.live-node-worker { color: #a371f7; border-color: #8957e566; }
+  .pill.live-node-muted { color: #8b949e; border-color: #30363d; opacity: .82; }
+  .host-scope { font-size: 11px; padding: 1px 6px; }
+  .host-scope[hidden] { display: none; }
+  .live-node-section { margin-top: 16px; }
+  .live-node-heading {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: #8b949e; margin-bottom: 8px;
+  }
+  .live-node-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
+    gap: 16px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events { overflow-x: auto; }
+  /* Issue #42: stacked card bodies (Usage Monitor, Energy) use a class, not
+     ID selectors, so the collapse display rules above can win. */
+  .card-body.stack { display: flex; flex-direction: column; gap: 12px; }
+  .mon-summary { font-size: 12px; line-height: 1.5; white-space: normal; word-break: break-word; margin-bottom: 6px; }
+  .mon-scroll { max-height: 300px; overflow: auto; border-top: 1px solid #21262d; }
+  .mon-scroll thead th { position: sticky; top: 0; background: #161b22; z-index: 1; }
+  #monitor-events td:last-child { white-space: normal; word-break: break-word; }
+  /* Narrow screens: tighter page and cell padding so tables fit without clipping. */
+  @media (max-width: 560px) {
+    body { padding: 12px; }
+    .card { padding: 12px; }
+    th, td { padding: 6px 4px; }
+    /* The use bar repeats the requests column; drop it when space is tight. */
+    #ch-models th:last-child, #ch-models td:last-child { display: none; }
+  }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #21262d; white-space: nowrap; }
+  th { color: #8b949e; font-weight: 500; }
+  td.num, th.num { text-align: right; }
+  /* Issue #51: zero-overflow compact tables inside dashboard cards. Headers
+     wrap only at word boundaries (never mid-word); cells break long tokens
+     without collapsing short column titles, and numeric values stay single-line. */
+  #slots th, #slots td, #queue th, #queue td, #ch-models th, #ch-models td {
+    font-size: 12px; padding: 5px 4px; vertical-align: middle;
+  }
+  #slots th, #queue th, #ch-models th { white-space: normal; word-break: normal; overflow-wrap: normal; }
+  #slots td, #queue td, #ch-models td { white-space: normal; overflow-wrap: break-word; }
+  #slots td.num, #queue td.num, #ch-models td.num { white-space: nowrap; }
+  #ch-models th:last-child, #ch-models td:last-child { min-width: 36px; }
+  .cell-nodes { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+  .muted { color: #8b949e; }
+  .stat { display: flex; gap: 24px; flex-wrap: wrap; }
+  .stat .v { font-size: 22px; font-weight: 600; }
+  .stat .v.err { color: #f85149; }
+  .stat .l { font-size: 12px; color: #8b949e; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid #30363d; }
+  #slots .pill, #queue .pill, #ch-models .pill { font-size: 11px; padding: 1px 6px; white-space: nowrap; }
+  .pill.ready { color: #3fb950; border-color: #2ea04366; }
+  .pill.loading { color: #d29922; border-color: #d2992266; }
+  .pill.empty { color: #8b949e; }
+  .pill.down { color: #f85149; border-color: #f8514966; }
+  /* Nodes card (issues #33/#51): uniform stacked cards for the coordinator host
+     and every remote worker, with three rows (identity, metrics, badges) that
+     wrap cleanly without horizontal scrolling. */
+  .node-list { display: flex; flex-direction: column; gap: 10px; }
+  .node-item {
+    display: flex; flex-direction: column; gap: 6px;
+    font-size: 12px; background: #0d1117; border: 1px solid #21262d;
+    border-radius: 6px; padding: 10px 12px; min-width: 0;
+  }
+  .node-item.node-host { border-color: #30363d; }
+  .node-item.node-down { border-color: #f8514966; }
+  .node-item strong { font-weight: 600; }
+  .node-top {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+    min-width: 0;
+  }
+  .node-url { font-size: 11px; overflow-wrap: anywhere; min-width: 0; }
+  .node-top .node-live-jump { margin-left: auto; }
+  .node-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+  .node-metric { overflow-wrap: anywhere; }
+  .node-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+  .node-err { overflow-wrap: anywhere; }
+  .node-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .pill.host { color: #58a6ff; border-color: #388bfd66; }
+  .pill.worker { color: #a371f7; border-color: #8957e566; }
+  .pill.warn { color: #d29922; border-color: #d2992266; }
+  .pill.sec { color: #39c5cf; border-color: #39c5cf66; }
+  .head-action {
+    background: #21262d; border: 1px solid #30363d; color: #e6edf3;
+    border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+  }
+  .head-action:hover { background: #30363d; }
+  .head-action:disabled { opacity: .5; cursor: default; }
+  .err { color: #f85149; }
+  input#token {
+    background: #0d1117; border: 1px solid #30363d; color: #e6edf3;
+    border-radius: 6px; padding: 6px 10px; font: inherit; min-width: 220px;
+  }
+  button {
+    background: #21262d; border: 1px solid #30363d; color: #e6edf3;
+    border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer;
+  }
+  footer { margin-top: 20px; color: #6e7681; font-size: 12px; }
+  .graphs { margin-top: 24px; }
+  .gbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .gbar h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8b949e; margin: 0; }
+  .seg { display: inline-flex; border: 1px solid #30363d; border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; border-right: 1px solid #30363d; padding: 4px 10px; }
+  .seg button:last-child { border-right: 0; }
+  .seg button[aria-pressed="true"] { background: #1f6feb; }
+  .pop { position: relative; }
+  .pop summary { cursor: pointer; color: #8b949e; font-size: 12px; }
+  .popbody { position: absolute; z-index: 2; right: 0; background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; display: grid; gap: 4px; min-width: 110px; }
+  /* One chart per row, full width, so every graph stays legible. */
+  .charts { margin-top: 0; grid-template-columns: minmax(0, 1fr); }
+  .card.wide { grid-column: 1 / -1; }
+  /* SVGs are drawn at the container's real pixel size by drawChart (1 SVG unit = 1 CSS px). */
+  .chart svg { display: block; max-width: 100%; }
+  .chart .empty { color: #8b949e; padding: 60px 0; text-align: center; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 14px; color: #8b949e; margin-bottom: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+  /* Dashboard layout: one grid so cards can be reordered within and across rows. */
+  .dash { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .dash > .dash-full { grid-column: 1 / -1; }
+  .dash > .graphs { margin-top: 0; }
+  @media (max-width: 1100px) { .dash { grid-template-columns: minmax(0, 1fr); } }
+  /* Issue #49: the grip stays as a visual cue and the keyboard handle; the
+     surrounding header carries the drag. */
+  .drag-handle {
+    cursor: grab; background: transparent; border: 1px solid transparent; color: #8b949e;
+    padding: 2px 6px; font-size: 14px; line-height: 1; border-radius: 4px;
+  }
+  .drag-handle:hover, .drag-handle:focus-visible { background: #21262d; border-color: #30363d; color: #e6edf3; }
+  .drag-handle:active { cursor: grabbing; }
+  .dragging { opacity: .45; }
+  .drop-target { outline: 2px dashed #58a6ff; outline-offset: 2px; }
+  /* Issue #42: compact toolbar above the grid with the history range picker
+     and the group creator, so charts keep their range selector even when
+     cards move out of the History group or the group is renamed or deleted. */
+  .dash-toolbar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 16px; padding: 8px 10px;
+    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+  }
+  #new-group-name {
+    background: #0d1117; border: 1px solid #30363d; color: #e6edf3;
+    border-radius: 6px; padding: 5px 8px; font: inherit; min-width: 160px;
+  }
+  /* Issue #42: generic collapsible card groups. A group is a top-level #dash
+     item with a header bar (drag handle, title, card count, rename, delete,
+     collapse) and a .group-body grid holding its member cards. */
+  .card-group {
+    min-width: 0; background: #11161d; border: 1px solid #30363d;
+    border-radius: 8px; padding: 14px;
+  }
+  .gbar.group-head { margin-bottom: 12px; cursor: grab; }
+  .gbar.group-head:active { cursor: grabbing; }
+  .group-title {
+    font-size: 13px; text-transform: uppercase; letter-spacing: .05em;
+    color: #8b949e; margin: 0;
+  }
+  .group-rename-input {
+    background: #0d1117; border: 1px solid #388bfd; color: #e6edf3;
+    border-radius: 6px; padding: 3px 8px; font: inherit; min-width: 140px;
+  }
+  .group-rename, .group-delete { white-space: nowrap; }
+  /* Member cards lay out in a responsive grid inside the group body. */
+  .group-body {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px; align-items: start;
+  }
+  .group-body.charts { grid-template-columns: minmax(0, 1fr); }
+  .group-body > .card.wide, .group-body > .dash-full { grid-column: 1 / -1; }
+  .group-body.drop-target { outline-offset: -2px; }
+  /* Issue #49: an empty group is a prominent dashed drop-zone card; it lights
+     up while a card is dragged over the group. */
+  .group-empty {
+    border: 1px dashed #30363d; border-radius: 8px; padding: 24px 12px;
+    text-align: center; font-size: 13px;
+  }
+  .group-body.drop-target .group-empty {
+    border-color: #58a6ff; color: #e6edf3; background: #161b22;
+  }
+  /* Issue #49: dashed placeholder at the end of the grid. Dropping a card on
+     it creates a new group containing that card. Never persisted. */
+  #new-group-drop {
+    grid-column: 1 / -1; border: 1px dashed #30363d; border-radius: 8px;
+    padding: 18px; text-align: center; font-size: 13px;
+  }
+  #new-group-drop.drop-target { border-color: #58a6ff; color: #e6edf3; background: #161b22; }
+  /* Live panes: each pane is one header bar plus one scrollable body. */
+  .live-pane { position: relative; display: flex; flex-direction: column; min-width: 0; }
+  .live-pane-head {
+    display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+    background: #161b22; border: 1px solid #21262d; border-bottom: 0; border-radius: 4px 4px 0 0;
+    font-size: 12px; color: #8b949e;
+  }
+  .live-pane-title { color: #e6edf3; font-weight: 600; }
+  .live-pane-head .live-expand { margin-left: auto; padding: 1px 8px; font-size: 12px; }
+  .live-prompt {
+    background: #161b22; border: 1px solid #21262d; border-radius: 0 0 4px 4px; padding: 8px;
+    white-space: pre-wrap; word-break: break-word; height: 120px; overflow-y: auto;
+  }
+  .live-prompt.expanded { height: 320px; }
+  .live-output { border-radius: 0 0 4px 4px; }
+  .live-wait { padding: 4px 0; }
+  .live-done { color: #3fb950; }
+  .live-jump {
+    position: absolute; right: 18px; bottom: 10px; z-index: 1;
+    font-size: 12px; padding: 2px 10px; border-radius: 12px;
+    background: #1f6feb; color: #fff; border: 1px solid #388bfd;
+  }

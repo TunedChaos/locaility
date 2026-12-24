@@ -20,8 +20,8 @@ Thanks for your interest in improving LocAIlity!
 
 - Keep files ASCII-clean: no em-dashes or en-dashes anywhere (use colons, parens, semicolons, or hyphenated words).
 - No personal names, private RFC1918 IP addresses, or hostnames in committed content. Verify with `./scripts/scrub-check.sh` (expect `scrub: clean`).
-- Maximum 750 lines per code file; refactor into descriptive, short-named subdirectories when a file grows past that.
-- Enforce DRY: no duplicated logic; refactor repeated code into shared abstractions.
+- Maximum 750 lines per code file, enforced automatically in CI by `./scripts/check-file-size.sh`. Split files along clean domain and responsibility boundaries (handlers, storage, formatting, static assets, `*_tests.rs`), never arbitrary line-count slices.
+- Pragmatic DRY: check for an existing helper or utility before writing a new one, and wait for a genuine repeated pattern (Rule of Three: 3+ call sites, or a shared invariant such as security or protocol parity) before introducing a new shared abstraction. Prefer a small amount of clear local duplication over coupling unrelated responsibilities.
 - Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
 - Update `README.md` and the relevant `docs/` files in the same PR as any behavior or flag change.
 - GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; edit them there and verify with `./scripts/sync-wiki.sh --dry-run`.
@@ -33,6 +33,7 @@ Run the full suite before opening a pull request:
 ```sh
 cargo test --manifest-path gateway/Cargo.toml --locked
 ./scripts/check-no-python.sh
+./scripts/check-file-size.sh
 ```
 
 ## Contributor License Agreement (CLA)

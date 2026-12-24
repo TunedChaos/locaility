@@ -1,8 +1,6 @@
 // gateway/src/cli_ask.rs
 //! Native Rust `llm-ask` CLI: single prompts, `--then` / `chain` pipelines, `skip`, `cloud`, and `usage`.
 
-use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -14,7 +12,7 @@ use crate::clock;
 use crate::config::Config;
 use crate::http_client;
 use crate::runtime::NativeRuntime;
-use crate::selector::{self, PickRequest, Tier};
+use crate::selector::Tier;
 use crate::usage::{UsageDb, UsageRecord};
 
 const DEFAULT_MAX_TOKENS: u64 = 8192;
@@ -41,288 +39,18 @@ finishes (one per chain step); plaintext is allowed for loopback hosts only.
 --on-done CMD runs a shell command after the last step with
 LOCAILITY_TASK_STATUS (ok/error), LOCAILITY_MODEL, and LOCAILITY_TASK_ID set.";
 
-pub fn split_think(text: &str) -> (String, String) {
-    let mut work = text.to_string();
-    let mut parts = Vec::new();
-    while let Some(start) = work.find("<think>") {
-        let after = &work[start + 7..];
-        if let Some(rel_end) = after.find("</think>") {
-            let inside = after[..rel_end].trim().to_string();
-            if !inside.is_empty() {
-                parts.push(inside);
-            }
-            let tail = &after[rel_end + 8..];
-            work = format!("{}{}", &work[..start], tail);
-        } else {
-            let rest = after.trim().to_string();
-            if !rest.is_empty() {
-                parts.push(rest);
-            }
-            work = work[..start].to_string();
-            break;
-        }
-    }
-    if let Some(pos) = work.rfind("</think>") {
-        let before = work[..pos].trim().to_string();
-        if !before.is_empty() {
-            parts.push(before);
-        }
-        work = work[pos + 8..].to_string();
-    }
-    (work.trim().to_string(), parts.join("\n\n"))
-}
+#[path = "cli_ask_parse.rs"]
+mod parse;
 
-pub fn strip_json_fence(text: &str) -> String {
-    let t = text.trim();
-    if let Some(rest) = t.strip_prefix("```") {
-        let body = rest
-            .strip_prefix("json")
-            .unwrap_or(rest)
-            .trim_start_matches(['\r', '\n']);
-        if let Some(stripped) = body.strip_suffix("```") {
-            return stripped.trim().to_string();
-        }
-    }
-    t.to_string()
-}
-
-/// A unique task id for one llm-ask / MCP invocation (issue #16). The gateway
-/// holds the model slot for the whole invocation under this id, keyed by the
-/// owning pid for crash detection; a chain shares one id across its steps.
-fn new_task_id(prefix: &str) -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{prefix}-{}-{nanos}", std::process::id())
-}
-
-/// Resolve the agent name used for X-LOCAILITY-Agent tagging (issue #19):
-/// the explicit value (the --agent flag or an MCP argument) wins, then the
-/// LOCAILITY_AGENT environment variable, then the caller's default. Empty
-/// values (after trimming) are rejected and fall through to the next source.
-fn resolve_agent(explicit: Option<&str>, default: &str) -> String {
-    explicit
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("LOCAILITY_AGENT")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| default.to_string())
-}
-
-/// The X-LOCAILITY-Task* headers that bind a request to a task hold
-/// (issue #16): the id, the owning pid, the declared step count, and the
-/// current (1-based) step. Emitted only when a gateway is in play, since the
-/// hold lives in the gateway.
-fn task_headers(task_id: &str, steps_total: usize, step: usize) -> Vec<(&'static str, String)> {
-    vec![
-        ("X-LOCAILITY-Task", task_id.to_string()),
-        ("X-LOCAILITY-Task-Pid", std::process::id().to_string()),
-        ("X-LOCAILITY-Task-Steps", steps_total.to_string()),
-        ("X-LOCAILITY-Task-Step", step.to_string()),
-    ]
-}
-
-pub(crate) struct AskOpts {
-    pub(crate) target: String,
-    pub(crate) prompt: Option<String>,
-    pub(crate) system: Option<String>,
-    pub(crate) files: Vec<String>,
-    pub(crate) max_tokens: u64,
-    pub(crate) temp: Option<f64>,
-    pub(crate) json_mode: bool,
-    pub(crate) show_thinking: bool,
-    pub(crate) tag: Option<String>,
-    pub(crate) task: Option<String>,
-    pub(crate) tier: Option<Tier>,
-    pub(crate) agent: Option<String>,
-    pub(crate) allow_swap: bool,
-    pub(crate) down: bool,
-    /// One-shot callback URL for gateway task-outcome events (issue #34).
-    pub(crate) notify_url: Option<String>,
-    /// Shell command run after the last step (issue #34).
-    pub(crate) on_done: Option<String>,
-    pub(crate) then_steps: Vec<(String, String)>,
-}
-
-pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
-    let mut pos = Vec::new();
-    let mut opts = AskOpts {
-        target: String::new(),
-        prompt: None,
-        system: None,
-        files: Vec::new(),
-        max_tokens: DEFAULT_MAX_TOKENS,
-        temp: None,
-        json_mode: false,
-        show_thinking: false,
-        tag: None,
-        task: None,
-        tier: None,
-        agent: None,
-        allow_swap: false,
-        down: false,
-        notify_url: None,
-        on_done: None,
-        then_steps: Vec::new(),
-    };
-    let mut i = 0;
-    while i < argv.len() {
-        let a = &argv[i];
-        match a.as_str() {
-            "-s" | "--system" => {
-                i += 1;
-                opts.system = Some(argv.get(i).ok_or("--system needs a value")?.clone());
-            }
-            "-f" | "--file" => {
-                i += 1;
-                opts.files
-                    .push(argv.get(i).ok_or("--file needs a value")?.clone());
-            }
-            "-t" | "--max-tokens" => {
-                i += 1;
-                opts.max_tokens = argv
-                    .get(i)
-                    .ok_or("--max-tokens needs a value")?
-                    .parse()
-                    .map_err(|_| "bad --max-tokens")?;
-            }
-            "--temp" => {
-                i += 1;
-                opts.temp = Some(
-                    argv.get(i)
-                        .ok_or("--temp needs a value")?
-                        .parse()
-                        .map_err(|_| "bad --temp")?,
-                );
-            }
-            "--tag" => {
-                i += 1;
-                opts.tag = Some(argv.get(i).ok_or("--tag needs a value")?.clone());
-            }
-            "--task" => {
-                i += 1;
-                opts.task = Some(argv.get(i).ok_or("--task needs a value")?.clone());
-            }
-            "--agent" => {
-                i += 1;
-                opts.agent = Some(argv.get(i).ok_or("--agent needs a value")?.clone());
-            }
-            "--tier" => {
-                i += 1;
-                let raw = argv.get(i).ok_or("--tier needs a value")?;
-                opts.tier =
-                    Some(Tier::parse(raw).ok_or_else(|| {
-                        format!("bad --tier '{raw}' (use small, medium, or large)")
-                    })?);
-            }
-            "--allow-swap" => opts.allow_swap = true,
-            "--json" => opts.json_mode = true,
-            "--show-thinking" => opts.show_thinking = true,
-            "--down" => opts.down = true,
-            "--notify-url" => {
-                let u = argv.get(i + 1).ok_or("--notify-url needs a value")?;
-                let u = u.trim();
-                if u.is_empty() {
-                    return Err("--notify-url needs a value".into());
-                }
-                opts.notify_url = Some(u.to_string());
-                i += 1;
-            }
-            "--on-done" => {
-                opts.on_done = Some(argv.get(i + 1).ok_or("--on-done needs a value")?.clone());
-                i += 1;
-            }
-            "--then" => {
-                let m = argv
-                    .get(i + 1)
-                    .ok_or("--then needs MODEL and INSTRUCTION")?
-                    .clone();
-                let ins = argv
-                    .get(i + 2)
-                    .ok_or("--then needs MODEL and INSTRUCTION")?
-                    .clone();
-                opts.then_steps.push((m, ins));
-                i += 2;
-            }
-            _ if a.starts_with('-') && a != "-" => return Err(format!("unknown option: {a}")),
-            _ => pos.push(a.clone()),
-        }
-        i += 1;
-    }
-    if pos.is_empty() {
-        return Err("missing model name".into());
-    }
-    opts.target = pos[0].clone();
-    opts.prompt = pos.get(1).cloned();
-    Ok(opts)
-}
-
-fn read_text(path: &str, what: &str) -> Result<String, String> {
-    let p = crate::runtime::expand_home(path);
-    fs::read_to_string(&p).map_err(|e| format!("cannot read {what} {path}: {e}"))
-}
-
-fn system_text(val: Option<&str>) -> Result<Option<String>, String> {
-    let Some(v) = val else { return Ok(None) };
-    if let Some(p) = v.strip_prefix('@') {
-        read_text(p, "system prompt file").map(Some)
-    } else {
-        Ok(Some(v.to_string()))
-    }
-}
-
-fn read_prompt(val: Option<&str>, required: bool) -> Result<Option<String>, String> {
-    if let Some(v) = val.filter(|s| *s != "-") {
-        return Ok(Some(v.to_string()));
-    }
-    if val.is_none() && !required {
-        return Ok(None);
-    }
-    let mut buf = String::new();
-    std::io::stdin()
-        .read_to_string(&mut buf)
-        .map_err(|e| format!("stdin error: {e}"))?;
-    if buf.trim().is_empty() {
-        return Err("no prompt given".into());
-    }
-    Ok(Some(buf))
-}
-
-async fn resolve_step_model(
-    cfg: &Config,
-    rt: &NativeRuntime,
-    gw: bool,
-    target: &str,
-    task: Option<&str>,
-    tier: Option<Tier>,
-    allow_swap: bool,
-) -> Result<String, String> {
-    let Some((inline_task, inline_tier)) = selector::parse_auto_target(target) else {
-        return Ok(target.to_string());
-    };
-    let snaps = cli_use::collect_slot_snapshots(cfg, rt, gw).await;
-    let req = PickRequest {
-        task: task.map(str::to_string).or(inline_task),
-        tier: tier.or(inline_tier),
-        allow_swap,
-        require_downloaded: true,
-        memory_budget_gib: None,
-    };
-    let pick = selector::select_model(cfg, &snaps, &crate::runtime::is_downloaded, &req)?;
-    eprintln!(
-        "llm-ask: auto -> {} ({}, {})",
-        pick.model,
-        pick.tier.as_str(),
-        pick.reason
-    );
-    Ok(pick.model)
-}
+#[cfg(test)]
+pub(crate) use parse::parse_ask_args;
+#[cfg(not(test))]
+use parse::parse_ask_args;
+use parse::{
+    new_task_id, read_prompt, read_text, resolve_agent, resolve_step_model, system_text,
+    task_headers,
+};
+pub use parse::{split_think, strip_json_fence};
 
 struct Step {
     model: String,
@@ -859,52 +587,5 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splits_think_blocks_and_json_fences() {
-        let (ans, think) = split_think("<think>plan</think>\nfinal answer");
-        assert_eq!(ans, "final answer");
-        assert_eq!(think, "plan");
-        assert_eq!(
-            strip_json_fence("```json\n{\"ok\":true}\n```"),
-            "{\"ok\":true}"
-        );
-    }
-
-    #[test]
-    fn parses_agent_flag() {
-        let argv: Vec<String> = ["qwen4", "--agent", "my-agent", "hi"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let opts = parse_ask_args(&argv).unwrap();
-        assert_eq!(opts.agent.as_deref(), Some("my-agent"));
-        // Without the flag the agent stays unset for later resolution.
-        let argv: Vec<String> = ["qwen4", "hi"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(parse_ask_args(&argv).unwrap().agent, None);
-    }
-
-    #[test]
-    fn resolve_agent_flag_env_then_default() {
-        // One test owns LOCAILITY_AGENT so parallel tests never race on it.
-        std::env::remove_var("LOCAILITY_AGENT");
-        // Explicit value wins over everything.
-        assert_eq!(resolve_agent(Some("flag-agent"), "llm-ask"), "flag-agent");
-        // Empty or whitespace-only explicit values fall through.
-        assert_eq!(resolve_agent(Some(""), "llm-ask"), "llm-ask");
-        assert_eq!(resolve_agent(Some("  "), "llm-ask"), "llm-ask");
-        // Env wins over the default when no explicit value.
-        std::env::set_var("LOCAILITY_AGENT", "env-agent");
-        assert_eq!(resolve_agent(None, "llm-ask"), "env-agent");
-        // Explicit still beats env.
-        assert_eq!(resolve_agent(Some("flag-agent"), "llm-ask"), "flag-agent");
-        // Empty explicit falls back to env.
-        assert_eq!(resolve_agent(Some(""), "llm-ask"), "env-agent");
-        // An empty env value falls through to the default.
-        std::env::set_var("LOCAILITY_AGENT", "");
-        assert_eq!(resolve_agent(None, "llm-ask"), "llm-ask");
-        std::env::remove_var("LOCAILITY_AGENT");
-    }
-}
+#[path = "cli_ask_tests.rs"]
+mod tests;

@@ -458,3 +458,81 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
         "tampered archive must fail verification"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn check_file_size_enforces_limit_and_ratchet_baseline() {
+    let root = repo_root();
+    let script = root.join("scripts").join("check-file-size.sh");
+
+    let tmp = TempDir::new("file-size-ratchet");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&tmp.path)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    git(&["init"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test User"]);
+    fs::create_dir_all(tmp.path.join("src")).unwrap();
+    fs::write(tmp.path.join("src/ok.rs"), "fn a() {}\n".repeat(5)).unwrap();
+    fs::write(tmp.path.join("src/big.rs"), "fn b() {}\n".repeat(12)).unwrap();
+    git(&["add", "."]);
+
+    // Exceeding limit without baseline fails.
+    let fail = Command::new(&script)
+        .args(["--limit", "10"])
+        .env("LOCAILITY_ROOT", &tmp.path)
+        .output()
+        .expect("run check-file-size");
+    assert_eq!(fail.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&fail.stdout).contains("src/big.rs"));
+
+    // Baseline allows grandfathered file at or below its recorded max.
+    let bl = tmp.path.join(".file-size-baseline");
+    fs::write(&bl, "# ratchet baseline\n12 src/big.rs\n").unwrap();
+    let pass = Command::new(&script)
+        .args(["--limit", "10", "--baseline"])
+        .arg(&bl)
+        .env("LOCAILITY_ROOT", &tmp.path)
+        .output()
+        .expect("run check-file-size with baseline");
+    assert!(
+        pass.status.success(),
+        "expected pass: {}{}",
+        String::from_utf8_lossy(&pass.stdout),
+        String::from_utf8_lossy(&pass.stderr)
+    );
+
+    // Growing a grandfathered file past its baseline max fails.
+    fs::write(tmp.path.join("src/big.rs"), "fn b() {}\n".repeat(13)).unwrap();
+    let grow = Command::new(&script)
+        .args(["--limit", "10", "--baseline"])
+        .arg(&bl)
+        .env("LOCAILITY_ROOT", &tmp.path)
+        .output()
+        .expect("run check-file-size on regressed file");
+    assert_eq!(grow.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&grow.stdout).contains("exceeds baseline max 12"));
+
+    // Shrinking under limit passes normally, fails --strict-baseline until removed.
+    fs::write(tmp.path.join("src/big.rs"), "fn b() {}\n".repeat(8)).unwrap();
+    let strict = Command::new(&script)
+        .args(["--limit", "10", "--baseline"])
+        .arg(&bl)
+        .arg("--strict-baseline")
+        .env("LOCAILITY_ROOT", &tmp.path)
+        .output()
+        .expect("run check-file-size strict");
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&strict.stdout).contains("remove from baseline"));
+}
