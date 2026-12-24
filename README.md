@@ -21,10 +21,28 @@ The goal: minimize total cloud model usage without lowering the quality of the f
 
 Local hardware can handle most of the work in a typical agent session: drafting, summarizing, refactoring, triage, and routine questions. Cloud models are still worth it for the hard parts, but every call adds cost, latency, and data leaving your machine. This kit gives you:
 
-- one canonical rules file that tells every agent you use to work local first,
-- an installer that sizes model slots to your hardware and writes those rules into each agent platform's rule file,
-- small scripts to load, use, and track local models,
-- a local gateway so several agents can share the local models without fighting over memory.
+- one canonical rules file (`rules/local-first.md`) plus optional native Rust lifecycle hooks that steer 22+ agent platforms to work local first,
+- an installer that detects hardware, sizes model slots to your VRAM/RAM reserves, and syncs those rules cleanly across platforms,
+- one standalone zero-Python Rust binary (`locaility-gateway`) powering 7 CLI/node/MCP entry points and 14 MCP tools,
+- a coordinated local gateway with crash-durable queues, secret guarding, adaptive load balancing, LAN GPU pooling, and transparent usage ROI tracking.
+
+## Dashboard & Architecture
+
+Built-in self-contained `/dashboard` (zero external assets or CDN) showing live health, honest first-pass vs retry-churn ROI, active streaming slots, adaptive EWMA load balancing, virtual pools, and versioned multi-node worker cards (captured from synthetic RFC 5737 fixtures via `scripts/capture-readme-screenshots.mjs`):
+
+![LocAIlity Dashboard Overview: Health, Usage ROI, and Live Streaming](docs/images/dashboard-overview.png)
+
+![LocAIlity Multi-Node Control Plane: Slots, Adaptive Queue, and Worker Cards](docs/images/dashboard-multinode.png)
+
+```mermaid
+flowchart LR
+    Agent["AI Agents (22+ Platforms / MCP / CLI)"] --> GW["locaility-gateway (Single Rust Binary)"]
+    GW --> Guard["Secret Guard + QueueStore + Adaptive LB + KV Affinity"]
+    Guard --> Native["Native Managed Slots (llama.cpp GPU/CPU, vLLM, SGLang, MLX)"]
+    Guard --> Mmap["Opt-in Disk-Offload Slot (allow_disk_offload: true -> llama.cpp mmap)"]
+    Guard --> Ext["Per-Model External URL Passthrough (Ollama, LM Studio, KTransformers, AirLLM HTTP)"]
+    Guard --> Worker["LAN Workers (locaility-node: HTTPS/HMAC + Identity Pinning)"]
+```
 
 ## What's inside
 
@@ -87,6 +105,14 @@ Reproducible real-hardware runs of `./scripts/bench-ab.sh --mode local --max-rou
 | Large (35B-A3B MoE, 4-bit, local 24 GiB GPU) | **12 / 12 (100%)** | 11 / 12 (91.7%) | 12.3% (1 retry) | 56.71 s (4.73 s / task) | `$0.1479` | `$0.0131` |
 | Small (0.6B dense, LAN 8 GiB worker GPU) | **3 / 12 (25%)** | 1 / 12 (8.3%) | 84.2% (38 retries) | 428.20 s (5.33 s avg on passes) | `$0.2661` | `$0.9846` |
 
+## 1.0 Release Candidate: Help Test
+
+LocAIlity `v0.9.6` is the `1.0` Release Candidate. The core contracts (`config` v1, `locaility.db` v3, `queue.db` v1, `/admin` v1, 7 CLI entry points, 14 MCP tools) are frozen under [`STABILITY.md`](STABILITY.md). Before tagging `v1.0.0`, real-world community verification is open on three hardware and install gates:
+
+- **Fresh clean-machine `INSTALL.md` walkthroughs (Linux, macOS, Windows):** try installing strictly from [`INSTALL.md`](INSTALL.md) and report any friction on [#14](https://github.com/flyingmongoose/locaility/issues/14).
+- **Apple Silicon (`mlx-apple`):** verify `mlx_lm.server` unified-memory detection, slot budgeting, and hot-swap behavior on M1/M2/M3/M4 Macs on [#7](https://github.com/flyingmongoose/locaility/issues/7).
+- **Single-host multi-GPU (`vllm` / `sglang`):** verify multi-GPU isolation, tensor/pipeline parallel layouts, and concurrent replica routing on [#8](https://github.com/flyingmongoose/locaility/issues/8).
+
 ## Get started
 
 Copy this into any agent:
@@ -146,6 +172,8 @@ The iteration level decides how far local models go before a cloud model is used
 **Capacity planner.** `locaility install` detects VRAM, GPU count, RAM, and disk, then offers layouts that fit with headroom: one large model, two medium models, three or four small ones (or, on multi-GPU servers, splits of the GPUs). Each option shows the largest model size and quantization a slot can hold. Your choice becomes the `slots` list in the config. `--layout ID` picks one without prompting.
 
 **Gateway & standalone Rust binary.** Agents point at one local URL: OpenAI-compatible (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`), Anthropic-compatible (`/v1/messages`, so harnesses can use `ANTHROPIC_BASE_URL`), and OpenAI Responses (`/v1/responses`). All public interfaces (config `schema_version: 1`, `locaility.db` v3, `queue.db` v1, `/admin/*` with `X-LOCAILITY-API-Version: 1` and `GET /admin/version`, 7 CLI entry points, and 14 MCP tools) are frozen under `docs/interface-contract.json`, verified in CI (`./scripts/check-interface-freeze.sh`), and covered by documented migrations in `docs/migrations.md`. The gateway queues requests per model in arrival order (in memory only), caps concurrency per slot, manages local runtime processes natively in Rust, scans request bodies with a configurable secret guard (redact, block, or off), unloads idle slots after `gateway.idle_timeout_s`, and records every finished local request in a small SQLite database for the usage report and the ROI estimate on the self-contained `/dashboard` page. One standalone Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`) powers every command with zero Python dependency. Releases publish prebuilt archives for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`) with `SHA256SUMS` and GitHub SLSA build provenance attestations (`gh attestation verify`), while `--from-source` builds from `gateway/` with `cargo build --release --locked`.
+
+**Hybrid external servers & opt-in disk offload.** Alongside native managed slots (`llamacpp`, `vllm`, `sglang`, `mlx`), any individual model entry may set `url` (plus optional `api_model` and `allow_plaintext: true` for off-host HTTP) to route cleanly through the gateway to an externally managed OpenAI-compatible server such as Ollama, LM Studio, KTransformers, PowerInfer, an AirLLM HTTP wrapper, or a remote vLLM instance without LocAIlity starting or stopping it (unloads are no-ops). For oversized local GGUF/MoE models that exceed VRAM/RAM, setting `allow_disk_offload: true` explicitly opts that model into `llama.cpp` `mmap` disk streaming (NVMe SSD recommended): it bypasses strict slot-size and `413` physical capacity ceilings while keeping the host RAM reserve floor active, forcing `mmap = true` (stripping `no-mmap`/`mlock`), and staying excluded from automatic `llm-use pick` unless no resident model qualifies. See `docs/gateway-spec.md` and `docs/resources.md`.
 
 **Node health, adaptive load balancing, and failover.** Across multi-slot and networked `nodes`, the gateway tracks per-(slot, model) EWMA throughput, TTFT, load latency, and error backoff (`gateway.load_balancing`, default `"adaptive"` with deterministic cold-start fallback to capacity-normalized weighted least-load and a zero-overhead single-slot fast path). Privacy-safe KV-prefix affinity hashes only a normalized prompt prefix (or explicit `X-LOCAILITY-Session`) to a 64-bit integer with zero raw prompt retention and spills cleanly on saturation. Heterogeneous virtual model pools (`pools.<name>`, advertised in `GET /v1/models`) support `quality_first` overflow, `fastest`, and `weighted` routing plus single-retry cross-node failover to healthy secondary members. For networked `nodes`, the gateway probes each remote node's `/health` on an interval (`gateway.node_health_interval_s`, `0` disables) and marks a node down after `gateway.node_failure_threshold` consecutive failures; its slots stop receiving new work and requests that only fit there fail fast with `503 node_unavailable`. A mid-request transport failure marks the node down immediately and retries once on a healthy sibling or pool fallback (streamed replies emit an SSE error event). The implicit `local` node never fails over, so single-machine setups are unchanged. See `docs/distributed.md`.
 

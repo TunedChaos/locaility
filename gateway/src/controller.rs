@@ -131,6 +131,22 @@ impl Controller {
                 parse_load_line(&stdout).map_err(runtime::LoadError::Other)
             }
             Self::Native { cfg, state_dir } => {
+                if let Some(raw_url) = model.external_url() {
+                    crate::node_transport::validate_node_transport_url(
+                        raw_url,
+                        model.allow_plaintext,
+                    )
+                    .map_err(runtime::LoadError::Other)?;
+                    return Ok(LoadOutcome {
+                        base_url: raw_url.trim_end_matches('/').to_string(),
+                        api_model: model
+                            .api_model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                    });
+                }
                 let (cfg_snap, node_name, remote) = {
                     let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
                     let slot_cfg = guard.slots.iter().find(|s| s.name == slot_name).cloned();
@@ -278,21 +294,30 @@ impl Controller {
                 }
             }
             Self::Native { cfg, state_dir } => {
-                let (cfg_snap, node_name, remote) = {
+                let (cfg_snap, is_external, node_name, remote) = {
                     let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
+                    let is_external = guard
+                        .models
+                        .get(model_name)
+                        .is_some_and(ModelSpec::has_external_url);
                     let node_name = guard
                         .slots
                         .iter()
                         .find(|s| s.name == slot_name)
                         .and_then(|s| s.node.clone())
                         .unwrap_or_else(|| "local".to_string());
-                    let remote = if node_name != "local" {
+                    let remote = if !is_external && node_name != "local" {
                         guard.nodes.get(&node_name).cloned()
                     } else {
                         None
                     };
-                    (guard.clone(), node_name, remote)
+                    (guard.clone(), is_external, node_name, remote)
                 };
+                if is_external {
+                    // External OpenAI servers are managed outside LocAIlity;
+                    // clearing the slot leaves the remote server untouched.
+                    return;
+                }
                 if let Some(node) = remote {
                     let url = format!("{}/unload", node.url.trim_end_matches('/'));
                     // Best effort, but auth failures and identity mismatches are
@@ -570,5 +595,73 @@ mod tests {
                 Controller::Hook { .. }
             ));
         }
+    }
+
+    #[test]
+    fn native_controller_routes_external_url_and_validates_transport() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut cfg = Config {
+            runtime: "llamacpp".into(),
+            ..Default::default()
+        };
+        let ext_loopback = ModelSpec {
+            url: Some("http://127.0.0.1:11434/".to_string()),
+            api_model: Some("qwen2.5-coder:32b".to_string()),
+            ..Default::default()
+        };
+        cfg.models
+            .insert("ollama-coder".into(), ext_loopback.clone());
+        let shared = Arc::new(RwLock::new(cfg));
+        let ctrl = Controller::Native {
+            cfg: Arc::clone(&shared),
+            state_dir: PathBuf::from("/nonexistent-state-dir"),
+        };
+
+        // Loopback HTTP succeeds and strips trailing slash while keeping api_model.
+        let outcome = rt
+            .block_on(ctrl.load("ollama-coder", &ext_loopback, "primary"))
+            .expect("loopback external url should load");
+        assert_eq!(outcome.base_url, "http://127.0.0.1:11434");
+        assert_eq!(outcome.api_model.as_deref(), Some("qwen2.5-coder:32b"));
+
+        // HTTPS external endpoint succeeds without allow_plaintext.
+        let ext_https = ModelSpec {
+            url: Some("https://inference.example.test:8443/".to_string()),
+            api_model: Some("deepseek-r1".to_string()),
+            ..Default::default()
+        };
+        let https_outcome = rt
+            .block_on(ctrl.load("remote-https", &ext_https, "primary"))
+            .expect("https external url should load");
+        assert_eq!(
+            https_outcome.base_url,
+            "https://inference.example.test:8443"
+        );
+        assert_eq!(https_outcome.api_model.as_deref(), Some("deepseek-r1"));
+
+        // Off-host plaintext HTTP is rejected by default.
+        let ext_plain = ModelSpec {
+            url: Some("http://198.51.100.20:8000".to_string()),
+            ..Default::default()
+        };
+        let err = rt
+            .block_on(ctrl.load("lan-plain", &ext_plain, "primary"))
+            .expect_err("off-host plaintext http should fail by default");
+        assert!(err.to_string().contains("allow_plaintext"));
+
+        // Opting into allow_plaintext allows the off-host HTTP endpoint.
+        let ext_plain_opt = ModelSpec {
+            allow_plaintext: true,
+            ..ext_plain
+        };
+        let opt_outcome = rt
+            .block_on(ctrl.load("lan-plain", &ext_plain_opt, "primary"))
+            .expect("allow_plaintext=true should allow off-host http");
+        assert_eq!(opt_outcome.base_url, "http://198.51.100.20:8000");
+
+        // Unloading an external URL model is a clean no-op (never spawns or errors).
+        rt.block_on(ctrl.unload("ollama-coder", "primary"));
     }
 }

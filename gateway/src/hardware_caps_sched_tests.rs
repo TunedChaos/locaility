@@ -366,3 +366,106 @@ async fn single_node_hardware_capacity_fails_fast_with_413() {
     srv_a.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn disk_offload_and_external_url_bypass_slot_memory_while_honoring_pin_and_device() {
+    let mut cfg = Config {
+        runtime: "llamacpp".into(),
+        slots: vec![
+            SlotConfig {
+                name: "gpu0".into(),
+                memory_gib: 8.0,
+                device: Some("gpu".into()),
+                ..SlotConfig::default()
+            },
+            SlotConfig {
+                name: "cpu0".into(),
+                memory_gib: 16.0,
+                device: Some("cpu".into()),
+                ..SlotConfig::default()
+            },
+        ],
+        models: BTreeMap::from([
+            ("too-big".into(), model_spec(48.0, None)),
+            (
+                "offload-cpu".into(),
+                ModelSpec {
+                    source: Some("org/Huge-70B-GGUF:Q4_K_M".into()),
+                    memory_gib: 48.0,
+                    allow_disk_offload: true,
+                    device: "cpu".into(),
+                    pin: Some(json!("cpu0")),
+                    ..ModelSpec::default()
+                },
+            ),
+            (
+                "ext-ollama".into(),
+                ModelSpec {
+                    url: Some("http://127.0.0.1:11434".into()),
+                    api_model: Some("qwen2.5-coder:32b".into()),
+                    memory_gib: 64.0,
+                    pin: Some(json!("gpu0")),
+                    ..ModelSpec::default()
+                },
+            ),
+            (
+                "offload-bad-pin".into(),
+                ModelSpec {
+                    source: Some("org/Huge-70B-GGUF:Q4_K_M".into()),
+                    memory_gib: 48.0,
+                    allow_disk_offload: true,
+                    device: "gpu".into(),
+                    pin: Some(json!("cpu0")),
+                    ..ModelSpec::default()
+                },
+            ),
+        ]),
+        ..Config::default()
+    };
+    cfg.gateway.queue_timeout_s = 10.0;
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-offload-sched");
+    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let ctrl = Controller::Native {
+        cfg: Arc::clone(&shared_cfg),
+        state_dir: dir.clone(),
+    };
+    let sched = Scheduler::new(Arc::clone(&shared_cfg), ctrl);
+
+    // Normal oversized model still fails with 413 model_too_large.
+    let err = sched
+        .acquire("too-big", None)
+        .await
+        .err()
+        .expect("normal 48 GiB model must not fit 8/16 GiB slots");
+    assert_eq!(err.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Disk-offload model still respects device + pin constraints.
+    let bad_pin = sched
+        .acquire("offload-bad-pin", None)
+        .await
+        .err()
+        .expect("gpu model pinned to cpu slot must still be rejected");
+    assert_eq!(bad_pin.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Queue snapshot reports cpu0's node as eligible for offload-cpu and gpu0 for ext-ollama.
+    let q = sched.snapshot_queue();
+    assert_eq!(
+        q["models"]["offload-cpu"]["eligible_nodes"],
+        json!(["local"])
+    );
+    assert!(q["models"]["too-big"]["eligible_nodes"]
+        .as_array()
+        .is_some_and(Vec::is_empty));
+
+    // External URL model acquires gpu0 cleanly under native runtime and passes api_model.
+    let (dispatch, _guard) = sched
+        .acquire("ext-ollama", None)
+        .await
+        .expect("external URL model should acquire pinned slot cleanly");
+    assert_eq!(dispatch.slot_name, "gpu0");
+    assert_eq!(dispatch.base_url, "http://127.0.0.1:11434");
+    assert_eq!(dispatch.api_model.as_deref(), Some("qwen2.5-coder:32b"));
+    sched.release("gpu0");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

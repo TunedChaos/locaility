@@ -702,3 +702,32 @@ fn selection_tie_breaking_and_json_shape_are_deterministic() {
         assert!(json.get(key).is_some(), "missing key {key}: {json}");
     }
 }
+
+#[test]
+fn disk_offload_models_are_skipped_by_auto_pick_unless_sole_option() {
+    let (_l, _p, _s) = app_test_env("[]");
+    let mut cfg = Config::default();
+    cfg.models.insert(
+        "resident-14b".into(),
+        mk_spec("org/Coder-14B-GGUF:Q4_K_M", 10.0, &["coding"]),
+    );
+    let mut offload = mk_spec("org/Huge-70B-GGUF:Q4_K_M", 45.0, &["coding"]);
+    offload.allow_disk_offload = true;
+    cfg.models.insert("offload-70b".into(), offload.clone());
+    let slots = vec![SlotSnapshot {
+        name: "gpu0".into(),
+        memory_gib: 16.0,
+        ..SlotSnapshot::default()
+    }];
+    let req = PickRequest {
+        task: Some("coding".into()),
+        ..PickRequest::default()
+    };
+    let picked = select_model(&cfg, &slots, &|_| true, &req).unwrap();
+    assert_eq!(picked.model, "resident-14b");
+
+    let mut only_offload = Config::default();
+    only_offload.models.insert("offload-70b".into(), offload);
+    let fallback = select_model(&only_offload, &slots, &|_| true, &req).unwrap();
+    assert_eq!(fallback.model, "offload-70b");
+}

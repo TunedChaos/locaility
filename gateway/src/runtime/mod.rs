@@ -447,6 +447,19 @@ impl NativeRuntime {
         let model = self.cfg.models.get(model_name).ok_or_else(|| {
             LoadError::Other(format!("unknown model '{model_name}' (see: llm-use list)"))
         })?;
+        if let Some(raw_url) = model.external_url() {
+            crate::node_transport::validate_node_transport_url(raw_url, model.allow_plaintext)
+                .map_err(LoadError::Other)?;
+            return Ok(RuntimeTarget {
+                url: raw_url.trim_end_matches('/').to_string(),
+                api_model: model
+                    .api_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            });
+        }
         if !allow_download && !is_downloaded(model) {
             let size = model
                 .size_gib
@@ -477,7 +490,14 @@ impl NativeRuntime {
             .as_ref()
             .map(|(_, s)| crate::device::effective_device(s, &crate::hardware::cached_profile()))
             .unwrap_or("gpu");
-        let need = effective_load_memory_gib(model_name, model);
+        let need = if model.allow_disk_offload {
+            eprintln!(
+                "locaility-gateway: loading '{model_name}' with allow_disk_offload=true (mmap disk streaming; NVMe SSD recommended)"
+            );
+            None
+        } else {
+            effective_load_memory_gib(model_name, model)
+        };
         crate::reserve_gate::acquire_for(
             &self.state_dir,
             model_name,
