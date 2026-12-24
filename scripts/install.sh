@@ -30,7 +30,10 @@
 #   LOCAILITY_ARCHIVE_DIR      Local directory containing the release archive
 #                              and SHA256SUMS (offline install and CI testing).
 
-set -euo pipefail
+set -eu
+if (set -o pipefail 2>/dev/null); then
+  set -o pipefail
+fi
 
 PROGRAM="locaility-gateway"
 ARCHIVE_BINARY="locaility-gateway"

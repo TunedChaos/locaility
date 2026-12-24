@@ -283,7 +283,7 @@ pub(crate) fn cmd_install_with_info(
         default_id = sid;
     }
     let answer = layout_arg.unwrap_or_else(|| {
-        if yes || (is_update && !reconfigure) {
+        if yes || dry_run || (is_update && !reconfigure) {
             default_id.clone()
         } else {
             prompt_line("Choose a layout", &default_id)
@@ -305,7 +305,8 @@ pub(crate) fn cmd_install_with_info(
 
     // A fresh interactive install asks for the iteration level and, for
     // iterate, the fix-round and send-back caps; explicit flags always win.
-    if !yes && !is_update && io::stdin().is_terminal() {
+    // Dry runs never block waiting for stdin prompts.
+    if !yes && !dry_run && !is_update && io::stdin().is_terminal() {
         if level_arg.is_none() {
             let answer = prompt_line(
                 "Iteration level (1=single, 2=iterate, 3=local-only)",
@@ -513,7 +514,7 @@ pub(crate) fn cmd_install_with_info(
     }
 
     if is_update {
-        let interactive = !yes && io::stdin().is_terminal();
+        let interactive = !yes && !dry_run && io::stdin().is_terminal();
         if let Err(e) = crate::setup::options::run_post_update_option_prompts(
             state_dir,
             &mut cfg_val,

@@ -238,3 +238,17 @@ fn no_build_installs_current_binary_and_multicall_links() {
     assert_eq!(after["gateway"]["impl"], "rust");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dry_run_leaves_state_dir_untouched() {
+    let dir = temp_state("dry-run");
+    let argv: Vec<String> = ["--dry-run", "--no-rules", "--no-link"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let code = cmd_install_with_info(&argv, &dir, false, Some(sample_hw(24, "llamacpp-single")));
+    assert_eq!(code, 0);
+    assert!(!dir.join("config.json").exists());
+    assert!(!dir.join("installed-version").exists());
+    let _ = fs::remove_dir_all(&dir);
+}

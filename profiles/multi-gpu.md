@@ -1,5 +1,7 @@
 # Profile: multi-gpu (vLLM or SGLang)
 
+> **Status: Experimental / community-verified.** Multi-GPU detection, power-of-2 / odd / heterogeneous slot planning, GPU pinning (`CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`), and vLLM/SGLang orchestration are verified by automated unit and mock tests in CI, while live single-host multi-GPU hardware testing is community-verified. Please share real-hardware test reports or fixes on [issue #8](https://github.com/flyingmongoose/locaility/issues/8).
+
 For servers with two or more NVIDIA or AMD data center or workstation GPUs. Each slot runs its own vLLM or SGLang server on its own GPUs (tensor parallel across the GPUs in that slot). Both engines batch many requests at once, so the slot concurrency cap is high (8 by default) and the gateway mostly governs swaps and caps.
 
 ## Install the runtime

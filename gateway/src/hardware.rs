@@ -258,15 +258,17 @@ pub fn choose_profile(info: &HardwareInfo) -> (String, Vec<String>) {
     if accel.len() == 1 {
         let gpu = accel[0];
         if gpu.vram_total_mib >= MIN_SINGLE_GPU_VRAM_MIB {
+            let gpu_desc = if gpu.name.to_ascii_lowercase().ends_with("gpu") {
+                format!("single {} with {} MiB VRAM", gpu.name, gpu.vram_total_mib)
+            } else {
+                format!(
+                    "single {} GPU with {} MiB VRAM",
+                    gpu.name, gpu.vram_total_mib
+                )
+            };
             return (
                 "llamacpp-single".to_string(),
-                vec![
-                    format!(
-                        "single {} GPU with {} MiB VRAM",
-                        gpu.name, gpu.vram_total_mib
-                    ),
-                    "llama.cpp single GPU layout".to_string(),
-                ],
+                vec![gpu_desc, "llama.cpp single GPU layout".to_string()],
             );
         }
         return (
@@ -649,8 +651,18 @@ mod tests {
             vram_free_mib: 24560,
             unified: Some(false),
         }];
-        assert_eq!(choose_profile(&single).0, "llamacpp-single");
+        let (single_prof, single_reasons) = choose_profile(&single);
+        assert_eq!(single_prof, "llamacpp-single");
+        assert_eq!(
+            single_reasons[0],
+            "single RX 7900 XTX GPU with 24560 MiB VRAM"
+        );
         assert!(budgets(&single, "llamacpp-single").memory_budget_gib > 20.0);
+
+        let mut generic = single.clone();
+        generic.gpus[0].name = "AMD GPU".into();
+        let (_, generic_reasons) = choose_profile(&generic);
+        assert_eq!(generic_reasons[0], "single AMD GPU with 24560 MiB VRAM");
     }
 
     #[test]
