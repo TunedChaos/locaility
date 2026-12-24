@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use serde_json::{json, Value};
 
-use super::{node_label, ready_slot, Scheduler, SlotState};
+use super::{node_label, placeable, ready_slot, Scheduler, SlotState, State};
 
 impl Scheduler {
     /// Number of requests queued for one model.
@@ -33,7 +33,8 @@ impl Scheduler {
         (queued, running)
     }
 
-    /// The JSON entries for every configured slot.
+    /// The JSON entries for every configured slot, enriched with live EWMA
+    /// load-balancing telemetry when warmed (issue #78).
     pub fn snapshot_slots(&self) -> Vec<Value> {
         let reserves = self
             .inner
@@ -51,7 +52,28 @@ impl Scheduler {
                     &st.slots,
                     s,
                 );
-                s.entry_with_memory(eff)
+                let mut val = s.entry_with_memory(eff);
+                if let Some(model) = s.model.as_deref() {
+                    let ready_n = st
+                        .slots
+                        .iter()
+                        .filter(|x| {
+                            x.model.as_deref() == Some(model) && x.state == SlotState::Ready
+                        })
+                        .count()
+                        .max(1) as f64;
+                    let queued_share =
+                        st.queues.get(model).map_or(0, VecDeque::len) as f64 / ready_n;
+                    self.inner.lb.enrich_slot_json(
+                        &mut val,
+                        &s.name,
+                        model,
+                        s.in_flight,
+                        s.max_concurrency,
+                        queued_share,
+                    );
+                }
+                val
             })
             .collect()
     }
@@ -146,12 +168,165 @@ impl Scheduler {
                 }),
             );
         }
+        let pools_summary = crate::pools::runtime_summary(&cfg.pools, |members| {
+            Self::pool_candidates_locked(&cfg, &self.inner.node_caps, &self.inner.lb, &st, members)
+        });
         // Reserve waiters are process-wide (the CLI load paths share the
         // gate), so the list comes from the gate, not the scheduler state.
         json!({
             "models": models,
             "reserve_waiting": crate::reserve_gate::waiting(),
+            "load_balancing": self.inner.lb.admin_summary(),
+            "pools": pools_summary,
         })
+    }
+
+    /// Evaluate live scheduler readiness and predicted waits for a pool's
+    /// member models (issue #78).
+    pub(crate) fn pool_member_candidates(
+        &self,
+        members: &[String],
+    ) -> Vec<crate::pools::PoolCandidate> {
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::pool_candidates_locked(&cfg, &self.inner.node_caps, &self.inner.lb, &st, members)
+    }
+
+    fn pool_candidates_locked(
+        cfg: &crate::config::Config,
+        caps: &crate::hardware_caps::NodeCapabilities,
+        lb: &crate::lb::LoadBalancer,
+        st: &State,
+        members: &[String],
+    ) -> Vec<crate::pools::PoolCandidate> {
+        members
+            .iter()
+            .map(|model| {
+                let Some(spec) = cfg.models.get(model) else {
+                    return crate::pools::PoolCandidate {
+                        model: model.clone(),
+                        healthy: false,
+                        ready: false,
+                        est_wait_ms: None,
+                        est_completion_ms: None,
+                        free_capacity: 0.0,
+                    };
+                };
+                let fitting: Vec<&super::Slot> = st
+                    .slots
+                    .iter()
+                    .filter(|s| {
+                        crate::hardware_caps::fits_model_live(cfg, caps, st, s, model)
+                            && placeable(st, s, &[])
+                    })
+                    .collect();
+                if fitting.is_empty() {
+                    return crate::pools::PoolCandidate {
+                        model: model.clone(),
+                        healthy: false,
+                        ready: false,
+                        est_wait_ms: None,
+                        est_completion_ms: None,
+                        free_capacity: 0.0,
+                    };
+                }
+                let ready: Vec<&super::Slot> = fitting
+                    .iter()
+                    .copied()
+                    .filter(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Ready)
+                    .collect();
+                let queued = st.queues.get(model).map_or(0, VecDeque::len);
+                if !ready.is_empty() {
+                    let queued_share = queued as f64 / ready.len() as f64;
+                    let mut best_wait = f64::INFINITY;
+                    let mut best_score = f64::INFINITY;
+                    let mut free_cap = 0.0;
+                    for s in &ready {
+                        let perf = lb.perf_snapshot(&s.name, model).unwrap_or_default();
+                        let w = crate::sched_nodes::node_weight(st, &s.node);
+                        let wait = crate::lb::est_wait_ms(
+                            &perf,
+                            s.in_flight,
+                            s.max_concurrency,
+                            queued_share,
+                        );
+                        let score = crate::lb::adaptive_score_ms(
+                            &perf,
+                            s.in_flight,
+                            s.max_concurrency,
+                            w,
+                            queued_share,
+                        );
+                        best_wait = best_wait.min(wait);
+                        best_score = best_score.min(score);
+                        free_cap += (s.max_concurrency.saturating_sub(s.in_flight) as f64) * w;
+                    }
+                    return crate::pools::PoolCandidate {
+                        model: model.clone(),
+                        healthy: true,
+                        ready: true,
+                        est_wait_ms: Some(best_wait),
+                        est_completion_ms: Some(best_score),
+                        free_capacity: free_cap,
+                    };
+                }
+                let loading: Vec<&super::Slot> = fitting
+                    .iter()
+                    .copied()
+                    .filter(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Loading)
+                    .collect();
+                let (min_load_ms, best_req_ms, free_cap) = if !loading.is_empty() {
+                    let load = loading
+                        .iter()
+                        .map(|s| lb.slot_load_ms(&s.name, model, spec.memory_gib) * 0.5)
+                        .fold(f64::INFINITY, f64::min);
+                    let req = loading
+                        .iter()
+                        .map(|s| {
+                            let p = lb.perf_snapshot(&s.name, model).unwrap_or_default();
+                            crate::lb::est_request_ms(&p)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    let cap: f64 = loading
+                        .iter()
+                        .map(|s| {
+                            s.max_concurrency.max(1) as f64
+                                * crate::sched_nodes::node_weight(st, &s.node)
+                        })
+                        .sum();
+                    (load, req, cap)
+                } else {
+                    let load = fitting
+                        .iter()
+                        .map(|s| lb.slot_load_ms(&s.name, model, spec.memory_gib))
+                        .fold(f64::INFINITY, f64::min);
+                    let req = fitting
+                        .iter()
+                        .map(|s| {
+                            let p = lb.perf_snapshot(&s.name, model).unwrap_or_default();
+                            crate::lb::est_request_ms(&p)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    let cap: f64 = fitting
+                        .iter()
+                        .filter(|s| s.state == SlotState::Empty || super::evictable(st, s))
+                        .map(|s| {
+                            s.max_concurrency.max(1) as f64
+                                * crate::sched_nodes::node_weight(st, &s.node)
+                        })
+                        .sum();
+                    (load, req, cap)
+                };
+                crate::pools::PoolCandidate {
+                    model: model.clone(),
+                    healthy: true,
+                    ready: false,
+                    est_wait_ms: Some(min_load_ms),
+                    est_completion_ms: Some(min_load_ms + best_req_ms),
+                    free_capacity: free_cap,
+                }
+            })
+            .collect()
     }
 
     /// (loaded, slot_name) for one model, used by GET /v1/models.

@@ -31,7 +31,7 @@ pub(crate) struct NodeRouting {
 impl NodeRouting {
     /// Weight <= 0 falls back to 1.0 so a missing or bogus value never
     /// starves a node of work.
-    fn effective_weight(&self) -> f64 {
+    pub(crate) fn effective_weight(&self) -> f64 {
         if self.weight > 0.0 {
             self.weight
         } else {
@@ -113,22 +113,37 @@ pub(crate) fn pin_matches_slot(
     })
 }
 
-/// Total in-flight requests on one node, and its effective weight.
-fn node_load(st: &State, node: &str) -> f64 {
-    st.slots
-        .iter()
-        .filter(|s| s.node == node)
-        .map(|s| s.in_flight as f64)
-        .sum()
+/// Effective weight for `node` from mirrored routing metadata (default 1.0).
+pub(crate) fn node_weight(st: &State, node: &str) -> f64 {
+    st.node_routing
+        .get(node)
+        .map_or(1.0, NodeRouting::effective_weight)
 }
 
-/// Weighted load ratio of a node: total in-flight divided by weight.
-fn load_ratio(st: &State, node: &str) -> f64 {
-    let weight = st
-        .node_routing
-        .get(node)
-        .map_or(1.0, |m| m.effective_weight());
-    node_load(st, node) / weight
+/// Capacity-normalized utilization of a node across its enabled, healthy slots:
+/// `sum(in_flight) / (sum(max_concurrency.max(1)) * node_weight)`.
+pub(crate) fn load_ratio(st: &State, node: &str) -> f64 {
+    if st.down_nodes.contains(node) || st.disabled_nodes.contains(node) {
+        return 0.0;
+    }
+    let mut total_in_flight = 0usize;
+    let mut total_concurrency = 0usize;
+    for s in st.slots.iter().filter(|s| s.node == node) {
+        total_in_flight += s.in_flight;
+        total_concurrency += s.max_concurrency.max(1);
+    }
+    crate::lb::node_util(total_in_flight, total_concurrency, node_weight(st, node))
+}
+
+/// Capacity-normalized utilization of one slot:
+/// `slot.in_flight / (slot.max_concurrency.max(1) * node_weight)`.
+#[cfg(test)]
+pub(crate) fn slot_load_ratio(st: &State, slot: &Slot) -> f64 {
+    crate::lb::slot_util(
+        slot.in_flight,
+        slot.max_concurrency,
+        node_weight(st, &slot.node),
+    )
 }
 
 /// Refresh the node routing map and the disabled-node set from the live
@@ -145,14 +160,13 @@ pub(crate) fn sync_node_meta(cfg: &Config, st: &mut State) {
         .collect::<HashSet<String>>();
 }
 
-/// Dispatch rank of one candidate slot (issue #1): lower sorts first. The
-/// node's weighted load ratio comes first, then the node priority negated so
-/// higher priority wins ties. Slot in-flight count and slot order stay as
-/// the later tie-breakers in try_dispatch, which keeps single-node behavior
-/// identical to the old least-in-flight rule.
+/// Dispatch rank of one candidate slot (issues #1, #78): lower sorts first.
+/// Capacity-normalized slot utilization (`in_flight / (max_concurrency * weight)`)
+/// comes first, then the node priority negated so higher priority wins ties.
+#[cfg(test)]
 pub(crate) fn dispatch_rank(st: &State, slot: &Slot) -> (f64, i32) {
     let priority = st.node_routing.get(&slot.node).map_or(0, |m| m.priority);
-    (load_ratio(st, &slot.node), -priority)
+    (slot_load_ratio(st, slot), -priority)
 }
 
 /// True when the node already runs a replica of the model (a Ready or

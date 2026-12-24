@@ -142,16 +142,18 @@ pub(crate) async fn run_translated_chat(
     stream: bool,
     mut translator: ReplyTranslator,
 ) -> Response {
-    let model = match proxy::resolve_model_and_rewrite(state, headers, &mut chat_body) {
-        Ok(model) => model,
-        Err(err) => return err.into_response(),
-    };
-    // Secret guard runs before the slot is acquired and the translated body is
-    // forwarded, so blocked or redacted bodies never reach a backend.
+    // Secret guard runs before hint hashing, model resolution, or slot acquire,
+    // so blocked or redacted bodies never reach a backend or affinity hash.
     let secrets_redacted = match proxy::apply_secret_guard(state, &mut chat_body) {
         Ok(count) => count,
         Err(resp) => return resp,
     };
+    let hint = crate::lb::extract_routing_hint(headers, &chat_body, &state.lb.config());
+    let target = match proxy::resolve_model_and_rewrite(state, headers, &mut chat_body) {
+        Ok(target) => target,
+        Err(err) => return err.into_response(),
+    };
+    let mut model = target.model;
     let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
     let task_req = proxy::extract_task_request(headers);
     let request_id = proxy::new_request_id();
@@ -166,7 +168,7 @@ pub(crate) async fn run_translated_chat(
         &chat_body,
     );
 
-    let (dispatch, _guard, inference_started) = match proxy::acquire_dispatch_for_request(
+    let (mut dispatch, _guard, inference_started) = match proxy::acquire_dispatch_for_request(
         state,
         &model,
         &mut record,
@@ -174,12 +176,16 @@ pub(crate) async fn run_translated_chat(
         &request_id,
         callback_url.as_deref(),
         translator.cancel_response,
+        Some(&hint),
     )
     .await
     {
         Ok(triple) => triple,
         Err(resp) => return resp,
     };
+    if target.pool_overflowed {
+        dispatch.route_kind = crate::lb::ROUTE_POOL_OVERFLOW;
+    }
     let mut in_flight = proxy::InFlightGuard::new(
         state,
         dispatch.slot_name.clone(),
@@ -224,7 +230,9 @@ pub(crate) async fn run_translated_chat(
             &dispatch,
             &mut record,
             task_req.as_ref(),
-            &model,
+            &mut model,
+            target.pool.as_deref(),
+            Some(&hint),
             CHAT_PATH,
             &raw,
             headers,
@@ -246,6 +254,12 @@ pub(crate) async fn run_translated_chat(
     in_flight.set_live_req_id(live_req_id);
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    crate::lb::stamp_lb_headers(
+        &mut resp_headers,
+        dispatch.route_kind,
+        target.pool.as_deref(),
+        target.resolved_via_alias_or_pool.then_some(model.as_str()),
+    );
     // Issue #2: the client can see a request that failed over to a sibling
     // slot after its first node died mid-request.
     if let Some(ref slot) = failed_over_slot {
@@ -277,6 +291,9 @@ pub(crate) async fn run_translated_chat(
             .unwrap_or_default();
         let message = upstream_error_message(&payload, status);
         record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+        if status.is_server_error() {
+            state.lb.record_error(&dispatch.slot_name, &model);
+        }
         let task_id = record.task_id.clone();
         state.usage.append_record(record).await;
         if let Some(id) = live_req_id {
@@ -437,7 +454,9 @@ pub(crate) async fn run_translated_chat(
         &mut dispatch,
         &mut record,
         task_req.as_ref(),
-        &model,
+        &mut model,
+        target.pool.as_deref(),
+        Some(&hint),
         CHAT_PATH,
         &raw,
         headers,
@@ -453,10 +472,12 @@ pub(crate) async fn run_translated_chat(
             return err_resp;
         }
     };
-    // Issue #2: the body collect failed over to a sibling slot, so the
-    // dispatch now points at the retry; refresh the slot/queue headers and
-    // stamp the failover so the client sees which slot served the reply.
+    // Issue #2 / #78: refresh slot, model, queue, failover, and LB headers.
     if let Some(ref failed_slot) = collect_failed_slot {
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Model",
+            HeaderValue::from_str(&model).unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
         let _ = resp_headers.insert(
             "X-LOCAILITY-Slot",
             HeaderValue::from_str(&dispatch.slot_name)
@@ -467,6 +488,12 @@ pub(crate) async fn run_translated_chat(
             "X-LOCAILITY-Failover",
             HeaderValue::from_str(&format!("{failed_slot}->{}", dispatch.slot_name))
                 .unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+        crate::lb::stamp_lb_headers(
+            &mut resp_headers,
+            dispatch.route_kind,
+            target.pool.as_deref(),
+            target.resolved_via_alias_or_pool.then_some(model.as_str()),
         );
     }
     let openai_json: Value = match serde_json::from_slice(&payload) {
@@ -481,6 +508,13 @@ pub(crate) async fn run_translated_chat(
     };
     proxy::take_usage(&openai_json, &mut record);
     record.latency_ms = Some(inference_started.elapsed().as_millis() as i64);
+    crate::lb::record_usage_feedback(
+        &state.lb,
+        &dispatch.slot_name,
+        &model,
+        &record,
+        record.status.is_some_and(|s| s >= 500),
+    );
     let task_id = record.task_id.clone();
     let node = state.scheduler.slot_node(&dispatch.slot_name);
     proxy::emit_task_outcome(
@@ -532,6 +566,9 @@ async fn backend_unreachable(
     record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
     record.outcome = Some("backend_error".to_string());
     record.latency_ms = Some(started.elapsed().as_millis() as i64);
+    if let Some(m) = record.model.as_deref() {
+        state.lb.record_error(&dispatch.slot_name, m);
+    }
     state.usage.append(record.clone()).await;
     state.scheduler.release(&dispatch.slot_name);
     // Live view (issue #17): drop the slot entry if this request was tracked.

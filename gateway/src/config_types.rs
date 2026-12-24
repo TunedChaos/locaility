@@ -221,6 +221,9 @@ pub struct GatewayConfig {
     /// rejected. Static config webhooks are not affected.
     #[serde(default)]
     pub webhook_allowed_hosts: Vec<String>,
+    /// LLM-aware adaptive load balancing and KV-prefix affinity settings (issue #78).
+    #[serde(default)]
+    pub load_balancing: crate::lb::LoadBalancingConfig,
 }
 
 impl Default for GatewayConfig {
@@ -253,6 +256,7 @@ impl Default for GatewayConfig {
             coordinator_signing_key_env: None,
             allowed_hosts: Vec::new(),
             webhook_allowed_hosts: Vec::new(),
+            load_balancing: crate::lb::LoadBalancingConfig::default(),
         }
     }
 }

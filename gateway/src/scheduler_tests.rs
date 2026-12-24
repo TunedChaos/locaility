@@ -55,7 +55,17 @@ fn dispatches_to_least_in_flight_replica() {
         }
         st.slots[0].in_flight = 1;
         st.slots[1].in_flight = 0;
-        let d = try_dispatch(&mut st, "m", 1, Instant::now(), None, &[]).unwrap();
+        let d = try_dispatch(
+            &mut st,
+            &sched.inner.lb,
+            "m",
+            1,
+            Instant::now(),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(d.slot_name, "slot2");
     }
 }
@@ -81,6 +91,7 @@ fn scale_out_requires_saturation_and_empty_slot() {
     assert!(try_place(
         &cfg_r,
         &sched.inner.node_caps,
+        &sched.inner.lb,
         &mut st,
         "a",
         Instant::now(),
@@ -93,6 +104,7 @@ fn scale_out_requires_saturation_and_empty_slot() {
     let start = try_place(
         &cfg_r,
         &sched.inner.node_caps,
+        &sched.inner.lb,
         &mut st,
         "a",
         Instant::now(),
@@ -108,6 +120,7 @@ fn scale_out_requires_saturation_and_empty_slot() {
     assert!(try_place(
         &cfg_r,
         &sched.inner.node_caps,
+        &sched.inner.lb,
         &mut st,
         "b",
         Instant::now(),
@@ -137,6 +150,7 @@ fn pin_filters_by_slot_and_node() {
     let start = try_place(
         &cfg_r,
         &sched.inner.node_caps,
+        &sched.inner.lb,
         &mut st,
         "pinned",
         Instant::now(),
@@ -164,15 +178,45 @@ fn task_dispatch_claims_its_slot() {
         st.slots[0].state = SlotState::Ready;
         st.slots[0].model = Some("m".to_string());
         st.slots[0].base_url = Some("http://127.0.0.1:19999".to_string());
-        let d = try_dispatch(&mut st, "m", 1, Instant::now(), Some("t1"), &[]).unwrap();
+        let d = try_dispatch(
+            &mut st,
+            &sched.inner.lb,
+            "m",
+            1,
+            Instant::now(),
+            Some("t1"),
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(d.slot_name, "slot1");
         assert_eq!(st.slots[0].held_by.as_deref(), Some("t1"));
     }
     // A second task never dispatches into the claimed slot.
     {
         let mut st = sched.inner.state.lock().unwrap();
-        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), Some("t2"), &[]).is_none());
-        assert!(try_dispatch(&mut st, "m", 2, Instant::now(), None, &[]).is_none());
+        assert!(try_dispatch(
+            &mut st,
+            &sched.inner.lb,
+            "m",
+            2,
+            Instant::now(),
+            Some("t2"),
+            &[],
+            None,
+        )
+        .is_none());
+        assert!(try_dispatch(
+            &mut st,
+            &sched.inner.lb,
+            "m",
+            2,
+            Instant::now(),
+            None,
+            &[],
+            None,
+        )
+        .is_none());
     }
 }
 
@@ -196,6 +240,7 @@ fn held_slot_survives_unload_and_stays_reserved() {
         assert!(try_place(
             &cfg_r,
             &sched.inner.node_caps,
+            &sched.inner.lb,
             &mut st,
             "m",
             Instant::now(),
@@ -206,6 +251,7 @@ fn held_slot_survives_unload_and_stays_reserved() {
         let start = try_place(
             &cfg_r,
             &sched.inner.node_caps,
+            &sched.inner.lb,
             &mut st,
             "m",
             Instant::now(),
@@ -233,6 +279,7 @@ fn held_slot_survives_unload_and_stays_reserved() {
         let start = try_place(
             &cfg_r,
             &sched.inner.node_caps,
+            &sched.inner.lb,
             &mut st,
             "m",
             Instant::now(),
@@ -254,7 +301,17 @@ fn running_counts_in_flight_queued_counts_waiting_only() {
         st.slots[0].state = SlotState::Ready;
         st.slots[0].model = Some("m".to_string());
         st.slots[0].base_url = Some("http://127.0.0.1:19999".to_string());
-        let d = try_dispatch(&mut st, "m", 0, Instant::now(), None, &[]).unwrap();
+        let d = try_dispatch(
+            &mut st,
+            &sched.inner.lb,
+            "m",
+            0,
+            Instant::now(),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(d.slot_name, "slot1");
     }
     assert_eq!(sched.queued_and_running(), (0, 1));
@@ -280,7 +337,17 @@ fn running_counts_in_flight_queued_counts_waiting_only() {
         let mut st = sched.inner.state.lock().unwrap();
         st.slots[0].in_flight = 0;
         *st.model_in_flight.get_mut("m").unwrap() -= 1;
-        let d = try_dispatch(&mut st, "m", 1, Instant::now(), None, &[]).unwrap();
+        let d = try_dispatch(
+            &mut st,
+            &sched.inner.lb,
+            "m",
+            1,
+            Instant::now(),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(d.slot_name, "slot1");
         assert_eq!(st.queues.get("m").map_or(0, VecDeque::len), 0);
     }

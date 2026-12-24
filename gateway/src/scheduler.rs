@@ -115,7 +115,7 @@ impl Drop for TicketGuard {
 impl Scheduler {
     pub fn new(config: Arc<RwLock<Config>>, controller: Controller) -> Self {
         let hardware_profile = crate::hardware::cached_profile();
-        let state = {
+        let (state, lb_cfg) = {
             let cfg = config.read().unwrap_or_else(|e| e.into_inner());
             let slots = cfg
                 .slots
@@ -137,7 +137,7 @@ impl Scheduler {
             // weights, priorities, tags, and enabled flags from the first
             // request on.
             crate::sched_nodes::sync_node_meta(&cfg, &mut state);
-            state
+            (state, cfg.gateway.load_balancing.clone())
         };
         Self {
             inner: Arc::new(Inner {
@@ -148,8 +148,14 @@ impl Scheduler {
                 admin_lock: tokio::sync::Mutex::new(()),
                 events: Mutex::new(None),
                 node_caps: Arc::new(crate::hardware_caps::NodeCapabilities::new()),
+                lb: Arc::new(crate::lb::LoadBalancer::new(lb_cfg)),
             }),
         }
+    }
+
+    /// Shared adaptive load balancer attached to this scheduler (issue #78).
+    pub fn load_balancer(&self) -> Arc<crate::lb::LoadBalancer> {
+        Arc::clone(&self.inner.lb)
     }
 
     /// Acquire a slot for one request (spec 5.2): queue for the model in
@@ -170,7 +176,7 @@ impl Scheduler {
         model: &str,
         task: Option<&str>,
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
-        self.acquire_inner(model, task, &[], None).await
+        self.acquire_inner(model, task, &[], None, None).await
     }
 
     /// Like [`Scheduler::acquire`] but the named slots are skipped while placing.
@@ -181,19 +187,22 @@ impl Scheduler {
         task: Option<&str>,
         exclude: &[String],
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
-        self.acquire_inner(model, task, exclude, None).await
+        self.acquire_inner(model, task, exclude, None, None).await
     }
 
     /// Like [`Scheduler::acquire`] but registers `request_id` for atomic
-    /// queued-prompt cancellation (issue #46).
+    /// queued-prompt cancellation (issue #46) and passes an optional prefix
+    /// routing hint for KV-cache affinity (issue #78).
     pub(crate) async fn acquire_excluding_with_request(
         &self,
         model: &str,
         task: Option<&str>,
         exclude: &[String],
         request_id: Option<&str>,
+        hint: Option<&crate::lb::RoutingHint>,
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
-        self.acquire_inner(model, task, exclude, request_id).await
+        self.acquire_inner(model, task, exclude, request_id, hint)
+            .await
     }
 
     /// Cancel a queued request by `request_id` before dispatch (issue #46).
@@ -213,6 +222,7 @@ impl Scheduler {
         task: Option<&str>,
         exclude: &[String],
         request_id: Option<&str>,
+        hint: Option<&crate::lb::RoutingHint>,
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
         let (timeout, max_queue) = {
             let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
@@ -380,7 +390,16 @@ impl Scheduler {
                     // Only the head ticket dispatches and places, matching
                     // the reference's `queue[0] is ticket` gate.
                     let head_arrival = queue[0].arrival;
-                    match try_dispatch(&mut st, model, ticket_id, head_arrival, task, exclude) {
+                    match try_dispatch(
+                        &mut st,
+                        &self.inner.lb,
+                        model,
+                        ticket_id,
+                        head_arrival,
+                        task,
+                        exclude,
+                        hint,
+                    ) {
                         Some(dispatch) => {
                             // The pop may have emptied the queue (issue #34).
                             if st.queues.get(model).is_some_and(VecDeque::is_empty) {
@@ -392,6 +411,7 @@ impl Scheduler {
                             let start = try_place(
                                 &cfg,
                                 &self.inner.node_caps,
+                                &self.inner.lb,
                                 &mut st,
                                 model,
                                 head_arrival,
@@ -457,12 +477,15 @@ impl Scheduler {
 
     pub(crate) fn mark_empty(&self, idx: usize) {
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let slot_name = st.slots[idx].name.clone();
         st.slots[idx].state = SlotState::Empty;
         st.slots[idx].model = None;
         st.slots[idx].loaded_at = None;
         // Issue #34: the slot is placeable again.
         let slot = &st.slots[idx];
         crate::events_sched::emit_slot_open(&self.inner, &st, slot);
+        drop(st);
+        self.inner.lb.invalidate_slot(&slot_name);
     }
 
     /// Wake every waiter so it re-checks placement (used after a reload).
@@ -496,6 +519,7 @@ impl Scheduler {
                 slot.loaded_at = None;
             }
         }
+        let emptied = st.slots[idx].state == SlotState::Empty;
         // Issue #34: report what the release just settled into.
         {
             let slot = &st.slots[idx];
@@ -512,6 +536,9 @@ impl Scheduler {
             *count = count.saturating_sub(1);
         }
         drop(st);
+        if emptied {
+            self.inner.lb.invalidate_slot(slot_name);
+        }
         self.inner.notify.notify_waiters();
     }
 

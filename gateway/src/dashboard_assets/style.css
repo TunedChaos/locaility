@@ -130,6 +130,12 @@
   #slots td.num, #queue td.num, #ch-models td.num { white-space: nowrap; }
   #ch-models th:last-child, #ch-models td:last-child { min-width: 36px; }
   .cell-nodes { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+  .lb-bar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 8px; }
+  .pool-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; min-width: 0; }
+  .pool-item {
+    background: #0d1117; border: 1px solid #21262d; border-radius: 5px;
+    padding: 5px 8px; font-size: 12px; min-width: 0; overflow-wrap: anywhere;
+  }
   .muted { color: #8b949e; }
   .stat { display: flex; gap: 24px; flex-wrap: wrap; }
   .stat .v { font-size: 22px; font-weight: 600; }

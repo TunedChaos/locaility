@@ -88,7 +88,9 @@ pub(crate) async fn send_with_failover(
     dispatch: &Dispatch,
     record: &mut UsageRecord,
     task: Option<&TaskRequest>,
-    model: &str,
+    model: &mut String,
+    pool: Option<&str>,
+    hint: Option<&crate::lb::RoutingHint>,
     path: &str,
     raw: &Bytes,
     headers: &HeaderMap,
@@ -132,6 +134,8 @@ pub(crate) async fn send_with_failover(
         record,
         task,
         model,
+        pool,
+        hint,
         path,
         raw,
         headers,
@@ -161,7 +165,9 @@ pub(crate) async fn collect_or_failover(
     dispatch: &mut Dispatch,
     record: &mut UsageRecord,
     task: Option<&TaskRequest>,
-    model: &str,
+    model: &mut String,
+    pool: Option<&str>,
+    hint: Option<&crate::lb::RoutingHint>,
     path: &str,
     raw: &Bytes,
     headers: &HeaderMap,
@@ -184,6 +190,8 @@ pub(crate) async fn collect_or_failover(
         record,
         task,
         model,
+        pool,
+        hint,
         path,
         raw,
         headers,
@@ -207,16 +215,19 @@ pub(crate) async fn collect_or_failover(
 }
 
 /// Record a failed attempt, clean its slot up, and retry the request once on
-/// a healthy sibling (issue #2). The failed slot is excluded from placement
-/// on top of its node being marked down; a second failure takes the plain
-/// 502 path, so the retry never cascades.
+/// a healthy sibling (issue #2), falling back to the next healthy member of
+/// `pool` when no sibling holds the failed model (issue #78). The failed slot
+/// is excluded from placement on top of its node being marked down; a second
+/// failure takes the plain 502 path, so the retry never cascades.
 #[allow(clippy::too_many_arguments)]
 async fn retry_on_sibling(
     state: &AppState,
     failed: &Dispatch,
     record: &mut UsageRecord,
     task: Option<&TaskRequest>,
-    model: &str,
+    model: &mut String,
+    pool: Option<&str>,
+    hint: Option<&crate::lb::RoutingHint>,
     path: &str,
     raw: &Bytes,
     headers: &HeaderMap,
@@ -237,6 +248,7 @@ async fn retry_on_sibling(
     // (in-flight count back to zero), then mark the node down so release's
     // down-node cleanup empties the slot, and invalidate it as well.
     in_flight.disarm();
+    state.lb.record_error(&failed.slot_name, model);
     record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
     record.outcome = Some("backend_error".to_string());
     record.latency_ms = Some(failed_started.elapsed().as_millis() as i64);
@@ -252,26 +264,71 @@ async fn retry_on_sibling(
     record.slot = None;
     record.queue_ms = None;
 
-    // Retry once on a healthy sibling, keeping the failed slot out of the
-    // way while placement looks for a working one.
-    let (retry_dispatch, _retry_guard, retry_started) = match proxy::acquire_dispatch_excluding(
+    // Retry once on a healthy sibling of the same model; if none exists and the
+    // request came through a virtual pool, fail over once to the next healthy
+    // pool member (single retry cap preserved).
+    let mut switched_model = false;
+    let (mut retry_dispatch, _retry_guard, retry_started) = match proxy::acquire_dispatch_excluding(
         state,
         model,
         record,
         task,
         std::slice::from_ref(&failed.slot_name),
+        hint,
     )
     .await
     {
         Ok(triple) => triple,
-        Err(err_resp) => return Err(err_resp),
+        Err(err_resp) => {
+            let fallback = pool.and_then(|p| crate::pools::next_failover_member(state, p, model));
+            let Some(fallback_model) = fallback else {
+                return Err(err_resp);
+            };
+            state.lb.note_pool_overflow();
+            record.status = None;
+            record.outcome = None;
+            record.latency_ms = None;
+            record.slot = None;
+            record.queue_ms = None;
+            record.model = Some(fallback_model.clone());
+            match proxy::acquire_dispatch_excluding(
+                state,
+                &fallback_model,
+                record,
+                task,
+                std::slice::from_ref(&failed.slot_name),
+                hint,
+            )
+            .await
+            {
+                Ok(triple) => {
+                    *model = fallback_model;
+                    switched_model = true;
+                    triple
+                }
+                Err(fallback_err) => return Err(fallback_err),
+            }
+        }
     };
+    if switched_model {
+        retry_dispatch.route_kind = crate::lb::ROUTE_POOL_OVERFLOW;
+        in_flight.set_model(model);
+    }
     in_flight.rearm(&retry_dispatch.slot_name, retry_started);
     // The retry slot may serve the model under a different name (hook
-    // runtimes); rewrite the body's model field like the first attempt.
+    // runtimes) or a different pool member; rewrite the body's model field.
     let mut retry_raw = raw.clone();
     if let Ok(mut parsed) = serde_json::from_slice::<Value>(raw) {
-        if let Some(rewritten) =
+        if switched_model {
+            let target_name = retry_dispatch
+                .api_model
+                .as_deref()
+                .unwrap_or(model.as_str());
+            if let Some(obj) = parsed.as_object_mut() {
+                obj.insert("model".to_string(), Value::String(target_name.to_string()));
+            }
+            retry_raw = Bytes::from(serde_json::to_vec(&parsed).unwrap_or_default());
+        } else if let Some(rewritten) =
             proxy::rewrite_api_model(&mut parsed, retry_dispatch.api_model.as_deref(), model)
         {
             retry_raw = rewritten;

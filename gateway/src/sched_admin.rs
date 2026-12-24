@@ -58,14 +58,16 @@ impl Scheduler {
         let entry = {
             let idx = {
                 let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(idx) = ready_slot(&st, model) {
-                    return Ok(st.slots[idx].entry());
-                }
                 match slot_name {
                     Some(name) => {
                         let idx = slot_by_name(&st, name).ok_or_else(|| {
                             GatewayError::unknown_model(format!("unknown slot '{}'", name))
                         })?;
+                        if st.slots[idx].model.as_deref() == Some(model)
+                            && st.slots[idx].state == SlotState::Ready
+                        {
+                            return Ok(st.slots[idx].entry());
+                        }
                         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
                         if !crate::hardware_caps::fits_model_live(
                             &cfg,
@@ -81,7 +83,12 @@ impl Scheduler {
                         }
                         idx
                     }
-                    None => self.pick_slot_for_admin(&st, model)?,
+                    None => {
+                        if let Some(idx) = ready_slot(&st, model) {
+                            return Ok(st.slots[idx].entry());
+                        }
+                        self.pick_slot_for_admin(&st, model)?
+                    }
                 }
             };
             // Issue #65: block new local GPU loads when the UPS is on battery.
@@ -398,11 +405,20 @@ pub(crate) async fn run_load(
     let mut outcome = None;
     if let Some(prev) = previous.as_deref() {
         if prev != model {
+            inner.lb.invalidate_slot(&slot_name);
             inner.controller.unload(prev, &slot_name).await;
         }
     }
+    let load_started = std::time::Instant::now();
     match inner.controller.load(&model, &spec, &slot_name).await {
-        Ok(loaded) => outcome = Some(loaded),
+        Ok(loaded) => {
+            inner.lb.record_load_ms(
+                &slot_name,
+                &model,
+                load_started.elapsed().as_secs_f64() * 1000.0,
+            );
+            outcome = Some(loaded);
+        }
         Err(e) => error = Some(e),
     }
     {
@@ -512,6 +528,7 @@ pub(crate) async fn run_unload(
     if let Some(model) = model.as_deref() {
         inner.controller.unload(model, &slot_name).await;
     }
+    inner.lb.invalidate_slot(&slot_name);
     {
         let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
         {

@@ -67,6 +67,7 @@ mod hooks;
 mod http_client;
 mod http_security;
 mod kit;
+mod lb;
 mod live;
 mod mcp;
 mod monitor;
@@ -82,6 +83,7 @@ mod node_transport;
 mod node_view;
 mod placement;
 mod planner;
+mod pools;
 mod protocols;
 mod proxy;
 mod queue_store;
@@ -554,6 +556,8 @@ async fn run_gateway(args_vec: Vec<String>) {
     // Wire the scheduler emission points to the event bus (issue #34). Tests
     // never attach, so unit-test emissions stay no-ops.
     scheduler.attach_events(app_state.events.clone());
+    // Seed adaptive load balancer EWMA from SQLite usage history (issue #78).
+    lb::seed_from_usage_db(&app_state);
     // Seed live local hardware capabilities at startup for real runtimes
     // (issue #60). Static runtime tests keep configured slot budgets untouched.
     {

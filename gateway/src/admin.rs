@@ -188,13 +188,14 @@ pub async fn models(State(state): State<AppState>) -> Response {
         .keys()
         .cloned()
         .collect();
-    let data: Vec<Value> = names
+    let mut data: Vec<Value> = names
         .into_iter()
         .map(|name| {
             let (loaded, slot) = state.scheduler.model_location(&name);
             json!({"id": name, "object": "model", "owned_by": "local", "loaded": loaded, "slot": slot})
         })
         .collect();
+    crate::pools::append_model_entries(&state, &mut data);
     json_response(StatusCode::OK, &json!({"object": "list", "data": data}))
 }
 
@@ -571,6 +572,7 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
         let result = diff_configs(&cfg, &new);
         cfg.models = new.models;
+        cfg.pools = new.pools;
         cfg.defaults = new.defaults;
         cfg.server_bin = new.server_bin;
         cfg.server_args = new.server_args;
@@ -599,9 +601,12 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.gateway.node_health_interval_s = new.gateway.node_health_interval_s;
         cfg.gateway.node_health_timeout_s = new.gateway.node_health_timeout_s;
         cfg.gateway.node_failure_threshold = new.gateway.node_failure_threshold;
+        cfg.gateway.load_balancing = new.gateway.load_balancing.clone();
         cfg.dashboard = new.dashboard;
         result
     };
+    state.lb.update_config(new.gateway.load_balancing);
+    crate::lb::seed_from_usage_db(state);
     // Issue #2: keep the node health monitor in step with the new config so
     // /admin/nodes is accurate right away, even with polling disabled.
     let nodes = state

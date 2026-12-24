@@ -145,6 +145,16 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     println!("  pick: {pick}");
                 }
             }
+            if !cfg.pools.is_empty() {
+                for (name, pool) in &cfg.pools {
+                    println!(
+                        "{name}  [pool]  strategy={}  overflow={}ms  models={}",
+                        pool.strategy.as_str(),
+                        pool.overflow_wait_ms,
+                        pool.models.join(", ")
+                    );
+                }
+            }
             0
         }
         "pick" => crate::cli_plan::cmd_pick(argv, &cfg, &rt, gw, &default_state_dir).await,
@@ -188,8 +198,19 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                                 .and_then(Value::as_u64)
                                 .map(|i| format!("  idle={i}s"))
                                 .unwrap_or_default();
+                            let tps = s
+                                .get("ewma_tok_s")
+                                .and_then(Value::as_f64)
+                                .map(|v| format!("  tok/s={v:.1}"))
+                                .unwrap_or_default();
+                            let wait = s
+                                .get("est_wait_ms")
+                                .and_then(Value::as_u64)
+                                .filter(|&w| w > 0)
+                                .map(|w| format!("  wait={w}ms"))
+                                .unwrap_or_default();
                             println!(
-                                "  {}  role={}  budget={}G  cap={}  {}  {}  in_flight={}{}",
+                                "  {}  role={}  budget={}G  cap={}  {}  {}  in_flight={}{}{}{}",
                                 s.get("name").and_then(Value::as_str).unwrap_or("-"),
                                 s.get("role").and_then(Value::as_str).unwrap_or("-"),
                                 s.get("memory_gib")
@@ -202,11 +223,15 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                                 s.get("model").and_then(Value::as_str).unwrap_or("-"),
                                 s.get("in_flight").and_then(Value::as_u64).unwrap_or(0),
                                 idle,
+                                tps,
+                                wait,
                             );
                         }
                     }
                 }
                 let mut waiting = Vec::new();
+                let mut lb_line: Option<String> = None;
+                let mut pool_lines: Vec<String> = Vec::new();
                 if let Ok((_, qv)) = http_client::get_json(
                     &format!("{}/admin/queue", gateway_url(&cfg)),
                     &hdrs,
@@ -222,6 +247,75 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                             }
                         }
                     }
+                    if let Some(lb) = qv.get("load_balancing").and_then(Value::as_object) {
+                        let mode = lb.get("mode").and_then(Value::as_str).unwrap_or("adaptive");
+                        let hits = lb.get("affinity_hits").and_then(Value::as_u64).unwrap_or(0);
+                        let misses = lb
+                            .get("affinity_misses")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let spills = lb
+                            .get("affinity_spills")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let overflows = lb
+                            .get("pool_overflows")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let skips = lb
+                            .get("scale_out_skips")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mut parts = vec![format!("mode={mode}")];
+                        if hits + misses + spills > 0 {
+                            parts.push(format!("affinity={hits}/{}", hits + misses + spills));
+                        }
+                        if spills > 0 {
+                            parts.push(format!("spills={spills}"));
+                        }
+                        if overflows > 0 {
+                            parts.push(format!("overflows={overflows}"));
+                        }
+                        if skips > 0 {
+                            parts.push(format!("scale_out_skips={skips}"));
+                        }
+                        lb_line = Some(parts.join("  "));
+                    }
+                    if let Some(pools) = qv.get("pools").and_then(Value::as_object) {
+                        for (pname, pv) in pools {
+                            let strat = pv
+                                .get("strategy")
+                                .and_then(Value::as_str)
+                                .unwrap_or("quality_first");
+                            let members: Vec<String> = pv
+                                .get("members")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|m| {
+                                            let mn = m.get("model")?.as_str()?;
+                                            let st = if m.get("ready").and_then(Value::as_bool)
+                                                == Some(true)
+                                            {
+                                                "ready"
+                                            } else if m.get("healthy").and_then(Value::as_bool)
+                                                == Some(true)
+                                            {
+                                                "idle"
+                                            } else {
+                                                "down"
+                                            };
+                                            Some(format!("{mn}({st})"))
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            pool_lines.push(format!(
+                                "  {pname}  strategy={strat}  members={}",
+                                members.join(", ")
+                            ));
+                        }
+                    }
                 }
                 println!(
                     "queue: {}",
@@ -231,6 +325,15 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                         waiting.join(", ")
                     }
                 );
+                if let Some(line) = lb_line {
+                    println!("load balancing: {line}");
+                }
+                if !pool_lines.is_empty() {
+                    println!("pools:");
+                    for line in pool_lines {
+                        println!("{line}");
+                    }
+                }
             } else {
                 println!("gateway: not running");
                 println!("endpoint: {}/v1", rt.base_url());

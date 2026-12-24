@@ -35,12 +35,44 @@ When one machine has 2, 3, 4, or 8 GPUs (homogeneous or mixed):
 The Rust gateway scheduler (`gateway/src/scheduler.rs`) applies these rules:
 
 - **Pinning (`models.<name>.pin`)**: accepts either a single slot name (`"slot1"`) or a list (`["slot1", "slot2"]`). Entries prefixed with `node:` (for example `"node:workstation"`) match any slot whose `node` equals that name, and `tag:` entries (for example `"tag:fast"`) match any slot whose node carries that tag in its `nodes.<name>.tags` list. List entries are OR-ed: a slot accepts the model when any pin matches.
-- **Weighted least-load dispatch**: when a model is `ready` in multiple slots with free concurrency (`in_flight < max_concurrency`), the scheduler ranks candidates by weighted load ratio: `slot in_flight / (max_concurrency * node weight)`, where weight comes from `nodes.<name>.weight` (0 or negative weights treated as 1.0, unknown nodes get the neutral 1.0). Ties break by node `priority` (higher wins), then raw slot `in_flight`, then slot order. A single node makes every ratio tie, so single-machine behavior stays identical to the old least-in-flight rule.
-- **Opt-in replica scale-out (`models.<name>.max_replicas`, default `1`)**:
+- **Capacity-normalized weighted least-load**: when `gateway.load_balancing.mode` is `"weighted"`, or during adaptive cold-start before every competing ready replica has at least `min_samples` completions (default `3`), the scheduler ranks free ready slots by `slot.in_flight / (slot.max_concurrency * node_weight)` (normalized by each slot's concurrency cap and node weight, with ties broken by node `priority`, raw `in_flight`, and slot order). Node-level placement (`replica_policy`) and `GET /admin/nodes` (`load_ratio`) use the same capacity-normalized ratio `sum(in_flight) / (sum(max_concurrency) * node_weight)`. Single-slot deployments take a zero-overhead `single-slot` fast path.
+- **LLM-aware adaptive throughput scoring (`gateway.load_balancing.mode: "adaptive"`, default)**: tracks bounded in-memory per-(slot, model) EWMA throughput (`ewma_tok_s`), time to first token (`ewma_ttft_ms`), cold-load time (`ewma_load_ms`), and consecutive errors, seeded on startup from recent `usage` rows in `locaility.db`. Once competing ready replicas are warm (`samples >= min_samples`), dispatch picks the slot with the lowest predicted completion ETA (`est_wait_ms + est_request_ms`), scaled by an exponential error-backoff penalty on failing slots (`2^min(errors, 4)`). Config hot-reloads via `POST /admin/reload`.
+- **Privacy-safe KV-prefix affinity (`prefix_affinity: true`, default)**: before dispatch (after `secret_guard` and thought-signature sanitization), the gateway hashes a bounded normalized prefix (system prompt + sorted tool names, falling back to the initial user message when system+tools are short) or an explicit `X-LOCAILITY-Session` header into a 64-bit integer and drops the raw text immediately. Follow-up turns stick to the affine replica when its predicted ETA stays within `best_other_score + prefill_saving_ms` (capped by `affinity_max_wait_ms`, default `1500` ms); otherwise the request spills cleanly to the best sibling. Unloads, swaps, node drops, and TTL expiry invalidate affected affinity entries, and explicit `X-LOCAILITY-Task` holds always take precedence.
+- **Queue-ETA vs cold-load replica scale-out gate (`models.<name>.max_replicas`, default `1`)**:
   - Default `1` preserves single-instance behavior: a loaded model serves from one slot and does not consume additional slots.
-  - When `max_replicas > 1`, if all currently ready slots for that model are saturated (`in_flight >= max_concurrency`) and an **empty** fitting slot is available, the scheduler loads an additional replica into that empty slot (up to `max_replicas`).
-  - Scale-out never evicts another model's warm slot; it only expands into idle/empty capacity.
-  - **Replica placement policy (`models.<name>.replica_policy`, default `"spread"`)** decides which node receives a new replica: `"spread"` prefers nodes without an existing replica of the model, then the least loaded node; `"pack"` prefers the node that already runs one (keeps replicas concentrated); `"prefer_local"` prefers the `local` node first, then the least loaded. Unknown policy strings fall back to `"spread"`. Node load is measured as total in-flight divided by weight.
+  - When `max_replicas > 1`, if all currently ready slots for that model are saturated (`in_flight >= max_concurrency`) and an **empty** fitting slot is available, the scheduler checks whether waiting on warm replicas beats cold-loading a new replica (`best_ready_wait_ms > max(scale_out_min_wait_ms, cold_load_ms * scale_out_load_factor)` or `queued >= scale_out_queue_depth`). Short bursts stay on warm replicas (incrementing `scale_out_skips`), while sustained queues expand into idle/empty capacity up to `max_replicas` without evicting other warm models.
+  - **Replica placement policy (`models.<name>.replica_policy`, default `"spread"`)** decides which node receives a new replica: `"spread"` prefers nodes without an existing replica of the model, then the least loaded node; `"pack"` prefers the node that already runs one (keeps replicas concentrated); `"prefer_local"` prefers the `local` node first, then the least loaded. Unknown policy strings fall back to `"spread"`.
+- **Heterogeneous virtual model pools (`pools.<name>`)**: group different models across heterogeneous nodes under one virtual model ID (for example `"pool:code": { "strategy": "quality_first", "models": ["qwen-35b", "qwen-7b"], "overflow_wait_ms": 4000 }`). Strategies are `"quality_first"` (ordered preference with overflow when primary wait exceeds `overflow_wait_ms`), `"fastest"` (lowest predicted `est_wait_ms` across healthy ready members), and `"weighted"` (deterministic golden-ratio spread by `weights`). Advertised pools (`advertise_in_models: true`, default) appear in `GET /v1/models` with `owned_by: "local-pool"`. Responses carry `X-LOCAILITY-Pool`, `X-LOCAILITY-Resolved-Model`, and `X-LOCAILITY-Route` (`single-slot`, `weighted`, `adaptive`, `affinity`, or `pool-overflow`). If a primary pool member's node fails mid-request, failover retries once on the next healthy member model and rewrites the upstream `"model"` field cleanly.
+
+### Load-balancing and pool configuration reference
+
+```json
+{
+  "gateway": {
+    "load_balancing": {
+      "mode": "adaptive",
+      "ewma_alpha": 0.25,
+      "min_samples": 3,
+      "prefix_affinity": true,
+      "prefix_bytes": 2048,
+      "affinity_ttl_s": 600,
+      "affinity_max_entries": 4096,
+      "affinity_max_wait_ms": 1500,
+      "scale_out_min_wait_ms": 2000,
+      "scale_out_load_factor": 1.5,
+      "scale_out_queue_depth": 2
+    }
+  },
+  "pools": {
+    "pool:code": {
+      "strategy": "quality_first",
+      "models": ["qwen4", "qwen-small"],
+      "overflow_wait_ms": 4000,
+      "advertise_in_models": true
+    }
+  }
+}
+```
 
 ## 4. Networked Multi-Node Setup (Mode A)
 
@@ -228,7 +260,7 @@ Weights and priorities take effect on `/admin/reload` and after discovery withou
 
   A broken source answers `400` with the parse error; the gateway keeps serving. Seed results feed the same failure thresholds as the background health loop (`gateway.node_failure_threshold`), so a probed-dead node is marked down immediately.
 
-- **`GET /admin/nodes`** (enriched): `{"host": ..., "nodes": [...]}`. The `host` summary describes the local gateway: name, role (`"host"`), state, URL, its own slots, the slot allowance (`memory_gib`, `max_concurrency`, `in_flight`), loaded models, whether admin auth is on (`admin_auth`), and the `discovery_mode`. Each `nodes` entry is the remote worker's health snapshot (state, failure count, last error, timestamps, slots) enriched with `source` (`"static"` or `"discovered"`), the routing fields (`tags`, `weight`, `priority`, `enabled`) with config defaults for missing fields, the slot allowance (`memory_gib`, `max_concurrency`, `in_flight`), the loaded models (`models`), and the non-secret security indicators: `transport` (`"https"`, `"http-loopback"`, or `"http"`), `signed` (a signing key or the fallback token env is configured), `identity_pinned` (a `node_id` is configured), and `ca_verified` (the https certificate is verified). When live hardware capability has been probed (Rust gateway), `host` and each probed worker entry also include an additive `hardware` object (`verified`, `profile`, `ram_total_bytes`, `ram_available_bytes`, `disk_free_bytes`, `gpu_count`, `gpus`, `probed_at_ms`, `capacity_blocked`, `drift`). Token and signing-key values never appear in the payload. The same `host` and `nodes` payload travels in the /dashboard/ws snapshot and feeds the dashboard Nodes card (docs/dashboard.md).
+- **`GET /admin/nodes`** (enriched): `{"host": ..., "nodes": [...]}`. The `host` summary describes the local gateway: name, role (`"host"`), state, URL, its own slots, the slot allowance (`memory_gib`, `max_concurrency`, `in_flight`, capacity-normalized `load_ratio`), loaded models, whether admin auth is on (`admin_auth`), and the `discovery_mode`. Each `nodes` entry is the remote worker's health snapshot (state, failure count, last error, timestamps, slots) enriched with `source` (`"static"` or `"discovered"`), the routing fields (`tags`, `weight`, `priority`, `enabled`) with config defaults for missing fields, the slot allowance (`memory_gib`, `max_concurrency`, `in_flight`, `load_ratio`), the loaded models (`models`), and the non-secret security indicators: `transport` (`"https"`, `"http-loopback"`, or `"http"`), `signed` (a signing key or the fallback token env is configured), `identity_pinned` (a `node_id` is configured), and `ca_verified` (the https certificate is verified). When live hardware capability has been probed (Rust gateway), `host` and each probed worker entry also include an additive `hardware` object (`verified`, `profile`, `ram_total_bytes`, `ram_available_bytes`, `disk_free_bytes`, `gpu_count`, `gpus`, `probed_at_ms`, `capacity_blocked`, `drift`). Token and signing-key values never appear in the payload. The same `host` and `nodes` payload travels in the /dashboard/ws snapshot and feeds the dashboard Nodes card (docs/dashboard.md).
 
 ### Remote worker model inspection and opt-in downloads
 

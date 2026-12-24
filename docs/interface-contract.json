@@ -26,6 +26,7 @@
       "nice",
       "no_gpu_pinning",
       "nodes",
+      "pools",
       "profile",
       "python",
       "resources",

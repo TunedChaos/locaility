@@ -230,6 +230,8 @@ pub(crate) struct Inner {
     /// Live per-node hardware capability snapshots and permanent capacity
     /// failure blocks (issue #60).
     pub(crate) node_caps: Arc<crate::hardware_caps::NodeCapabilities>,
+    /// LLM-aware adaptive load balancer and KV-prefix affinity tracker (issue #78).
+    pub(crate) lb: Arc<crate::lb::LoadBalancer>,
 }
 
 /// What a successful acquire hands back to the proxy.
@@ -239,4 +241,7 @@ pub struct Dispatch {
     pub base_url: String,
     pub queue_ms: i64,
     pub api_model: Option<String>,
+    /// Routing path chosen by the scheduler (issue #78): "adaptive",
+    /// "affinity", "weighted", "pool-overflow", or "single-slot".
+    pub route_kind: &'static str,
 }

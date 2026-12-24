@@ -326,3 +326,75 @@ fn replica_policy_defaults_and_parse() {
     let cfg = Config::load(&path).unwrap();
     assert_eq!(cfg.models["m1"].replica_policy, "pack");
 }
+
+#[test]
+fn load_balancing_and_pools_parse_and_validate() {
+    let dir = std::env::temp_dir().join("locaility-gateway-cfg-lb-pools");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    fs::write(
+        &path,
+        r#"{
+            "gateway": {
+                "load_balancing": {
+                    "mode": "weighted",
+                    "min_samples": 5,
+                    "affinity_max_wait_ms": 900
+                }
+            },
+            "models": {
+                "m1": {"memory_gib": 16},
+                "m2": {"memory_gib": 8}
+            },
+            "pools": {
+                "pool:code": {
+                    "models": ["m1", "m2"],
+                    "strategy": "quality_first",
+                    "overflow_wait_ms": 3000
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    let cfg = Config::load(&path).unwrap();
+    assert_eq!(cfg.gateway.load_balancing.mode, "weighted");
+    assert_eq!(cfg.gateway.load_balancing.min_samples, 5);
+    assert_eq!(cfg.gateway.load_balancing.affinity_max_wait_ms, 900);
+    assert!(cfg.gateway.load_balancing.prefix_affinity);
+    let pool = &cfg.pools["pool:code"];
+    assert_eq!(pool.models, vec!["m1".to_string(), "m2".to_string()]);
+    assert_eq!(pool.overflow_wait_ms, 3000);
+    assert!(pool.advertise_in_models);
+
+    // Invalid pool reference fails validation.
+    fs::write(
+        &path,
+        r#"{
+            "models": {"m1": {"memory_gib": 8}},
+            "pools": {"pool:bad": {"models": ["m1", "missing"]}}
+        }"#,
+    )
+    .unwrap();
+    assert!(Config::load(&path).is_err());
+
+    // Pool colliding with a model fails validation.
+    fs::write(
+        &path,
+        r#"{
+            "models": {"m1": {"memory_gib": 8}},
+            "pools": {"m1": {"models": ["m1"]}}
+        }"#,
+    )
+    .unwrap();
+    assert!(Config::load(&path).is_err());
+
+    // Invalid load_balancing mode fails validation.
+    fs::write(
+        &path,
+        r#"{"gateway": {"load_balancing": {"mode": "invalid"}}}"#,
+    )
+    .unwrap();
+    assert!(Config::load(&path).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -388,12 +388,19 @@ impl Scheduler {
             // Issue #34: the node just went down.
             crate::events_sched::emit_node(&self.inner, &st, NODE_DOWN, node, json!({}));
         }
+        let node_slots: Vec<String> = st
+            .slots
+            .iter()
+            .filter(|s| s.node == node)
+            .map(|s| s.name.clone())
+            .collect();
         for idx in emptied {
             // Issue #34: each emptied slot is placeable again.
             let slot = &st.slots[idx];
             crate::events_sched::emit_slot_open(&self.inner, &st, slot);
         }
         drop(st);
+        self.inner.lb.invalidate_slots(&node_slots);
         self.inner.notify.notify_waiters();
     }
 
@@ -450,6 +457,7 @@ impl Scheduler {
             );
         }
         drop(st);
+        self.inner.lb.invalidate_slot(slot_name);
         self.inner.notify.notify_waiters();
     }
 

@@ -230,6 +230,7 @@ fn build_nodes_payload_reports_host_and_workers() {
     assert_eq!(host["memory_gib"], json!(8.0));
     assert_eq!(host["max_concurrency"], json!(2));
     assert_eq!(host["in_flight"], json!(0));
+    assert_eq!(host["load_ratio"], json!(0.0));
     assert_eq!(host["models"], json!([]));
     assert_eq!(host["admin_auth"], json!(false));
     assert_eq!(host["discovery_mode"], json!("file"));
@@ -244,6 +245,7 @@ fn build_nodes_payload_reports_host_and_workers() {
     assert_eq!(w1["enabled"], json!(false));
     assert_eq!(w1["memory_gib"], json!(20.0));
     assert_eq!(w1["max_concurrency"], json!(4));
+    assert_eq!(w1["load_ratio"], json!(0.0));
     assert_eq!(w1["transport"], json!("http"));
     assert_eq!(w1["signed"], json!(true));
     assert_eq!(w1["identity_pinned"], json!(false));

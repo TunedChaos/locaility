@@ -131,8 +131,17 @@ fn render_slots(out: &mut String, slots: Option<&Value>) {
         let state = s.get("state").and_then(Value::as_str).unwrap_or("?");
         let in_flight = s.get("in_flight").and_then(Value::as_i64).unwrap_or(0);
         let idle = s.get("idle_for_s").and_then(Value::as_i64).unwrap_or(0);
+        let mut extra = String::new();
+        if let Some(tps) = s.get("ewma_tok_s").and_then(Value::as_f64) {
+            extra.push_str(&format!("  {tps:.1} tok/s"));
+        }
+        if let Some(wait) = s.get("est_wait_ms").and_then(Value::as_u64) {
+            if wait > 0 {
+                extra.push_str(&format!("  wait {wait}ms"));
+            }
+        }
         out.push_str(&format!(
-            "  {name:<12} {model:<28} {state:<10} {in_flight:>9} {idle:>8}s\n"
+            "  {name:<12} {model:<28} {state:<10} {in_flight:>9} {idle:>8}s{extra}\n"
         ));
     }
     out.push('\n');
@@ -161,6 +170,66 @@ fn render_queue(out: &mut String, queue: Option<&Value>) {
     }
     if busy == 0 {
         out.push_str("  (queue empty)\n");
+    }
+    if let Some(lb) = queue
+        .and_then(|v| v.get("load_balancing"))
+        .and_then(Value::as_object)
+    {
+        let mode = lb.get("mode").and_then(Value::as_str).unwrap_or("adaptive");
+        let hits = lb.get("affinity_hits").and_then(Value::as_u64).unwrap_or(0);
+        let misses = lb
+            .get("affinity_misses")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spills = lb
+            .get("affinity_spills")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let overflows = lb
+            .get("pool_overflows")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let skips = lb
+            .get("scale_out_skips")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str(&format!(
+            "  lb: mode={mode}, affinity={hits}/{}, spills={spills}, overflows={overflows}, scale_out_skips={skips}\n",
+            hits + misses + spills
+        ));
+    }
+    if let Some(pools) = queue
+        .and_then(|v| v.get("pools"))
+        .and_then(Value::as_object)
+    {
+        for (pname, pv) in pools {
+            let strat = pv
+                .get("strategy")
+                .and_then(Value::as_str)
+                .unwrap_or("quality_first");
+            let members: Vec<String> = pv
+                .get("members")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| {
+                            let mn = m.get("model")?.as_str()?;
+                            let w = m
+                                .get("est_wait_ms")
+                                .and_then(Value::as_u64)
+                                .filter(|&v| v > 0)
+                                .map(|v| format!(" {v}ms"))
+                                .unwrap_or_default();
+                            Some(format!("{mn}{w}"))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "  pool {pname} ({strat}): {}\n",
+                members.join(", ")
+            ));
+        }
     }
     out.push('\n');
 }
@@ -245,5 +314,43 @@ mod tests {
         assert!(text.contains("no slots configured"));
         assert!(text.contains("queue empty"));
         assert!(text.contains("(unreachable)"));
+    }
+
+    #[test]
+    fn renders_lb_telemetry_and_pools() {
+        let snap = Snapshot {
+            health: Some(json!({"status": "ok", "version": "0.9.4", "queued": 0})),
+            slots: Some(json!({"slots": [
+                {"name": "gpu0", "model": "qwen4", "state": "ready", "in_flight": 1, "idle_for_s": 0, "ewma_tok_s": 118.4, "est_wait_ms": 240}
+            ]})),
+            queue: Some(json!({
+                "models": {},
+                "load_balancing": {
+                    "mode": "adaptive",
+                    "affinity_hits": 7,
+                    "affinity_misses": 2,
+                    "affinity_spills": 1,
+                    "pool_overflows": 2,
+                    "scale_out_skips": 3
+                },
+                "pools": {
+                    "pool:code": {
+                        "strategy": "quality_first",
+                        "members": [
+                            {"model": "qwen4", "ready": true, "healthy": true, "est_wait_ms": 240},
+                            {"model": "qwen-small", "ready": true, "healthy": true, "est_wait_ms": 40}
+                        ]
+                    }
+                }
+            })),
+            usage: None,
+        };
+        let text = render_top(&snap);
+        assert!(text.contains("118.4 tok/s"));
+        assert!(text.contains("wait 240ms"));
+        assert!(text.contains(
+            "lb: mode=adaptive, affinity=7/10, spills=1, overflows=2, scale_out_skips=3"
+        ));
+        assert!(text.contains("pool pool:code (quality_first): qwen4 240ms, qwen-small 40ms"));
     }
 }

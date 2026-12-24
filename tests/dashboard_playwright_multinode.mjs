@@ -77,9 +77,9 @@ function buildFixtures() {
     ['**/admin/nodes', { host, nodes: [gpu, down] }],
     ['**/admin/slots', {
       slots: [
-        { name: 'slot1', node: 'local', model: 'alpha', state: 'ready', in_flight: 1, idle_for_s: 0 },
+        { name: 'slot1', node: 'local', model: 'alpha', state: 'ready', in_flight: 1, idle_for_s: 0, ewma_tok_s: 142.5, est_wait_ms: 320, samples: 8 },
         { name: 'slot2', node: 'local', model: null, state: 'empty', in_flight: 0, idle_for_s: 42 },
-        { name: 'w1', node: 'worker-gpu', model: 'beta', state: 'ready', in_flight: 1, idle_for_s: 0 },
+        { name: 'w1', node: 'worker-gpu', model: 'beta', state: 'ready', in_flight: 1, idle_for_s: 0, ewma_tok_s: 95.0, est_wait_ms: 480, samples: 6 },
         { name: 'w2', node: 'worker-backup', model: null, state: 'empty', in_flight: 0, idle_for_s: 120 },
       ],
     }],
@@ -95,6 +95,25 @@ function buildFixtures() {
       ],
       task_queue: [],
       reserve_waiting: [],
+      load_balancing: {
+        mode: 'adaptive',
+        affinity_hits: 9,
+        affinity_misses: 2,
+        affinity_spills: 1,
+        pool_overflows: 2,
+        scale_out_skips: 3,
+      },
+      pools: {
+        'pool:code': {
+          strategy: 'quality_first',
+          overflow_wait_ms: 4000,
+          advertise_in_models: true,
+          members: [
+            { model: 'alpha', healthy: true, ready: true, est_wait_ms: 320 },
+            { model: 'beta', healthy: true, ready: true, est_wait_ms: 480 },
+          ],
+        },
+      },
     }],
     ['**/admin/history**', {
       range: '24h',
@@ -180,13 +199,24 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   assert(errText.includes('3 failure(s): connection refused'), 'worker-backup error mismatch: ' + errText);
   assert(!(await downCard.innerText()).includes('w1 p0'), 'worker-backup should hide default w1 p0');
 
-  // Slots card: node column with local vs worker badges.
+  // Slots card: node column with local vs worker badges + EWMA throughput/wait pills.
   const slotHeaders = await page.$$eval('#slots thead th', (els) => els.map((e) => e.textContent.trim()));
   assert(slotHeaders.includes('node'), 'slots table missing node header: ' + slotHeaders.join(','));
   assert((await page.locator('#slots .live-node:not(.live-node-worker)').filter({ hasText: 'local' }).count()) >= 1, 'slots missing local badge');
   assert((await page.locator('#slots .live-node-worker').filter({ hasText: 'worker-gpu' }).count()) >= 1, 'slots missing worker-gpu badge');
+  const slotsText = await page.locator('#slots').innerText();
+  assert(slotsText.includes('142.5 tok/s'), 'slots missing EWMA tok/s pill: ' + slotsText);
+  assert(slotsText.includes('wait 320ms'), 'slots missing est_wait_ms pill: ' + slotsText);
 
-  // Queue card: holds show slot node badges; models show active vs muted eligible badges.
+  // Queue card: LB telemetry bar, model pools, holds with node badges, models with active vs muted badges.
+  const lbText = await page.locator('#queue .lb-bar').first().innerText();
+  for (const bit of ['LB: adaptive', 'affinity 75%', 'spills 1', 'overflows 2', 'scale-out skips 3']) {
+    assert(lbText.includes(bit), 'queue lb-bar missing ' + bit + ': ' + lbText);
+  }
+  const poolsText = await page.locator('#queue .pool-list').first().innerText();
+  for (const bit of ['pool:code', 'quality_first', 'alpha 320ms', 'beta 480ms']) {
+    assert(poolsText.includes(bit), 'queue pool-list missing ' + bit + ': ' + poolsText);
+  }
   const hold1 = page.locator('#queue tr').filter({ hasText: 'task-build-01' }).first();
   const hold2 = page.locator('#queue tr').filter({ hasText: 'task-review-02' }).first();
   assert((await hold1.locator('.live-node:not(.live-node-worker)').filter({ hasText: 'local' }).count()) >= 1, 'hold1 missing local badge');

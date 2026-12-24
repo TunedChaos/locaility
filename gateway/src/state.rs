@@ -69,6 +69,8 @@ pub struct AppState {
     pub queue_store: Arc<crate::queue_store::QueueStore>,
     /// Temporary slot placement leases from `POST /admin/plan` (issue #48).
     pub placement_leases: Arc<crate::placement::PlacementLeaseTracker>,
+    /// LLM-aware adaptive load balancer shared with the scheduler (issue #78).
+    pub lb: Arc<crate::lb::LoadBalancer>,
 }
 
 impl AppState {
@@ -91,6 +93,7 @@ impl AppState {
             .webhooks
             .clone();
         let node_caps = scheduler.node_capabilities();
+        let lb = scheduler.load_balancer();
         Self {
             config,
             scheduler,
@@ -112,6 +115,7 @@ impl AppState {
             webhooks: Arc::new(crate::events_io::WebhookRegistry::new(static_webhooks)),
             queue_store: Arc::new(crate::queue_store::QueueStore::in_memory()),
             placement_leases: Arc::new(crate::placement::PlacementLeaseTracker::new()),
+            lb,
         }
     }
 

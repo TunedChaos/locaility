@@ -135,6 +135,9 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         })
         .count();
     let host_cpu_slots = host_slots.len().saturating_sub(host_gpu_slots);
+    let host_weight = nodes.get("local").map_or(1.0, |n| n.weight);
+    let host_load_ratio =
+        (crate::lb::node_util(host_inflight, host_conc, host_weight) * 1000.0).round() / 1000.0;
     let mut host_entry = json!({
         "name": "local",
         "role": "host",
@@ -146,6 +149,7 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         "memory_gib": host_mem,
         "max_concurrency": host_conc,
         "in_flight": host_inflight,
+        "load_ratio": host_load_ratio,
         "models": host_models,
         "admin_auth": admin_auth,
         "discovery_mode": discovery_mode,
@@ -209,6 +213,15 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         entry["memory_gib"] = json!(mem);
         entry["max_concurrency"] = json!(conc);
         entry["in_flight"] = json!(inflight);
+        let node_weight = nodes.get(name.as_str()).map_or(1.0, |n| n.weight);
+        let node_healthy = entry["state"].as_str() == Some("healthy")
+            && nodes.get(name.as_str()).is_none_or(|n| n.enabled);
+        let load_ratio = if node_healthy {
+            (crate::lb::node_util(inflight, conc, node_weight) * 1000.0).round() / 1000.0
+        } else {
+            0.0
+        };
+        entry["load_ratio"] = json!(load_ratio);
         entry["models"] = json!(models);
         let transport = classify_transport(entry["url"].as_str().unwrap_or_default());
         entry["transport"] = json!(transport);

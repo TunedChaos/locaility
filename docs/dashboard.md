@@ -35,8 +35,8 @@ The card header carries a Discover button that runs POST /admin/nodes/discover (
 
 When remote workers are configured, node badges stay consistent across every card (blue for `local`, purple for remote workers, muted gray for unloaded eligible nodes):
 
-- **Slots**: shows each slot's `GPU` or `CPU` device pill alongside its slot name plus a `node` column showing each slot's owning node badge (`local` or worker name).
-- **Queue**: adds a `node` column to the models table showing active nodes currently holding each model (or muted eligible nodes when unloaded), and shows each task hold's owning node badge alongside its slot.
+- **Slots**: shows each slot's `GPU` or `CPU` device pill alongside its slot name, a `node` column showing each slot's owning node badge (`local` or worker name), and inline EWMA `tok/s`, `wait <N>ms`, and error-count pills inside the state cell once the slot records completions.
+- **Queue**: displays a compact load-balancing telemetry bar (`LB: adaptive|weighted`, affinity hit rate, spills, pool overflows, scale-out skips) and any configured virtual model pools (`pool-list` showing strategy and per-member readiness/wait ETA), adds a `node` column to the models table showing active nodes currently holding each model (or muted eligible nodes when unloaded), and shows each task hold's owning node badge alongside its slot.
 - **Model performance**: adds a `node` column showing live active or eligible node badges for each model from the current queue snapshot.
 - **Host-scoped telemetry**: Usage Monitor, Energy, and Queue and load display a compact `local` scope badge in their card headers (and Queue and load appends `(local)` to its RAM, VRAM, and RAM ceiling legend items) only when remote workers are configured, clarifying that host hardware sensors reflect the local coordinator.
 - **Zero-overflow tables**: Slots, Queue, and Model performance use compact wrapping cells with right-aligned numeric columns so cards stay inside their grid tracks without horizontal clipping at desktop, tablet, and narrow mobile widths.

@@ -331,15 +331,34 @@ pub(super) fn build_forward_request(
     builder.body(Full::from(raw.clone())).map_err(|_| ())
 }
 
-/// Resolve the request's model, expanding `auto[:task]` through the strategy
-/// and history-aware selector (issue #30), and write the resolved name back
-/// into `body_json["model"]`.
+/// Resolve the request's model: virtual pools first (issue #78), then
+/// `auto[:task]` or alias expansion (issue #30), writing the concrete model
+/// name back into `body_json["model"]`.
 pub(crate) fn resolve_model_and_rewrite(
     state: &AppState,
     headers: &HeaderMap,
     body_json: &mut Value,
-) -> Result<String, GatewayError> {
-    crate::strategy::resolve_auto_model_for_request(state, headers, body_json)
+) -> Result<crate::pools::ResolvedTarget, GatewayError> {
+    let requested = body_json
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    if let Some(target) = crate::pools::resolve_if_pool(state, &requested)? {
+        if let Some(obj) = body_json.as_object_mut() {
+            obj.insert("model".to_string(), Value::String(target.model.clone()));
+        }
+        return Ok(target);
+    }
+    let model = crate::strategy::resolve_auto_model_for_request(state, headers, body_json)?;
+    let resolved_via_alias_or_pool = !requested.is_empty() && requested != model;
+    Ok(crate::pools::ResolvedTarget {
+        model,
+        pool: None,
+        pool_overflowed: false,
+        resolved_via_alias_or_pool,
+    })
 }
 
 /// Apply the configured secret guard to a parsed request body. Ok(count) is
@@ -408,6 +427,7 @@ pub(crate) async fn acquire_dispatch_for_request(
     request_id: &str,
     callback_url: Option<&str>,
     cancel_fmt: Option<fn(&GatewayError) -> Response>,
+    hint: Option<&crate::lb::RoutingHint>,
 ) -> Result<
     (
         crate::scheduler::Dispatch,
@@ -425,6 +445,7 @@ pub(crate) async fn acquire_dispatch_for_request(
         Some(request_id),
         callback_url,
         cancel_fmt,
+        hint,
     )
     .await
 }
@@ -437,6 +458,7 @@ pub(crate) async fn acquire_dispatch_excluding(
     record: &mut UsageRecord,
     task: Option<&crate::task_holds::TaskRequest>,
     exclude: &[String],
+    hint: Option<&crate::lb::RoutingHint>,
 ) -> Result<
     (
         crate::scheduler::Dispatch,
@@ -445,7 +467,7 @@ pub(crate) async fn acquire_dispatch_excluding(
     ),
     Response,
 > {
-    acquire_dispatch_inner(state, model, record, task, exclude, None, None, None).await
+    acquire_dispatch_inner(state, model, record, task, exclude, None, None, None, hint).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -458,6 +480,7 @@ async fn acquire_dispatch_inner(
     request_id: Option<&str>,
     callback_url: Option<&str>,
     cancel_fmt: Option<fn(&GatewayError) -> Response>,
+    hint: Option<&crate::lb::RoutingHint>,
 ) -> Result<
     (
         crate::scheduler::Dispatch,
@@ -480,7 +503,7 @@ async fn acquire_dispatch_inner(
     }
     let (dispatch, guard) = match state
         .scheduler
-        .acquire_excluding_with_request(model, task_id, exclude, request_id)
+        .acquire_excluding_with_request(model, task_id, exclude, request_id, hint)
         .await
     {
         Ok(pair) => pair,
@@ -636,6 +659,9 @@ pub(crate) async fn backend_unreachable(
     record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
     record.outcome = Some("backend_error".to_string());
     record.latency_ms = Some(started.elapsed().as_millis() as i64);
+    if let Some(m) = record.model.as_deref() {
+        state.lb.record_error(&dispatch.slot_name, m);
+    }
     state.usage.append(record.clone()).await;
     state.scheduler.release(&dispatch.slot_name);
     GatewayError::backend_error(format!(
