@@ -377,6 +377,12 @@ mod tests {
                 .unwrap();
         assert_eq!(pick["model"], "small-7b");
         assert_eq!(pick["tier"], "small");
+        assert_eq!(pick["node"], "local");
+        assert_eq!(pick["slot"], "slot1");
+        assert_eq!(pick["in_flight"], 0);
+        assert_eq!(pick["max_concurrency"], 1);
+        assert_eq!(pick["busy"], false);
+        assert_eq!(pick["parallel_ready"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

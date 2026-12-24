@@ -178,26 +178,75 @@ pub async fn collect_slot_snapshots(
     gw: bool,
 ) -> Vec<SlotSnapshot> {
     if gw {
-        let url = format!("{}/admin/slots", gateway_url(cfg));
-        if let Ok((200..=299, body)) = http_client::get_json(&url, &admin_headers(cfg), 10.0).await
+        let base = gateway_url(cfg);
+        let hdrs = admin_headers(cfg);
+        let mut node_health: BTreeMap<String, bool> = BTreeMap::new();
+        let mut node_tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        node_health.insert("local".to_string(), true);
+        if let Ok((200..=299, nodes_body)) =
+            http_client::get_json(&format!("{base}/admin/nodes"), &hdrs, 5.0).await
         {
+            if let Some(nodes) = nodes_body.get("nodes").and_then(Value::as_array) {
+                for n in nodes {
+                    let Some(name) = n.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let state_ok = n.get("state").and_then(Value::as_str) != Some("down");
+                    let enabled = n.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    node_health.insert(name.to_string(), state_ok && enabled);
+                    if let Some(tags) = n.get("tags").and_then(Value::as_array) {
+                        node_tags.insert(
+                            name.to_string(),
+                            tags.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect(),
+                        );
+                    }
+                }
+            }
+        }
+        let url = format!("{base}/admin/slots");
+        if let Ok((200..=299, body)) = http_client::get_json(&url, &hdrs, 10.0).await {
             if let Some(arr) = body.get("slots").and_then(Value::as_array) {
                 return arr
                     .iter()
-                    .map(|s| SlotSnapshot {
-                        name: s
-                            .get("name")
+                    .map(|s| {
+                        let node = s
+                            .get("node")
                             .and_then(Value::as_str)
-                            .unwrap_or("slot")
-                            .to_string(),
-                        memory_gib: s.get("memory_gib").and_then(Value::as_f64).unwrap_or(0.0),
-                        model: s.get("model").and_then(Value::as_str).map(str::to_string),
-                        ready: s.get("state").and_then(Value::as_str) == Some("ready"),
-                        device: s
-                            .get("device")
-                            .and_then(Value::as_str)
-                            .unwrap_or("gpu")
-                            .to_string(),
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or("local")
+                            .to_string();
+                        let tags = node_tags
+                            .get(&node)
+                            .cloned()
+                            .unwrap_or_else(|| crate::sched_nodes::node_tags(cfg, &node).to_vec());
+                        SlotSnapshot {
+                            name: s
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("slot")
+                                .to_string(),
+                            memory_gib: s.get("memory_gib").and_then(Value::as_f64).unwrap_or(0.0),
+                            model: s.get("model").and_then(Value::as_str).map(str::to_string),
+                            ready: s.get("state").and_then(Value::as_str) == Some("ready"),
+                            device: s
+                                .get("device")
+                                .and_then(Value::as_str)
+                                .unwrap_or("gpu")
+                                .to_string(),
+                            in_flight: s.get("in_flight").and_then(Value::as_u64).unwrap_or(0)
+                                as usize,
+                            max_concurrency: s
+                                .get("max_concurrency")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(1)
+                                .max(1) as usize,
+                            node_healthy: node_health.get(&node).copied().unwrap_or(true),
+                            node_tags: tags,
+                            node,
+                        }
                     })
                     .collect();
             }
@@ -215,12 +264,25 @@ pub async fn collect_slot_snapshots(
             let ready = model.is_some();
             let device =
                 crate::device::effective_device(&s, &crate::hardware::cached_profile()).to_string();
+            let node = s
+                .node
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or("local")
+                .to_string();
+            let node_healthy = cfg.nodes.get(&node).is_none_or(|n| n.enabled);
+            let node_tags = crate::sched_nodes::node_tags(cfg, &node).to_vec();
             SlotSnapshot {
                 name: s.name,
                 memory_gib: s.memory_gib,
                 model,
                 ready,
                 device,
+                node,
+                in_flight: 0,
+                max_concurrency: s.max_concurrency.max(1),
+                node_healthy,
+                node_tags,
             }
         })
         .collect()

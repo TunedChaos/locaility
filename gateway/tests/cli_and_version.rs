@@ -536,3 +536,78 @@ fn check_file_size_enforces_limit_and_ratchet_baseline() {
     assert_eq!(strict.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&strict.stdout).contains("remove from baseline"));
 }
+
+#[test]
+fn cli_use_pick_json_and_mcp_pick_parity() {
+    let tmp = TempDir::new("pick-parity");
+    let cfg = json!({
+        "runtime": "static",
+        "gateway": {"host": "127.0.0.1", "port": 1},
+        "nodes": {
+            "worker-a": {"url": "http://127.0.0.1:2", "tags": ["fast"], "enabled": true}
+        },
+        "slots": [
+            {"name": "slot1", "node": "local", "memory_gib": 20.0, "max_concurrency": 1},
+            {"name": "slot2", "node": "worker-a", "memory_gib": 12.0, "max_concurrency": 2}
+        ],
+        "models": {
+            "fast-7b": {"memory_gib": 6.0, "tier": "small", "tags": ["triage"], "pin": "tag:fast"},
+            "big-32b": {"memory_gib": 18.0, "tier": "large", "tags": ["code"], "pin": "node:local"}
+        }
+    });
+    fs::write(
+        tmp.path.join("config.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let cli = Command::new(bin_path())
+        .args(["use", "pick", "triage", "--json"])
+        .env("LOCAILITY_STATE", &tmp.path)
+        .env("LOCAILITY_TEST_PROCESSES", "[]")
+        .output()
+        .expect("run use pick --json");
+    assert!(
+        cli.status.success(),
+        "cli pick failed: {}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli_json: Value = serde_json::from_slice(&cli.stdout).expect("parse cli pick json");
+    assert_eq!(cli_json["model"], "fast-7b");
+    assert_eq!(cli_json["node"], "worker-a");
+    assert_eq!(cli_json["slot"], "slot2");
+    assert_eq!(cli_json["in_flight"], 0);
+    assert_eq!(cli_json["max_concurrency"], 2);
+    assert_eq!(cli_json["busy"], false);
+    assert_eq!(cli_json["parallel_ready"], true);
+
+    // Run MCP tools/call locaility_pick over stdio and assert exact JSON parity.
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}});
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"locaility_pick","arguments":{"task":"triage"}}});
+    let mut child = Command::new(bin_path())
+        .arg("mcp")
+        .env("LOCAILITY_STATE", &tmp.path)
+        .env("LOCAILITY_TEST_PROCESSES", "[]")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{init}").unwrap();
+        writeln!(stdin, "{call}").unwrap();
+    }
+    let out = child.wait_with_output().expect("wait mcp");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let call_line = stdout
+        .lines()
+        .find(|l| l.contains("\"id\":2"))
+        .expect("mcp response line");
+    let mcp_resp: Value = serde_json::from_str(call_line).unwrap();
+    let mcp_json: Value =
+        serde_json::from_str(mcp_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(cli_json, mcp_json);
+}

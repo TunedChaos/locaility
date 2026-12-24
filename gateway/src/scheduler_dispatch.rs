@@ -19,30 +19,7 @@ use super::Scheduler;
 /// slot's effective device (issue #27), or when a "tag:<tag>" pin matches one
 /// of the node's configured tags (issue #1).
 pub(crate) fn allowed_by_pin(cfg: &Config, slot: &Slot, spec: Option<&ModelSpec>) -> bool {
-    let Some(pin) = spec.and_then(|m| m.pin.as_ref()) else {
-        return true;
-    };
-    let pins: Vec<&str> = match pin {
-        Value::String(s) if !s.is_empty() => vec![s.as_str()],
-        Value::Array(items) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .collect(),
-        _ => return true,
-    };
-    if pins.is_empty() {
-        return true;
-    }
-    let node_pin = format!("node:{}", slot.node);
-    let node_tags = crate::sched_nodes::node_tags(cfg, &slot.node);
-    pins.iter().any(|&p| {
-        p == slot.name
-            || p == node_pin.as_str()
-            || crate::device::pin_targets_device(p, &slot.device)
-            || p.strip_prefix("tag:")
-                .is_some_and(|tag| node_tags.iter().any(|t| t == tag))
-    })
+    crate::sched_nodes::pin_matches_slot(cfg, &slot.name, &slot.node, &slot.device, &[], spec)
 }
 
 /// The node label shown for a slot in the queue snapshot and in task-hold

@@ -544,14 +544,15 @@ impl Scheduler {
             .collect()
     }
 
-    /// Lightweight slot snapshots for swap-aware model selection.
+    /// Lightweight slot snapshots for swap-aware, multi-node model selection.
     pub fn slot_snapshots(&self) -> Vec<crate::selector::SlotSnapshot> {
-        let reserves = self
+        let cfg = self
             .inner
             .cfg
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .reserves();
+            .clone();
+        let reserves = cfg.reserves();
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.slots
             .iter()
@@ -562,12 +563,21 @@ impl Scheduler {
                     &st.slots,
                     s,
                 );
+                let node = node_label(s);
+                let healthy =
+                    !st.down_nodes.contains(&s.node) && !st.disabled_nodes.contains(&s.node);
+                let node_tags = crate::sched_nodes::node_tags(&cfg, &node).to_vec();
                 crate::selector::SlotSnapshot {
                     name: s.name.clone(),
                     memory_gib: eff,
                     model: s.model.clone(),
                     ready: s.state == SlotState::Ready,
                     device: s.device.clone(),
+                    node,
+                    in_flight: s.in_flight,
+                    max_concurrency: s.max_concurrency.max(1),
+                    node_healthy: healthy,
+                    node_tags,
                 }
             })
             .collect()
