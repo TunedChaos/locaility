@@ -472,6 +472,7 @@ pub async fn discover_challengers(
         candidates.sort_by(|a, b| {
             (b.fits_memory && b.fits_disk)
                 .cmp(&(a.fits_memory && a.fits_disk))
+                .then_with(|| b.fits_memory.cmp(&a.fits_memory))
                 .then_with(|| b.beats_incumbent_claim.cmp(&a.beats_incumbent_claim))
                 .then_with(|| b.external_score.total_cmp(&a.external_score))
                 .then_with(|| a.name.cmp(&b.name))

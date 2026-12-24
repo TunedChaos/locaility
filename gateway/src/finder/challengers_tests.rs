@@ -24,6 +24,9 @@ fn fixture_discovery_ranks_fitting_challengers_and_compares_incumbent_and_bench(
     let dir = unique_temp_dir("locaility-challengers-fixture");
 
     let cfg = json!({
+        "finder": {
+            "disk_margin_gib": 0.0
+        },
         "slots": [
             {"name": "slot1", "role": "code", "memory_gib": 20.0}
         ],
@@ -89,7 +92,7 @@ fn fixture_discovery_ranks_fitting_challengers_and_compares_incumbent_and_bench(
                     "role": "code",
                     "hf_repo": "org/FastCoder-22B-Instruct-GGUF",
                     "quant": "Q4_K_M",
-                    "download_gib": 13.0,
+                    "download_gib": 1.5,
                     "est_memory_gib": 16.0,
                     "external_score": 84.0,
                     "benchmark_label": "LiveCodeBench"
@@ -109,7 +112,7 @@ fn fixture_discovery_ranks_fitting_challengers_and_compares_incumbent_and_bench(
                     "id": "ollama/coder-14b",
                     "name": "coder-14b",
                     "role": "code",
-                    "download_gib": 8.5,
+                    "download_gib": 1.2,
                     "est_memory_gib": 11.0,
                     "external_score": 76.0,
                     "benchmark_label": "Ollama library"
