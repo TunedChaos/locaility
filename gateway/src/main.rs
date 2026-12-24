@@ -6,6 +6,7 @@
 
 mod admin;
 mod admin_node_models;
+mod admin_plan;
 mod admin_queue;
 mod app_guard;
 #[cfg(test)]
@@ -16,6 +17,7 @@ mod cli_ask;
 mod cli_install;
 pub(crate) mod cli_install_win;
 mod cli_kit;
+mod cli_plan;
 mod cli_review;
 mod cli_rules;
 mod cli_run;
@@ -73,8 +75,10 @@ mod node_failover;
 mod node_handlers;
 mod node_health;
 mod node_models;
+mod node_staging;
 mod node_transport;
 mod node_view;
+mod placement;
 mod planner;
 mod protocols;
 mod proxy;
@@ -94,7 +98,10 @@ mod secrets;
 mod selector;
 mod service;
 mod setup;
+mod staging;
 mod state;
+mod strategy;
+mod strategy_history;
 mod task_holds;
 mod usage;
 mod version;
@@ -225,6 +232,15 @@ pub fn router(state: state::AppState) -> Router {
         .route(
             "/admin/nodes/{name}/download",
             post(admin_node_models::node_download),
+        )
+        .route(
+            "/admin/nodes/{name}/stage",
+            post(staging::stage_model_to_node),
+        )
+        .route("/admin/plan", post(admin_plan::admin_plan))
+        .route(
+            "/admin/plan/{task_id}/release",
+            post(admin_plan::admin_plan_release),
         )
         .route("/admin/resources", get(admin::resources))
         .route("/admin/live", get(admin::live))
@@ -567,7 +583,12 @@ async fn run_gateway(args_vec: Vec<String>) {
             seed_probes.len()
         );
     }
-    let reaper = reaper::spawn(cfg.clone(), scheduler.clone(), task_holds);
+    let reaper = reaper::spawn_with_leases(
+        cfg.clone(),
+        scheduler.clone(),
+        task_holds,
+        app_state.placement_leases.clone(),
+    );
     // Node health monitor (issue #2): probes remote nodes and drives the
     // scheduler's down-node failover. Aborted with the reaper on shutdown.
     let node_health_task = node_health::spawn(

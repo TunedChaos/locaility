@@ -117,6 +117,8 @@ pub(crate) struct AskOpts {
     pub(crate) tier: Option<Tier>,
     pub(crate) agent: Option<String>,
     pub(crate) allow_swap: bool,
+    pub(crate) plan: bool,
+    pub(crate) allow_chain: bool,
     pub(crate) down: bool,
     /// One-shot callback URL for gateway task-outcome events (issue #34).
     pub(crate) notify_url: Option<String>,
@@ -141,6 +143,8 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         tier: None,
         agent: None,
         allow_swap: false,
+        plan: false,
+        allow_chain: false,
         down: false,
         notify_url: None,
         on_done: None,
@@ -197,6 +201,11 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
                     })?);
             }
             "--allow-swap" => opts.allow_swap = true,
+            "--plan" => opts.plan = true,
+            "--allow-chain" => {
+                opts.plan = true;
+                opts.allow_chain = true;
+            }
             "--json" => opts.json_mode = true,
             "--show-thinking" => opts.show_thinking = true,
             "--down" => opts.down = true,
@@ -288,6 +297,7 @@ pub(super) async fn resolve_step_model(
         allow_swap,
         require_downloaded: true,
         memory_budget_gib: None,
+        ..PickRequest::default()
     };
     let pick = selector::select_model(cfg, &snaps, &crate::runtime::is_downloaded, &req)?;
     eprintln!(

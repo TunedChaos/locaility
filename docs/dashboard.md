@@ -24,7 +24,7 @@ The Health card shows four stats in order: slots, queued (requests waiting for a
 The Nodes card renders the node topology carried by the `host` and `nodes` keys of the /dashboard/ws snapshot and GET /admin/nodes (gateway-spec section 3.3) as uniform stacked cards (`.node-list` / `.node-item`) so the local host and every remote worker share one zero-overflow visual language across desktop and narrow viewports. Each card uses a 3-row layout:
 
 - **Top row**: state pill (`ready` or `down`), node name, role badge (`host` in blue or `worker` in purple, plus a `disabled` pill when `enabled` is false), URL, and a right-aligned **Live feed** jump button (`data-live-node`).
-- **Metrics row**: memory allowance in GiB, `in_flight`/`max_concurrency` active count, slot names (listed once without duplication), and loaded models (or muted `idle`).
+- **Metrics row**: memory allowance in GiB, `in_flight`/`max_concurrency` active count, slot names (listed once without duplication), live verified hardware capability summary (`hw: N GPU X GiB, M CPU, R GiB RAM, D GiB free`, with an `unverified` pill if the worker returned legacy fields only), and loaded models (or muted `idle`).
 - **Metadata row**: non-secret badges (`admin auth` or `open (localhost)` and discovery mode on the host; discovery source `static` or `discovered`, transport `https`/`http`/`http-loopback`, `CA`, `signed` or `unsigned`, `pinned`, and tags on workers). Routing weight/priority (`wN pM`) appear only when non-default (`weight != 1` or `priority != 0`), and failure counts plus `last_error` appear only when a worker has failures or is `down`. Token and signing-key values never appear in the payload or on the page.
 
 With no remote nodes configured the card stays compact for single-machine setups: the host card plus one muted "no remote nodes configured" line.
@@ -35,7 +35,7 @@ The card header carries a Discover button that runs POST /admin/nodes/discover (
 
 When remote workers are configured, node badges stay consistent across every card (blue for `local`, purple for remote workers, muted gray for unloaded eligible nodes):
 
-- **Slots**: adds a `node` column showing each slot's owning node badge (`local` or worker name).
+- **Slots**: shows each slot's `GPU` or `CPU` device pill alongside its slot name plus a `node` column showing each slot's owning node badge (`local` or worker name).
 - **Queue**: adds a `node` column to the models table showing active nodes currently holding each model (or muted eligible nodes when unloaded), and shows each task hold's owning node badge alongside its slot.
 - **Model performance**: adds a `node` column showing live active or eligible node badges for each model from the current queue snapshot.
 - **Host-scoped telemetry**: Usage Monitor, Energy, and Queue and load display a compact `local` scope badge in their card headers (and Queue and load appends `(local)` to its RAM, VRAM, and RAM ceiling legend items) only when remote workers are configured, clarifying that host hardware sensors reflect the local coordinator.
@@ -47,7 +47,7 @@ The page opens a WebSocket to /dashboard/ws. The gateway sends a snapshot of hea
 
 The Live grid has one column per running slot: the prompt (a preview showing the start and end with the middle trimmed, with an expand control for the full prompt) on one row and the output lined up under it, wrapping into new rows once the columns no longer fit at a readable width. Headers show the model, slot, task id, step and fix round, elapsed time and tokens per second. Prompt and output content is served only to clients that pass the live-content rules (issue #53: when an admin token is configured it must be presented even from loopback; otherwise only loopback clients), and dashboard.live_content (gateway-spec section 4) turns it off entirely; with it off the grid shows a placeholder. Content stays in a bounded in-memory buffer per slot and is never written to the database or logs. The polling fallback reads GET /admin/live (gateway-spec section 3.3), which enforces admin auth before the live-content rules.
 
-Each live slot carries the node that owns it (a `node` field; a slot without one reads as `local`), and every column shows a small badge with that node. When more than one node has feeds, a filter bar appears above the grid with an All tab and one tab per node ("local" first, then alphabetical), each with a feed count. Selecting a node shows only its columns in a flat grid; the All view groups columns into per-node sections. The choice lives in memory only, and a selected node that disappears falls back to All. Column DOM nodes are never rebuilt on refresh, so streaming output and scroll position survive. The Nodes card gets a "Live feed" jump link on the host strip and every worker row: clicking it selects that node, expands the Live card when it is collapsed, and scrolls it into view.
+Each live slot carries its `node` (reading `local` when absent) and `device` (`gpu` or `cpu`), shown as compact badges on every column. When more than one node has feeds, a filter bar appears above the grid with an All tab and one tab per node ("local" first, then alphabetical), each with a feed count. Selecting a node shows only its columns in a flat grid; the All view groups columns into per-node sections. The choice lives in memory only, and a selected node that disappears falls back to All. Column DOM nodes are never rebuilt on refresh, so streaming output and scroll position survive. The Nodes card gets a "Live feed" jump link on the host strip and every worker row: clicking it selects that node, expands the Live card when it is collapsed, and scrolls it into view.
 
 ### Upcoming queued prompts, cancel, and crash recovery
 
@@ -131,8 +131,9 @@ Rules to keep tokens safe:
 
 ## End-to-end Playwright testing
 
-`tests/dashboard_playwright.mjs` (plus `tests/dashboard_playwright_upcoming.mjs`
-and `tests/dashboard_playwright_multinode.mjs`)
+`tests/dashboard_playwright.mjs` (plus `tests/dashboard_playwright_upcoming.mjs`,
+`tests/dashboard_playwright_multinode.mjs`, and
+`tests/dashboard_playwright_placement.mjs`)
 run headless Chromium against isolated temporary gateway instances (one open
 with seeded SQLite monitor and energy rows, one admin-token protected) and
 verify every interactive control on `/dashboard`:

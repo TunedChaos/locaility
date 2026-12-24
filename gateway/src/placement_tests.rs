@@ -1,0 +1,221 @@
+// gateway/src/placement_tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Unit tests for dynamic per-task model placement and lease tracking (issue #48).
+
+use super::*;
+
+fn test_cfg() -> Config {
+    let mut cfg = Config::default();
+    cfg.models.insert(
+        "coder-32b".into(),
+        ModelSpec {
+            tier: Some("large".into()),
+            memory_gib: 18.0,
+            size_gib: Some(18.0),
+            source: Some("hf:org/coder-32b".into()),
+            capabilities: vec!["coding".into(), "reasoning".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "helper-4b".into(),
+        ModelSpec {
+            tier: Some("small".into()),
+            memory_gib: 3.0,
+            size_gib: Some(3.0),
+            source: Some("hf:org/helper-4b".into()),
+            capabilities: vec!["triage".into(), "review".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg
+}
+
+fn slot(name: &str, node: &str, device: &str, mem: f64, model: Option<&str>) -> SlotSnapshot {
+    SlotSnapshot {
+        name: name.into(),
+        node: node.into(),
+        device: device.into(),
+        memory_gib: mem,
+        model: model.map(str::to_string),
+        ready: model.is_some(),
+        node_healthy: true,
+        ..SlotSnapshot::default()
+    }
+}
+
+#[test]
+fn single_device_splits_heavy_gpu_and_light_cpu() {
+    let cfg = test_cfg();
+    let slots = vec![
+        slot("gpu0", "local", "gpu", 24.0, Some("coder-32b")),
+        slot("cpu0", "local", "cpu", 16.0, None),
+    ];
+    let req = PlacementRequest {
+        subtasks: vec![
+            SubtaskSpec {
+                id: "t1".into(),
+                role: "coding".into(),
+                model: Some("coder-32b".into()),
+                parallelizable: true,
+                ..SubtaskSpec::default()
+            },
+            SubtaskSpec {
+                id: "t2".into(),
+                role: "helper".into(),
+                model: Some("helper-4b".into()),
+                parallelizable: true,
+                ..SubtaskSpec::default()
+            },
+        ],
+        ..PlacementRequest::default()
+    };
+    let plan = compute_placement(&cfg, &slots, &[], &req).unwrap();
+    assert_eq!(plan.mode, "single-device");
+    assert_eq!(plan.split_strategy, "gpu-cpu-split");
+    assert_eq!(plan.parallel_slots_used, 2);
+    assert_eq!(plan.assignments[0].device, "gpu");
+    assert_eq!(plan.assignments[0].action, PlacementAction::ReuseWarm);
+    assert_eq!(plan.assignments[1].device, "cpu");
+    assert_eq!(plan.assignments[1].action, PlacementAction::LoadEmpty);
+}
+
+#[test]
+fn multi_node_plans_lan_staging_when_installed_on_peer() {
+    let cfg = test_cfg();
+    let slots = vec![
+        slot("gpu0", "local", "gpu", 24.0, Some("coder-32b")),
+        slot("w-cpu0", "worker-a", "cpu", 16.0, None),
+    ];
+    let nodes = vec![
+        NodeProfile {
+            name: "local".into(),
+            healthy: true,
+            enabled: true,
+            disk_free_gib: 200.0,
+            disk_reserve_gib: 20.0,
+            installed_models: vec![
+                ModelInventoryEntry {
+                    name: "coder-32b".into(),
+                    installed: true,
+                    size_gib: 18.0,
+                    memory_gib: 18.0,
+                    checksum_sha256: Some("abc123".into()),
+                },
+                ModelInventoryEntry {
+                    name: "helper-4b".into(),
+                    installed: true,
+                    size_gib: 3.0,
+                    memory_gib: 3.0,
+                    checksum_sha256: Some("def456".into()),
+                },
+            ],
+            ..NodeProfile::default()
+        },
+        NodeProfile {
+            name: "worker-a".into(),
+            healthy: true,
+            enabled: true,
+            disk_free_gib: 80.0,
+            disk_reserve_gib: 10.0,
+            installed_models: vec![],
+            ..NodeProfile::default()
+        },
+    ];
+    let req = PlacementRequest {
+        allow_lan_stage: true,
+        subtasks: vec![
+            SubtaskSpec {
+                id: "t1".into(),
+                role: "coding".into(),
+                model: Some("coder-32b".into()),
+                parallelizable: true,
+                ..SubtaskSpec::default()
+            },
+            SubtaskSpec {
+                id: "t2".into(),
+                role: "triage".into(),
+                model: Some("helper-4b".into()),
+                preferred_node: Some("worker-a".into()),
+                parallelizable: true,
+                ..SubtaskSpec::default()
+            },
+        ],
+        ..PlacementRequest::default()
+    };
+    let plan = compute_placement(&cfg, &slots, &nodes, &req).unwrap();
+    assert_eq!(plan.mode, "multi-node");
+    assert_eq!(plan.split_strategy, "multi-node-split");
+    assert_eq!(plan.staging_actions.len(), 1);
+    assert_eq!(plan.staging_actions[0].source_node, "local");
+    assert_eq!(plan.staging_actions[0].target_node, "worker-a");
+    assert!(plan.download_approvals_required.is_empty());
+}
+
+#[test]
+fn missing_cluster_model_requires_user_download_approval() {
+    let cfg = test_cfg();
+    let slots = vec![slot("gpu0", "local", "gpu", 24.0, None)];
+    let nodes = vec![NodeProfile {
+        name: "local".into(),
+        healthy: true,
+        enabled: true,
+        disk_free_gib: 120.0,
+        disk_reserve_gib: 20.0,
+        installed_models: vec![ModelInventoryEntry {
+            name: "helper-4b".into(),
+            installed: true,
+            size_gib: 3.0,
+            memory_gib: 3.0,
+            checksum_sha256: None,
+        }],
+        ..NodeProfile::default()
+    }];
+    let req = PlacementRequest {
+        allow_lan_stage: true,
+        subtasks: vec![SubtaskSpec {
+            id: "t1".into(),
+            role: "coding".into(),
+            model: Some("coder-32b".into()),
+            ..SubtaskSpec::default()
+        }],
+        ..PlacementRequest::default()
+    };
+    let plan = compute_placement(&cfg, &slots, &nodes, &req).unwrap();
+    assert_eq!(
+        plan.assignments[0].action,
+        PlacementAction::ApprovalRequired
+    );
+    assert_eq!(plan.download_approvals_required.len(), 1);
+    assert!(plan.download_approvals_required[0].requires_user_approval);
+}
+
+#[test]
+fn validates_bad_overrides_and_tracks_lease_expiry() {
+    let cfg = test_cfg();
+    let slots = vec![slot("gpu0", "local", "gpu", 24.0, Some("coder-32b"))];
+    let req = PlacementRequest {
+        overrides: Some(PlacementOverrides {
+            max_parallel: Some(0),
+            ..PlacementOverrides::default()
+        }),
+        subtasks: vec![SubtaskSpec {
+            id: "t1".into(),
+            role: "coding".into(),
+            model: Some("coder-32b".into()),
+            preferred_node: Some("ghost-node".into()),
+            preferred_device: Some("tpu".into()),
+            ..SubtaskSpec::default()
+        }],
+        ..PlacementRequest::default()
+    };
+    let plan = compute_placement(&cfg, &slots, &[], &req).unwrap();
+    assert!(plan.override_warnings.len() >= 3);
+
+    let tracker = PlacementLeaseTracker::new();
+    let lease = tracker.record("task-1", "cpu0", "local", None, "helper-4b", Some(10));
+    assert!(tracker.expired_leases(lease.expires_at_ms - 1).is_empty());
+    let expired = tracker.expired_leases(lease.expires_at_ms + 1);
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].0, "task-1");
+}

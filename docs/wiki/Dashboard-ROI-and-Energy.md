@@ -29,7 +29,7 @@ The Health card lists slots, queued (waiting for a slot, never dispatched), runn
 The Nodes card renders topology from the `host` and `nodes` keys of the WebSocket snapshot and `GET /admin/nodes` as uniform stacked cards (`.node-list` / `.node-item`) for the local host and each remote worker:
 
 - **Top row**: state pill (`ready` or `down`), node name, role badge (`host` or `worker`, plus `disabled` when `enabled` is false), URL, and a **Live feed** jump button.
-- **Metrics row**: slot memory allowance in GiB, `in_flight`/`max_concurrency` active count, slot names, and loaded models (or `idle`).
+- **Metrics row**: slot memory allowance in GiB, `in_flight`/`max_concurrency` active count, slot names, live verified hardware capability summary (GPUs/VRAM, CPUs, RAM, free disk), and loaded models (or `idle`).
 - **Metadata row**: non-secret badges (admin auth and discovery mode on the host; discovery source `static` or `discovered`, `transport`, `CA`, `signed` or `unsigned`, `pinned`, tags, and conditional routing or failure details on workers).
 - A **Discover** button in the header runs `POST /admin/nodes/discover` and reports added, overridden and failed probes.
 - With no remote nodes the card stays compact: the host card plus a muted "no remote nodes configured" line.
@@ -42,7 +42,7 @@ Token values and signing keys never appear in payloads or on the page; only bool
 The Live card has one column per running slot: a trimmed prompt preview with an expand control, and the output lined up under it. Column headers show model, slot, task id, step and fix round, elapsed time and tokens per second.
 
 - Visibility: prompt and output are served only to clients that pass the live-content rules. When an admin token is configured it must be presented even from loopback; otherwise only loopback clients qualify. `dashboard.live_content` turns content off entirely, leaving a placeholder.
-- Ownership: each slot carries a `node` field, reading `local` when absent, shown as a badge per column.
+- Ownership: each slot carries a `node` field (reading `local` when absent) and `device` (`gpu` or `cpu`), shown as compact badges per column (and alongside slot names in the Slots card).
 - Filtering: with more than one feed, a tab bar appears with All plus one tab per node (local first, then alphabetical) with feed counts. All groups columns into per-node sections; a single node shows a flat grid.
 - Jump links: `.node-live-jump` on the host strip and each worker row selects that node, expands the Live card and scrolls to it. `.live-expand` opens the full prompt.
 - Content stays in a bounded in-memory buffer per slot and is never written to the usage database or logs.

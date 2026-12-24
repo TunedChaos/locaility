@@ -13,13 +13,28 @@ use crate::config::Config;
 use crate::scheduler::Scheduler;
 use crate::task_holds::TaskHolds;
 
-/// Spawn the reaper loop and return its join handle; the caller aborts it on
-/// shutdown. The config is re-read every cycle so /admin/reload changes take
-/// effect without a restart.
+#[cfg(test)]
 pub fn spawn(
     cfg: Arc<RwLock<Config>>,
     scheduler: Scheduler,
     task_holds: TaskHolds,
+) -> tokio::task::JoinHandle<()> {
+    spawn_with_leases(
+        cfg,
+        scheduler,
+        task_holds,
+        Arc::new(crate::placement::PlacementLeaseTracker::new()),
+    )
+}
+
+/// Spawn the reaper loop with temporary placement lease sweeping (issue #48)
+/// and return its join handle; the caller aborts it on shutdown. The config
+/// is re-read every cycle so /admin/reload changes take effect without a restart.
+pub fn spawn_with_leases(
+    cfg: Arc<RwLock<Config>>,
+    scheduler: Scheduler,
+    task_holds: TaskHolds,
+    placement_leases: Arc<crate::placement::PlacementLeaseTracker>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -47,6 +62,13 @@ pub fn spawn(
                     }
                 }
                 Err(e) => eprintln!("locaility-gateway: task hold sweep failed: {e}"),
+            }
+            for (task_id, lease) in placement_leases.expired_leases(crate::placement::now_ms()) {
+                eprintln!(
+                    "locaility-gateway: placement lease for '{task_id}' on '{}' expired; releasing",
+                    lease.slot
+                );
+                let _ = crate::admin_plan::release_one_lease(&scheduler, &lease).await;
             }
             if idle_timeout_s == 0 {
                 continue;

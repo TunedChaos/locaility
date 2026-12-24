@@ -124,12 +124,25 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
     };
     let (host_slots, host_mem, host_conc, host_inflight, host_models) =
         slot_rollup(&slots, "local");
+    let host_gpu_slots = slots
+        .iter()
+        .filter(|s| {
+            s["node"].as_str().unwrap_or("local") == "local"
+                && !s["device"]
+                    .as_str()
+                    .unwrap_or("gpu")
+                    .eq_ignore_ascii_case("cpu")
+        })
+        .count();
+    let host_cpu_slots = host_slots.len().saturating_sub(host_gpu_slots);
     let mut host_entry = json!({
         "name": "local",
         "role": "host",
         "state": "healthy",
         "url": format!("http://{host_shown}:{port}"),
         "slots": host_slots,
+        "gpu_slots": host_gpu_slots,
+        "cpu_slots": host_cpu_slots,
         "memory_gib": host_mem,
         "max_concurrency": host_conc,
         "in_flight": host_inflight,
@@ -179,7 +192,20 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
                 entry["identity_pinned"] = json!(false);
             }
         }
-        let (_names, mem, conc, inflight, models) = slot_rollup(&slots, &name);
+        let (node_slot_names, mem, conc, inflight, models) = slot_rollup(&slots, &name);
+        let node_gpu_slots = slots
+            .iter()
+            .filter(|s| {
+                s["node"].as_str().unwrap_or("local") == name
+                    && !s["device"]
+                        .as_str()
+                        .unwrap_or("gpu")
+                        .eq_ignore_ascii_case("cpu")
+            })
+            .count();
+        let node_cpu_slots = node_slot_names.len().saturating_sub(node_gpu_slots);
+        entry["gpu_slots"] = json!(node_gpu_slots);
+        entry["cpu_slots"] = json!(node_cpu_slots);
         entry["memory_gib"] = json!(mem);
         entry["max_concurrency"] = json!(conc);
         entry["in_flight"] = json!(inflight);

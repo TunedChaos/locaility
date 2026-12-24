@@ -96,6 +96,7 @@ fn slot_lifecycle_start_stream_finish_remove() {
             steps_declared: Some(5),
             round: 1,
             node: "local",
+            device: "gpu",
             prompt: "the prompt",
         },
     );
@@ -107,6 +108,7 @@ fn slot_lifecycle_start_stream_finish_remove() {
     assert_eq!(snap[0]["steps_declared"], 5);
     assert_eq!(snap[0]["round"], 1);
     assert_eq!(snap[0]["node"], "local");
+    assert_eq!(snap[0]["device"], "gpu");
     assert_eq!(snap[0]["prompt_preview"], "the prompt");
     assert_eq!(snap[0]["prompt"], "the prompt");
     assert_eq!(snap[0]["active"], true);
@@ -141,6 +143,7 @@ fn slot_lifecycle_start_stream_finish_remove() {
             steps_declared: None,
             round: 0,
             node: "local",
+            device: "gpu",
             prompt: "again",
         },
     );
@@ -223,6 +226,7 @@ fn output_buffer_stays_bounded() {
             steps_declared: None,
             round: 0,
             node: "local",
+            device: "gpu",
             prompt: "p",
         },
     );
@@ -280,6 +284,7 @@ fn meta(prompt: &'static str) -> StartMeta<'static> {
         steps_declared: None,
         round: 0,
         node: "local",
+        device: "gpu",
         prompt,
     }
 }

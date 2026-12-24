@@ -354,6 +354,7 @@ function createLiveCol(name) {
   col.innerHTML =
     '<div class="live-head">' +
       '<span class="pill live-node"></span>' +
+      '<span class="pill live-device"></span>' +
       '<span class="live-model"></span><span class="live-slot"></span>' +
       '<span class="live-meta live-task"></span><span class="live-meta live-step"></span>' +
       '<span class="live-meta live-round"></span><span class="live-meta live-elapsed"></span>' +
@@ -391,6 +392,7 @@ function createLiveCol(name) {
   return {
     col: col,
     node: col.querySelector(".live-node"),
+    device: col.querySelector(".live-device"),
     model: col.querySelector(".live-model"),
     slot: col.querySelector(".live-slot"),
     task: col.querySelector(".live-task"),
@@ -415,6 +417,12 @@ function updateLiveCol(e, s, force) {
   const node = s.node || "local";
   setText(e.node, node);
   e.node.classList.toggle("live-node-worker", node !== "local");
+  if (e.device) {
+    const dev = (s.device || "gpu").toLowerCase() === "cpu" ? "cpu" : "gpu";
+    setText(e.device, dev.toUpperCase());
+    e.device.classList.toggle("dev-cpu", dev === "cpu");
+    e.device.classList.toggle("dev-gpu", dev === "gpu");
+  }
   setText(e.model, s.model || "-");
   setText(e.slot, s.slot);
   setText(e.task, s.task ? "task " + s.task : "no task");

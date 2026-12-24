@@ -218,6 +218,7 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
         allow_swap: false,
         require_downloaded: false,
         memory_budget_gib: None,
+        ..selector::PickRequest::default()
     };
     match selector::select_model(&cfg, &slots, &|_| true, &req) {
         Ok(pick) => {

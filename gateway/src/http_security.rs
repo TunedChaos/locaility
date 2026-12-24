@@ -277,10 +277,14 @@ fn check_csrf(
     Ok(())
 }
 
-/// Content-Type gate for POST/PUT/PATCH bodies: JSON only. An absent
-/// Content-Type is allowed only when the body is provably empty (no
-/// Content-Length or "0", no Transfer-Encoding).
-fn check_content_type(headers: &HeaderMap) -> Result<(), GatewayError> {
+/// Content-Type gate for POST/PUT/PATCH bodies: JSON only by default, or
+/// `application/octet-stream` when `allow_binary` is true (worker LAN model
+/// staging `/models/stage`). An absent Content-Type is allowed only when the
+/// body is provably empty (no Content-Length or "0", no Transfer-Encoding).
+fn check_content_type_with_binary(
+    headers: &HeaderMap,
+    allow_binary: bool,
+) -> Result<(), GatewayError> {
     let ct_count = headers.get_all(CONTENT_TYPE).into_iter().count();
     if ct_count > 1 {
         return Err(unsupported_media_type("multiple Content-Type headers"));
@@ -311,12 +315,18 @@ fn check_content_type(headers: &HeaderMap) -> Result<(), GatewayError> {
         .to_ascii_lowercase();
     let json_ok =
         mime == "application/json" || (mime.starts_with("application/") && mime.ends_with("+json"));
-    if !json_ok {
+    let binary_ok = allow_binary && mime == "application/octet-stream";
+    if !json_ok && !binary_ok {
         return Err(unsupported_media_type(
             "request bodies must be JSON (Content-Type application/json)",
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn check_content_type(headers: &HeaderMap) -> Result<(), GatewayError> {
+    check_content_type_with_binary(headers, false)
 }
 
 /// True when this request must run the full CSRF + Content-Type gauntlet:
@@ -347,6 +357,7 @@ fn enforce_security(
     headers: &HeaderMap,
     bind_host: &str,
     allowed_hosts: &[String],
+    allow_binary: bool,
 ) -> Result<(), GatewayError> {
     let (host, host_port) = parse_host_header(headers)?;
     if !host_allowed(&host, bind_host, allowed_hosts) {
@@ -357,7 +368,7 @@ fn enforce_security(
     }
     check_csrf(headers, &host, host_port, allowed_hosts, bind_host)?;
     if matches!(*method, Method::POST | Method::PUT | Method::PATCH) {
-        check_content_type(headers)?;
+        check_content_type_with_binary(headers, allow_binary)?;
     }
     Ok(())
 }
@@ -374,7 +385,13 @@ pub async fn gateway_guard(
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         (cfg.gateway.host.clone(), cfg.gateway.allowed_hosts.clone())
     };
-    match enforce_security(request.method(), request.headers(), &bind_host, &allowed) {
+    match enforce_security(
+        request.method(),
+        request.headers(),
+        &bind_host,
+        &allowed,
+        false,
+    ) {
         Ok(()) => next.run(request).await,
         Err(err) => err.into_response(),
     }
@@ -384,7 +401,14 @@ pub async fn gateway_guard(
 /// allowlist config, so only loopback names, the bind host itself, and IP
 /// literals (when wildcard-bound) are accepted.
 pub async fn node_guard(State(bind_host): State<String>, request: Request, next: Next) -> Response {
-    match enforce_security(request.method(), request.headers(), &bind_host, &[]) {
+    let allow_binary = *request.method() == Method::POST && request.uri().path() == "/models/stage";
+    match enforce_security(
+        request.method(),
+        request.headers(),
+        &bind_host,
+        &[],
+        allow_binary,
+    ) {
         Ok(()) => next.run(request).await,
         Err(err) => err.into_response(),
     }

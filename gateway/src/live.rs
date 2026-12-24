@@ -50,6 +50,8 @@ pub struct StartMeta<'a> {
     pub round: i64,
     /// Node that owns the slot; empty falls back to "local".
     pub node: &'a str,
+    /// Execution device of the slot ("gpu" or "cpu"); empty falls back to "gpu".
+    pub device: &'a str,
     pub prompt: &'a str,
 }
 
@@ -67,6 +69,8 @@ pub struct LiveSlot {
     pub round: i64,
     /// Node that owns the slot (issue #50); "local" for the coordinator host.
     pub node: String,
+    /// Execution device of the slot ("gpu" or "cpu"; issue #48).
+    pub device: String,
     /// When the tracked request started, as a UTC ISO timestamp.
     pub started_at: String,
     /// Wall-clock start of the tracked request, for elapsed and rate math.
@@ -110,6 +114,11 @@ impl LiveSlot {
             } else {
                 meta.node.to_string()
             },
+            device: if meta.device.is_empty() {
+                "gpu".to_string()
+            } else {
+                meta.device.to_ascii_lowercase()
+            },
             started_at: clock::utc_now_iso(),
             started: Instant::now(),
             elapsed_ms: 0,
@@ -152,6 +161,7 @@ impl LiveSlot {
             "steps_declared": self.steps_declared,
             "round": self.round,
             "node": self.node,
+            "device": self.device,
             "started_at": self.started_at,
             "elapsed_ms": self.elapsed_ms,
             "tokens": self.tokens,

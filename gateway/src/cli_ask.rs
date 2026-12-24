@@ -12,7 +12,9 @@ use crate::clock;
 use crate::config::Config;
 use crate::http_client;
 use crate::runtime::NativeRuntime;
-use crate::selector::Tier;
+use crate::selector::{self, Tier};
+use crate::strategy::{self, PlanRequest};
+use crate::strategy_history;
 use crate::usage::{UsageDb, UsageRecord};
 
 const DEFAULT_MAX_TOKENS: u64 = 8192;
@@ -21,9 +23,9 @@ const TIMEOUT_S: f64 = 1800.0;
 const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print only the answer.
 
   llm-ask MODEL|auto[:TASK] [-s system|@file] [-f file]... [-t max_tokens] [--temp X] [--json]
-          [--task TASK] [--tier small|medium|large] [--allow-swap] [--agent NAME]
-          [--show-thinking] [--tag label] [--down] [--notify-url URL] [--on-done CMD]
-          [--then MODEL \"instruction\"]... \"prompt\"
+          [--task TASK] [--tier small|medium|large] [--allow-swap] [--plan] [--allow-chain]
+          [--agent NAME] [--show-thinking] [--tag label] [--down] [--notify-url URL]
+          [--on-done CMD] [--then MODEL \"instruction\"]... \"prompt\"
   llm-ask chain SPEC.json [options] [\"task input\"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
   llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
@@ -192,6 +194,65 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             .unwrap_or_default(),
         steps[0].prompt
     );
+
+    // Issue #30: when --plan or --allow-chain is passed with an `auto` target,
+    // expand into the selected single-model or multi-step chain strategy.
+    let mut steps = steps;
+    if !is_chain && opts.then_steps.is_empty() && (opts.plan || opts.allow_chain) {
+        if let Some((inline_task, inline_tier)) = selector::parse_auto_target(&opts.target) {
+            let snaps = cli_use::collect_slot_snapshots(&cfg, &rt, gw).await;
+            let history = strategy_history::load_model_perf_from_state_dir(&default_state_dir);
+            let plan_req = PlanRequest {
+                task: opts.task.clone().or(inline_task),
+                prompt: first.clone(),
+                tier: opts.tier.or(inline_tier),
+                min_context: None,
+                allow_swap: opts.allow_swap,
+                allow_chain: opts.allow_chain,
+                require_downloaded: true,
+                subtasks: Vec::new(),
+                history: Some(history),
+                ..PlanRequest::default()
+            };
+            match strategy::select_plan(&cfg, &snaps, &crate::runtime::is_downloaded, &plan_req) {
+                Ok(plan) => {
+                    eprintln!(
+                        "llm-ask: plan -> {} ({} step(s), {})",
+                        plan.strategy.as_str(),
+                        plan.steps.len(),
+                        plan.rationale
+                    );
+                    steps = plan
+                        .steps
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, ps)| {
+                            let step_prompt = if idx == 0 {
+                                steps[0].prompt.clone()
+                            } else {
+                                match ps.role.as_str() {
+                                    "critique" => "Critique the previous draft for bugs, edge cases, and missing requirements.".to_string(),
+                                    "revise" => "Revise the draft to resolve every issue raised in the critique.".to_string(),
+                                    _ => ps.rationale.clone(),
+                                }
+                            };
+                            Step {
+                                model: ps.model,
+                                prompt: step_prompt,
+                                system: None,
+                                max_tokens: None,
+                                temp: None,
+                            }
+                        })
+                        .collect();
+                }
+                Err(e) => {
+                    eprintln!("llm-ask: plan failed: {e}");
+                    return 3;
+                }
+            }
+        }
+    }
 
     let mut outputs: Vec<String> = Vec::new();
     let mut last_reasoning = String::new();

@@ -331,45 +331,15 @@ pub(super) fn build_forward_request(
     builder.body(Full::from(raw.clone())).map_err(|_| ())
 }
 
-/// Resolve the request's model, expanding `auto[:task]` through the selector,
-/// and write the resolved name back into `body_json["model"]`. Returns the
-/// resolved model name; the caller re-serializes the body when it changed.
+/// Resolve the request's model, expanding `auto[:task]` through the strategy
+/// and history-aware selector (issue #30), and write the resolved name back
+/// into `body_json["model"]`.
 pub(crate) fn resolve_model_and_rewrite(
     state: &AppState,
+    headers: &HeaderMap,
     body_json: &mut Value,
 ) -> Result<String, GatewayError> {
-    let mut model = match body_json.get("model").and_then(Value::as_str) {
-        Some(m) if !m.is_empty() => m.to_string(),
-        _ => {
-            return Err(GatewayError::invalid_request(
-                "request body has no \"model\"",
-            ))
-        }
-    };
-    if let Some((task, tier)) = crate::selector::parse_auto_target(&model) {
-        let pick = {
-            let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-            let slots = state.scheduler.slot_snapshots();
-            let req = crate::selector::PickRequest {
-                task,
-                tier,
-                allow_swap: false,
-                require_downloaded: false,
-                memory_budget_gib: None,
-            };
-            crate::selector::select_model(&cfg, &slots, &|_| true, &req)
-        };
-        match pick {
-            Ok(picked) => {
-                model = picked.model;
-                if let Some(obj) = body_json.as_object_mut() {
-                    obj.insert("model".to_string(), Value::String(model.clone()));
-                }
-            }
-            Err(msg) => return Err(GatewayError::unknown_model(msg)),
-        }
-    }
-    Ok(model)
+    crate::strategy::resolve_auto_model_for_request(state, headers, body_json)
 }
 
 /// Apply the configured secret guard to a parsed request body. Ok(count) is
@@ -705,6 +675,7 @@ pub(crate) fn start_live_tracking(
         .and_then(|t| state.task_holds.rounds_for(&t.id, &dispatch.slot_name))
         .unwrap_or(0);
     let node = state.scheduler.slot_node(&dispatch.slot_name);
+    let device = state.scheduler.slot_device(&dispatch.slot_name);
     state.live.start_request(
         &dispatch.slot_name,
         crate::live::StartMeta {
@@ -714,6 +685,7 @@ pub(crate) fn start_live_tracking(
             steps_declared,
             round,
             node: &node,
+            device: &device,
             prompt: prompt_text,
         },
     )

@@ -81,7 +81,7 @@ pub async fn proxy(
         .get("model")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let model = match resolve_model_and_rewrite(&state, &mut body_json) {
+    let model = match resolve_model_and_rewrite(&state, &headers, &mut body_json) {
         Ok(model) => model,
         Err(err) => return err.into_response(),
     };

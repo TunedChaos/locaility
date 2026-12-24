@@ -48,20 +48,83 @@ const K: [u32; 64] = [
 
 const SHA256_BLOCK: usize = 64;
 
-/// SHA-256 digest of `data` (FIPS 180-4).
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % SHA256_BLOCK != 56 {
-        msg.push(0);
+const SHA256_INIT: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+/// Incremental streaming SHA-256 (FIPS 180-4) with O(1) memory overhead.
+pub struct Sha256Hasher {
+    state: [u32; 8],
+    buf: [u8; SHA256_BLOCK],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks(SHA256_BLOCK) {
+}
+
+impl Sha256Hasher {
+    pub fn new() -> Self {
+        Self {
+            state: SHA256_INIT,
+            buf: [0u8; SHA256_BLOCK],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (SHA256_BLOCK - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == SHA256_BLOCK {
+                let block = self.buf;
+                Self::compress(&mut self.state, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= SHA256_BLOCK {
+            Self::compress(&mut self.state, &data[..SHA256_BLOCK]);
+            data = &data[SHA256_BLOCK..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    pub fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..SHA256_BLOCK].fill(0);
+            let block = self.buf;
+            Self::compress(&mut self.state, &block);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.state, &block);
+        let mut out = [0u8; 32];
+        for i in 0..8 {
+            out[4 * i..4 * i + 4].copy_from_slice(&self.state[i].to_be_bytes());
+        }
+        out
+    }
+
+    pub fn finalize_hex(self) -> String {
+        hex_encode(&self.finalize())
+    }
+
+    fn compress(h: &mut [u32; 8], chunk: &[u8]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -79,7 +142,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -109,11 +172,13 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         h[6] = h[6].wrapping_add(g);
         h[7] = h[7].wrapping_add(hh);
     }
-    let mut out = [0u8; 32];
-    for i in 0..8 {
-        out[4 * i..4 * i + 4].copy_from_slice(&h[i].to_be_bytes());
-    }
-    out
+}
+
+/// SHA-256 digest of `data` (FIPS 180-4).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(data);
+    hasher.finalize()
 }
 
 /// Lowercase hex encoding.
@@ -159,14 +224,14 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     sha256(&outer_input)
 }
 
-/// The canonical request string that gets signed:
-/// "METHOD\npath?query\ntimestamp\nnonce\nsha256_hex(body)".
-pub fn canonical_request(
+/// The canonical request string that gets signed when the body SHA-256 hex
+/// digest is already known (supports streaming binary transfers without buffering).
+pub fn canonical_request_with_hash(
     method: &str,
     path_and_query: &str,
     timestamp: &str,
     nonce: &str,
-    body: &[u8],
+    body_sha256_hex: &str,
 ) -> String {
     format!(
         "{}\n{}\n{}\n{}\n{}",
@@ -174,8 +239,21 @@ pub fn canonical_request(
         path_and_query,
         timestamp,
         nonce,
-        sha256_hex(body)
+        body_sha256_hex
     )
+}
+
+/// The canonical request string that gets signed:
+/// "METHOD\npath?query\ntimestamp\nnonce\nsha256_hex(body)".
+#[cfg(test)]
+pub fn canonical_request(
+    method: &str,
+    path_and_query: &str,
+    timestamp: &str,
+    nonce: &str,
+    body: &[u8],
+) -> String {
+    canonical_request_with_hash(method, path_and_query, timestamp, nonce, &sha256_hex(body))
 }
 
 /// Extract "path?query" (fragment stripped) from an absolute URL for
@@ -231,19 +309,19 @@ pub fn generate_nonce() -> String {
     hex_encode(&bytes)
 }
 
-/// Build the three signature headers for an outgoing coordinator request,
-/// signed with `key` (the first non-empty signing key). Never logs the key or
-/// the signature value.
-pub fn signed_request_headers(
+/// Build the three signature headers for an outgoing coordinator request
+/// given a precomputed lowercase hex SHA-256 body digest.
+pub fn signed_request_headers_with_hash(
     method: &str,
     url: &str,
-    body: &[u8],
+    body_sha256_hex: &str,
     key: &str,
 ) -> Vec<(String, String)> {
     let timestamp = now_unix_s().to_string();
     let nonce = generate_nonce();
     let path_and_query = url_path_and_query(url);
-    let canonical = canonical_request(method, &path_and_query, &timestamp, &nonce, body);
+    let canonical =
+        canonical_request_with_hash(method, &path_and_query, &timestamp, &nonce, body_sha256_hex);
     let sig = hex_encode(&hmac_sha256(key.as_bytes(), canonical.as_bytes()));
     vec![
         (HEADER_TIMESTAMP.to_string(), timestamp),
@@ -253,6 +331,47 @@ pub fn signed_request_headers(
             format!("{SIGNATURE_PREFIX}{sig}"),
         ),
     ]
+}
+
+/// Build the three signature headers for an outgoing coordinator request,
+/// signed with `key` (the first non-empty signing key). Never logs the key or
+/// the signature value.
+pub fn signed_request_headers(
+    method: &str,
+    url: &str,
+    body: &[u8],
+    key: &str,
+) -> Vec<(String, String)> {
+    signed_request_headers_with_hash(method, url, &sha256_hex(body), key)
+}
+
+/// Full header set for a coordinator request using a precomputed body SHA-256.
+pub fn coordinator_headers_with_hash(
+    token_env: &str,
+    signing_key_env: Option<&str>,
+    method: &str,
+    url: &str,
+    body_sha256_hex: &str,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let tokens = parse_tokens(&std::env::var(token_env).unwrap_or_default());
+    if let Some(first) = tokens.first() {
+        out.push(("Authorization".to_string(), format!("Bearer {first}")));
+    }
+    let key_env = signing_key_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(token_env);
+    let keys = parse_tokens(&std::env::var(key_env).unwrap_or_default());
+    if let Some(first) = keys.first() {
+        out.extend(signed_request_headers_with_hash(
+            method,
+            url,
+            body_sha256_hex,
+            first,
+        ));
+    }
+    out
 }
 
 /// Full header set for a coordinator request to a node: the bearer header
@@ -266,20 +385,7 @@ pub fn coordinator_headers(
     url: &str,
     body: &[u8],
 ) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let tokens = parse_tokens(&std::env::var(token_env).unwrap_or_default());
-    if let Some(first) = tokens.first() {
-        out.push(("Authorization".to_string(), format!("Bearer {first}")));
-    }
-    let key_env = signing_key_env
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(token_env);
-    let keys = parse_tokens(&std::env::var(key_env).unwrap_or_default());
-    if let Some(first) = keys.first() {
-        out.extend(signed_request_headers(method, url, body, first));
-    }
-    out
+    coordinator_headers_with_hash(token_env, signing_key_env, method, url, &sha256_hex(body))
 }
 
 // Replay protection.
@@ -333,16 +439,13 @@ pub fn has_any_signature_header(headers: &HeaderMap) -> bool {
         || headers.contains_key(HEADER_SIGNATURE)
 }
 
-/// Verify an incoming coordinator request signature. `keys` holds the parsed
-/// comma-separated signing keys (rotation: any key may have signed). Checks,
-/// in order: all three headers present, nonce bounds, timestamp skew, HMAC
-/// match against ANY key (constant time, no short-circuit), then records the
-/// nonce in `cache`. Error strings never contain keys or signature values.
+/// Verify an incoming coordinator request signature using a precomputed body
+/// SHA-256 hex digest (used for streaming binary endpoints like `/models/stage`).
 #[allow(clippy::too_many_arguments)]
-pub fn verify_request_signature(
+pub fn verify_request_signature_with_hash(
     method: &str,
     path_and_query: &str,
-    body: &[u8],
+    body_sha256_hex: &str,
     headers: &HeaderMap,
     keys: &[String],
     max_skew_s: i64,
@@ -363,7 +466,8 @@ pub fn verify_request_signature(
     let Some(hex_part) = signature.strip_prefix(SIGNATURE_PREFIX) else {
         return Err("invalid signature");
     };
-    let canonical = canonical_request(method, path_and_query, timestamp, nonce, body);
+    let canonical =
+        canonical_request_with_hash(method, path_and_query, timestamp, nonce, body_sha256_hex);
     let mut ok = false;
     for key in keys {
         let want = hex_encode(&hmac_sha256(key.as_bytes(), canonical.as_bytes()));
@@ -373,6 +477,34 @@ pub fn verify_request_signature(
         return Err("invalid signature");
     }
     cache.check_and_record(nonce, ts, now, max_skew_s)
+}
+
+/// Verify an incoming coordinator request signature. `keys` holds the parsed
+/// comma-separated signing keys (rotation: any key may have signed). Checks,
+/// in order: all three headers present, nonce bounds, timestamp skew, HMAC
+/// match against ANY key (constant time, no short-circuit), then records the
+/// nonce in `cache`. Error strings never contain keys or signature values.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_request_signature(
+    method: &str,
+    path_and_query: &str,
+    body: &[u8],
+    headers: &HeaderMap,
+    keys: &[String],
+    max_skew_s: i64,
+    now: i64,
+    cache: &mut ReplayCache,
+) -> Result<(), &'static str> {
+    verify_request_signature_with_hash(
+        method,
+        path_and_query,
+        &sha256_hex(body),
+        headers,
+        keys,
+        max_skew_s,
+        now,
+        cache,
+    )
 }
 
 // Node URL transport validation (issue #5).
