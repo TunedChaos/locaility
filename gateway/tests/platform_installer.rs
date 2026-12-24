@@ -97,11 +97,21 @@ fn sanitize_backup_prefix(path: &Path) -> String {
             _ => path.to_path_buf(),
         }
     });
-    let sanitized: String = abs
-        .to_string_lossy()
+    let raw = abs.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\"))
+        .unwrap_or(&raw);
+    let sanitized: String = stripped
         .chars()
-        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
         .filter(|&c| c != ':')
+        .map(|c| {
+            if matches!(c, '/' | '\\' | '?' | '*' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     sanitized.trim_start_matches('_').to_string()
 }
