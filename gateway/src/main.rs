@@ -6,6 +6,7 @@
 
 mod admin;
 mod admin_node_models;
+mod admin_queue;
 mod app_guard;
 #[cfg(test)]
 mod app_guard_tests;
@@ -77,6 +78,7 @@ mod node_view;
 mod planner;
 mod protocols;
 mod proxy;
+mod queue_store;
 mod reaper;
 mod release_notes;
 mod reserve_gate;
@@ -227,6 +229,14 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/resources", get(admin::resources))
         .route("/admin/live", get(admin::live))
         .route("/admin/queue", get(admin::queue))
+        .route(
+            "/admin/queue/{request_id}/cancel",
+            post(admin_queue::queue_cancel),
+        )
+        .route(
+            "/admin/queue/{request_id}/dismiss",
+            post(admin_queue::queue_dismiss),
+        )
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
         .route("/admin/monitor", get(monitor::handle))
@@ -491,6 +501,27 @@ async fn run_gateway(args_vec: Vec<String>) {
         Ok(_) => {}
         Err(e) => eprintln!("locaility-gateway: task hold restore failed: {e}"),
     }
+    let queue_store_cfg = match queue_store::QueueStoreConfig::from_file(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let queue_store = match queue_store::QueueStore::open(&queue_store_cfg, &state_dir) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let recovered_interrupted = queue_store.list_interrupted().len();
+    if recovered_interrupted > 0 {
+        eprintln!(
+            "locaility-gateway: recovered {recovered_interrupted} interrupted prompt(s) from {}",
+            queue_store.backend_name()
+        );
+    }
     let app_state = state::AppState::new(
         cfg.clone(),
         scheduler.clone(),
@@ -498,7 +529,8 @@ async fn run_gateway(args_vec: Vec<String>) {
         usage,
         task_holds.clone(),
         Some(config_path),
-    );
+    )
+    .with_queue_store(queue_store);
     // Wire the scheduler emission points to the event bus (issue #34). Tests
     // never attach, so unit-test emissions stay no-ops.
     scheduler.attach_events(app_state.events.clone());

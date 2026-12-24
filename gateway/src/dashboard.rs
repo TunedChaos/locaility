@@ -19,6 +19,7 @@ const HTML_TEMPLATE: &str = include_str!("dashboard_assets/index.html");
 const STYLE_CSS: &str = include_str!("dashboard_assets/style.css");
 const CARDS_JS: &str = include_str!("dashboard_assets/cards.js");
 const LIVE_WS_JS: &str = include_str!("dashboard_assets/live_ws.js");
+const LIVE_UPCOMING_JS: &str = include_str!("dashboard_assets/live_upcoming.js");
 const CHARTS_JS: &str = include_str!("dashboard_assets/charts.js");
 const LAYOUT_JS: &str = include_str!("dashboard_assets/layout.js");
 
@@ -26,11 +27,18 @@ fn rendered_page() -> &'static str {
     static PAGE: OnceLock<String> = OnceLock::new();
     PAGE.get_or_init(|| {
         let mut script = String::with_capacity(
-            CARDS_JS.len() + LIVE_WS_JS.len() + CHARTS_JS.len() + LAYOUT_JS.len() + 8,
+            CARDS_JS.len()
+                + LIVE_WS_JS.len()
+                + LIVE_UPCOMING_JS.len()
+                + CHARTS_JS.len()
+                + LAYOUT_JS.len()
+                + 10,
         );
         script.push_str(CARDS_JS);
         script.push('\n');
         script.push_str(LIVE_WS_JS);
+        script.push('\n');
+        script.push_str(LIVE_UPCOMING_JS);
         script.push('\n');
         script.push_str(CHARTS_JS);
         script.push('\n');

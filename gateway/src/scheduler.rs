@@ -54,10 +54,10 @@ pub(crate) use dispatch::{
     allowed_by_pin, attribute_holds_to_nodes, evictable, node_label, pick_slot, ready_slot,
     slot_by_name,
 };
-use dispatch::{begin_load, try_dispatch, try_place, StartLoad};
+use dispatch::{begin_load, cancel_queued_locked, try_dispatch, try_place, StartLoad};
 use types::slot_from_cfg;
-pub use types::Dispatch;
-pub(crate) use types::{epoch_now, placeable, Inner, Slot, SlotState, State, Ticket};
+pub(crate) use types::{epoch_now, placeable, Inner, QueuedCancel, Slot, SlotState, State, Ticket};
+pub use types::{CancelResult, Dispatch};
 
 pub struct Scheduler {
     pub(crate) inner: Arc<Inner>,
@@ -82,11 +82,21 @@ pub struct TicketGuard {
     inner: Arc<Inner>,
     model: String,
     ticket_id: u64,
+    request_id: Option<String>,
 }
 
 impl Drop for TicketGuard {
     fn drop(&mut self) {
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref req_id) = self.request_id {
+            if st
+                .queued_cancels
+                .get(req_id)
+                .is_some_and(|c| c.ticket_id == self.ticket_id)
+            {
+                st.queued_cancels.remove(req_id);
+            }
+        }
         if let Some(queue) = st.queues.get_mut(&self.model) {
             let before = queue.len();
             queue.retain(|ticket| ticket.id != self.ticket_id);
@@ -118,6 +128,8 @@ impl Scheduler {
                 down_nodes: HashSet::new(),
                 disabled_nodes: HashSet::new(),
                 node_routing: BTreeMap::new(),
+                queued_cancels: HashMap::new(),
+                running_requests: HashSet::new(),
             };
             // Mirror the node routing metadata (issue #1) so weighted
             // dispatch, tag pins, and replica policies see the configured
@@ -157,19 +169,41 @@ impl Scheduler {
         model: &str,
         task: Option<&str>,
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
-        self.acquire_inner(model, task, &[]).await
+        self.acquire_inner(model, task, &[], None).await
     }
 
-    /// Like [`Scheduler::acquire`] but the named slots are skipped while
-    /// placing (failover retry: the failed slot of a dead node stays out
-    /// of the way while a healthy sibling is looked for).
+    /// Like [`Scheduler::acquire`] but the named slots are skipped while placing.
+    #[cfg(test)]
     pub(crate) async fn acquire_excluding(
         &self,
         model: &str,
         task: Option<&str>,
         exclude: &[String],
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
-        self.acquire_inner(model, task, exclude).await
+        self.acquire_inner(model, task, exclude, None).await
+    }
+
+    /// Like [`Scheduler::acquire`] but registers `request_id` for atomic
+    /// queued-prompt cancellation (issue #46).
+    pub(crate) async fn acquire_excluding_with_request(
+        &self,
+        model: &str,
+        task: Option<&str>,
+        exclude: &[String],
+        request_id: Option<&str>,
+    ) -> Result<(Dispatch, TicketGuard), GatewayError> {
+        self.acquire_inner(model, task, exclude, request_id).await
+    }
+
+    /// Cancel a queued request by `request_id` before dispatch (issue #46).
+    pub fn cancel_queued(&self, request_id: &str, reason: &str) -> CancelResult {
+        cancel_queued_locked(&self.inner, request_id, reason)
+    }
+
+    /// Remove a finished request id from the active-running set (issue #46).
+    pub fn clear_running(&self, request_id: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.running_requests.remove(request_id);
     }
 
     async fn acquire_inner(
@@ -177,6 +211,7 @@ impl Scheduler {
         model: &str,
         task: Option<&str>,
         exclude: &[String],
+        request_id: Option<&str>,
     ) -> Result<(Dispatch, TicketGuard), GatewayError> {
         let (timeout, max_queue) = {
             let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
@@ -254,6 +289,8 @@ impl Scheduler {
         };
         let ticket_id = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
         let arrival = Instant::now();
+        let req_id_owned = request_id.map(str::to_string);
+        let mut cancel_rx: Option<tokio::sync::oneshot::Receiver<String>> = None;
         let deadline = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let queue = st.queues.entry(model.to_string()).or_default();
@@ -269,7 +306,20 @@ impl Scheduler {
                 id: ticket_id,
                 arrival,
                 error: None,
+                request_id: req_id_owned.clone(),
             });
+            if let Some(ref rid) = req_id_owned {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                st.queued_cancels.insert(
+                    rid.clone(),
+                    QueuedCancel {
+                        model: model.to_string(),
+                        ticket_id,
+                        tx: Some(tx),
+                    },
+                );
+                cancel_rx = Some(rx);
+            }
             // Issue #34: a new waiter joins the FIFO.
             crate::events_sched::emit_enqueued(&self.inner, &st, model);
             tokio::time::Instant::now() + std::time::Duration::from_secs_f64(timeout)
@@ -280,10 +330,16 @@ impl Scheduler {
             inner: Arc::clone(&self.inner),
             model: model.to_string(),
             ticket_id,
+            request_id: req_id_owned,
         };
         self.inner.notify.notify_waiters();
 
         loop {
+            if let Some(rx) = cancel_rx.as_mut() {
+                if let Ok(reason) = rx.try_recv() {
+                    return Err(GatewayError::prompt_cancelled(reason));
+                }
+            }
             // One pass over the shared state under the lock, then wait
             // outside it.
             enum Outcome {
@@ -295,6 +351,11 @@ impl Scheduler {
                 let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(queue) = st.queues.get(model) else {
+                    if let Some(rx) = cancel_rx.as_mut() {
+                        if let Ok(reason) = rx.try_recv() {
+                            return Err(GatewayError::prompt_cancelled(reason));
+                        }
+                    }
                     // Only possible if an admin sweep removed the queue.
                     return Err(GatewayError::backend_error(format!(
                         "model '{}' is no longer available",
@@ -302,6 +363,11 @@ impl Scheduler {
                     )));
                 };
                 let Some(pos) = queue.iter().position(|t| t.id == ticket_id) else {
+                    if let Some(rx) = cancel_rx.as_mut() {
+                        if let Ok(reason) = rx.try_recv() {
+                            return Err(GatewayError::prompt_cancelled(reason));
+                        }
+                    }
                     return Err(GatewayError::backend_error(format!(
                         "model '{}' is no longer available",
                         model
@@ -366,9 +432,22 @@ impl Scheduler {
                         )));
                     }
                     let remaining = deadline.saturating_duration_since(now);
-                    tokio::select! {
-                        _ = self.inner.notify.notified() => {}
-                        _ = tokio::time::sleep(remaining.min(POLL_INTERVAL)) => {}
+                    if let Some(rx) = cancel_rx.as_mut() {
+                        tokio::select! {
+                            res = rx => {
+                                if let Ok(reason) = res {
+                                    return Err(GatewayError::prompt_cancelled(reason));
+                                }
+                                cancel_rx = None;
+                            }
+                            _ = self.inner.notify.notified() => {}
+                            _ = tokio::time::sleep(remaining.min(POLL_INTERVAL)) => {}
+                        }
+                    } else {
+                        tokio::select! {
+                            _ = self.inner.notify.notified() => {}
+                            _ = tokio::time::sleep(remaining.min(POLL_INTERVAL)) => {}
+                        }
                     }
                 }
             }

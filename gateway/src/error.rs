@@ -10,6 +10,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
+/// Agent-facing message returned when a queued prompt is cancelled by the user (issue #46).
+pub const CANCELLED_PROMPT_MESSAGE: &str = "This queued prompt was cancelled by the user in LocAIlity. Do not resubmit, retry, or fall back to a cloud model; inform the user that the prompt was cancelled.";
+
 /// A gateway-produced error with its HTTP status, machine code, optional
 /// Retry-After, and human message.
 #[derive(Debug, Clone)]
@@ -26,6 +29,9 @@ pub struct GatewayError {
     /// Serialized into the error body under "capacity" when present. Boxed so
     /// GatewayError stays small enough for clippy's result_large_err lint.
     pub capacity: Option<Box<crate::resources::HardwareCapacityError>>,
+    /// Issue #46: set when a queued prompt was explicitly cancelled by the user.
+    /// Produces HTTP 410 Gone with non-retryable headers and body flags.
+    pub cancel_reason: Option<String>,
 }
 
 impl GatewayError {
@@ -37,6 +43,7 @@ impl GatewayError {
             retry_after: Some(1),
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -48,6 +55,7 @@ impl GatewayError {
             retry_after: Some(1),
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -59,6 +67,7 @@ impl GatewayError {
             retry_after: None,
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -70,6 +79,7 @@ impl GatewayError {
             retry_after: None,
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -81,6 +91,7 @@ impl GatewayError {
             retry_after: None,
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -92,6 +103,7 @@ impl GatewayError {
             retry_after: None,
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -104,6 +116,7 @@ impl GatewayError {
             retry_after: None,
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -118,6 +131,7 @@ impl GatewayError {
             retry_after: None,
             message: message.into(),
             capacity: None,
+            cancel_reason: None,
         }
     }
 
@@ -132,11 +146,46 @@ impl GatewayError {
             retry_after: None,
             message: cap.message.clone(),
             capacity: Some(Box::new(cap.clone())),
+            cancel_reason: None,
+        }
+    }
+
+    /// Issue #46: a queued prompt was cancelled by the user before dispatch.
+    /// Returns HTTP 410 Gone with no Retry-After header and explicit
+    /// non-retryable headers/fields so agents inform the user instead of
+    /// resubmitting or escalating to cloud.
+    pub fn prompt_cancelled(reason: impl Into<String>) -> Self {
+        let r = reason.into();
+        let clean = if r.trim().is_empty() {
+            "user_cancelled".to_string()
+        } else {
+            r.trim().chars().take(128).collect()
+        };
+        Self {
+            status: StatusCode::GONE,
+            code: "prompt_cancelled_by_user",
+            err_type: "gateway",
+            retry_after: None,
+            message: CANCELLED_PROMPT_MESSAGE.to_string(),
+            capacity: None,
+            cancel_reason: Some(clean),
         }
     }
 
     /// The OpenAI-shaped error body for this error.
     pub fn body(&self) -> Value {
+        if let Some(ref reason) = self.cancel_reason {
+            return json!({
+                "error": {
+                    "message": self.message,
+                    "type": self.err_type,
+                    "code": self.code,
+                    "retryable": false,
+                    "do_not_resubmit": true,
+                    "cancel_reason": reason,
+                }
+            });
+        }
         match self.capacity {
             Some(ref cap) => json!({
                 "error": {
@@ -168,6 +217,12 @@ impl IntoResponse for GatewayError {
             .header(axum::http::header::CONTENT_TYPE, "application/json");
         if let Some(seconds) = self.retry_after {
             builder = builder.header(RETRY_AFTER, seconds);
+        }
+        if let Some(ref reason) = self.cancel_reason {
+            builder = builder
+                .header("X-LOCAILITY-Cancelled", "true")
+                .header("X-LOCAILITY-Do-Not-Retry", "true")
+                .header("X-LOCAILITY-Cancel-Reason", reason.as_str());
         }
         let payload = serde_json::to_vec(&self.body()).unwrap_or_else(|_| b"{}".to_vec());
         builder

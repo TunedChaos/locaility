@@ -47,7 +47,8 @@ The Live card has one column per running slot: a trimmed prompt preview with an 
 - Ownership: each slot carries a `node` field, reading `local` when absent, shown as a badge per column.
 - Filtering: with more than one feed, a tab bar appears with All plus one tab per node (local first, then alphabetical) with feed counts. All groups columns into per-node sections; a single node shows a flat grid.
 - Jump links: `.node-live-jump` on the host strip and each worker row selects that node, expands the Live card and scrolls to it. `.live-expand` opens the full prompt.
-- Content stays in a bounded in-memory buffer per slot and is never written to the database or logs.
+- Content stays in a bounded in-memory buffer per slot and is never written to the usage database or logs.
+- Upcoming queued prompts and cancel: below the active columns, an auto-collapsing **Upcoming** panel shows waiting prompts ordered by queue position (backed by private `0600` SQLite WAL `queue.db`, optional Valkey, or memory-only via `queue_store.persist_queued_prompts: false`, after `secret_guard`), pinned by `request_id` across queue shifts, with inline-confirmed **Cancel queued prompt** (`POST /admin/queue/{request_id}/cancel`; returns `409` once running) and a crash-recovered **Interrupted** list with **Copy prompt** and **Dismiss** (`POST /admin/queue/{request_id}/dismiss`).
 - Polling fallback reads `GET /admin/live`, which enforces admin auth before the live-content rules.
 
 ## Usage monitor and forensics

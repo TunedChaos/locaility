@@ -309,13 +309,28 @@ pub fn spawn_webhook_dispatcher(
 /// node URLs). Failures are logged, never retried (the bus is the source of
 /// truth for replay). The task-outcome wiring that calls this lands in Pass
 /// A2, so it is unused until then.
-#[allow(dead_code)]
 pub async fn dispatch_one_shot_callback(url: &str, event: &GatewayEvent) -> bool {
     if let Err(e) = node_transport::validate_node_transport_url(url, false) {
         eprintln!("locaility: callback not dispatched: {e}");
         return false;
     }
-    let body = event_bytes(event);
+    let body = if event.event_type == crate::events::TASK_CANCELLED {
+        let mut val = serde_json::to_value(event).unwrap_or_default();
+        if let Some(obj) = val.as_object_mut() {
+            let reason = event
+                .detail
+                .get("cancel_reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("user_cancelled")
+                .to_string();
+            obj.insert("status".into(), serde_json::json!("cancelled"));
+            obj.insert("do_not_resubmit".into(), serde_json::json!(true));
+            obj.insert("cancel_reason".into(), serde_json::json!(reason));
+        }
+        serde_json::to_vec(&val).unwrap_or_else(|_| event_bytes(event))
+    } else {
+        event_bytes(event)
+    };
     match http_client::http_json_bytes("POST", url, &[], body, 5.0).await {
         Ok((status, _)) => (200..300).contains(&status),
         Err(e) => {

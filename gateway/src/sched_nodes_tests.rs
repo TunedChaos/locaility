@@ -63,6 +63,8 @@ fn state(slots: Vec<Slot>) -> State {
         down_nodes: HashSet::new(),
         disabled_nodes: HashSet::new(),
         node_routing: BTreeMap::new(),
+        queued_cancels: HashMap::new(),
+        running_requests: HashSet::new(),
     }
 }
 

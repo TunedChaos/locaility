@@ -65,6 +65,8 @@ pub struct AppState {
     /// Outbound webhook registry (issue #34): static webhooks from the
     /// config plus runtime additions via POST /admin/webhooks.
     pub webhooks: Arc<crate::events_io::WebhookRegistry>,
+    /// Crash-durable queued and in-flight prompt store (issue #45).
+    pub queue_store: Arc<crate::queue_store::QueueStore>,
 }
 
 impl AppState {
@@ -106,6 +108,12 @@ impl AppState {
             discovered_nodes: Arc::new(Mutex::new(BTreeSet::new())),
             events: Arc::new(crate::events::EventBus::new()),
             webhooks: Arc::new(crate::events_io::WebhookRegistry::new(static_webhooks)),
+            queue_store: Arc::new(crate::queue_store::QueueStore::in_memory()),
         }
+    }
+
+    pub fn with_queue_store(mut self, queue_store: Arc<crate::queue_store::QueueStore>) -> Self {
+        self.queue_store = queue_store;
+        self
     }
 }

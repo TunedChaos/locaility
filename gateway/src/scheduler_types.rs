@@ -153,6 +153,23 @@ pub(crate) struct Ticket {
     pub(crate) id: u64,
     pub(crate) arrival: Instant,
     pub(crate) error: Option<GatewayError>,
+    /// Issue #46: unique request id for atomic cancel-vs-dispatch lookup.
+    pub(crate) request_id: Option<String>,
+}
+
+/// Registered cancellation handle for a queued request (issue #46).
+pub(crate) struct QueuedCancel {
+    pub(crate) model: String,
+    pub(crate) ticket_id: u64,
+    pub(crate) tx: Option<tokio::sync::oneshot::Sender<String>>,
+}
+
+/// Result of attempting to cancel a request by `request_id` (issue #46).
+#[derive(Debug, PartialEq, Eq)]
+pub enum CancelResult {
+    Cancelled { model: String },
+    AlreadyRunning,
+    NotFound,
 }
 
 /// A slot is usable by `task` when it is unclaimed or already claimed by
@@ -191,6 +208,12 @@ pub(crate) struct State {
     /// Refreshed at construction and by sync_node_meta after reload or
     /// discovery.
     pub(crate) node_routing: BTreeMap<String, crate::sched_nodes::NodeRouting>,
+    /// Issue #46: queued requests eligible for user cancellation (removed
+    /// atomically under this mutex when dispatched or dropped).
+    pub(crate) queued_cancels: HashMap<String, QueuedCancel>,
+    /// Issue #46: requests currently running on a backend; cancel attempts
+    /// against these must return 409 Conflict (prompt_already_running).
+    pub(crate) running_requests: HashSet<String>,
 }
 
 pub(crate) struct Inner {

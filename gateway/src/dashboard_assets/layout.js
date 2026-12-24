@@ -656,5 +656,6 @@ initLayout();
 initCollapse();
 initDiscover();
 initLiveNodeBar();
+if (typeof initLiveUpcoming === "function") initLiveUpcoming();
 refresh();
 connect();

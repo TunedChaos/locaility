@@ -31,6 +31,7 @@ This machine uses the {level} level:
 - Text passes: `llm-ask MODEL [-f file]... "prompt"`. Code passes: a local coding harness pointed at the gateway (`llm-use status` prints URL). Tiny edits (<= ~20 lines, one file): one `llm-ask` or direct edit.
 - Cloud reviews `locaility review-packet` plus targeted hunks and edits the local output instead of rewriting from scratch (unless the level is local-only).
 - Queue and wait for local (`llm-use wait` or the gateway queue; never sleep or poll loops); never bypass local because a slot is busy.
+- Respect user queue cancellations: if a queued request returns HTTP `410` (`prompt_cancelled_by_user`, `X-LOCAILITY-Do-Not-Retry: true`, `llm-ask` exit code `6`, or `task.cancelled`), never retry, resubmit, or escalate that prompt to cloud; inform the user immediately and ask how they want to proceed.
 
 ## Heavy jobs and lifecycle
 

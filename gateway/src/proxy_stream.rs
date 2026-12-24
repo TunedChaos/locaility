@@ -46,6 +46,8 @@ pub(crate) struct StreamFinalizer {
     pub(crate) record: UsageRecord,
     started: Instant,
     finalized: bool,
+    /// RAII cleanup handle for the crash-durable queue store (issue #45).
+    queue_guard: Option<crate::queue_store::QueueGuard>,
 }
 
 /// RAII cancellation guard covering the window between `acquire_dispatch`
@@ -64,6 +66,8 @@ pub(crate) struct InFlightGuard {
     record: UsageRecord,
     started: Instant,
     armed: bool,
+    request_id: Option<String>,
+    queue_guard: Option<crate::queue_store::QueueGuard>,
 }
 
 impl InFlightGuard {
@@ -83,7 +87,21 @@ impl InFlightGuard {
             record,
             started,
             armed: true,
+            request_id: None,
+            queue_guard: None,
         }
+    }
+
+    pub(crate) fn with_queue(
+        mut self,
+        request_id: String,
+        queue_guard: crate::queue_store::QueueGuard,
+    ) -> Self {
+        let node = self.scheduler.slot_node(&self.slot_name);
+        queue_guard.mark_running(&self.slot_name, &node);
+        self.request_id = Some(request_id);
+        self.queue_guard = Some(queue_guard);
+        self
     }
 
     pub(crate) fn set_live_req_id(&mut self, id: Option<u64>) {
@@ -96,15 +114,43 @@ impl InFlightGuard {
         self.live_req_id = None;
         self.started = started;
         self.armed = true;
+        if let Some(ref qg) = self.queue_guard {
+            let node = self.scheduler.slot_node(slot_name);
+            qg.mark_running(slot_name, &node);
+        }
     }
 
     pub(crate) fn disarm(&mut self) {
         self.armed = false;
     }
+
+    /// Transfer queue-store and running-request ownership to `StreamFinalizer`.
+    pub(crate) fn handoff_to_stream(&mut self) -> Option<crate::queue_store::QueueGuard> {
+        self.armed = false;
+        self.request_id = None;
+        self.queue_guard.take()
+    }
+
+    /// Clear running-request and queue-store bookkeeping on non-stream finish.
+    pub(crate) fn finish_queue_tracking(&mut self) {
+        self.armed = false;
+        if let Some(rid) = self.request_id.take() {
+            self.scheduler.clear_running(&rid);
+        }
+        if let Some(mut qg) = self.queue_guard.take() {
+            qg.finish();
+        }
+    }
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
+        if let Some(rid) = self.request_id.take() {
+            self.scheduler.clear_running(&rid);
+        }
+        if let Some(mut qg) = self.queue_guard.take() {
+            qg.finish();
+        }
         if !self.armed {
             return;
         }
@@ -150,6 +196,7 @@ impl StreamFinalizer {
             record,
             started,
             finalized: false,
+            queue_guard: None,
         }
     }
 
@@ -163,6 +210,15 @@ impl StreamFinalizer {
     ) -> Self {
         self.request_id = request_id;
         self.callback_url = callback_url;
+        self
+    }
+
+    /// Attach the queue-store guard transferred from `InFlightGuard` (issue #45).
+    pub(crate) fn with_queue_guard(
+        mut self,
+        queue_guard: Option<crate::queue_store::QueueGuard>,
+    ) -> Self {
+        self.queue_guard = queue_guard;
         self
     }
 
@@ -192,6 +248,10 @@ impl StreamFinalizer {
         } else {
             self.live
                 .finish_request_if(&self.slot_name, self.live_req_id, None);
+        }
+        self.scheduler.clear_running(&self.request_id);
+        if let Some(mut qg) = self.queue_guard.take() {
+            qg.finish();
         }
         self.scheduler.release(&self.slot_name);
         // Task hold (issue #16 / #55): on normal completion count one round and

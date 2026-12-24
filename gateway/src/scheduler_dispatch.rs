@@ -258,10 +258,19 @@ pub(super) fn try_dispatch(
         }
     }
     *st.model_in_flight.entry(model.to_string()).or_insert(0) += 1;
-    if let Some(queue) = st.queues.get_mut(model) {
+    let dispatched_req_id = st.queues.get_mut(model).and_then(|queue| {
         if queue.front().is_some_and(|ticket| ticket.id == ticket_id) {
-            queue.pop_front();
+            queue.pop_front().and_then(|t| t.request_id)
+        } else {
+            None
         }
+    });
+    // Issue #46: atomically transition queued -> running under the same lock
+    // so a concurrent cancel either removes the ticket before dispatch or sees
+    // AlreadyRunning (409 Conflict).
+    if let Some(req_id) = dispatched_req_id {
+        st.queued_cancels.remove(&req_id);
+        st.running_requests.insert(req_id);
     }
     let slot = &st.slots[idx];
     Some(Dispatch {
@@ -378,4 +387,41 @@ pub(super) fn begin_load(inner: &Arc<Inner>, start: StartLoad, model: &str) {
         start.previous,
         start.slot_name,
     ));
+}
+
+/// Cancel a queued ticket atomically under the scheduler mutex (issue #46).
+pub(super) fn cancel_queued_locked(
+    inner: &Arc<Inner>,
+    request_id: &str,
+    reason: &str,
+) -> super::CancelResult {
+    let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.running_requests.contains(request_id) {
+        return super::CancelResult::AlreadyRunning;
+    }
+    let Some(mut entry) = st.queued_cancels.remove(request_id) else {
+        return super::CancelResult::NotFound;
+    };
+    if let Some(queue) = st.queues.get_mut(&entry.model) {
+        let before = queue.len();
+        queue.retain(|t| t.id != entry.ticket_id);
+        if queue.is_empty() {
+            st.queues.remove(&entry.model);
+            if before > 0 {
+                crate::events_sched::emit_queue_drained(inner, &st, &entry.model);
+            }
+        }
+    }
+    let clean = if reason.trim().is_empty() {
+        "user_cancelled".to_string()
+    } else {
+        reason.trim().to_string()
+    };
+    if let Some(tx) = entry.tx.take() {
+        let _ = tx.send(clean);
+    }
+    let model = entry.model;
+    drop(st);
+    inner.notify.notify_waiters();
+    super::CancelResult::Cancelled { model }
 }

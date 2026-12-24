@@ -91,6 +91,29 @@ pub const SCHEMA_OPTIONS: &[SchemaOption] = &[
         default_value: "false",
         introduced_in: "0.8.1",
     },
+    SchemaOption {
+        id: "persist_queued_prompts",
+        path: "queue_store.persist_queued_prompts",
+        label: "Persist queued prompts",
+        description: "Store queued prompts in a private 0600 SQLite WAL queue.db \
+                      (or Valkey) so the dashboard Upcoming panel survives restarts \
+                      and surfaces crash-recovered interrupted prompts.",
+        kind: "bool",
+        choices: &["true", "false"],
+        default_value: "true",
+        introduced_in: "0.8.2",
+    },
+    SchemaOption {
+        id: "queue_store_backend",
+        path: "queue_store.backend",
+        label: "Queue store backend",
+        description: "Storage backend for queued prompts: local SQLite WAL (default), \
+                      an optional external Valkey server, or memory-only.",
+        kind: "enum",
+        choices: &["sqlite", "valkey", "memory"],
+        default_value: "sqlite",
+        introduced_in: "0.8.2",
+    },
 ];
 
 /// File that remembers which options the user has already been shown.

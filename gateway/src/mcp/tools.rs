@@ -138,7 +138,7 @@ pub(super) fn definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "for": {"type": "array", "items": {"type": "string"}, "description": "Event types to wait for (e.g. task.completed, task.failed). Empty waits for the gateway default (slot open/idle, queue drained)."},
+                    "for": {"type": "array", "items": {"type": "string"}, "description": "Event types to wait for (e.g. task.completed, task.failed, task.cancelled). Empty waits for the gateway default (slot open/idle, queue drained)."},
                     "types": {"type": "string", "description": "Comma-separated event types; alternative to `for`."},
                     "model": {"type": "string", "description": "Only match events for this model."},
                     "slot": {"type": "string", "description": "Only match events for this slot."},
@@ -626,7 +626,20 @@ async fn call_wait(args: &Value, state_dir: &Path) -> Value {
     let url = format!("{}/events/wait?{}", gateway_url(&cfg), query.join("&"));
     // Wait past the server-side timeout so its JSON reply always arrives.
     match http_client::get_json(&url, &admin_headers(&cfg), timeout + 10.0).await {
-        Ok((code, body)) if (200..300).contains(&code) => tool_ok(body.to_string()),
+        Ok((code, mut body)) if (200..300).contains(&code) => {
+            if body.pointer("/event/type").and_then(Value::as_str)
+                == Some(crate::events::TASK_CANCELLED)
+            {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("do_not_resubmit".to_string(), json!(true));
+                    obj.insert(
+                        "notice".to_string(),
+                        json!(crate::error::CANCELLED_PROMPT_MESSAGE),
+                    );
+                }
+            }
+            tool_ok(body.to_string())
+        }
         Ok((code, _)) => tool_err(format!("gateway wait returned HTTP {code}")),
         Err(e) => tool_err(format!("wait failed: {e}")),
     }

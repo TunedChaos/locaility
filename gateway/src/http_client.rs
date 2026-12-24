@@ -35,6 +35,20 @@ pub async fn http_json_bytes(
     payload: Vec<u8>,
     timeout_s: f64,
 ) -> Result<(u16, Value), String> {
+    let (status, parsed, _) =
+        http_json_bytes_with_headers(method, url, headers, payload, timeout_s).await?;
+    Ok((status, parsed))
+}
+
+/// Like `http_json_bytes`, also returning the HTTP response headers (used to
+/// inspect `X-LOCAILITY-Cancelled` / `X-LOCAILITY-Do-Not-Retry`, issue #46).
+pub async fn http_json_bytes_with_headers(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    payload: Vec<u8>,
+    timeout_s: f64,
+) -> Result<(u16, Value, axum::http::HeaderMap), String> {
     let parsed_method = Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("invalid method {method}: {e}"))?;
     let payload = Bytes::from(payload);
@@ -58,6 +72,7 @@ pub async fn http_json_bytes(
         .map_err(|e| format!("request to {url} failed: {e}"))?;
 
     let status = resp.status().as_u16();
+    let resp_headers = resp.headers().clone();
     let raw = tokio::time::timeout(dur, resp.into_body().collect())
         .await
         .map_err(|_| format!("reading body from {url} timed out"))?
@@ -71,7 +86,7 @@ pub async fn http_json_bytes(
         serde_json::from_str(&text)
             .map_err(|e| format!("invalid JSON from {url} (HTTP {status}): {e}"))?
     };
-    Ok((status, parsed))
+    Ok((status, parsed, resp_headers))
 }
 
 pub async fn get_json(
@@ -89,6 +104,52 @@ pub async fn post_json(
     timeout_s: f64,
 ) -> Result<(u16, Value), String> {
     http_json("POST", url, headers, Some(body), timeout_s).await
+}
+
+pub async fn post_json_with_headers(
+    url: &str,
+    headers: &[(&str, String)],
+    body: &Value,
+    timeout_s: f64,
+) -> Result<(u16, Value, axum::http::HeaderMap), String> {
+    let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+    http_json_bytes_with_headers("POST", url, headers, payload, timeout_s).await
+}
+
+/// Detect whether a gateway response represents a user-cancelled queued prompt
+/// (issue #46). Returns `Some(cancel_reason)` when non-retryable cancellation
+/// is signaled via status 410, `X-LOCAILITY-Cancelled`, or JSON error fields.
+pub fn cancelled_prompt_reason(
+    status: u16,
+    headers: &axum::http::HeaderMap,
+    body: &Value,
+) -> Option<String> {
+    let hdr_cancelled = headers
+        .get("x-locaility-cancelled")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.eq_ignore_ascii_case("true"));
+    let body_cancelled = body.pointer("/error/code").and_then(Value::as_str)
+        == Some("prompt_cancelled_by_user")
+        || body
+            .pointer("/error/do_not_resubmit")
+            .and_then(Value::as_bool)
+            == Some(true);
+    if !(status == 410 || hdr_cancelled || body_cancelled) {
+        return None;
+    }
+    let reason = headers
+        .get("x-locaility-cancel-reason")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            body.pointer("/error/cancel_reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("user_cancelled");
+    Some(reason.to_string())
 }
 
 /// POST JSON to a webhook URL (returns HTTP status code; response body need not be JSON).

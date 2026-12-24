@@ -109,12 +109,38 @@ pub(super) fn extract_callback_url(headers: &HeaderMap) -> Option<String> {
     Some(url.to_string())
 }
 
+/// Extract and validate `X-LOCAILITY-Callback-Url` against
+/// `gateway.webhook_allowed_hosts` (issues #34, #53). Rejections log only the
+/// host name and return None.
+pub(crate) fn extract_callback_url_validated(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let url = extract_callback_url(headers)?;
+    let allowed = state
+        .config
+        .read()
+        .map(|c| c.gateway.webhook_allowed_hosts.clone())
+        .unwrap_or_default();
+    if crate::http_security::validate_webhook_target_url(&url, false, &allowed).is_ok() {
+        Some(url)
+    } else {
+        match crate::http_security::url_host(&url) {
+            Some(host) => eprintln!(
+                "locaility: callback to host '{host}' not allowed; add it to gateway.webhook_allowed_hosts"
+            ),
+            None => eprintln!("locaility: ignoring malformed callback URL header"),
+        }
+        None
+    }
+}
+
 /// Process-wide request id counter: unique per gateway process together with
 /// the millisecond timestamp prefix. No external crate needed (issue #34).
 static REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A unique request id for one proxied request: `req-<ms>-<counter>`.
-pub(super) fn new_request_id() -> String {
+pub(crate) fn new_request_id() -> String {
     let seq = REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -124,7 +150,7 @@ pub(super) fn new_request_id() -> String {
 }
 
 /// (free_slots, queued) scheduler counts for event attachment (issue #34).
-pub(super) fn scheduler_counts(scheduler: &crate::scheduler::Scheduler) -> (usize, usize) {
+pub(crate) fn scheduler_counts(scheduler: &crate::scheduler::Scheduler) -> (usize, usize) {
     let free = scheduler
         .snapshot_slots()
         .iter()
@@ -149,7 +175,7 @@ pub(super) fn spawn_callback(url: String, event: events::GatewayEvent) {
 /// when it finished ok, task.failed otherwise, then fire the one-shot
 /// callback when the request carried X-LOCAILITY-Callback-Url. The event
 /// carries the token counts and latency for the coordinator's wait/notify.
-pub(super) fn emit_task_outcome(
+pub(crate) fn emit_task_outcome(
     events: &std::sync::Arc<crate::events::EventBus>,
     scheduler: &crate::scheduler::Scheduler,
     record: &UsageRecord,
@@ -184,6 +210,70 @@ pub(super) fn emit_task_outcome(
     if let Some(url) = callback_url {
         spawn_callback(url.to_string(), event);
     }
+}
+
+/// Emit `task.cancelled` when a queued prompt is cancelled by the user
+/// (issue #46), firing the one-shot callback when present.
+pub(crate) fn emit_task_cancelled(
+    state: &AppState,
+    record: &UsageRecord,
+    request_id: &str,
+    callback_url: Option<&str>,
+    reason: &str,
+) {
+    let (free, queued) = scheduler_counts(&state.scheduler);
+    let event = state.events.emit_fields(
+        events::TASK_CANCELLED,
+        EventFields::new()
+            .model(record.model.clone())
+            .task(record.task_id.clone())
+            .request(Some(request_id))
+            .counts(free, queued),
+        json!({
+            "status": "cancelled",
+            "outcome": "cancelled",
+            "do_not_resubmit": true,
+            "cancel_reason": reason,
+        }),
+    );
+    if let Some(url) = callback_url {
+        spawn_callback(url.to_string(), event);
+    }
+}
+
+/// Record a sanitized, model-resolved prompt into `QueueStore` before
+/// acquiring a scheduler slot (issue #45).
+pub(crate) fn enqueue_queued_prompt(
+    state: &AppState,
+    request_id: &str,
+    model: &str,
+    endpoint: &str,
+    record: &UsageRecord,
+    task_req: Option<&crate::task_holds::TaskRequest>,
+    body_json: &Value,
+) -> crate::queue_store::QueueGuard {
+    let serialized = serde_json::to_string(body_json).unwrap_or_default();
+    let (latest, full) = crate::live::prompt_parts(&serialized);
+    let preview = latest.trim().to_string();
+    let (step, steps_declared) = match task_req {
+        Some(t) => (t.step, t.steps_declared),
+        None => (None, None),
+    };
+    let rec = crate::queue_store::QueuedPromptRecord::new(
+        request_id.to_string(),
+        model.to_string(),
+        endpoint.to_string(),
+        record
+            .agent
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string()),
+        record.task_id.clone(),
+        step,
+        steps_declared,
+        preview,
+        full,
+    );
+    state.queue_store.enqueue_guarded(rec)
 }
 
 /// JSON truthiness, matching Python's `bool(body.get("stream"))`.
@@ -336,18 +426,18 @@ pub(crate) fn init_usage_record(
     }
 }
 
-/// Acquire a slot for `model` (spec 5.2). On failure the record is finalized
-/// and appended to the usage log and the error response is returned, so every
-/// caller (proxy and protocol adapters) behaves identically. On success the
-/// record gains its slot and queue_ms and the inference clock starts. When the
-/// request carries a task (issue #16), a blocked task is mirrored into the
-/// persistent task queue, the queue ticket is cleared on dispatch or error, and
-/// the persistent hold is bound to the dispatched slot.
-pub(crate) async fn acquire_dispatch(
+/// Acquire a slot for `model` with request-id cancellation tracking (issues
+/// #45, #46). Optional `cancel_fmt` lets native protocol adapters format
+/// `410 Gone` cancellation responses in their wire shape.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_dispatch_for_request(
     state: &AppState,
     model: &str,
     record: &mut UsageRecord,
     task: Option<&crate::task_holds::TaskRequest>,
+    request_id: &str,
+    callback_url: Option<&str>,
+    cancel_fmt: Option<fn(&GatewayError) -> Response>,
 ) -> Result<
     (
         crate::scheduler::Dispatch,
@@ -356,12 +446,21 @@ pub(crate) async fn acquire_dispatch(
     ),
     Response,
 > {
-    acquire_dispatch_inner(state, model, record, task, &[]).await
+    acquire_dispatch_inner(
+        state,
+        model,
+        record,
+        task,
+        &[],
+        Some(request_id),
+        callback_url,
+        cancel_fmt,
+    )
+    .await
 }
 
-/// Like [`acquire_dispatch`] but the named slots are skipped while placing
-/// (issue #2 failover retry): the failed slot of a dead node stays out of
-/// the way while a healthy sibling is looked for.
+/// Like [`acquire_dispatch_for_request`] but the named slots are skipped while
+/// placing (issue #2 failover retry).
 pub(crate) async fn acquire_dispatch_excluding(
     state: &AppState,
     model: &str,
@@ -376,15 +475,19 @@ pub(crate) async fn acquire_dispatch_excluding(
     ),
     Response,
 > {
-    acquire_dispatch_inner(state, model, record, task, exclude).await
+    acquire_dispatch_inner(state, model, record, task, exclude, None, None, None).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn acquire_dispatch_inner(
     state: &AppState,
     model: &str,
     record: &mut UsageRecord,
     task: Option<&crate::task_holds::TaskRequest>,
     exclude: &[String],
+    request_id: Option<&str>,
+    callback_url: Option<&str>,
+    cancel_fmt: Option<fn(&GatewayError) -> Response>,
 ) -> Result<
     (
         crate::scheduler::Dispatch,
@@ -407,13 +510,27 @@ async fn acquire_dispatch_inner(
     }
     let (dispatch, guard) = match state
         .scheduler
-        .acquire_excluding(model, task_id, exclude)
+        .acquire_excluding_with_request(model, task_id, exclude, request_id)
         .await
     {
         Ok(pair) => pair,
         Err(err) => {
             if let Some(tid) = task_id {
                 let _ = state.task_holds.dequeue(tid).await;
+            }
+            if let Some(reason) = err.cancel_reason.clone() {
+                record.status = Some(err.status.as_u16() as i64);
+                record.outcome = Some("cancelled".to_string());
+                record.latency_ms = Some(acquire_started.elapsed().as_millis() as i64);
+                state.usage.append(record.clone()).await;
+                if let Some(rid) = request_id {
+                    emit_task_cancelled(state, record, rid, callback_url, &reason);
+                }
+                let resp = match cancel_fmt {
+                    Some(fmt) => fmt(&err),
+                    None => err.into_response(),
+                };
+                return Err(resp);
             }
             record.status = Some(err.status.as_u16() as i64);
             record.outcome = Some(err.code.to_string());

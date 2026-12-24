@@ -47,6 +47,7 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
             buffered: translate_response,
             streaming: Box::new(ResponsesTranslator::new(&requested_model)),
             error_response: responses_error_response,
+            cancel_response: None,
         },
     )
     .await

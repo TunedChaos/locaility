@@ -103,9 +103,13 @@ Rules alone are advisory. LocAIlity ships a deterministic, sub-millisecond Rust 
 - `locaility hook post-tool-use`: track per-session local-pass usage and active model state in `<state-dir>/hook-state.json`.
 - `locaility hook stop`: probe `/admin/slots` and `/admin/queue` and remind the agent to run `llm-use down` when idle loaded models remain with an empty queue.
 
-Enforcement is backed by observability. Gateway telemetry at `/dashboard`
-plus `llm-ask usage --days N` show whether the local versus non-local ratio
-is actually moving. If it is not, adjust the rules or the hooks.
+- Enforcement is backed by observability. Gateway telemetry at `/dashboard`
+  (including the Upcoming queued prompts panel and inline non-retryable cancel)
+  plus `llm-ask usage --days N` show whether the local versus non-local ratio
+  is actually moving. If it is not, adjust the rules or the hooks.
+- When a user cancels a queued prompt (`410 prompt_cancelled_by_user`,
+  `X-LOCAILITY-Do-Not-Retry: true`, `llm-ask` exit code `6`, or `task.cancelled`),
+  the canonical rules instruct agents never to retry, resubmit, or escalate to cloud.
 
 ## See also
 
