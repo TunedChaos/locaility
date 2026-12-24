@@ -1,4 +1,4 @@
-One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles [gateway/](https://github.com/flyingmongoose/locaility/tree/main/gateway) with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). The [bin/](https://github.com/flyingmongoose/locaility/tree/main/bin) entries in a checkout are thin POSIX wrappers. Run any command with `--help` for its authoritative flag list.
+One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles [gateway/](https://github.com/TunedChaos/locaility/tree/main/gateway) with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). The [bin/](https://github.com/TunedChaos/locaility/tree/main/bin) entries in a checkout are thin POSIX wrappers. Run any command with `--help` for its authoritative flag list.
 
 ## The seven entry points
 
@@ -6,7 +6,7 @@ One standalone Rust binary, seven command names. Install a signed prebuilt relea
 |---|---|
 | `locaility-gateway` | The gateway: one endpoint for all agents, plus the MCP host via `locaility-gateway mcp`. |
 | `locaility` | Installer and kit CLI: detect, plan, install, config, rule files, `doctor`, `bench`. |
-| `locaility-node` | Worker node agent for networked GPU pooling. See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md). |
+| `locaility-node` | Worker node agent for networked GPU pooling. See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md). |
 | `locaility-mcp` | The same MCP server as `locaility-gateway mcp`. |
 | `llm-use` | Load, unload, queue, hold, and watch models inside the slot budget. |
 | `llm-ask` | Local text passes that print only the answer. |
@@ -45,7 +45,7 @@ locaility energy             # power draw, generation, and surplus hints (status
 locaility release-notes      # generate release changelog markdown
 ```
 
-`--resources` takes the presets `dedicated`, `shared` (default), or `light`; `--iteration-level` takes `1`, `2`, `3` or `single`, `iterate`, `local-only`. `--max-rounds` and `--max-send-backs` apply to install, update, and rules install. Details: [[Agent Platforms and Rules|Agent-Platforms-and-Rules]] and [docs/rules-guide.md](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md).
+`--resources` takes the presets `dedicated`, `shared` (default), or `light`; `--iteration-level` takes `1`, `2`, `3` or `single`, `iterate`, `local-only`. `--max-rounds` and `--max-send-backs` apply to install, update, and rules install. Details: [[Agent Platforms and Rules|Agent-Platforms-and-Rules]] and [docs/rules-guide.md](https://github.com/TunedChaos/locaility/blob/main/docs/rules-guide.md).
 
 ## llm-use
 
@@ -69,7 +69,7 @@ llm-use gateway start            # gateway only
 llm-use gateway stop             # gateway only
 ```
 
-`llm-use wait` exits with code `124` on timeout. Task identity is carried with the `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, and `X-LOCAILITY-Task-Step` headers. See [[Events and Automation|Events-and-Automation]] and [docs/events.md](https://github.com/flyingmongoose/locaility/blob/main/docs/events.md).
+`llm-use wait` exits with code `124` on timeout. Task identity is carried with the `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, and `X-LOCAILITY-Task-Step` headers. See [[Events and Automation|Events-and-Automation]] and [docs/events.md](https://github.com/TunedChaos/locaility/blob/main/docs/events.md).
 
 ## llm-ask
 
@@ -102,7 +102,7 @@ llm-find pending       # queued downloads
 llm-find run-pending   # run the queue
 ```
 
-Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/flyingmongoose/locaility/blob/main/docs/model-finder.md).
+Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md).
 
 ## The 14 MCP tools
 
@@ -153,4 +153,4 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 
 Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Session` (explicit KV-prefix affinity key), `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Route` (`single-slot`, `weighted`, `adaptive`, `affinity`, or `pool-overflow`), optional `X-LOCAILITY-Pool` and `X-LOCAILITY-Resolved-Model`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. `llm-use list`, `llm-use status`, and `llm-use top` also display configured virtual pools, slot EWMA `tok/s` and predicted wait times, and load-balancing counters. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
 
-Full contract, status codes, queue and swap rules, and SQLite schema: [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md), [docs/interface-contract.json](https://github.com/flyingmongoose/locaility/blob/main/docs/interface-contract.json), and [docs/migrations.md](https://github.com/flyingmongoose/locaility/blob/main/docs/migrations.md). Live content, charts, and ROI: [docs/dashboard.md](https://github.com/flyingmongoose/locaility/blob/main/docs/dashboard.md) and [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]]. Node health and failover: [[Multi-Node and Distributed|Multi-Node-and-Distributed]].
+Full contract, status codes, queue and swap rules, and SQLite schema: [docs/gateway-spec.md](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md), [docs/interface-contract.json](https://github.com/TunedChaos/locaility/blob/main/docs/interface-contract.json), and [docs/migrations.md](https://github.com/TunedChaos/locaility/blob/main/docs/migrations.md). Live content, charts, and ROI: [docs/dashboard.md](https://github.com/TunedChaos/locaility/blob/main/docs/dashboard.md) and [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]]. Node health and failover: [[Multi-Node and Distributed|Multi-Node-and-Distributed]].

@@ -1,5 +1,5 @@
 One ruleset, many rule files. LocAIlity keeps the source of truth in
-[`rules/local-first.md`](https://github.com/flyingmongoose/locaility/blob/main/rules/local-first.md)
+[`rules/local-first.md`](https://github.com/TunedChaos/locaility/blob/main/rules/local-first.md)
 and renders a copy into the global rules file that each agent platform
 actually reads. You never hand-maintain those files.
 
@@ -17,7 +17,7 @@ actually reads. You never hand-maintain those files.
 
 ## Supported platforms (22 plus generic AGENTS.md)
 
-Paths come from [`rules/platforms.json`](https://github.com/flyingmongoose/locaility/blob/main/rules/platforms.json).
+Paths come from [`rules/platforms.json`](https://github.com/TunedChaos/locaility/blob/main/rules/platforms.json).
 
 | Platform | Default target | Notes |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Cursor is the only entry with a null target and the `mdc` format. Project
 targets are `md` -> `AGENTS.md` and `cursor` -> `.cursor/rules/local-first.mdc`.
 All 23 platforms (dry-run, backup-first, double-install idempotency, user-content
 preservation, and uninstall) are verified automatically on every CI run; see
-[`docs/platform-install-matrix.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/platform-install-matrix.md).
+[`docs/platform-install-matrix.md`](https://github.com/TunedChaos/locaility/blob/main/docs/platform-install-matrix.md).
 
 ## Rendered variants per iteration level
 
@@ -111,7 +111,7 @@ Rules alone are advisory. LocAIlity ships a deterministic, sub-millisecond Rust 
 
 ## See also
 
-- [`docs/rules-guide.md`](https://github.com/flyingmongoose/locaility/blob/main/docs/rules-guide.md): the full on-demand reference for the send-back loop, routing steps, review packets, task holds, and the stdio MCP server.
+- [`docs/rules-guide.md`](https://github.com/TunedChaos/locaility/blob/main/docs/rules-guide.md): the full on-demand reference for the send-back loop, routing steps, review packets, task holds, and the stdio MCP server.
 - [[CLI and MCP Reference|CLI-and-MCP-Reference]] for every flag and tool name in one place.
 - [[Getting Started|Getting-Started]] for first install and detection.
 - [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]] for proving the ratio moved.

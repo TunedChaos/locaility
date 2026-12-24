@@ -37,7 +37,7 @@ Deleting the state directory starts over. To remove only the agent rules and kee
 ### Slot or VRAM pressure, or OOM during a heavy build
 
 - Wrap compiles, test suites, container builds, and other heavy jobs with `llm-use run --errors-only -- <cmd>` so models unload first, the job runs niced, and only the sliced failure tail prints on error.
-- Check the reserve preset: `locaility update --resources light --yes` (or `shared`, the default, or `dedicated`). See [docs/resources.md](https://github.com/flyingmongoose/locaility/blob/main/docs/resources.md).
+- Check the reserve preset: `locaility update --resources light --yes` (or `shared`, the default, or `dedicated`). See [docs/resources.md](https://github.com/TunedChaos/locaility/blob/main/docs/resources.md).
 - Fine-tune with `reserved_ram`, `reserved_vram`, `reserved_disk`, and `reserved_cpu_threads` in the `resources` section.
 - A load that would break the reserve queues instead of failing. `resources.load_queue_timeout_s` sets the wait; unset falls back to `gateway.queue_timeout_s` (default 600), and `0` fails immediately. `GET /admin/queue` reports `reserve_waiting`.
 - Set `LOCAILITY_SKIP_RESERVE_CHECK` to skip the reserve check entirely.
@@ -64,7 +64,7 @@ Deleting the state directory starts over. To remove only the agent rules and kee
 
 ### Multi-node worker errors
 
-See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/docs/distributed.md).
+See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md).
 
 - `503 node_unavailable`: the model fits only on slots of nodes already marked down. The gateway fails fast instead of queueing behind dead nodes.
 - Node down detection: `gateway.node_health_interval_s` (default 5.0), `gateway.node_health_timeout_s` (default 3.0), `gateway.node_failure_threshold` (default 2). Check `GET /admin/nodes` for per-node state.
@@ -86,11 +86,11 @@ See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/
 
 **Can I verify prebuilt binaries or build from source?** Yes. Every release ships `SHA256SUMS` plus SLSA build-provenance attestations verifiable with `gh attestation verify`, and `--from-source` compiles `gateway/` locally with `cargo build --release --locked` whenever you prefer a local build.
 
-**Can I use several agents at once?** Yes, that is the point. All agents point at one OpenAI-compatible base URL. The gateway keeps loaded models inside the slot budget, queues per model in FIFO order, caps concurrency per slot, swaps only when a slot is idle, and attributes usage via `X-LOCAILITY-Agent`. See [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md).
+**Can I use several agents at once?** Yes, that is the point. All agents point at one OpenAI-compatible base URL. The gateway keeps loaded models inside the slot budget, queues per model in FIFO order, caps concurrency per slot, swaps only when a slot is idle, and attributes usage via `X-LOCAILITY-Agent`. See [docs/gateway-spec.md](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md).
 
 **How do I update?** Run `locaility update --self` on a standalone prebuilt install (downloads the release archive, verifies `SHA256SUMS` fail-closed, atomically swaps the binary, and refreshes rules and links; pass `--version X.Y.Z` to pin a version), or `locaility update` inside a checkout (`--from-source` rebuilds `gateway/`). Rule backups are stored under `<state_dir>/backups/rules/` (5 newest per target); legacy inline `*.locaility-bak-*` backups can be cleaned up with `locaility rules audit --prune-backups --dry-run` followed by `locaility rules audit --prune-backups`. `locaility update-check` runs once per day and never downloads models.
 
-**How do I uninstall?** Remove the rules with `locaility rules remove --all` (it strips only the marked block from each file), then delete the state directory. See the Undo section of [INSTALL.md](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md).
+**How do I uninstall?** Remove the rules with `locaility rules remove --all` (it strips only the marked block from each file), then delete the state directory. See the Undo section of [INSTALL.md](https://github.com/TunedChaos/locaility/blob/main/INSTALL.md).
 
 **Where do I see the money saved?** Open the `/dashboard` page the gateway serves for health, slots, queue, and usage ROI. More in [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]].
 

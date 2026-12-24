@@ -23,7 +23,7 @@
 param(
     [string]$Version = "",
     [string]$BinDir = "",
-    [string]$Repo = "flyingmongoose/locaility",
+    [string]$Repo = "TunedChaos/locaility",
     [switch]$FromSource,
     [switch]$DryRun,
     [switch]$Yes,

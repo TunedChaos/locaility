@@ -1,6 +1,6 @@
 LocAIlity lets you block on a condition instead of asking "done yet?" over and over. You state what you are waiting for (a free slot, a completed task, a drained queue) and the gateway wakes you when it happens, either immediately from its ring buffer or reactively when a new event arrives.
 
-Canonical spec: [docs/events.md](https://github.com/flyingmongoose/locaility/blob/main/docs/events.md)
+Canonical spec: [docs/events.md](https://github.com/TunedChaos/locaility/blob/main/docs/events.md)
 
 ## Why waiting beats polling
 
