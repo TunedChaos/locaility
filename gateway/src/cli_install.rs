@@ -4,14 +4,15 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 #[cfg(windows)]
 use crate::cli_install_win::install_windows_entry;
 use crate::cli_kit::{
     load_config_json, load_platforms, render_rules_for, saved_rules_choice, select_platforms,
-    take_opt_val, write_rules_list,
+    take_opt_val,
 };
+use crate::cli_rules::write_rules_list_with_roles;
 use crate::config::Config;
 use crate::hardware;
 use crate::hardware_caps::{self, FleetDriftReport};
@@ -54,6 +55,8 @@ pub(crate) fn cmd_install_with_info(
     let mut runtime_arg: Option<String> = None;
     let mut context = DEFAULT_CONTEXT;
     let mut platforms = Vec::new();
+    let mut worker_platforms = Vec::new();
+    let mut exclude_platforms = Vec::new();
     let mut no_rules = false;
     let mut no_link = false;
     let mut bin_dir = runtime::expand_home("~/.local/bin");
@@ -119,6 +122,20 @@ pub(crate) fn cmd_install_with_info(
             },
             "--platform" => match take_opt_val(argv, &mut i, inline, k) {
                 Ok(v) => platforms.push(v),
+                Err(e) => {
+                    eprintln!("locaility: {e}");
+                    return 2;
+                }
+            },
+            "--worker-platform" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => worker_platforms.push(v),
+                Err(e) => {
+                    eprintln!("locaility: {e}");
+                    return 2;
+                }
+            },
+            "--exclude-platform" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => exclude_platforms.push(v),
                 Err(e) => {
                     eprintln!("locaility: {e}");
                     return 2;
@@ -378,13 +395,32 @@ pub(crate) fn cmd_install_with_info(
         obj.insert("slots".into(), Value::Array(slots_json));
     }
     obj.entry("models").or_insert_with(|| json!({}));
-    let mut rules_map = Map::new();
+    let mut rules_map = obj
+        .get("rules")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     rules_map.insert("iteration_level".into(), json!(level));
     rules_map.insert("max_rounds".into(), json!(rounds));
     // On update, only carry max_send_backs forward when it was already
     // configured or the user just set it; a fresh install always writes it.
     if !is_update || send_backs_arg.is_some() || saved_has_send_backs {
         rules_map.insert("max_send_backs".into(), json!(send_backs));
+    }
+    if !worker_platforms.is_empty() || !exclude_platforms.is_empty() {
+        let roles_val = rules_map
+            .entry("platform_roles".to_string())
+            .or_insert_with(|| json!({}));
+        if !roles_val.is_object() {
+            *roles_val = json!({});
+        }
+        let roles_map = roles_val.as_object_mut().unwrap();
+        for id in &worker_platforms {
+            roles_map.insert(id.clone(), json!("worker"));
+        }
+        for id in &exclude_platforms {
+            roles_map.insert(id.clone(), json!("skip"));
+        }
     }
     obj.insert("rules".into(), Value::Object(rules_map));
 
@@ -403,6 +439,7 @@ pub(crate) fn cmd_install_with_info(
             chosen.slot_memory_gib
         );
     }
+
     if !dry_run {
         match version::backup_config(state_dir) {
             Ok(Some(b)) => println!("  written  backup: {}", b.display()),
@@ -520,7 +557,15 @@ pub(crate) fn cmd_install_with_info(
             if let Ok(selected) = select_platforms(all_plats, &platforms, false) {
                 if let Ok(text) = render_rules_for(state_dir, level, rounds, final_send_backs) {
                     println!("\n== Rule files");
-                    write_rules_list(&selected, &text, None, dry_run);
+                    write_rules_list_with_roles(
+                        &selected,
+                        &text,
+                        None,
+                        dry_run,
+                        &cfg_val,
+                        &worker_platforms,
+                        &exclude_platforms,
+                    );
                 }
             }
         }

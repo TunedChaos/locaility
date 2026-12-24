@@ -29,7 +29,9 @@
       "format": "md",
       "detect": [
         "~/.codex"
-      ]
+      ],
+      "worker_capable": true,
+      "truncation_bytes": 32768
     },
     {
       "id": "claude",
@@ -38,7 +40,9 @@
       "format": "md",
       "detect": [
         "~/.claude"
-      ]
+      ],
+      "worker_capable": true,
+      "truncation_bytes": 40000
     },
     {
       "id": "gemini",
@@ -47,7 +51,8 @@
       "format": "md",
       "detect": [
         "~/.gemini"
-      ]
+      ],
+      "truncation_bytes": 40000
     },
     {
       "id": "qwen",
@@ -65,7 +70,8 @@
       "format": "md",
       "detect": [
         "~/.config/opencode"
-      ]
+      ],
+      "worker_capable": true
     },
     {
       "id": "kilo",
@@ -75,7 +81,8 @@
       "detect": [
         "~/.config/kilo",
         "~/.kilocode"
-      ]
+      ],
+      "worker_capable": true
     },
     {
       "id": "zed",
@@ -94,7 +101,8 @@
       "format": "md",
       "detect": [
         "~/.config/goose"
-      ]
+      ],
+      "worker_capable": true
     },
     {
       "id": "copilot",
@@ -112,7 +120,8 @@
       "format": "md",
       "detect": [
         "~/.codeium/windsurf"
-      ]
+      ],
+      "truncation_bytes": 12000
     },
     {
       "id": "cline",
@@ -122,7 +131,9 @@
       "detect": [
         "~/Documents/Cline",
         "~/.clinerules"
-      ]
+      ],
+      "auto_load_dir": true,
+      "worker_capable": true
     },
     {
       "id": "roo",
@@ -131,7 +142,9 @@
       "format": "md",
       "detect": [
         "~/.roo"
-      ]
+      ],
+      "auto_load_dir": true,
+      "worker_capable": true
     },
     {
       "id": "continue",
@@ -140,7 +153,8 @@
       "format": "md",
       "detect": [
         "~/.continue"
-      ]
+      ],
+      "auto_load_dir": true
     },
     {
       "id": "kiro",
@@ -149,7 +163,8 @@
       "format": "md",
       "detect": [
         "~/.kiro"
-      ]
+      ],
+      "auto_load_dir": true
     },
     {
       "id": "junie",
@@ -168,7 +183,8 @@
       "format": "md",
       "detect": [
         "~/.factory"
-      ]
+      ],
+      "auto_load_dir": true
     },
     {
       "id": "trae",
@@ -198,6 +214,7 @@
       "detect": [
         "~/.config/crush"
       ],
+      "worker_capable": true,
       "notes": "Verify global rules support for your version."
     },
     {
@@ -208,6 +225,7 @@
       "detect": [
         "~/.aider.conf.yml"
       ],
+      "worker_capable": true,
       "notes": "Aider reads extra files listed under read: in ~/.aider.conf.yml. The installer writes the rules file and prints the line to add; it never edits the YAML."
     },
     {
@@ -218,6 +236,8 @@
       "detect": [
         "~/.cursor"
       ],
+      "auto_load_dir": true,
+      "truncation_bytes": 16000,
       "notes": "Cursor global rules live in app settings, not a file. Use locaility rules install --project DIR --platform cursor to write DIR/.cursor/rules/local-first.mdc, or paste rules/local-first.md into Settings > Rules."
     }
   ]

@@ -16,6 +16,7 @@ mod cli_install;
 pub(crate) mod cli_install_win;
 mod cli_kit;
 mod cli_review;
+mod cli_rules;
 mod cli_run;
 mod cli_top;
 mod cli_usage;
@@ -57,6 +58,7 @@ mod hardware_caps_tests;
 mod hardware_live;
 mod harness;
 mod history;
+mod hooks;
 mod http_client;
 mod http_security;
 mod kit;
@@ -80,6 +82,7 @@ mod release_notes;
 mod reserve_gate;
 mod resources;
 mod rules;
+mod rules_audit;
 mod runtime;
 mod sanitize;
 mod sched_admin;
@@ -322,8 +325,8 @@ fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
     match first_arg {
         Some("kit" | "locaility") => ("kit", true),
         Some(
-            "detect" | "plan" | "rules" | "install" | "update" | "version" | "--version"
-            | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
+            "detect" | "plan" | "rules" | "hook" | "hooks" | "install" | "update" | "version"
+            | "--version" | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
             | "review-packet" | "monitor" | "energy" | "release-notes",
         ) => ("kit", false),
         Some("node") => ("node", true),

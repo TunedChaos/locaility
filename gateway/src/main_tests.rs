@@ -72,6 +72,14 @@ fn dispatches_multicall_argv0_and_subcommands() {
         ("kit", false)
     );
     assert_eq!(
+        dispatch_mode("locaility-gateway", Some("hook")),
+        ("kit", false)
+    );
+    assert_eq!(
+        dispatch_mode("locaility-gateway", Some("hooks")),
+        ("kit", false)
+    );
+    assert_eq!(
         dispatch_mode("locaility-gateway", Some("kit")),
         ("kit", true)
     );

@@ -23,7 +23,9 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility update [options]                     update an existing install, keeping saved choices
   locaility version [--json] | --version         repository and installed versions
   locaility update-check [--json] [--force]      daily update check
-  locaility rules list | check | install | remove
+  locaility rules list | check | audit | install | remove
+  locaility hook <event>                         native agent lifecycle hook handler (stdin -> stdout JSON)
+  locaility hooks install | check | remove       wire native lifecycle hooks into agent platforms
   locaility harness list | select | sync-models | migrate   local agent harness catalog
   locaility service install | remove | status    run the gateway as a service
   locaility doctor [--json]                      deterministic health checks for this install
@@ -41,14 +43,22 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct PlatformEntry {
-    id: String,
-    name: String,
-    target: Option<String>,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) target: Option<String>,
     #[serde(default = "default_fmt")]
-    format: String,
+    pub(crate) format: String,
     #[serde(default)]
-    detect: Vec<String>,
-    notes: Option<String>,
+    pub(crate) detect: Vec<String>,
+    pub(crate) notes: Option<String>,
+    #[serde(default)]
+    pub(crate) auto_load_dir: bool,
+    #[serde(default)]
+    pub(crate) worker_capable: bool,
+    #[serde(default)]
+    pub(crate) truncation_bytes: Option<usize>,
+    #[serde(default)]
+    pub(crate) default_role: Option<String>,
 }
 
 fn default_fmt() -> String {
@@ -104,8 +114,77 @@ pub(crate) fn saved_rules_choice(state_dir: &Path) -> (&'static str, usize, usiz
     (level, rounds, send_backs)
 }
 
-fn is_detected(p: &PlatformEntry) -> bool {
+pub(crate) fn is_detected(p: &PlatformEntry) -> bool {
     p.detect.is_empty() || p.detect.iter().any(|d| runtime::expand_home(d).exists())
+}
+
+/// Resolve a platform's configured rule role (`orchestrator`, `worker`, or `skip`).
+pub(crate) fn platform_role(
+    p: &PlatformEntry,
+    cfg: &Value,
+    cli_workers: &[String],
+    cli_excludes: &[String],
+) -> &'static str {
+    if cli_excludes.iter().any(|id| id == &p.id) {
+        return "skip";
+    }
+    if cli_workers.iter().any(|id| id == &p.id) {
+        return "worker";
+    }
+    if let Some(role) = cfg
+        .pointer(&format!("/rules/platform_roles/{}", p.id))
+        .and_then(Value::as_str)
+    {
+        return match role.trim().to_ascii_lowercase().as_str() {
+            "worker" => "worker",
+            "skip" | "exclude" | "none" => "skip",
+            _ => "orchestrator",
+        };
+    }
+    if cfg
+        .pointer("/rules/exclude_platforms")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|id| id == p.id))
+    {
+        return "skip";
+    }
+    if cfg
+        .pointer("/rules/worker_platforms")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|id| id == p.id))
+    {
+        return "worker";
+    }
+    match p.default_role.as_deref() {
+        Some("worker") => "worker",
+        Some("skip") => "skip",
+        _ => "orchestrator",
+    }
+}
+
+pub(crate) fn rules_text_for_platform<'a>(
+    p: &PlatformEntry,
+    orchestrator_text: &'a str,
+    cfg: &Value,
+    cli_workers: &[String],
+    cli_excludes: &[String],
+) -> Option<(&'static str, &'a str)> {
+    let role = platform_role(p, cfg, cli_workers, cli_excludes);
+    match role {
+        "skip" => None,
+        "worker" => {
+            let mode = cfg
+                .pointer("/rules/worker_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("minimal");
+            if mode.eq_ignore_ascii_case("skip") || mode.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(("worker", rules::WORKER_RULES_TEXT))
+            }
+        }
+        _ => Some(("orchestrator", orchestrator_text)),
+    }
 }
 
 pub(crate) fn select_platforms(
@@ -132,7 +211,7 @@ pub(crate) fn select_platforms(
     Ok(all_plats.into_iter().filter(is_detected).collect())
 }
 
-fn rule_target(p: &PlatformEntry, project: Option<&Path>) -> Option<(PathBuf, String)> {
+pub(crate) fn rule_target(p: &PlatformEntry, project: Option<&Path>) -> Option<(PathBuf, String)> {
     if let Some(proj) = project {
         let (path, fmt) = if p.id == "cursor" {
             (
@@ -163,6 +242,7 @@ pub(crate) fn render_rules_for(
 /// Returns (checked, stale platform ids).
 pub(crate) fn drift_check(state_dir: &Path) -> Result<(usize, Vec<String>), String> {
     let plats = load_platforms(state_dir)?;
+    let cfg = load_config_json(state_dir);
     let (level, rounds, send_backs) = saved_rules_choice(state_dir);
     let text = render_rules_for(state_dir, level, rounds, send_backs)?;
     let mut checked = 0;
@@ -171,8 +251,11 @@ pub(crate) fn drift_check(state_dir: &Path) -> Result<(usize, Vec<String>), Stri
         let Some((target, fmt)) = rule_target(p, None) else {
             continue;
         };
+        let Some((_, expected_text)) = rules_text_for_platform(p, &text, &cfg, &[], &[]) else {
+            continue;
+        };
         checked += 1;
-        let action = rules::write_target(&target, &text, &fmt, true)
+        let action = rules::write_target(&target, expected_text, &fmt, true)
             .map(|res| res.action)
             .unwrap_or_else(|_| "error".to_string());
         if action != "unchanged" {
@@ -301,276 +384,6 @@ fn cmd_plan(argv: &[String]) -> i32 {
     0
 }
 
-fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
-    let Some(action) = argv.first().map(String::as_str) else {
-        eprintln!("locaility rules: expected list | check | install | remove");
-        return 2;
-    };
-    let mut platforms = Vec::new();
-    let mut all = false;
-    let mut project: Option<PathBuf> = None;
-    let mut level_arg: Option<&'static str> = None;
-    let mut rounds_arg: Option<usize> = None;
-    let mut send_backs_arg: Option<usize> = None;
-    let mut as_json = false;
-    let mut dry_run = false;
-
-    let mut i = 1;
-    while i < argv.len() {
-        let (k, inline) = argv[i]
-            .split_once('=')
-            .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
-        match k {
-            "--platform" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => platforms.push(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--project" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => project = Some(PathBuf::from(v)),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--iteration-level" => {
-                let res =
-                    take_opt_val(argv, &mut i, inline, k).and_then(|v| rules::normalize_level(&v));
-                match res {
-                    Ok(l) => level_arg = Some(l),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--max-rounds" => {
-                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
-                    v.parse::<usize>()
-                        .ok()
-                        .filter(|&n| n >= 1)
-                        .ok_or_else(|| format!("--max-rounds must be a positive integer, got {v}"))
-                });
-                match res {
-                    Ok(n) => rounds_arg = Some(n),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--max-send-backs" => {
-                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
-                    v.parse::<usize>()
-                        .map_err(|_| format!("--max-send-backs must be >= 0, got {v}"))
-                });
-                match res {
-                    Ok(n) => send_backs_arg = Some(n),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--all" => all = true,
-            "--json" => as_json = true,
-            "--dry-run" => dry_run = true,
-            other => {
-                eprintln!("locaility rules: unknown option {other}");
-                return 2;
-            }
-        }
-        i += 1;
-    }
-
-    let all_plats = match load_platforms(state_dir) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("locaility: {e}");
-            return 2;
-        }
-    };
-    if action == "list" {
-        for p in &all_plats {
-            println!(
-                "{:<12} {:<9} {:<46} {}",
-                p.id,
-                if is_detected(p) { "detected" } else { "-" },
-                p.target.as_deref().unwrap_or("(project only)"),
-                p.name
-            );
-        }
-        return 0;
-    }
-    let selected = match select_platforms(all_plats, &platforms, all) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("locaility: {e}");
-            return 2;
-        }
-    };
-    let (saved_level, saved_rounds, saved_send_backs) = saved_rules_choice(state_dir);
-    let level = level_arg.unwrap_or(saved_level);
-    let rounds = rounds_arg.unwrap_or(saved_rounds);
-    let send_backs = send_backs_arg.unwrap_or(saved_send_backs);
-    let text = match render_rules_for(state_dir, level, rounds, send_backs) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("locaility: {e}");
-            return 2;
-        }
-    };
-
-    match action {
-        "check" => {
-            let mut entries = Vec::new();
-            let mut stale = Vec::new();
-            for p in &selected {
-                let Some((target, fmt)) = rule_target(p, project.as_deref()) else {
-                    let note = p.notes.as_deref().unwrap_or("no global file");
-                    entries.push(
-                        json!({"id": p.id, "target": Value::Null, "status": "skip", "notes": note}),
-                    );
-                    if !as_json {
-                        println!("  skip    {:<12} {note}", p.id);
-                    }
-                    continue;
-                };
-                let (status, err_msg) = match rules::write_target(&target, &text, &fmt, true) {
-                    Ok(res) => match res.action.as_str() {
-                        "unchanged" => ("ok", None),
-                        "create" => ("missing", None),
-                        "update" => ("stale", None),
-                        _ => ("stale", None),
-                    },
-                    Err(e) => ("error", Some(e)),
-                };
-                let mut entry =
-                    json!({"id": p.id, "target": target.display().to_string(), "status": status});
-                if let Some(e) = &err_msg {
-                    entry["error"] = Value::String(e.clone());
-                }
-                if status != "ok" {
-                    stale.push(entry.clone());
-                }
-                entries.push(entry);
-                if !as_json {
-                    let extra = err_msg.map(|e| format!(" ({e})")).unwrap_or_default();
-                    println!("  {status:<7} {:<12} {}{extra}", p.id, target.display());
-                }
-                if project.is_some() && p.id != "cursor" {
-                    break;
-                }
-            }
-            let ok = stale.is_empty();
-            if as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "ok": ok, "level": level, "max_rounds": rounds, "max_send_backs": send_backs,
-                        "stale": stale, "results": entries
-                    }))
-                    .unwrap_or_default()
-                );
-            } else if ok {
-                let checked = entries.iter().filter(|e| e["status"] != "skip").count();
-                println!(
-                    "all {checked} rule file(s) up to date (level: {level}, max_rounds: {rounds}, max_send_backs: {send_backs})"
-                );
-            } else {
-                println!(
-                    "{} rule file(s) need updating; run: locaility rules install",
-                    stale.len()
-                );
-            }
-            if ok {
-                0
-            } else {
-                1
-            }
-        }
-        "install" => {
-            write_rules_list(&selected, &text, project.as_deref(), dry_run);
-            if dry_run {
-                println!("(dry run: nothing was written)");
-            }
-            0
-        }
-        "remove" => {
-            for p in &selected {
-                let Some((target, _)) = rule_target(p, project.as_deref()) else {
-                    continue;
-                };
-                if !target.exists() {
-                    continue;
-                }
-                match rules::remove_target(&target, dry_run) {
-                    Ok(res) => {
-                        let verb = if dry_run && res.action != "unchanged" {
-                            format!("would {}", res.action)
-                        } else {
-                            res.action
-                        };
-                        println!("  {verb:<9} {:<12} {}", p.id, target.display());
-                    }
-                    Err(e) => eprintln!("  ERROR {:<12} {}: {e}", p.id, target.display()),
-                }
-            }
-            if dry_run {
-                println!("(dry run: nothing was written)");
-            }
-            0
-        }
-        other => {
-            eprintln!("locaility rules: unknown action {other}");
-            2
-        }
-    }
-}
-
-pub(crate) fn write_rules_list(
-    plats: &[PlatformEntry],
-    text: &str,
-    project: Option<&Path>,
-    dry_run: bool,
-) {
-    for p in plats {
-        let Some((target, fmt)) = rule_target(p, project) else {
-            println!(
-                "  skip  {:<12} {}",
-                p.id,
-                p.notes.as_deref().unwrap_or("no global file")
-            );
-            continue;
-        };
-        match rules::write_target(&target, text, &fmt, dry_run) {
-            Ok(res) => {
-                let verb = if dry_run && res.action != "unchanged" {
-                    format!("would {}", res.action)
-                } else {
-                    res.action
-                };
-                let bak = res
-                    .backup
-                    .map(|b| format!("  backup: {b}"))
-                    .unwrap_or_default();
-                println!("  {verb:<9} {:<12} {}{bak}", p.id, res.path);
-                if p.id == "aider" {
-                    if let Some(t) = p.target.as_deref() {
-                        println!("            add to ~/.aider.conf.yml:  read: [{t}]");
-                    }
-                }
-                if project.is_some() && p.id != "cursor" {
-                    break;
-                }
-            }
-            Err(e) => eprintln!("  ERROR {:<12} {}: {e}", p.id, target.display()),
-        }
-    }
-}
-
 pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     if argv.is_empty() || matches!(argv[0].as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
@@ -601,7 +414,9 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         }
         "detect" => cmd_detect(&argv[1..]),
         "plan" => cmd_plan(&argv[1..]),
-        "rules" => cmd_rules(&argv[1..], &state_dir),
+        "rules" => crate::cli_rules::cmd_rules(&argv[1..], &state_dir),
+        "hook" => crate::hooks::cmd_hook(&argv[1..], &state_dir),
+        "hooks" => crate::hooks::cmd_hooks(&argv[1..], &state_dir),
         "harness" => crate::harness::cmd_harness(&argv[1..], &state_dir),
         "install" => crate::cli_install::cmd_install(&argv[1..], &state_dir, false),
         "update" => crate::cli_install::cmd_install(&argv[1..], &state_dir, true),

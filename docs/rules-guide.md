@@ -172,13 +172,82 @@ Replace an installed model for a role only after a challenger wins a benchmark f
 - Keep the failure conversation and failure state intact until a subsequent passing CI run confirms the failure is resolved.
 - Waiting on CI follows the no-polling rule: prefer webhooks or event triggers (push/workflow events, `gh run watch` or equivalent streaming waits); poll only when no event mechanism exists, and then at a sparse interval.
 
-## Hard enforcement via agent lifecycle hooks
+## Hard enforcement via native Rust lifecycle hooks
 
-Rules alone are advisory; agent lifecycle hooks turn them into enforcement. Harnesses that support session hooks can wire the ruleset in at four points:
+Rules alone are advisory; agent lifecycle hooks turn them into enforcement. LocAIlity ships a native Rust hook handler (`locaility hook <event>`) and platform adapter installer (`locaility hooks install | check | remove`) directly inside the standalone `locaility-gateway` binary, with zero Python or external runtime dependencies and sub-millisecond evaluation.
 
-- `SessionStart`: run the daily `locaility update-check` before the first prompt of the day (the check is cheap, never downloads models, and runs at most once per day). If a newer version exists, tell the user and ask before updating; never update without asking.
-- `PreInvocation`: inject routing by running `llm-use pick <task> --json` for the incoming prompt, so the agent sees the right model tier and slot state before it starts, instead of choosing by inertia.
-- `PreToolUse`: block tool calls that violate the rules until a local pass has run, namely starting `llama-server` or model servers directly (only `llm-use` or the gateway may load models), CI polling loops, and large direct edits that should have gone through a local model first.
-- `Stop`: remind the agent to run `llm-use down` before reporting back, so models are unloaded and the router stops when the task is done (unless another queued task needs a model right away).
+### Events and stdin/stdout JSON contract
+
+Every `locaility hook <event>` invocation reads an optional JSON payload on stdin (empty or TTY input defaults to `{}`) and writes one structured JSON object to stdout, exiting `0`. Whenever the gateway is stopped or unreachable, gateway probes fail open with an 800 ms timeout so sessions are never wedged.
+
+- `locaility hook session-start`: runs the daily `locaility update-check` (at most once per day, never downloads models or updates automatically). When a newer version is available, returns `"update_available": true` and an `additionalContext` notice telling the agent to ask the user before updating.
+- `locaility hook pre-invocation`: deterministically classifies the prompt tier (`small`, `medium`, or `large`) and selects the best local model using `selector::select_model` against live `/admin/slots` (falling back to config slots offline) with zero cloud tokens. Injects a one-line routing hint via `additionalContext` plus a structured `pick` object (`model`, `tier`, `node`, `slot`, `busy`, `parallel_ready`, `reason`).
+- `locaility hook pre-tool-use`: enforces hard guardrails and returns `"decision": "allow"` or `"decision": "block"` (`"continue": false`, `"reason"`, `"rule"`):
+  - `direct_server_launch`: blocks starting `llama-server`, `vllm serve`, `sglang.launch_server`, or `mlx_lm.server` directly instead of `llm-use` or the gateway.
+  - `ci_polling_loop`: blocks shell sleep/watch polling loops against `gh run`, `gh pr checks`, or CI checks.
+  - `model_download_approval`: blocks unapproved `llm-find get ... --download` shell commands and MCP `locaility_find_get` calls with `"download": true` unless the user approved the download.
+  - `large_direct_edit`: blocks direct code edits exceeding `hooks.max_direct_edit_lines` (default `25`, overridable via `--max-direct-lines N`) in a session where no prior local pass (`llm-ask`, local coding harness, `locaility_ask`) or `llm-ask skip` has been recorded.
+- `locaility hook post-tool-use`: updates per-session state (`local_pass_ran`, `local_pass_kind`, `active_model`) in `<state-dir>/hook-state.json` (bounded to the 32 most recent sessions) when `llm-ask`, `llm-ask skip`, local coding harnesses, `llm-use load/up/down`, or equivalent MCP tools run.
+- `locaility hook stop`: probes `/admin/slots` and `/admin/queue`; when idle loaded models remain with zero in-flight work and an empty queue, returns `"decision": "remind"` (`"continue": true`) with an `additionalContext` reminder to run `llm-use down`. Fails open (`"gateway_online": false`, `"decision": "allow"`) when the gateway is stopped.
+
+Set `"hooks": { "enabled": false }` in `config.json` to temporarily turn all hook evaluations into no-op `"allow"` responses.
+
+### Installing hook adapters
+
+```sh
+locaility hooks install --platform claude       # Claude Code (~/.claude/settings.json)
+locaility hooks install --platform antigravity  # Antigravity (~/.gemini/antigravity/hooks.json)
+locaility hooks install --platform cursor       # Cursor (~/.cursor/hooks.json)
+locaility hooks install --platform generic --out hooks.json
+locaility hooks check [--all] [--json]          # verify installed hook adapters
+locaility hooks remove --platform claude        # remove only LocAIlity-managed hook entries
+```
+
+All adapters back up existing config files before writing, merge idempotently while preserving unrelated user hooks, and support `--dry-run`.
+
+## Rule-file hygiene audit and worker-harness roles
+
+Long-lived agent instruction files can accumulate stale backups, duplicate local-first sections, or grow past platform truncation budgets. Run the read-only hygiene auditor at any time:
+
+```sh
+locaility rules audit [--json] [--all] [--platform ID] [--project DIR] [--max-lines N] [--max-bytes N]
+```
+
+`locaility rules audit` never modifies files and reports:
+
+- `oversized` / `near_truncation`: rule files approaching or exceeding line/byte limits (including per-platform `truncation_bytes` from `rules/platforms.json`).
+- `duplicate_local_first`: manual or older local-first sections outside the `<!-- BEGIN locaility rules -->` managed block.
+- `backup_clutter`: stale `.bak-*` or `*.bak` files next to rule targets (flagged as warnings when the parent directory is auto-loaded by the agent harness).
+
+`locaility doctor` runs the same hygiene check automatically whenever `config.json` exists.
+
+### Worker-harness role profiles
+
+Harnesses invoked as local workers (for example `opencode`, `aider`, `goose`, or `codex` pointed at the local gateway) should not receive orchestrator-only delegation rules telling them to call `llm-ask` or manage cloud send-backs. Assign per-platform roles via CLI flags or `config.json`:
+
+```sh
+locaility rules install --worker-platform opencode --exclude-platform aider
+locaility install --worker-platform opencode --exclude-platform aider
+```
+
+Or persist them under `rules` in `config.json`:
+
+```json
+{
+  "rules": {
+    "platform_roles": {
+      "opencode": "worker",
+      "aider": "skip"
+    },
+    "worker_mode": "minimal"
+  }
+}
+```
+
+- `orchestrator` (default): writes the full rendered `rules/local-first.md` block.
+- `worker`: writes the compact worker-only rules block (`worker_mode: "minimal"`, default) or skips the platform entirely (`worker_mode: "skip"`).
+- `skip` (or `exclude`): skips rule installation and drift checks for that platform.
+
+`rules.worker_platforms` and `rules.exclude_platforms` string arrays are also accepted alongside `rules.platform_roles`, and `locaility update` preserves saved role profiles.
 
 Enforcement is backed by observability: gateway telemetry plus `llm-ask usage` and the `/dashboard` ROI audits show whether the hooks are working. If the local vs non-local ratio is not moving, the rules or the hooks need adjusting, not more prompts.
