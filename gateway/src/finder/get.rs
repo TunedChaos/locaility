@@ -75,18 +75,49 @@ pub struct GetOutcome {
     pub run_cmd: Option<String>,
     pub harness_msg: Option<String>,
     pub notify_msg: Option<String>,
+    /// Memory/disk/quiet-hours snapshot from evaluation (issue #59).
+    pub est_memory_gib: Option<f64>,
+    pub memory_budget_gib: f64,
+    pub disk_free_gib: f64,
+    pub disk_margin_gib: f64,
+    pub quiet_hours: String,
+    pub inside_quiet: bool,
+    pub large_download_gib: f64,
+    pub download_running: bool,
 }
 
 impl GetOutcome {
     /// The structured JSON result for MCP `locaility_find_get` and `--json` consumers.
     pub fn to_json(&self) -> Value {
+        let size_gib = ((self.size_bytes as f64 / GIB) * 100.0).round() / 100.0;
+        let disk_before = (self.disk_free_gib * 100.0).round() / 100.0;
+        let disk_after = ((self.disk_free_gib - (self.size_bytes as f64 / GIB)).max(0.0) * 100.0)
+            .round()
+            / 100.0;
+        let mem_est = self
+            .est_memory_gib
+            .map(|v| (v * 100.0).round() / 100.0)
+            .unwrap_or(size_gib);
+        let slot_budget = (self.memory_budget_gib * 100.0).round() / 100.0;
         json!({
             "repo": self.repo,
             "capability": self.capability,
             "kind": self.kind,
             "name": self.name,
             "quant": self.quant,
-            "size_gib": ((self.size_bytes as f64 / GIB) * 100.0).round() / 100.0,
+            "size_gib": size_gib,
+            "download_size_gib": size_gib,
+            "download_size_bytes": self.size_bytes,
+            "memory_estimate_gib": mem_est,
+            "slot_budget_gib": slot_budget,
+            "disk_free_before_gib": disk_before,
+            "disk_free_after_gib": disk_after,
+            "disk_margin_gib": (self.disk_margin_gib * 100.0).round() / 100.0,
+            "quiet_hours": self.quiet_hours,
+            "inside_quiet": self.inside_quiet,
+            "large_download_gib": self.large_download_gib,
+            "download_running": self.download_running,
+            "fits": self.blocked.is_empty(),
             "files": self.files,
             "blocked": self.blocked,
             "commands": self.commands,
@@ -305,6 +336,14 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         run_cmd: None,
         harness_msg: None,
         notify_msg: None,
+        est_memory_gib: est.as_ref().map(|e| e.total_gib),
+        memory_budget_gib: budget_gib,
+        disk_free_gib: st.disk_free_gib,
+        disk_margin_gib: st.disk_margin_gib,
+        quiet_hours: st.quiet_hours.clone(),
+        inside_quiet: st.inside_quiet,
+        large_download_gib: st.large_download_gib,
+        download_running: st.download_running,
     };
 
     // --schedule queues the download for the next quiet-hours window when the only blockers

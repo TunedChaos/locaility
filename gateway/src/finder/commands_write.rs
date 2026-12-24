@@ -32,6 +32,8 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
     let mut download = false;
     let mut now = false;
     let mut schedule = false;
+    let mut as_json = false;
+    let mut node_arg: Option<String> = None;
     let mut max_gb: Option<f64> = None;
     let mut includes = Vec::new();
     let mut pip_arg: Option<String> = None;
@@ -71,6 +73,11 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
             "--download" => download = true,
             "--now" => now = true,
             "--schedule" => schedule = true,
+            "--json" => as_json = true,
+            "--node" => {
+                node_arg =
+                    Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?)
+            }
             "--max-gb" => {
                 let s = take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?;
                 max_gb = Some(s.parse().map_err(|_| FindError::new("bad --max-gb", 2))?);
@@ -102,27 +109,55 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         repo.ok_or_else(|| FindError::new("usage: llm-find get <repo> --capability CAP", 2))?;
     let cap = capability.ok_or_else(|| FindError::new("--capability is required", 2))?;
 
-    let out = get::execute_get(
-        &GetRequest {
-            repo,
-            capability: cap,
-            quant: quant_arg,
-            name: name_arg,
-            ctx: ctx_arg,
-            slot: slot_arg,
-            agent: agent_arg,
-            download,
-            now,
-            schedule,
-            max_gb,
-            includes,
-            pip: pip_arg,
-            python: python_arg,
-            run: run_arg,
-        },
-        state_dir,
-    )
-    .await?;
+    let req = GetRequest {
+        repo,
+        capability: cap,
+        quant: quant_arg,
+        name: name_arg,
+        ctx: ctx_arg,
+        slot: slot_arg,
+        agent: agent_arg,
+        download,
+        now,
+        schedule,
+        max_gb,
+        includes,
+        pip: pip_arg,
+        python: python_arg,
+        run: run_arg,
+    };
+
+    if let Some(ref node) = node_arg {
+        let (status, body) = crate::finder::remote::remote_get_json(node, &req, state_dir).await?;
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&body).unwrap_or_default()
+            );
+            let code = if status >= 400 && body.get("error").is_some() {
+                body.get("error")
+                    .and_then(|e| e.get("exit_code"))
+                    .and_then(Value::as_i64)
+                    .map(|c| c as i32)
+                    .unwrap_or(1)
+            } else {
+                body.get("code").and_then(Value::as_i64).unwrap_or(0) as i32
+            };
+            return Ok(code);
+        }
+        return crate::finder::remote::render_remote_get(node, status, &body);
+    }
+
+    let out = get::execute_get(&req, state_dir).await?;
+    if as_json {
+        let mut body = out.to_json();
+        body["code"] = serde_json::json!(out.code);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&body).unwrap_or_default()
+        );
+        return Ok(out.code);
+    }
     render_get_outcome(&out)
 }
 

@@ -9,6 +9,7 @@ pub mod estimate;
 pub mod get;
 pub mod hf;
 pub mod hf_rank;
+pub mod remote;
 pub mod tool_recipe;
 
 use std::path::PathBuf;
@@ -56,9 +57,9 @@ const USAGE: &str = "llm-find: workload-based model finder and downloader.
   llm-find status [--json]                     machine budgets, slots, download state
   llm-find installed [--json]                 configured models and tools, installed or not
   llm-find caps [--json]                      capability catalog and who covers it
-  llm-find need <words...> [--limit N] [--all] [--json] [--gated] [--max-gb X] [--explain]
-  llm-find get <repo> --capability CAP [--quant Q] [--name N] [--ctx N] [--slot S]
-             [--agent A] [--download] [--now] [--schedule] [--max-gb X]
+  llm-find need <words...> [--node N] [--limit N] [--all] [--json] [--gated] [--max-gb X] [--explain]
+  llm-find get <repo> --capability CAP [--node N] [--quant Q] [--name N] [--ctx N] [--slot S]
+             [--agent A] [--download] [--now] [--schedule] [--json] [--max-gb X]
              [--include GLOB] [--pip PKGS] [--python VER] [--run CMD]
   llm-find remove NAME [--yes]                remove an entry llm-find added
   llm-find pending [--json]                   queued downloads
@@ -92,7 +93,7 @@ pub async fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "status" => commands::cmd_status(&argv[1..], &state_dir),
         "installed" => commands::cmd_installed(&argv[1..], &state_dir),
         "caps" => commands::cmd_caps(&argv[1..], &state_dir),
-        "need" => commands::cmd_need(&argv[1..], &state_dir),
+        "need" => commands::cmd_need(&argv[1..], &state_dir).await,
         "get" => commands_write::cmd_get(&argv[1..], &state_dir).await,
         "remove" => commands_write::cmd_remove(&argv[1..], &state_dir).await,
         "pending" => commands_write::cmd_pending(&argv[1..], &state_dir),
