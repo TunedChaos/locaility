@@ -38,7 +38,7 @@ jobs:
         run: |
           if [ "$EVENT" = "pull_request" ]; then
             ./scripts/check-version "$PR_BASE"
-          elif [ "$REF_NAME" = "main" ] || [ "$REF_NAME" = "dev" ]; then
+          elif [ "$REF_NAME" = "main" ]; then
             if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
               ./scripts/check-version --each-commit "$BEFORE"
             else

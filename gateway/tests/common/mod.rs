@@ -7,12 +7,13 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -51,10 +52,25 @@ impl Drop for TempDir {
     }
 }
 
-/// Bind an ephemeral loopback port and drop the listener immediately.
+/// Bind a unique ephemeral loopback port for this test process.
+///
+/// Tracks previously handed-out ports so concurrent tests in the same binary
+/// cannot receive the same port after the probe listener drops (Windows reuses
+/// freshly closed unbound ephemeral ports aggressively).
 pub fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("local addr").port()
+    static ALLOCATED: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
+    let used = ALLOCATED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = used.lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = Vec::new();
+    for _ in 0..256 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        if guard.insert(port) {
+            return port;
+        }
+        held.push(listener);
+    }
+    panic!("could not allocate a unique ephemeral port after 256 attempts");
 }
 
 fn now_ms() -> u64 {
@@ -811,7 +827,7 @@ impl GatewayProc {
             cmd.env(k, v);
         }
         let child = cmd.spawn().expect("spawn locaility-gateway");
-        let proc = Self {
+        let mut proc = Self {
             port,
             base_url: format!("http://127.0.0.1:{port}"),
             state_dir,
@@ -820,7 +836,7 @@ impl GatewayProc {
             log_path,
             _tmp: tmp,
         };
-        wait_port_healthy(proc.port, &proc.log_path).await;
+        wait_port_healthy(proc.port, &mut proc.child, &proc.log_path).await;
         proc
     }
 
@@ -884,7 +900,7 @@ impl NodeProc {
             cmd.env(k, v);
         }
         let child = cmd.spawn().expect("spawn locaility-gateway node");
-        let proc = Self {
+        let mut proc = Self {
             port,
             base_url: format!("http://127.0.0.1:{port}"),
             state_dir,
@@ -892,7 +908,7 @@ impl NodeProc {
             log_path,
             _tmp: tmp,
         };
-        wait_port_healthy(proc.port, &proc.log_path).await;
+        wait_port_healthy(proc.port, &mut proc.child, &proc.log_path).await;
         proc
     }
 }
@@ -904,10 +920,14 @@ impl Drop for NodeProc {
     }
 }
 
-async fn wait_port_healthy(port: u16, log_path: &PathBuf) {
+async fn wait_port_healthy(port: u16, child: &mut Child, log_path: &PathBuf) {
     let start = Instant::now();
     let mut last = String::from("no response");
     while start.elapsed() < Duration::from_secs(10) {
+        if let Ok(Some(status)) = child.try_wait() {
+            let log = fs::read_to_string(log_path).unwrap_or_default();
+            panic!("process for 127.0.0.1:{port} exited early with {status}\nlog:\n{log}");
+        }
         if let Ok(mut s) = TcpStream::connect(format!("127.0.0.1:{port}")).await {
             let req = format!(
                 "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
