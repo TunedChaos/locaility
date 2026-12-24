@@ -12,15 +12,15 @@ The planner offers layouts with headroom: one large model, two medium models, th
 
 ## Profiles
 
-| Profile | Hardware | Runtime | Slots |
-|---|---|---|---|
-| [llamacpp-single](https://github.com/flyingmongoose/locaility/blob/main/profiles/llamacpp-single.md) | one NVIDIA or AMD GPU, 4 GiB or more | llama.cpp (router mode) | 1 per slot |
-| [multi-gpu](https://github.com/flyingmongoose/locaility/blob/main/profiles/multi-gpu.md) | two or more NVIDIA or AMD GPUs | vLLM or SGLang | 8 per slot |
-| [distributed](https://github.com/flyingmongoose/locaility/blob/main/profiles/distributed.md) | networked multi-node / mixed GPUs | coordinator + `locaility-node` | per-slot |
-| [mlx-apple](https://github.com/flyingmongoose/locaility/blob/main/profiles/mlx-apple.md) | Apple Silicon | MLX | 1 per slot |
-| [cpu](https://github.com/flyingmongoose/locaility/blob/main/profiles/cpu.md) | no usable GPU | llama.cpp on CPU | 1 per slot |
+| Profile | Hardware | Runtime | Slots | Verification |
+|---|---|---|---|---|
+| [llamacpp-single](https://github.com/flyingmongoose/locaility/blob/main/profiles/llamacpp-single.md) | one NVIDIA or AMD GPU, 4 GiB or more | llama.cpp (router mode) | 1 per slot | Verified on real hardware |
+| [multi-gpu](https://github.com/flyingmongoose/locaility/blob/main/profiles/multi-gpu.md) | two or more NVIDIA or AMD GPUs | vLLM or SGLang | 8 per slot | Experimental / community-verified ([#8](https://github.com/flyingmongoose/locaility/issues/8)) |
+| [distributed](https://github.com/flyingmongoose/locaility/blob/main/profiles/distributed.md) | networked multi-node / mixed GPUs | coordinator + `locaility-node` | per-slot | Verified on real hardware |
+| [mlx-apple](https://github.com/flyingmongoose/locaility/blob/main/profiles/mlx-apple.md) | Apple Silicon | MLX | 1 per slot | Experimental / community-verified ([#7](https://github.com/flyingmongoose/locaility/issues/7)) |
+| [cpu](https://github.com/flyingmongoose/locaility/blob/main/profiles/cpu.md) | no usable GPU | llama.cpp on CPU | 1 per slot | Verified on real hardware |
 
-The planner also offers opt-in layouts that are not profiles of their own, such as the [hybrid GPU + CPU layout](https://github.com/flyingmongoose/locaility/blob/main/profiles/hybrid-gpu-cpu.md) (planner option `1-hybrid`): one large GPU slot paired with one small dedicated CPU slot on `llamacpp-single` machines with enough spare RAM, so small tasks run on the CPU slot without evicting the warm GPU model. See [`profiles/README.md`](https://github.com/flyingmongoose/locaility/blob/main/profiles/README.md).
+The planner also offers opt-in layouts that are not profiles of their own, such as the [hybrid GPU + CPU layout](https://github.com/flyingmongoose/locaility/blob/main/profiles/hybrid-gpu-cpu.md) (planner option `1-hybrid`, verified on real hardware): one large GPU slot paired with one small dedicated CPU slot on `llamacpp-single` machines with enough spare RAM, so small tasks run on the CPU slot without evicting the warm GPU model. Prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`), plus `energy.ups` NUT/`upower` telemetry (live USB HID UPS check tracked in [#75](https://github.com/flyingmongoose/locaility/issues/75)), are verified in CI. See [`profiles/README.md`](https://github.com/flyingmongoose/locaility/blob/main/profiles/README.md).
 
 ## Slot behavior
 

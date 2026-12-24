@@ -69,6 +69,14 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 - A model runtime for your profile (llama.cpp, vLLM, SGLang, or MLX); see `profiles/`
 - Optional Rust 1.89+ toolchain only if building from source (`--from-source` or `cargo build --release --locked`)
 
+### Hardware verification status
+
+| Tier | Platforms, profiles, and features | Verification notes |
+|---|---|---|
+| **Verified on real hardware** | `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker with signed/pinned transport, health/failover, and LAN staging), and `cpu` / `1-hybrid` CPU slots | Exercised end-to-end on live hardware across releases. |
+| **Verified in CI** | Signed prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); `energy.ups` NUT/`upower` telemetry and on-battery model auto-unload | Covered by automated unit, black-box HTTP/CLI/MCP, and offline mock tests on GitHub runners (live USB HID UPS check tracked in [#75](https://github.com/flyingmongoose/locaility/issues/75)). |
+| **Experimental / community-verified** | `mlx-apple` (Apple Silicon unified memory with `mlx_lm.server`, [#7](https://github.com/flyingmongoose/locaility/issues/7)) and `multi-gpu` (single-host multi-GPU vLLM and SGLang tensor/pipeline parallel, [#8](https://github.com/flyingmongoose/locaility/issues/8)) | Hardware detection, sizing, GPU pinning, and orchestration are unit-tested and mock-tested in CI; real-hardware test reports and PRs are welcome on `#7` and `#8`. |
+
 ## Get started
 
 Copy this into any agent:
@@ -82,7 +90,7 @@ Install or update LocAIlity by following INSTALL.md in this repository (https://
 Install the signed standalone binary (Linux/macOS):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/flyingmongoose/locaility/main/scripts/install.sh | bash
 ```
 
 Or on Windows PowerShell:

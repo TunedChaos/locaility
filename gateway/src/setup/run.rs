@@ -44,8 +44,8 @@ fn wire_harness(
 
 /// Configure unconfigured (or, with `reconfigure`, every) feature. Marks each
 /// feature it configures in `cfg` so the installer's later config write
-/// persists the statuses. Under `--yes` or without a terminal it never
-/// prompts and never installs services or third-party binaries.
+/// persists the statuses. Under `--yes`, `--dry-run`, or without a terminal it
+/// never prompts and never installs services or third-party binaries.
 pub fn run_progressive(
     state_dir: &Path,
     cfg: &mut Value,
@@ -56,7 +56,7 @@ pub fn run_progressive(
         wire_harness(state_dir, cfg, profile, opts, Some(id), opts.yes)?;
     }
 
-    if !opts.yes && std::io::stdin().is_terminal() {
+    if !opts.yes && !opts.dry_run && std::io::stdin().is_terminal() {
         println!(
             "\n== {}",
             if opts.reconfigure {
