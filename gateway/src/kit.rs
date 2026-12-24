@@ -154,20 +154,34 @@ pub fn atomic_write(
     Ok(())
 }
 
+/// Default number of backups retained per target file in `<state_dir>/backups/rules/`.
+pub const RULE_BACKUP_KEEP: usize = 5;
+
+/// Canonicalize `path` (or its parent when `path` does not exist yet) and turn
+/// it into a filesystem-safe prefix shared by `backup_file` and `prune_backup_dir`.
+pub fn sanitize_backup_prefix(path: &Path) -> String {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| {
+        match (
+            path.parent().and_then(|p| fs::canonicalize(p).ok()),
+            path.file_name(),
+        ) {
+            (Some(parent), Some(name)) => parent.join(name),
+            _ => path.to_path_buf(),
+        }
+    });
+    let sanitized: String = abs
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .filter(|&c| c != ':')
+        .collect();
+    sanitized.trim_start_matches('_').to_string()
+}
+
 /// Backup `path` using `.locaility-bak-<stamp>` (or into `backup_dir`), avoiding collisions.
 pub fn backup_file(path: &Path, backup_dir: Option<&Path>, stamp: &str) -> Result<PathBuf, String> {
     let base = match backup_dir {
-        Some(dir) => {
-            let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            let sanitized: String = abs
-                .to_string_lossy()
-                .chars()
-                .map(|c| if c == '/' || c == '\\' { '_' } else { c })
-                .filter(|&c| c != ':')
-                .collect();
-            let trimmed = sanitized.trim_start_matches('_');
-            dir.join(format!("{trimmed}.{stamp}"))
-        }
+        Some(dir) => dir.join(format!("{}.{stamp}", sanitize_backup_prefix(path))),
         None => PathBuf::from(format!("{}.locaility-bak-{stamp}", path.display())),
     };
     let mut dst = base.clone();
@@ -183,6 +197,65 @@ pub fn backup_file(path: &Path, backup_dir: Option<&Path>, stamp: &str) -> Resul
     fs::copy(path, &dst)
         .map_err(|e| format!("cannot backup {} to {}: {e}", path.display(), dst.display()))?;
     Ok(dst)
+}
+
+fn backup_sort_key(suffix: &str) -> (String, u64, String) {
+    // Timestamp stamps look like `YYYYMMDD-HHMMSS`; collision suffixes append `-<n>`.
+    let mut parts = suffix.rsplitn(2, '-');
+    let maybe_last = parts.next().unwrap_or_default();
+    let maybe_head = parts.next();
+    if let Some(head) = maybe_head {
+        if head.contains('-') {
+            if let Ok(seq) = maybe_last.parse::<u64>() {
+                return (head.to_string(), seq, suffix.to_string());
+            }
+        }
+    }
+    (suffix.to_string(), 0, suffix.to_string())
+}
+
+/// Prune backups of `target_path` inside `backup_dir`, keeping the newest `keep`
+/// files and deleting older entries without touching unrelated backups.
+pub fn prune_backup_dir(
+    backup_dir: &Path,
+    target_path: &Path,
+    keep: usize,
+) -> Result<usize, String> {
+    if !backup_dir.is_dir() {
+        return Ok(0);
+    }
+    let prefix = format!("{}.", sanitize_backup_prefix(target_path));
+    let mut matches: Vec<((String, u64, String), PathBuf)> = Vec::new();
+    let rd = fs::read_dir(backup_dir)
+        .map_err(|e| format!("cannot read {}: {e}", backup_dir.display()))?;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(suffix) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        matches.push((backup_sort_key(suffix), path));
+    }
+    if matches.len() <= keep {
+        return Ok(0);
+    }
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    let drop_count = matches.len() - keep;
+    let mut removed = 0usize;
+    for (_, path) in matches.into_iter().take(drop_count) {
+        fs::remove_file(&path)
+            .map_err(|e| format!("cannot remove old backup {}: {e}", path.display()))?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -264,6 +337,53 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "v1");
         let bak = backup_file(&target, None, "20261216-120000").unwrap();
         assert_eq!(fs::read_to_string(&bak).unwrap(), "v1");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_backup_dir_keeps_newest_and_preserves_other_targets() {
+        let dir = test_env::unique_temp_dir("locaility-prune-bak");
+        let backup_dir = dir.join("backups").join("rules");
+        let target_a = dir.join("CLAUDE.md");
+        let target_b = dir.join("AGENTS.md");
+        fs::write(&target_a, "a").unwrap();
+        fs::write(&target_b, "b").unwrap();
+
+        let stamps = [
+            "20261201-010000",
+            "20261202-010000",
+            "20261203-010000",
+            "20261204-010000",
+            "20261205-010000",
+            "20261206-010000",
+            "20261207-010000",
+            "20261207-010000", // collision -> -1
+        ];
+        let mut created_a = Vec::new();
+        for s in stamps {
+            created_a.push(backup_file(&target_a, Some(&backup_dir), s).unwrap());
+        }
+        let created_b = backup_file(&target_b, Some(&backup_dir), "20261201-010000").unwrap();
+
+        let removed = prune_backup_dir(&backup_dir, &target_a, 5).unwrap();
+        assert_eq!(removed, 3);
+        // Three oldest backups for target_a removed; five newest (including collision -1) kept.
+        for old in &created_a[..3] {
+            assert!(
+                !old.exists(),
+                "expected old backup removed: {}",
+                old.display()
+            );
+        }
+        for kept in &created_a[3..] {
+            assert!(
+                kept.is_file(),
+                "expected recent backup kept: {}",
+                kept.display()
+            );
+        }
+        assert!(created_b.is_file(), "unrelated target backup must remain");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

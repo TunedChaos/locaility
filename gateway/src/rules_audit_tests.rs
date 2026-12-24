@@ -199,3 +199,80 @@ fn worker_role_profiles_install_minimal_block_or_skip_orchestrator_rules() {
     let _ = std::fs::remove_dir_all(&home2);
     let _ = std::fs::remove_dir_all(&state);
 }
+
+#[test]
+fn prune_backups_dry_run_and_apply_removes_only_legacy_locaility_backups() {
+    let _lock = lock_env();
+    let home = unique_temp_dir("locaility-prune-home");
+    let state = unique_temp_dir("locaility-prune-state");
+    let _h = EnvGuard::set("HOME", &home);
+
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let managed = rules::render_block("# Local-First AI Rules\nKeep it concise.");
+    let active_file = claude_dir.join("CLAUDE.md");
+    std::fs::write(&active_file, &managed).unwrap();
+    let legacy_bak_1 = claude_dir.join("CLAUDE.md.locaility-bak-20261201-010000");
+    let legacy_bak_2 = claude_dir.join("CLAUDE.md.locaility-bak-20261202-010000");
+    let user_bak = claude_dir.join("CLAUDE.md.bak-manual");
+    std::fs::write(&legacy_bak_1, "old1").unwrap();
+    std::fs::write(&legacy_bak_2, "old2").unwrap();
+    std::fs::write(&user_bak, "keep me").unwrap();
+
+    std::fs::write(
+        state.join("config.json"),
+        json!({"runtime": "static"}).to_string(),
+    )
+    .unwrap();
+
+    // Dry-run previews legacy backups without deleting anything.
+    let dry_rc = cmd_rules_audit(
+        &[
+            "--platform".into(),
+            "claude".into(),
+            "--prune-backups".into(),
+            "--dry-run".into(),
+            "--json".into(),
+        ],
+        &state,
+    );
+    assert_eq!(dry_rc, 0);
+    assert!(legacy_bak_1.is_file());
+    assert!(legacy_bak_2.is_file());
+    assert!(user_bak.is_file());
+    assert!(active_file.is_file());
+
+    // Real --prune-backups deletes only *.locaility-bak-* files, leaving active
+    // rule files and unrelated user backups intact.
+    let apply_rc = cmd_rules_audit(
+        &[
+            "--platform".into(),
+            "claude".into(),
+            "--prune-backups".into(),
+        ],
+        &state,
+    );
+    // Remaining warning is the unrelated manual .bak-manual file, so exit is 1.
+    assert_eq!(apply_rc, 1);
+    assert!(!legacy_bak_1.exists());
+    assert!(!legacy_bak_2.exists());
+    assert!(user_bak.is_file());
+    assert_eq!(std::fs::read_to_string(&active_file).unwrap(), managed);
+
+    // Removing the manual backup leaves rules audit and doctor completely clean.
+    std::fs::remove_file(&user_bak).unwrap();
+    let clean_rc = cmd_rules_audit(
+        &[
+            "--platform".into(),
+            "claude".into(),
+            "--prune-backups".into(),
+        ],
+        &state,
+    );
+    assert_eq!(clean_rc, 0);
+    let doc = doctor_check(&state).expect("doctor check present");
+    assert_eq!(doc.status, "ok", "{}", doc.detail);
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&state);
+}

@@ -6,11 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-
 use crate::config::{Config, ModelSpec};
 use crate::selector::{self, PickRequest, SlotSnapshot, Tier};
-use crate::strategy_history::ObservedThroughput;
 
 const SWAP_SECONDS_PER_GIB: f64 = 0.6;
 const LAN_GIB_PER_S: f64 = 0.11;
@@ -31,143 +28,14 @@ const LIGHT_ROLES: [&str; 6] = [
     "worker",
 ];
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct SubtaskSpec {
-    pub id: String,
-    pub role: String,
-    #[serde(default)]
-    pub task: Option<String>,
-    #[serde(default)]
-    pub tier: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub min_context: Option<usize>,
-    #[serde(default = "default_true")]
-    pub parallelizable: bool,
-    #[serde(default)]
-    pub preferred_device: Option<String>,
-    #[serde(default)]
-    pub preferred_node: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct PlacementOverrides {
-    pub max_parallel: Option<usize>,
-    pub prefer_split: Option<bool>,
-    pub allow_swap: Option<bool>,
-    pub allow_lan_stage: Option<bool>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct PlacementRequest {
-    pub task_id: Option<String>,
-    pub task: Option<String>,
-    #[serde(default)]
-    pub subtasks: Vec<SubtaskSpec>,
-    #[serde(default)]
-    pub allow_swap: bool,
-    #[serde(default)]
-    pub allow_lan_stage: bool,
-    #[serde(default)]
-    pub apply: bool,
-    pub ttl_s: Option<u64>,
-    pub overrides: Option<PlacementOverrides>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-#[serde(default)]
-pub struct ModelInventoryEntry {
-    pub name: String,
-    pub installed: bool,
-    pub size_gib: f64,
-    pub memory_gib: f64,
-    pub checksum_sha256: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-#[serde(default)]
-pub struct NodeProfile {
-    pub name: String,
-    pub healthy: bool,
-    pub enabled: bool,
-    pub cpu_count: usize,
-    pub ram_total_gib: f64,
-    pub gpu_budget_gib: f64,
-    pub cpu_budget_gib: f64,
-    pub disk_free_gib: f64,
-    pub disk_reserve_gib: f64,
-    #[serde(default)]
-    pub installed_models: Vec<ModelInventoryEntry>,
-    #[serde(default)]
-    pub throughput: Vec<ObservedThroughput>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PlacementAction {
-    #[default]
-    ReuseWarm,
-    LoadEmpty,
-    ReassignIdle,
-    LanStageAndLoad,
-    ApprovalRequired,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct SubtaskAssignment {
-    pub subtask_id: String,
-    pub role: String,
-    pub model: String,
-    pub node: String,
-    pub device: String,
-    pub slot: String,
-    pub action: PlacementAction,
-    pub estimated_swap_s: f64,
-    pub estimated_transfer_s: f64,
-    pub estimated_tok_s: f64,
-    pub memory_gib: f64,
-    pub reason: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct StagingAction {
-    pub model: String,
-    pub source_node: String,
-    pub target_node: String,
-    pub size_gib: f64,
-    pub checksum_sha256: Option<String>,
-    pub target_disk_free_gib: f64,
-    pub target_usable_disk_gib: f64,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct DownloadApproval {
-    pub model: String,
-    pub repo: Option<String>,
-    pub estimated_download_gib: f64,
-    pub estimated_memory_gib: f64,
-    pub target_node: String,
-    pub target_disk_free_gib: f64,
-    pub requires_user_approval: bool,
-    pub reason: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct PlacementPlan {
-    pub mode: String,
-    pub split_strategy: String,
-    pub assignments: Vec<SubtaskAssignment>,
-    pub staging_actions: Vec<StagingAction>,
-    pub download_approvals_required: Vec<DownloadApproval>,
-    pub override_warnings: Vec<String>,
-    pub parallel_slots_used: usize,
-    pub estimated_speedup: f64,
-}
+#[path = "placement_types.rs"]
+mod types;
+#[cfg(test)]
+use types::PlacementOverrides;
+pub use types::{
+    DownloadApproval, ModelInventoryEntry, NodeProfile, PlacementAction, PlacementPlan,
+    PlacementRequest, StagingAction, SubtaskAssignment, SubtaskSpec,
+};
 
 #[path = "placement_leases.rs"]
 mod leases;

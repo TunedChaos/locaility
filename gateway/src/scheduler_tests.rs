@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::config::SlotConfig;
+use serde_json::{json, Value};
 
 fn test_cfg(slots: Vec<SlotConfig>, models: BTreeMap<String, ModelSpec>) -> Arc<RwLock<Config>> {
     Arc::new(RwLock::new(Config {

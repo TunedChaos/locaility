@@ -43,7 +43,7 @@ pub(super) fn find_cargo_tool(name: &str) -> Option<PathBuf> {
     cand.is_file().then_some(cand)
 }
 
-pub(super) fn link_multicall_rust(bin_dir: &Path, gw_dest: &Path, dry_run: bool) {
+pub(crate) fn link_multicall_rust(bin_dir: &Path, gw_dest: &Path, dry_run: bool) {
     for &(name, _subcmd) in MULTICALL_LINKS {
         let link = bin_dir.join(format!("{name}{}", if cfg!(windows) { ".exe" } else { "" }));
         if dry_run {

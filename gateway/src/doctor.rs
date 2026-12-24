@@ -127,6 +127,10 @@ pub fn collect(state_dir: &Path) -> Vec<Check> {
 ///    configured remote nodes (issue #60). Omitted when no config.json is
 ///    present or no slots/profile/nodes are configured, preserving baseline
 ///    8-check output on unconfigured state directories.
+///    When remote nodes are configured and the local gateway is already running,
+///    verified healthy remote node drift is read from `GET /admin/nodes` first
+///    so signed clusters do not emit false HTTP 401 warnings from unauthenticated
+///    CLI shells.
 pub fn hardware_drift_check(state_dir: &Path, cfg: &Config) -> Option<Check> {
     if !state_dir.join("config.json").is_file() {
         return None;
@@ -134,23 +138,137 @@ pub fn hardware_drift_check(state_dir: &Path, cfg: &Config) -> Option<Check> {
     if cfg.slots.is_empty() && cfg.profile.is_none() && cfg.nodes.is_empty() {
         return None;
     }
-    let report = hardware_caps::probe_configured_nodes_drift(cfg, None, 3.0);
-    let mut issues: Vec<String> = report.warnings.iter().map(|w| w.message.clone()).collect();
+
+    let mut issues: Vec<String> = Vec::new();
+    let mut probed_nodes: usize = 0;
+    let mut gateway_verified = std::collections::BTreeSet::new();
+
+    if !cfg.nodes.is_empty() {
+        if let Some(admin_nodes) = fetch_gateway_admin_nodes(cfg) {
+            if let Some(entries) = admin_nodes.get("nodes").and_then(Value::as_array) {
+                for (name, node_cfg) in &cfg.nodes {
+                    let Some(entry) = entries.iter().find(|e| {
+                        e.get("name").and_then(Value::as_str) == Some(name.as_str())
+                            && urls_match(
+                                e.get("url").and_then(Value::as_str).unwrap_or_default(),
+                                &node_cfg.url,
+                            )
+                    }) else {
+                        continue;
+                    };
+                    let healthy = entry.get("state").and_then(Value::as_str) == Some("healthy");
+                    let verified =
+                        entry.pointer("/hardware/verified").and_then(Value::as_bool) == Some(true);
+                    if healthy && verified {
+                        gateway_verified.insert(name.clone());
+                        probed_nodes += 1;
+                        if let Some(drift) =
+                            entry.pointer("/hardware/drift").and_then(Value::as_array)
+                        {
+                            for item in drift {
+                                if let Some(msg) = item.get("message").and_then(Value::as_str) {
+                                    issues.push(msg.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut direct_cfg = cfg.clone();
+    direct_cfg
+        .nodes
+        .retain(|name, _| !gateway_verified.contains(name));
+
+    let report = hardware_caps::probe_configured_nodes_drift(&direct_cfg, None, 3.0);
+    probed_nodes += report.probed_nodes;
+    issues.extend(report.warnings.into_iter().map(|w| w.message));
     for (node, err) in &report.probe_errors {
-        issues.push(format!("node '{node}': hardware probe failed ({err})"));
+        let hint = auth_probe_hint(cfg, node, err);
+        issues.push(format!(
+            "node '{node}': hardware probe failed ({err}){hint}"
+        ));
     }
     if issues.is_empty() {
         Some(Check::new(
             "hardware_drift",
             "ok",
-            format!(
-                "live hardware matches configured profile/slots across {} node(s)",
-                report.probed_nodes
-            ),
+            format!("live hardware matches configured profile/slots across {probed_nodes} node(s)"),
         ))
     } else {
         Some(Check::new("hardware_drift", "warn", issues.join("; ")))
     }
+}
+
+fn urls_match(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
+}
+
+fn auth_probe_hint(cfg: &Config, node_name: &str, err: &str) -> String {
+    if !err.contains("401") {
+        return String::new();
+    }
+    let Some(node_cfg) = cfg.nodes.get(node_name) else {
+        return String::new();
+    };
+    let env_name = node_cfg
+        .signing_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(node_cfg.token_env.as_str());
+    if env_name.is_empty() {
+        return String::new();
+    }
+    let is_set = std::env::var(env_name)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if !is_set {
+        format!("; hint: export {env_name} or start the local gateway")
+    } else {
+        String::new()
+    }
+}
+
+fn loopback_connect_host(host: &str) -> &str {
+    match host.trim() {
+        "0.0.0.0" | "" => "127.0.0.1",
+        "::" | "[::]" => "::1",
+        other => other,
+    }
+}
+
+/// Minimal synchronous GET /admin/nodes against the configured local gateway
+/// (passing Bearer admin token when present in the environment).
+fn fetch_gateway_admin_nodes(cfg: &Config) -> Option<Value> {
+    let host = loopback_connect_host(&cfg.gateway.host);
+    let port = cfg.gateway.port;
+    let addr = (host, port).to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let host_hdr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let mut req = format!("GET /admin/nodes HTTP/1.0\r\nHost: {host_hdr}\r\nConnection: close\r\n");
+    if let Some(tok) = crate::admin::configured_token(&cfg.gateway.admin_token_env) {
+        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).ok()?;
+
+    let mut raw = Vec::new();
+    let mut limited = stream.take(2 * 1024 * 1024);
+    limited.read_to_end(&mut raw).ok()?;
+    let text = std::str::from_utf8(&raw).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    if parse_status_line(head) != Some(200) {
+        return None;
+    }
+    serde_json::from_str(body).ok()
 }
 
 fn load_config(state_dir: &Path) -> Config {
@@ -414,225 +532,5 @@ pub fn parse_status_line(text: &str) -> Option<u16> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn version_status_variants() {
-        assert_eq!(version_status("0.2.8", Some("0.2.8")).0, "ok");
-        assert_eq!(version_status("0.2.8", Some("0.2.7")).0, "warn");
-        assert_eq!(version_status("0.2.8", None).0, "warn");
-    }
-
-    #[test]
-    fn overall_prefers_fail_then_warn() {
-        let ok = Check::new("a", "ok", "x");
-        let warn = Check::new("b", "warn", "x");
-        let fail = Check::new("c", "fail", "x");
-        assert_eq!(overall(std::slice::from_ref(&ok)), "ok");
-        assert_eq!(overall(&[ok.clone(), warn.clone()]), "warn");
-        assert_eq!(overall(&[ok, warn, fail]), "fail");
-    }
-
-    #[test]
-    fn runtime_bin_mapping() {
-        let mut cfg = Config {
-            runtime: "static".into(),
-            ..Default::default()
-        };
-        assert_eq!(runtime_bin_name(&cfg), None);
-        cfg.runtime = "llamacpp".into();
-        assert_eq!(runtime_bin_name(&cfg).as_deref(), Some("llama-server"));
-        cfg.runtime = "vllm".into();
-        assert_eq!(runtime_bin_name(&cfg).as_deref(), Some("vllm"));
-        cfg.runtime = "sglang".into();
-        assert_eq!(runtime_bin_name(&cfg).as_deref(), Some("python3"));
-        cfg.runtime = "mlx".into();
-        assert_eq!(runtime_bin_name(&cfg).as_deref(), Some("mlx_lm.server"));
-        cfg.server_bin = Some("/opt/bin/custom".into());
-        assert_eq!(runtime_bin_name(&cfg).as_deref(), Some("/opt/bin/custom"));
-    }
-
-    #[test]
-    fn parses_http_status_lines() {
-        assert_eq!(parse_status_line("HTTP/1.1 200 OK\r\n"), Some(200));
-        assert_eq!(parse_status_line("HTTP/1.0 503 Unavailable\n"), Some(503));
-        assert_eq!(parse_status_line("not http at all"), None);
-        assert_eq!(parse_status_line(""), None);
-    }
-
-    #[test]
-    fn sqlite_wal_check_on_temp_db() {
-        let dir = std::env::temp_dir().join("locaility-doctor-sqlite");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // Missing db warns.
-        assert_eq!(sqlite_wal_check(&dir).status, "warn");
-        // A db opened and set to WAL passes.
-        let conn = rusqlite::Connection::open(dir.join("locaility.db")).unwrap();
-        conn.pragma_update(None, "journal_mode", "wal").unwrap();
-        conn.execute_batch("CREATE TABLE t (x INTEGER)").unwrap();
-        drop(conn);
-        let check = sqlite_wal_check(&dir);
-        assert_eq!(check.status, "ok", "{}", check.detail);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn hardware_drift_omitted_without_config_file() {
-        let dir = std::env::temp_dir().join("locaility-doctor-empty-drift");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let checks = collect(&dir);
-        assert_eq!(checks.len(), 8);
-        assert!(checks.iter().all(|c| c.id != "hardware_drift"));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn hardware_drift_reports_remote_downgrade_and_mixed_version_worker() {
-        use axum::{routing::get, Json, Router};
-
-        let down_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let down_addr = down_listener.local_addr().unwrap();
-        let down_app = Router::new().route(
-            "/hardware",
-            get(|| async {
-                Json(json!({
-                    "os": "linux",
-                    "arch": "x86_64",
-                    "cpu": "worker-cpu",
-                    "cpu_count": 8,
-                    "ram_total_bytes": 32u64 * (1u64 << 30),
-                    "ram_available_bytes": 16u64 * (1u64 << 30),
-                    "disk_free_bytes": 100u64 * (1u64 << 30),
-                    "gpus": [{"vendor": "nvidia", "index": 0, "name": "SmallGPU", "vram_total_mib": 12288, "vram_free_mib": 12288, "unified": false}],
-                    "gpu_count": 1,
-                    "profile": "llamacpp-single",
-                    "probed_at_ms": 1_730_000_000_000u64
-                }))
-            }),
-        );
-        let down_task = tokio::spawn(async move {
-            let _ = axum::serve(down_listener, down_app).await;
-        });
-
-        let legacy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let legacy_addr = legacy_listener.local_addr().unwrap();
-        let legacy_app = Router::new().route(
-            "/hardware",
-            get(|| async {
-                Json(json!({
-                    "os": "linux",
-                    "arch": "x86_64",
-                    "cpu_count": 8,
-                    "gpus": [{"vendor": "nvidia", "index": 0, "name": "LegacyGPU", "vram_total_mib": 24576}],
-                    "gpu_count": 1
-                }))
-            }),
-        );
-        let legacy_task = tokio::spawn(async move {
-            let _ = axum::serve(legacy_listener, legacy_app).await;
-        });
-
-        let dir = std::env::temp_dir().join("locaility-doctor-remote-drift");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg_json = json!({
-            "runtime": "static",
-            "nodes": {
-                "worker-down": {
-                    "url": format!("http://{down_addr}"),
-                    "allow_plaintext": true
-                },
-                "worker-legacy": {
-                    "url": format!("http://{legacy_addr}"),
-                    "allow_plaintext": true
-                }
-            },
-            "slots": [
-                {"name": "slot-down", "node": "worker-down", "role": "general", "memory_gib": 20.0, "device": "gpu"},
-                {"name": "slot-legacy", "node": "worker-legacy", "role": "general", "memory_gib": 20.0, "device": "gpu"}
-            ]
-        });
-        std::fs::write(dir.join("config.json"), cfg_json.to_string()).unwrap();
-        let cfg = Config::load(&dir.join("config.json")).unwrap();
-        let check_dir = dir.clone();
-        let check = tokio::task::spawn_blocking(move || hardware_drift_check(&check_dir, &cfg))
-            .await
-            .unwrap()
-            .expect("hardware_drift present");
-        assert_eq!(check.status, "warn", "detail: {}", check.detail);
-        assert!(
-            check.detail.contains("worker-down") && check.detail.contains("downgrade"),
-            "expected downgrade detail: {}",
-            check.detail
-        );
-        assert!(
-            check.detail.contains("worker-legacy") && check.detail.contains("unverified"),
-            "expected unverified detail: {}",
-            check.detail
-        );
-
-        down_task.abort();
-        legacy_task.abort();
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn hardware_drift_ok_when_remote_node_matches_configured_slot() {
-        use axum::{routing::get, Json, Router};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let app = Router::new().route(
-            "/hardware",
-            get(|| async {
-                // 24 GiB VRAM with default shared reserve (15% = 3.6 GiB) -> 20.4 GiB budget.
-                Json(json!({
-                    "os": "linux",
-                    "arch": "x86_64",
-                    "cpu": "worker-cpu",
-                    "cpu_count": 8,
-                    "ram_total_bytes": 64u64 * (1u64 << 30),
-                    "ram_available_bytes": 32u64 * (1u64 << 30),
-                    "disk_free_bytes": 200u64 * (1u64 << 30),
-                    "gpus": [{"vendor": "nvidia", "index": 0, "name": "MatchedGPU", "vram_total_mib": 24576, "vram_free_mib": 24576, "unified": false}],
-                    "gpu_count": 1,
-                    "profile": "llamacpp-single",
-                    "probed_at_ms": 1_730_000_000_000u64
-                }))
-            }),
-        );
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let dir = std::env::temp_dir().join("locaility-doctor-remote-ok");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg_json = json!({
-            "runtime": "static",
-            "nodes": {
-                "worker-ok": {
-                    "url": format!("http://{addr}"),
-                    "allow_plaintext": true
-                }
-            },
-            "slots": [
-                {"name": "slot-ok", "node": "worker-ok", "role": "general", "memory_gib": 20.4, "device": "gpu"}
-            ]
-        });
-        std::fs::write(dir.join("config.json"), cfg_json.to_string()).unwrap();
-        let cfg = Config::load(&dir.join("config.json")).unwrap();
-        let check_dir = dir.clone();
-        let check = tokio::task::spawn_blocking(move || hardware_drift_check(&check_dir, &cfg))
-            .await
-            .unwrap()
-            .expect("hardware_drift present");
-        assert_eq!(check.status, "ok", "detail: {}", check.detail);
-
-        task.abort();
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
+#[path = "doctor_tests.rs"]
+mod tests;

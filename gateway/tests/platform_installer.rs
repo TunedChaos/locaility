@@ -87,7 +87,26 @@ fn run_rules(home: &Path, state: &Path, args: &[&str]) -> (i32, String, String) 
     (out.status.code().unwrap_or(-1), stdout, stderr)
 }
 
-fn find_backups(target: &Path) -> Vec<PathBuf> {
+fn sanitize_backup_prefix(path: &Path) -> String {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| {
+        match (
+            path.parent().and_then(|p| fs::canonicalize(p).ok()),
+            path.file_name(),
+        ) {
+            (Some(parent), Some(name)) => parent.join(name),
+            _ => path.to_path_buf(),
+        }
+    });
+    let sanitized: String = abs
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .filter(|&c| c != ':')
+        .collect();
+    sanitized.trim_start_matches('_').to_string()
+}
+
+fn find_inline_backups(target: &Path) -> Vec<PathBuf> {
     let Some(parent) = target.parent() else {
         return Vec::new();
     };
@@ -111,8 +130,27 @@ fn find_backups(target: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn clear_backups(target: &Path) {
-    for b in find_backups(target) {
+fn find_backups(state: &Path, target: &Path) -> Vec<PathBuf> {
+    let backup_dir = state.join("backups").join("rules");
+    let Ok(rd) = fs::read_dir(&backup_dir) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.", sanitize_backup_prefix(target));
+    let mut found: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn clear_backups(state: &Path, target: &Path) {
+    for b in find_backups(state, target) {
         let _ = fs::remove_file(b);
     }
 }
@@ -180,7 +218,8 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
             "[{}] expected dry-run output, got: {stdout}",
             p.id
         );
-        assert!(find_backups(&target).is_empty());
+        assert!(find_backups(&state, &target).is_empty());
+        assert!(find_inline_backups(&target).is_empty());
 
         // 2. Fresh install creates the target with managed markers.
         let mut inst_args = vec!["install"];
@@ -214,8 +253,13 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
             );
         }
         assert!(
-            find_backups(&target).is_empty(),
+            find_backups(&state, &target).is_empty(),
             "[{}] fresh create should not create backup",
+            p.id
+        );
+        assert!(
+            find_inline_backups(&target).is_empty(),
+            "[{}] fresh create must not leave inline backups in rule dir",
             p.id
         );
 
@@ -234,10 +278,11 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
             p.id
         );
         assert!(
-            find_backups(&target).is_empty(),
+            find_backups(&state, &target).is_empty(),
             "[{}] idempotent install must not create backup",
             p.id
         );
+        assert!(find_inline_backups(&target).is_empty());
 
         // 4. `rules check --json` reports ok=true.
         let mut chk_args = vec!["check"];
@@ -277,12 +322,17 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
             p.id
         );
         assert_eq!(
-            find_backups(&target).len(),
+            find_backups(&state, &target).len(),
             1,
-            "[{}] uninstall should back up file before removal",
+            "[{}] uninstall should back up file into state backup dir before removal",
             p.id
         );
-        clear_backups(&target);
+        assert!(
+            find_inline_backups(&target).is_empty(),
+            "[{}] uninstall must not create inline .locaility-bak-* files in rule dir",
+            p.id
+        );
+        clear_backups(&state, &target);
 
         // 6. Pre-existing user content: backup-first, preserve header + footer across
         //    install, re-install, and uninstall.
@@ -308,7 +358,8 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
             p.id
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), user_header);
-        assert!(find_backups(&target).is_empty());
+        assert!(find_backups(&state, &target).is_empty());
+        assert!(find_inline_backups(&target).is_empty());
 
         // 6b. Real install backs up exact original content first, then appends managed block.
         let (code, stdout, stderr) = run_rules(&home, &state, &inst_args);
@@ -318,8 +369,13 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
             "[{}] expected update + backup in output, got: {stdout}",
             p.id
         );
-        let baks = find_backups(&target);
+        let baks = find_backups(&state, &target);
         assert_eq!(baks.len(), 1, "[{}] expected 1 backup before update", p.id);
+        assert!(
+            find_inline_backups(&target).is_empty(),
+            "[{}] update must not create inline .locaility-bak-* files in rule dir",
+            p.id
+        );
         assert_eq!(
             fs::read_to_string(&baks[0]).unwrap(),
             user_header,

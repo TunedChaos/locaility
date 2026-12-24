@@ -24,12 +24,16 @@ pub const DEFAULT_SOFT_MAX_LINES: usize = 200;
 pub const DEFAULT_SOFT_MAX_BYTES: usize = 12_000;
 pub const DEFAULT_WARN_RATIO: f64 = 0.80;
 
-const AUDIT_USAGE: &str = "usage: locaility rules audit [--json] [--all] [--platform ID] [--project DIR] [--max-lines N] [--max-bytes N]
+const AUDIT_USAGE: &str = "usage: locaility rules audit [--json] [--all] [--platform ID] [--project DIR] [--max-lines N] [--max-bytes N] [--prune-backups] [--dry-run]
 
-Read-only audit of detected agent rule files:
+Audit detected agent rule files (read-only by default):
   - file size (lines and bytes) vs soft budget and platform truncation limits
   - likely duplicate or conflicting local-first sections outside the managed block
-  - stale .bak-* / backup files sitting inside active rule directories";
+  - stale .bak-* / backup files sitting inside active rule directories
+
+Options:
+  --prune-backups   safely remove legacy *.locaility-bak-* files from scanned rule dirs
+  --dry-run         with --prune-backups, show what would be removed without deleting";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditFinding {
@@ -403,6 +407,51 @@ pub fn audit_rules(state_dir: &Path, opts: &AuditOpts) -> Result<AuditReport, St
     })
 }
 
+/// True only for regular (non-symlink) legacy LocAIlity backup files.
+fn is_prunable_locaility_backup(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().contains(".locaility-bak-"))
+}
+
+/// Remove (or preview removing) legacy `*.locaility-bak-*` files reported in
+/// `report.findings`. Returns `(candidate_or_removed_paths, errors)`.
+pub fn prune_legacy_backups(report: &AuditReport, dry_run: bool) -> (Vec<String>, Vec<String>) {
+    let mut seen = BTreeSet::new();
+    let mut targets = Vec::new();
+    for f in &report.findings {
+        if f.code != "backup_clutter" {
+            continue;
+        }
+        let p = PathBuf::from(&f.path);
+        if is_prunable_locaility_backup(&p) && seen.insert(p.clone()) {
+            targets.push(p);
+        }
+    }
+    if dry_run {
+        let preview = targets
+            .into_iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        return (preview, Vec::new());
+    }
+    let mut removed = Vec::new();
+    let mut errors = Vec::new();
+    for p in targets {
+        match fs::remove_file(&p) {
+            Ok(()) => removed.push(p.display().to_string()),
+            Err(e) => errors.push(format!("{}: {e}", p.display())),
+        }
+    }
+    (removed, errors)
+}
+
 /// Surface `rules_audit` in `locaility doctor` whenever `config.json` exists.
 pub fn doctor_check(state_dir: &Path) -> Option<Check> {
     if !state_dir.join("config.json").is_file() {
@@ -429,11 +478,20 @@ pub fn doctor_check(state_dir: &Path) -> Option<Check> {
                 .take(3)
                 .map(|f| format!("{}:{}", f.platform, f.code))
                 .collect();
+            let has_prunable = rep
+                .findings
+                .iter()
+                .any(|f| f.code == "backup_clutter" && is_prunable_locaility_backup(Path::new(&f.path)));
+            let hint = if has_prunable {
+                "locaility rules audit --prune-backups"
+            } else {
+                "locaility rules audit"
+            };
             Some(Check {
                 id: "rules_audit",
                 status: "warn",
                 detail: format!(
-                    "{} rule audit warning(s) ({}); run: locaility rules audit",
+                    "{} rule audit warning(s) ({}); run: {hint}",
                     rep.findings.len(),
                     preview.join(", ")
                 ),
@@ -451,6 +509,8 @@ pub(crate) fn detected_platforms(plats: &[PlatformEntry]) -> usize {
 pub fn cmd_rules_audit(argv: &[String], state_dir: &Path) -> i32 {
     let mut opts = AuditOpts::default();
     let mut as_json = false;
+    let mut prune_backups = false;
+    let mut dry_run = false;
     let mut i = 0;
     while i < argv.len() {
         let (k, inline) = argv[i]
@@ -463,6 +523,8 @@ pub fn cmd_rules_audit(argv: &[String], state_dir: &Path) -> i32 {
             }
             "--json" => as_json = true,
             "--all" => opts.all = true,
+            "--prune-backups" => prune_backups = true,
+            "--dry-run" => dry_run = true,
             "--platform" => match take_opt_val(argv, &mut i, inline, k) {
                 Ok(v) => opts.platforms.push(v),
                 Err(e) => {
@@ -510,6 +572,73 @@ pub fn cmd_rules_audit(argv: &[String], state_dir: &Path) -> i32 {
             return 2;
         }
     };
+
+    if prune_backups {
+        let (paths, errors) = prune_legacy_backups(&report, dry_run);
+        if dry_run {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "dry_run": true,
+                        "would_prune": paths,
+                        "pruned": [],
+                        "report": report,
+                    }))
+                    .unwrap_or_default()
+                );
+                return 0;
+            }
+            for p in &paths {
+                println!("  would remove {p}");
+            }
+            println!(
+                "dry run: would remove {} legacy LocAIlity backup file(s) (no files were modified)",
+                paths.len()
+            );
+            return 0;
+        }
+        let post = match audit_rules(state_dir, &opts) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("locaility rules audit: {e}");
+                return 2;
+            }
+        };
+        let ok = post.ok && errors.is_empty();
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": ok,
+                    "dry_run": false,
+                    "pruned": paths,
+                    "errors": errors,
+                    "report": post,
+                }))
+                .unwrap_or_default()
+            );
+            return if ok { 0 } else { 1 };
+        }
+        println!("pruned {} legacy LocAIlity backup file(s)", paths.len());
+        for err in &errors {
+            eprintln!("  error: {err}");
+        }
+        if post.findings.is_empty() && errors.is_empty() {
+            println!(
+                "rules audit clean: {} platform(s) checked, 0 warnings",
+                post.platforms.len()
+            );
+            return 0;
+        }
+        if !post.findings.is_empty() {
+            println!("\nRemaining warnings ({}):", post.findings.len());
+            for f in &post.findings {
+                println!("  [{}] {}: {}", f.code, f.platform, f.message);
+            }
+        }
+        return 1;
+    }
 
     if as_json {
         println!(

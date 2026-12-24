@@ -27,6 +27,7 @@ Inside it:
 - `locaility.db`, the SQLite usage database in WAL mode (`schema_version` 3): `schema_version`, `schema_migrations`, `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `monitor_samples`, and `monitor_events` tables (counts and metadata only; never prompt or response text).
 - `queue.db`, the private (`0600`) SQLite WAL queue store for crash-durable Upcoming queued prompts and non-retryable cancellation (optional Valkey backend, or memory-only with `queue_store.persist_queued_prompts: false`).
 - `server.log` and `logs/last-run.log` (combined output captured by `llm-use run`).
+- `backups/rules/`, rotated backups created when `locaility` edits agent rule files (keeps the 5 newest backups per target).
 - `app-identity-cache.json`, the app-aware reservation cache, capped at 512 entries.
 
 Deleting the state directory starts over. To remove only the agent rules and keep the config, run `locaility rules remove --all`.
@@ -68,7 +69,7 @@ See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/
 - `503 node_unavailable`: the model fits only on slots of nodes already marked down. The gateway fails fast instead of queueing behind dead nodes.
 - Node down detection: `gateway.node_health_interval_s` (default 5.0), `gateway.node_health_timeout_s` (default 3.0), `gateway.node_failure_threshold` (default 2). Check `GET /admin/nodes` for per-node state.
 - Plain http to a non-loopback node URL is refused until that node entry sets `"allow_plaintext": true`. For https with an internal CA, set `ca_cert`.
-- `401` from a worker with signing keys: check clock skew (`--max-skew-s`, default 300) and replayed nonces. Keys rotate by passing a comma-separated list.
+- `401` from a worker with signing keys: check clock skew (`--max-skew-s`, default 300) and replayed nonces. Keys rotate by passing a comma-separated list. When running `locaility doctor`, `hardware_drift` consults the running local gateway's `/admin/nodes` first so signed clusters do not trigger false 401 warnings when the node signing key is only loaded in the gateway service environment; if the gateway is stopped, export the node's `signing_key_env` / `token_env` or start the gateway.
 - Identity mismatch: when a node entry sets `node_id`, the worker must echo the same id via `--node-id ID` or `LOCAILITY_NODE_ID`.
 - A worker refused to bind a non-loopback address? Set `LOCAILITY_NODE_TOKEN`, pass `--token-env`, or pass `--allow-insecure-lan` explicitly.
 - Failed-over requests carry `X-LOCAILITY-Failover: old-slot->new-slot`, so a retry is visible rather than mysterious.
@@ -87,7 +88,7 @@ See [docs/distributed.md](https://github.com/flyingmongoose/locaility/blob/main/
 
 **Can I use several agents at once?** Yes, that is the point. All agents point at one OpenAI-compatible base URL. The gateway keeps loaded models inside the slot budget, queues per model in FIFO order, caps concurrency per slot, swaps only when a slot is idle, and attributes usage via `X-LOCAILITY-Agent`. See [docs/gateway-spec.md](https://github.com/flyingmongoose/locaility/blob/main/docs/gateway-spec.md).
 
-**How do I update?** `locaility update`, which backs up the config and every rule file it changes and keeps the saved layout and iteration level. `locaility update-check` runs once per day and never downloads models.
+**How do I update?** Run `locaility update --self` on a standalone prebuilt install (downloads the release archive, verifies `SHA256SUMS` fail-closed, atomically swaps the binary, and refreshes rules and links; pass `--version X.Y.Z` to pin a version), or `locaility update` inside a checkout (`--from-source` rebuilds `gateway/`). Rule backups are stored under `<state_dir>/backups/rules/` (5 newest per target); legacy inline `*.locaility-bak-*` backups can be cleaned up with `locaility rules audit --prune-backups --dry-run` followed by `locaility rules audit --prune-backups`. `locaility update-check` runs once per day and never downloads models.
 
 **How do I uninstall?** Remove the rules with `locaility rules remove --all` (it strips only the marked block from each file), then delete the state directory. See the Undo section of [INSTALL.md](https://github.com/flyingmongoose/locaility/blob/main/INSTALL.md).
 

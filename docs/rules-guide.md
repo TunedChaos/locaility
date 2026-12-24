@@ -219,14 +219,16 @@ All adapters back up existing config files before writing, merge idempotently wh
 Long-lived agent instruction files can accumulate stale backups, duplicate local-first sections, or grow past platform truncation budgets. Run the read-only hygiene auditor at any time:
 
 ```sh
-locaility rules audit [--json] [--all] [--platform ID] [--project DIR] [--max-lines N] [--max-bytes N]
+locaility rules audit [--json] [--all] [--platform ID] [--project DIR] [--max-lines N] [--max-bytes N] [--prune-backups [--dry-run]]
 ```
 
-`locaility rules audit` never modifies files and reports:
+By default, `locaility rules audit` is read-only and reports:
 
 - `oversized` / `near_truncation`: rule files approaching or exceeding line/byte limits (including per-platform `truncation_bytes` from `rules/platforms.json`).
 - `duplicate_local_first`: manual or older local-first sections outside the `<!-- BEGIN locaility rules -->` managed block.
 - `backup_clutter`: stale `.bak-*` or `*.bak` files next to rule targets (flagged as warnings when the parent directory is auto-loaded by the agent harness).
+
+New rule backups from `locaility install`, `locaility update`, and `locaility rules install` / `remove` are stored under `<state_dir>/backups/rules/` (pruned automatically to keep the 5 newest backups per target) so active platform rule directories stay clean. To remove legacy inline `*.locaility-bak-*` backups left by earlier versions, preview with `locaility rules audit --prune-backups --dry-run` and apply with `locaility rules audit --prune-backups` (only regular, non-symlink `*.locaility-bak-*` files are deleted; arbitrary user `*.bak` files are left untouched).
 
 `locaility doctor` runs the same hygiene check automatically whenever `config.json` exists.
 

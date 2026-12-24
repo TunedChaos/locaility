@@ -24,6 +24,7 @@ use crate::version;
 mod bin_install;
 
 use bin_install::build_rust_gateway;
+pub(crate) use bin_install::link_multicall_rust;
 pub use bin_install::prompt_line;
 
 pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
@@ -69,6 +70,8 @@ pub(crate) fn cmd_install_with_info(
     let mut yes = false;
     let mut reconfigure = false;
     let mut dry_run = false;
+    let mut self_update = false;
+    let mut self_version: Option<String> = None;
 
     let mut i = 0;
     while i < argv.len() {
@@ -235,12 +238,46 @@ pub(crate) fn cmd_install_with_info(
             "--yes" => yes = true,
             "--reconfigure" => reconfigure = true,
             "--dry-run" => dry_run = true,
+            "--self" => {
+                if !is_update {
+                    eprintln!("locaility: --self is only valid with `locaility update`");
+                    return 2;
+                }
+                self_update = true;
+            }
+            "--version" => {
+                if !is_update {
+                    eprintln!("locaility: --version is only valid with `locaility update --self`");
+                    return 2;
+                }
+                match take_opt_val(argv, &mut i, inline, k) {
+                    Ok(v) => self_version = Some(v),
+                    Err(e) => {
+                        eprintln!("locaility: {e}");
+                        return 2;
+                    }
+                }
+            }
             other => {
                 eprintln!("locaility: unknown option {other}");
                 return 2;
             }
         }
         i += 1;
+    }
+
+    if self_version.is_some() && !self_update {
+        eprintln!("locaility: --version requires --self");
+        return 2;
+    }
+    if self_update {
+        return crate::cli_self_update::handle_self_update_cmd(
+            argv,
+            state_dir,
+            &bin_dir,
+            self_version,
+            dry_run,
+        );
     }
 
     let profile_arg_present = profile_arg.is_some();
@@ -611,6 +648,7 @@ pub(crate) fn cmd_install_with_info(
             if let Ok(selected) = select_platforms(all_plats, &platforms, false) {
                 if let Ok(text) = render_rules_for(state_dir, level, rounds, final_send_backs) {
                     println!("\n== Rule files");
+                    let backup_dir = crate::cli_rules::rule_backup_dir(state_dir);
                     write_rules_list_with_roles(
                         &selected,
                         &text,
@@ -619,6 +657,7 @@ pub(crate) fn cmd_install_with_info(
                         &cfg_val,
                         &worker_platforms,
                         &exclude_platforms,
+                        Some(&backup_dir),
                     );
                 }
             }

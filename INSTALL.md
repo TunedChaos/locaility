@@ -25,9 +25,9 @@ cat VERSION                  # the repository version
 
 - If `locaility` is not installed yet (or `--version` says `installed: not installed`), follow **Steps 1 through 11** below for a fresh install. No git clone is required when using the prebuilt standalone binary.
 - If the installed version is older than the latest release (or repository `VERSION`), update:
-  - Standalone prebuilt install: re-run the installer from Step 1 (or Homebrew upgrade), then run `locaility update`.
+  - Standalone prebuilt install: run `locaility update --self` (downloads the matching release archive, verifies `SHA256SUMS` fail-closed, atomically swaps `locaility-gateway`, refreshes all multi-call links, and runs `locaility update`; pass `--version X.Y.Z` to pin a release, or re-run the installer from Step 1 / Homebrew upgrade).
   - Git checkout install: run `bin/locaility update` (pass `--from-source` to recompile from `gateway/`).
-  - `locaility update` backs up the config and every rule file it changes, preserves your saved layout and iteration level unless you pass `--reconfigure`, and updates all detected rule files. Skip the layout and iteration level questions unless the user wants to change them.
+  - `locaility update` backs up the config and every rule file it changes (rule backups are stored under `<state_dir>/backups/rules/`, keeping the 5 most recent backups per target), preserves your saved layout and iteration level unless you pass `--reconfigure`, and updates all detected rule files. Skip the layout and iteration level questions unless the user wants to change them.
 - After a fresh install or an update, close any setup gaps and surface new config options:
   - Run `locaility setup --json` (or `bin/locaility setup --json` from a checkout). It reports every feature that is not `configured` yet (`idle_timeout`, `secret_guard`, `cloud_send_backs`, `service`, `harness`, `harness_migrate`, `models_cleanup`, `energy_ups`) plus `pending_options` for newly introduced config keys.
   - You can also inspect unseen config options directly with `locaility setup --pending-options`.
@@ -67,7 +67,7 @@ Ask the user which install method they prefer:
   - Verify SLSA build provenance with `gh attestation verify <archive> --repo flyingmongoose/locaility`.
 - **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked --manifest-path gateway/Cargo.toml` inside a checkout (requires Rust 1.89+). If no Rust toolchain is present, ASK before installing Rust via `rustup`.
 
-Make sure `~/.local/bin` (or the chosen `--bin-dir`) is on `PATH` so `locaility`, `llm-use`, `llm-ask`, and `llm-find` resolve directly.
+Make sure `~/.local/bin` (or the chosen `--bin-dir`) is on `PATH` so `locaility`, `llm-use`, `llm-ask`, and `llm-find` resolve directly. You can also generate shell completions with `locaility completions <bash|zsh|fish|powershell>`.
 
 ## 2. Detect hardware
 
