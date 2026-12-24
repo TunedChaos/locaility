@@ -3,18 +3,24 @@
 //! Black-box CLI integration tests for `locaility completions <shell>` and
 //! offline fail-closed `locaility update --self` (v0.9.1).
 
+#[cfg(unix)]
 mod common;
 
+#[cfg(unix)]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+#[cfg(unix)]
 use common::TempDir;
 
 fn bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_locaility-gateway"))
 }
 
+#[cfg(unix)]
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
