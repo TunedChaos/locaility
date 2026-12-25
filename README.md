@@ -1,3 +1,14 @@
+<p align="center">
+  <img src="docs/images/logo.png" alt="LocAIlity" width="128" />
+</p>
+
+<h1 align="center">LocAIlity</h1>
+
+<p align="center">
+  <strong>Local-first AI gateway, multi-node LAN GPU router, and rules engine for 22+ coding agents.</strong><br />
+  Built by <a href="https://tunedchaos.com">Tuned Chaos</a> · <a href="https://tunedchaos.com/software/locaility/">Product Page</a> · <a href="https://tunedchaos.dev/locaility-1-0-rc/">Release Notes</a>
+</p>
+
 [![Release](https://img.shields.io/github/v/release/TunedChaos/locaility?include_prereleases&sort=semver&label=release)](https://github.com/TunedChaos/locaility/releases)
 [![CI (main)](https://github.com/TunedChaos/locaility/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TunedChaos/locaility/actions/workflows/ci.yml?query=branch%3Amain)
 [![Release workflow](https://github.com/TunedChaos/locaility/actions/workflows/release.yml/badge.svg)](https://github.com/TunedChaos/locaility/actions/workflows/release.yml)
@@ -9,8 +20,6 @@
 [![Platforms: Linux | macOS | Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](INSTALL.md)
 [![Code License: AGPL-3.0-or-later](https://img.shields.io/badge/code%20license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Rules & Docs License: Apache-2.0](https://img.shields.io/badge/rules%20%26%20docs-Apache--2.0-blue)](LICENSE-APACHE)
-
-# LocAIlity
 
 LocAIlity is pronounced like "locality".
 A toolkit for people who run AI models on their own hardware, from a single home GPU to multi-GPU servers, Apple Silicon Macs, and CPU-only machines. It helps any agent you use, coding or not, do the bulk of its work on local models and reach for cloud models only where local models cannot do the job reliably.
