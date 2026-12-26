@@ -9,6 +9,7 @@
 
 mod promote;
 mod report;
+pub mod speed_store;
 pub mod store;
 mod stream;
 mod suites;

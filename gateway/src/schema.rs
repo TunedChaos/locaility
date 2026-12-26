@@ -203,6 +203,8 @@ pub fn migrate_usage_db(conn: &Connection) -> Result<i64, String> {
     crate::energy::migrate(conn)?;
     conn.execute_batch(crate::bench::store::BENCHMARKS_SCHEMA)
         .map_err(|e| format!("benchmarks migration failed: {e}"))?;
+    conn.execute_batch(crate::bench::speed_store::SPEED_BENCHMARKS_SCHEMA)
+        .map_err(|e| format!("speed_benchmarks migration failed: {e}"))?;
     conn.execute_batch(crate::finder::actions::DOWNLOADS_SCHEMA)
         .map_err(|e| format!("downloads migration failed: {e}"))?;
 

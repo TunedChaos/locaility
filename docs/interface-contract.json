@@ -162,6 +162,30 @@
         "schema_version": [
           "version"
         ],
+        "speed_benchmarks": [
+          "id",
+          "measured_at",
+          "mode",
+          "model",
+          "hf_repo",
+          "quant",
+          "file_bytes",
+          "arch",
+          "active_params_b",
+          "ctx",
+          "backend",
+          "device",
+          "backend_build",
+          "profile",
+          "gpu_class",
+          "gpu_memory_gib",
+          "pp_tok_s",
+          "tg_tok_s",
+          "tg_stddev",
+          "ttft_ms",
+          "repeats",
+          "details_json"
+        ],
         "task_holds": [
           "task_id",
           "slot_name",
