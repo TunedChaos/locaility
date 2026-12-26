@@ -129,6 +129,7 @@ Admin endpoints live under /admin. If the environment variable named by gateway.
 | POST | /admin/nodes/{name}/stage | {"model", "source_node"?} | Copies a locally installed or peer-installed model file over authenticated + HMAC-signed LAN to worker `{name}` (`POST /models/stage` with streaming SHA-256 verification and atomic rename; never downloads from the internet). Emits `model.staged`. |
 | POST | /admin/load | {"model", "slot"?} | Loads now (waits for the slot to be idle, does not cut in-flight work). 200 with the slot entry. |
 | POST | /admin/unload | {"model"} or {"slot"} or {"all": true} | Unloads once idle. Queued requests for that model stay queued and will trigger a reload. |
+| GET | /admin/bench/speed | none | Latest stored `speed_benchmarks` rows per `(model, mode)` (`{"source": "measured" \| "empty", "results": [...]}`). |
 | GET | /admin/usage | since (ISO 8601 or epoch seconds), group_by (model, agent, tag, day) | {"local_requests", "skipped", "local_ratio", "groups": [{"key", "requests", "prompt_tokens", "completion_tokens", "avg_queue_ms", "avg_latency_ms"}], plus transparent ROI breakdown fields} |
 | POST | /admin/usage/skip | {"agent", "tag", "reason", "model"?} | Records a non-local "skip" (work sent to a cloud model on purpose). 201. |
 | POST | /admin/usage/cloud | {"agent", "task_id", "model"?, "tag"?, "tokens_in", "tokens_out", "cached_tokens"?, "reason"?, "escalation"?} | Records cloud token usage and escalations into `cloud_usage` for honest net ROI accounting (`llm-ask cloud`). 201. |

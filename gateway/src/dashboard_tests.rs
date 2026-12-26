@@ -461,3 +461,15 @@ async fn dashboard_roi_separates_retry_churn_and_labels_upper_bound() {
     assert!(html.contains("est. gross avoided (upper bound)"));
     assert!(html.contains("first-pass tokens local"));
 }
+
+#[tokio::test]
+async fn dashboard_includes_speed_card_and_sample_banner() {
+    let resp = handle().await;
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("data-section-id=\"speed\""));
+    assert!(html.contains("id=\"speed-bench\""));
+    assert!(html.contains("id=\"sample-data-banner\""));
+    assert!(html.contains("/admin/bench/speed"));
+    assert!(html.contains("Sample data"));
+}

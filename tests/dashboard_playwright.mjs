@@ -5,13 +5,13 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
 import { liveUpcomingCard } from './dashboard_playwright_upcoming.mjs';
-import { placementDeviceCards } from './dashboard_playwright_placement.mjs';
+import { placementDeviceCards } from './dashboard_playwright_placement.mjs'; import { speedBenchCard } from './dashboard_playwright_speed.mjs';
 
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
 const ENERGY_IDS = ['today', '24h', '7d', '30d'];
-const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
+const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'speed', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
 const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button', '#live-upcoming-toggle', '#live-upcoming-select', '#live-upcoming-prev', '#live-upcoming-next', '#live-upcoming-expand', '#live-upcoming-cancel', '#live-upcoming-confirm', '#live-upcoming-keep', 'button.live-int-copy', 'button.live-int-dismiss'];
 
 function parseArgs(argv) {
@@ -737,6 +737,7 @@ async function main() {
     ['live_upcoming_and_cancel', () => liveUpcomingCard(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
     ['multinode_cards_and_zero_overflow', () => multinodeCards(browser, sink, args.url, { assert, newPage, assertNoOverflow, collapseToggle })],
     ['placement_device_and_hardware_cards', () => placementDeviceCards(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
+    ['speed_bench_card_measured_and_sample', () => speedBenchCard(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
     ['reset_layout', () => resetLayout(browser, sink, args.url)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);

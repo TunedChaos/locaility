@@ -483,6 +483,7 @@ async function refresh() {
   renderQueue(queue);
   renderUsage(usage);
   renderLive(live);
+  if (typeof fetchSpeedBench === "function") fetchSpeedBench();
 }
 
 function initToken() {
@@ -560,6 +561,7 @@ function applySnapshot(m) {
   renderQueue(qObj);
   renderUsage(m.usage || {});
   renderLive(m.live);
+  if (typeof speedBenchTick === "function") speedBenchTick(false);
 }
 function scheduleReconnect() {
   if (retryTimer !== null || document.hidden) return;

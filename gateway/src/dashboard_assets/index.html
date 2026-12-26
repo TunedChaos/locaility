@@ -21,6 +21,8 @@
   <button type="button" id="reset-layout" title="Restore the default card order, groups, and expand every card">Reset layout</button>
 </header>
 
+<div id="sample-data-banner" class="sample-banner" role="status" hidden>Sample data: throughput and dashboard figures shown below are synthetic placeholders, not live measurements.</div>
+
 <div class="dash-toolbar">
   <span class="muted" style="font-size:12px">History range</span>
   <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
@@ -111,6 +113,16 @@
     </div>
     <div class="card-body" id="body-models">
       <div class="chart" id="ch-models"><span class="muted">loading</span></div>
+    </div>
+  </div>
+
+  <div class="card" data-section-id="speed" data-default="open">
+    <div class="card-head">
+      <h2>Speed benchmarks</h2>
+      <button type="button" class="collapse" aria-expanded="true" aria-controls="body-speed"><span class="chevron" aria-hidden="true">&#9662;</span><span class="collapse-label">Collapse</span></button>
+    </div>
+    <div class="card-body" id="body-speed">
+      <div id="speed-bench"><span class="muted">loading</span></div>
     </div>
   </div>
 

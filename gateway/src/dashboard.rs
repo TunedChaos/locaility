@@ -21,6 +21,7 @@ const CARDS_JS: &str = include_str!("dashboard_assets/cards.js");
 const LIVE_WS_JS: &str = include_str!("dashboard_assets/live_ws.js");
 const LIVE_UPCOMING_JS: &str = include_str!("dashboard_assets/live_upcoming.js");
 const CHARTS_JS: &str = include_str!("dashboard_assets/charts.js");
+const SPEED_JS: &str = include_str!("dashboard_assets/speed.js");
 const LAYOUT_JS: &str = include_str!("dashboard_assets/layout.js");
 
 fn rendered_page() -> &'static str {
@@ -31,8 +32,9 @@ fn rendered_page() -> &'static str {
                 + LIVE_WS_JS.len()
                 + LIVE_UPCOMING_JS.len()
                 + CHARTS_JS.len()
+                + SPEED_JS.len()
                 + LAYOUT_JS.len()
-                + 10,
+                + 12,
         );
         script.push_str(CARDS_JS);
         script.push('\n');
@@ -41,6 +43,8 @@ fn rendered_page() -> &'static str {
         script.push_str(LIVE_UPCOMING_JS);
         script.push('\n');
         script.push_str(CHARTS_JS);
+        script.push('\n');
+        script.push_str(SPEED_JS);
         script.push('\n');
         script.push_str(LAYOUT_JS);
         HTML_TEMPLATE

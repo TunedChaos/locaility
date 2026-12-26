@@ -266,6 +266,7 @@
     "version": 1,
     "version_header": "X-LOCAILITY-API-Version",
     "endpoints": [
+      { "path": "/admin/bench/speed", "methods": ["GET"] },
       { "path": "/admin/energy", "methods": ["GET"] },
       { "path": "/admin/history", "methods": ["GET"] },
       { "path": "/admin/live", "methods": ["GET"] },

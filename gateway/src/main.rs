@@ -5,6 +5,7 @@
 //! See docs/gateway-spec.md for the normative behavior.
 
 mod admin;
+mod admin_bench;
 mod admin_node_models;
 mod admin_plan;
 mod admin_queue;
@@ -259,6 +260,7 @@ pub fn router(state: state::AppState) -> Router {
             "/admin/queue/{request_id}/dismiss",
             post(admin_queue::queue_dismiss),
         )
+        .route("/admin/bench/speed", get(admin_bench::speed))
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
         .route("/admin/monitor", get(monitor::handle))

@@ -354,3 +354,14 @@
   .live-int-meta { font-size: 11px; color: #8b949e; }
   .live-int-preview { font-size: 12px; color: #e6edf3; overflow-wrap: anywhere; }
   .live-int-btns { display: flex; gap: 6px; flex-shrink: 0; }
+  .sample-banner {
+    margin: 10px 16px 0;
+    padding: 8px 12px;
+    border: 1px solid #9e6a03;
+    border-radius: 6px;
+    background: #2b2110;
+    color: #f2cc60;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }

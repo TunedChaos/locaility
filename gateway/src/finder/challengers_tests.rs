@@ -250,3 +250,66 @@ fn benchmark_feed_merges_and_rejects_bad_source_flag() {
     drop(lock);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn model_speed_summary_prefers_measured_rows() {
+    let rows = vec![
+        SpeedBenchRow {
+            id: None,
+            measured_at: "2026-12-26T05:00:00Z".to_string(),
+            mode: "raw".to_string(),
+            model: "qwen4".to_string(),
+            hf_repo: None,
+            quant: Some("IQ4_XS".to_string()),
+            file_bytes: None,
+            arch: Some("moe".to_string()),
+            active_params_b: None,
+            ctx: None,
+            backend: Some("Vulkan".to_string()),
+            device: None,
+            backend_build: None,
+            profile: None,
+            gpu_class: None,
+            gpu_memory_gib: None,
+            pp_tok_s: Some(2899.0),
+            tg_tok_s: Some(128.7),
+            tg_stddev: None,
+            ttft_ms: None,
+            repeats: 5,
+            details: serde_json::json!({}),
+        },
+        SpeedBenchRow {
+            id: None,
+            measured_at: "2026-12-26T06:00:00Z".to_string(),
+            mode: "served".to_string(),
+            model: "qwen4".to_string(),
+            hf_repo: None,
+            quant: Some("IQ4_XS".to_string()),
+            file_bytes: None,
+            arch: Some("moe".to_string()),
+            active_params_b: None,
+            ctx: None,
+            backend: Some("Vulkan".to_string()),
+            device: None,
+            backend_build: None,
+            profile: None,
+            gpu_class: None,
+            gpu_memory_gib: None,
+            pp_tok_s: Some(2400.0),
+            tg_tok_s: Some(152.3),
+            tg_stddev: None,
+            ttft_ms: Some(18.0),
+            repeats: 5,
+            details: serde_json::json!({}),
+        },
+    ];
+    let (served, raw, ts, src) = model_speed_summary(&rows, "qwen4");
+    assert_eq!(served, Some(152.3));
+    assert_eq!(raw, Some(128.7));
+    assert_eq!(ts.as_deref(), Some("2026-12-26T06:00:00Z"));
+    assert_eq!(src, "measured");
+
+    let (s2, r2, t2, src2) = model_speed_summary(&rows, "other");
+    assert!(s2.is_none() && r2.is_none() && t2.is_none());
+    assert_eq!(src2, "none");
+}

@@ -20,6 +20,9 @@ use self::sources::{
     builtin_leaderboard_entries, collect_hf_entries, collect_ollama_entries, load_json_entries,
     resolve_target_env, split_sources, RawEntry,
 };
+use crate::bench::speed_store::{
+    latest_by_model as latest_speed_runs, open as open_speed_store, SpeedBenchRow,
+};
 use crate::bench::store::{open as open_bench_store, recent_runs};
 use crate::cli_kit::take_opt_val;
 use crate::finder::actions::{derive_name, load_state_config};
@@ -65,6 +68,14 @@ pub struct IncumbentSummary {
     pub bench_tok_s: Option<f64>,
     pub bench_runs: usize,
     pub external_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_served_tok_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_raw_tok_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_measured_at: Option<String>,
+    #[serde(default)]
+    pub speed_source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +153,45 @@ fn load_bench_history(state_dir: &Path) -> Vec<Value> {
         return Vec::new();
     };
     recent_runs(&conn, Some(500)).unwrap_or_default()
+}
+
+fn load_speed_history(state_dir: &Path) -> Vec<SpeedBenchRow> {
+    if !state_dir.join("locaility.db").is_file() {
+        return Vec::new();
+    }
+    let Ok(conn) = open_speed_store(state_dir) else {
+        return Vec::new();
+    };
+    latest_speed_runs(&conn, None).unwrap_or_default()
+}
+
+fn model_speed_summary(
+    rows: &[SpeedBenchRow],
+    model: &str,
+) -> (Option<f64>, Option<f64>, Option<String>, String) {
+    let mut served: Option<f64> = None;
+    let mut raw: Option<f64> = None;
+    let mut ts: Option<String> = None;
+    for r in rows {
+        if r.model != model {
+            continue;
+        }
+        if r.mode == "served" {
+            served = r.tg_tok_s;
+            ts = Some(r.measured_at.clone());
+        } else if r.mode == "raw" {
+            raw = r.tg_tok_s;
+            if ts.is_none() {
+                ts = Some(r.measured_at.clone());
+            }
+        }
+    }
+    let source = if served.is_some() || raw.is_some() {
+        "measured".to_string()
+    } else {
+        "none".to_string()
+    };
+    (served, raw, ts, source)
 }
 
 fn model_bench_stats(
@@ -356,6 +406,7 @@ pub async fn discover_challengers(
     }
 
     let history = load_bench_history(state_dir);
+    let speed_history = load_speed_history(state_dir);
     let mut role_reports = Vec::new();
 
     for role in &roles {
@@ -372,6 +423,8 @@ pub async fn discover_challengers(
             let (bench_pass_rate, bench_tok_s, bench_runs) =
                 model_bench_stats(&history, name, role);
             let external_score = match_external_score(name, &src, &pool);
+            let (speed_served_tok_s, speed_raw_tok_s, speed_measured_at, speed_source) =
+                model_speed_summary(&speed_history, name);
             incumbents.push(IncumbentSummary {
                 name: name.clone(),
                 source: src,
@@ -382,6 +435,10 @@ pub async fn discover_challengers(
                 bench_tok_s,
                 bench_runs,
                 external_score,
+                speed_served_tok_s,
+                speed_raw_tok_s,
+                speed_measured_at,
+                speed_source,
             });
         }
 
@@ -587,7 +644,33 @@ pub async fn cmd_challengers(argv: &[String], state_dir: &Path) -> Result<i32, F
                     .external_score
                     .map(|s| format!(", ext {s:.1}"))
                     .unwrap_or_default();
-                println!("  incumbent: {}{ext_s}{bench_s}", inc.name);
+                let mut speed_parts = Vec::new();
+                if let Some(t) = inc.speed_served_tok_s {
+                    speed_parts.push(format!("served {t:.1} tok/s"));
+                }
+                if let Some(t) = inc.speed_raw_tok_s {
+                    speed_parts.push(format!("raw {t:.1} tok/s"));
+                }
+                let speed_s = if speed_parts.is_empty() {
+                    String::new()
+                } else {
+                    let date = inc
+                        .speed_measured_at
+                        .as_deref()
+                        .and_then(|s| s.get(..10))
+                        .unwrap_or("");
+                    if date.is_empty() {
+                        format!(", speed {} [{}]", speed_parts.join(" / "), inc.speed_source)
+                    } else {
+                        format!(
+                            ", speed {} [{} {}]",
+                            speed_parts.join(" / "),
+                            inc.speed_source,
+                            date
+                        )
+                    }
+                };
+                println!("  incumbent: {}{ext_s}{bench_s}{speed_s}", inc.name);
             }
         }
         if r.candidates.is_empty() {
