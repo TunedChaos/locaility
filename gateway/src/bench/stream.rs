@@ -80,6 +80,66 @@ pub fn build_request_body(model: &str, prompt: &str) -> Value {
     })
 }
 
+/// Raw streaming probe metrics shared with served throughput benchmarks.
+#[derive(Debug, Clone)]
+pub struct StreamSample {
+    pub output: String,
+    pub ttft_ms: f64,
+    pub elapsed_ms: f64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub timings: Option<Value>,
+}
+
+/// Send one streaming POST `/v1/chat/completions` probe with optional headers
+/// and collect TTFT (first non-empty content or reasoning delta), total elapsed
+/// time, token counts, and optional backend `timings` block.
+pub async fn run_raw_stream_probe(
+    client: &BackendClient,
+    gateway_url: &str,
+    headers: &[(String, String)],
+    body: &Value,
+    timeout_s: f64,
+) -> Result<StreamSample, String> {
+    let start = Instant::now();
+    let url = format!("{}/v1/chat/completions", gateway_url.trim_end_matches('/'));
+    let payload = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    let mut builder = hyper::http::Request::builder()
+        .method(hyper::http::Method::POST)
+        .uri(&url)
+        .header("content-type", "application/json");
+    for (k, v) in headers {
+        builder = builder.header(k.as_str(), v.as_str());
+    }
+    let req = builder
+        .body(Full::new(Bytes::from(payload)))
+        .map_err(|e| format!("bad request: {e}"))?;
+
+    let resp =
+        match tokio::time::timeout(Duration::from_secs_f64(timeout_s), client.request(req)).await {
+            Err(_) => return Err("request timed out".to_string()),
+            Ok(Err(e)) => return Err(format!("gateway request failed: {e}")),
+            Ok(Ok(r)) => r,
+        };
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("gateway returned HTTP {status}"));
+    }
+    let mut sample =
+        match tokio::time::timeout(Duration::from_secs_f64(timeout_s), read_stream(resp, start))
+            .await
+        {
+            Err(_) => return Err("stream timed out".to_string()),
+            Ok(Err(e)) => return Err(e),
+            Ok(Ok(s)) => s,
+        };
+    sample.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    if sample.completion_tokens == 0 {
+        sample.completion_tokens = estimate_tokens(&sample.output);
+    }
+    Ok(sample)
+}
+
 /// Run one case against the gateway and verify the answer. Never panics;
 /// transport failures come back as a failed CaseResult with an error string.
 pub async fn run_case(
@@ -89,71 +149,25 @@ pub async fn run_case(
     case: &BenchCase,
 ) -> CaseResult {
     let start = Instant::now();
-    let url = format!("{}/v1/chat/completions", gateway_url.trim_end_matches('/'));
-    let payload = serde_json::to_vec(&build_request_body(model, &case.prompt))
-        .unwrap_or_else(|_| b"{}".to_vec());
-    let body = Full::new(Bytes::from(payload));
-    let req = match hyper::http::Request::builder()
-        .method(hyper::http::Method::POST)
-        .uri(&url)
-        .header("content-type", "application/json")
-        .body(body)
-    {
-        Ok(r) => r,
-        Err(e) => return failed(case, model, start, format!("bad request: {e}")),
-    };
-
-    let resp =
-        match tokio::time::timeout(Duration::from_secs_f64(CASE_TIMEOUT_S), client.request(req))
-            .await
-        {
-            Err(_) => return failed(case, model, start, "request timed out".to_string()),
-            Ok(Err(e)) => {
-                return failed(case, model, start, format!("gateway request failed: {e}"))
-            }
-            Ok(Ok(r)) => r,
-        };
-
-    let status = resp.status().as_u16();
-    if !(200..300).contains(&status) {
-        return failed(
-            case,
-            model,
-            start,
-            format!("gateway returned HTTP {status}"),
-        );
-    }
-
-    match tokio::time::timeout(
-        Duration::from_secs_f64(CASE_TIMEOUT_S),
-        read_stream(resp, start),
-    )
-    .await
-    {
-        Err(_) => failed(case, model, start, "stream timed out".to_string()),
-        Ok(Err(e)) => failed(case, model, start, e),
-        Ok(Ok((output, ttft_ms, tokens))) => {
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            let tokens = if tokens > 0 {
-                tokens
-            } else {
-                estimate_tokens(&output)
-            };
-            let elapsed_s = elapsed_ms / 1000.0;
+    let body = build_request_body(model, &case.prompt);
+    match run_raw_stream_probe(client, gateway_url, &[], &body, CASE_TIMEOUT_S).await {
+        Err(err) => failed(case, model, start, err),
+        Ok(sample) => {
+            let elapsed_s = sample.elapsed_ms / 1000.0;
             let tok_s = if elapsed_s > 0.0 {
-                tokens as f64 / elapsed_s
+                sample.completion_tokens as f64 / elapsed_s
             } else {
                 0.0
             };
-            let (passed, detail) = verify::check(&case.verifier, &output);
+            let (passed, detail) = verify::check(&case.verifier, &sample.output);
             CaseResult {
                 case_id: case.id.clone(),
                 model: model.to_string(),
                 passed,
                 detail,
-                ttft_ms,
-                elapsed_ms,
-                completion_tokens: tokens,
+                ttft_ms: sample.ttft_ms,
+                elapsed_ms: sample.elapsed_ms,
+                completion_tokens: sample.completion_tokens,
                 tok_s,
                 error: None,
             }
@@ -176,71 +190,123 @@ fn failed(case: &BenchCase, model: &str, start: Instant, error: String) -> CaseR
     }
 }
 
-/// Consume the SSE body, returning (answer text, ttft ms, usage completion
-/// tokens or 0). Chunks are processed as they arrive so ttft is measured on
-/// the first chunk that carries content, not after the whole stream.
+/// Consume the SSE body into a `StreamSample`. Chunks are processed as they
+/// arrive so TTFT is stamped on the first chunk carrying content or reasoning.
 async fn read_stream(
     resp: hyper::Response<hyper::body::Incoming>,
     start: Instant,
-) -> Result<(String, f64, u64), String> {
-    // into_data_stream yields raw byte chunks; SSE line handling below works
-    // on the accumulated buffer, so chunk boundaries do not matter.
+) -> Result<StreamSample, String> {
     let mut stream = resp.into_body().into_data_stream();
     let mut buf = String::new();
     let mut output = String::new();
     let mut ttft_ms: Option<f64> = None;
-    let mut tokens = 0u64;
+    let mut prompt_tokens = 0u64;
+    let mut completion_tokens = 0u64;
+    let mut timings: Option<Value> = None;
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("stream error: {e}"))?;
         buf.push_str(&String::from_utf8_lossy(&chunk));
-        // Process every complete line; keep the partial tail for the next chunk.
         while let Some(pos) = buf.find('\n') {
             let line: String = buf.drain(..=pos).collect();
             if let Some(payload) = sse_data_line(line.trim_end_matches('\r')) {
                 if payload == "[DONE]" {
-                    return Ok((output, ttft_ms.unwrap_or(0.0), tokens));
+                    return Ok(StreamSample {
+                        output,
+                        ttft_ms: ttft_ms.unwrap_or(0.0),
+                        elapsed_ms: 0.0,
+                        prompt_tokens,
+                        completion_tokens,
+                        timings,
+                    });
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(payload) {
-                    fold_payload(&val, &mut output, &mut ttft_ms, &mut tokens, start);
+                    fold_payload(
+                        &val,
+                        &mut output,
+                        &mut ttft_ms,
+                        &mut prompt_tokens,
+                        &mut completion_tokens,
+                        &mut timings,
+                        start,
+                    );
                 }
             }
         }
     }
-    // Flush any trailing line without a final newline.
     if let Some(payload) = sse_data_line(buf.trim()) {
         if payload != "[DONE]" {
             if let Ok(val) = serde_json::from_str::<Value>(payload) {
-                fold_payload(&val, &mut output, &mut ttft_ms, &mut tokens, start);
+                fold_payload(
+                    &val,
+                    &mut output,
+                    &mut ttft_ms,
+                    &mut prompt_tokens,
+                    &mut completion_tokens,
+                    &mut timings,
+                    start,
+                );
             }
         }
     }
-    Ok((output, ttft_ms.unwrap_or(0.0), tokens))
+    Ok(StreamSample {
+        output,
+        ttft_ms: ttft_ms.unwrap_or(0.0),
+        elapsed_ms: 0.0,
+        prompt_tokens,
+        completion_tokens,
+        timings,
+    })
 }
 
-/// Fold one SSE payload into the running answer: content deltas append, the
-/// first non-empty delta stamps ttft, and a usage chunk records the token
-/// count. Unparseable or empty payloads are ignored.
+/// Fold one SSE payload into the running sample: content deltas append, the
+/// first non-empty content or reasoning delta stamps TTFT, usage chunks record
+/// prompt/completion counts, and llama.cpp `timings` objects are preserved.
 fn fold_payload(
     val: &Value,
     output: &mut String,
     ttft_ms: &mut Option<f64>,
-    tokens: &mut u64,
+    prompt_tokens: &mut u64,
+    completion_tokens: &mut u64,
+    timings: &mut Option<Value>,
     start: Instant,
 ) {
+    let has_reasoning = delta_reasoning(val).is_some_and(|s| !s.is_empty());
+    if has_reasoning && ttft_ms.is_none() {
+        *ttft_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+    }
     if let Some(content) = delta_content(val) {
         if !content.is_empty() && ttft_ms.is_none() {
             *ttft_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
         }
         output.push_str(content);
     }
-    if let Some(t) = val
-        .get("usage")
-        .and_then(|u| u.get("completion_tokens"))
-        .and_then(Value::as_u64)
-    {
-        *tokens = t;
+    if let Some(u) = val.get("usage") {
+        if let Some(t) = u.get("prompt_tokens").and_then(Value::as_u64) {
+            *prompt_tokens = t;
+        }
+        if let Some(t) = u.get("completion_tokens").and_then(Value::as_u64) {
+            *completion_tokens = t;
+        }
     }
+    if let Some(t) = val.get("timings") {
+        if t.is_object() {
+            *timings = Some(t.clone());
+        }
+    }
+}
+
+/// Reasoning text delta emitted by thinking models before `delta.content`.
+pub fn delta_reasoning(val: &Value) -> Option<&str> {
+    val.get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|choice| {
+            choice
+                .get("delta")
+                .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
+        })
+        .and_then(Value::as_str)
 }
 
 /// The payload of one SSE "data:" line, or None for comments, events, and

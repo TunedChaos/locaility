@@ -11,10 +11,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::bench::speed_raw;
+use crate::bench::speed_served;
 use crate::bench::speed_store::{self, SpeedBenchRow};
+use crate::cli_use;
 use crate::clock;
 use crate::config::{Config, ModelSpec};
 use crate::runtime::hf_hub_dir;
+use crate::state::build_backend_client;
 
 /// Parsed `locaility bench speed` options.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +40,7 @@ pub const USAGE: &str = "locaility bench speed: measure model throughput (raw an
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
 
-  --mode MODE     raw, served, or both (default: raw in Milestone 2)
+  --mode MODE     raw, served, or both (default: both)
   --repeats N     repetitions per test (default: 5)
   --pp N          prompt processing tokens (default: 512)
   --tg N          token generation tokens (default: 128)
@@ -52,8 +55,7 @@ Missing cache files or tools skip the model without downloading anything.";
 pub fn parse_args(argv: &[String]) -> Result<SpeedOpts, i32> {
     let mut opts = SpeedOpts {
         models: Vec::new(),
-        // Default is "raw" in Milestone 2; Milestone 3 switches this to "both".
-        mode: "raw".to_string(),
+        mode: "both".to_string(),
         repeats: 5,
         pp: 512,
         tg: 128,
@@ -115,11 +117,7 @@ pub fn parse_args(argv: &[String]) -> Result<SpeedOpts, i32> {
         return Err(2);
     }
     match opts.mode.as_str() {
-        "raw" => {}
-        "served" | "both" => {
-            eprintln!("locaility bench speed: served mode lands in Milestone 3; use --mode raw");
-            return Err(2);
-        }
+        "raw" | "served" | "both" => {}
         other => {
             eprintln!("locaility bench speed: unknown mode '{other}' (use raw, served, or both)");
             return Err(2);
@@ -315,28 +313,51 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
         return 0;
     }
 
-    let Some(bench_bin) = speed_raw::find_llama_bench(&cfg) else {
-        let skipped: Vec<Value> = selected
-            .iter()
-            .map(|(n, _)| json!({"model": n, "mode": "raw", "reason": "llama-bench not found"}))
-            .collect();
-        if opts.json_out {
-            println!("{}", render_json(&[], &skipped));
-        } else {
-            print!("{}", render_table(&[], &skipped));
-        }
-        return 0;
-    };
-
     let measured_at = clock::utc_now_iso();
-    let (rows, skipped) = run_raw_batch(
-        &cfg,
-        &opts,
-        &selected,
-        &hub_dir,
-        &measured_at,
-        &mut |_path, argv| speed_raw::exec_llama_bench(&bench_bin, argv),
-    );
+    let wants_raw = opts.mode == "raw" || opts.mode == "both";
+    let wants_served = opts.mode == "served" || opts.mode == "both";
+    let mut rows = Vec::new();
+    let mut skipped = Vec::new();
+
+    if wants_raw {
+        match speed_raw::find_llama_bench(&cfg) {
+            Some(bench_bin) => {
+                let (r, s) = run_raw_batch(
+                    &cfg,
+                    &opts,
+                    &selected,
+                    &hub_dir,
+                    &measured_at,
+                    &mut |_path, argv| speed_raw::exec_llama_bench(&bench_bin, argv),
+                );
+                rows.extend(r);
+                skipped.extend(s);
+            }
+            None => {
+                for (n, _) in &selected {
+                    skipped.push(
+                        json!({"model": n, "mode": "raw", "reason": "llama-bench not found"}),
+                    );
+                }
+            }
+        }
+    }
+
+    if wants_served {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("locaility bench speed: runtime error: {e}");
+                return 1;
+            }
+        };
+        let (r, s) = rt.block_on(run_served_batch(&cfg, &opts, &selected, &measured_at));
+        rows.extend(r);
+        skipped.extend(s);
+    }
 
     if !rows.is_empty() {
         match speed_store::open(&state_dir) {
@@ -362,6 +383,55 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     0
 }
 
+/// Run the served-mode batch against the live gateway.
+async fn run_served_batch(
+    cfg: &Config,
+    opts: &SpeedOpts,
+    selected: &[(String, &ModelSpec)],
+    measured_at: &str,
+) -> (Vec<SpeedBenchRow>, Vec<Value>) {
+    let mut rows = Vec::new();
+    let mut skipped = Vec::new();
+    if !cli_use::gateway_is_up(cfg).await {
+        for (name, _) in selected {
+            skipped.push(json!({
+                "model": name,
+                "mode": "served",
+                "reason": "gateway is not reachable",
+            }));
+        }
+        return (rows, skipped);
+    }
+    let gateway = cli_use::gateway_url(cfg);
+    let headers: Vec<(String, String)> = cli_use::admin_headers(cfg)
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    let client = build_backend_client();
+    for (name, spec) in selected {
+        match speed_served::measure_model_served(
+            &client,
+            &gateway,
+            &headers,
+            cfg,
+            name,
+            spec,
+            opts.pp,
+            opts.tg,
+            opts.repeats,
+            measured_at,
+        )
+        .await
+        {
+            Ok(row) => rows.push(row),
+            Err(reason) => {
+                skipped.push(json!({"model": name, "mode": "served", "reason": reason}));
+            }
+        }
+    }
+    (rows, skipped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,7 +444,7 @@ mod tests {
     #[test]
     fn parse_defaults_and_flags() {
         let d = parse_args(&[]).unwrap();
-        assert_eq!(d.mode, "raw");
+        assert_eq!(d.mode, "both");
         assert_eq!(d.repeats, 5);
         assert_eq!(d.pp, 512);
         assert_eq!(d.tg, 128);
@@ -405,10 +475,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_rejects_bad_flags_and_served_in_m2() {
+    fn parse_rejects_bad_flags() {
         assert_eq!(parse_args(&args(&["--help"])), Err(0));
-        assert_eq!(parse_args(&args(&["--mode", "served"])), Err(2));
-        assert_eq!(parse_args(&args(&["--mode", "both"])), Err(2));
+        assert_eq!(
+            parse_args(&args(&["--mode", "served"])).unwrap().mode,
+            "served"
+        );
+        assert_eq!(parse_args(&args(&["--mode", "both"])).unwrap().mode, "both");
+        assert_eq!(parse_args(&args(&["--mode", "invalid"])), Err(2));
         assert_eq!(parse_args(&args(&["--repeats", "0"])), Err(2));
         assert_eq!(parse_args(&args(&["--nope"])), Err(2));
     }
