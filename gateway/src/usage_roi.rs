@@ -264,16 +264,16 @@ pub(super) fn build_report(
         None => ("", vec![]),
     };
     let local_sql = format!(
-        "SELECT COUNT(*) FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){}",
+        "SELECT COUNT(*) FROM usage WHERE kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' AND (outcome IS NULL OR outcome = 'ok'){}",
         where_sql
     );
     let skipped_sql = format!(
-        "SELECT COUNT(*) FROM usage WHERE kind = 'skip'{}",
+        "SELECT COUNT(*) FROM usage WHERE kind = 'skip' AND COALESCE(agent, '') != 'locaility-bench'{}",
         where_sql
     );
     let group_sql = format!(
         "SELECT {}, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), AVG(queue_ms), AVG(latency_ms) \
-         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){} GROUP BY 1 ORDER BY 1",
+         FROM usage WHERE kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' AND (outcome IS NULL OR outcome = 'ok'){} GROUP BY 1 ORDER BY 1",
         key, where_sql
     );
 
@@ -341,7 +341,7 @@ pub(super) fn build_report(
          COALESCE(SUM(CASE WHEN {r} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
          COALESCE(SUM(CASE WHEN {r} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
          COALESCE(SUM(CASE WHEN {r} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0) \
-         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){where_sql}",
+         FROM usage WHERE kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' AND (outcome IS NULL OR outcome = 'ok'){where_sql}",
         r = retry_expr,
     );
     let mut roi = conn

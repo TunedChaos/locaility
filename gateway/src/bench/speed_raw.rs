@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -407,41 +406,6 @@ pub fn llama_bench_argv(gguf: &Path, s: &RawSettings) -> Vec<String> {
         argv.push(t.to_string());
     }
     argv
-}
-
-/// Run the benchmark binary directly. Callers may apply a `nice` wrapper.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn exec_llama_bench(bin: &Path, argv: &[String]) -> Result<String, String> {
-    let out = Command::new(bin)
-        .args(argv)
-        .output()
-        .map_err(|e| format!("failed to run {}: {e}", bin.display()))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.success() {
-        Ok(stdout)
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let detail = if stderr.trim().is_empty() {
-            stdout
-        } else {
-            stderr
-        };
-        Err(format!(
-            "llama-bench exited with {}: {}",
-            out.status,
-            tail_str(&detail)
-        ))
-    }
-}
-
-fn tail_str(s: &str) -> String {
-    let trimmed = s.trim();
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 400 {
-        trimmed.to_string()
-    } else {
-        chars[chars.len() - 400..].iter().collect()
-    }
 }
 
 fn first_str(v: &Value, keys: &[&str]) -> Option<String> {

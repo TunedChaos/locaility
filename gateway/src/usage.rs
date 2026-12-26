@@ -499,7 +499,9 @@ pub(crate) fn record_successful_local(conn: &Connection, record: &mut UsageRecor
     if !insert_record(conn, record) {
         return false;
     }
-    upsert_effort(conn, &task_id, rounds);
+    if record.agent.as_deref() != Some("locaility-bench") {
+        upsert_effort(conn, &task_id, rounds);
+    }
     true
 }
 

@@ -305,6 +305,42 @@ fn default_node_health_timeout() -> f64 {
     3.0
 }
 
+/// Throughput benchmark settings under `bench.speed` in `config.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BenchSpeedConfig {
+    pub window_start: String,
+    pub window_end: String,
+    pub modes: String,
+    pub repeats: u32,
+    pub pp: u32,
+    pub tg: u32,
+    pub nice: i32,
+    pub busy_timeout_s: u64,
+}
+
+impl Default for BenchSpeedConfig {
+    fn default() -> Self {
+        Self {
+            window_start: "02:00".to_string(),
+            window_end: "08:00".to_string(),
+            modes: "both".to_string(),
+            repeats: 5,
+            pp: 512,
+            tg: 128,
+            nice: 19,
+            busy_timeout_s: 1800,
+        }
+    }
+}
+
+/// Optional top-level `bench` block in `config.json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct BenchConfig {
+    pub speed: BenchSpeedConfig,
+}
+
 fn default_node_failure_threshold() -> u32 {
     2
 }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::bench::speed_raw;
+use crate::bench::speed_safety;
 use crate::bench::speed_served;
 use crate::bench::speed_store::{self, SpeedBenchRow};
 use crate::cli_use;
@@ -293,24 +294,49 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
             return 2;
         }
     };
+    let scfg = &cfg.bench.speed;
     let hub_dir = hf_hub_dir();
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("locaility bench speed: runtime error: {e}");
+            return 1;
+        }
+    };
 
     if opts.dry_run {
+        let win = speed_safety::check_window(&scfg.window_start, &scfg.window_end, opts.now);
         println!(
-            "bench speed dry-run (mode={}, repeats={}, pp={}, tg={}, {} model(s)):",
+            "bench speed dry-run (mode={}, repeats={}, pp={}, tg={}, nice={}, window={}..{}, {} model(s)):",
             opts.mode,
             opts.repeats,
             opts.pp,
             opts.tg,
+            scfg.nice,
+            scfg.window_start,
+            scfg.window_end,
             selected.len()
         );
+        match win {
+            Ok(()) => println!("  window: ok"),
+            Err(reason) => println!("  window: {reason}"),
+        }
         for (name, spec) in &selected {
             match speed_raw::resolve_local_gguf(spec, &hub_dir) {
                 Ok(r) => println!("  {name}: {} ({} bytes)", r.path.display(), r.file_bytes),
-                Err(reason) => println!("  {name}: skipped ({reason})"),
+                Err(reason) => println!("  {name}: raw skipped ({reason})"),
             }
         }
         return 0;
+    }
+
+    if let Err(reason) = speed_safety::check_window(&scfg.window_start, &scfg.window_end, opts.now)
+    {
+        eprintln!("locaility bench speed: {reason}");
+        return 2;
     }
 
     let measured_at = clock::utc_now_iso();
@@ -319,16 +345,48 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     let mut rows = Vec::new();
     let mut skipped = Vec::new();
 
+    let gateway_up = rt.block_on(cli_use::gateway_is_up(&cfg));
+    let gw_url = cli_use::gateway_url(&cfg);
+    let gw_headers = cli_use::admin_headers(&cfg);
+    let mut saved_local_slots = Vec::new();
+    if gateway_up {
+        if let Err(reason) = rt.block_on(speed_safety::wait_until_idle(
+            &gw_url,
+            &gw_headers,
+            scfg.busy_timeout_s,
+        )) {
+            eprintln!("locaility bench speed: {reason}");
+            return 1;
+        }
+        if let Ok((_, slots_json)) = rt.block_on(crate::http_client::get_json(
+            &format!("{}/admin/slots", gw_url.trim_end_matches('/')),
+            &gw_headers,
+            10.0,
+        )) {
+            saved_local_slots = speed_safety::snapshot_local_loaded_slots(&slots_json);
+        }
+    }
+
     if wants_raw {
+        if gateway_up && !saved_local_slots.is_empty() {
+            if let Err(e) = rt.block_on(speed_safety::unload_local_slots(
+                &gw_url,
+                &gw_headers,
+                &saved_local_slots,
+            )) {
+                eprintln!("locaility bench speed: warning: pre-raw unload failed: {e}");
+            }
+        }
         match speed_raw::find_llama_bench(&cfg) {
             Some(bench_bin) => {
+                let nice = scfg.nice;
                 let (r, s) = run_raw_batch(
                     &cfg,
                     &opts,
                     &selected,
                     &hub_dir,
                     &measured_at,
-                    &mut |_path, argv| speed_raw::exec_llama_bench(&bench_bin, argv),
+                    &mut |_path, argv| speed_safety::exec_llama_bench_niced(&bench_bin, argv, nice),
                 );
                 rows.extend(r);
                 skipped.extend(s);
@@ -344,19 +402,28 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     }
 
     if wants_served {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("locaility bench speed: runtime error: {e}");
-                return 1;
-            }
-        };
         let (r, s) = rt.block_on(run_served_batch(&cfg, &opts, &selected, &measured_at));
         rows.extend(r);
         skipped.extend(s);
+    }
+
+    if gateway_up && !saved_local_slots.is_empty() {
+        let cur_slots = rt
+            .block_on(crate::http_client::get_json(
+                &format!("{}/admin/slots", gw_url.trim_end_matches('/')),
+                &gw_headers,
+                10.0,
+            ))
+            .map(|(_, v)| v)
+            .unwrap_or(Value::Null);
+        for w in rt.block_on(speed_safety::restore_local_slots(
+            &gw_url,
+            &gw_headers,
+            &saved_local_slots,
+            &cur_slots,
+        )) {
+            eprintln!("locaility bench speed: warning: {w}");
+        }
     }
 
     if !rows.is_empty() {

@@ -17,7 +17,7 @@ use crate::config_normalize::{normalize_models, serde_value_from};
 
 #[path = "config_types.rs"]
 mod types;
-pub use types::{DiscoveryConfig, GatewayConfig, NodeConfig, WebhookConfig};
+pub use types::{BenchConfig, DiscoveryConfig, GatewayConfig, NodeConfig, WebhookConfig};
 
 fn default_replica_policy() -> String {
     "spread".to_string()
@@ -62,6 +62,8 @@ pub struct Config {
     pub resources: Value,
     /// Optional hardware profile recorded at install time (issue #60).
     pub profile: Option<String>,
+    /// Optional benchmark settings (`bench.speed`, issue #85).
+    pub bench: BenchConfig,
     /// Path the config was read from, kept for /admin/reload.
     pub source_path: Option<std::path::PathBuf>,
 }
@@ -98,6 +100,7 @@ impl Default for Config {
             webhooks: Vec::new(),
             resources: Value::Null,
             profile: None,
+            bench: BenchConfig::default(),
             source_path: None,
         }
     }
@@ -368,6 +371,8 @@ struct RawConfig {
     resources: Value,
     #[serde(default)]
     profile: Option<String>,
+    #[serde(default)]
+    bench: Option<BenchConfig>,
 }
 
 fn default_runtime() -> String {
@@ -448,6 +453,7 @@ impl Config {
             webhooks: raw.webhooks,
             resources: raw.resources,
             profile: raw.profile,
+            bench: raw.bench.unwrap_or_default(),
             source_path,
         })
     }

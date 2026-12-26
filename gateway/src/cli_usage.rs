@@ -237,6 +237,9 @@ fn summarize_rows(rows: &[UsageRecord]) -> UsageSummary {
     let mut roi = crate::usage::RoiTotals::default();
 
     for r in rows {
+        if r.agent.as_deref() == Some("locaility-bench") {
+            continue;
+        }
         if r.kind == "local" && !matches!(r.outcome.as_deref(), None | Some("ok")) {
             continue;
         }

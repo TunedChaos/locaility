@@ -287,7 +287,7 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
         (0i64, 0i64, 0i64, 0i64);
     let mut rows_seen = 0usize;
     if let Ok(mut st) = conn.prepare(
-        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(cached_prompt_tokens, 0), queue_ms, COALESCE(rounds, 1), COALESCE(is_retry, 0) FROM usage WHERE ts >= ? AND (kind = 'skip' OR outcome IS NULL OR outcome = 'ok') ORDER BY ts",
+        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(cached_prompt_tokens, 0), queue_ms, COALESCE(rounds, 1), COALESCE(is_retry, 0) FROM usage WHERE ts >= ? AND COALESCE(agent, '') != 'locaility-bench' AND (kind = 'skip' OR outcome IS NULL OR outcome = 'ok') ORDER BY ts",
     ) {
         if let Ok(rows) = st.query_map(params![start_iso], |r| {
             Ok((
@@ -336,7 +336,7 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
     // Model performance over the range.
     let mut models = Vec::new();
     if let Ok(mut st) = conn.prepare(
-        "SELECT COALESCE(model, '(unknown)'), COUNT(*), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(latency_ms), 0), AVG(ttft_ms) FROM usage WHERE ts >= ? AND kind = 'local' GROUP BY 1 ORDER BY 2 DESC LIMIT 20",
+        "SELECT COALESCE(model, '(unknown)'), COUNT(*), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(latency_ms), 0), AVG(ttft_ms) FROM usage WHERE ts >= ? AND kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' GROUP BY 1 ORDER BY 2 DESC LIMIT 20",
     ) {
         if let Ok(rows) = st.query_map(params![start_iso], |r| {
             Ok((

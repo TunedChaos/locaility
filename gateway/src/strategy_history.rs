@@ -89,7 +89,7 @@ pub fn load_model_perf_stats(conn: &Connection) -> BTreeMap<String, ModelPerfSta
                    COALESCE(SUM(CASE WHEN clean_first_pass = 1 THEN 1 ELSE 0 END), 0),
                    COALESCE(SUM(CASE WHEN clean_first_pass IS NOT NULL THEN 1 ELSE 0 END), 0)
             FROM usage
-            WHERE kind = 'local' AND model IS NOT NULL AND ts >= ?1
+            WHERE kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' AND model IS NOT NULL AND ts >= ?1
             GROUP BY model";
         if let Ok(mut stmt) = conn.prepare(sql) {
             if let Ok(mut rows) = stmt.query(params![cutoff]) {
@@ -222,6 +222,7 @@ pub fn load_observed_throughput(
                       COALESCE(AVG(CASE WHEN ttft_ms > 0 THEN ttft_ms END), 0.0)
                FROM usage
                WHERE kind = 'local'
+                 AND COALESCE(agent, '') != 'locaility-bench'
                  AND model IS NOT NULL
                  AND completion_tokens > 0
                  AND latency_ms > 0
