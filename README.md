@@ -37,7 +37,7 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 
 ## Dashboard & Architecture
 
-Built-in self-contained `/dashboard` (zero external assets or CDN) showing live health, honest first-pass vs retry-churn ROI, active streaming slots, adaptive EWMA load balancing, virtual pools, and versioned multi-node worker cards (captured from synthetic RFC 5737 fixtures via `scripts/capture-readme-screenshots.mjs`):
+Built-in self-contained `/dashboard` (zero external assets or CDN) showing live health, honest first-pass vs retry-churn ROI, active streaming slots, adaptive EWMA load balancing, virtual pools, speed benchmarks, and versioned multi-node worker cards. `scripts/capture-readme-screenshots.mjs` uses real measured results (`--bench-results PATH` or `--state-dir PATH`) when available, and falls back to synthetic RFC 5737 fixtures with a visible **"Sample data"** label inside the image (`--sample`):
 
 ![LocAIlity Dashboard Overview: Health, Usage ROI, and Live Streaming](docs/images/dashboard-overview.png)
 
