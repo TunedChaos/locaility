@@ -10,6 +10,7 @@
 mod promote;
 mod report;
 mod speed;
+mod speed_export;
 mod speed_parse;
 mod speed_raw;
 mod speed_safety;

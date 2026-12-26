@@ -40,6 +40,8 @@ pub const USAGE: &str = "locaility bench speed: measure model throughput (raw an
 
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
+  locaility bench speed show [MODEL...] [--json]
+  locaility bench speed export --out PATH [--format json|csv] [MODEL...]
 
   --mode MODE     raw, served, or both (default: both)
   --repeats N     repetitions per test (default: 5)
@@ -265,6 +267,12 @@ pub fn run_raw_batch(
 
 /// Entry point for `locaility bench speed ...`.
 pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
+    if argv.first().map(String::as_str) == Some("show") {
+        return crate::bench::speed_export::cmd_show(&argv[1..], &state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("export") {
+        return crate::bench::speed_export::cmd_export(&argv[1..], &state_dir);
+    }
     let opts = match parse_args(argv) {
         Ok(o) => o,
         Err(0) => {
