@@ -1,0 +1,98 @@
+<!-- docs/bench-speed.md -->
+# `locaility bench speed`: Unified Throughput Benchmark
+
+`locaility bench speed` measures model throughput in a single command so raw offline numbers and live gateway numbers can be compared side by side (issue #85).
+
+The existing two-argument challenger form is unchanged:
+
+```bash
+locaility bench INCUMBENT CHALLENGER --role ROLE
+```
+
+`speed` is a reserved subcommand name. To benchmark a challenger against an incumbent that is literally named `speed`, use `--` before the model names:
+
+```bash
+locaility bench -- speed CHALLENGER --role ROLE
+```
+
+## Modes
+
+### Raw mode (`--mode raw`)
+
+Runs offline through `llama-bench --offline` against files already in the local HF hub cache. Cache resolution reads `refs/main` first (falling back to the newest snapshot directory), sums the sizes of all shards when a model is split, and excludes `mmproj` and `mtp` files.
+
+Each row records:
+
+- backend and build
+- quantization
+- resolved file size on disk
+- dense vs MoE architecture
+- prompt processing and token generation throughput (tok/s)
+- standard deviation across repetitions
+- generic GPU class and memory, never the local hostname
+
+### Served mode (`--mode served`)
+
+Runs against the live gateway, reusing `gateway/src/bench/stream.rs` and the effective serving settings (`models.ini` for llama.cpp, or runtime flags for vLLM, SGLang, and MLX):
+
+- KV prefix cache busting via `cache_prompt: false` plus a per-repetition nonce
+- time to first token measured from the first non-empty content or reasoning delta
+- decode-only `tg_tok_s` (`(tokens - 1) / ((elapsed - ttft) / 1000)`) or backend `timings.predicted_per_second` when present
+- optional backend `timings` block stored as a cross-check in `details_json`
+- embedding-only models are skipped cleanly
+
+## CLI commands
+
+```bash
+locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
+                      [--pp N] [--tg N] [--now] [--dry-run] [--json]
+locaility bench speed show [MODEL...] [--json]
+locaility bench speed export --out PATH [--format json|csv]
+```
+
+With no model arguments, every eligible model in `config.json` is evaluated. `show` prints the most recent stored results per `(model, mode)`. `export` writes a scrubbed copy for sharing.
+
+## Configuration
+
+Optional keys live under `bench.speed` in `config.json`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `window_start` | `"02:00"` | Start of the overnight window |
+| `window_end` | `"08:00"` | End of the overnight window |
+| `modes` | `"both"` | `raw`, `served`, or `both` |
+| `repeats` | `5` | Repetitions per measurement |
+| `pp` | `512` | Prompt tokens |
+| `tg` | `128` | Generated tokens |
+| `nice` | `19` | Lowest scheduling priority |
+| `busy_timeout_s` | `1800` | Stop waiting for an idle gateway after this long |
+
+## Safety and privacy
+
+- No downloads. Missing local cache files or optional tools skip cleanly with a reason.
+- Runs default to the configured overnight window. Pass `--now` to run outside it.
+- Raw runs execute under `nice -n` at the configured priority.
+- Busy waiting uses chunked `/events/wait` polls of at most 300 seconds each up to `busy_timeout_s`. In-flight or queued requests are never cancelled.
+- Slot snapshots, unloads, and restores apply only to local slots (`node == "local"`) by explicit slot name. `{"all": true}` is never used, so remote workers are never disturbed.
+- Served benchmark requests send `X-LOCAILITY-Agent: locaility-bench` and are excluded from usage, ROI, history, strategy, and `effort_events` aggregates.
+- `bench speed export` fails closed if any scrub rule still matches (`scripts/scrub-check.sh` patterns, local hostname, and optional `scripts/scrub-extra.txt`).
+
+## Profile support
+
+| Profile | Raw | Served |
+| --- | --- | --- |
+| `llamacpp-single` | `llama-bench --offline` | Live gateway (`models.ini` flags) |
+| `cpu` | `llama-bench --offline -ngl 0` | Live gateway (`n-gpu-layers = 0`) |
+| `multi-gpu` (`vllm` / `sglang`) | Detects installed `vllm` / `sglang` tool (never installs) | Live gateway (OpenAI-compatible stream) |
+| `mlx-apple` | Detects `mlx_lm.benchmark` (never installs) | Live gateway (OpenAI-compatible stream) |
+| `distributed` | Skipped (out of scope for now) | Live gateway when explicitly targeted |
+
+## Display and screenshots
+
+- Model finder: `llm-find challengers` shows latest served/raw throughput with mode and date.
+- Dashboard: `GET /admin/bench/speed` feeds the Speed benchmarks card, showing `"measured YYYY-MM-DD"` badges or a visible `"Sample data"` banner when placeholders are active.
+- Screenshots: `scripts/capture-readme-screenshots.mjs` supports `--bench-results PATH`, `--state-dir PATH`, and `--sample` (visible `"Sample data"` fallback inside the generated PNGs).
+
+---
+
+Apache License, Version 2.0 (see `LICENSE-DOCS`).

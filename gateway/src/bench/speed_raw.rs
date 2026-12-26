@@ -306,6 +306,64 @@ fn bench_bin_name() -> &'static str {
     }
 }
 
+/// Result of checking whether the configured profile supports raw benchmarking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawProfileSupport {
+    /// Use `llama-bench` offline (`llamacpp-single` and `cpu`).
+    LlamaBench,
+    /// Optional external raw bench tool (never installed automatically).
+    ExternalTool { tool: &'static str },
+    /// Explicitly skipped with a user-facing reason.
+    Skip(String),
+}
+
+/// Classify raw-mode support for the configured profile and runtime.
+pub fn raw_profile_support(cfg: &Config) -> RawProfileSupport {
+    match cfg.profile.as_deref().unwrap_or("") {
+        "distributed" => {
+            return RawProfileSupport::Skip(
+                "distributed multi-node benchmarking is out of scope for now".to_string(),
+            );
+        }
+        "mlx-apple" => {
+            return RawProfileSupport::ExternalTool {
+                tool: "mlx_lm.benchmark",
+            };
+        }
+        "multi-gpu" => {
+            let tool = if cfg.runtime == "sglang" {
+                "sglang"
+            } else {
+                "vllm"
+            };
+            return RawProfileSupport::ExternalTool { tool };
+        }
+        "cpu" | "llamacpp-single" | "" => {}
+        _ => {}
+    }
+    match cfg.runtime.as_str() {
+        "mlx" => RawProfileSupport::ExternalTool {
+            tool: "mlx_lm.benchmark",
+        },
+        "vllm" => RawProfileSupport::ExternalTool { tool: "vllm" },
+        "sglang" => RawProfileSupport::ExternalTool { tool: "sglang" },
+        "llamacpp" | "static" | "" => RawProfileSupport::LlamaBench,
+        other => RawProfileSupport::Skip(format!("raw mode not supported for runtime '{other}'")),
+    }
+}
+
+/// Locate an optional external tool on `PATH` (never installs or downloads).
+pub fn find_in_path_tool(tool: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let cand = dir.join(tool);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 /// Locate `llama-bench`: sibling of `cfg.server_bin` first, then `PATH`.
 pub fn find_llama_bench(cfg: &Config) -> Option<PathBuf> {
     let name = bench_bin_name();

@@ -90,7 +90,7 @@ llm-find challengers --source leaderboard --json    # machine-readable report fr
 llm-find challengers --role reasoning --node worker-a  # evaluate against a remote worker's budgets
 ```
 
-The command is strictly read-only and is also available as the `locaility_challengers` MCP tool. Every candidate includes download size, estimated memory vs slot budget, free disk space, score delta vs the incumbent, and the exact `llm-find get` dry-run and `locaility bench` commands. Always ask the user before downloading, and promote a challenger only after it wins `locaility bench INCUMBENT CHALLENGER --role ROLE --promote` locally on your hardware.
+The command is strictly read-only and is also available as the `locaility_challengers` MCP tool. Every candidate includes download size, estimated memory vs slot budget, free disk space, score delta vs the incumbent, and the exact `llm-find get` dry-run and `locaility bench` commands. Installed incumbents also include the latest measured `speed_benchmarks` throughput (mode and date) when available; see [docs/bench-speed.md](bench-speed.md). Always ask the user before downloading, and promote a challenger only after it wins `locaility bench INCUMBENT CHALLENGER --role ROLE --promote` locally on your hardware.
 
 For offline testing, set `LOCAILITY_CHALLENGER_FIXTURE` to a JSON fixture file.
 

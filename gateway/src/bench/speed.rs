@@ -385,27 +385,48 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
                 eprintln!("locaility bench speed: warning: pre-raw unload failed: {e}");
             }
         }
-        match speed_raw::find_llama_bench(&cfg) {
-            Some(bench_bin) => {
-                let nice = scfg.nice;
-                let (r, s) = run_raw_batch(
-                    &cfg,
-                    &opts,
-                    &selected,
-                    &hub_dir,
-                    &measured_at,
-                    &mut |_path, argv| speed_safety::exec_llama_bench_niced(&bench_bin, argv, nice),
-                );
-                rows.extend(r);
-                skipped.extend(s);
-            }
-            None => {
+        match speed_raw::raw_profile_support(&cfg) {
+            speed_raw::RawProfileSupport::Skip(reason) => {
                 for (n, _) in &selected {
-                    skipped.push(
-                        json!({"model": n, "mode": "raw", "reason": "llama-bench not found"}),
-                    );
+                    skipped.push(json!({"model": n, "mode": "raw", "reason": reason}));
                 }
             }
+            speed_raw::RawProfileSupport::ExternalTool { tool } => {
+                let reason = if speed_raw::find_in_path_tool(tool).is_some() {
+                    format!(
+                        "raw backend tool '{tool}' detected; use --mode served for unified gateway measurements"
+                    )
+                } else {
+                    format!("raw tool '{tool}' not installed (never installed automatically); use --mode served")
+                };
+                for (n, _) in &selected {
+                    skipped.push(json!({"model": n, "mode": "raw", "reason": reason}));
+                }
+            }
+            speed_raw::RawProfileSupport::LlamaBench => match speed_raw::find_llama_bench(&cfg) {
+                Some(bench_bin) => {
+                    let nice = scfg.nice;
+                    let (r, s) = run_raw_batch(
+                        &cfg,
+                        &opts,
+                        &selected,
+                        &hub_dir,
+                        &measured_at,
+                        &mut |_path, argv| {
+                            speed_safety::exec_llama_bench_niced(&bench_bin, argv, nice)
+                        },
+                    );
+                    rows.extend(r);
+                    skipped.extend(s);
+                }
+                None => {
+                    for (n, _) in &selected {
+                        skipped.push(
+                            json!({"model": n, "mode": "raw", "reason": "llama-bench not found"}),
+                        );
+                    }
+                }
+            },
         }
     }
 

@@ -264,3 +264,54 @@ fn cpu_profile_forces_ngl_zero() {
     assert!(argv.contains(&"--offline".to_string()));
     assert!(!argv.contains(&"-dev".to_string()));
 }
+
+#[test]
+fn raw_profile_support_classifies_all_profiles() {
+    let dist = Config {
+        profile: Some("distributed".to_string()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        raw_profile_support(&dist),
+        RawProfileSupport::Skip(_)
+    ));
+
+    let mlx = Config {
+        profile: Some("mlx-apple".to_string()),
+        runtime: "mlx".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        raw_profile_support(&mlx),
+        RawProfileSupport::ExternalTool {
+            tool: "mlx_lm.benchmark"
+        }
+    );
+
+    let vllm = Config {
+        profile: Some("multi-gpu".to_string()),
+        runtime: "vllm".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        raw_profile_support(&vllm),
+        RawProfileSupport::ExternalTool { tool: "vllm" }
+    );
+
+    let sglang = Config {
+        profile: Some("multi-gpu".to_string()),
+        runtime: "sglang".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        raw_profile_support(&sglang),
+        RawProfileSupport::ExternalTool { tool: "sglang" }
+    );
+
+    let cpu = Config {
+        profile: Some("cpu".to_string()),
+        runtime: "llamacpp".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(raw_profile_support(&cpu), RawProfileSupport::LlamaBench);
+}

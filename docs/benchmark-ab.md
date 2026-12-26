@@ -17,7 +17,7 @@ All `/admin/usage`, `llm-ask usage`, and `/dashboard` views label dollar figures
 
 ## Benchmark Suite and Methodology
 
-The reproducible 12-task benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) and is driven by [`scripts/bench-ab.sh`](../scripts/bench-ab.sh).
+The reproducible 12-task benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) and is driven by [`scripts/bench-ab.sh`](../scripts/bench-ab.sh). For unified raw and served throughput benchmarking (`locaility bench speed`), see [`docs/bench-speed.md`](bench-speed.md).
 
 ### Task Mix (12 Deterministic Tasks)
 

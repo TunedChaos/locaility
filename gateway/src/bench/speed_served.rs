@@ -66,18 +66,68 @@ pub fn is_embedding_only(spec: &ModelSpec) -> bool {
     })
 }
 
-/// Merge `cfg.defaults`, `spec.preset`, and `spec.context` (`ctx-size`),
-/// matching `runtime::builders::render_models_ini` precedence.
+/// Merge runtime-specific effective serving settings (`llamacpp`, `cpu`, `vllm`,
+/// `sglang`, or `mlx`), matching `runtime::builders`.
 pub fn effective_serving_settings(cfg: &Config, spec: &ModelSpec) -> Value {
     let mut out = Map::new();
-    for (k, v) in &cfg.defaults {
-        out.insert(k.clone(), v.clone());
-    }
-    for (k, v) in &spec.preset {
-        out.insert(k.clone(), v.clone());
-    }
-    if let Some(ctx) = spec.context {
-        out.insert("ctx-size".to_string(), json!(ctx));
+    match cfg.runtime.as_str() {
+        "vllm" => {
+            out.insert("runtime".to_string(), json!("vllm"));
+            if let Some(tp) = spec.tensor_parallel_size {
+                out.insert("tensor-parallel-size".to_string(), json!(tp));
+            }
+            if let Some(pp) = spec.pipeline_parallel_size {
+                out.insert("pipeline-parallel-size".to_string(), json!(pp));
+            }
+            if let Some(ctx) = spec.context {
+                out.insert("max-model-len".to_string(), json!(ctx));
+            }
+            if let Some(b) = &spec.distributed_executor_backend {
+                out.insert("distributed-executor-backend".to_string(), json!(b));
+            }
+            if !spec.args.is_empty() {
+                out.insert("args".to_string(), json!(spec.args));
+            }
+        }
+        "sglang" => {
+            out.insert("runtime".to_string(), json!("sglang"));
+            if let Some(tp) = spec.tensor_parallel_size {
+                out.insert("tp-size".to_string(), json!(tp));
+            }
+            if let Some(pp) = spec.pipeline_parallel_size {
+                out.insert("pp-size".to_string(), json!(pp));
+            }
+            if let Some(ctx) = spec.context {
+                out.insert("context-length".to_string(), json!(ctx));
+            }
+            if !spec.args.is_empty() {
+                out.insert("args".to_string(), json!(spec.args));
+            }
+        }
+        "mlx" => {
+            out.insert("runtime".to_string(), json!("mlx"));
+            if let Some(ctx) = spec.context {
+                out.insert("ctx-size".to_string(), json!(ctx));
+            }
+            if !spec.args.is_empty() {
+                out.insert("args".to_string(), json!(spec.args));
+            }
+        }
+        _ => {
+            for (k, v) in &cfg.defaults {
+                out.insert(k.clone(), v.clone());
+            }
+            for (k, v) in &spec.preset {
+                out.insert(k.clone(), v.clone());
+            }
+            if cfg.profile.as_deref() == Some("cpu") || spec.device.eq_ignore_ascii_case("cpu") {
+                out.remove("device");
+                out.insert("n-gpu-layers".to_string(), json!(0));
+            }
+            if let Some(ctx) = spec.context {
+                out.insert("ctx-size".to_string(), json!(ctx));
+            }
+        }
     }
     Value::Object(out)
 }
@@ -463,6 +513,59 @@ mod tests {
         assert_eq!(eff["threads"], 12);
         assert_eq!(eff["spec-type"], "draft-mtp");
         assert_eq!(eff["ctx-size"], 131072);
+    }
+
+    #[test]
+    fn effective_settings_covers_vllm_sglang_mlx_and_cpu() {
+        let vllm_cfg = Config {
+            runtime: "vllm".to_string(),
+            profile: Some("multi-gpu".to_string()),
+            ..Default::default()
+        };
+        let vllm_spec = ModelSpec {
+            tensor_parallel_size: Some(2),
+            pipeline_parallel_size: Some(2),
+            context: Some(65536),
+            distributed_executor_backend: Some("ray".to_string()),
+            ..Default::default()
+        };
+        let ve = effective_serving_settings(&vllm_cfg, &vllm_spec);
+        assert_eq!(ve["runtime"], "vllm");
+        assert_eq!(ve["tensor-parallel-size"], 2);
+        assert_eq!(ve["max-model-len"], 65536);
+        assert_eq!(ve["distributed-executor-backend"], "ray");
+
+        let sg_cfg = Config {
+            runtime: "sglang".to_string(),
+            profile: Some("multi-gpu".to_string()),
+            ..Default::default()
+        };
+        let se = effective_serving_settings(&sg_cfg, &vllm_spec);
+        assert_eq!(se["runtime"], "sglang");
+        assert_eq!(se["tp-size"], 2);
+        assert_eq!(se["pp-size"], 2);
+        assert_eq!(se["context-length"], 65536);
+
+        let mlx_cfg = Config {
+            runtime: "mlx".to_string(),
+            profile: Some("mlx-apple".to_string()),
+            ..Default::default()
+        };
+        let me = effective_serving_settings(&mlx_cfg, &vllm_spec);
+        assert_eq!(me["runtime"], "mlx");
+        assert_eq!(me["ctx-size"], 65536);
+
+        let mut cpu_cfg = Config {
+            runtime: "llamacpp".to_string(),
+            profile: Some("cpu".to_string()),
+            ..Default::default()
+        };
+        cpu_cfg
+            .defaults
+            .insert("device".to_string(), json!("Vulkan0"));
+        let ce = effective_serving_settings(&cpu_cfg, &ModelSpec::default());
+        assert_eq!(ce["n-gpu-layers"], 0);
+        assert!(ce.get("device").is_none());
     }
 
     #[test]
