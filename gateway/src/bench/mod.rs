@@ -9,6 +9,9 @@
 
 mod promote;
 mod report;
+mod speed;
+mod speed_parse;
+mod speed_raw;
 pub mod speed_store;
 pub mod store;
 mod stream;
@@ -32,10 +35,12 @@ use crate::config::Config;
 use crate::http_client;
 use crate::state::build_backend_client;
 
-const USAGE: &str =
-    "locaility bench: benchmark a challenger model against the incumbent for one role.
+const USAGE: &str = "locaility bench: benchmark a challenger model or measure model throughput.
 
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
+  locaility bench -- speed CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
+  locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
+                        [--pp N] [--tg N] [--now] [--dry-run] [--json]
 
   --role ROLE      bench role: triage, code, writing, or reasoning
   --suite PATH     use a custom suite file instead of rules/bench_suites.json
@@ -45,7 +50,9 @@ const USAGE: &str =
 Each case is streamed at temperature 0 through the local gateway. The
 challenger wins only on a strictly higher pass rate, or an equal pass rate
 with at least 10 percent higher tok/s. Every run is recorded in the
-benchmarks table of <state-dir>/locaility.db.";
+benchmarks table of <state-dir>/locaility.db. `speed` is reserved for
+throughput benchmarks; use `--` before model names when the incumbent is
+literally named `speed`.";
 
 /// Parsed command line for one bench invocation.
 struct Opts {
@@ -107,15 +114,23 @@ fn parse_args(argv: &[String]) -> Result<Opts, String> {
 
 /// Entry point from `locaility bench ...`. Returns the process exit code.
 pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
-    if argv.is_empty()
-        || argv
+    if argv.first().map(String::as_str) == Some("speed") {
+        return speed::cmd_bench_speed(&argv[1..], state_dir);
+    }
+    let challenger_argv = if argv.first().map(String::as_str) == Some("--") {
+        &argv[1..]
+    } else {
+        &argv[..]
+    };
+    if challenger_argv.is_empty()
+        || challenger_argv
             .iter()
             .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
     {
         println!("{USAGE}");
         return 0;
     }
-    let opts = match parse_args(&argv) {
+    let opts = match parse_args(challenger_argv) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("locaility: {e}\n\n{USAGE}");
@@ -384,5 +399,23 @@ mod tests {
     fn usage_documents_the_win_rule() {
         assert!(USAGE.contains("strictly higher pass rate"));
         assert!(USAGE.contains("10 percent"));
+        assert!(USAGE.contains("locaility bench speed"));
+        assert!(USAGE.contains("-- speed CHALLENGER"));
+    }
+
+    #[test]
+    fn double_dash_escape_reaches_challenger_for_speed_incumbent() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-dashdash");
+        // Missing config proves we bypassed the speed subcommand and entered challenger validation.
+        let rc = cmd_bench(
+            args(&["--", "speed", "qwen3-coder", "--role", "code"]),
+            dir.clone(),
+        );
+        assert_eq!(rc, 1);
+        let help_rc = cmd_bench(args(&["speed", "--help"]), dir.clone());
+        assert_eq!(help_rc, 0);
+        let bad_rc = cmd_bench(args(&["speed", "--nope"]), dir.clone());
+        assert_eq!(bad_rc, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
