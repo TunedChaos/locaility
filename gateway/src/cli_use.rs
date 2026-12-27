@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use crate::config::Config;
 use crate::http_client;
 use crate::runtime::{self, NativeRuntime};
 use crate::selector;
@@ -80,7 +79,9 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         }
     };
     let config_path = default_state_dir.join("config.json");
-    let cfg = match Config::load(&config_path) {
+    let read_only = matches!(cmd.as_str(), "status" | "list" | "top");
+    let loaded = gw::load_view_config(&config_path, read_only);
+    let cfg = match loaded {
         Ok(c) => c,
         Err(e) => {
             eprintln!("llm-use: {e}");
@@ -723,6 +724,7 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
 
     #[test]
     fn take_opt_extracts_and_removes_flag() {
@@ -732,10 +734,8 @@ mod tests {
             "--slot".into(),
             "slot2".into(),
         ];
-        assert_eq!(
-            take_opt(&mut argv, "--slot").unwrap().as_deref(),
-            Some("slot2")
-        );
+        let got = take_opt(&mut argv, "--slot").unwrap();
+        assert_eq!(got.as_deref(), Some("slot2"));
         assert_eq!(argv, vec!["load", "qwen4"]);
     }
 

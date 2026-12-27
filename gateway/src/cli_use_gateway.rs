@@ -403,3 +403,12 @@ pub async fn cooperative_down(
     rt.down();
     true
 }
+
+/// Config for read-only llm-use views: defaults when the file is missing.
+pub fn load_view_config(path: &std::path::Path, read_only: bool) -> Result<Config, String> {
+    if read_only && !path.exists() {
+        Ok(Config::default())
+    } else {
+        Config::load(path)
+    }
+}
