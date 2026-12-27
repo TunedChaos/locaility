@@ -187,8 +187,11 @@ async fn adopts_untracked_router_on_backend_port() {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // Point server_bin at the fake router so the start path does not need a
+    // real llama-server on PATH (CI runners have none).
     let cfg = crate::config::Config::from_value(&serde_json::json!({
-        "runtime": "llamacpp", "backend_port": port, "host": "127.0.0.1"
+        "runtime": "llamacpp", "backend_port": port, "host": "127.0.0.1",
+        "server_bin": bin.to_string_lossy()
     }))
     .unwrap();
     let rt = super::NativeRuntime::new(cfg, dir.clone());
