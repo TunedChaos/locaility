@@ -31,6 +31,8 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility doctor [--json]                      deterministic health checks for this install
   locaility setup [--status|--json] [--reconfigure] [--dry-run] [--mark ID=STATUS]
                                                 configure unconfigured features, one at a time
+  locaility configure [--show|--json] [--set KEY=VALUE] [--keep-defaults]
+                                                scope and preference prompts for settings never answered
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
                                                 hardware challenger benchmark for one role
   locaility review-packet [--base REF] [--out PATH] [--risk]
@@ -429,6 +431,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "update" => crate::cli_install::cmd_install(&argv[1..], &state_dir, true),
         "service" => crate::service::cmd_service(&argv[1..], &state_dir),
         "doctor" => crate::doctor::run(&argv[1..], &state_dir),
+        "configure" => crate::setup::cmd_configure(&argv[1..], &state_dir),
         "setup" => crate::setup::cmd_setup(&argv[1..], &state_dir),
         "bench" => crate::bench::cmd_bench(argv[1..].to_vec(), state_dir.clone()),
         "review-packet" => crate::cli_review::cmd_review_packet(&argv[1..], &state_dir),

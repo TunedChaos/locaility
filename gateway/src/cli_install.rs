@@ -565,6 +565,13 @@ pub(crate) fn cmd_install_with_info(
         let _ = crate::setup::options::mark_all_seen(state_dir, &cfg_val);
     }
 
+    let prefs_interactive = !yes && !dry_run && io::stdin().is_terminal();
+    if let Err(e) = crate::setup::after_install(state_dir, &mut cfg_val, prefs_interactive, dry_run)
+    {
+        eprintln!("locaility: preferences step failed: {e}");
+        return 2;
+    }
+
     // Setup may have adjusted rules.max_send_backs, so re-read the final
     // value before rendering the rule files.
     let final_send_backs = cfg_val

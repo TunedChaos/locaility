@@ -36,6 +36,7 @@ locaility hook <event>       # native Rust lifecycle hook handler (session-start
 locaility hooks install|check|remove --platform claude|antigravity|cursor|generic
 locaility doctor             # install health check
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
+locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
 locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
 locaility service            # run the gateway as a service (install|remove|status)

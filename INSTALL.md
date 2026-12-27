@@ -32,6 +32,7 @@ cat VERSION                  # the repository version
   - Run `locaility setup --json` (or `bin/locaility setup --json` from a checkout). It reports every feature that is not `configured` yet (`idle_timeout`, `secret_guard`, `cloud_send_backs`, `service`, `harness`, `harness_migrate`, `models_cleanup`, `energy_ups`) plus `pending_options` for newly introduced config keys.
   - You can also inspect unseen config options directly with `locaility setup --pending-options`.
   - For each `unconfigured` feature or pending option, explain what it does, ASK the user whether to configure it, and apply their choice with `locaility setup --set ID=VALUE` (or the item's `command`). Record declined features with `locaility setup --mark ID=skipped` and dismiss unneeded pending options with `locaility setup --ack-options`.
+  - Then run the **ASK. Scope and preferences** section below. It covers settings the user has never answered, and it always offers Keep defaults first.
 - If the versions are the same, check whether any rule files are missing or stale before saying it is current:
 
 ```sh
@@ -46,6 +47,77 @@ locaility rules check
 Daily check: the rules ask every agent to run `locaility update-check` before the first prompt of each day. It compares the versions, records the date in the state directory, and skips itself if it already ran that day. It never downloads models. If it reports an update, tell the user and ask before updating.
 
 Follow these steps in order. If running from an unlinked git checkout before `~/.local/bin` is on `PATH`, prefix `locaility` with `bin/` (`bin/locaility ...`). Ask the user before any step marked ASK. Never download a model without asking. Never paste secrets into any model.
+
+## ASK. Scope and preferences (ASK, never skip)
+
+Run this section after Step 0 on every fresh install, update, or "already current" check, and again before Step 11. It covers settings the user has never answered, including settings added by a later version.
+
+```sh
+locaility configure --json                      # unanswered settings, as a prompt payload
+locaility configure --json --platform grokbot   # same, tailored for Grok Bot
+```
+
+The payload (`locaility.configure.v1`) lists every setting whose status is `pending` (never configured) or `defaulted` (a non-interactive install applied the default, but the user never answered). If `action_required` is false, continue.
+
+Rules for asking:
+
+- Ask the user about every listed setting. Always offer **Keep defaults** as the first option, before the individual choices.
+- If the user picks Keep defaults, run `locaility configure --keep-defaults` (add `--platform grokbot` on Grok Bot so only the settings that apply there are marked answered).
+- Otherwise record each answer with `locaility configure --set KEY=VALUE`.
+- Ask only about the listed settings. Settings already answered are not asked again. After an update, only settings added since the last answers appear.
+- If nobody is available to answer (an unattended install), run `locaility configure --non-interactive`. It applies the defaults, marks them `defaulted`, and they are asked again the next time the user is present. `locaility install` and `locaility update` do the same on their own when there is no terminal or `--yes` is passed, and ask directly when run in a terminal.
+- `locaility configure --show` prints every setting with its value and status (`answered`, `defaulted`, or `pending`).
+
+### If you are Grok Bot
+
+Grok Bot has no rule file on disk, and LocAIlity has no `grokbot` platform target (the `grok` target is the Grok Build CLI). So Grok Bot keeps this choice in its own shared skill and memory, and records it in the config with `locaility configure`.
+
+If `scope_grokbot` is listed as unanswered, ask:
+
+**How should LocAIlity apply to your Grok Bots?**
+
+1. Keep defaults (ask each time a new bot is created)
+2. Have all Grok Bots utilize LocAIlity from now on
+3. Have only this bot utilize LocAIlity from now on
+4. Ask the user every time a new bot is created if they want to use LocAIlity on the new bot
+
+Then:
+
+- **All Grok Bots** (`locaility configure --set scope_grokbot=all`): save a shared skill or rule named "LocAIlity install or update" that every bot runs as its standard first step, and save a shared user profile fact that says all Grok Bots use LocAIlity. Shared skills and user profile memory are visible to all of the user's Grok Bots, so new bots pick this up on their first run. Each bot still follows Step 0 and asks before changing any existing file.
+- **Only this bot** (`locaility configure --set scope_grokbot=this-bot`): record the choice in this bot's own behavior memory only. Do not save a shared skill or shared fact. Other bots do not install or apply LocAIlity unless the user asks that bot.
+- **Ask for each new bot** (`locaility configure --set scope_grokbot=ask-new`): save a shared skill or rule named "LocAIlity install or update" whose first step is to ask the user whether this bot should use LocAIlity. Each new bot asks on its first run and records its own answer in its own behavior memory. A bot whose user says no does not apply LocAIlity.
+
+Do not store secrets in skills or memory. If the user later wants to change the scope, run `locaility configure --set scope_grokbot=VALUE` and update the shared skill and memory to match.
+
+### If you are another agent or agentic tool
+
+If `scope_projects` is listed as unanswered, ask:
+
+**Where should this agent tool use LocAIlity?**
+
+1. Keep defaults (ask in each new project or workspace)
+2. Use LocAIlity in every project or workspace
+3. Use LocAIlity only in this project
+4. Ask in each new project or workspace
+
+Record the answer with `locaility configure --set scope_projects=global|project|ask-new`. With `global`, install the rules for the platform globally (`locaility rules install --platform ID`). With `project`, install only a project rule (`locaility rules install --project DIR --platform ID`). With `ask-new`, ask the user when you first work in a project or workspace that has no LocAIlity rule yet.
+
+### Other preferences
+
+Ask about each remaining listed setting, with Keep defaults first:
+
+| Key | Choices | Default |
+| --- | --- | --- |
+| `cloud_fallback` | `ask` each time, `auto` fall back to cloud, `never` use cloud | `ask` |
+| `model_downloads` | `ask` before every download, `auto` up to the size limit | `ask` |
+| `model_download_limit_gib` | size in GiB for `auto` (0 means every download still asks) | `0` |
+| `heavy_gpu` | `anytime`, `quiet-hours` | `quiet-hours` |
+| `quiet_hours` | local-time window `HH:MM-HH:MM` | `02:00-08:00` |
+| `networked_nodes` | `off`, `on` | `off` |
+| `updates` | `manual`, `notify`, `auto` (install after CI passes) | `notify` |
+| `usage_log` | `on`, `off` | `on` |
+
+Follow the answered values afterwards. For example, do not download a model without asking unless `model_downloads` is `auto` and the model is within `model_download_limit_gib`; do not use other machines on the network unless `networked_nodes` is `on`; and schedule heavy GPU work inside `quiet_hours` unless `heavy_gpu` is `anytime`. These preferences guide agents; they do not turn on network access or downloads by themselves.
 
 ## 1. Install or build the standalone binary (ASK)
 

@@ -361,7 +361,8 @@ fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
         Some(
             "detect" | "plan" | "rules" | "hook" | "hooks" | "install" | "update" | "version"
             | "--version" | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
-            | "review-packet" | "monitor" | "energy" | "completions" | "release-notes",
+            | "review-packet" | "monitor" | "energy" | "completions" | "configure"
+            | "release-notes",
         ) => ("kit", false),
         Some("node") => ("node", true),
         Some("find") => ("find", true),

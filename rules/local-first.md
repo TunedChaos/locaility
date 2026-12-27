@@ -39,7 +39,7 @@ This machine uses the {level} level:
 - Run `llm-use down` when finished, unless another queued task needs a model immediately.
 - Clean up temporary, scratch, backup, and log files you created that are not needed to continue or finish the project after each task or step.
 - Keep model storage lean: respect `models_cleanup.prune_unused` (inspect unused models with `llm-find prune`; preserve active high-quality models, default models, and sole capability providers).
-- Run `locaility update-check` daily before the first prompt; ask before updating, and relay any new configuration options reported by `locaility setup --pending-options` to the user.
+- Run `locaility update-check` daily before the first prompt; ask before updating, and relay any new configuration options reported by `locaility setup --pending-options` to the user. Also relay settings the user has never answered, reported by `locaility configure --json`, and offer Keep defaults first (see the ASK section of INSTALL.md).
 - Log non-trivial cloud skips with `llm-ask skip --agent NAME --reason trivial|live-call|voice|current-facts|model-unavailable|other`; inspect the share with `llm-ask usage --days N`.
 
 ## Exceptions and guardrails

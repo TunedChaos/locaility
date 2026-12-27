@@ -175,10 +175,15 @@ pub fn load_seen_options(state_dir: &Path, cfg: &Value) -> BTreeSet<String> {
 /// Write the seen list to `<state_dir>/setup-state.json` atomically.
 pub fn save_seen_options(state_dir: &Path, seen: &BTreeSet<String>) -> Result<(), String> {
     let path = state_dir.join(STATE_FILE);
-    let body = json!({
-        "version": 1,
-        "seen_options": seen.iter().collect::<Vec<_>>(),
-    });
+    // Keep other sections (such as preference answer tracking) intact.
+    let mut state = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    state["version"] = json!(1);
+    state["seen_options"] = json!(seen.iter().collect::<Vec<_>>());
+    let body = state;
     let body = serde_json::to_string_pretty(&body)
         .map_err(|e| format!("cannot encode {STATE_FILE}: {e}"))?;
     fs::create_dir_all(state_dir).map_err(|e| format!("cannot create state dir: {e}"))?;

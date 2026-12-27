@@ -17,6 +17,7 @@ Examples:
 const LOCAILITY_CMDS: &[&str] = &[
     "bench",
     "completions",
+    "configure",
     "detect",
     "doctor",
     "energy",

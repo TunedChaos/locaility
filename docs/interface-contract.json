@@ -313,6 +313,7 @@
     "locaility_commands": [
       "bench",
       "completions",
+      "configure",
       "detect",
       "doctor",
       "energy",

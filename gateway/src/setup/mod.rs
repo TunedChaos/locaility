@@ -20,6 +20,9 @@ use crate::service;
 use crate::version;
 
 mod cmd;
+pub mod preferences;
+mod preferences_cli;
+pub use preferences_cli::{after_install, cmd_configure};
 pub mod options;
 mod run;
 #[cfg(test)]
