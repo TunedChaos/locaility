@@ -468,15 +468,23 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     let gateway_up = rt.block_on(cli_use::gateway_is_up(&cfg));
     let gw_url = cli_use::gateway_url(&cfg);
     let gw_headers = cli_use::admin_headers(&cfg);
+    let bench_task_id = format!("locaility-bench-{}", std::process::id());
+    let served_steps = wants_served.then_some((selected.len() as u32) * (1 + opts.repeats * 2) + 2);
+    let mut bench_hold_acquired = false;
     let mut saved_local_slots = Vec::new();
     if gateway_up {
-        if let Err(reason) = rt.block_on(speed_safety::wait_until_idle(
+        match rt.block_on(speed_safety::acquire_local_bench_hold(
             &gw_url,
             &gw_headers,
+            &bench_task_id,
+            served_steps,
             scfg.busy_timeout_s,
         )) {
-            eprintln!("locaility bench speed: {reason}");
-            return 1;
+            Ok(held) => bench_hold_acquired = held,
+            Err(reason) => {
+                eprintln!("locaility bench speed: {reason}");
+                return 1;
+            }
         }
         if let Ok((_, slots_json)) = rt.block_on(crate::http_client::get_json(
             &format!("{}/admin/slots", gw_url.trim_end_matches('/')),
@@ -556,6 +564,7 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     }
 
     if wants_served {
+        let task_opt = bench_hold_acquired.then_some(bench_task_id.as_str());
         let (r, s) = rt.block_on(run_served_batch(
             &cfg,
             &opts,
@@ -564,6 +573,8 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
             &measured_at,
             &local_hw,
             &raw_meta_by_model,
+            task_opt,
+            served_steps,
         ));
         rows.extend(r);
         skipped.extend(s);
@@ -586,6 +597,14 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
                 &cur_slots,
             ))
         } else {
+            if bench_hold_acquired {
+                rt.block_on(speed_safety::release_bench_hold(
+                    &gw_url,
+                    &gw_headers,
+                    &bench_task_id,
+                ));
+                bench_hold_acquired = false;
+            }
             rt.block_on(speed_safety::cleanup_bench_local_slots(
                 &gw_url,
                 &gw_headers,
@@ -595,6 +614,13 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
         for w in warnings {
             eprintln!("locaility bench speed: warning: {w}");
         }
+    }
+    if gateway_up && bench_hold_acquired {
+        rt.block_on(speed_safety::release_bench_hold(
+            &gw_url,
+            &gw_headers,
+            &bench_task_id,
+        ));
     }
 
     if !rows.is_empty() {
@@ -622,6 +648,7 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
 }
 
 /// Run the served-mode batch against the live gateway.
+#[allow(clippy::too_many_arguments)]
 async fn run_served_batch(
     cfg: &Config,
     opts: &ResolvedSpeedOpts,
@@ -630,6 +657,8 @@ async fn run_served_batch(
     measured_at: &str,
     local_hw: &(Option<String>, Option<f64>),
     raw_meta_by_model: &BTreeMap<String, ServedLocalMeta>,
+    bench_task_id: Option<&str>,
+    served_steps: Option<u32>,
 ) -> (Vec<SpeedBenchRow>, Vec<Value>) {
     let mut rows = Vec::new();
     let mut skipped = Vec::new();
@@ -644,10 +673,20 @@ async fn run_served_batch(
         return (rows, skipped);
     }
     let gateway = cli_use::gateway_url(cfg);
-    let headers: Vec<(String, String)> = cli_use::admin_headers(cfg)
+    let mut headers: Vec<(String, String)> = cli_use::admin_headers(cfg)
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+    if let Some(task_id) = bench_task_id {
+        headers.push(("X-LOCAILITY-Task".to_string(), task_id.to_string()));
+        headers.push((
+            "X-LOCAILITY-Task-Pid".to_string(),
+            std::process::id().to_string(),
+        ));
+        if let Some(steps) = served_steps {
+            headers.push(("X-LOCAILITY-Task-Steps".to_string(), steps.to_string()));
+        }
+    }
     let client = build_backend_client();
     for (name, spec) in selected {
         let local_meta = raw_meta_by_model.get(name).cloned().unwrap_or_else(|| {

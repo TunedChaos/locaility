@@ -503,6 +503,19 @@ impl NativeRuntime {
         } else {
             effective_load_memory_gib(model_name, model)
         };
+        // If the llamacpp GPU router already has this model loaded, return
+        // immediately without queuing on the resource reserve (it allocates
+        // zero additional VRAM/RAM, and checking the reserve here would
+        // self-deadlock whenever the loaded model itself occupies most of VRAM).
+        if self.cfg.runtime == "llamacpp" && !cpu {
+            let st = self.llamacpp_statuses().await;
+            if st.get(model_name).map(String::as_str) == Some("loaded") {
+                return Ok(RuntimeTarget {
+                    url: self.base_url(),
+                    api_model: Some(self.api_model(model_name)),
+                });
+            }
+        }
         crate::reserve_gate::acquire_for(
             &self.state_dir,
             model_name,

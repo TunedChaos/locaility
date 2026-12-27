@@ -208,3 +208,67 @@ async fn adopts_untracked_router_on_backend_port() {
     assert!(recorded.contains("\"pid\":"));
     assert!(!still_alive, "down should stop the adopted router");
 }
+
+#[tokio::test]
+async fn load_already_loaded_llamacpp_model_skips_reserve_gate() {
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use tokio::net::TcpListener;
+
+    let app = Router::new().route(
+        "/models",
+        get(|| async {
+            Json(serde_json::json!({"data": [{"id": "big", "status": {"value": "loaded"}}]}))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-already-loaded-reserve");
+    // Impossible reserve thresholds with zero wait timeout ensure acquire_for()
+    // rejects any fresh load, while an already-loaded model short-circuits first.
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::json!({
+            "resources": {
+                "ram": { "min_gib": 999999.0 },
+                "vram": { "min_gib": 999999.0 },
+                "load_queue_timeout_s": 0.0
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Simulate a running router tracked by server.json so proc_running("server") is true.
+    std::fs::write(
+        dir.join("server.json"),
+        serde_json::json!({ "pid": std::process::id(), "port": port }).to_string(),
+    )
+    .unwrap();
+    let cfg = crate::config::Config::from_value(&serde_json::json!({
+        "runtime": "llamacpp",
+        "backend_port": port,
+        "host": "127.0.0.1",
+        "models": {
+            "big": { "source": "org/big:Q4_K_M", "memory_gib": 24.0 },
+            "other": { "source": "org/other:Q4_K_M", "memory_gib": 1.0 }
+        },
+        "slots": [
+            { "name": "slot1", "node": "local", "memory_gib": 24.0 }
+        ]
+    }))
+    .unwrap();
+    let rt = super::NativeRuntime::new(cfg, dir.clone());
+    let loaded_res = rt.load_slot("big", "slot1", true).await;
+    let unloaded_res = rt.load_slot("other", "slot1", true).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let target = loaded_res.expect("already-loaded model must bypass reserve_gate");
+    assert_eq!(target.url, format!("http://127.0.0.1:{port}"));
+    assert!(
+        unloaded_res.is_err(),
+        "unloaded model must still be gated by reserve_gate"
+    );
+}

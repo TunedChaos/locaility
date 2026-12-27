@@ -75,8 +75,9 @@ Optional keys live under `bench.speed` in `config.json`.
 - Runs default to the configured quiet-hours window (`preferences.quiet_hours`, or explicit `bench.speed.window_start..window_end` overrides) unless `preferences.heavy_gpu` is `anytime`. Pass `--now` to run outside the window.
 - Raw runs execute under `nice -n` at the configured priority.
 - Busy waiting uses chunked `/events/wait` polls of at most 300 seconds each up to `busy_timeout_s`. In-flight or queued requests are never cancelled.
+- Before unloading local slots or starting probes, `bench speed` acquires an exclusive local task hold via `POST /admin/tasks/{id}/hold` (released on exit via `POST /admin/tasks/{id}/release`, with owner PID crash expiry) so incoming inference requests queue safely instead of competing for GPU VRAM during `llama-bench` or swapping models mid-repetition.
 - Slot snapshots, unloads, and restores apply only to local slots (`node == "local"`) by explicit slot name. `{"all": true}` is never used, so remote workers are never disturbed. When the local host started idle, benchmark-loaded local slots are cooperatively unloaded at the end of the run.
-- Served benchmark requests send `X-LOCAILITY-Agent: locaility-bench` and are excluded from usage, ROI, history, strategy, and `effort_events` aggregates.
+- Served benchmark requests send `X-LOCAILITY-Agent: locaility-bench` (excluded from usage, ROI, history, strategy, and `effort_events` aggregates), record `server_pp_ttft_ms`, `server_tg_ttft_ms`, `queue_wait_ms`, and `contended` in `details`, and fall back to `timings.prompt_ms` or `elapsed_ms` when no content delta precedes stream end.
 - `bench speed export` fails closed if any scrub rule still matches (`scripts/scrub-check.sh` patterns, local hostname, and optional `scripts/scrub-extra.txt`).
 
 ## Profile support

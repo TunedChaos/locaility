@@ -143,6 +143,15 @@ pub async fn run_raw_stream_probe(
         };
     sample.slot = served_slot;
     sample.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    if sample.ttft_ms <= 0.0 {
+        sample.ttft_ms = sample
+            .timings
+            .as_ref()
+            .and_then(|t| t.get("prompt_ms"))
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.0)
+            .unwrap_or(sample.elapsed_ms);
+    }
     if sample.completion_tokens == 0 {
         sample.completion_tokens = estimate_tokens(&sample.output);
     }

@@ -415,262 +415,69 @@ pub async fn cleanup_bench_local_slots(
     warnings
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::routing::{get, post};
-    use axum::{Json, Router};
-    use std::sync::{Arc, Mutex};
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn window_handles_normal_wrap_and_override() {
-        assert!(in_window(120, "02:00", "08:00").unwrap());
-        assert!(!in_window(480, "02:00", "08:00").unwrap());
-        assert!(!in_window(720, "02:00", "08:00").unwrap());
-        assert!(in_window(1380, "22:00", "06:00").unwrap());
-        assert!(in_window(300, "22:00", "06:00").unwrap());
-        assert!(!in_window(720, "22:00", "06:00").unwrap());
-        assert!(in_window(720, "00:00", "00:00").unwrap());
-        assert!(check_window_at(720, "02:00", "08:00", false).is_err());
-        assert!(check_window_at(720, "02:00", "08:00", true).is_ok());
+/// Atomically wait for the local gateway to go idle and acquire an exclusive
+/// local task hold (`POST /admin/tasks/{task_id}/hold`) so other agents queue
+/// cleanly instead of loading models onto the local GPU during `llama-bench`
+/// or evicting models mid-repetition. Returns `Ok(true)` when held, `Ok(false)`
+/// on older gateways that return HTTP 404 for `/hold`.
+pub async fn acquire_local_bench_hold(
+    gateway_url: &str,
+    headers: &[(&str, String)],
+    task_id: &str,
+    steps: Option<u32>,
+    busy_timeout_s: u64,
+) -> Result<bool, String> {
+    let base = gateway_url.trim_end_matches('/');
+    let deadline = Instant::now() + Duration::from_secs(busy_timeout_s);
+    let mut payload = json!({
+        "local_only": true,
+        "pid": std::process::id(),
+    });
+    if let Some(n) = steps {
+        payload["steps"] = json!(n);
     }
-
-    #[test]
-    fn busy_and_snapshot_ignore_remote_workers() {
-        let slots = json!({
-            "slots": [
-                { "name": "slot1", "node": "local", "state": "ready", "model": "qwen4", "in_flight": 0 },
-                { "name": "worker-gpu", "node": "worker-3900x", "state": "ready", "model": "qwen3-0.6b", "in_flight": 2 }
-            ]
-        });
-        let queue_idle =
-            json!({ "models": { "qwen4": { "waiting": 0, "in_flight": 0 } }, "holds": [] });
-        assert!(!is_gateway_busy(&slots, &queue_idle));
-        let snap = snapshot_local_loaded_slots(&slots);
-        assert_eq!(
-            snap,
-            vec![LoadedSlot {
-                slot: "slot1".to_string(),
-                model: "qwen4".to_string()
-            }]
-        );
-
-        let queue_busy =
-            json!({ "models": { "qwen4": { "waiting": 1, "in_flight": 0 } }, "holds": [] });
-        assert!(is_gateway_busy(&slots, &queue_busy));
-    }
-
-    #[tokio::test]
-    async fn unload_restore_targets_local_slots_only_and_never_sends_all() {
-        let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
-        let c1 = Arc::clone(&calls);
-        let c2 = Arc::clone(&calls);
-        let app = Router::new()
-            .route(
-                "/admin/unload",
-                post(move |Json(body): Json<Value>| {
-                    let c = Arc::clone(&c1);
-                    async move {
-                        c.lock().unwrap().push(("unload".to_string(), body));
-                        Json(json!({"slots": []}))
-                    }
-                }),
-            )
-            .route(
-                "/admin/load",
-                post(move |Json(body): Json<Value>| {
-                    let c = Arc::clone(&c2);
-                    async move {
-                        c.lock().unwrap().push(("load".to_string(), body));
-                        Json(json!({"ok": true}))
-                    }
-                }),
-            );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let base = format!("http://{addr}");
-        let before = vec![LoadedSlot {
-            slot: "slot1".to_string(),
-            model: "qwen4".to_string(),
-        }];
-        unload_local_slots(&base, &[], &before).await.unwrap();
-        let current = json!({
-            "slots": [
-                { "name": "slot1", "node": "local", "state": "ready", "model": "qwen3-coder" },
-                { "name": "worker-gpu", "node": "worker-3900x", "state": "ready", "model": "qwen3-0.6b" }
-            ]
-        });
-        let warnings = restore_local_slots(&base, &[], &before, &current).await;
-        assert!(warnings.is_empty());
-        let log = calls.lock().unwrap();
-        assert_eq!(log.len(), 3);
-        assert!(log.iter().all(|(_, b)| b.get("all").is_none()));
-        assert_eq!(log[0], ("unload".to_string(), json!({"slot": "slot1"})));
-        assert_eq!(log[1], ("unload".to_string(), json!({"slot": "slot1"})));
-        assert_eq!(
-            log[2],
-            (
-                "load".to_string(),
-                json!({"model": "qwen4", "slot": "slot1"})
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn wait_until_idle_times_out_without_interrupting() {
-        let mutated = Arc::new(Mutex::new(false));
-        let m_clone = Arc::clone(&mutated);
-        let app = Router::new()
-            .route(
-                "/admin/slots",
-                get(|| async {
-                    Json(json!({"slots": [{"name": "slot1", "node": "local", "in_flight": 1}]}))
-                }),
-            )
-            .route(
-                "/admin/queue",
-                get(|| async { Json(json!({"models": {}, "holds": []})) }),
-            )
-            .route(
-                "/events/wait",
-                get(|| async { Json(json!({"matched": false})) }),
-            )
-            .route(
-                "/admin/unload",
-                post(move || {
-                    let m = Arc::clone(&m_clone);
-                    async move {
-                        *m.lock().unwrap() = true;
-                        Json(json!({}))
-                    }
-                }),
-            );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let err = wait_until_idle(&format!("http://{addr}"), &[], 0)
-            .await
-            .unwrap_err();
-        assert!(err.contains("stayed busy"));
-        assert!(!*mutated.lock().unwrap());
-    }
-
-    #[test]
-    fn bench_agent_excluded_from_usage_roi_and_effort() {
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-usage-excl");
-        let db = crate::usage::UsageDb::new(&dir).unwrap();
-        let mut real = crate::usage::UsageRecord {
-            kind: "local".to_string(),
-            agent: Some("opencode".to_string()),
-            model: Some("qwen4".to_string()),
-            prompt_tokens: Some(100),
-            completion_tokens: Some(50),
-            latency_ms: Some(1000),
-            ..Default::default()
-        };
-        let mut bench = crate::usage::UsageRecord {
-            kind: "local".to_string(),
-            agent: Some("locaility-bench".to_string()),
-            model: Some("qwen4".to_string()),
-            prompt_tokens: Some(9000),
-            completion_tokens: Some(9000),
-            latency_ms: Some(1000),
-            ..Default::default()
-        };
-        assert!(db.append_record_sync(&mut real));
-        assert!(db.append_record_sync(&mut bench));
-        let conn = db.conn.lock().unwrap();
-        let effort_n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM effort_events", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(effort_n, 1);
-        drop(conn);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let rep = rt.block_on(db.report(None, "model"));
-        assert_eq!(rep["local_requests"], 1);
-        assert_eq!(rep["completion_tokens"], 50);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn effective_window_respects_prefs_custom_override_and_now_hint() {
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-window-eff");
-        let default_cfg = BenchSpeedConfig::default();
-        // Default prefs: heavy_gpu=quiet_hours, quiet_hours=02:00-08:00.
-        let err = effective_window_check_at(&dir, &default_cfg, false, 12 * 60).unwrap_err();
-        assert!(err.contains("pass --now"), "expected --now hint: {err}");
-        assert!(!err.contains("--force"), "must not suggest --force: {err}");
-        assert!(effective_window_check_at(&dir, &default_cfg, true, 12 * 60).is_ok());
-        assert!(effective_window_check_at(&dir, &default_cfg, false, 3 * 60).is_ok());
-        assert_eq!(effective_window_label(&dir, &default_cfg), "02:00..08:00");
-
-        // Explicit custom bench.speed window overrides default quiet hours.
-        let custom_cfg = BenchSpeedConfig {
-            window_start: "23:00".to_string(),
-            window_end: "04:00".to_string(),
-            ..Default::default()
-        };
-        assert!(effective_window_check_at(&dir, &custom_cfg, false, 23 * 60 + 30).is_ok());
-        assert!(effective_window_check_at(&dir, &custom_cfg, false, 5 * 60).is_err());
-        assert_eq!(effective_window_label(&dir, &custom_cfg), "23:00..04:00");
-
-        // heavy_gpu=anytime opens the window unconditionally.
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"preferences":{"heavy_gpu":"anytime"}}"#,
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now()).as_secs();
+        wait_until_idle(base, headers, rem).await?;
+        let (status, _) = post_json(
+            &format!("{base}/admin/tasks/{task_id}/hold"),
+            headers,
+            &payload,
+            STATUS_TIMEOUT_S,
         )
-        .unwrap();
-        assert!(effective_window_check_at(&dir, &default_cfg, false, 12 * 60).is_ok());
-        assert_eq!(effective_window_label(&dir, &default_cfg), "anytime");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn cleanup_bench_local_slots_uses_cooperative_local_unload_only() {
-        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let c1 = Arc::clone(&calls);
-        let app = Router::new().route(
-            "/admin/unload",
-            post(move |Json(body): Json<Value>| {
-                let c = Arc::clone(&c1);
-                async move {
-                    c.lock().unwrap().push(body);
-                    Json(json!({"slots": []}))
-                }
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let current = json!({
-            "slots": [
-                { "name": "slot1", "node": "local", "state": "ready", "model": "qwen4" },
-                { "name": "worker-gpu", "node": "worker-3900x", "state": "ready", "model": "qwen3-0.6b" }
-            ]
-        });
-        let warnings = cleanup_bench_local_slots(&format!("http://{addr}"), &[], &current).await;
-        assert!(warnings.is_empty());
-        let log = calls.lock().unwrap();
-        assert_eq!(log.len(), 1);
-        assert!(log[0].get("all").is_none());
-        assert_eq!(
-            log[0],
-            json!({
-                "slot": "slot1",
-                "cooperative": true,
-                "agent": "locaility-bench"
-            })
-        );
+        .await?;
+        if (200..300).contains(&status) {
+            return Ok(true);
+        }
+        if status == 404 {
+            return Ok(false);
+        }
+        if status != 409 {
+            return Err(format!(
+                "hold task '{task_id}' returned unexpected HTTP {status}"
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "gateway local slots stayed busy for {busy_timeout_s}s; aborting without interrupting requests"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
+
+/// Best-effort release of a benchmark task hold (`POST /admin/tasks/{task_id}/release`).
+pub async fn release_bench_hold(gateway_url: &str, headers: &[(&str, String)], task_id: &str) {
+    let base = gateway_url.trim_end_matches('/');
+    let _ = post_json(
+        &format!("{base}/admin/tasks/{task_id}/release"),
+        headers,
+        &json!({}),
+        STATUS_TIMEOUT_S,
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[path = "speed_safety_tests.rs"]
+mod tests;
