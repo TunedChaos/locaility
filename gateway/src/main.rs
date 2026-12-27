@@ -583,6 +583,16 @@ async fn run_gateway(args_vec: Vec<String>) {
     // no-op, so single-machine installs are unchanged. Best-effort: a broken
     // source is logged and the static config keeps serving.
     node_discovery::run_startup(&app_state);
+    if !cfg.read().unwrap().nodes.is_empty()
+        && !setup::enforce::networked_nodes_enabled(&state_dir, true)
+    {
+        eprintln!(
+            "locaility-gateway: preferences.networked_nodes is off; not dispatching to {} configured remote node(s)",
+            cfg.read().unwrap().nodes.len()
+        );
+        cfg.write().unwrap().nodes.clear();
+        scheduler.sync_node_meta();
+    }
     // Probe the configured seeds once so the first requests see current
     // liveness (issue #1); failures feed the same thresholds as the background
     // health loop below.

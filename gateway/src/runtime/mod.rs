@@ -512,6 +512,18 @@ impl NativeRuntime {
         )
         .await?;
 
+        let heavy_size = model.memory_gib.max(model.size_gib.unwrap_or(0.0));
+        if heavy_size >= 20.0 {
+            let forced = std::env::var_os("LOCAILITY_FORCE_HEAVY").is_some();
+            if let Err(msg) = crate::setup::enforce::check_heavy(
+                &self.state_dir,
+                &format!("loading {model_name} ({heavy_size:.1} GiB)"),
+                forced,
+                crate::setup::enforce::local_minute_of_day(),
+            ) {
+                return Err(LoadError::Other(msg));
+            }
+        }
         if self.cfg.runtime == "llamacpp" {
             if cpu {
                 let idx = found.as_ref().map_or(0, |(i, _)| *i);

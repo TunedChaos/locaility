@@ -38,6 +38,8 @@ pub struct GetRequest {
     pub download: bool,
     pub now: bool,
     pub schedule: bool,
+    /// Explicit user confirmation (--yes) for the download policy.
+    pub yes: bool,
     pub max_gb: Option<f64>,
     pub includes: Vec<String>,
     pub pip: Option<String>,
@@ -372,6 +374,9 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
     }
     if !req.download {
         return Ok(base);
+    }
+    if let Err(msg) = crate::setup::enforce::check_download(state_dir, size_gib, req.yes) {
+        return Err(FindError::new(msg, 8));
     }
 
     // Guards passed: take the lock and hold it for the whole operation.

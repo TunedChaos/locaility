@@ -32,6 +32,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
     let mut download = false;
     let mut now = false;
     let mut schedule = false;
+    let mut yes = false;
     let mut as_json = false;
     let mut node_arg: Option<String> = None;
     let mut max_gb: Option<f64> = None;
@@ -73,6 +74,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
             "--download" => download = true,
             "--now" => now = true,
             "--schedule" => schedule = true,
+            "--yes" => yes = true,
             "--json" => as_json = true,
             "--node" => {
                 node_arg =
@@ -120,6 +122,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         download,
         now,
         schedule,
+        yes,
         max_gb,
         includes,
         pip: pip_arg,
@@ -127,6 +130,11 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         run: run_arg,
     };
 
+    if node_arg.is_some() && download {
+        if let Err(msg) = crate::setup::enforce::check_download(state_dir, f64::INFINITY, yes) {
+            return Err(FindError::new(msg, 8));
+        }
+    }
     if let Some(ref node) = node_arg {
         let (status, body) = crate::finder::remote::remote_get_json(node, &req, state_dir).await?;
         if as_json {
@@ -306,7 +314,7 @@ pub fn cmd_pending(argv: &[String], state_dir: &Path) -> Result<i32, FindError> 
 }
 
 pub fn cmd_run_pending(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
-    reject_unknown(argv, &["--json", "--force"], 0)?;
+    reject_unknown(argv, &["--json", "--force", "--yes"], 0)?;
     let force = argv.iter().any(|a| a == "--force");
     let rows = pending_rows(state_dir)?;
     if rows.is_empty() {
@@ -318,6 +326,13 @@ pub fn cmd_run_pending(argv: &[String], state_dir: &Path) -> Result<i32, FindErr
     let cfg = load_state_config(state_dir);
     let st = machine_state(&cfg, state_dir, None);
     let size_gib = row.bytes_total as f64 / GIB;
+    if let Err(msg) = crate::setup::enforce::check_download(
+        state_dir,
+        size_gib,
+        force || argv.iter().any(|a| a == "--yes"),
+    ) {
+        return Err(FindError::new(msg, 8));
+    }
     if !(force || st.inside_quiet || size_gib < st.large_download_gib) {
         return Err(FindError::new(
             format!(

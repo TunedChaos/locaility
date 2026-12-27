@@ -155,6 +155,18 @@ pub fn merge_nodes(
 /// health monitor, and record which nodes are discovered (for the source
 /// label in /admin/nodes). Seeds are not probed here; see probe_seeds.
 pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
+    let nodes_configured = !state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .nodes
+        .is_empty();
+    if !crate::setup::enforce::networked_nodes_enabled(
+        &crate::resources::state_dir(),
+        nodes_configured,
+    ) {
+        return Ok(DiscoveryOutcome::default());
+    }
     let discovered = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         discover_from_config(&cfg)?

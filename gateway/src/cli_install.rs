@@ -266,6 +266,12 @@ pub(crate) fn cmd_install_with_info(
         i += 1;
     }
 
+    if is_update && !dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        if let Err(msg) = crate::setup::enforce::check_unattended_update(state_dir, yes) {
+            eprintln!("locaility: {msg}");
+            return 3;
+        }
+    }
     if self_version.is_some() && !self_update {
         eprintln!("locaility: --version requires --self");
         return 2;

@@ -238,7 +238,9 @@ pub(crate) fn render_rules_for(
     max_send_backs: usize,
 ) -> Result<String, String> {
     let tpl = kit::read_kit_text(state_dir, "rules/local-first.md", kit::EMBEDDED_RULES_MD);
-    rules::render_level(&tpl, level, max_rounds, max_send_backs)
+    let mut text = rules::render_level(&tpl, level, max_rounds, max_send_backs)?;
+    text.push_str(&crate::setup::enforce::rules_preferences_section(state_dir));
+    Ok(text)
 }
 
 /// Doctor's rule_drift check: compare the rendered rules against every
@@ -413,7 +415,8 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "update-check" => {
             let force = argv.iter().any(|a| a == "--force");
             let as_json = argv.iter().any(|a| a == "--json");
-            let res = version::update_check(&state_dir, None, force);
+            let mut res = version::update_check(&state_dir, None, force);
+            crate::setup::enforce::annotate_update_check(&state_dir, &mut res);
             if as_json {
                 println!("{res}");
             } else if let Some(m) = res.get("message").and_then(Value::as_str) {

@@ -360,6 +360,10 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     Ok(triple) => triple,
                     Err(e) => {
                         eprintln!("llm-ask: server not reachable: {e}");
+                        eprintln!(
+                            "llm-ask: {}",
+                            crate::setup::enforce::cloud_fallback_hint(&default_state_dir)
+                        );
                         break 'run 4;
                     }
                 };
@@ -373,6 +377,10 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             if status >= 400 || res.get("error").is_some_and(|v| !v.is_null()) {
                 eprintln!("llm-ask: HTTP {status}: {res}");
+                eprintln!(
+                    "llm-ask: {}",
+                    crate::setup::enforce::cloud_fallback_hint(&default_state_dir)
+                );
                 break 'run 4;
             }
             if !gw {

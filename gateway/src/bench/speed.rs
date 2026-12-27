@@ -341,7 +341,18 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
         return 0;
     }
 
-    if let Err(reason) = speed_safety::check_window(&scfg.window_start, &scfg.window_end, opts.now)
+    if crate::setup::enforce::pref_str(&state_dir, "heavy_gpu") == "anytime" {
+        // preferences.heavy_gpu=anytime lifts the quiet-hours window.
+    } else if let Err(reason) = crate::setup::enforce::check_heavy(
+        &state_dir,
+        "bench speed",
+        opts.now,
+        crate::setup::enforce::local_minute_of_day(),
+    ) {
+        eprintln!("locaility bench speed: {reason}");
+        return 2;
+    } else if let Err(reason) =
+        speed_safety::check_window(&scfg.window_start, &scfg.window_end, opts.now)
     {
         eprintln!("locaility bench speed: {reason}");
         return 2;

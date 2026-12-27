@@ -188,6 +188,10 @@ pub fn cmd_cloud(argv: &[String], db: &UsageDb) -> i32 {
         reason,
         escalation,
     };
+    let cloud_pref = crate::setup::enforce::pref_str(&db.state_dir, "cloud_fallback");
+    if cloud_pref == "never" {
+        eprintln!("llm-ask cloud: warning: preferences.cloud_fallback is never; this cloud use goes against the saved preference");
+    }
     if !db.append_cloud_sync(&rec) {
         eprintln!("llm-ask cloud: could not record cloud usage");
         return 1;

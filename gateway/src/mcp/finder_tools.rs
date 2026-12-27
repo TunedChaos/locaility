@@ -178,6 +178,7 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .get("schedule")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        yes: args.get("yes").and_then(Value::as_bool).unwrap_or(false),
         max_gb: args.get("max_gb").and_then(Value::as_f64),
         includes,
         pip: args.get("pip").and_then(Value::as_str).map(str::to_string),

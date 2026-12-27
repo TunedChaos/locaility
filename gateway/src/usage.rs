@@ -193,6 +193,7 @@ pub struct CloudUsageRecord {
 #[derive(Clone)]
 pub struct UsageDb {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    pub(crate) state_dir: std::path::PathBuf,
 }
 
 impl UsageDb {
@@ -225,12 +226,18 @@ impl UsageDb {
         import_jsonl(&conn, state_dir);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            state_dir: state_dir.to_path_buf(),
         })
     }
 
     /// Insert one record on a blocking thread. Returns false on failure
     /// (never panics), matching the reference which swallows storage errors.
     pub async fn append(&self, record: UsageRecord) -> bool {
+        if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
+            // preferences.usage_log is off: skip the write, but report success
+            // so callers do not treat it as a storage failure.
+            return true;
+        }
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -243,6 +250,11 @@ impl UsageDb {
     /// Synchronous insert for paths that cannot await (a streaming response
     /// body that is dropped mid-flight). Errors are swallowed, like `append`.
     pub fn append_sync(&self, record: &UsageRecord) -> bool {
+        if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
+            // preferences.usage_log is off: skip the write, but report success
+            // so callers do not treat it as a storage failure.
+            return true;
+        }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         insert_record(&conn, record)
     }
@@ -252,6 +264,11 @@ impl UsageDb {
     /// effort_events row (see `record_successful_local`). Skips, failures and
     /// embeddings insert plainly, like `append`.
     pub async fn append_record(&self, record: UsageRecord) -> bool {
+        if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
+            // preferences.usage_log is off: skip the write, but report success
+            // so callers do not treat it as a storage failure.
+            return true;
+        }
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -264,6 +281,11 @@ impl UsageDb {
 
     /// Synchronous `append_record` for paths that cannot await.
     pub fn append_record_sync(&self, record: &mut UsageRecord) -> bool {
+        if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
+            // preferences.usage_log is off: skip the write, but report success
+            // so callers do not treat it as a storage failure.
+            return true;
+        }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         record_successful_local(&conn, record)
     }
@@ -271,6 +293,11 @@ impl UsageDb {
     /// Insert one recorded cloud-usage row (issue #18). Returns false on
     /// failure, never panics, like `append`.
     pub async fn append_cloud(&self, record: CloudUsageRecord) -> bool {
+        if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
+            // preferences.usage_log is off: skip the write, but report success
+            // so callers do not treat it as a storage failure.
+            return true;
+        }
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -282,6 +309,11 @@ impl UsageDb {
 
     /// Synchronous `append_cloud` for the CLI, which cannot await.
     pub fn append_cloud_sync(&self, record: &CloudUsageRecord) -> bool {
+        if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
+            // preferences.usage_log is off: skip the write, but report success
+            // so callers do not treat it as a storage failure.
+            return true;
+        }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         insert_cloud_record(&conn, record)
     }

@@ -104,6 +104,7 @@ fn parse_get_request(
         now: payload.get("now").and_then(Value::as_bool).unwrap_or(false),
         schedule,
         max_gb: payload.get("max_gb").and_then(Value::as_f64),
+        yes: payload.get("yes").and_then(Value::as_bool).unwrap_or(false),
         includes,
         pip: payload
             .get("pip")
