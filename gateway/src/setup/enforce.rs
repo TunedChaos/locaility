@@ -115,21 +115,18 @@ pub fn in_window(window: &str, minute_of_day: u32) -> bool {
 }
 
 pub fn local_minute_of_day() -> u32 {
-    let out = std::process::Command::new("date")
-        .arg("+%H:%M")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .unwrap_or_default();
-    parse_hhmm(&out).unwrap_or(0)
+    let (h, m) = crate::clock::local_hh_mm();
+    h * 60 + m
 }
 
-/// Heavy GPU work policy. Ok(()) when it may run now.
-pub fn check_heavy(
+/// Heavy GPU work policy with a caller-specific override hint (for example
+/// `"pass --now"` for `locaility bench speed` or `"set LOCAILITY_FORCE_HEAVY=1"`).
+pub fn check_heavy_with_hint(
     state_dir: &Path,
     what: &str,
     forced: bool,
     minute_of_day: u32,
+    override_hint: &str,
 ) -> Result<(), String> {
     if forced || pref_str(state_dir, "heavy_gpu") == "anytime" {
         return Ok(());
@@ -139,7 +136,7 @@ pub fn check_heavy(
         return Ok(());
     }
     Err(format!(
-        "{what} is heavy GPU work and preferences.heavy_gpu is quiet-hours ({window} local); run it inside that window or pass --force"
+        "{what} is heavy GPU work and preferences.heavy_gpu is quiet-hours ({window} local); run it inside that window or {override_hint}"
     ))
 }
 
@@ -192,7 +189,7 @@ pub fn rules_preferences_section(state_dir: &Path) -> String {
     )
 }
 
-/// Add the updates preference and a note to already checked today (2026-12-27); skipping output.
+/// Add the updates preference and a note to `locaility update-check` output.
 pub fn annotate_update_check(state_dir: &Path, res: &mut Value) {
     let mode = pref_str(state_dir, "updates");
     if let Some(obj) = res.as_object_mut() {
@@ -245,15 +242,18 @@ mod tests {
     #[test]
     fn heavy_work_respects_quiet_hours() {
         let d = temp("heavy");
-        assert!(check_heavy(&d, "bench", false, 12 * 60).is_err());
-        assert!(check_heavy(&d, "bench", false, 3 * 60).is_ok());
-        assert!(check_heavy(&d, "bench", true, 12 * 60).is_ok());
+        let err =
+            check_heavy_with_hint(&d, "bench speed", false, 12 * 60, "pass --now").unwrap_err();
+        assert!(err.contains("pass --now"), "{err}");
+        assert!(!err.contains("--force"), "{err}");
+        assert!(check_heavy_with_hint(&d, "bench", false, 3 * 60, "pass --now").is_ok());
+        assert!(check_heavy_with_hint(&d, "bench", true, 12 * 60, "pass --now").is_ok());
         std::fs::write(
             d.join("config.json"),
             r#"{"preferences":{"heavy_gpu":"anytime"}}"#,
         )
         .unwrap();
-        assert!(check_heavy(&d, "bench", false, 12 * 60).is_ok());
+        assert!(check_heavy_with_hint(&d, "bench", false, 12 * 60, "pass --now").is_ok());
         assert!(in_window("23:00-05:00", 60));
         assert!(!in_window("23:00-05:00", 12 * 60));
         std::fs::remove_dir_all(&d).ok();

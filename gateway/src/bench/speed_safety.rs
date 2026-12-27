@@ -12,12 +12,15 @@
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::bench::speed_served::BENCH_AGENT;
+use crate::config::BenchSpeedConfig;
 use crate::http_client::{get_json, post_json};
+use crate::setup::enforce;
 
 /// Upper bound enforced by `events_http::WAIT_TIMEOUT_MAX`, in seconds.
 pub const MAX_EVENT_WAIT_S: f64 = 300.0;
@@ -91,31 +94,58 @@ pub fn check_window_at(
     }
 }
 
-/// Evaluate the execution window against the local wall clock.
-pub fn check_window(start_hm: &str, end_hm: &str, override_now: bool) -> Result<(), String> {
-    check_window_at(current_local_minutes(), start_hm, end_hm, override_now)
+/// Current local time in minutes since midnight, using the cross-platform
+/// `clock::local_hh_mm()` helper.
+pub fn current_local_minutes() -> u32 {
+    let (h, m) = crate::clock::local_hh_mm();
+    h * 60 + m
 }
 
-/// Current local time in minutes since midnight, falling back to UTC.
-pub fn current_local_minutes() -> u32 {
-    if let Ok(out) = Command::new("date")
-        .arg("+%H:%M")
-        .stderr(Stdio::null())
-        .output()
-    {
-        if out.status.success() {
-            if let Ok(s) = String::from_utf8(out.stdout) {
-                if let Ok(min) = parse_hm(&s) {
-                    return min;
-                }
-            }
-        }
+/// Evaluate the effective overnight window at an explicit minute of day
+/// against saved preferences and `bench.speed` config.
+pub fn effective_window_check_at(
+    state_dir: &Path,
+    scfg: &BenchSpeedConfig,
+    override_now: bool,
+    now_min: u32,
+) -> Result<(), String> {
+    if override_now || enforce::pref_str(state_dir, "heavy_gpu") == "anytime" {
+        return Ok(());
     }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs();
-    ((secs % 86_400) / 60) as u32
+    let defaults = BenchSpeedConfig::default();
+    let custom_bench_window =
+        scfg.window_start != defaults.window_start || scfg.window_end != defaults.window_end;
+    if custom_bench_window {
+        check_window_at(now_min, &scfg.window_start, &scfg.window_end, false)
+    } else {
+        enforce::check_heavy_with_hint(state_dir, "bench speed", false, now_min, "pass --now")
+    }
+}
+
+/// Evaluate the effective overnight window against saved preferences and
+/// `bench.speed` config. Used identically by `--dry-run` and live runs so
+/// dry-run never disagrees with execution.
+pub fn effective_window_check(
+    state_dir: &Path,
+    scfg: &BenchSpeedConfig,
+    override_now: bool,
+) -> Result<(), String> {
+    effective_window_check_at(state_dir, scfg, override_now, current_local_minutes())
+}
+
+/// Effective window label shown in `--dry-run` output.
+pub fn effective_window_label(state_dir: &Path, scfg: &BenchSpeedConfig) -> String {
+    if enforce::pref_str(state_dir, "heavy_gpu") == "anytime" {
+        return "anytime".to_string();
+    }
+    let defaults = BenchSpeedConfig::default();
+    let custom_bench_window =
+        scfg.window_start != defaults.window_start || scfg.window_end != defaults.window_end;
+    if custom_bench_window {
+        format!("{}..{}", scfg.window_start, scfg.window_end)
+    } else {
+        enforce::pref_str(state_dir, "quiet_hours").replace('-', "..")
+    }
 }
 
 /// Run `bin argv...` wrapped in `nice -n <nice_level>` when supported.
@@ -348,6 +378,43 @@ pub async fn restore_local_slots(
     warnings
 }
 
+/// Cooperatively unload any local slot still loaded by `locaility-bench` when
+/// the rig started with zero local models loaded. Never sends `{"all": true}`
+/// and leaves alone any slot another user claimed in the meantime.
+pub async fn cleanup_bench_local_slots(
+    gateway_url: &str,
+    headers: &[(&str, String)],
+    current_slots_json: &Value,
+) -> Vec<String> {
+    let base = gateway_url.trim_end_matches('/');
+    let mut warnings = Vec::new();
+    for s in snapshot_local_loaded_slots(current_slots_json) {
+        match post_json(
+            &format!("{base}/admin/unload"),
+            headers,
+            &json!({
+                "slot": s.slot,
+                "cooperative": true,
+                "agent": BENCH_AGENT,
+            }),
+            UNLOAD_TIMEOUT_S,
+        )
+        .await
+        {
+            Ok((status, _)) if (200..300).contains(&status) => {}
+            Ok((status, _)) => warnings.push(format!(
+                "cleanup cooperative unload of slot '{}' returned HTTP {status}",
+                s.slot
+            )),
+            Err(e) => warnings.push(format!(
+                "cleanup cooperative unload of slot '{}' failed: {e}",
+                s.slot
+            )),
+        }
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,5 +599,78 @@ mod tests {
         assert_eq!(rep["local_requests"], 1);
         assert_eq!(rep["completion_tokens"], 50);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn effective_window_respects_prefs_custom_override_and_now_hint() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-window-eff");
+        let default_cfg = BenchSpeedConfig::default();
+        // Default prefs: heavy_gpu=quiet_hours, quiet_hours=02:00-08:00.
+        let err = effective_window_check_at(&dir, &default_cfg, false, 12 * 60).unwrap_err();
+        assert!(err.contains("pass --now"), "expected --now hint: {err}");
+        assert!(!err.contains("--force"), "must not suggest --force: {err}");
+        assert!(effective_window_check_at(&dir, &default_cfg, true, 12 * 60).is_ok());
+        assert!(effective_window_check_at(&dir, &default_cfg, false, 3 * 60).is_ok());
+        assert_eq!(effective_window_label(&dir, &default_cfg), "02:00..08:00");
+
+        // Explicit custom bench.speed window overrides default quiet hours.
+        let custom_cfg = BenchSpeedConfig {
+            window_start: "23:00".to_string(),
+            window_end: "04:00".to_string(),
+            ..Default::default()
+        };
+        assert!(effective_window_check_at(&dir, &custom_cfg, false, 23 * 60 + 30).is_ok());
+        assert!(effective_window_check_at(&dir, &custom_cfg, false, 5 * 60).is_err());
+        assert_eq!(effective_window_label(&dir, &custom_cfg), "23:00..04:00");
+
+        // heavy_gpu=anytime opens the window unconditionally.
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"preferences":{"heavy_gpu":"anytime"}}"#,
+        )
+        .unwrap();
+        assert!(effective_window_check_at(&dir, &default_cfg, false, 12 * 60).is_ok());
+        assert_eq!(effective_window_label(&dir, &default_cfg), "anytime");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cleanup_bench_local_slots_uses_cooperative_local_unload_only() {
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let c1 = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/admin/unload",
+            post(move |Json(body): Json<Value>| {
+                let c = Arc::clone(&c1);
+                async move {
+                    c.lock().unwrap().push(body);
+                    Json(json!({"slots": []}))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let current = json!({
+            "slots": [
+                { "name": "slot1", "node": "local", "state": "ready", "model": "qwen4" },
+                { "name": "worker-gpu", "node": "worker-3900x", "state": "ready", "model": "qwen3-0.6b" }
+            ]
+        });
+        let warnings = cleanup_bench_local_slots(&format!("http://{addr}"), &[], &current).await;
+        assert!(warnings.is_empty());
+        let log = calls.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].get("all").is_none());
+        assert_eq!(
+            log[0],
+            json!({
+                "slot": "slot1",
+                "cooperative": true,
+                "agent": "locaility-bench"
+            })
+        );
     }
 }

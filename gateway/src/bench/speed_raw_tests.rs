@@ -250,6 +250,10 @@ fn cpu_profile_forces_ngl_zero() {
     defaults.insert("n-gpu-layers".to_string(), json!(99));
     defaults.insert("device".to_string(), json!("Vulkan0"));
     defaults.insert("threads".to_string(), json!(8));
+    defaults.insert(
+        "override-tensor".to_string(),
+        json!("per_layer_token_embd=CPU"),
+    );
     let cfg = Config {
         profile: Some("cpu".to_string()),
         defaults,
@@ -258,11 +262,80 @@ fn cpu_profile_forces_ngl_zero() {
     let s = derive_raw_settings(&cfg, &ModelSpec::default(), 512, 128, 5);
     assert_eq!(s.ngl, 0);
     assert!(s.device.is_none());
+    assert!(s.override_tensor.is_empty());
     assert_eq!(s.threads, Some(8));
     let argv = llama_bench_argv(Path::new("model.gguf"), &s);
     assert!(argv.windows(2).any(|w| w == ["-ngl", "0"]));
     assert!(argv.contains(&"--offline".to_string()));
     assert!(!argv.contains(&"-dev".to_string()));
+    assert!(!argv.contains(&"-ot".to_string()));
+}
+
+#[test]
+fn forwards_llama_bench_memory_and_attention_flags() {
+    let mut defaults = BTreeMap::new();
+    defaults.insert("device".to_string(), json!("Vulkan0"));
+    defaults.insert("flash-attn".to_string(), json!(true));
+    defaults.insert("cache-type-k".to_string(), json!("q8_0"));
+    defaults.insert("cache-type-v".to_string(), json!("q8_0"));
+    defaults.insert("threads".to_string(), json!(8));
+    let cfg = Config {
+        profile: Some("llamacpp-single".to_string()),
+        defaults,
+        ..Default::default()
+    };
+    let mut preset = BTreeMap::new();
+    preset.insert(
+        "override-tensor".to_string(),
+        json!(["per_layer_token_embd=CPU", "exps=CPU"]),
+    );
+    preset.insert("load-mode".to_string(), json!("mmap"));
+    preset.insert("lazy-mode".to_string(), json!("on"));
+    preset.insert("n-cpu-moe".to_string(), json!(4));
+    let spec = ModelSpec {
+        preset,
+        ..Default::default()
+    };
+    let s = derive_raw_settings(&cfg, &spec, 512, 128, 5);
+    assert_eq!(
+        s.override_tensor,
+        vec![
+            "per_layer_token_embd=CPU".to_string(),
+            "exps=CPU".to_string()
+        ]
+    );
+    assert_eq!(s.flash_attn.as_deref(), Some("on"));
+    assert_eq!(s.cache_type_k.as_deref(), Some("q8_0"));
+    assert_eq!(s.cache_type_v.as_deref(), Some("q8_0"));
+    assert_eq!(s.load_mode.as_deref(), Some("mmap"));
+    assert_eq!(s.lazy_mode.as_deref(), Some("on"));
+    assert_eq!(s.n_cpu_moe, Some(4));
+
+    let argv = llama_bench_argv(Path::new("qwen4.gguf"), &s);
+    assert!(argv
+        .windows(2)
+        .any(|w| w == ["-ot", "per_layer_token_embd=CPU"]));
+    assert!(argv.windows(2).any(|w| w == ["-ot", "exps=CPU"]));
+    assert!(argv.windows(2).any(|w| w == ["-fa", "on"]));
+    assert!(argv.windows(2).any(|w| w == ["-ctk", "q8_0"]));
+    assert!(argv.windows(2).any(|w| w == ["-ctv", "q8_0"]));
+    assert!(argv.windows(2).any(|w| w == ["-lm", "mmap"]));
+    assert!(argv.windows(2).any(|w| w == ["-lzm", "on"]));
+    assert!(argv.windows(2).any(|w| w == ["-ncmoe", "4"]));
+}
+
+#[test]
+fn extract_active_params_b_parses_moe_tags_and_rejects_malformed() {
+    use crate::bench::speed_parse::extract_active_params_b;
+    assert_eq!(
+        extract_active_params_b("Qwen4-35B-A3B-UD-IQ4_XS"),
+        Some(3.0)
+    );
+    assert_eq!(extract_active_params_b("Model-30B-A3.5B-Q4_K_M"), Some(3.5));
+    assert_eq!(extract_active_params_b("Qwen3.8-27B-Q4_K_M"), None);
+    assert_eq!(extract_active_params_b("MA3Bx"), None);
+    assert_eq!(extract_active_params_b("model-A3..5B"), None);
+    assert_eq!(extract_active_params_b("model-A.B"), None);
 }
 
 #[test]

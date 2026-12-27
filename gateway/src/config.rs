@@ -17,7 +17,9 @@ use crate::config_normalize::{normalize_models, serde_value_from};
 
 #[path = "config_types.rs"]
 mod types;
-pub use types::{BenchConfig, DiscoveryConfig, GatewayConfig, NodeConfig, WebhookConfig};
+pub use types::{
+    BenchConfig, BenchSpeedConfig, DiscoveryConfig, GatewayConfig, NodeConfig, WebhookConfig,
+};
 
 fn default_replica_policy() -> String {
     "spread".to_string()

@@ -19,7 +19,7 @@ locaility bench -- speed CHALLENGER --role ROLE
 
 ### Raw mode (`--mode raw`)
 
-Runs offline through `llama-bench --offline` against files already in the local HF hub cache. Cache resolution reads `refs/main` first (falling back to the newest snapshot directory), sums the sizes of all shards when a model is split, and excludes `mmproj` and `mtp` files.
+Runs offline through `llama-bench --offline` against files already in the local HF hub cache. Cache resolution reads `refs/main` first (falling back to the newest snapshot directory), sums the sizes of all shards when a model is split, and excludes `mmproj` and `mtp` files. Configured `llama-bench`-compatible flags from `defaults` and each model's `preset` (`n-gpu-layers`, `device`, `threads`, `override-tensor`, `flash-attn`, `cache-type-k`, `cache-type-v`, `load-mode`, `lazy-mode`, `n-cpu-moe`) are forwarded so hybrid or PLE models match their served layout.
 
 Each row records:
 
@@ -35,10 +35,12 @@ Each row records:
 
 Runs against the live gateway, reusing `gateway/src/bench/stream.rs` and the effective serving settings (`models.ini` for llama.cpp, or runtime flags for vLLM, SGLang, and MLX):
 
+- one untimed 1-token warmup request per model before repetition 0 so cold model loading does not contaminate `pp_tok_s` or `pp_ttft_ms`
 - KV prefix cache busting via `cache_prompt: false` plus a per-repetition nonce
 - time to first token measured from the first non-empty content or reasoning delta
 - decode-only `tg_tok_s` (`(tokens - 1) / ((elapsed - ttft) / 1000)`) or backend `timings.predicted_per_second` when present
 - optional backend `timings` block stored as a cross-check in `details_json`
+- slot locality attribution from `X-LOCAILITY-Slot` so models served on remote worker slots are labeled `remote` instead of inheriting local GPU metadata
 - embedding-only models are skipped cleanly
 
 ## CLI commands
@@ -50,7 +52,7 @@ locaility bench speed show [MODEL...] [--json]
 locaility bench speed export --out PATH [--format json|csv]
 ```
 
-With no model arguments, every eligible model in `config.json` is evaluated. `show` prints the most recent stored results per `(model, mode)`. `export` writes a scrubbed copy for sharing.
+With no model arguments, every eligible model in `config.json` is evaluated. `--dry-run --json` prints the resolved execution plan as JSON. `show` prints the most recent stored results per `(model, mode)`. `export` writes a scrubbed copy for sharing.
 
 ## Configuration
 
@@ -70,10 +72,10 @@ Optional keys live under `bench.speed` in `config.json`.
 ## Safety and privacy
 
 - No downloads. Missing local cache files or optional tools skip cleanly with a reason.
-- Runs default to the configured overnight window. Pass `--now` to run outside it.
+- Runs default to the configured quiet-hours window (`preferences.quiet_hours`, or explicit `bench.speed.window_start..window_end` overrides) unless `preferences.heavy_gpu` is `anytime`. Pass `--now` to run outside the window.
 - Raw runs execute under `nice -n` at the configured priority.
 - Busy waiting uses chunked `/events/wait` polls of at most 300 seconds each up to `busy_timeout_s`. In-flight or queued requests are never cancelled.
-- Slot snapshots, unloads, and restores apply only to local slots (`node == "local"`) by explicit slot name. `{"all": true}` is never used, so remote workers are never disturbed.
+- Slot snapshots, unloads, and restores apply only to local slots (`node == "local"`) by explicit slot name. `{"all": true}` is never used, so remote workers are never disturbed. When the local host started idle, benchmark-loaded local slots are cooperatively unloaded at the end of the run.
 - Served benchmark requests send `X-LOCAILITY-Agent: locaility-bench` and are excluded from usage, ROI, history, strategy, and `effort_events` aggregates.
 - `bench speed export` fails closed if any scrub rule still matches (`scripts/scrub-check.sh` patterns, local hostname, and optional `scripts/scrub-extra.txt`).
 

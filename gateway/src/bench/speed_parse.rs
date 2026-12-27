@@ -3,7 +3,7 @@
 //! Parsers for `llama-bench` JSON (`-o json`) and Markdown (`-o md`) output,
 //! architecture classification, and generic GPU class detection (issue #85).
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::bench::speed_raw::{llama_bench_argv, RawSettings, ResolvedGguf, RAW_MODE};
 use crate::bench::speed_store::SpeedBenchRow;
@@ -19,6 +19,7 @@ pub struct RawMetrics {
     pub backend_build: Option<String>,
     pub quant: Option<String>,
     pub arch: String,
+    pub active_params_b: Option<f64>,
     pub model_size: Option<i64>,
     pub model_n_params: Option<u64>,
     pub gpu_class: Option<String>,
@@ -127,6 +128,8 @@ pub fn parse_llama_bench_json(text: &str) -> Result<RawMetrics, String> {
         .or_else(|| find_quant_label(&model_filename))
         .filter(|s| !s.is_empty());
     let arch = infer_arch(&model_filename, &model_type);
+    let active_params_b =
+        extract_active_params_b(&model_filename).or_else(|| extract_active_params_b(&model_type));
     let (gpu_class, gpu_memory_gib) = generic_hardware_from_gpu_info(&gpu_info);
 
     Ok(RawMetrics {
@@ -137,6 +140,7 @@ pub fn parse_llama_bench_json(text: &str) -> Result<RawMetrics, String> {
         backend_build,
         quant,
         arch,
+        active_params_b,
         model_size,
         model_n_params,
         gpu_class,
@@ -206,34 +210,71 @@ fn parse_md_tok_s(cell: &str) -> Result<(f64, Option<f64>), String> {
 /// Infer `"moe"` vs `"dense"` from model name and llama-bench `model_type`.
 pub fn infer_arch(model_name: &str, model_type: &str) -> String {
     let combined = format!("{model_name} {model_type}").to_ascii_lowercase();
-    if combined.contains("moe") || has_active_params_tag(&combined) {
+    if combined.contains("moe") || extract_active_params_b(&combined).is_some() {
         "moe".to_string()
     } else {
         "dense".to_string()
     }
 }
 
-fn has_active_params_tag(lower: &str) -> bool {
+/// Extract active parameter count in billions from tags like `35B-A3B` or
+/// `A3.5B`. Returns `None` when no well-formed tag is present.
+pub fn extract_active_params_b(text: &str) -> Option<f64> {
+    let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     for i in 0..bytes.len() {
-        let prev_ok = i == 0 || matches!(bytes[i - 1], b'-' | b'_' | b' ' | b'.');
-        if prev_ok && bytes[i] == b'a' {
-            let mut j = i + 1;
-            let mut digits = 0;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                digits += 1;
-                j += 1;
-            }
-            if digits > 0 && j < bytes.len() && bytes[j] == b'b' {
-                let next_ok = j + 1 == bytes.len()
-                    || matches!(bytes[j + 1], b'-' | b'_' | b' ' | b'.' | b')');
-                if next_ok {
-                    return true;
-                }
+        let prev_ok =
+            i == 0 || matches!(bytes[i - 1], b'-' | b'_' | b' ' | b'.' | b'/' | b'(' | b')');
+        if !prev_ok || bytes[i] != b'a' {
+            continue;
+        }
+        let num_start = i + 1;
+        let mut j = num_start;
+        while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+            j += 1;
+        }
+        if j <= num_start || j >= bytes.len() || bytes[j] != b'b' {
+            continue;
+        }
+        let next_ok =
+            j + 1 == bytes.len() || matches!(bytes[j + 1], b'-' | b'_' | b' ' | b'.' | b'/' | b')');
+        if !next_ok {
+            continue;
+        }
+        let num = &lower[num_start..j];
+        if num.starts_with('.') || num.ends_with('.') {
+            continue;
+        }
+        if let Ok(v) = num.parse::<f64>() {
+            if v.is_finite() && v > 0.0 {
+                return Some(v);
             }
         }
     }
-    false
+    None
+}
+
+/// Best-effort generic local GPU class and VRAM GiB from hardware detection
+/// (never includes hostnames).
+pub fn local_hardware_summary() -> (Option<String>, Option<f64>) {
+    let Ok(info) = crate::hardware::detect_info() else {
+        return (None, None);
+    };
+    let Some(gpu) = info.gpus.iter().max_by_key(|g| g.vram_total_mib) else {
+        return (None, None);
+    };
+    let (class, _) = generic_hardware_from_gpu_info(&gpu.name);
+    let class = class.or_else(|| match gpu.vendor.as_str() {
+        "nvidia" => Some("CUDA".to_string()),
+        "apple" => Some("Apple".to_string()),
+        "amd" => Some("AMD".to_string()),
+        _ => None,
+    });
+    let gib = (gpu.vram_total_mib > 0).then(|| {
+        let raw = gpu.vram_total_mib as f64 / 1024.0;
+        (raw * 10.0).round() / 10.0
+    });
+    (class, gib)
 }
 
 /// Map `llama-bench` `gpu_info` to a generic GPU class (never a hostname).
@@ -271,16 +312,37 @@ pub fn build_speed_row(
     ctx: Option<i64>,
     profile: Option<String>,
     settings: &RawSettings,
+    local_gpu_class: Option<String>,
     gpu_memory_gib: Option<f64>,
 ) -> SpeedBenchRow {
-    let settings_json = json!({
-        "ngl": settings.ngl,
-        "device": settings.device,
-        "threads": settings.threads,
-        "pp": settings.pp,
-        "tg": settings.tg,
-        "repeats": settings.repeats,
-    });
+    let mut settings_map = Map::new();
+    settings_map.insert("ngl".to_string(), json!(settings.ngl));
+    settings_map.insert("device".to_string(), json!(settings.device));
+    settings_map.insert("threads".to_string(), json!(settings.threads));
+    settings_map.insert("pp".to_string(), json!(settings.pp));
+    settings_map.insert("tg".to_string(), json!(settings.tg));
+    settings_map.insert("repeats".to_string(), json!(settings.repeats));
+    if !settings.override_tensor.is_empty() {
+        settings_map.insert(
+            "override-tensor".to_string(),
+            json!(settings.override_tensor),
+        );
+    }
+    for (k, v) in [
+        ("flash-attn", settings.flash_attn.as_deref()),
+        ("cache-type-k", settings.cache_type_k.as_deref()),
+        ("cache-type-v", settings.cache_type_v.as_deref()),
+        ("load-mode", settings.load_mode.as_deref()),
+        ("lazy-mode", settings.lazy_mode.as_deref()),
+    ] {
+        if let Some(val) = v.map(str::trim).filter(|s| !s.is_empty()) {
+            settings_map.insert(k.to_string(), json!(val));
+        }
+    }
+    if let Some(n) = settings.n_cpu_moe {
+        settings_map.insert("n-cpu-moe".to_string(), json!(n));
+    }
+    let settings_json = Value::Object(settings_map);
     let details = json!({
         "settings": settings_json,
         "raw_flags": llama_bench_argv(&resolved.path, settings),
@@ -298,13 +360,13 @@ pub fn build_speed_row(
         quant: resolved.quant.clone().or_else(|| metrics.quant.clone()),
         file_bytes: Some(resolved.file_bytes),
         arch: Some(metrics.arch.clone()),
-        active_params_b: None,
+        active_params_b: metrics.active_params_b,
         ctx,
         backend: metrics.backend.clone(),
         device: settings.device.clone(),
         backend_build: metrics.backend_build.clone(),
         profile,
-        gpu_class: metrics.gpu_class.clone(),
+        gpu_class: metrics.gpu_class.clone().or(local_gpu_class),
         gpu_memory_gib: gpu_memory_gib.or(metrics.gpu_memory_gib),
         pp_tok_s: Some(metrics.pp_tok_s),
         tg_tok_s: Some(metrics.tg_tok_s),

@@ -8,7 +8,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::bench::speed_parse::infer_arch;
+use crate::bench::speed_parse::{extract_active_params_b, infer_arch};
 use crate::bench::speed_store::SpeedBenchRow;
 use crate::bench::stream::{estimate_tokens, round1, round2, run_raw_stream_probe, StreamSample};
 use crate::config::{Config, ModelSpec};
@@ -19,9 +19,20 @@ pub const BENCH_AGENT: &str = "locaility-bench";
 pub const SERVED_MODE: &str = "served";
 
 const AGENT_HEADER: &str = "X-LOCAILITY-Agent";
+const WARMUP_MARKER: &str = "locaility-bench-warmup";
 const PP_MARKER: &str = "locaility-bench-pp-rep-";
 const TG_MARKER: &str = "locaility-bench-tg-rep-";
 const PROBE_TIMEOUT_S: f64 = 300.0;
+
+/// Optional local host metadata attached to a served benchmark row when the
+/// request executed on a local slot (omitted when served by a remote worker).
+#[derive(Debug, Default, Clone)]
+pub struct ServedLocalMeta {
+    pub file_bytes: Option<i64>,
+    pub backend_build: Option<String>,
+    pub gpu_class: Option<String>,
+    pub gpu_memory_gib: Option<f64>,
+}
 
 const PP_WORDS: [&str; 24] = [
     "gateway",
@@ -130,6 +141,12 @@ pub fn effective_serving_settings(cfg: &Config, spec: &ModelSpec) -> Value {
         }
     }
     Value::Object(out)
+}
+
+/// Build a minimal untimed warmup prompt so model load latency and shader
+/// compilation happen before repetition 0 is timed.
+pub fn build_warmup_prompt() -> String {
+    format!("[{WARMUP_MARKER}] Reply with one word: ready.")
 }
 
 /// Build a deterministic PP prompt starting with a per-repetition cache-busting
@@ -315,6 +332,18 @@ fn infer_backend_label(cfg: &Config) -> Option<String> {
     }
 }
 
+fn slot_node_is_remote(cfg: &Config, slot_name: Option<&str>) -> bool {
+    let Some(name) = slot_name else {
+        return false;
+    };
+    cfg.slots
+        .iter()
+        .find(|s| s.name == name)
+        .and_then(|s| s.node.as_deref())
+        .map(str::trim)
+        .is_some_and(|n| !n.is_empty() && !n.eq_ignore_ascii_case("local"))
+}
+
 /// Run served PP and TG probes for one model against the live gateway.
 #[allow(clippy::too_many_arguments)]
 pub async fn measure_model_served(
@@ -328,6 +357,7 @@ pub async fn measure_model_served(
     tg: u32,
     repeats: u32,
     measured_at: &str,
+    local_meta: &ServedLocalMeta,
 ) -> Result<SpeedBenchRow, String> {
     if is_embedding_only(spec) {
         return Err(format!(
@@ -337,6 +367,13 @@ pub async fn measure_model_served(
     let reps = repeats.max(1);
     let headers = probe_headers(extra_headers);
     let settings = effective_serving_settings(cfg, spec);
+
+    // Untimed 1-token warmup ensures the model is loaded and warm before rep 0
+    // is timed, preventing cold-load latency from skewing pp_ttft_ms or pp_tok_s.
+    let warmup_body = build_probe_body(model_name, &build_warmup_prompt(), 1, false);
+    let warmup_sample =
+        run_raw_stream_probe(client, gateway_url, &headers, &warmup_body, PROBE_TIMEOUT_S).await?;
+    let mut served_slot = warmup_sample.slot.clone();
 
     let mut pp_rates = Vec::with_capacity(reps as usize);
     let mut pp_ttfts = Vec::with_capacity(reps as usize);
@@ -348,6 +385,9 @@ pub async fn measure_model_served(
         let body = build_probe_body(model_name, &prompt, 1, false);
         let sample =
             run_raw_stream_probe(client, gateway_url, &headers, &body, PROBE_TIMEOUT_S).await?;
+        if served_slot.is_none() {
+            served_slot = sample.slot.clone();
+        }
         if let Some(rate) = calc_pp_tok_s(
             sample.prompt_tokens,
             sample.ttft_ms,
@@ -371,6 +411,9 @@ pub async fn measure_model_served(
         let body = build_probe_body(model_name, &prompt, tg, true);
         let sample =
             run_raw_stream_probe(client, gateway_url, &headers, &body, PROBE_TIMEOUT_S).await?;
+        if served_slot.is_none() {
+            served_slot = sample.slot.clone();
+        }
         tg_rates.push(calc_tg_tok_s(
             sample.completion_tokens,
             sample.ttft_ms,
@@ -391,6 +434,7 @@ pub async fn measure_model_served(
     } else {
         mean(&tg_ttfts)
     };
+    let is_remote = slot_node_is_remote(cfg, served_slot.as_deref());
     let timings_crosscheck = json!({
         "pp_timings": pp_last.as_ref().and_then(|s| s.timings.clone()),
         "tg_timings": tg_last.as_ref().and_then(|s| s.timings.clone()),
@@ -400,6 +444,9 @@ pub async fn measure_model_served(
 
     let details = json!({
         "agent": BENCH_AGENT,
+        "served_locality": if is_remote { "remote" } else { "local" },
+        "served_slot": served_slot,
+        "warmup_ms": round2(warmup_sample.elapsed_ms),
         "settings": settings,
         "timings_crosscheck": timings_crosscheck,
         "rep_samples": rep_samples,
@@ -414,13 +461,27 @@ pub async fn measure_model_served(
         repo.contains('/').then(|| repo.to_string())
     });
     let quant = spec.source.as_deref().and_then(find_quant_label);
-    let arch = infer_arch(model_name, spec.source.as_deref().unwrap_or(""));
-    let device = spec
-        .preset
-        .get("device")
-        .or_else(|| cfg.defaults.get("device"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let src_str = spec.source.as_deref().unwrap_or("");
+    let arch = infer_arch(model_name, src_str);
+    let active_params_b = extract_active_params_b(&format!("{model_name} {src_str}"));
+    let (backend, device, file_bytes, backend_build, gpu_class, gpu_memory_gib) = if is_remote {
+        (Some("remote".to_string()), None, None, None, None, None)
+    } else {
+        let dev = spec
+            .preset
+            .get("device")
+            .or_else(|| cfg.defaults.get("device"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        (
+            infer_backend_label(cfg),
+            dev,
+            local_meta.file_bytes,
+            local_meta.backend_build.clone(),
+            local_meta.gpu_class.clone(),
+            local_meta.gpu_memory_gib,
+        )
+    };
 
     Ok(SpeedBenchRow {
         id: None,
@@ -429,16 +490,16 @@ pub async fn measure_model_served(
         model: model_name.to_string(),
         hf_repo,
         quant,
-        file_bytes: None,
+        file_bytes,
         arch: Some(arch),
-        active_params_b: None,
+        active_params_b,
         ctx: spec.context.map(|c| c as i64),
-        backend: infer_backend_label(cfg),
+        backend,
         device,
-        backend_build: None,
+        backend_build,
         profile: cfg.profile.clone(),
-        gpu_class: None,
-        gpu_memory_gib: None,
+        gpu_class,
+        gpu_memory_gib,
         pp_tok_s: Some(round1(pp_mean)),
         tg_tok_s: Some(round1(tg_mean)),
         tg_stddev: sample_stddev(&tg_rates).map(round2),
@@ -449,209 +510,5 @@ pub async fn measure_model_served(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::build_backend_client;
-    use axum::body::Body;
-    use axum::http::HeaderMap;
-    use axum::response::Response;
-    use axum::routing::post;
-    use axum::Router;
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
-    use tokio::net::TcpListener;
-
-    fn spec_with_caps(caps: &[&str]) -> ModelSpec {
-        ModelSpec {
-            capabilities: caps.iter().map(|c| c.to_string()).collect(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn embedding_only_detection() {
-        assert!(is_embedding_only(&spec_with_caps(&["embed"])));
-        assert!(is_embedding_only(&spec_with_caps(&["embeddings"])));
-        assert!(!is_embedding_only(&spec_with_caps(&["embed", "code"])));
-        assert!(!is_embedding_only(&spec_with_caps(&[])));
-    }
-
-    #[test]
-    fn cache_busting_and_probe_body() {
-        let p0 = build_pp_prompt(128, 0);
-        let p1 = build_pp_prompt(128, 1);
-        assert_ne!(p0, p1);
-        assert!(p0.starts_with("[locaility-bench-pp-rep-0]"));
-        assert!(p1.starts_with("[locaility-bench-pp-rep-1]"));
-        let body = build_probe_body("qwen4", &p0, 128, true);
-        assert_eq!(body["cache_prompt"], false);
-        assert_eq!(body["ignore_eos"], true);
-        assert_eq!(body["stream"], true);
-        assert_eq!(body["temperature"], 0.0);
-        assert_eq!(body["max_tokens"], 128);
-    }
-
-    #[test]
-    fn effective_settings_merges_defaults_preset_and_context() {
-        let mut defaults = BTreeMap::new();
-        defaults.insert("flash-attn".to_string(), json!("on"));
-        defaults.insert("threads".to_string(), json!(8));
-        let cfg = Config {
-            defaults,
-            ..Default::default()
-        };
-        let mut preset = BTreeMap::new();
-        preset.insert("threads".to_string(), json!(12));
-        preset.insert("spec-type".to_string(), json!("draft-mtp"));
-        let spec = ModelSpec {
-            context: Some(131072),
-            preset,
-            ..Default::default()
-        };
-        let eff = effective_serving_settings(&cfg, &spec);
-        assert_eq!(eff["flash-attn"], "on");
-        assert_eq!(eff["threads"], 12);
-        assert_eq!(eff["spec-type"], "draft-mtp");
-        assert_eq!(eff["ctx-size"], 131072);
-    }
-
-    #[test]
-    fn effective_settings_covers_vllm_sglang_mlx_and_cpu() {
-        let vllm_cfg = Config {
-            runtime: "vllm".to_string(),
-            profile: Some("multi-gpu".to_string()),
-            ..Default::default()
-        };
-        let vllm_spec = ModelSpec {
-            tensor_parallel_size: Some(2),
-            pipeline_parallel_size: Some(2),
-            context: Some(65536),
-            distributed_executor_backend: Some("ray".to_string()),
-            ..Default::default()
-        };
-        let ve = effective_serving_settings(&vllm_cfg, &vllm_spec);
-        assert_eq!(ve["runtime"], "vllm");
-        assert_eq!(ve["tensor-parallel-size"], 2);
-        assert_eq!(ve["max-model-len"], 65536);
-        assert_eq!(ve["distributed-executor-backend"], "ray");
-
-        let sg_cfg = Config {
-            runtime: "sglang".to_string(),
-            profile: Some("multi-gpu".to_string()),
-            ..Default::default()
-        };
-        let se = effective_serving_settings(&sg_cfg, &vllm_spec);
-        assert_eq!(se["runtime"], "sglang");
-        assert_eq!(se["tp-size"], 2);
-        assert_eq!(se["pp-size"], 2);
-        assert_eq!(se["context-length"], 65536);
-
-        let mlx_cfg = Config {
-            runtime: "mlx".to_string(),
-            profile: Some("mlx-apple".to_string()),
-            ..Default::default()
-        };
-        let me = effective_serving_settings(&mlx_cfg, &vllm_spec);
-        assert_eq!(me["runtime"], "mlx");
-        assert_eq!(me["ctx-size"], 65536);
-
-        let mut cpu_cfg = Config {
-            runtime: "llamacpp".to_string(),
-            profile: Some("cpu".to_string()),
-            ..Default::default()
-        };
-        cpu_cfg
-            .defaults
-            .insert("device".to_string(), json!("Vulkan0"));
-        let ce = effective_serving_settings(&cpu_cfg, &ModelSpec::default());
-        assert_eq!(ce["n-gpu-layers"], 0);
-        assert!(ce.get("device").is_none());
-    }
-
-    #[test]
-    fn decode_tg_and_stddev_math() {
-        assert!((calc_tg_tok_s(128, 100.0, 1100.0, None) - 127.0).abs() < 1e-6);
-        let timings = json!({"predicted_per_second": 152.4, "prompt_per_second": 2400.0});
-        assert!((calc_tg_tok_s(128, 100.0, 1100.0, Some(&timings)) - 152.4).abs() < 1e-6);
-        assert!((calc_pp_tok_s(512, 200.0, Some(&timings)).unwrap() - 2400.0).abs() < 1e-6);
-        assert!((calc_pp_tok_s(512, 200.0, None).unwrap() - 2560.0).abs() < 1e-6);
-        assert!(sample_stddev(&[10.0]).is_none());
-        let sd = sample_stddev(&[10.0, 12.0]).unwrap();
-        assert!((sd - std::f64::consts::SQRT_2).abs() < 1e-6);
-    }
-
-    #[tokio::test]
-    async fn stub_gateway_measures_reasoning_deltas_and_timings() {
-        let seen_agents = Arc::new(Mutex::new(Vec::<String>::new()));
-        let seen_clone = Arc::clone(&seen_agents);
-        let app = Router::new().route(
-            "/v1/chat/completions",
-            post(move |headers: HeaderMap| {
-                let seen_clone = Arc::clone(&seen_clone);
-                async move {
-                    if let Some(a) = headers.get("x-locaility-agent").and_then(|v| v.to_str().ok())
-                    {
-                        seen_clone.lock().unwrap().push(a.to_string());
-                    }
-                    let sse = concat!(
-                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n",
-                        "data: {\"choices\":[{\"delta\":{\"content\":\" word\"}}]}\n\n",
-                        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":512,\"completion_tokens\":128},\"timings\":{\"prompt_per_second\":2400.5,\"predicted_per_second\":152.3}}\n\n",
-                        "data: [DONE]\n\n"
-                    );
-                    Response::builder()
-                        .header("content-type", "text/event-stream")
-                        .body(Body::from(sse))
-                        .unwrap()
-                }
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let mut cfg = Config {
-            runtime: "llamacpp".to_string(),
-            profile: Some("llamacpp-single".to_string()),
-            ..Default::default()
-        };
-        cfg.defaults.insert("flash-attn".to_string(), json!("on"));
-        let spec = ModelSpec {
-            source: Some("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS".to_string()),
-            context: Some(131072),
-            ..Default::default()
-        };
-        let client = build_backend_client();
-        let row = measure_model_served(
-            &client,
-            &format!("http://{addr}"),
-            &[],
-            &cfg,
-            "qwen4",
-            &spec,
-            512,
-            128,
-            2,
-            "2026-12-26T08:00:00Z",
-        )
-        .await
-        .unwrap();
-        assert_eq!(row.mode, "served");
-        assert_eq!(row.pp_tok_s, Some(2400.5));
-        assert_eq!(row.tg_tok_s, Some(152.3));
-        assert_eq!(row.tg_stddev, Some(0.0));
-        assert!(row.ttft_ms.unwrap() >= 0.0);
-        assert_eq!(row.details["settings"]["flash-attn"], "on");
-        assert_eq!(row.details["settings"]["ctx-size"], 131072);
-        assert_eq!(row.details["agent"], "locaility-bench");
-        assert_eq!(row.details["rep_samples"].as_array().unwrap().len(), 4);
-        assert_eq!(seen_agents.lock().unwrap().len(), 4);
-        assert!(seen_agents
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|a| a == "locaility-bench"));
-    }
-}
+#[path = "speed_served_tests.rs"]
+mod tests;
