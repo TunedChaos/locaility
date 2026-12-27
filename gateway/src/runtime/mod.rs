@@ -503,6 +503,24 @@ impl NativeRuntime {
         } else {
             effective_load_memory_gib(model_name, model)
         };
+        // If the llamacpp GPU router already has this model loaded, return
+        // immediately without queuing on the resource reserve (it allocates
+        // zero additional VRAM/RAM, and checking the reserve here would
+        // self-deadlock whenever the loaded model itself occupies most of VRAM).
+        // On a single-GPU-slot host, also unload any other lingering model in
+        // the router before checking reserves so an orphaned backend model
+        // cannot starve the next model load.
+        if self.cfg.runtime == "llamacpp" && !cpu {
+            let st = self.llamacpp_statuses().await;
+            if st.get(model_name).map(String::as_str) == Some("loaded") {
+                return Ok(RuntimeTarget {
+                    url: self.base_url(),
+                    api_model: Some(self.api_model(model_name)),
+                });
+            }
+            self.unload_stale_llamacpp_gpu_models(model_name, slot_name, &st)
+                .await;
+        }
         crate::reserve_gate::acquire_for(
             &self.state_dir,
             model_name,
@@ -515,11 +533,12 @@ impl NativeRuntime {
         let heavy_size = model.memory_gib.max(model.size_gib.unwrap_or(0.0));
         if heavy_size >= 20.0 {
             let forced = std::env::var_os("LOCAILITY_FORCE_HEAVY").is_some();
-            if let Err(msg) = crate::setup::enforce::check_heavy(
+            if let Err(msg) = crate::setup::enforce::check_heavy_with_hint(
                 &self.state_dir,
                 &format!("loading {model_name} ({heavy_size:.1} GiB)"),
                 forced,
                 crate::setup::enforce::local_minute_of_day(),
+                "set LOCAILITY_FORCE_HEAVY=1",
             ) {
                 return Err(LoadError::Other(msg));
             }

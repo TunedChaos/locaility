@@ -107,6 +107,27 @@ fn finalize_auto_releases_on_declared_steps() {
 }
 
 #[test]
+fn finalize_respects_declared_steps_above_fix_round_cap() {
+    let path = temp_db("steps-above-cap");
+    let h = holds(&path); // fix_round_cap = 5
+    let r = TaskRequest {
+        steps_declared: Some(8),
+        step: Some(0),
+        ..req("bench-1")
+    };
+    h.bind_sync("bench-1", "slot1", "qwen4", &r).unwrap();
+    for _ in 0..7 {
+        assert_eq!(h.finalize_sync("bench-1", "slot1").unwrap(), None);
+    }
+    assert!(h.has_hold_sync("bench-1").unwrap());
+    assert_eq!(
+        h.finalize_sync("bench-1", "slot1").unwrap().as_deref(),
+        Some("bench-1")
+    );
+    assert!(!h.has_hold_sync("bench-1").unwrap());
+}
+
+#[test]
 fn hold_without_steps_survives_finalize() {
     let path = temp_db("nosteps");
     let h = holds(&path);

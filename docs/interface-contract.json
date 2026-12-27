@@ -289,6 +289,7 @@
       { "path": "/admin/slots", "methods": ["GET"] },
       { "path": "/admin/tasks/release-all", "methods": ["POST"] },
       { "path": "/admin/tasks/{id}/heartbeat", "methods": ["POST"] },
+      { "path": "/admin/tasks/{id}/hold", "methods": ["POST"] },
       { "path": "/admin/tasks/{id}/release", "methods": ["POST"] },
       { "path": "/admin/unload", "methods": ["POST"] },
       { "path": "/admin/usage", "methods": ["GET"] },

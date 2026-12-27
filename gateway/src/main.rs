@@ -9,6 +9,7 @@ mod admin_bench;
 mod admin_node_models;
 mod admin_plan;
 mod admin_queue;
+mod admin_tasks;
 mod app_guard;
 #[cfg(test)]
 mod app_guard_tests;
@@ -272,9 +273,10 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/load", post(admin::load))
         .route("/admin/unload", post(admin::unload))
         .route("/admin/reload", post(admin::reload))
-        .route("/admin/tasks/release-all", post(admin::task_release_all))
-        .route("/admin/tasks/{id}/release", post(admin::task_release))
-        .route("/admin/tasks/{id}/heartbeat", post(admin::task_heartbeat))
+        .route("/admin/tasks/release-all", post(admin_tasks::release_all))
+        .route("/admin/tasks/{id}/hold", post(admin_tasks::hold))
+        .route("/admin/tasks/{id}/release", post(admin_tasks::release))
+        .route("/admin/tasks/{id}/heartbeat", post(admin_tasks::heartbeat))
         .fallback(|uri: axum::http::Uri| async move { error::not_found_response(uri.path()) })
         // Issue #53: Host allowlist + CSRF + JSON Content-Type enforcement
         // for every request (mutating methods and WS upgrades get the full

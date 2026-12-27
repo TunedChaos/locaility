@@ -6,34 +6,85 @@
 //! JSON output and persistence in `speed_benchmarks`. Milestone 3 adds served
 //! mode and switches the default mode to `both`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::bench::speed_parse;
 use crate::bench::speed_raw;
 use crate::bench::speed_safety;
-use crate::bench::speed_served;
+use crate::bench::speed_served::{self, ServedLocalMeta};
 use crate::bench::speed_store::{self, SpeedBenchRow};
 use crate::cli_use;
 use crate::clock;
-use crate::config::{Config, ModelSpec};
+use crate::config::{BenchSpeedConfig, Config, ModelSpec};
 use crate::runtime::hf_hub_dir;
 use crate::state::build_backend_client;
 
-/// Parsed `locaility bench speed` options.
+/// Parsed CLI flags for `locaility bench speed` before applying `bench.speed`
+/// config defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpeedOpts {
     pub models: Vec<String>,
-    pub mode: String,
-    pub repeats: u32,
-    pub pp: u32,
-    pub tg: u32,
-    /// Allow running outside the configured overnight window (wired in M4).
+    pub mode: Option<String>,
+    pub repeats: Option<u32>,
+    pub pp: Option<u32>,
+    pub tg: Option<u32>,
+    /// Allow running outside the configured overnight window.
     pub now: bool,
     /// Print the plan without executing benchmarks.
     pub dry_run: bool,
     /// Emit JSON instead of the human table.
     pub json_out: bool,
+}
+
+/// Effective `locaility bench speed` options after merging CLI overrides over
+/// `config.json`'s `bench.speed` defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSpeedOpts {
+    pub models: Vec<String>,
+    pub mode: String,
+    pub repeats: u32,
+    pub pp: u32,
+    pub tg: u32,
+    pub now: bool,
+    pub dry_run: bool,
+    pub json_out: bool,
+}
+
+impl SpeedOpts {
+    pub fn resolve(&self, scfg: &BenchSpeedConfig) -> Result<ResolvedSpeedOpts, String> {
+        let mode = self.mode.clone().unwrap_or_else(|| scfg.modes.clone());
+        match mode.as_str() {
+            "raw" | "served" | "both" => {}
+            other => {
+                return Err(format!("unknown mode '{other}' (use raw, served, or both)"));
+            }
+        }
+        let repeats = self.repeats.unwrap_or(scfg.repeats);
+        let pp = self.pp.unwrap_or(scfg.pp);
+        let tg = self.tg.unwrap_or(scfg.tg);
+        if repeats < 1 {
+            return Err("repeats must be at least 1".to_string());
+        }
+        if pp < 1 {
+            return Err("pp must be at least 1".to_string());
+        }
+        if tg < 1 {
+            return Err("tg must be at least 1".to_string());
+        }
+        Ok(ResolvedSpeedOpts {
+            models: self.models.clone(),
+            mode,
+            repeats,
+            pp,
+            tg,
+            now: self.now,
+            dry_run: self.dry_run,
+            json_out: self.json_out,
+        })
+    }
 }
 
 pub const USAGE: &str = "locaility bench speed: measure model throughput (raw and served).
@@ -58,10 +109,10 @@ Missing cache files or tools skip the model without downloading anything.";
 pub fn parse_args(argv: &[String]) -> Result<SpeedOpts, i32> {
     let mut opts = SpeedOpts {
         models: Vec::new(),
-        mode: "both".to_string(),
-        repeats: 5,
-        pp: 512,
-        tg: 128,
+        mode: None,
+        repeats: None,
+        pp: None,
+        tg: None,
         now: false,
         dry_run: false,
         json_out: false,
@@ -86,18 +137,18 @@ pub fn parse_args(argv: &[String]) -> Result<SpeedOpts, i32> {
             "--now" => opts.now = true,
             "--dry-run" => opts.dry_run = true,
             "--json" => opts.json_out = true,
-            "--mode" => opts.mode = next_val(&mut i, inline, k)?,
+            "--mode" => opts.mode = Some(next_val(&mut i, inline, k)?),
             "--repeats" => {
                 let v = next_val(&mut i, inline, k)?;
-                opts.repeats = v.parse::<u32>().unwrap_or(0);
+                opts.repeats = Some(v.parse::<u32>().unwrap_or(0));
             }
             "--pp" => {
                 let v = next_val(&mut i, inline, k)?;
-                opts.pp = v.parse::<u32>().unwrap_or(0);
+                opts.pp = Some(v.parse::<u32>().unwrap_or(0));
             }
             "--tg" => {
                 let v = next_val(&mut i, inline, k)?;
-                opts.tg = v.parse::<u32>().unwrap_or(0);
+                opts.tg = Some(v.parse::<u32>().unwrap_or(0));
             }
             other if other.starts_with('-') => {
                 eprintln!("locaility bench speed: unknown option '{other}'");
@@ -107,21 +158,20 @@ pub fn parse_args(argv: &[String]) -> Result<SpeedOpts, i32> {
         }
         i += 1;
     }
-    if opts.repeats < 1 {
+    if opts.repeats == Some(0) {
         eprintln!("locaility bench speed: --repeats must be at least 1");
         return Err(2);
     }
-    if opts.pp < 1 {
+    if opts.pp == Some(0) {
         eprintln!("locaility bench speed: --pp must be at least 1");
         return Err(2);
     }
-    if opts.tg < 1 {
+    if opts.tg == Some(0) {
         eprintln!("locaility bench speed: --tg must be at least 1");
         return Err(2);
     }
-    match opts.mode.as_str() {
-        "raw" | "served" | "both" => {}
-        other => {
+    if let Some(other) = opts.mode.as_deref() {
+        if !matches!(other, "raw" | "served" | "both") {
             eprintln!("locaility bench speed: unknown mode '{other}' (use raw, served, or both)");
             return Err(2);
         }
@@ -216,12 +266,14 @@ pub fn render_json(rows: &[SpeedBenchRow], skipped: &[Value]) -> String {
 pub type RawRunner<'a> = dyn FnMut(&Path, &[String]) -> Result<String, String> + 'a;
 
 /// Run the raw batch with an injectable runner (used by unit tests).
+#[allow(clippy::too_many_arguments)]
 pub fn run_raw_batch(
     cfg: &Config,
-    opts: &SpeedOpts,
+    opts: &ResolvedSpeedOpts,
     selected: &[(String, &ModelSpec)],
     hub_dir: &Path,
     measured_at: &str,
+    local_hw: &(Option<String>, Option<f64>),
     runner: &mut RawRunner<'_>,
 ) -> (Vec<SpeedBenchRow>, Vec<Value>) {
     let mut rows = Vec::new();
@@ -259,10 +311,56 @@ pub fn run_raw_batch(
             ctx,
             cfg.profile.clone(),
             &settings,
-            None,
+            local_hw.0.clone(),
+            local_hw.1,
         ));
     }
     (rows, skipped)
+}
+
+fn render_dry_run_json(
+    opts: &ResolvedSpeedOpts,
+    scfg: &BenchSpeedConfig,
+    window_label: &str,
+    win: &Result<(), String>,
+    selected: &[(String, &ModelSpec)],
+    hub_dir: &Path,
+) -> String {
+    let models: Vec<Value> = selected
+        .iter()
+        .map(
+            |(name, spec)| match speed_raw::resolve_local_gguf(spec, hub_dir) {
+                Ok(r) => json!({
+                    "model": name,
+                    "raw_ready": true,
+                    "path": r.path.display().to_string(),
+                    "file_bytes": r.file_bytes,
+                    "quant": r.quant,
+                }),
+                Err(reason) => json!({
+                    "model": name,
+                    "raw_ready": false,
+                    "raw_skip_reason": reason,
+                }),
+            },
+        )
+        .collect();
+    serde_json::to_string_pretty(&json!({
+        "schema": 1,
+        "dry_run": true,
+        "mode": opts.mode,
+        "repeats": opts.repeats,
+        "pp": opts.pp,
+        "tg": opts.tg,
+        "nice": scfg.nice,
+        "window": {
+            "range": window_label,
+            "allowed": win.is_ok(),
+            "reason": win.as_ref().err(),
+        },
+        "models": models,
+    }))
+    .unwrap_or_else(|_| "{\"schema\":1,\"dry_run\":true}".to_string())
 }
 
 /// Entry point for `locaility bench speed ...`.
@@ -273,7 +371,7 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     if argv.first().map(String::as_str) == Some("export") {
         return crate::bench::speed_export::cmd_export(&argv[1..], &state_dir);
     }
-    let opts = match parse_args(argv) {
+    let parsed = match parse_args(argv) {
         Ok(o) => o,
         Err(0) => {
             println!("{USAGE}");
@@ -295,6 +393,14 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
             return 1;
         }
     };
+    let scfg = &cfg.bench.speed;
+    let opts = match parsed.resolve(scfg) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("locaility bench speed: {e}");
+            return 2;
+        }
+    };
     let selected = match select_models(&cfg, &opts.models) {
         Ok(s) => s,
         Err(e) => {
@@ -302,7 +408,6 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
             return 2;
         }
     };
-    let scfg = &cfg.bench.speed;
     let hub_dir = hf_hub_dir();
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -316,16 +421,23 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     };
 
     if opts.dry_run {
-        let win = speed_safety::check_window(&scfg.window_start, &scfg.window_end, opts.now);
+        let win = speed_safety::effective_window_check(&state_dir, scfg, opts.now);
+        let window_label = speed_safety::effective_window_label(&state_dir, scfg);
+        if opts.json_out {
+            println!(
+                "{}",
+                render_dry_run_json(&opts, scfg, &window_label, &win, &selected, &hub_dir)
+            );
+            return 0;
+        }
         println!(
-            "bench speed dry-run (mode={}, repeats={}, pp={}, tg={}, nice={}, window={}..{}, {} model(s)):",
+            "bench speed dry-run (mode={}, repeats={}, pp={}, tg={}, nice={}, window={}, {} model(s)):",
             opts.mode,
             opts.repeats,
             opts.pp,
             opts.tg,
             scfg.nice,
-            scfg.window_start,
-            scfg.window_end,
+            window_label,
             selected.len()
         );
         match win {
@@ -341,24 +453,13 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
         return 0;
     }
 
-    if crate::setup::enforce::pref_str(&state_dir, "heavy_gpu") == "anytime" {
-        // preferences.heavy_gpu=anytime lifts the quiet-hours window.
-    } else if let Err(reason) = crate::setup::enforce::check_heavy(
-        &state_dir,
-        "bench speed",
-        opts.now,
-        crate::setup::enforce::local_minute_of_day(),
-    ) {
-        eprintln!("locaility bench speed: {reason}");
-        return 2;
-    } else if let Err(reason) =
-        speed_safety::check_window(&scfg.window_start, &scfg.window_end, opts.now)
-    {
+    if let Err(reason) = speed_safety::effective_window_check(&state_dir, scfg, opts.now) {
         eprintln!("locaility bench speed: {reason}");
         return 2;
     }
 
     let measured_at = clock::utc_now_iso();
+    let local_hw = speed_parse::local_hardware_summary();
     let wants_raw = opts.mode == "raw" || opts.mode == "both";
     let wants_served = opts.mode == "served" || opts.mode == "both";
     let mut rows = Vec::new();
@@ -367,15 +468,23 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     let gateway_up = rt.block_on(cli_use::gateway_is_up(&cfg));
     let gw_url = cli_use::gateway_url(&cfg);
     let gw_headers = cli_use::admin_headers(&cfg);
+    let bench_task_id = format!("locaility-bench-{}", std::process::id());
+    let served_steps = wants_served.then_some((selected.len() as u32) * (1 + opts.repeats * 2) + 2);
+    let mut bench_hold_acquired = false;
     let mut saved_local_slots = Vec::new();
     if gateway_up {
-        if let Err(reason) = rt.block_on(speed_safety::wait_until_idle(
+        match rt.block_on(speed_safety::acquire_local_bench_hold(
             &gw_url,
             &gw_headers,
+            &bench_task_id,
+            served_steps,
             scfg.busy_timeout_s,
         )) {
-            eprintln!("locaility bench speed: {reason}");
-            return 1;
+            Ok(held) => bench_hold_acquired = held,
+            Err(reason) => {
+                eprintln!("locaility bench speed: {reason}");
+                return 1;
+            }
         }
         if let Ok((_, slots_json)) = rt.block_on(crate::http_client::get_json(
             &format!("{}/admin/slots", gw_url.trim_end_matches('/')),
@@ -386,6 +495,7 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
         }
     }
 
+    let mut raw_meta_by_model: BTreeMap<String, ServedLocalMeta> = BTreeMap::new();
     if wants_raw {
         if gateway_up && !saved_local_slots.is_empty() {
             if let Err(e) = rt.block_on(speed_safety::unload_local_slots(
@@ -423,10 +533,22 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
                         &selected,
                         &hub_dir,
                         &measured_at,
+                        &local_hw,
                         &mut |_path, argv| {
                             speed_safety::exec_llama_bench_niced(&bench_bin, argv, nice)
                         },
                     );
+                    for row in &r {
+                        raw_meta_by_model.insert(
+                            row.model.clone(),
+                            ServedLocalMeta {
+                                file_bytes: row.file_bytes,
+                                backend_build: row.backend_build.clone(),
+                                gpu_class: row.gpu_class.clone().or_else(|| local_hw.0.clone()),
+                                gpu_memory_gib: row.gpu_memory_gib.or(local_hw.1),
+                            },
+                        );
+                    }
                     rows.extend(r);
                     skipped.extend(s);
                 }
@@ -442,12 +564,23 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
     }
 
     if wants_served {
-        let (r, s) = rt.block_on(run_served_batch(&cfg, &opts, &selected, &measured_at));
+        let task_opt = bench_hold_acquired.then_some(bench_task_id.as_str());
+        let (r, s) = rt.block_on(run_served_batch(
+            &cfg,
+            &opts,
+            &selected,
+            &hub_dir,
+            &measured_at,
+            &local_hw,
+            &raw_meta_by_model,
+            task_opt,
+            served_steps,
+        ));
         rows.extend(r);
         skipped.extend(s);
     }
 
-    if gateway_up && !saved_local_slots.is_empty() {
+    if gateway_up && (!saved_local_slots.is_empty() || wants_served) {
         let cur_slots = rt
             .block_on(crate::http_client::get_json(
                 &format!("{}/admin/slots", gw_url.trim_end_matches('/')),
@@ -456,14 +589,38 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
             ))
             .map(|(_, v)| v)
             .unwrap_or(Value::Null);
-        for w in rt.block_on(speed_safety::restore_local_slots(
-            &gw_url,
-            &gw_headers,
-            &saved_local_slots,
-            &cur_slots,
-        )) {
+        let warnings = if !saved_local_slots.is_empty() {
+            rt.block_on(speed_safety::restore_local_slots(
+                &gw_url,
+                &gw_headers,
+                &saved_local_slots,
+                &cur_slots,
+            ))
+        } else {
+            if bench_hold_acquired {
+                rt.block_on(speed_safety::release_bench_hold(
+                    &gw_url,
+                    &gw_headers,
+                    &bench_task_id,
+                ));
+                bench_hold_acquired = false;
+            }
+            rt.block_on(speed_safety::cleanup_bench_local_slots(
+                &gw_url,
+                &gw_headers,
+                &cur_slots,
+            ))
+        };
+        for w in warnings {
             eprintln!("locaility bench speed: warning: {w}");
         }
+    }
+    if gateway_up && bench_hold_acquired {
+        rt.block_on(speed_safety::release_bench_hold(
+            &gw_url,
+            &gw_headers,
+            &bench_task_id,
+        ));
     }
 
     if !rows.is_empty() {
@@ -491,11 +648,17 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
 }
 
 /// Run the served-mode batch against the live gateway.
+#[allow(clippy::too_many_arguments)]
 async fn run_served_batch(
     cfg: &Config,
-    opts: &SpeedOpts,
+    opts: &ResolvedSpeedOpts,
     selected: &[(String, &ModelSpec)],
+    hub_dir: &Path,
     measured_at: &str,
+    local_hw: &(Option<String>, Option<f64>),
+    raw_meta_by_model: &BTreeMap<String, ServedLocalMeta>,
+    bench_task_id: Option<&str>,
+    served_steps: Option<u32>,
 ) -> (Vec<SpeedBenchRow>, Vec<Value>) {
     let mut rows = Vec::new();
     let mut skipped = Vec::new();
@@ -510,12 +673,33 @@ async fn run_served_batch(
         return (rows, skipped);
     }
     let gateway = cli_use::gateway_url(cfg);
-    let headers: Vec<(String, String)> = cli_use::admin_headers(cfg)
+    let mut headers: Vec<(String, String)> = cli_use::admin_headers(cfg)
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+    if let Some(task_id) = bench_task_id {
+        headers.push(("X-LOCAILITY-Task".to_string(), task_id.to_string()));
+        headers.push((
+            "X-LOCAILITY-Task-Pid".to_string(),
+            std::process::id().to_string(),
+        ));
+        if let Some(steps) = served_steps {
+            headers.push(("X-LOCAILITY-Task-Steps".to_string(), steps.to_string()));
+        }
+    }
     let client = build_backend_client();
     for (name, spec) in selected {
+        let local_meta = raw_meta_by_model.get(name).cloned().unwrap_or_else(|| {
+            let file_bytes = speed_raw::resolve_local_gguf(spec, hub_dir)
+                .ok()
+                .map(|r| r.file_bytes);
+            ServedLocalMeta {
+                file_bytes,
+                backend_build: None,
+                gpu_class: local_hw.0.clone(),
+                gpu_memory_gib: local_hw.1,
+            }
+        });
         match speed_served::measure_model_served(
             &client,
             &gateway,
@@ -527,6 +711,7 @@ async fn run_served_batch(
             opts.tg,
             opts.repeats,
             measured_at,
+            &local_meta,
         )
         .await
         {
@@ -540,136 +725,5 @@ async fn run_served_batch(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn parse_defaults_and_flags() {
-        let d = parse_args(&[]).unwrap();
-        assert_eq!(d.mode, "both");
-        assert_eq!(d.repeats, 5);
-        assert_eq!(d.pp, 512);
-        assert_eq!(d.tg, 128);
-        assert!(!d.now);
-        assert!(!d.dry_run);
-        assert!(!d.json_out);
-
-        let o = parse_args(&args(&[
-            "qwen4",
-            "--mode=raw",
-            "--repeats",
-            "3",
-            "--pp=256",
-            "--tg",
-            "64",
-            "--now",
-            "--dry-run",
-            "--json",
-        ]))
-        .unwrap();
-        assert_eq!(o.models, vec!["qwen4"]);
-        assert_eq!(o.repeats, 3);
-        assert_eq!(o.pp, 256);
-        assert_eq!(o.tg, 64);
-        assert!(o.now);
-        assert!(o.dry_run);
-        assert!(o.json_out);
-    }
-
-    #[test]
-    fn parse_rejects_bad_flags() {
-        assert_eq!(parse_args(&args(&["--help"])), Err(0));
-        assert_eq!(
-            parse_args(&args(&["--mode", "served"])).unwrap().mode,
-            "served"
-        );
-        assert_eq!(parse_args(&args(&["--mode", "both"])).unwrap().mode, "both");
-        assert_eq!(parse_args(&args(&["--mode", "invalid"])), Err(2));
-        assert_eq!(parse_args(&args(&["--repeats", "0"])), Err(2));
-        assert_eq!(parse_args(&args(&["--nope"])), Err(2));
-    }
-
-    #[test]
-    fn batch_isolates_failures_and_renders_output() {
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-speed-batch");
-        let gguf = dir.join("qwen4-IQ4_XS.gguf");
-        std::fs::write(&gguf, b"gguf-bytes").unwrap();
-        let mut models = BTreeMap::new();
-        models.insert(
-            "qwen4".to_string(),
-            ModelSpec {
-                source: Some(gguf.to_string_lossy().into_owned()),
-                context: Some(131072),
-                ..Default::default()
-            },
-        );
-        models.insert(
-            "missing".to_string(),
-            ModelSpec {
-                source: Some("org/missing:Q4_K_M".to_string()),
-                ..Default::default()
-            },
-        );
-        let cfg = Config {
-            models,
-            profile: Some("llamacpp-single".to_string()),
-            ..Default::default()
-        };
-        let opts = parse_args(&args(&["--mode", "raw"])).unwrap();
-        let selected = select_models(&cfg, &[]).unwrap();
-        let fake_json = json!([
-            {
-                "build_number": 13146,
-                "backends": "Vulkan",
-                "gpu_info": "Generic RDNA3 GPU",
-                "model_type": "qwen4 35B-A3B IQ4_XS",
-                "model_filename": "qwen4-IQ4_XS.gguf",
-                "n_prompt": 512,
-                "n_gen": 0,
-                "avg_ts": 2899.1
-            },
-            {
-                "build_number": 13146,
-                "backends": "Vulkan",
-                "gpu_info": "Generic RDNA3 GPU",
-                "model_type": "qwen4 35B-A3B IQ4_XS",
-                "model_filename": "qwen4-IQ4_XS.gguf",
-                "n_prompt": 0,
-                "n_gen": 128,
-                "avg_ts": 128.7,
-                "stddev_ts": 0.19
-            }
-        ])
-        .to_string();
-
-        let (rows, skipped) = run_raw_batch(
-            &cfg,
-            &opts,
-            &selected,
-            &dir,
-            "2026-12-26T07:32:00Z",
-            &mut |_p, _a| Ok(fake_json.clone()),
-        );
-        assert_eq!(rows.len(), 1);
-        assert_eq!(skipped.len(), 1);
-        let table = render_table(&rows, &skipped);
-        assert!(table.contains("raw"));
-        assert!(table.contains("qwen4"));
-        assert!(table.contains("MoE"));
-        assert!(table.contains("128.7"));
-        assert!(table.contains("skipped missing"));
-
-        let out_json: Value = serde_json::from_str(&render_json(&rows, &skipped)).unwrap();
-        assert_eq!(out_json["schema"], 1);
-        assert_eq!(out_json["results"][0]["model"], "qwen4");
-        assert_eq!(out_json["results"][0]["hardware"]["gpu_class"], "RDNA3");
-        assert_eq!(out_json["skipped"][0]["model"], "missing");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "speed_tests.rs"]
+mod tests;

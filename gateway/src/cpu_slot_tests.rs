@@ -179,7 +179,7 @@ fn cpu_reserve_check_skips_vram_but_gpu_does_not() {
     let hw = dir.join("hw.json");
     fs::write(
         &hw,
-        r#"{"profile": "llamacpp-single", "gpus": [{"vendor": "amd", "vram_total_mib": 24576, "vram_free_mib": 100}]}"#,
+        r#"{"profile": "llamacpp-single", "ram_total_bytes": 68719476736, "ram_available_bytes": 51539607552, "gpus": [{"vendor": "amd", "vram_total_mib": 24576, "vram_free_mib": 100}]}"#,
     )
     .unwrap();
     let _procs = EnvGuard::set("LOCAILITY_TEST_PROCESSES", "[]");
