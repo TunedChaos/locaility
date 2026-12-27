@@ -137,6 +137,8 @@ async fn other_tasks_hold_survives_a_bare_down() {
 
 #[test]
 fn printing_commands_exit_cleanly_on_broken_pipe() {
+    // Hermetic: a fresh HOME and state dir with no config, as on CI runners.
+    let tmp = common::TempDir::new("broken-pipe");
     for args in [
         vec!["use", "status"],
         vec!["use", "list"],
@@ -145,13 +147,43 @@ fn printing_commands_exit_cleanly_on_broken_pipe() {
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_locaility-gateway"))
             .args(&args)
+            .env("HOME", &tmp.path)
+            .env("USERPROFILE", &tmp.path)
+            .env("XDG_STATE_HOME", tmp.path.join("state"))
+            .env("XDG_CONFIG_HOME", tmp.path.join("config"))
+            .env("LOCAILITY_STATE", tmp.path.join("locaility"))
+            .env_remove("LOCAILITY_GATEWAY_URL")
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         // Close the read end before the child writes.
         drop(child.stdout.take());
-        let status = child.wait().unwrap();
-        assert_eq!(status.code(), Some(0), "{args:?} exited with {status}");
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?} exited with {}; stderr: {err}",
+            out.status
+        );
+    }
+}
+
+#[test]
+fn status_and_list_work_without_a_config() {
+    let tmp = common::TempDir::new("no-config");
+    for args in [vec!["use", "status"], vec!["use", "list"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_locaility-gateway"))
+            .args(&args)
+            .env("HOME", &tmp.path)
+            .env("USERPROFILE", &tmp.path)
+            .env("LOCAILITY_STATE", tmp.path.join("locaility"))
+            .env_remove("LOCAILITY_GATEWAY_URL")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?} stderr: {err}");
+        assert!(!out.stdout.is_empty(), "{args:?} printed nothing");
     }
 }
