@@ -135,3 +135,73 @@ fn disk_offload_preset_enables_mmap_and_strips_conflicting_flags() {
     assert!(!cpu_ini.contains("no-mmap"));
     assert!(super::render_slot_models_ini(&cfg, "ollama-ext").is_empty());
 }
+
+/// Adoption: an untracked llama-server on the backend port is recorded in
+/// server.json instead of failing with "port is in use".
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn adopts_untracked_router_on_backend_port() {
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("locaility-adopt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("llama-server");
+    std::fs::copy("/usr/bin/python3", &bin)
+        .or_else(|_| std::fs::copy("/usr/bin/python", &bin))
+        .expect("python");
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let script = "import http.server,sys,os\nif os.fork(): os._exit(0)\nos.setsid()\nclass H(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers(); self.wfile.write(b'{\"data\":[]}')\n    def log_message(self,*a): pass\nhttp.server.HTTPServer(('127.0.0.1',int(sys.argv[2])),H).serve_forever()";
+    use std::os::unix::process::CommandExt;
+    // Run through a shell that exits, so the fake router is reparented and
+    // does not linger as a zombie child of this test process.
+    // Other test threads may fork while the copied binary is still open for
+    // writing, which makes exec fail with ETXTBSY; retry briefly.
+    let mut child = None;
+    for _ in 0..50 {
+        match Command::new(&bin)
+            .process_group(0)
+            .arg("-c")
+            .arg(script)
+            .arg(dir.to_string_lossy().to_string())
+            .arg(port.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(c) => {
+                child = Some(c);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => panic!("spawn fake router: {e}"),
+        }
+    }
+    let mut child = child.expect("spawn fake router");
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let cfg = crate::config::Config::from_value(&serde_json::json!({
+        "runtime": "llamacpp", "backend_port": port, "host": "127.0.0.1"
+    }))
+    .unwrap();
+    let rt = super::NativeRuntime::new(cfg, dir.clone());
+    assert!(!dir.join("server.json").exists());
+    let up = rt.up().await;
+    let recorded = std::fs::read_to_string(dir.join("server.json")).unwrap_or_default();
+    rt.down();
+    let _ = child.wait();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let still_alive = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(up.is_ok(), "up failed: {up:?}");
+    assert!(recorded.contains("\"adopted\": true"), "{recorded}");
+    assert!(recorded.contains("\"pid\":"));
+    assert!(!still_alive, "down should stop the adopted router");
+}

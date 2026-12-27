@@ -4,6 +4,7 @@
 //! Replaces python3 -m locaility.runtime_hook on the hot path with zero Python
 //! subprocesses; LOCAILITY_RUNTIME_HOOK still overrides when explicitly set.
 
+mod adopt;
 pub(crate) mod builders;
 mod cpu_slot;
 mod proc;
@@ -185,6 +186,9 @@ impl NativeRuntime {
             ));
         }
         if !port_free(&self.cfg.host, port) {
+            if key == "server" && self.adopt_running_router(port).await {
+                return Ok(());
+            }
             return Err(format!(
                 "port {port} is in use; change backend_port in config.json"
             ));
@@ -420,6 +424,7 @@ impl NativeRuntime {
 
     pub fn down(&self) {
         if self.cfg.runtime == "llamacpp" {
+            self.stop_untracked_router();
             self.stop_proc("server");
             // Issue #27: also stop every dedicated CPU slot server.
             for s in slots_or_default(&self.cfg) {
