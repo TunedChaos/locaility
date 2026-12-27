@@ -557,6 +557,68 @@ impl Scheduler {
 
     // -- persistent task holds ----------------------------------------------
 
+    /// Atomically claim idle slots for `task` without loading a model (used by
+    /// `POST /admin/tasks/{id}/hold` so exclusive GPU jobs like `llama-bench`
+    /// do not race against incoming inference loads). Fails without mutating
+    /// any slot if a target slot is missing, busy, transitioning, or held by
+    /// another task.
+    pub fn claim_idle_slots(
+        &self,
+        task: &str,
+        requested: Option<&[String]>,
+        local_only: bool,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let is_local = |node: &str| node.trim().is_empty() || node.eq_ignore_ascii_case("local");
+        let indices: Vec<usize> = match requested {
+            Some(names) if !names.is_empty() => {
+                let mut out = Vec::with_capacity(names.len());
+                for name in names {
+                    let idx =
+                        slot_by_name(&st, name).ok_or_else(|| format!("unknown slot '{name}'"))?;
+                    if local_only && !is_local(&st.slots[idx].node) {
+                        return Err(format!("slot '{name}' is not a local slot"));
+                    }
+                    if !out.contains(&idx) {
+                        out.push(idx);
+                    }
+                }
+                out
+            }
+            _ => st
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !local_only || is_local(&s.node))
+                .map(|(idx, _)| idx)
+                .collect(),
+        };
+        if indices.is_empty() {
+            return Err("no matching slots available to hold".to_string());
+        }
+        for &idx in &indices {
+            let slot = &st.slots[idx];
+            if slot.in_flight > 0 || !matches!(slot.state, SlotState::Empty | SlotState::Ready) {
+                return Err(format!(
+                    "slot '{}' is busy (state={:?}, in_flight={})",
+                    slot.name, slot.state, slot.in_flight
+                ));
+            }
+            if let Some(other) = slot.held_by.as_deref() {
+                if other != task {
+                    return Err(format!("slot '{}' is already held by '{other}'", slot.name));
+                }
+            }
+        }
+        let mut claimed = Vec::with_capacity(indices.len());
+        for idx in indices {
+            let slot = &mut st.slots[idx];
+            slot.held_by = Some(task.to_string());
+            claimed.push((slot.name.clone(), slot.model.clone()));
+        }
+        Ok(claimed)
+    }
+
     /// Claim `slot_name` for `task` (bind-on-dispatch). A no-op when the
     /// slot is already claimed by another task.
     pub fn set_slot_held(&self, slot_name: &str, task: &str) {

@@ -205,8 +205,11 @@ impl TaskHolds {
         let Some(&(steps_declared, steps_done, rounds)) = rows.first() else {
             return Ok(None); // hold already gone; nothing to release
         };
-        let done = steps_declared.is_some_and(|n| n > 0 && steps_done >= n)
-            || rounds >= self.fix_round_cap;
+        let effective_cap = steps_declared
+            .filter(|&n| n > 0)
+            .map_or(self.fix_round_cap, |n| n.max(self.fix_round_cap));
+        let done =
+            steps_declared.is_some_and(|n| n > 0 && steps_done >= n) || rounds >= effective_cap;
         if !done {
             return Ok(None);
         }

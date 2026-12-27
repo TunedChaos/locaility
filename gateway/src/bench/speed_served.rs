@@ -377,6 +377,8 @@ pub async fn measure_model_served(
 
     let mut pp_rates = Vec::with_capacity(reps as usize);
     let mut pp_ttfts = Vec::with_capacity(reps as usize);
+    let mut pp_server_ms = Vec::with_capacity(reps as usize);
+    let mut queue_waits = Vec::with_capacity((reps * 2) as usize);
     let mut rep_samples = Vec::with_capacity((reps * 2) as usize);
     let mut pp_last: Option<StreamSample> = None;
 
@@ -398,12 +400,23 @@ pub async fn measure_model_served(
         if sample.ttft_ms > 0.0 {
             pp_ttfts.push(sample.ttft_ms);
         }
+        if let Some(pms) = sample
+            .timings
+            .as_ref()
+            .and_then(|t| t.get("prompt_ms"))
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.0)
+        {
+            pp_server_ms.push(pms);
+            queue_waits.push((sample.ttft_ms - pms).max(0.0));
+        }
         rep_samples.push(rep_sample("pp", rep, &sample));
         pp_last = Some(sample);
     }
 
     let mut tg_rates = Vec::with_capacity(reps as usize);
     let mut tg_ttfts = Vec::with_capacity(reps as usize);
+    let mut tg_server_ms = Vec::with_capacity(reps as usize);
     let mut tg_last: Option<StreamSample> = None;
 
     for rep in 0..reps {
@@ -423,17 +436,32 @@ pub async fn measure_model_served(
         if sample.ttft_ms > 0.0 {
             tg_ttfts.push(sample.ttft_ms);
         }
+        if let Some(pms) = sample
+            .timings
+            .as_ref()
+            .and_then(|t| t.get("prompt_ms"))
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.0)
+        {
+            tg_server_ms.push(pms);
+            queue_waits.push((sample.ttft_ms - pms).max(0.0));
+        }
         rep_samples.push(rep_sample("tg", rep, &sample));
         tg_last = Some(sample);
     }
 
     let pp_mean = mean(&pp_rates);
     let tg_mean = mean(&tg_rates);
-    let ttft_ms = if tg_ttfts.is_empty() {
+    let client_ttft_ms = if tg_ttfts.is_empty() {
         mean(&pp_ttfts)
     } else {
         mean(&tg_ttfts)
     };
+    let server_pp_ttft_ms = (!pp_server_ms.is_empty()).then(|| round2(mean(&pp_server_ms)));
+    let server_tg_ttft_ms = (!tg_server_ms.is_empty()).then(|| round2(mean(&tg_server_ms)));
+    let queue_wait_ms = (!queue_waits.is_empty()).then(|| round2(mean(&queue_waits)));
+    let contended = queue_wait_ms.is_some_and(|w| w > 2000.0);
+    let ttft_ms = client_ttft_ms;
     let is_remote = slot_node_is_remote(cfg, served_slot.as_deref());
     let timings_crosscheck = json!({
         "pp_timings": pp_last.as_ref().and_then(|s| s.timings.clone()),
@@ -454,6 +482,11 @@ pub async fn measure_model_served(
         "tg_target_tokens": tg,
         "pp_ttft_ms": round2(mean(&pp_ttfts)),
         "tg_ttft_ms": round2(mean(&tg_ttfts)),
+        "client_ttft_ms": round2(client_ttft_ms),
+        "server_pp_ttft_ms": server_pp_ttft_ms,
+        "server_tg_ttft_ms": server_tg_ttft_ms,
+        "queue_wait_ms": queue_wait_ms,
+        "contended": contended,
     });
 
     let hf_repo = spec.source.as_deref().and_then(|s| {

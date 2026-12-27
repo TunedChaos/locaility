@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use axum::body::Bytes;
 use axum::extract::connect_info::ConnectInfo;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
@@ -315,66 +315,6 @@ pub async fn queue(State(state): State<AppState>, headers: HeaderMap) -> Respons
         obj.insert("task_queue".to_string(), json!(task_queue));
     }
     json_response(StatusCode::OK, &body)
-}
-
-/// POST /admin/tasks/{id}/release: end a task hold explicitly. Clears the
-/// persistent hold and the scheduler's claim on its slot(s).
-pub async fn task_release(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(task): Path<String>,
-) -> Response {
-    require_admin!(state, headers);
-    match state.task_holds.release(&task).await {
-        Ok(freed) => {
-            // Clear the in-memory claims for every slot the task held.
-            for (task_id, _slot) in &freed {
-                state.scheduler.release_task_hold(task_id);
-            }
-            state.scheduler.wake();
-            json_response(StatusCode::OK, &json!({"released": freed, "task": task}))
-        }
-        Err(e) => GatewayError::internal(e).into_response(),
-    }
-}
-
-/// POST /admin/tasks/{id}/heartbeat: refresh a remote task's hold so it does
-/// not expire. Returns whether a hold was refreshed.
-pub async fn task_heartbeat(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(task): Path<String>,
-) -> Response {
-    require_admin!(state, headers);
-    match state.task_holds.heartbeat(&task).await {
-        Ok(true) => json_response(StatusCode::OK, &json!({"task": task, "heartbeated": true})),
-        Ok(false) => json_response(
-            StatusCode::NOT_FOUND,
-            &json!({"task": task, "heartbeated": false, "error": "no such task hold"}),
-        ),
-        Err(e) => GatewayError::internal(e).into_response(),
-    }
-}
-
-/// POST /admin/tasks/release-all: end every task hold. Used by `llm-use down`,
-/// which unloads everything and must not leave slot claims behind.
-pub async fn task_release_all(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    require_admin!(state, headers);
-    match state.task_holds.release_all().await {
-        Ok(freed) => {
-            // Clear the in-memory claims for every slot that was held.
-            let mut n = 0usize;
-            for (task_id, _slot) in &freed {
-                n += state.scheduler.release_task_hold(task_id).len();
-            }
-            state.scheduler.wake();
-            json_response(
-                StatusCode::OK,
-                &json!({"released": freed.len(), "claims_cleared": n}),
-            )
-        }
-        Err(e) => GatewayError::internal(e).into_response(),
-    }
 }
 
 #[derive(serde::Deserialize)]

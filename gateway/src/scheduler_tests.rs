@@ -453,3 +453,31 @@ fn restore_holds_reapplies_claims_after_restart() {
     let st = sched.inner.state.lock().unwrap();
     assert_eq!(st.slots[0].held_by.as_deref(), Some("t2"));
 }
+
+#[test]
+fn claim_idle_slots_holds_local_only_and_rejects_busy_or_other_task() {
+    let mut models = BTreeMap::new();
+    models.insert("m".to_string(), model_spec(10.0, None, 1));
+    let cfg = test_cfg(
+        vec![
+            slot_cfg("slot1", None, 20.0, 1),
+            slot_cfg("worker-gpu", Some("worker-a"), 8.0, 1),
+        ],
+        models,
+    );
+    let sched = Scheduler::new(cfg, Controller::Static);
+    let claimed = sched.claim_idle_slots("bench-1", None, true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].0, "slot1");
+    // A second task cannot steal the held slot.
+    assert!(sched.claim_idle_slots("other", None, true).is_err());
+    // Explicit remote slot is rejected when local_only=true.
+    let remote = vec!["worker-gpu".to_string()];
+    assert!(sched
+        .claim_idle_slots("bench-1", Some(&remote), true)
+        .is_err());
+    // Releasing frees slot1 for another task.
+    sched.release_task_hold("bench-1");
+    let claimed2 = sched.claim_idle_slots("other", None, true).unwrap();
+    assert_eq!(claimed2[0].0, "slot1");
+}
