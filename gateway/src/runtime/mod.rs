@@ -515,11 +515,12 @@ impl NativeRuntime {
         let heavy_size = model.memory_gib.max(model.size_gib.unwrap_or(0.0));
         if heavy_size >= 20.0 {
             let forced = std::env::var_os("LOCAILITY_FORCE_HEAVY").is_some();
-            if let Err(msg) = crate::setup::enforce::check_heavy(
+            if let Err(msg) = crate::setup::enforce::check_heavy_with_hint(
                 &self.state_dir,
                 &format!("loading {model_name} ({heavy_size:.1} GiB)"),
                 forced,
                 crate::setup::enforce::local_minute_of_day(),
+                "set LOCAILITY_FORCE_HEAVY=1",
             ) {
                 return Err(LoadError::Other(msg));
             }

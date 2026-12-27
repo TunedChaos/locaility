@@ -89,6 +89,7 @@ pub struct StreamSample {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub timings: Option<Value>,
+    pub slot: Option<String>,
 }
 
 /// Send one streaming POST `/v1/chat/completions` probe with optional headers
@@ -125,6 +126,13 @@ pub async fn run_raw_stream_probe(
     if !(200..300).contains(&status) {
         return Err(format!("gateway returned HTTP {status}"));
     }
+    let served_slot = resp
+        .headers()
+        .get("x-locaility-slot")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mut sample =
         match tokio::time::timeout(Duration::from_secs_f64(timeout_s), read_stream(resp, start))
             .await
@@ -133,6 +141,7 @@ pub async fn run_raw_stream_probe(
             Ok(Err(e)) => return Err(e),
             Ok(Ok(s)) => s,
         };
+    sample.slot = served_slot;
     sample.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     if sample.completion_tokens == 0 {
         sample.completion_tokens = estimate_tokens(&sample.output);
@@ -218,6 +227,7 @@ async fn read_stream(
                         prompt_tokens,
                         completion_tokens,
                         timings,
+                        slot: None,
                     });
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(payload) {
@@ -256,6 +266,7 @@ async fn read_stream(
         prompt_tokens,
         completion_tokens,
         timings,
+        slot: None,
     })
 }
 

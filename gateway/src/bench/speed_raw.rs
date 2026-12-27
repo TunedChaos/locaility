@@ -38,6 +38,13 @@ pub struct RawSettings {
     pub pp: u32,
     pub tg: u32,
     pub repeats: u32,
+    pub override_tensor: Vec<String>,
+    pub flash_attn: Option<String>,
+    pub cache_type_k: Option<String>,
+    pub cache_type_v: Option<String>,
+    pub load_mode: Option<String>,
+    pub lazy_mode: Option<String>,
+    pub n_cpu_moe: Option<u64>,
     pub extra_json: Value,
 }
 
@@ -418,6 +425,21 @@ pub fn derive_raw_settings(
         .map(|d| d.trim().to_string())
         .filter(|d| !d.is_empty());
     let threads = first_u64(&extra, &["threads", "n_threads", "thread"]);
+    let mut override_tensor = first_str_list(&extra, &["override-tensor", "ot"]);
+    let flash_attn = first_bool_or_str(&extra, &["flash-attn", "fa"]);
+    let cache_type_k = first_str(&extra, &["cache-type-k", "ctk"])
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let cache_type_v = first_str(&extra, &["cache-type-v", "ctv"])
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let load_mode = first_str(&extra, &["load-mode", "lm"])
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let lazy_mode = first_str(&extra, &["lazy-mode", "lzm"])
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let n_cpu_moe = first_u64(&extra, &["n-cpu-moe", "ncmoe"]);
     let wants_cpu = cfg.profile.as_deref() == Some("cpu")
         || spec.device.eq_ignore_ascii_case("cpu")
         || device
@@ -426,6 +448,7 @@ pub fn derive_raw_settings(
     if wants_cpu {
         ngl = 0;
         device = None;
+        override_tensor.clear();
     }
     RawSettings {
         ngl,
@@ -434,6 +457,13 @@ pub fn derive_raw_settings(
         pp,
         tg,
         repeats,
+        override_tensor,
+        flash_attn,
+        cache_type_k,
+        cache_type_v,
+        load_mode,
+        lazy_mode,
+        n_cpu_moe,
         extra_json: extra,
     }
 }
@@ -455,15 +485,89 @@ pub fn llama_bench_argv(gguf: &Path, s: &RawSettings) -> Vec<String> {
         "-ngl".to_string(),
         s.ngl.to_string(),
     ];
+    for ot in &s.override_tensor {
+        let trimmed = ot.trim();
+        if !trimmed.is_empty() {
+            argv.push("-ot".to_string());
+            argv.push(trimmed.to_string());
+        }
+    }
     if let Some(dev) = s.device.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
         argv.push("-dev".to_string());
         argv.push(dev.to_string());
+    }
+    for (flag, val) in [
+        ("-fa", s.flash_attn.as_deref()),
+        ("-ctk", s.cache_type_k.as_deref()),
+        ("-ctv", s.cache_type_v.as_deref()),
+        ("-lm", s.load_mode.as_deref()),
+        ("-lzm", s.lazy_mode.as_deref()),
+    ] {
+        if let Some(v) = val.map(str::trim).filter(|v| !v.is_empty()) {
+            argv.push(flag.to_string());
+            argv.push(v.to_string());
+        }
+    }
+    if let Some(n) = s.n_cpu_moe {
+        argv.push("-ncmoe".to_string());
+        argv.push(n.to_string());
     }
     if let Some(t) = s.threads {
         argv.push("-t".to_string());
         argv.push(t.to_string());
     }
     argv
+}
+
+fn first_str_list(v: &Value, keys: &[&str]) -> Vec<String> {
+    let Some(obj) = v.as_object() else {
+        return Vec::new();
+    };
+    for k in keys {
+        let Some(val) = obj.get(*k) else {
+            continue;
+        };
+        if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return vec![trimmed.to_string()];
+            }
+        } else if let Some(arr) = val.as_array() {
+            let items: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !items.is_empty() {
+                return items;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn first_bool_or_str(v: &Value, keys: &[&str]) -> Option<String> {
+    let obj = v.as_object()?;
+    for k in keys {
+        let Some(val) = obj.get(*k) else {
+            continue;
+        };
+        if let Some(b) = val.as_bool() {
+            return Some(if b { "on" } else { "off" }.to_string());
+        }
+        if let Some(n) = val.as_i64() {
+            return Some(if n != 0 { "on" } else { "off" }.to_string());
+        }
+        if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn first_str(v: &Value, keys: &[&str]) -> Option<String> {
