@@ -507,6 +507,9 @@ impl NativeRuntime {
         // immediately without queuing on the resource reserve (it allocates
         // zero additional VRAM/RAM, and checking the reserve here would
         // self-deadlock whenever the loaded model itself occupies most of VRAM).
+        // On a single-GPU-slot host, also unload any other lingering model in
+        // the router before checking reserves so an orphaned backend model
+        // cannot starve the next model load.
         if self.cfg.runtime == "llamacpp" && !cpu {
             let st = self.llamacpp_statuses().await;
             if st.get(model_name).map(String::as_str) == Some("loaded") {
@@ -515,6 +518,8 @@ impl NativeRuntime {
                     api_model: Some(self.api_model(model_name)),
                 });
             }
+            self.unload_stale_llamacpp_gpu_models(model_name, slot_name, &st)
+                .await;
         }
         crate::reserve_gate::acquire_for(
             &self.state_dir,

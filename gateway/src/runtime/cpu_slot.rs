@@ -258,4 +258,41 @@ impl NativeRuntime {
             api_model: Some(self.api_model(model_name)),
         })
     }
+
+    /// Count configured local GPU slots that share the single llamacpp GPU router.
+    pub(super) fn local_gpu_slot_count(&self) -> usize {
+        slots_or_default(&self.cfg)
+            .into_iter()
+            .filter(|s| {
+                let is_local = s
+                    .node
+                    .as_deref()
+                    .is_none_or(|n| n.trim().is_empty() || n.eq_ignore_ascii_case("local"));
+                is_local && !crate::device::explicit_cpu(s)
+            })
+            .count()
+    }
+
+    /// When a host has only one local GPU slot on the shared llamacpp router,
+    /// any other model still active in the router is orphaned or being replaced
+    /// by `slot_name`. Unload it before checking the resource reserve so its
+    /// VRAM is reclaimed instead of deadlocking `reserve_gate::acquire_for`.
+    pub(super) async fn unload_stale_llamacpp_gpu_models(
+        &self,
+        keep_model: &str,
+        slot_name: &str,
+        statuses: &BTreeMap<String, String>,
+    ) {
+        if self.local_gpu_slot_count() > 1 {
+            return;
+        }
+        for (other, status) in statuses {
+            if other != keep_model && matches!(status.as_str(), "loaded" | "loading" | "sleeping") {
+                eprintln!(
+                    "locaility-gateway: unloading stale llamacpp model '{other}' before loading '{keep_model}' on '{slot_name}'"
+                );
+                let _ = self.unload_slot(Some(other), slot_name).await;
+            }
+        }
+    }
 }
