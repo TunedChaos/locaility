@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use common::{get_req, post_json, FakeBackend, GatewayProc};
@@ -133,4 +133,25 @@ async fn other_tasks_hold_survives_a_bare_down() {
             .any(|h| h["task_id"] == "task-a" || h["task"] == "task-a"),
         "{q}"
     );
+}
+
+#[test]
+fn printing_commands_exit_cleanly_on_broken_pipe() {
+    for args in [
+        vec!["use", "status"],
+        vec!["use", "list"],
+        vec!["use", "--help"],
+        vec!["--help"],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_locaility-gateway"))
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Close the read end before the child writes.
+        drop(child.stdout.take());
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(0), "{args:?} exited with {status}");
+    }
 }

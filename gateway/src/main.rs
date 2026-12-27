@@ -19,6 +19,7 @@ mod cli_completions;
 mod cli_install;
 pub(crate) mod cli_install_win;
 mod cli_kit;
+mod cli_pipe;
 mod cli_plan;
 mod cli_review;
 mod cli_rules;
@@ -382,6 +383,7 @@ fn gateway_worker_threads() -> usize {
 }
 
 fn main() {
+    cli_pipe::install_broken_pipe_handler();
     let mut raw_args = std::env::args();
     let argv0 = raw_args.next().unwrap_or_default();
     let rest: Vec<String> = raw_args.collect();
