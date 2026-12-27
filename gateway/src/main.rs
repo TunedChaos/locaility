@@ -31,6 +31,7 @@ mod cli_wait;
 mod clock;
 mod config;
 mod config_normalize;
+mod contention;
 mod controller;
 #[cfg(test)]
 #[path = "cpu_slot_tests.rs"]

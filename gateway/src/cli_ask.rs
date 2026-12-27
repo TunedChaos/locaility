@@ -466,15 +466,11 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
 
     if opts.down {
         if gw {
-            let _ = http_client::post_json(
-                &format!("{}/admin/unload", cli_use::gateway_url(&cfg)),
-                &cli_use::admin_headers(&cfg),
-                &json!({"all": true}),
-                1800.0,
-            )
-            .await;
+            let agent = std::env::var("LOCAILITY_AGENT").ok();
+            crate::cli_use::gw::cooperative_down(&cfg, &rt, None, agent.as_deref()).await;
+        } else {
+            rt.down();
         }
-        rt.down();
     }
     // Issue #34: local completion hook, best-effort and never affecting the
     // exit code.
@@ -652,15 +648,11 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     }
     if p.down {
         if gw {
-            let _ = http_client::post_json(
-                &format!("{}/admin/unload", cli_use::gateway_url(&cfg)),
-                &cli_use::admin_headers(&cfg),
-                &json!({"all": true}),
-                1800.0,
-            )
-            .await;
+            let agent = std::env::var("LOCAILITY_AGENT").ok();
+            crate::cli_use::gw::cooperative_down(&cfg, &rt, None, agent.as_deref()).await;
+        } else {
+            rt.down();
         }
-        rt.down();
     }
     let content = res
         .pointer("/choices/0/message/content")

@@ -287,3 +287,119 @@ pub async fn collect_slot_snapshots(
         })
         .collect()
 }
+
+/// Outcome of a cooperative stop request.
+pub struct CoopStop {
+    /// Slots the gateway kept loaded because another user is using them.
+    pub kept: Vec<String>,
+    /// False when the gateway could not be asked; the caller must not stop
+    /// the backend in that case.
+    pub checked: bool,
+}
+
+/// Ask the gateway to unload cooperatively: slots another task or agent is
+/// using stay loaded. `model` None means every model.
+pub async fn cooperative_unload(
+    cfg: &Config,
+    model: Option<&str>,
+    task: Option<&str>,
+    agent: Option<&str>,
+) -> CoopStop {
+    let mut body = json!({"cooperative": true});
+    match model {
+        Some(m) => body["model"] = json!(m),
+        None => body["all"] = json!(true),
+    }
+    if let Some(t) = task {
+        body["task"] = json!(t);
+    }
+    if let Some(a) = agent {
+        body["agent"] = json!(a);
+    }
+    let url = format!("{}/admin/unload", gateway_url(cfg));
+    match http_client::post_json(&url, &admin_headers(cfg), &body, 1800.0).await {
+        Ok((200..=299, res)) => {
+            let kept = res
+                .get("kept")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|k| {
+                            format!(
+                                "{} ({})",
+                                k.get("model").and_then(Value::as_str).unwrap_or("?"),
+                                k.get("reason").and_then(Value::as_str).unwrap_or("in use")
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            CoopStop {
+                kept,
+                checked: true,
+            }
+        }
+        Ok((code, _)) => {
+            eprintln!(
+                "llm-use: gateway HTTP {code} on cooperative unload; leaving backends running"
+            );
+            CoopStop {
+                kept: Vec::new(),
+                checked: false,
+            }
+        }
+        Err(e) => {
+            eprintln!("llm-use: gateway: {e}; leaving backends running");
+            CoopStop {
+                kept: Vec::new(),
+                checked: false,
+            }
+        }
+    }
+}
+
+/// Release one task hold.
+pub async fn release_task_hold(cfg: &Config, task: &str) {
+    let url = format!(
+        "{}/admin/tasks/{}/release",
+        gateway_url(cfg),
+        http_client::url_encode_component(task)
+    );
+    let _ = http_client::post_json(&url, &admin_headers(cfg), &json!({}), 30.0).await;
+}
+
+/// Release every task hold.
+pub async fn release_all_holds(cfg: &Config) {
+    let url = format!("{}/admin/tasks/release-all", gateway_url(cfg));
+    let _ = http_client::post_json(&url, &admin_headers(cfg), &json!({}), 30.0).await;
+}
+
+/// Cooperative shutdown shared by llm-use down, llm-use run and llm-ask --down.
+/// Returns true when the backends were stopped, false when they were left
+/// running for other users.
+pub async fn cooperative_down(
+    cfg: &Config,
+    rt: &NativeRuntime,
+    task: Option<&str>,
+    agent: Option<&str>,
+) -> bool {
+    if let Some(t) = task {
+        release_task_hold(cfg, t).await;
+    }
+    let stop = cooperative_unload(cfg, None, task, agent).await;
+    if !stop.checked {
+        return false;
+    }
+    if !stop.kept.is_empty() {
+        eprintln!(
+            "llm-use: left loaded for other users: {}; the idle timeout unloads them later (use --force to stop anyway)",
+            stop.kept.join(", ")
+        );
+        return false;
+    }
+    if task.is_none() {
+        release_all_holds(cfg).await;
+    }
+    rt.down();
+    true
+}

@@ -516,6 +516,34 @@ pub async fn unload(State(state): State<AppState>, headers: HeaderMap, body: Byt
         Err(e) => return e.into_response(),
     };
     let all = body.get("all").and_then(Value::as_bool).unwrap_or(false);
+    if body.get("cooperative").and_then(Value::as_bool) == Some(true) {
+        let caller = crate::contention::Caller::from_body(&body);
+        return match state
+            .scheduler
+            .admin_unload_cooperative(
+                str_field(&body, "model"),
+                str_field(&body, "slot"),
+                all,
+                &caller,
+            )
+            .await
+        {
+            Ok((entries, kept)) => {
+                for entry in &entries {
+                    if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                        if entry.get("model").is_none_or(Value::is_null) {
+                            state.live.remove_slot(name);
+                        }
+                    }
+                }
+                json_response(
+                    StatusCode::OK,
+                    &json!({"slots": entries, "kept": kept, "cooperative": true}),
+                )
+            }
+            Err(e) => e.into_response(),
+        };
+    }
     match state
         .scheduler
         .admin_unload(str_field(&body, "model"), str_field(&body, "slot"), all)

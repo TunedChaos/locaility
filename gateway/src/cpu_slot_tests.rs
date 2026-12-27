@@ -118,6 +118,8 @@ fn reap_slot(keep_warm: bool, idle_timeout_s: Option<u64>) -> Slot {
         keep_warm,
         idle_timeout_s,
         last_error: None,
+        last_agent: None,
+        last_task: None,
     }
 }
 

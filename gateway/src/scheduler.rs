@@ -497,6 +497,16 @@ impl Scheduler {
     }
 
     /// Finish one request that acquire() handed to slot_name (spec 5.2).
+    /// Record which agent and task most recently dispatched onto a slot, so a
+    /// cooperative unload can tell the caller apart from other users.
+    pub fn note_slot_user(&self, slot_name: &str, agent: Option<&str>, task: Option<&str>) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = st.slots.iter_mut().find(|s| s.name == slot_name) {
+            slot.last_agent = agent.map(str::to_string);
+            slot.last_task = task.map(str::to_string);
+        }
+    }
+
     pub fn release(&self, slot_name: &str) {
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(idx) = slot_by_name(&st, slot_name) else {

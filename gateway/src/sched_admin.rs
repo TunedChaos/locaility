@@ -208,6 +208,96 @@ impl Scheduler {
             .unwrap())
     }
 
+    /// Cooperative unload: unload only the targeted slots that no other task
+    /// or agent is using (see contention.rs). Busy or recently used slots are
+    /// kept and reported instead of waited on, so the call returns promptly
+    /// and never unloads a model right after another user finishes a request.
+    /// Returns (slot entries, kept entries with reasons).
+    pub async fn admin_unload_cooperative(
+        &self,
+        model: Option<&str>,
+        slot_name: Option<&str>,
+        all: bool,
+        caller: &crate::contention::Caller,
+    ) -> Result<(Vec<Value>, Vec<Value>), GatewayError> {
+        let _guard = self.inner.admin_lock.lock().await;
+        let gateway_idle_s = self
+            .inner
+            .cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .gateway
+            .idle_timeout_s;
+        let targets: Vec<usize> = {
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if all {
+                (0..st.slots.len()).collect()
+            } else if let Some(name) = slot_name {
+                vec![slot_by_name(&st, name)
+                    .ok_or_else(|| GatewayError::unknown_model(format!("unknown slot '{name}'")))?]
+            } else if let Some(model) = model {
+                st.slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, slot)| slot.model.as_deref() == Some(model))
+                    .map(|(idx, _)| idx)
+                    .collect()
+            } else {
+                return Err(GatewayError::invalid_request("need model, slot, or all"));
+            }
+        };
+        let mut entries = Vec::new();
+        let mut kept = Vec::new();
+        for idx in targets {
+            let decision = {
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.slots[idx].model.is_none() {
+                    entries.push(st.slots[idx].entry());
+                    continue;
+                }
+                let queued = st.slots[idx]
+                    .model
+                    .as_deref()
+                    .is_some_and(|m| st.queues.get(m).is_some_and(|q| !q.is_empty()));
+                let reason = crate::contention::keep_reason(
+                    &st.slots[idx],
+                    queued,
+                    caller,
+                    gateway_idle_s,
+                    crate::contention::now(),
+                );
+                match reason {
+                    Some(reason) => {
+                        kept.push(json!({
+                            "slot": st.slots[idx].name,
+                            "model": st.slots[idx].model,
+                            "reason": reason,
+                            "held_by": st.slots[idx].held_by,
+                            "last_agent": st.slots[idx].last_agent,
+                        }));
+                        continue;
+                    }
+                    None => {
+                        let slot = &mut st.slots[idx];
+                        let names = (slot.model.clone(), slot.name.clone());
+                        slot.state = SlotState::Unloading;
+                        names
+                    }
+                }
+            };
+            let handle = tokio::spawn(run_unload(
+                Arc::clone(&self.inner),
+                idx,
+                decision.0,
+                decision.1,
+            ));
+            let _ = handle.await;
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            entries.push(st.slots[idx].entry());
+        }
+        Ok((entries, kept))
+    }
+
     /// Unload once the target slots are idle; queued work stays queued.
     /// `all` unloads every loaded slot; `slot_name` one slot; otherwise the
     /// model's slots.

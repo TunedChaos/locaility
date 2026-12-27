@@ -15,7 +15,7 @@ use std::os::windows::process::CommandExt as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::cli_use::{admin_headers, gateway_is_up, gateway_url};
+use crate::cli_use::gateway_is_up;
 use crate::config::Config;
 use crate::http_client;
 use crate::runtime::{self, NativeRuntime};
@@ -172,12 +172,17 @@ async fn unload_for_build(state_dir: &Path) -> bool {
     let Ok(cfg) = Config::load(&state_dir.join("config.json")) else {
         return false;
     };
+    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
     if gateway_is_up(&cfg).await {
-        let url = format!("{}/admin/unload", gateway_url(&cfg));
-        let _ =
-            http_client::post_json(&url, &admin_headers(&cfg), &json!({"all": true}), 1800.0).await;
+        // Cooperative: never unload or stop a backend another agent is using.
+        let agent = std::env::var("LOCAILITY_AGENT").ok();
+        if !crate::cli_use::gw::cooperative_down(&cfg, &rt, None, agent.as_deref()).await {
+            eprintln!("llm-use: kept models loaded for other users; running anyway");
+            return false;
+        }
+    } else {
+        rt.down();
     }
-    NativeRuntime::new(cfg, state_dir.to_path_buf()).down();
     eprintln!("llm-use: unloaded models for task");
     true
 }

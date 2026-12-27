@@ -72,6 +72,10 @@ pub(crate) struct Slot {
     /// Last load failure recorded on this slot (issue #60), surfaced by
     /// admin_load so permanent 413 capacity errors are not flattened to 502.
     pub(crate) last_error: Option<GatewayError>,
+    /// Agent (X-LOCAILITY-Agent) of the most recent request dispatched here.
+    pub(crate) last_agent: Option<String>,
+    /// Task (X-LOCAILITY-Task) of the most recent request dispatched here.
+    pub(crate) last_task: Option<String>,
 }
 
 impl Slot {
@@ -143,6 +147,8 @@ pub(super) fn slot_from_cfg(slot: &SlotConfig, hardware_profile: &str) -> Slot {
         keep_warm: slot.keep_warm,
         idle_timeout_s: slot.idle_timeout_s,
         last_error: None,
+        last_agent: None,
+        last_task: None,
     }
 }
 

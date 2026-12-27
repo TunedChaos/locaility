@@ -50,7 +50,7 @@ const COMMANDS: &[&str] = &[
 ];
 
 #[path = "cli_use_gateway.rs"]
-mod gw;
+pub(crate) mod gw;
 
 pub(crate) use gw::take_opt;
 pub use gw::{
@@ -446,7 +446,34 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
         }
         "unload" => {
-            let name = argv.get(1).map(String::as_str);
+            let force = argv.iter().any(|a| a == "--force");
+            let agent = take_opt(&mut argv, "--agent").ok().flatten().or_else(|| {
+                std::env::var("LOCAILITY_AGENT")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
+            let task = take_opt(&mut argv, "--task").ok().flatten();
+            let name = argv
+                .iter()
+                .skip(1)
+                .find(|a| !a.starts_with("--"))
+                .map(String::as_str);
+            if gw && !force {
+                let stop =
+                    gw::cooperative_unload(&cfg, name, task.as_deref(), agent.as_deref()).await;
+                if !stop.kept.is_empty() {
+                    eprintln!(
+                        "llm-use: left loaded for other users: {}; use --force to unload anyway",
+                        stop.kept.join(", ")
+                    );
+                    return 0;
+                }
+                if !stop.checked {
+                    return 5;
+                }
+                eprintln!("llm-use: unloaded {}", name.unwrap_or("all models"));
+                return 0;
+            }
             if gw {
                 let body = match name {
                     Some(n) => json!({"model": n}),
@@ -590,9 +617,18 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             0
         }
         "down" => {
-            // Issue #16: down releases task holds before unloading, so no slot
-            // is left claimed. `--task <id>` releases just that task; bare
-            // `down` releases every hold.
+            // Cross-agent contention: unless --force is given, down is
+            // cooperative. It releases only the caller's own task hold and
+            // leaves loaded any model another task or agent is using (in
+            // flight, held, or used recently). The idle timeout reclaims it.
+            // --force restores the full stop: release holds, unload all,
+            // stop backends.
+            let force = argv.iter().any(|a| a == "--force");
+            let agent = take_opt(&mut argv, "--agent").ok().flatten().or_else(|| {
+                std::env::var("LOCAILITY_AGENT")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
             let task = match take_opt(&mut argv, "--task") {
                 Ok(t) => t,
                 Err(e) => {
@@ -600,6 +636,16 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     return 2;
                 }
             };
+            if gw && !force {
+                let stopped =
+                    gw::cooperative_down(&cfg, &rt, task.as_deref(), agent.as_deref()).await;
+                if stopped {
+                    eprintln!("llm-use: models unloaded and backends stopped; the gateway stays up (llm-use gateway stop)");
+                } else {
+                    eprintln!("llm-use: backends left running for other users");
+                }
+                return 0;
+            }
             if gw {
                 let release_url = match &task {
                     Some(t) => format!("{}/admin/tasks/{}/release", gateway_url(&cfg), t),

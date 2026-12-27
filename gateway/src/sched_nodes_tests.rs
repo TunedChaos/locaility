@@ -52,6 +52,8 @@ fn slot(name: &str, node: &str, in_flight: usize, max_conc: usize) -> Slot {
         keep_warm: false,
         idle_timeout_s: None,
         last_error: None,
+        last_agent: None,
+        last_task: None,
     }
 }
 

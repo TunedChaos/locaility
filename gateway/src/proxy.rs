@@ -129,6 +129,11 @@ pub async fn proxy(
     if target.pool_overflowed {
         dispatch.route_kind = crate::lb::ROUTE_POOL_OVERFLOW;
     }
+    state.scheduler.note_slot_user(
+        &dispatch.slot_name,
+        record.agent.as_deref(),
+        task_req.as_ref().map(|t| t.id.as_str()),
+    );
     let mut in_flight = InFlightGuard::new(
         &state,
         dispatch.slot_name.clone(),
