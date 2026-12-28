@@ -160,7 +160,7 @@ export function providerShape(provider, arm) {
   }
 }
 
-// Iterative label relaxation to prevent overlapping scatter labels and markers.
+// Iterative 2D label relaxation to prevent overlapping scatter labels and markers.
 export function placeLabels(items, bounds, obstacles = []) {
   const placed = items.map((it) => {
     const w = Math.max(48, it.text.length * 7.1 + 14);
@@ -169,12 +169,12 @@ export function placeLabels(items, bounds, obstacles = []) {
     const dy = it.dy ?? -8;
     const lx = it.x + dx;
     const ly = it.y + dy;
-    return { ...it, w, h, lx, ly };
+    return { ...it, w, h, lx, ly, targetX: lx, targetY: ly };
   });
 
-  for (let iter = 0; iter < 300; iter++) {
+  for (let iter = 0; iter < 480; iter++) {
     let moved = false;
-    // Repel label vs label
+    // Repel label vs label in 2D with boundary-wall awareness
     for (let i = 0; i < placed.length; i++) {
       for (let j = i + 1; j < placed.length; j++) {
         const a = placed[i];
@@ -182,26 +182,47 @@ export function placeLabels(items, bounds, obstacles = []) {
         const ox = Math.min(a.lx + a.w, b.lx + b.w) - Math.max(a.lx, b.lx);
         const oy = Math.min(a.ly + a.h, b.ly + b.h) - Math.max(a.ly, b.ly);
         if (ox > -3 && oy > -3) {
-          const push = (oy + 5) / 2;
-          if (a.ly <= b.ly) {
-            a.ly -= push;
-            b.ly += push;
+          const acx = a.lx + a.w / 2, bcx = b.lx + b.w / 2;
+          const acy = a.ly + a.h / 2, bcy = b.ly + b.h / 2;
+          if (ox + 3 < oy) {
+            const pushX = (ox + 5) / 2;
+            const aLeft = acx < bcx || (Math.abs(acx - bcx) < 0.5 && i < j);
+            if (aLeft && a.lx <= bounds.minX + 2) b.lx += ox + 5;
+            else if (!aLeft && b.lx <= bounds.minX + 2) a.lx += ox + 5;
+            else if (!aLeft && a.lx + a.w >= bounds.maxX - 2) b.lx -= ox + 5;
+            else if (aLeft && b.lx + b.w >= bounds.maxX - 2) a.lx -= ox + 5;
+            else if (aLeft) { a.lx -= pushX; b.lx += pushX; }
+            else { a.lx += pushX; b.lx -= pushX; }
           } else {
-            a.ly += push;
-            b.ly -= push;
+            const pushY = (oy + 5) / 2;
+            const aTop = acy < bcy || (Math.abs(acy - bcy) < 0.5 && i < j);
+            if (aTop && a.ly <= bounds.minY + 2) b.ly += oy + 5;
+            else if (!aTop && b.ly <= bounds.minY + 2) a.ly += oy + 5;
+            else if (!aTop && a.ly + a.h >= bounds.maxY - 2) b.ly -= oy + 5;
+            else if (aTop && b.ly + b.h >= bounds.maxY - 2) a.ly -= oy + 5;
+            else if (aTop) { a.ly -= pushY; b.ly += pushY; }
+            else { a.ly += pushY; b.ly -= pushY; }
+            const nudgeX = Math.min(10, (ox + 4) / 4);
+            if (acx <= bcx) { a.lx -= nudgeX; b.lx += nudgeX; }
+            else { a.lx += nudgeX; b.lx -= nudgeX; }
           }
           moved = true;
         }
       }
     }
-    // Repel label vs marker obstacles
+    // Repel label vs marker obstacles in 2D
     for (const p of placed) {
       for (const ob of obstacles) {
         const ox = Math.min(p.lx + p.w, ob.x + ob.r + 4) - Math.max(p.lx, ob.x - ob.r - 4);
         const oy = Math.min(p.ly + p.h, ob.y + ob.r + 4) - Math.max(p.ly, ob.y - ob.r - 4);
         if (ox > 0 && oy > 0) {
-          if (p.ly + p.h / 2 >= ob.y) p.ly += oy + 3;
-          else p.ly -= oy + 3;
+          if (oy <= ox) {
+            if (p.ly + p.h / 2 >= ob.y) p.ly += oy + 3;
+            else p.ly -= oy + 3;
+          } else {
+            if (p.lx + p.w / 2 >= ob.x) p.lx += Math.min(16, ox + 3);
+            else p.lx -= Math.min(16, ox + 3);
+          }
           moved = true;
         }
       }

@@ -9,12 +9,21 @@
 // with a hard cumulative USD budget circuit breaker and optional hybrid
 // local-iterate-then-cloud-escalation mode.
 
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyTask } from './lib/bench-verify.mjs';
-import { callProvider, computeCostUsd, releaseLocalTask, resolveRates } from './lib/bench-providers.mjs';
+import {
+  mapTaskKind,
+  resolveModelProfile,
+  resolveTaskParams,
+  wouldExceedBudget,
+} from './lib/bench-profiles.mjs';
+import * as providersMod from './lib/bench-providers.mjs';
+import { placeLabels } from './lib/chart-svg.mjs';
+const { callProvider, computeCostUsd, releaseLocalTask, resolveRates } = providersMod;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -38,6 +47,7 @@ function parseArgs(argv) {
     escalateProvider: '',
     escalateModel: '',
     escalateEffort: 'medium',
+    escalateEffortExplicit: false,
     inRate: NaN,
     outRate: NaN,
     outPath: '',
@@ -61,7 +71,7 @@ function parseArgs(argv) {
       case '--task': cfg.taskFilter = next(); break;
       case '--escalate-provider': cfg.escalateProvider = next(); break;
       case '--escalate-model': cfg.escalateModel = next(); break;
-      case '--escalate-effort': cfg.escalateEffort = next(); break;
+      case '--escalate-effort': cfg.escalateEffort = next(); cfg.escalateEffortExplicit = true; break;
       case '--in-rate': cfg.inRate = Number(next()); break;
       case '--out-rate': cfg.outRate = Number(next()); break;
       case '--out': cfg.outPath = next(); break;
@@ -76,48 +86,28 @@ function parseArgs(argv) {
   if (cfg.arm === 'local' || cfg.arm === 'hybrid') cfg.provider = 'local';
   const profile = cfg.useProfile ? resolveModelProfile(cfg.model, cfg.posture) : null;
   if (profile) {
-    if (!cfg.effortExplicit && profile.reasoning_effort) cfg.effort = profile.reasoning_effort;
+    if (!cfg.effortExplicit) {
+      if (profile.reasoning_effort) cfg.effort = profile.reasoning_effort;
+      else if (profile.thinking_model === false) cfg.effort = 'none';
+    }
     if (!cfg.maxTokensExplicit && profile.max_tokens) cfg.maxTokens = profile.max_tokens;
-    if (cfg.maxRounds === null && profile.max_rounds) cfg.maxRounds = profile.max_rounds;
+    if (cfg.maxRounds === null && profile.max_rounds && cfg.provider === 'local') {
+      cfg.maxRounds = profile.max_rounds;
+    }
     cfg.profileApplied = profile;
+  }
+  if (cfg.useProfile && cfg.escalateModel) {
+    cfg.escalateProfile = resolveModelProfile(cfg.escalateModel, cfg.posture);
+    if (cfg.escalateProfile && !cfg.escalateEffortExplicit) {
+      if (cfg.escalateProfile.reasoning_effort) cfg.escalateEffort = cfg.escalateProfile.reasoning_effort;
+      else if (cfg.escalateProfile.thinking_model === false) cfg.escalateEffort = 'none';
+    }
   }
   if (cfg.maxRounds === null) cfg.maxRounds = cfg.provider === 'local' ? 5 : 1;
   return cfg;
 }
 
-function globMatch(pattern, text) {
-  const esc = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp('^' + esc + '$', 'i').test(text);
-}
-
-function resolveModelProfile(modelId, posture) {
-  const catalogPath = path.join(ROOT, 'rules/model_profiles.json');
-  if (!fs.existsSync(catalogPath)) return null;
-  const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
-  const entries = catalog.profiles || {};
-  let best = null;
-  let bestScore = -1;
-  for (const [pat, spec] of Object.entries(entries)) {
-    const exact = pat.toLowerCase() === modelId.toLowerCase();
-    const matched = exact || (pat.includes('*') && globMatch(pat, modelId));
-    if (!matched) continue;
-    const score = exact ? 10000 : pat.replace(/\*/g, '').length;
-    if (score > bestScore) {
-      bestScore = score;
-      best = { pattern: pat, spec };
-    }
-  }
-  if (!best) return null;
-  const base = { ...(best.spec.defaults || {}) };
-  const postureMap = best.spec.by_posture || {};
-  if (postureMap[posture]) Object.assign(base, postureMap[posture]);
-  return {
-    pattern: best.pattern,
-    posture,
-    ...base,
-    by_task: best.spec.by_task || {},
-  };
-}
+globalThis.__benchHooks = { mapTaskKind, resolveTaskParams, wouldExceedBudget };
 
 function printUsage() {
   process.stdout.write(
@@ -190,14 +180,130 @@ function median(values) {
 function round4(n) { return Math.round(n * 10000) / 10000; }
 function round1(n) { return Math.round(n * 10) / 10; }
 
+function runSelfTest() {
+  // 1. Merged Layer 0 + Layer 1 profile resolution & specificity
+  const helium = resolveModelProfile('gemini-4-helium', 'balanced');
+  assert.ok(helium, 'Expected gemini-4-helium profile from Layer 1 bundle');
+  assert.equal(helium.reasoning_effort, 'low');
+  assert.equal(helium.max_tokens, 8192);
+  assert.equal(helium.pricing?.output_usd_per_1m, 7.5);
+
+  const nano = resolveModelProfile('gpt-5.4-nano', 'balanced');
+  const full54 = resolveModelProfile('gpt-5.4', 'balanced');
+  assert.equal(nano?.pricing?.output_usd_per_1m, 1.25, 'gpt-5.4-nano* must beat gpt-5.4*');
+  assert.equal(full54?.pricing?.output_usd_per_1m, 15.0);
+
+  // 2. Category -> profile task kind mapping & Haiku hard-task override
+  assert.equal(typeof globalThis.__benchHooks?.mapTaskKind, 'function', 'mapTaskKind missing');
+  const { mapTaskKind, resolveTaskParams, wouldExceedBudget } = globalThis.__benchHooks;
+  assert.equal(mapTaskKind('hard', 'coding', 'hard-code-glob'), 'hard');
+  assert.equal(mapTaskKind('routine', 'coding', 'code-semver'), 'code');
+  assert.equal(mapTaskKind('routine', 'debugging', 'debug-offbyone'), 'code');
+  assert.equal(mapTaskKind('routine', 'refactoring', 'refactor-dedup-linear'), 'code');
+  assert.equal(mapTaskKind('routine', 'review', 'review-sql-injection'), 'security_audit');
+  assert.equal(mapTaskKind('routine', 'docs', 'docs-changelog'), 'prose');
+
+  const haiku5 = resolveModelProfile('claude-haiku-5-5', 'balanced');
+  const haikuHard = resolveTaskParams(
+    { maxTokens: 4096, maxTokensExplicit: false, effort: 'none', effortExplicit: false },
+    haiku5,
+    { tier: 'hard', category: 'coding', id: 'hard-code-lru-ttl' },
+  );
+  assert.equal(haikuHard.maxTokens, 8192, 'Haiku 5.5 hard tasks must step up to 8192 max_tokens');
+
+  // 3. Verified pricing for all 33 target cloud variants (zero generic 3/15 unintended fallbacks)
+  const ALL_33 = [
+    ['openrouter', 'deepseek/deepseek-v4.1-flash-1214', 0.10],
+    ['openrouter', 'deepseek/deepseek-v4-flash', 0.18],
+    ['openrouter', 'deepseek/deepseek-v4.1-flash', 0.24],
+    ['openrouter', 'deepseek/deepseek-v4.1-flash-1017', 0.30],
+    ['openrouter', 'deepseek/deepseek-r1-0528', 2.15],
+    ['openrouter', 'deepseek/deepseek-v4-pro', 1.5217],
+    ['gemini', 'gemini-3.1-flash-lite', 1.50],
+    ['gemini', 'gemini-3.5-flash-lite', 2.50],
+    ['gemini', 'gemini-3.6-flash', 3.75],
+    ['gemini', 'gemini-3.7-flash', 3.75],
+    ['gemini', 'gemini-3.8-flash', 4.125],
+    ['gemini', 'gemini-4-helium', 7.50],
+    ['gemini', 'gemini-4-hydrogen', 7.50],
+    ['gemini', 'gemini-3.1-pro-preview', 12.00],
+    ['gemini', 'gemini-4-neon', 15.00],
+    ['gemini', 'gemini-4-carbon', 20.00],
+    ['gemini', 'gemini-4-argon', 20.00],
+    ['anthropic', 'claude-haiku-5-5', 0.50],
+    ['anthropic', 'claude-haiku-4-5-20251001', 5.00],
+    ['anthropic', 'claude-sonnet-5-5', 10.00],
+    ['anthropic', 'claude-sonnet-5-6', 10.00],
+    ['anthropic', 'claude-sonnet-4-6', 15.00],
+    ['anthropic', 'claude-opus-5-5', 20.00],
+    ['anthropic', 'claude-opus-5-6', 20.00],
+    ['anthropic', 'claude-opus-4-8', 25.00],
+    ['openai', 'gpt-5.4-nano', 1.25],
+    ['openai', 'gpt-5.6-luna', 1.20],
+    ['openai', 'gpt-5.4-mini', 4.50],
+    ['openai', 'gpt-5.3-codex', 14.00],
+    ['openai', 'gpt-5.6-terra', 12.00],
+    ['openai', 'gpt-5.4', 15.00],
+    ['openai', 'gpt-5.5', 30.00],
+    ['openai', 'gpt-5.6-sol', 33.00],
+  ];
+  for (const [prov, mod, expectedOut] of ALL_33) {
+    const prof = resolveModelProfile(mod, 'balanced');
+    const r = resolveRates(prov, mod, NaN, NaN, prof?.pricing);
+    assert.equal(r.out, expectedOut, `Rate mismatch for ${mod}: got ${r.out}, expected ${expectedOut}`);
+  }
+
+  // 4. OpenRouter 402 max_tokens step-down sequence
+  assert.equal(typeof providersMod.stepDownMaxTokens, 'function', 'stepDownMaxTokens missing');
+  assert.deepEqual(providersMod.stepDownMaxTokens(16384), [16384, 8192, 4096]);
+  assert.deepEqual(providersMod.stepDownMaxTokens(8192), [8192, 4096]);
+  assert.deepEqual(providersMod.stepDownMaxTokens(4096), [4096]);
+
+  // 5. Pre-call worst-case $10.00 budget reservation guard
+  assert.equal(
+    wouldExceedBudget(9.85, 10.0, 1800, 12288, { in: 5.5, out: 33.0 }).halt,
+    true,
+    'Must halt when worst-case call output could breach $10.00',
+  );
+  assert.equal(
+    wouldExceedBudget(9.50, 10.0, 1800, 12288, { in: 5.5, out: 33.0 }).halt,
+    false,
+    'Must permit call when worst-case call output fits within $10.00',
+  );
+
+  // 6. 2D scatter label relaxation on dense 100%-band cluster
+  const bounds = { minX: 320, maxX: 1310, minY: 136, maxY: 880 };
+  const dense = Array.from({ length: 14 }, (_, idx) => ({
+    x: 420 + idx * 44,
+    y: 182 + (idx % 2) * 18,
+    text: `model-variant-${idx + 1} (20/20)`,
+    dx: 10,
+    dy: -8,
+  }));
+  const placed = placeLabels(dense, bounds, dense.map((d) => ({ x: d.x, y: d.y, r: 9 })));
+  for (let i = 0; i < placed.length; i++) {
+    for (let j = i + 1; j < placed.length; j++) {
+      const a = placed[i], b = placed[j];
+      const ox = Math.min(a.lx + a.w, b.lx + b.w) - Math.max(a.lx, b.lx);
+      const oy = Math.min(a.ly + a.h, b.ly + b.h) - Math.max(a.ly, b.ly);
+      assert.ok(ox <= 1 || oy <= 1, `Labels ${i} and ${j} overlap (ox=${ox}, oy=${oy})`);
+    }
+  }
+  process.stdout.write('bench-cloud --self-test: ALL 6 TEST GROUPS PASSED\n');
+}
+
 async function main() {
+  if (process.argv.includes('--self-test')) {
+    runSelfTest();
+    return;
+  }
   const cfg = parseArgs(process.argv.slice(2));
   const tasks = loadTasks(cfg.suite, cfg.taskFilter);
   if (tasks.length === 0) throw new Error('no matching tasks found');
 
-  const rates = resolveRates(cfg.provider, cfg.model, cfg.inRate, cfg.outRate);
+  const rates = resolveRates(cfg.provider, cfg.model, cfg.inRate, cfg.outRate, cfg.profileApplied?.pricing);
   const escRates = cfg.escalateModel
-    ? resolveRates(cfg.escalateProvider, cfg.escalateModel, NaN, NaN)
+    ? resolveRates(cfg.escalateProvider, cfg.escalateModel, NaN, NaN, cfg.escalateProfile?.pricing)
     : { in: 0, out: 0, cached_in: 0 };
 
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'locaility-bench-cloud-'));
@@ -209,13 +315,24 @@ async function main() {
 
   try {
     for (const task of tasks) {
-      const priorSpend = cfg.ledgerPath ? readLedgerSpend(cfg.ledgerPath) : runCostUsd;
-      if (cfg.provider !== 'local' && priorSpend >= cfg.budgetUsd) {
-        process.stderr.write(
-          `bench-cloud: BUDGET HALT before ${task.id}: spent $${priorSpend.toFixed(4)} >= limit $${cfg.budgetUsd.toFixed(2)}\n`
-        );
-        budgetHalted = true;
-        break;
+      const taskResolved = resolveTaskParams(cfg, cfg.profileApplied, task);
+      const callMaxTokens = taskResolved.maxTokens;
+      const callEffort = taskResolved.effort;
+      const taskMaxRounds = cfg.provider === 'local' && taskResolved.maxRounds
+        ? Math.min(cfg.maxRounds, taskResolved.maxRounds)
+        : cfg.maxRounds;
+
+      const priorSpend = cfg.ledgerPath ? Math.max(readLedgerSpend(cfg.ledgerPath), runCostUsd) : runCostUsd;
+      if (cfg.provider !== 'local') {
+        const preGuard = wouldExceedBudget(priorSpend, cfg.budgetUsd, task.prompt.length, callMaxTokens, rates);
+        if (preGuard.halt) {
+          process.stderr.write(
+            `bench-cloud: BUDGET HALT before ${task.id}: spent $${priorSpend.toFixed(4)} + ` +
+            `worst-case $${preGuard.estWorstCallUsd.toFixed(4)} > limit $${cfg.budgetUsd.toFixed(2)}\n`
+          );
+          budgetHalted = true;
+          break;
+        }
       }
 
       const taskStart = performance.now();
@@ -233,11 +350,16 @@ async function main() {
       let firstTtftMs = 0, firstVisTtftMs = 0, firstTps = 0, firstOverallTps = 0, firstVisTps = 0;
       let thinkingEstimated = false;
 
-      const taskProfile = cfg.profileApplied?.by_task?.[task.tier] || cfg.profileApplied?.by_task?.[task.category] || null;
-      const callMaxTokens = !cfg.maxTokensExplicit && taskProfile?.max_tokens ? taskProfile.max_tokens : cfg.maxTokens;
-      const callEffort = !cfg.effortExplicit && taskProfile?.reasoning_effort ? taskProfile.reasoning_effort : cfg.effort;
-
-      for (let round = 1; round <= cfg.maxRounds; round++) {
+      for (let round = 1; round <= taskMaxRounds; round++) {
+        if (cfg.provider !== 'local' && round > 1) {
+          const roundSpend = cfg.ledgerPath ? Math.max(readLedgerSpend(cfg.ledgerPath), runCostUsd) : runCostUsd;
+          const msgChars = messages.reduce((s, m) => s + (m.content?.length || 0), 0);
+          const rGuard = wouldExceedBudget(roundSpend, cfg.budgetUsd, msgChars, callMaxTokens, rates);
+          if (rGuard.halt) {
+            budgetHalted = true;
+            break;
+          }
+        }
         rounds = round;
         let res;
         try {
@@ -249,6 +371,8 @@ async function main() {
             maxTokens: callMaxTokens,
             effort: callEffort,
             taskId: task.id,
+            profileHeader: cfg.useProfile ? cfg.posture : 'off',
+            taskKind: taskResolved.taskKind,
           });
         } catch (err) {
           lastErr = 'api error: ' + String(err.message || err);
@@ -316,24 +440,35 @@ async function main() {
       }
 
       if (cfg.arm === 'hybrid' && !passed && cfg.escalateProvider && cfg.escalateModel) {
-        const curSpend = cfg.ledgerPath ? readLedgerSpend(cfg.ledgerPath) : runCostUsd;
-        if (curSpend >= cfg.budgetUsd) {
+        const escPrompt =
+          task.prompt +
+          '\n\nLocal iterate attempt failed deterministic verification with:\n' +
+          lastErr +
+          '\nProvide ONLY the fixed final answer.';
+        const escResolved = resolveTaskParams(
+          {
+            maxTokens: cfg.escalateProfile?.max_tokens || 8192,
+            maxTokensExplicit: false,
+            effort: cfg.escalateEffort,
+            effortExplicit: cfg.escalateEffortExplicit,
+          },
+          cfg.escalateProfile,
+          task,
+        );
+        const curSpend = cfg.ledgerPath ? Math.max(readLedgerSpend(cfg.ledgerPath), runCostUsd) : runCostUsd;
+        const escGuard = wouldExceedBudget(curSpend, cfg.budgetUsd, escPrompt.length, escResolved.maxTokens, escRates);
+        if (escGuard.halt) {
           budgetHalted = true;
         } else {
           escalated = true;
-          const escPrompt =
-            task.prompt +
-            '\n\nLocal iterate attempt failed deterministic verification with:\n' +
-            lastErr +
-            '\nProvide ONLY the fixed final answer.';
           try {
             const eres = await callProvider({
               provider: cfg.escalateProvider,
               gatewayUrl: cfg.gatewayUrl,
               model: cfg.escalateModel,
               messages: [{ role: 'user', content: escPrompt }],
-              maxTokens: cfg.maxTokens,
-              effort: cfg.escalateEffort,
+              maxTokens: escResolved.maxTokens,
+              effort: escResolved.effort,
               taskId: task.id + '-esc',
             });
             const escCost = computeCostUsd(eres, escRates);

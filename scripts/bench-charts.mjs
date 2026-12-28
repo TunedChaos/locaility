@@ -44,7 +44,8 @@ function passPct(entry, useFirstPass = false) {
 }
 
 function buildParetoChart(entries) {
-  const W = 1280, H = 790;
+  const dense = entries.length >= 32;
+  const W = dense ? 1380 : 1280, H = dense ? 960 : 790;
   const pad = { top: 132, right: 44, bottom: 86, left: 78 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
