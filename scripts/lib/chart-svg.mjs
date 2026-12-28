@@ -21,6 +21,7 @@ export const PALETTE = {
   gemini: '#2563eb',
   openai: '#7c3aed',
   anthropic: '#ea580c',
+  openrouter: '#0891b2',
   hybrid: '#d97706',
   routine: '#0284c7',
   visible: '#334155',
@@ -34,6 +35,7 @@ export function providerColor(provider, arm) {
     case 'gemini': return PALETTE.gemini;
     case 'openai': return PALETTE.openai;
     case 'anthropic': return PALETTE.anthropic;
+    case 'openrouter': return PALETTE.openrouter;
     default: return PALETTE.muted;
   }
 }
@@ -70,9 +72,14 @@ export function shortModelName(entry) {
       .replace(/^claude-/, '');
     return 'Hybrid (' + entry.model + ' + ' + target + ')';
   }
-  const base = String(entry.model || '').replace('-preview', '');
+  const base = String(entry.model || '')
+    .replace('-preview', '')
+    .replace(/^deepseek\//, '');
+  if (entry.label_tag) {
+    return `${base} (${entry.label_tag})`;
+  }
   const eff = entry.effort_effective || entry.effort_requested || entry.reasoning_effort;
-  if (entry.provider === 'gemini' && eff && eff !== 'default') {
+  if ((entry.provider === 'gemini' || entry.provider === 'openrouter') && eff && eff !== 'default') {
     const tag = eff === 'medium' ? 'med' : eff;
     return `${base} (${tag})`;
   }
@@ -116,6 +123,15 @@ export function markerSvg(shape, cx, cy, r, fill, stroke = '#ffffff', sw = 1.6) 
       const pts = `${cx},${cy - h} ${cx + h},${cy + h * 0.85} ${cx - h},${cy + h * 0.85}`;
       return `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />`;
     }
+    case 'hexagon': {
+      const pts = [];
+      for (let i = 0; i < 6; i++) {
+        const ang = (i * Math.PI) / 3 - Math.PI / 6;
+        const rad = r * 1.15;
+        pts.push(`${(cx + Math.cos(ang) * rad).toFixed(1)},${(cy + Math.sin(ang) * rad).toFixed(1)}`);
+      }
+      return `<polygon points="${pts.join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />`;
+    }
     case 'star': {
       const pts = [];
       for (let i = 0; i < 10; i++) {
@@ -139,6 +155,7 @@ export function providerShape(provider, arm) {
     case 'gemini': return 'diamond';
     case 'openai': return 'square';
     case 'anthropic': return 'triangle';
+    case 'openrouter': return 'hexagon';
     default: return 'circle';
   }
 }
@@ -146,8 +163,8 @@ export function providerShape(provider, arm) {
 // Iterative label relaxation to prevent overlapping scatter labels and markers.
 export function placeLabels(items, bounds, obstacles = []) {
   const placed = items.map((it) => {
-    const w = Math.max(48, it.text.length * 6.7 + 10);
-    const h = 16;
+    const w = Math.max(48, it.text.length * 7.1 + 14);
+    const h = 17;
     const dx = it.dx ?? (it.preferLeft ? -(w + 12) : 12);
     const dy = it.dy ?? -8;
     const lx = it.x + dx;
@@ -155,7 +172,7 @@ export function placeLabels(items, bounds, obstacles = []) {
     return { ...it, w, h, lx, ly };
   });
 
-  for (let iter = 0; iter < 120; iter++) {
+  for (let iter = 0; iter < 300; iter++) {
     let moved = false;
     // Repel label vs label
     for (let i = 0; i < placed.length; i++) {

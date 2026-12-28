@@ -22,6 +22,9 @@ export const MODEL_RATES = {
   'claude-haiku-5-5': { in: 0.1, out: 0.5 },
   'claude-sonnet-5-6': { in: 2.0, out: 10.0 },
   'claude-opus-5-6': { in: 4.0, out: 20.0 },
+  'deepseek/deepseek-v4.1-flash': { in: 0.05, out: 0.24 },
+  'deepseek/deepseek-v4.1-flash-1017': { in: 0.04, out: 0.30 },
+  'deepseek/deepseek-v4.1-flash-1214': { in: 0.02, out: 0.10 },
 };
 
 export function resolveRates(provider, model, overrideIn, overrideOut) {
@@ -48,7 +51,9 @@ export async function callProvider(opts) {
     case 'local':
       return callOpenAiCompat({ ...opts, isLocal: true });
     case 'openai':
-      return callOpenAiCompat({ ...opts, isLocal: false });
+      return callOpenAiCompat({ ...opts, isLocal: false, isOpenRouter: false });
+    case 'openrouter':
+      return callOpenAiCompat({ ...opts, isLocal: false, isOpenRouter: true });
     case 'gemini':
       return callGemini(opts);
     case 'anthropic':
@@ -129,6 +134,7 @@ async function readSseStream(res, onEvent) {
 
 async function callOpenAiCompat({
   isLocal,
+  isOpenRouter = false,
   gatewayUrl,
   model,
   messages,
@@ -136,12 +142,21 @@ async function callOpenAiCompat({
   effort,
   taskId,
 }) {
-  const baseUrl = isLocal ? gatewayUrl.replace(/\/$/, '') : 'https://api.openai.com';
-  const url = baseUrl + '/v1/chat/completions';
+  const url = isLocal
+    ? gatewayUrl.replace(/\/$/, '') + '/v1/chat/completions'
+    : isOpenRouter
+      ? 'https://openrouter.ai/api/v1/chat/completions'
+      : 'https://api.openai.com/v1/chat/completions';
   const headers = { 'Content-Type': 'application/json' };
   if (isLocal) {
     headers['X-LOCAILITY-Agent'] = 'bench-cloud';
     headers['X-LOCAILITY-Task'] = 'bench-' + taskId;
+  } else if (isOpenRouter) {
+    const key = process.env.OPENROUTER_API_KEY;
+    if (!key) throw new Error('OPENROUTER_API_KEY is not set');
+    headers.Authorization = 'Bearer ' + key;
+    headers['HTTP-Referer'] = 'https://github.com/TunedChaos/locaility';
+    headers['X-Title'] = 'LocAIlity Benchmark';
   } else {
     const key = process.env.OPENAI_API_KEY;
     if (!key) throw new Error('OPENAI_API_KEY is not set');
@@ -150,7 +165,9 @@ async function callOpenAiCompat({
 
   const attempts = isLocal
     ? [{ body: { model, messages, temperature: 0.0, max_tokens: maxTokens, stream: true, stream_options: { include_usage: true } }, eff: 'local' }]
-    : buildOpenAiCandidates(model, messages, maxTokens, effort);
+    : isOpenRouter
+      ? buildOpenRouterCandidates(model, messages, maxTokens, effort)
+      : buildOpenAiCandidates(model, messages, maxTokens, effort);
 
   let res;
   let effectiveEffort = effort || 'default';
@@ -224,6 +241,26 @@ async function callOpenAiCompat({
     finish_reason: finishReason,
     effective_effort: effectiveEffort,
   });
+}
+
+function buildOpenRouterCandidates(model, messages, maxTokens, effort) {
+  const list = [];
+  if (effort && effort !== 'none') {
+    list.push({
+      eff: effort,
+      body: { model, messages, temperature: 0.0, max_tokens: maxTokens, reasoning: { effort }, stream: true, stream_options: { include_usage: true } },
+    });
+  } else if (effort === 'none') {
+    list.push({
+      eff: 'none',
+      body: { model, messages, temperature: 0.0, max_tokens: maxTokens, reasoning: { enabled: false }, stream: true, stream_options: { include_usage: true } },
+    });
+  }
+  list.push({
+    eff: 'default',
+    body: { model, messages, temperature: 0.0, max_tokens: maxTokens, stream: true, stream_options: { include_usage: true } },
+  });
+  return list;
 }
 
 function buildOpenAiCandidates(model, messages, maxTokens, effort) {

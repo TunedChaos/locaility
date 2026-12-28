@@ -25,9 +25,13 @@ function parseArgs(argv) {
     model: '',
     suite: 'both',
     effort: 'medium',
+    effortExplicit: false,
     gatewayUrl: process.env.LOCAILITY_GATEWAY_URL || 'http://127.0.0.1:18765',
     maxRounds: null,
     maxTokens: 4096,
+    maxTokensExplicit: false,
+    useProfile: false,
+    posture: 'balanced',
     budgetUsd: 5.0,
     ledgerPath: '',
     taskFilter: '',
@@ -46,10 +50,12 @@ function parseArgs(argv) {
       case '--provider': cfg.provider = next(); break;
       case '--model': cfg.model = next(); break;
       case '--suite': cfg.suite = next(); break;
-      case '--effort': cfg.effort = next(); break;
+      case '--effort': cfg.effort = next(); cfg.effortExplicit = true; break;
       case '--gateway-url': cfg.gatewayUrl = next(); break;
       case '--max-rounds': cfg.maxRounds = Number(next()); break;
-      case '--max-tokens': cfg.maxTokens = Number(next()); break;
+      case '--max-tokens': cfg.maxTokens = Number(next()); cfg.maxTokensExplicit = true; break;
+      case '--use-profile': cfg.useProfile = true; break;
+      case '--posture': cfg.posture = next(); break;
       case '--budget-usd': cfg.budgetUsd = Number(next()); break;
       case '--ledger': cfg.ledgerPath = next(); break;
       case '--task': cfg.taskFilter = next(); break;
@@ -68,18 +74,61 @@ function parseArgs(argv) {
   }
   if (!cfg.model) throw new Error('--model is required');
   if (cfg.arm === 'local' || cfg.arm === 'hybrid') cfg.provider = 'local';
+  const profile = cfg.useProfile ? resolveModelProfile(cfg.model, cfg.posture) : null;
+  if (profile) {
+    if (!cfg.effortExplicit && profile.reasoning_effort) cfg.effort = profile.reasoning_effort;
+    if (!cfg.maxTokensExplicit && profile.max_tokens) cfg.maxTokens = profile.max_tokens;
+    if (cfg.maxRounds === null && profile.max_rounds) cfg.maxRounds = profile.max_rounds;
+    cfg.profileApplied = profile;
+  }
   if (cfg.maxRounds === null) cfg.maxRounds = cfg.provider === 'local' ? 5 : 1;
   return cfg;
 }
 
+function globMatch(pattern, text) {
+  const esc = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp('^' + esc + '$', 'i').test(text);
+}
+
+function resolveModelProfile(modelId, posture) {
+  const catalogPath = path.join(ROOT, 'rules/model_profiles.json');
+  if (!fs.existsSync(catalogPath)) return null;
+  const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+  const entries = catalog.profiles || {};
+  let best = null;
+  let bestScore = -1;
+  for (const [pat, spec] of Object.entries(entries)) {
+    const exact = pat.toLowerCase() === modelId.toLowerCase();
+    const matched = exact || (pat.includes('*') && globMatch(pat, modelId));
+    if (!matched) continue;
+    const score = exact ? 10000 : pat.replace(/\*/g, '').length;
+    if (score > bestScore) {
+      bestScore = score;
+      best = { pattern: pat, spec };
+    }
+  }
+  if (!best) return null;
+  const base = { ...(best.spec.defaults || {}) };
+  const postureMap = best.spec.by_posture || {};
+  if (postureMap[posture]) Object.assign(base, postureMap[posture]);
+  return {
+    pattern: best.pattern,
+    posture,
+    ...base,
+    by_task: best.spec.by_task || {},
+  };
+}
+
 function printUsage() {
   process.stdout.write(
-    'Usage: node scripts/bench-cloud.mjs --arm local|cloud|hybrid --provider local|gemini|openai|anthropic --model <id> [options]\n' +
+    'Usage: node scripts/bench-cloud.mjs --arm local|cloud|hybrid --provider local|gemini|openai|anthropic|openrouter --model <id> [options]\n' +
     'Options:\n' +
     '  --suite routine|hard|both      Task suite (default: both)\n' +
     '  --effort low|medium|high|none  Reasoning effort (default: medium)\n' +
     '  --max-rounds <n>               Max rounds (default: 5 local, 1 cloud)\n' +
     '  --max-tokens <n>               Max output tokens per call (default: 4096)\n' +
+    '  --use-profile                  Seed defaults from rules/model_profiles.json\n' +
+    '  --posture eco|balanced|quality Profile posture when --use-profile is set\n' +
     '  --budget-usd <usd>             Hard cumulative spend limit (default: 5.00)\n' +
     '  --ledger <path>                Shared JSONL spend ledger across models\n' +
     '  --task <id>                    Run only a single task id\n' +
@@ -184,6 +233,10 @@ async function main() {
       let firstTtftMs = 0, firstVisTtftMs = 0, firstTps = 0, firstOverallTps = 0, firstVisTps = 0;
       let thinkingEstimated = false;
 
+      const taskProfile = cfg.profileApplied?.by_task?.[task.tier] || cfg.profileApplied?.by_task?.[task.category] || null;
+      const callMaxTokens = !cfg.maxTokensExplicit && taskProfile?.max_tokens ? taskProfile.max_tokens : cfg.maxTokens;
+      const callEffort = !cfg.effortExplicit && taskProfile?.reasoning_effort ? taskProfile.reasoning_effort : cfg.effort;
+
       for (let round = 1; round <= cfg.maxRounds; round++) {
         rounds = round;
         let res;
@@ -193,8 +246,8 @@ async function main() {
             gatewayUrl: cfg.gatewayUrl,
             model: cfg.model,
             messages,
-            maxTokens: cfg.maxTokens,
-            effort: cfg.effort,
+            maxTokens: callMaxTokens,
+            effort: callEffort,
             taskId: task.id,
           });
         } catch (err) {
@@ -382,6 +435,7 @@ async function main() {
     effort_effective: effectiveEffort,
     max_rounds: cfg.maxRounds,
     max_tokens: cfg.maxTokens,
+    profile_applied: cfg.profileApplied ? { pattern: cfg.profileApplied.pattern, posture: cfg.profileApplied.posture } : null,
     rates_usd_per_1m: { input: rates.in, output: rates.out },
     measured_at: new Date().toISOString(),
     budget_halted: budgetHalted,

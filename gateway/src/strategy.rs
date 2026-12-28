@@ -61,6 +61,8 @@ pub struct PlanStep {
     pub subtask: Option<String>,
     pub would_swap: bool,
     pub rationale: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_hint: Option<crate::profiles::ProfilePlanHint>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -203,6 +205,12 @@ pub fn select_plan(
                     let step_lat = model_swap_s(cfg, &pick.model, pick.would_swap)
                         + expected_gen_s(history.get(&pick.model));
                     max_latency = max_latency.max(step_lat);
+                    let profile_hint = Some(crate::profiles::plan_hint_for_model(
+                        cfg,
+                        None,
+                        &pick.model,
+                        Some(&sub_analysis.inferred_task),
+                    ));
                     steps.push(PlanStep {
                         role: format!("subtask-{}", i + 1),
                         model: pick.model,
@@ -213,6 +221,7 @@ pub fn select_plan(
                         subtask: Some(subtask.clone()),
                         would_swap: pick.would_swap,
                         rationale: pick.reason,
+                        profile_hint,
                     });
                 }
             }
@@ -332,6 +341,18 @@ pub fn select_plan(
                 let swap_justified = req.allow_swap && (quality_gain * 80.0 >= critic_swap);
                 if no_eviction || swap_justified {
                     let critic_gen = expected_gen_s(history.get(critic_name.as_str()));
+                    let primary_hint = Some(crate::profiles::plan_hint_for_model(
+                        cfg,
+                        None,
+                        &primary.model,
+                        Some(&effective_task),
+                    ));
+                    let critic_hint = Some(crate::profiles::plan_hint_for_model(
+                        cfg,
+                        None,
+                        critic_name,
+                        Some("review"),
+                    ));
                     let mut steps = vec![
                         PlanStep {
                             role: "draft".to_string(),
@@ -343,6 +364,7 @@ pub fn select_plan(
                             subtask: None,
                             would_swap: primary.would_swap,
                             rationale: primary.reason.clone(),
+                            profile_hint: primary_hint.clone(),
                         },
                         PlanStep {
                             role: "critique".to_string(),
@@ -360,6 +382,7 @@ pub fn select_plan(
                                 "distinct critic model swaps in because quality gain justifies swap"
                                     .to_string()
                             },
+                            profile_hint: critic_hint,
                         },
                     ];
                     let mut total_s = primary_swap + primary_gen + critic_swap + critic_gen;
@@ -374,6 +397,7 @@ pub fn select_plan(
                             subtask: None,
                             would_swap: critic_slot.is_none(),
                             rationale: "primary model incorporates critique feedback".to_string(),
+                            profile_hint: primary_hint,
                         });
                         total_s += primary_gen
                             + if critic_slot.is_none() {
@@ -408,6 +432,12 @@ pub fn select_plan(
         Tier::Small => ExecutionStrategy::SingleSmall,
         Tier::Medium | Tier::Large => ExecutionStrategy::SingleLarge,
     };
+    let profile_hint = Some(crate::profiles::plan_hint_for_model(
+        cfg,
+        None,
+        &primary.model,
+        Some(&effective_task),
+    ));
     Ok(StrategyPlan {
         strategy,
         inferred_task: effective_task,
@@ -424,6 +454,7 @@ pub fn select_plan(
             subtask: None,
             would_swap: primary.would_swap,
             rationale: primary.reason.clone(),
+            profile_hint,
         }],
         estimated_latency_s: round_1(primary_swap + primary_gen),
         rationale: primary.reason,

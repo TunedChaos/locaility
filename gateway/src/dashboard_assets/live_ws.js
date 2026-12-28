@@ -484,6 +484,7 @@ async function refresh() {
   renderUsage(usage);
   renderLive(live);
   if (typeof fetchSpeedBench === "function") fetchSpeedBench();
+  if (typeof fetchProfiles === "function") fetchProfiles();
 }
 
 function initToken() {
@@ -562,6 +563,7 @@ function applySnapshot(m) {
   renderUsage(m.usage || {});
   renderLive(m.live);
   if (typeof speedBenchTick === "function") speedBenchTick(false);
+  if (typeof profilesTick === "function") profilesTick(false);
 }
 function scheduleReconnect() {
   if (retryTimer !== null || document.hidden) return;

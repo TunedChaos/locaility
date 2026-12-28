@@ -110,7 +110,7 @@ Decide whether MCP is worthwhile for your agent platform:
 - Shell-capable agents (CLI/IDE coding agents) should prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, no client MCP tool timeouts); MCP is optional.
 - Non-shell or MCP-first agents benefit from registering the server with their client.
 
-Fourteen tools are exposed, in advertising order:
+Fifteen tools are exposed, in advertising order:
 
 | Tool | Purpose |
 | --- | --- |
@@ -120,6 +120,7 @@ Fourteen tools are exposed, in advertising order:
 | `locaility_list` | Configured models, load state, tiers, pick hints. |
 | `locaility_pick` | Best model or multi-step strategy for a task description. |
 | `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, optional apply/release and LAN staging). |
+| `locaility_profile` | Resolve or list per-model parameter profiles, bounds, pricing, and quirk hints. |
 | `locaility_unload` | Unload a model or the stack. |
 | `locaility_skip` | Record a skipped local pass with a reason. |
 | `locaility_usage` | Local vs non-local usage ratio. |

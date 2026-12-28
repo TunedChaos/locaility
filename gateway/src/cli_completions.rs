@@ -27,6 +27,7 @@ const LOCAILITY_CMDS: &[&str] = &[
     "install",
     "monitor",
     "plan",
+    "profile",
     "release-notes",
     "review-packet",
     "rules",
@@ -198,6 +199,9 @@ _locaility_complete() {{
             ;;
         setup)
             COMPREPLY=( $(compgen -W "--status --json --reconfigure --dry-run --mark --pending-options" -- "$cur") )
+            ;;
+        profile)
+            COMPREPLY=( $(compgen -W "list show set unset calibrate --json --task --posture --policy --apply --dry-run" -- "$cur") )
             ;;
     esac
 }}

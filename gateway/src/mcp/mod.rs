@@ -10,6 +10,7 @@
 mod finder_tools;
 mod tools;
 mod tools_plan;
+mod tools_profile;
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -24,9 +25,9 @@ const MCP_USAGE: &str = "locaility-gateway mcp: newline-delimited stdio MCP serv
   locaility-gateway mcp [--state-dir DIR]
 
 Exposes locaility_status, locaility_list, locaility_pick, locaility_plan,
-locaility_run, locaility_ask, locaility_unload, locaility_skip, locaility_usage,
-locaility_log_errors, locaility_need, and locaility_find_get over stdio
-JSON-RPC 2.0.";
+locaility_profile, locaility_run, locaility_ask, locaility_unload,
+locaility_skip, locaility_usage, locaility_log_errors, locaility_need, and
+locaility_find_get over stdio JSON-RPC 2.0.";
 
 /// All tool definitions in advertising order: the core runtime tools, planning
 /// tools, and finder tools.
@@ -34,6 +35,9 @@ fn all_definitions() -> Value {
     let mut defs = tools::definitions();
     if let Some(arr) = defs.as_array_mut() {
         if let Some(extra) = tools_plan::definitions().as_array() {
+            arr.extend(extra.iter().cloned());
+        }
+        if let Some(extra) = tools_profile::definitions().as_array() {
             arr.extend(extra.iter().cloned());
         }
         if let Some(extra) = finder_tools::definitions().as_array() {
@@ -53,6 +57,9 @@ async fn call_tool(
         return res;
     }
     if let Some(res) = tools_plan::call(name, args, state_dir).await {
+        return res;
+    }
+    if let Some(res) = tools_profile::call(name, args, state_dir).await {
         return res;
     }
     if let Some(res) = finder_tools::call(name, args, state_dir).await {
@@ -219,6 +226,7 @@ mod tests {
         assert!(names.contains(&"locaility_need"));
         assert!(names.contains(&"locaility_find_get"));
         assert!(names.contains(&"locaility_plan"));
+        assert!(names.contains(&"locaility_profile"));
     }
 
     #[test]
@@ -620,6 +628,77 @@ mod tests {
             clean_data["tail"],
             json!(["   Compiling foo", "    Finished dev"])
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_locaility_profile_list_and_show() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-mcp-test-profile");
+        std::fs::write(
+            dir.join("config.json"),
+            json!({
+                "schema_version": 1,
+                "runtime": "static",
+                "models": {
+                    "qwen4": {"url": "http://127.0.0.1:18999", "memory_gib": 16.0}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let list_resp = rt
+            .block_on(handle_request(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "locaility_profile",
+                        "arguments": {"action": "list"}
+                    }
+                }),
+                &dir,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(list_resp["result"]["isError"], false);
+        let list_data: Value =
+            serde_json::from_str(list_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(list_data["posture"], json!("balanced"));
+        assert!(!list_data["local"].as_array().unwrap().is_empty());
+        assert!(!list_data["cloud"].as_array().unwrap().is_empty());
+
+        let show_resp = rt
+            .block_on(handle_request(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 22,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "locaility_profile",
+                        "arguments": {
+                            "action": "show",
+                            "model": "deepseek/deepseek-v4.1-flash-1214",
+                            "posture": "quality"
+                        }
+                    }
+                }),
+                &dir,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(show_resp["result"]["isError"], false);
+        let show_data: Value =
+            serde_json::from_str(show_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(show_data["params"]["max_tokens"], json!(16384));
+        assert_eq!(show_data["pricing"]["output_usd_per_1m"], json!(0.10));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

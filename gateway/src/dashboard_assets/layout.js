@@ -10,7 +10,7 @@
 const LAYOUT_KEY = "locaility.dashboard.layout";
 const CHART_ORDER_KEY = "locaility.dashboard.chartlayout";
 const GROUPS_KEY = "locaility.dashboard.groups";
-const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "nodes", "models", "monitor", "energy", "history"];
+const DEFAULT_ORDER = ["health", "savings", "usage", "live", "slots", "queue", "nodes", "models", "speed", "profiles", "monitor", "energy", "history"];
 const DEFAULT_CHARTS = ["share", "effort", "load"];
 
 const dash = $("dash");

@@ -109,6 +109,7 @@ pub(crate) struct AskOpts {
     pub(crate) system: Option<String>,
     pub(crate) files: Vec<String>,
     pub(crate) max_tokens: u64,
+    pub(crate) max_tokens_explicit: bool,
     pub(crate) temp: Option<f64>,
     pub(crate) json_mode: bool,
     pub(crate) show_thinking: bool,
@@ -135,6 +136,7 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         system: None,
         files: Vec::new(),
         max_tokens: DEFAULT_MAX_TOKENS,
+        max_tokens_explicit: false,
         temp: None,
         json_mode: false,
         show_thinking: false,
@@ -170,6 +172,7 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
                     .ok_or("--max-tokens needs a value")?
                     .parse()
                     .map_err(|_| "bad --max-tokens")?;
+                opts.max_tokens_explicit = true;
             }
             "--temp" => {
                 i += 1;

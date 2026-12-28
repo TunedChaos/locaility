@@ -326,14 +326,34 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 msgs.push(json!({"role": "system", "content": s}));
             }
             msgs.push(json!({"role": "user", "content": prompt_msg}));
+            let resolved_profile = crate::profiles::resolve_for_config(
+                &cfg,
+                Some(&default_state_dir),
+                &resolved_model,
+                opts.task.as_deref(),
+                None,
+                None,
+            );
+            let eff_max_tokens = st
+                .max_tokens
+                .or_else(|| opts.max_tokens_explicit.then_some(opts.max_tokens))
+                .or_else(|| resolved_profile.params.max_tokens.map(u64::from))
+                .unwrap_or(DEFAULT_MAX_TOKENS);
             let mut body = json!({
                 "model": api_model,
                 "messages": msgs,
-                "max_tokens": st.max_tokens.unwrap_or(opts.max_tokens),
+                "max_tokens": eff_max_tokens,
                 "stream": false,
             });
             if let Some(t) = st.temp.or(opts.temp) {
                 body["temperature"] = json!(t);
+            }
+            if !gw {
+                let _ = crate::profiles::apply_to_chat_body(&mut body, &resolved_profile);
+            } else if body.get("temperature").is_none() {
+                if let Some(t) = resolved_profile.params.temperature {
+                    body["temperature"] = json!(t);
+                }
             }
             if opts.json_mode && i + 1 == steps.len() {
                 body["response_format"] = json!({"type": "json_object"});
@@ -344,6 +364,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             ];
             if let Some(t) = &opts.tag {
                 hdrs.push(("X-LOCAILITY-Tag", t.clone()));
+            }
+            if let Some(tk) = &opts.task {
+                hdrs.push(("X-LOCAILITY-Task-Kind", tk.clone()));
             }
             if gw {
                 hdrs.extend(task_headers(&task_id, steps.len(), i + 1));
@@ -587,14 +610,33 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
         msgs.push(json!({"role": "system", "content": s}));
     }
     msgs.push(json!({"role": "user", "content": prompt_msg}));
+    let resolved_profile = crate::profiles::resolve_for_config(
+        &cfg,
+        Some(state_dir),
+        &resolved_model,
+        p.task.as_deref(),
+        None,
+        None,
+    );
+    let eff_max_tokens = p
+        .max_tokens
+        .or_else(|| resolved_profile.params.max_tokens.map(u64::from))
+        .unwrap_or(DEFAULT_MAX_TOKENS);
     let mut body = json!({
         "model": api_model,
         "messages": msgs,
-        "max_tokens": p.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+        "max_tokens": eff_max_tokens,
         "stream": false,
     });
     if let Some(t) = p.temp {
         body["temperature"] = json!(t);
+    }
+    if !gw {
+        let _ = crate::profiles::apply_to_chat_body(&mut body, &resolved_profile);
+    } else if body.get("temperature").is_none() {
+        if let Some(t) = resolved_profile.params.temperature {
+            body["temperature"] = json!(t);
+        }
     }
     if p.json_mode {
         body["response_format"] = json!({"type": "json_object"});
@@ -605,6 +647,9 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     ];
     if let Some(t) = &p.tag {
         hdrs.push(("X-LOCAILITY-Tag", t.clone()));
+    }
+    if let Some(tk) = &p.task {
+        hdrs.push(("X-LOCAILITY-Task-Kind", tk.clone()));
     }
     if gw {
         // Issue #16: a single-shot MCP ask is its own one-step task, so the

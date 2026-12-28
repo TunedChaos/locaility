@@ -35,6 +35,8 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
                                                 scope and preference prompts for settings never answered
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
                                                 hardware challenger benchmark for one role
+  locaility profile list|show|set|unset|calibrate
+                                                inspect, override, and calibrate model parameter profiles
   locaility review-packet [--base REF] [--out PATH] [--risk]
                                                 compact markdown review packet for the cloud pass
   locaility monitor around|events|status       crash forensics: samples and OOM events
@@ -437,6 +439,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "configure" => crate::setup::cmd_configure(&argv[1..], &state_dir),
         "setup" => crate::setup::cmd_setup(&argv[1..], &state_dir),
         "bench" => crate::bench::cmd_bench(argv[1..].to_vec(), state_dir.clone()),
+        "profile" => crate::profiles::cli::cmd_profile(argv[1..].to_vec(), state_dir.clone()),
         "review-packet" => crate::cli_review::cmd_review_packet(&argv[1..], &state_dir),
         "monitor" => crate::monitor::cmd_monitor(&argv[1..], &state_dir),
         "energy" => crate::energy::cmd_energy(&argv[1..], &state_dir),

@@ -49,6 +49,8 @@ pub(crate) struct StreamFinalizer {
     finalized: bool,
     /// RAII cleanup handle for the crash-durable queue store (issue #45).
     queue_guard: Option<crate::queue_store::QueueGuard>,
+    /// Optional per-model profile `max_rounds` cap override.
+    max_rounds_override: Option<i64>,
 }
 
 /// RAII cancellation guard covering the window between `acquire_dispatch`
@@ -203,7 +205,14 @@ impl StreamFinalizer {
             started,
             finalized: false,
             queue_guard: None,
+            max_rounds_override: None,
         }
+    }
+
+    /// Override the task-hold fix-round cap with the resolved model profile's `max_rounds`.
+    pub(crate) fn with_max_rounds(mut self, cap: Option<i64>) -> Self {
+        self.max_rounds_override = cap.filter(|&n| n > 0);
+        self
     }
 
     /// Attach the request id and one-shot callback URL captured in
@@ -277,8 +286,11 @@ impl StreamFinalizer {
             if self.disconnected {
                 let _ = self.task_holds.release_sync(&task);
                 self.scheduler.release_task_hold(&task);
-            } else if let Ok(Some(released)) = self.task_holds.finalize_sync(&task, &self.slot_name)
-            {
+            } else if let Ok(Some(released)) = self.task_holds.finalize_sync_with_cap(
+                &task,
+                &self.slot_name,
+                self.max_rounds_override,
+            ) {
                 self.scheduler.release_task_hold(&released);
             }
         }

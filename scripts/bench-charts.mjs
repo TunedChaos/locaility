@@ -44,7 +44,7 @@ function passPct(entry, useFirstPass = false) {
 }
 
 function buildParetoChart(entries) {
-  const W = 1280, H = 740;
+  const W = 1280, H = 790;
   const pad = { top: 132, right: 44, bottom: 86, left: 78 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
@@ -55,7 +55,7 @@ function buildParetoChart(entries) {
   const logW = plotW - localBandW - gapW;
 
   const paidCosts = entries.filter((e) => e.summary.total_cost_usd > 0).map((e) => e.summary.total_cost_usd);
-  const minLog = Math.log10(Math.min(0.008, ...paidCosts) * 0.72);
+  const minLog = Math.log10(Math.min(0.0025, ...paidCosts) * 0.72);
   const maxLog = Math.log10(Math.max(1.0, ...paidCosts) * 1.65);
 
   const localEntries = entries.filter((e) => e.provider === 'local' && e.arm !== 'hybrid');
@@ -70,8 +70,8 @@ function buildParetoChart(entries) {
     const t = (Math.log10(cost) - minLog) / (maxLog - minLog);
     return logLeft + Math.max(0, Math.min(1, t)) * logW;
   };
-  const innerTop = pad.top + 30;
-  const innerH = plotH - 30;
+  const innerTop = pad.top + 46;
+  const innerH = plotH - 46;
   const mapY = (pct) => innerTop + innerH - (Math.max(0, Math.min(100, pct)) / 100) * innerH;
 
   const out = [
@@ -79,7 +79,7 @@ function buildParetoChart(entries) {
       W,
       H,
       'Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks)',
-      '12 Routine + 8 Tier 2 Hard tasks | Local Vulkan ($0 API) vs. Direct Cloud APIs (Medium & Low Effort) vs. LocAIlity Hybrid'
+      '12 Routine + 8 Tier 2 Hard tasks | Local Vulkan ($0 API) vs. Direct Cloud & OpenRouter (4K & Profile-Tuned) vs. LocAIlity Hybrid'
     ),
   ];
 
@@ -101,7 +101,7 @@ function buildParetoChart(entries) {
   }
 
   // Vertical log ticks
-  for (const tick of [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0]) {
+  for (const tick of [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0]) {
     const lg = Math.log10(tick);
     if (lg < minLog || lg > maxLog) continue;
     const x = mapX(tick);
@@ -155,48 +155,75 @@ function buildParetoChart(entries) {
     obstacles.push({ x, y: yFinal, r: r + 2 });
 
     const label = `${shortModelName(e)} (${e.summary.combined.passed}/${e.summary.combined.total})`;
+    const estW = Math.max(48, label.length * 7.1 + 14);
     const isRightCrowded = x > W - pad.right - 260;
-    let dx = isRightCrowded ? -(Math.max(48, label.length * 6.7 + 10) + 12) : 12;
+    let dx = isRightCrowded ? -(estW + 12) : 12;
     let dy = -8;
     // Hand-tuned initial nudges for tight clusters before relaxation
     if (isLocal) {
       dx = 14;
       dy = e.model === 'qwen' ? 14 : e.model === 'qwen3-coder' ? -22 : -8;
-      if (e.model === 'swift-qwen4') { dx = 12; dy = -16; }
+      if (e.model === 'swift-qwen4') { dx = 12; dy = -18; }
       if (e.model === 'qwen4') { dx = 12; dy = -4; }
     } else if (e.arm === 'hybrid') {
-      dx = 14;
-      dy = 10;
+      dx = -96;
+      dy = -44;
     } else if (e.model === 'gemini-3.8-flash' && e.effort_effective === 'low') {
-      dx = -(Math.max(48, label.length * 6.7 + 10) + 12);
-      dy = 14;
+      dx = -(estW + 46);
+      dy = -22;
     } else if (e.model === 'claude-sonnet-5-6') {
-      dx = -(Math.max(48, label.length * 6.7 + 10) + 12);
-      dy = 34;
+      dx = -(estW + 14);
+      dy = 22;
     } else if (e.model === 'gemini-4-hydrogen' && e.effort_effective === 'low') {
-      dx = 12;
-      dy = -26;
+      dx = 26;
+      dy = -34;
     } else if (e.model === 'gpt-5.6-terra') {
       dx = 14;
-      dy = 18;
+      dy = 24;
     } else if (e.model === 'gpt-5.6-sol') {
-      dx = 14;
-      dy = -8;
+      dx = -44;
+      dy = 24;
     } else if (e.model === 'claude-opus-5-6') {
       dx = 14;
-      dy = 22;
+      dy = 42;
+    } else if (e.model === 'gpt-5.6-luna') {
+      dx = 14;
+      dy = -10;
+    } else if (e.model === 'claude-haiku-5-5') {
+      dx = 16;
+      dy = 4;
     } else if (e.model === 'gemini-4-neon') {
-      dx = -90;
-      dy = 16;
+      dx = -96;
+      dy = 20;
     } else if (e.model === 'gemini-4-hydrogen' && e.effort_effective === 'medium') {
-      dx = -(Math.max(48, label.length * 6.7 + 10) + 12);
-      dy = -8;
+      dx = -(estW + 12);
+      dy = -10;
     } else if (e.model === 'gemini-3.8-flash' && e.effort_effective === 'medium') {
-      dx = -(Math.max(48, label.length * 6.7 + 10) + 12);
+      dx = -(estW + 12);
       dy = 10;
     } else if (e.model === 'gemini-3.1-pro-preview') {
-      dx = -(Math.max(48, label.length * 6.7 + 10) + 12);
+      dx = -(estW + 12);
       dy = 10;
+    } else if (e.provider === 'openrouter') {
+      if (e.model.endsWith('-1017') && e.label_tag === 'prof') {
+        dx = -(estW + 16);
+        dy = -26;
+      } else if (e.model.endsWith('-1214') && e.label_tag === 'prof') {
+        dx = -165;
+        dy = -26;
+      } else if (e.model.endsWith('-flash') && e.label_tag === 'prof') {
+        dx = 16;
+        dy = 36;
+      } else if (e.model.endsWith('-1017')) {
+        dx = 16;
+        dy = 46;
+      } else if (e.model.endsWith('-1214')) {
+        dx = 14;
+        dy = 22;
+      } else {
+        dx = 14;
+        dy = 18;
+      }
     }
 
     points.push({
@@ -240,10 +267,17 @@ function buildParetoChart(entries) {
 
   // Draw leader lines first
   for (const p of placed) {
-    const anchorX = p.lx > p.x ? p.lx - 2 : p.lx + p.w + 2;
-    const anchorY = p.ly + 9;
+    let anchorX;
+    let anchorY;
+    if (p.x >= p.lx && p.x <= p.lx + p.w) {
+      anchorX = Math.max(p.lx + 6, Math.min(p.lx + p.w - 6, p.x));
+      anchorY = p.ly > p.y ? p.ly - 1 : p.ly + p.h + 1;
+    } else {
+      anchorX = p.lx > p.x ? p.lx - 2 : p.lx + p.w + 2;
+      anchorY = p.ly + 9;
+    }
     const dist = Math.hypot(anchorX - p.x, anchorY - p.y);
-    if (dist > 14) {
+    if (dist > 12) {
       out.push(
         `<line x1="${p.x.toFixed(1)}" y1="${p.y.toFixed(1)}" x2="${anchorX.toFixed(1)}" y2="${anchorY.toFixed(1)}" stroke="#94a3b8" stroke-width="1" />`
       );
@@ -275,13 +309,14 @@ function buildParetoChart(entries) {
     { label: 'Gemini', shape: 'diamond', color: PALETTE.gemini },
     { label: 'OpenAI', shape: 'square', color: PALETTE.openai },
     { label: 'Anthropic', shape: 'triangle', color: PALETTE.anthropic },
+    { label: 'OpenRouter (DeepSeek)', shape: 'hexagon', color: PALETTE.openrouter },
     { label: 'LocAIlity Hybrid', shape: 'star', color: PALETTE.hybrid },
   ];
   let lx = 34;
   for (const item of legendItems) {
     out.push(markerSvg(item.shape, lx + 8, 86, 6, item.color, item.shape === 'star' ? '#0f172a' : '#ffffff', 1.4));
     out.push(`<text x="${lx + 21}" y="90" class="legend">${esc(item.label)}</text>`);
-    lx += item.label.length * 7.1 + 42;
+    lx += item.label.length * 6.8 + 34;
   }
   out.push(
     `<text x="32" y="${H - 12}" class="footnote">Dashed line traces the non-dominated Pareto frontier. Local models pay $0 API fees (electricity and hardware amortized separately).</text>`,
@@ -385,11 +420,11 @@ function buildRoutineVsHardChart(entries) {
 
 function buildLatencyThroughputChart(entries) {
   const list = entries.filter((e) => e.arm !== 'hybrid');
-  const order = { local: 0, gemini: 1, openai: 2, anthropic: 3 };
+  const order = { local: 0, openrouter: 1, gemini: 2, openai: 3, anthropic: 4 };
   list.sort((a, b) => (order[a.provider] ?? 9) - (order[b.provider] ?? 9) || a.summary.median_ttft_visible_ms - b.summary.median_ttft_visible_ms);
 
   const rowH = 34;
-  const pad = { top: 112, bottom: 56, left: 230, right: 40 };
+  const pad = { top: 112, bottom: 56, left: 255, right: 40 };
   const W = 1280;
   const H = pad.top + list.length * rowH + pad.bottom;
   const midGap = 86;
@@ -465,7 +500,7 @@ function buildTokenThinkingChart(entries) {
   list.sort((a, b) => b.summary.tokens_out_total - a.summary.tokens_out_total);
 
   const rowH = 34;
-  const pad = { top: 112, right: 235, bottom: 56, left: 235 };
+  const pad = { top: 112, right: 235, bottom: 56, left: 255 };
   const W = 1280;
   const H = pad.top + list.length * rowH + pad.bottom;
   const barW = W - pad.left - pad.right;

@@ -28,6 +28,7 @@ This machine uses the {level} level:
 
 - Deterministic tools first (0 tokens): `rg`, `git diff`, linters, parsers before any LLM call.
 - Start every non-trivial task with a local model; pick per prompt via `llm-use pick <task>` (or `--plan` / `llm-use plan-task` for multi-step chains and GPU/CPU or multi-node splits) or `llm-ask auto --task <task>` (check `llm-use list`, `llm-find installed`, `llm-find need <workload>`); tiers: `small` triage/extraction, `medium` prose/edits, `large` complex code/reasoning.
+- Respect per-model parameter profiles (`locaility profile show <model>` or `locaility_profile` MCP): use the configured `profile_posture` (`eco`, `balanced`, `quality`), honor `max_tokens`, `reasoning_effort`, and per-model `max_rounds`, and note `avoid_tasks` / quirk hints before sending cloud or hard local calls.
 - Text passes: `llm-ask MODEL [-f file]... "prompt"`. Code passes: a local coding harness pointed at the gateway (`llm-use status` prints URL). Tiny edits (<= ~20 lines, one file): one `llm-ask` or direct edit.
 - Cloud reviews `locaility review-packet` plus targeted hunks and edits the local output instead of rewriting from scratch (unless the level is local-only).
 - Queue and wait for local (`llm-use wait` or the gateway queue; never sleep or poll loops); never bypass local because a slot is busy.

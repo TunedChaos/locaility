@@ -121,6 +121,14 @@ pub const PREF_KEYS: &[PrefKey] = &[
         choices: &["on", "off"],
         default: "on",
     },
+    PrefKey {
+        id: "profile_posture",
+        label: "Model profile posture",
+        description: "Default optimization posture for per-model parameter profiles: eco (lower spend and faster), balanced (default), or quality (higher token and effort headroom).",
+        kind: "enum",
+        choices: &["eco", "balanced", "quality"],
+        default: "balanced",
+    },
 ];
 
 pub const GROKBOT_QUESTION: &str = "How should LocAIlity apply to your Grok Bots?";

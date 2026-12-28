@@ -44,6 +44,7 @@ pub const EMBEDDED_PLATFORMS_JSON: &str = include_str!("../../rules/platforms.js
 pub const EMBEDDED_CAPABILITIES_JSON: &str = include_str!("../../rules/capabilities.json");
 pub const EMBEDDED_HARNESSES_JSON: &str = include_str!("../../rules/harnesses.json");
 pub const EMBEDDED_BENCH_SUITES_JSON: &str = include_str!("../../rules/bench_suites.json");
+pub const EMBEDDED_MODEL_PROFILES_JSON: &str = include_str!("../../rules/model_profiles.json");
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 

@@ -100,7 +100,8 @@
     gap: 16px;
   }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events { overflow-x: auto; }
+  #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events, #profiles-view { overflow-x: auto; }
+  #profiles-view td.prof-note { white-space: normal; word-break: break-word; min-width: 140px; max-width: 240px; font-size: 12px; }
   /* Issue #42: stacked card bodies (Usage Monitor, Energy) use a class, not
      ID selectors, so the collapse display rules above can win. */
   .card-body.stack { display: flex; flex-direction: column; gap: 12px; }

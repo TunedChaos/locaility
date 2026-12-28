@@ -161,9 +161,9 @@ Runs of `scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` at t
 
 For earlier `v0.9.x` multi-tier results plus two-host adaptive load balancing, KV-prefix affinity, and virtual model pool validation, see [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md).
 
-## Local vs. Direct Cloud vs. LocAIlity Hybrid Comparison (`v0.10.10`, 20 tasks)
+## Local vs. Direct Cloud vs. LocAIlity Hybrid Comparison (`v0.10.10` / `v0.11.0`, 20 tasks)
 
-To quantify the real-world quality, latency, thinking-token, and spend trade-offs beyond routine tasks, `v0.10.10` adds an 8-task **Tier 2 Hard** deterministic suite ([`docs/benchmarks/ab-tasks-hard.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/ab-tasks-hard.json)) and a zero-Python multi-provider SSE runner ([`scripts/bench-cloud.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-cloud.mjs)) plus SVG/PNG chart renderer ([`scripts/bench-charts.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-charts.mjs)). All 18 complete 20-task runs (5 local models, 12 direct-API runs across Google Gemini, OpenAI, and Anthropic, and 1 live LocAIlity Hybrid arm) plus 4 retina charts and methodology notes are published in [`docs/benchmarks/cloud-comparison-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.md).
+To quantify the real-world quality, latency, thinking-token, and spend trade-offs beyond routine tasks, `v0.10.10` added an 8-task **Tier 2 Hard** deterministic suite ([`docs/benchmarks/ab-tasks-hard.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/ab-tasks-hard.json)) and a zero-Python multi-provider SSE runner ([`scripts/bench-cloud.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-cloud.mjs)) plus SVG/PNG chart renderer ([`scripts/bench-charts.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-charts.mjs)). `v0.11.0` adds per-model parameter profiles (`rules/model_profiles.json`, `locaility profile`) and benchmarks three DeepSeek V4.1 Flash variants via OpenRouter at both `4K` baseline and profile-tuned ceilings. All 24 charted 20-task runs (5 local models, 18 cloud runs across Google Gemini, OpenAI, Anthropic, and OpenRouter, and 1 live LocAIlity Hybrid arm) plus 4 retina charts and methodology notes are published in [`docs/benchmarks/cloud-comparison-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.md).
 
 ![Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks)](https://github.com/TunedChaos/locaility/blob/main/docs/images/bench-pareto-cost-quality.png?raw=true)
 
@@ -176,16 +176,18 @@ To quantify the real-world quality, latency, thinking-token, and spend trade-off
 | `gpt-5.6-sol` (`medium`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.6075` | 1.5s / 1.5s | 118.5 tok/s |
 | `gpt-5.6-terra` (`medium`) | 19 / 20 (95%) | 12 / 12 | 7 / 8 | `$0.2332` | 2.2s / 2.2s | 70.6 tok/s |
 | `claude-opus-5-6` (`medium`) | 19 / 20 (95%) | 11 / 12 | 8 / 8 | `$0.4174` | 825 ms / 825 ms | 130.0 tok/s |
+| `deepseek-v4.1-flash-1017` (`prof`) | **18 / 20 (90%)** | 12 / 12 | **6 / 8** | **`$0.0225`** | 483 ms / 4.2s | 238.4 tok/s |
 | `swift-qwen4` (local `iterate`) | **17 / 20 (85%)** | 12 / 12 | 5 / 8 | **`$0.0000`** | 244 ms / 4.1s | 188.2 tok/s |
 | `gpt-5.6-luna` (`medium`) | 17 / 20 (85%) | 12 / 12 | 5 / 8 | `$0.0275` | 2.9s / 2.9s | 90.8 tok/s |
 | `qwen4` (local `iterate`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | **`$0.0000`** | 244 ms / 4.5s | 194.3 tok/s |
+| `deepseek-v4.1-flash-1214` (`prof`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | **`$0.0068`** | 416 ms / 3.2s | **269.2 tok/s** |
 | `claude-haiku-5-5` (`default`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | `$0.0171` | 2.9s / 2.9s | 228.1 tok/s |
 | `qwen3-coder` (local `iterate`) | 15 / 20 (75%) | 12 / 12 | 3 / 8 | **`$0.0000`** | **107 ms / 107 ms** | 183.2 tok/s |
 
 Key takeaways:
 - **Routine saturation locally:** Four of five local models score `12 / 12` at `$0` API spend and `107-381 ms` first-token TTFT.
 - **Hybrid economics:** LocAIlity Hybrid keeps `16 / 20` tasks (`80%`) completely local and hits `20 / 20` for `$0.0740` (2.5x cheaper than cloud-only `claude-sonnet-5-6`, 5.6x cheaper than `claude-opus-5-6`, and 8.2x cheaper than `gpt-5.6-sol`).
-- **Thinking-cap sensitivity:** Under a shared `4,096`-token per-call cap, Gemini `medium` models spent `91-93%` of tokens in hidden thinking and dropped to `12-14 / 20`; switching Gemini to `low` effort restored `20 / 20` at lower cost (`$0.0542` on `gemini-3.8-flash`).
+- **Per-model parameter profiles:** Gemini `medium` models spent `91-93%` of tokens in hidden thinking under `4,096` and dropped to `12-14 / 20`, whereas switching Gemini to `low` effort restored `20 / 20` (`$0.0542` on `gemini-3.8-flash`). In contrast, DeepSeek V4.1 Flash still burned `87-92%` reasoning tokens at `low` effort; enabling `locaility profile` (`--use-profile --posture quality`) raised `deepseek-v4.1-flash-1017` from `15 / 20` to **`18 / 20` (`$0.0225`, new Pareto frontier point)** and `deepseek-v4.1-flash-1214` to `16 / 20` at **`269.2 tok/s`** for `$0.0068`.
 
 ## Canonical files
 

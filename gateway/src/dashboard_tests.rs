@@ -473,3 +473,16 @@ async fn dashboard_includes_speed_card_and_sample_banner() {
     assert!(html.contains("/admin/bench/speed"));
     assert!(html.contains("Sample data"));
 }
+
+#[tokio::test]
+async fn dashboard_includes_model_profiles_card() {
+    let resp = handle().await;
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("data-section-id=\"profiles\""));
+    assert!(html.contains("id=\"profiles-view\""));
+    assert!(html.contains("id=\"profiles-posture\""));
+    assert!(html.contains("/admin/profiles"));
+    assert!(html.contains("renderProfiles"));
+    assert!(html.contains("Model profiles"));
+}
