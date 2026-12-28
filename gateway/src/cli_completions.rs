@@ -183,7 +183,7 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
             ;;
         service)
-            COMPREPLY=( $(compgen -W "install remove status" -- "$cur") )
+            COMPREPLY=( $(compgen -W "install remove restart status" -- "$cur") )
             ;;
         hooks)
             COMPREPLY=( $(compgen -W "install check remove" -- "$cur") )
@@ -201,7 +201,7 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "--status --json --reconfigure --dry-run --mark --pending-options" -- "$cur") )
             ;;
         profile)
-            COMPREPLY=( $(compgen -W "list show set unset calibrate sync contribute --json --task --posture --policy --apply --dry-run --force --offline --no-pr --out --family --yes" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list show set unset calibrate sync contribute --json --task --posture --policy --apply --dry-run --force --offline --require-attestation --no-pr --out --family --yes" -- "$cur") )
             ;;
     esac
 }}
@@ -297,11 +297,11 @@ _locaility_dispatch() {{
                     _describe 'option' cmds
                     ;;
                 profile)
-                    cmds=(list show set unset calibrate sync contribute --json --dry-run --force --offline --no-pr)
+                    cmds=(list show set unset calibrate sync contribute --json --dry-run --force --offline --require-attestation --no-pr)
                     _describe 'profile action' cmds
                     ;;
                 service)
-                    cmds=(install remove status)
+                    cmds=(install remove restart status)
                     _describe 'service action' cmds
                     ;;
                 hooks)
@@ -394,7 +394,10 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from profile' -a 'list show set unset calibrate sync contribute'\n",
     );
     out.push_str(
-        "complete -c locaility -n '__fish_seen_subcommand_from service' -a 'install remove status'\n",
+        "complete -c locaility -n '__fish_seen_subcommand_from profile' -l require-attestation -d 'Require SLSA build-provenance attestation verification'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from service' -a 'install remove restart status'\n",
     );
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from hooks' -a 'install check remove'\n",
@@ -469,7 +472,7 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
     }} elseif ($tokens[1].Value -eq 'update') {{
         @('--self', '--version', '--bin-dir', '--dry-run', '--offline', '--yes', '--reconfigure', '--from-source', '--no-build', '--no-rules')
     }} elseif ($tokens[1].Value -eq 'profile') {{
-        @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--no-pr')
+        @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--require-attestation', '--no-pr')
     }} else {{
         @('--help', '--json', '--dry-run')
     }}

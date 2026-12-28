@@ -39,7 +39,7 @@ locaility setup              # guided setup (--pending-options, --set ID=VALUE, 
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
 locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
-locaility service            # run the gateway as a service (install|remove|status)
+locaility service            # run the gateway as a service (install|remove|restart|status)
 locaility review-packet      # assemble a review packet for cloud review
 locaility monitor            # crash forensics: samples and OOM events (around|events|status)
 locaility energy             # power draw, generation, and surplus hints (status|history)

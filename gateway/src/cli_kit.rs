@@ -27,7 +27,7 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility hook <event>                         native agent lifecycle hook handler (stdin -> stdout JSON)
   locaility hooks install | check | remove       wire native lifecycle hooks into agent platforms
   locaility harness list | select | sync-models | migrate   local agent harness catalog
-  locaility service install | remove | status    run the gateway as a service
+  locaility service install | remove | restart | status  run the gateway as a service
   locaility doctor [--json]                      deterministic health checks for this install
   locaility setup [--status|--json] [--reconfigure] [--dry-run] [--mark ID=STATUS]
                                                 configure unconfigured features, one at a time

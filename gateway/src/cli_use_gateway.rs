@@ -108,7 +108,7 @@ pub async fn start_gateway_daemon(
     ))
 }
 
-pub(super) fn stop_gateway_daemon(state_dir: &Path) -> bool {
+pub(crate) fn stop_gateway_daemon(state_dir: &Path) -> bool {
     let pidfile = state_dir.join("gateway.json");
     let pid = fs::read_to_string(&pidfile)
         .ok()

@@ -18,7 +18,7 @@ use super::catalog::Catalog;
 use super::resolve::resolve_for_config;
 use super::{ProfilePolicy, ProfilePosture};
 
-const USAGE: &str =
+pub(crate) const USAGE: &str =
     "locaility profile: inspect, override, sync, calibrate, and contribute model profiles.
 
   locaility profile list [--kind local|cloud|all] [--posture eco|balanced|quality] [--json]
@@ -29,7 +29,7 @@ const USAGE: &str =
                               [--task TASK] [--input-usd F] [--output-usd F]
   locaility profile unset MODEL [--task TASK]
   locaility profile calibrate [MODEL] [--apply] [--dry-run] [--json]
-  locaility profile sync [--force] [--offline] [--json]
+  locaility profile sync [--force] [--offline] [--require-attestation] [--json]
   locaility profile contribute MODEL [--family SLUG] [--out PATH] [--dry-run] [--no-pr] [--force] [--json]";
 
 pub fn cmd_profile(argv: Vec<String>, state_dir: PathBuf) -> i32 {

@@ -6,6 +6,7 @@
 
 pub mod admin;
 pub mod apply;
+pub mod attestation;
 pub mod calibrate;
 pub mod catalog;
 pub mod cli;
