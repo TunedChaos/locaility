@@ -40,7 +40,7 @@ export const MODEL_RATES = {
   'deepseek/deepseek-v4-pro': { in: 0.85866, out: 1.5217, cached_in: 0.2 },
 };
 
-export function resolveRates(provider, model, overrideIn, overrideOut, profilePricing = null) {
+export function resolveRates(provider, model, overrideIn, overrideOut, profilePricing = null, profilePattern = '') {
   if (provider === 'local') {
     return { in: 0, out: 0, cached_in: 0 };
   }
@@ -53,7 +53,14 @@ export function resolveRates(provider, model, overrideIn, overrideOut, profilePr
           : profilePricing.input_usd_per_1m * 0.1,
       }
     : null;
-  const base = profRates ?? MODEL_RATES[model] ?? { in: 3.0, out: 15.0 };
+  const exactKnown = Object.prototype.hasOwnProperty.call(MODEL_RATES, model) ? MODEL_RATES[model] : null;
+  const patSpecificity = String(profilePattern || '').replace(/\*/g, '').length;
+  const shortLen = String(model || '').split('/').pop().length;
+  // Prefer profilePricing when pattern specifically targets this variant (or model isn't in MODEL_RATES);
+  // never let a shorter catch-all glob clobber an exact MODEL_RATES entry.
+  const base = (profRates && (!exactKnown || !profilePattern || patSpecificity >= shortLen))
+    ? profRates
+    : (exactKnown ?? profRates ?? { in: 3.0, out: 15.0 });
   const inRate = Number.isFinite(overrideIn) ? overrideIn : base.in;
   const outRate = Number.isFinite(overrideOut) ? overrideOut : base.out;
   const cachedIn = Number.isFinite(overrideIn) ? inRate * 0.1 : (base.cached_in ?? inRate * 0.1);

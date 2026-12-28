@@ -1,629 +1,2765 @@
 {
   "schema_version": 1,
+  "bundle_version": "2026.12.28.3",
   "updated": "2026-12-28",
   "description": "Curated per-model inference parameter profiles, guardrail bounds, per-task overrides, posture deltas, cloud pricing (USD per 1M tokens), and quirk hints for LocAIlity.",
   "profiles": {
     "qwen4*": {
-      "family": "qwen3.5-moe",
-      "kind": "local",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95,
-        "max_rounds": 4
-      },
       "bounds": {
-        "max_tokens_min": 8192,
-        "max_tokens_floor_above": 256
-      },
-      "by_task": {
-        "triage": { "max_tokens": 2048, "temperature": 0.1 },
-        "extract": { "max_tokens": 2048, "temperature": 0.0 },
-        "code": { "max_tokens": 8192, "temperature": 0.2 },
-        "review": { "max_tokens": 8192, "temperature": 0.1 },
-        "hard": { "max_tokens": 12288, "temperature": 0.2 }
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
       },
       "by_posture": {
-        "eco": { "max_tokens": 6144, "max_rounds": 3 },
-        "quality": { "max_tokens": 16384, "max_rounds": 5 }
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 16384
+        }
       },
+      "by_task": {
+        "code": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 12288,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 8192,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 8192,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 6,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "qwen3.5-moe",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 206.2,
+          "recommended_max_rounds": 4,
+          "samples": 2
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Thinking MoE model; 4096 max_tokens truncates complex tasks during reasoning. Enable clamp policy when using harnesses that hardcode max_tokens=4096."
     },
     "swift-qwen4*": {
-      "family": "qwen3.5-moe",
-      "kind": "local",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95,
-        "max_rounds": 4
-      },
       "bounds": {
-        "max_tokens_min": 8192,
-        "max_tokens_floor_above": 256
-      },
-      "by_task": {
-        "triage": { "max_tokens": 2048, "temperature": 0.1 },
-        "hard": { "max_tokens": 12288, "temperature": 0.2 }
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
       },
       "by_posture": {
-        "eco": { "max_tokens": 6144, "max_rounds": 3 },
-        "quality": { "max_tokens": 16384, "max_rounds": 5 }
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 16384
+        }
       },
+      "by_task": {
+        "code": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 12288,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 8192,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 8192,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 5,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "qwen3.5-moe",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 206.2,
+          "recommended_max_rounds": 4,
+          "samples": 2
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Fast Q2_K_XL thinking MoE (~188 tok/s overall); give >= 8192 max_tokens on hard tasks to avoid reasoning truncation."
     },
     "qwen3.5-35b*": {
-      "family": "qwen3.5-moe",
-      "kind": "local",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95,
-        "max_rounds": 4
-      },
       "bounds": {
-        "max_tokens_min": 8192,
-        "max_tokens_floor_above": 256
-      },
-      "by_task": {
-        "triage": { "max_tokens": 2048, "temperature": 0.1 },
-        "hard": { "max_tokens": 12288 }
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
       },
       "by_posture": {
-        "eco": { "max_tokens": 6144, "max_rounds": 3 },
-        "quality": { "max_tokens": 16384, "max_rounds": 5 }
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 16384
+        }
       },
+      "by_task": {
+        "code": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 12288,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 8192,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 8192,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 6,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "qwen3.5-moe",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 206.2,
+          "recommended_max_rounds": 4,
+          "samples": 2
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Qwen 3.5 35B-A3B thinking MoE; needs >= 8192 max_tokens for hard reasoning tasks."
     },
     "qwen3-coder*": {
-      "family": "qwen3-coder",
-      "kind": "local",
-      "thinking_model": false,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 4096,
-        "temperature": 0.1,
-        "top_p": 0.9,
-        "max_rounds": 4
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
       },
       "by_task": {
-        "triage": { "max_tokens": 1024, "temperature": 0.0 },
-        "extract": { "max_tokens": 1536, "temperature": 0.0 },
-        "code": { "max_tokens": 6144, "temperature": 0.1 },
-        "hard": { "max_tokens": 8192, "temperature": 0.1 }
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 8192,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
       },
-      "by_posture": {
-        "eco": { "max_tokens": 3072, "max_rounds": 3 },
-        "quality": { "max_tokens": 8192, "max_rounds": 5 }
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.1,
+        "top_p": 0.9
       },
+      "evidence": {
+        "hard_passed": 3,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 11,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "qwen3-coder",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 204.6,
+          "recommended_max_rounds": 4,
+          "samples": 1
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "fast_non_thinking_coder"
+      ],
+      "thinking_model": false,
       "notes": "Non-thinking fast MoE coder (107ms median TTFT, 0% thinking overhead); strong for routine edits and fast first passes."
     },
     "qwen": {
-      "family": "qwen3.5-27b-dense",
-      "kind": "local",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95,
-        "max_rounds": 2
-      },
       "bounds": {
-        "max_tokens_min": 8192,
-        "max_tokens_floor_above": 256
-      },
-      "by_task": {
-        "triage": { "max_tokens": 2048, "temperature": 0.1 },
-        "hard": { "max_tokens": 12288, "max_rounds": 2 }
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
       },
       "by_posture": {
-        "eco": { "max_tokens": 6144, "max_rounds": 2 },
-        "quality": { "max_tokens": 12288, "max_rounds": 3 }
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 12288
+        }
       },
+      "by_task": {
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 12288
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "qwen3.5-dense-27b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 45.2,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "slow_dense_retry_churn",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Dense 27B thinking model (~44 tok/s); cap fix rounds at 2 to prevent multi-minute retry churn before escalating."
     },
     "qwen3.5-27b*": {
-      "family": "qwen3.5-27b-dense",
-      "kind": "local",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "max_rounds": 2
-      },
       "bounds": {
-        "max_tokens_min": 8192,
-        "max_tokens_floor_above": 256
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
       },
       "by_posture": {
-        "eco": { "max_tokens": 6144, "max_rounds": 2 },
-        "quality": { "max_tokens": 12288, "max_rounds": 3 }
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 12288
+        }
       },
+      "by_task": {
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 12288
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "qwen3.5-dense-27b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 45.2,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "slow_dense_retry_churn",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Dense 27B thinking model; cap retries at 2 on single-GPU setups to limit wall time."
     },
     "qwen-small*": {
-      "family": "qwen3.5-4b",
-      "kind": "local",
-      "thinking_model": false,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 2048,
-        "temperature": 0.1,
-        "max_rounds": 3
-      },
       "by_task": {
-        "triage": { "max_tokens": 1024, "temperature": 0.0 },
-        "extract": { "max_tokens": 1024, "temperature": 0.0 }
+        "extract": {
+          "max_tokens": 1024,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
       },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 2048,
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "qwen3.5-small",
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "small_triage_worker"
+      ],
+      "thinking_model": false,
       "notes": "Small worker model; best for triage, extraction, and short edits."
     },
     "qwen3-0.6b*": {
-      "family": "qwen3-0.6b",
-      "kind": "local",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 2048,
-        "temperature": 0.2,
-        "max_rounds": 2
+      "avoid_tasks": [
+        "code",
+        "hard"
+      ],
+      "by_task": {
+        "extract": {
+          "max_tokens": 1024,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
       },
-      "avoid_tasks": ["coding", "hard"],
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 2048,
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 0,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 2,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "qwen3.5-small",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 524.8,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        },
+        "gpu-8g": {
+          "median_tg_tok_s": 200.3,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "small_triage_worker",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Ultra-small LAN worker model; reserve for fast triage, classification, and review JSON rather than Rust/hard coding (scored 3/20 on full suite)."
     },
     "deepseek-r1*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 8192
+        },
+        "quality": {
+          "max_rounds": 4,
+          "max_tokens": 16384
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 12288,
+        "temperature": 0.2
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
       "family": "deepseek-r1",
       "kind": "local",
-      "thinking_model": true,
       "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 12288,
-        "temperature": 0.2,
-        "max_rounds": 3
-      },
-      "bounds": {
-        "max_tokens_min": 8192,
-        "max_tokens_floor_above": 256
-      },
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Reasoning-heavy model; requires large max_tokens headroom for chain-of-thought."
     },
     "deepseek/deepseek-v4.1-flash-1214*": {
-      "family": "deepseek-v4.1-flash",
-      "kind": "cloud",
-      "provider": "openrouter",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "medium",
-        "temperature": 0.0,
-        "max_rounds": 2
-      },
       "bounds": {
-        "max_tokens_min": 12288,
-        "max_tokens_floor_above": 256
-      },
-      "by_task": {
-        "triage": { "reasoning_effort": "low", "max_tokens": 2048 },
-        "hard": { "reasoning_effort": "medium", "max_tokens": 16384 }
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
       },
       "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
       },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
+        "cached_input_usd_per_1m": 0.018,
         "input_usd_per_1m": 0.02,
-        "output_usd_per_1m": 0.10,
-        "cached_input_usd_per_1m": 0.002
+        "output_usd_per_1m": 0.1
       },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Fastest cloud model tested (269 tok/s median, $0.02/$0.10 per 1M); spends ~92% output on reasoning so 4K caps truncate hard tasks (14/20 -> 16/20 at $0.0068 with profile)."
     },
     "deepseek/deepseek-v4.1-flash-1017*": {
-      "family": "deepseek-v4.1-flash",
-      "kind": "cloud",
-      "provider": "openrouter",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "medium",
-        "temperature": 0.0,
-        "max_rounds": 2
-      },
       "bounds": {
-        "max_tokens_min": 12288,
-        "max_tokens_floor_above": 256
-      },
-      "by_task": {
-        "triage": { "reasoning_effort": "low", "max_tokens": 2048 },
-        "hard": { "reasoning_effort": "medium", "max_tokens": 16384 }
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
       },
       "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
       },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 6,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.10",
+        "truncated_at_4k": true
+      },
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
+        "cached_input_usd_per_1m": 0.0111,
         "input_usd_per_1m": 0.04,
-        "output_usd_per_1m": 0.30,
-        "cached_input_usd_per_1m": 0.004
+        "output_usd_per_1m": 0.3
       },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "Pareto-frontier OpenRouter checkpoint ($0.04/$0.30 per 1M, 238 tok/s): lifting cap via profile raised pass rate from 15/20 (4K) to 18/20 (90%, H=6/8) for $0.0225."
     },
     "deepseek/deepseek-v4.1-flash*": {
-      "family": "deepseek-v4.1-flash",
-      "kind": "cloud",
-      "provider": "openrouter",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "medium",
-        "temperature": 0.0,
-        "max_rounds": 2
-      },
       "bounds": {
-        "max_tokens_min": 12288,
-        "max_tokens_floor_above": 256
-      },
-      "by_task": {
-        "triage": { "reasoning_effort": "low", "max_tokens": 2048 },
-        "hard": { "reasoning_effort": "medium", "max_tokens": 16384 }
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
       },
       "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
       },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 4,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.10",
+        "truncated_at_4k": true
+      },
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
+        "cached_input_usd_per_1m": 0.018,
         "input_usd_per_1m": 0.05,
-        "output_usd_per_1m": 0.24,
-        "cached_input_usd_per_1m": 0.005
+        "output_usd_per_1m": 0.24
       },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true,
       "notes": "OpenRouter DeepSeek V4.1 Flash ($0.05/$0.24 per 1M); reasoning-heavy so 4K caps stall at 12/20 while profile headroom lifts to 16/20 (R=12/12, H=4/8) for $0.0142."
     },
     "gemini-3.8-flash*": {
-      "family": "gemini-3.8",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
-      "policy": "fill_missing",
-      "defaults": {
-        "max_tokens": 8192,
-        "reasoning_effort": "low",
-        "temperature": 0.2,
-        "max_rounds": 2
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
       },
       "by_task": {
-        "triage": { "reasoning_effort": "minimal", "max_tokens": 2048 },
-        "hard": { "reasoning_effort": "low", "max_tokens": 12288 }
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
       },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
+        "cached_input_usd_per_1m": 0.0825,
         "input_usd_per_1m": 0.825,
-        "output_usd_per_1m": 4.125,
-        "cached_input_usd_per_1m": 0.0825
+        "output_usd_per_1m": 4.125
       },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true,
       "notes": "LOW thinking cut benchmark spend 73% ($0.201 -> $0.054), ran 3.5x faster, and raised pass rate from 13/20 to 20/20 under 4K cap; only use MEDIUM with >= 16K max_tokens."
     },
     "gemini-3.7-flash*": {
-      "family": "gemini-3.7",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
+      },
       "defaults": {
+        "max_rounds": 2,
         "max_tokens": 8192,
         "reasoning_effort": "low",
         "temperature": 0.2
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
+        "cached_input_usd_per_1m": 0.075,
         "input_usd_per_1m": 0.75,
-        "output_usd_per_1m": 3.75,
-        "cached_input_usd_per_1m": 0.075
+        "output_usd_per_1m": 3.75
       },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true,
       "notes": "Prefer LOW thinking unless max_tokens >= 16384."
     },
     "gemini-3.6-flash*": {
-      "family": "gemini-3.6",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
+      },
       "defaults": {
+        "max_rounds": 2,
         "max_tokens": 8192,
         "reasoning_effort": "low",
         "temperature": 0.2
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
+        "cached_input_usd_per_1m": 0.075,
         "input_usd_per_1m": 0.75,
-        "output_usd_per_1m": 3.75,
-        "cached_input_usd_per_1m": 0.075
-      }
+        "output_usd_per_1m": 3.75
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
     },
     "gemini-4-hydrogen*": {
-      "family": "gemini-4",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
       "defaults": {
         "max_tokens": 8192,
         "reasoning_effort": "low",
         "temperature": 0.2
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 1.50,
-        "output_usd_per_1m": 7.50,
-        "cached_input_usd_per_1m": 0.15
+        "cached_input_usd_per_1m": 0.075,
+        "input_usd_per_1m": 1.5,
+        "output_usd_per_1m": 7.5
       },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true,
       "notes": "LOW effort scored 20/20 at $0.213 vs 14/20 at $0.306 under 4K cap with MEDIUM."
     },
     "gemini-4-neon*": {
-      "family": "gemini-4",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
       "defaults": {
         "max_tokens": 12288,
         "reasoning_effort": "low",
         "temperature": 0.2
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 3.00,
-        "output_usd_per_1m": 15.00,
-        "cached_input_usd_per_1m": 0.30
-      }
+        "cached_input_usd_per_1m": 0.15,
+        "input_usd_per_1m": 3,
+        "output_usd_per_1m": 15
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
     },
     "gemini-4-carbon*": {
-      "family": "gemini-4",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
       "defaults": {
         "max_tokens": 12288,
         "reasoning_effort": "low",
         "temperature": 0.2
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 5,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 4.00,
-        "output_usd_per_1m": 20.00,
-        "cached_input_usd_per_1m": 0.40
-      }
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k",
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
     },
     "gemini-4-argon*": {
-      "family": "gemini-4",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
       "defaults": {
         "max_tokens": 12288,
         "reasoning_effort": "low",
         "temperature": 0.2
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
       },
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 4.00,
-        "output_usd_per_1m": 20.00,
-        "cached_input_usd_per_1m": 0.40
-      }
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k",
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
     },
     "gemini-3.1-pro*": {
-      "family": "gemini-3.1",
-      "kind": "cloud",
-      "provider": "gemini",
-      "thinking_model": true,
+      "avoid_tasks": [
+        "security_audit"
+      ],
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
       "defaults": {
         "max_tokens": 12288,
         "reasoning_effort": "low",
         "temperature": 0.2
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "medium", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
+      "family": "google-gemini-3.1-pro",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 2.00,
-        "output_usd_per_1m": 12.00,
-        "cached_input_usd_per_1m": 0.20
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 12
       },
-      "avoid_tasks": ["security_audit"],
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k",
+        "false_refusal_security_audit"
+      ],
+      "thinking_model": true,
       "notes": "Observed false-refusals on defensive security audit tasks; prefer another model for security_audit."
     },
     "claude-haiku*": {
-      "family": "claude-haiku",
-      "kind": "cloud",
-      "provider": "anthropic",
-      "thinking_model": false,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        }
+      },
       "defaults": {
         "max_tokens": 4096,
+        "reasoning_effort": "medium",
         "temperature": 0.2
       },
-      "pricing": {
-        "input_usd_per_1m": 0.10,
-        "output_usd_per_1m": 0.50,
-        "cached_input_usd_per_1m": 0.01
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.01,
+        "input_usd_per_1m": 0.1,
+        "output_usd_per_1m": 0.5
+      },
+      "provider": "anthropic",
+      "thinking_model": false,
       "notes": "Fast, economical Anthropic tier for routine escalation and review."
     },
     "claude-sonnet*": {
-      "family": "claude-sonnet",
-      "kind": "cloud",
-      "provider": "anthropic",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
       "defaults": {
         "max_tokens": 8192,
         "reasoning_effort": "medium"
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "high", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
       },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 2.00,
-        "output_usd_per_1m": 10.00,
-        "cached_input_usd_per_1m": 0.20
+        "cached_input_usd_per_1m": 0.1,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 10
       },
+      "provider": "anthropic",
+      "thinking_model": true,
       "notes": "Strong hybrid escalation target (scored 20/20 at $0.165 in v0.10.10 benchmark)."
     },
     "claude-opus*": {
-      "family": "claude-opus",
-      "kind": "cloud",
-      "provider": "anthropic",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
       "defaults": {
         "max_tokens": 12288,
         "reasoning_effort": "medium"
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "high", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
       },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 4.00,
-        "output_usd_per_1m": 20.00,
-        "cached_input_usd_per_1m": 0.40
-      }
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
     },
     "gpt-5.6-luna*": {
-      "family": "gpt-5.6",
-      "kind": "cloud",
-      "provider": "openai",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 12288,
+          "reasoning_effort": "high"
+        }
+      },
       "defaults": {
         "max_tokens": 8192,
         "reasoning_effort": "medium"
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "high", "max_tokens": 12288 }
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
       },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 0.20,
-        "output_usd_per_1m": 1.20,
-        "cached_input_usd_per_1m": 0.02
+        "cached_input_usd_per_1m": 0.02,
+        "input_usd_per_1m": 0.2,
+        "output_usd_per_1m": 1.2
       },
+      "provider": "openai",
+      "thinking_model": true,
       "notes": "Economical OpenAI coding model (scored 19/20 at $0.014 in v0.10.10 benchmark)."
     },
     "gpt-5.6-terra*": {
-      "family": "gpt-5.6",
-      "kind": "cloud",
-      "provider": "openai",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
       "defaults": {
         "max_tokens": 8192,
         "reasoning_effort": "medium"
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "high", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
       },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 2.00,
-        "output_usd_per_1m": 12.00,
-        "cached_input_usd_per_1m": 0.20
-      }
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 12
+      },
+      "provider": "openai",
+      "thinking_model": true
     },
     "gpt-5.6-sol*": {
-      "family": "gpt-5.6",
-      "kind": "cloud",
-      "provider": "openai",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
       "defaults": {
         "max_tokens": 12288,
         "reasoning_effort": "medium"
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 8192 },
-        "quality": { "reasoning_effort": "high", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
       },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 5.50,
-        "output_usd_per_1m": 33.00,
-        "cached_input_usd_per_1m": 0.55
-      }
+        "cached_input_usd_per_1m": 0.55,
+        "input_usd_per_1m": 5.5,
+        "output_usd_per_1m": 33
+      },
+      "provider": "openai",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
     },
     "gpt-5.4*": {
-      "family": "gpt-5.4",
-      "kind": "cloud",
-      "provider": "openai",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
       "defaults": {
         "max_tokens": 8192,
         "reasoning_effort": "medium"
       },
-      "by_posture": {
-        "eco": { "reasoning_effort": "low", "max_tokens": 4096 },
-        "quality": { "reasoning_effort": "high", "max_tokens": 16384 }
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
       },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
-        "input_usd_per_1m": 2.50,
-        "output_usd_per_1m": 15.00,
-        "cached_input_usd_per_1m": 0.25
-      }
+        "cached_input_usd_per_1m": 0.25,
+        "input_usd_per_1m": 2.5,
+        "output_usd_per_1m": 15
+      },
+      "provider": "openai",
+      "thinking_model": true
     },
     "gpt-5.3-codex*": {
-      "family": "gpt-5.3-codex",
-      "kind": "cloud",
-      "provider": "openai",
-      "thinking_model": true,
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
       "defaults": {
         "max_tokens": 8192,
         "reasoning_effort": "medium"
       },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
       "pricing": {
+        "cached_input_usd_per_1m": 0.175,
         "input_usd_per_1m": 1.75,
-        "output_usd_per_1m": 14.00,
-        "cached_input_usd_per_1m": 0.175
-      }
+        "output_usd_per_1m": 14
+      },
+      "provider": "openai",
+      "thinking_model": true
     },
     "llama-3*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
       "family": "llama-3",
       "kind": "local",
-      "thinking_model": false,
-      "defaults": {
-        "max_tokens": 4096,
-        "temperature": 0.2,
-        "max_rounds": 4
-      }
+      "policy": "fill_missing",
+      "thinking_model": false
     },
     "gemma-3*": {
-      "family": "gemma-3",
-      "kind": "local",
-      "thinking_model": false,
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
       "defaults": {
+        "max_rounds": 4,
         "max_tokens": 4096,
         "temperature": 0.2,
-        "max_rounds": 4
-      }
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "gemma-3",
+      "kind": "local",
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "claude-haiku-4*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_tokens": 4096,
+        "reasoning_effort": "medium",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 3,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.1,
+        "input_usd_per_1m": 1,
+        "output_usd_per_1m": 5
+      },
+      "provider": "anthropic",
+      "thinking_model": false
+    },
+    "claude-haiku-5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_tokens": 4096,
+        "reasoning_effort": "medium",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.01,
+        "input_usd_per_1m": 0.1,
+        "output_usd_per_1m": 0.5
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "truncates_at_4k_thinking"
+      ],
+      "thinking_model": false
+    },
+    "claude-opus-4*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.5,
+        "input_usd_per_1m": 5,
+        "output_usd_per_1m": 25
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
+    },
+    "claude-opus-5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "strict_line_length_drift",
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
+    },
+    "claude-opus-5-5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
+    },
+    "claude-opus-5.5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
+    },
+    "claude-sonnet-4*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 5,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.3,
+        "input_usd_per_1m": 3,
+        "output_usd_per_1m": 15
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "claude-sonnet-5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.1,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 10
+      },
+      "provider": "anthropic",
+      "thinking_model": true
+    },
+    "claude-sonnet-5-5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.1,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 10
+      },
+      "provider": "anthropic",
+      "thinking_model": true
+    },
+    "claude-sonnet-5.5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.1,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 10
+      },
+      "provider": "anthropic",
+      "thinking_model": true
+    },
+    "deepseek-reasoner*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "deepseek-v4-pro",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 0.85866,
+        "output_usd_per_1m": 1.5217
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking"
+      ],
+      "thinking_model": true
+    },
+    "deepseek-v4-flash*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 4,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 10,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.018,
+        "input_usd_per_1m": 0.09,
+        "output_usd_per_1m": 0.18
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "deepseek-v4-pro*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "deepseek-v4-pro",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 0.85866,
+        "output_usd_per_1m": 1.5217
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking"
+      ],
+      "thinking_model": true
+    },
+    "deepseek-v4.1-flash*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 4,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.10",
+        "truncated_at_4k": true
+      },
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.018,
+        "input_usd_per_1m": 0.05,
+        "output_usd_per_1m": 0.24
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "deepseek/deepseek-r1-0528*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "deepseek-v4-pro",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.35,
+        "input_usd_per_1m": 0.5,
+        "output_usd_per_1m": 2.15
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "deepseek/deepseek-v4-flash*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 4,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 10,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.018,
+        "input_usd_per_1m": 0.09,
+        "output_usd_per_1m": 0.18
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "deepseek/deepseek-v4-pro*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "deepseek-v4-pro",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 0.85866,
+        "output_usd_per_1m": 1.5217
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking"
+      ],
+      "thinking_model": true
+    },
+    "devstral*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.15,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "mistral-nemo",
+      "kind": "local",
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "gemini-3.1-flash-lite*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 5,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.025,
+        "input_usd_per_1m": 0.25,
+        "output_usd_per_1m": 1.5
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemini-3.5-flash-lite*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 3,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.03,
+        "input_usd_per_1m": 0.3,
+        "output_usd_per_1m": 2.5
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemini-4-helium*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.075,
+        "input_usd_per_1m": 1.5,
+        "output_usd_per_1m": 7.5
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemma3*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "gemma-3",
+      "kind": "local",
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "gpt-5.4-mini*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 4,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 11,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.075,
+        "input_usd_per_1m": 0.75,
+        "output_usd_per_1m": 4.5
+      },
+      "provider": "openai",
+      "quirks": [
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "gpt-5.4-nano*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 12288,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 6,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.02,
+        "input_usd_per_1m": 0.2,
+        "output_usd_per_1m": 1.25
+      },
+      "provider": "openai",
+      "thinking_model": true
+    },
+    "gpt-5.5*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.5,
+        "input_usd_per_1m": 5,
+        "output_usd_per_1m": 30
+      },
+      "provider": "openai",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
+    },
+    "llama3*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "llama-3",
+      "kind": "local",
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "meta-llama-3*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "llama-3",
+      "kind": "local",
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "mistral-nemo*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.15,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "mistral-nemo",
+      "kind": "local",
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "mistral-small*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.15,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "mistral-nemo",
+      "kind": "local",
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "qwen3-4b*": {
+      "by_task": {
+        "extract": {
+          "max_tokens": 1024,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 2048,
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "qwen3.5-small",
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "small_triage_worker"
+      ],
+      "thinking_model": false
+    },
+    "qwen3.5-4b*": {
+      "by_task": {
+        "extract": {
+          "max_tokens": 1024,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 2048,
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "family": "qwen3.5-small",
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "small_triage_worker"
+      ],
+      "thinking_model": false
+    },
+    "qwen3.5-a3b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 16384
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 12288,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 8192,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 8192,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 6,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "family": "qwen3.5-moe",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 206.2,
+          "recommended_max_rounds": 4,
+          "samples": 2
+        }
+      },
+      "kind": "local",
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
     }
   }
 }

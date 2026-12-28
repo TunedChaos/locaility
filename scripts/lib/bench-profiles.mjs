@@ -19,19 +19,41 @@ function globMatch(pattern, text) {
 
 let cachedMergedProfiles = null;
 
+export function resetMergedProfileCache() {
+  cachedMergedProfiles = null;
+}
+
+function cmpBundleVer(a, b) {
+  const pa = String(a || '').split('.').map((x) => Number(x) || 0);
+  const pb = String(b || '').split('.').map((x) => Number(x) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0, db = pb[i] || 0;
+    if (da !== db) return da < db ? -1 : 1;
+  }
+  return 0;
+}
+
 export function loadMergedProfileCatalog() {
   if (cachedMergedProfiles) return cachedMergedProfiles;
   const merged = {};
+  let activeVer = '';
   const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state');
+  const stateDir = process.env.LOCAILITY_STATE || path.join(stateHome, 'locaility');
   const sources = [
     path.join(ROOT, 'rules/model_profiles.json'),
-    path.join(stateHome, 'locaility/model_profiles.cache.json'),
+    path.join(stateDir, 'model_profiles.cache.json'),
     process.env.LOCAILITY_PROFILES_BUNDLE || path.resolve(ROOT, '../locaility-profiles/dist/profiles-v1.json'),
   ];
-  for (const file of sources) {
+  for (let idx = 0; idx < sources.length; idx++) {
+    const file = sources[idx];
     if (!file || !fs.existsSync(file)) continue;
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const ver = parsed?.bundle_version || parsed?.bundle?.bundle_version || parsed?.updated?.replace(/-/g, '.') || '';
+      // Never downgrade shipped Layer 0 with an older pre-update cache file; explicit/local dist overlay (idx === 2) always wins.
+      if (idx === 1 && activeVer && ver && cmpBundleVer(ver, activeVer) < 0) continue;
+      if (ver && (!activeVer || cmpBundleVer(ver, activeVer) > 0)) activeVer = ver;
       const entries = parsed?.profiles || parsed?.bundle?.profiles || {};
       for (const [pat, spec] of Object.entries(entries)) {
         merged[pat] = spec;

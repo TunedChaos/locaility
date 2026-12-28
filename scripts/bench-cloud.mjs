@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { verifyTask } from './lib/bench-verify.mjs';
 import {
   mapTaskKind,
+  resetMergedProfileCache,
   resolveModelProfile,
   resolveTaskParams,
   wouldExceedBudget,
@@ -249,7 +250,7 @@ async function runSelfTest() {
   ];
   for (const [prov, mod, expectedOut] of ALL_33) {
     const prof = resolveModelProfile(mod, 'balanced');
-    const r = resolveRates(prov, mod, NaN, NaN, prof?.pricing);
+    const r = resolveRates(prov, mod, NaN, NaN, prof?.pricing, prof?.pattern);
     assert.equal(r.out, expectedOut, `Rate mismatch for ${mod}: got ${r.out}, expected ${expectedOut}`);
   }
 
@@ -312,7 +313,45 @@ async function runSelfTest() {
     if (origGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = origGemKey;
   }
-  process.stdout.write('bench-cloud --self-test: ALL 8 TEST GROUPS PASSED\n');
+
+  // 9. Standalone Layer-0-only fallback (clean clone without Layer 1 dist/ or synced cache)
+  const origBundle = process.env.LOCAILITY_PROFILES_BUNDLE;
+  const origXdg = process.env.XDG_STATE_HOME;
+  try {
+    process.env.LOCAILITY_PROFILES_BUNDLE = '/nonexistent-bundle.json';
+    process.env.XDG_STATE_HOME = '/nonexistent-state';
+    resetMergedProfileCache();
+    const l0Helium = resolveModelProfile('gemini-4-helium', 'balanced');
+    assert.ok(l0Helium, 'Layer 0 rules/model_profiles.json must resolve gemini-4-helium standalone');
+    for (const [prov, mod, expectedOut] of ALL_33) {
+      const prof = resolveModelProfile(mod, 'balanced');
+      const r = resolveRates(prov, mod, NaN, NaN, prof?.pricing, prof?.pattern);
+      assert.equal(r.out, expectedOut, `Layer-0 standalone rate mismatch for ${mod}: got ${r.out}, expected ${expectedOut}`);
+    }
+    const l0Haiku5 = resolveModelProfile('claude-haiku-5-5', 'balanced');
+    assert.equal(
+      resolveTaskParams({ maxTokens: 4096, maxTokensExplicit: false, effort: 'none', effortExplicit: false }, l0Haiku5, { tier: 'hard', category: 'coding', id: 'hard-code-lru-ttl' }).maxTokens,
+      8192,
+      'Layer-0 standalone Haiku 5.5 hard tasks must step up to 8192',
+    );
+  } finally {
+    if (origBundle === undefined) delete process.env.LOCAILITY_PROFILES_BUNDLE;
+    else process.env.LOCAILITY_PROFILES_BUNDLE = origBundle;
+    if (origXdg === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = origXdg;
+    resetMergedProfileCache();
+  }
+
+  // 10. Report Section 4 Hard Matrix TRUNC/FAIL parity against cloud-comparison-v0.11.json
+  const mdPath = path.join(ROOT, 'docs/benchmarks/cloud-comparison-v0.11.md');
+  if (fs.existsSync(mdPath)) {
+    const md = fs.readFileSync(mdPath, 'utf8');
+    assert.ok(md.includes('| `gemini-4-carbon` | FAIL | FAIL |'), 'gemini-4-carbon glob must be FAIL, not TRUNC');
+    assert.ok(md.includes('| `gemini-3.5-flash-lite` | FAIL | FAIL |'), 'gemini-3.5-flash-lite glob must be FAIL, not TRUNC');
+    assert.ok(md.includes('| `claude-haiku-4-5-20251001` | FAIL | FAIL |'), 'claude-haiku-4-5-20251001 glob must be FAIL, not TRUNC');
+    assert.ok(md.includes('| `qwen3-0.6b` (local `slot1`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL |'), 'qwen3-0.6b sec-review must be TRUNC');
+  }
+  process.stdout.write('bench-cloud --self-test: ALL 10 TEST GROUPS PASSED\n');
 }
 
 async function main() {
@@ -324,9 +363,9 @@ async function main() {
   const tasks = loadTasks(cfg.suite, cfg.taskFilter);
   if (tasks.length === 0) throw new Error('no matching tasks found');
 
-  const rates = resolveRates(cfg.provider, cfg.model, cfg.inRate, cfg.outRate, cfg.profileApplied?.pricing);
+  const rates = resolveRates(cfg.provider, cfg.model, cfg.inRate, cfg.outRate, cfg.profileApplied?.pricing, cfg.profileApplied?.pattern);
   const escRates = cfg.escalateModel
-    ? resolveRates(cfg.escalateProvider, cfg.escalateModel, NaN, NaN, cfg.escalateProfile?.pricing)
+    ? resolveRates(cfg.escalateProvider, cfg.escalateModel, NaN, NaN, cfg.escalateProfile?.pricing, cfg.escalateProfile?.pattern)
     : { in: 0, out: 0, cached_in: 0 };
 
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'locaility-bench-cloud-'));

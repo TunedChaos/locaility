@@ -159,15 +159,15 @@ Legend: `PASS` = passed round 1; `P(rN)` = local iterate loop rescued on round `
 | `gpt-5.4-nano` | PASS | PASS | PASS | PASS | PASS | FAIL | PASS | FAIL | **6 / 8** |
 | `swift-qwen4` (local) | PASS | FAIL | `P(r2)` | PASS | `P(r3)` | FAIL | PASS | FAIL | **5 / 8** |
 | `gemini-3.1-flash-lite` | PASS | FAIL | PASS | PASS | FAIL | PASS | PASS | FAIL | **5 / 8** |
-| `gemini-4-carbon` | TRUNC | FAIL | PASS | PASS | PASS | PASS | FAIL | PASS | **5 / 8** |
+| `gemini-4-carbon` | FAIL | FAIL | PASS | PASS | PASS | PASS | FAIL | PASS | **5 / 8** |
 | `claude-sonnet-4-6` | PASS | PASS | PASS | PASS | TRUNC | TRUNC | PASS | TRUNC | **5 / 8** |
 | `deepseek-v4.1-flash` | TRUNC | TRUNC | PASS | PASS | ERR | PASS | PASS | ERR | **4 / 8** |
 | `gpt-5.4-mini` | TRUNC | PASS | TRUNC | PASS | TRUNC | PASS | PASS | TRUNC | **4 / 8** |
 | `deepseek-v4-flash` | TRUNC | PASS | TRUNC | PASS | TRUNC | PASS | PASS | TRUNC | **4 / 8** |
-| `gemini-3.5-flash-lite` | TRUNC | FAIL | FAIL | PASS | FAIL | FAIL | PASS | PASS | **3 / 8** |
-| `claude-haiku-4-5-20251001` | TRUNC | FAIL | PASS | PASS | FAIL | FAIL | PASS | FAIL | **3 / 8** |
+| `gemini-3.5-flash-lite` | FAIL | FAIL | FAIL | PASS | FAIL | FAIL | PASS | PASS | **3 / 8** |
+| `claude-haiku-4-5-20251001` | FAIL | FAIL | PASS | PASS | FAIL | FAIL | PASS | FAIL | **3 / 8** |
 | `qwen3-coder` (local) | `P(r2)` | FAIL | FAIL | PASS | FAIL | FAIL | PASS | FAIL | **3 / 8** |
-| `qwen3-0.6b` (local `slot1`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL | FAIL | **0 / 8** |
+| `qwen3-0.6b` (local `slot1`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL | **0 / 8** |
 
 ---
 
