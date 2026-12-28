@@ -211,7 +211,7 @@ The iteration level decides how far local models go before a cloud model is used
 
 **Resource reserves.** The `resources` config section keeps RAM, VRAM, CPU threads and disk free for the rest of the machine. Presets are `dedicated` (minimal reserve), `shared` (default) and `light`, and each value can be overridden in GiB or as a percentage. Set a preset with `locaility install --resources PRESET`. See `docs/resources.md`.
 
-**Dashboard.** `/dashboard` updates live over WebSocket, with polling as a fallback, and shows history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`. Energy tracking, CPU watt estimates, optional NUT/`upower` UPS wall-plug wattage and on-battery model auto-unload, and surplus-window scheduling are described in `docs/energy.md`.
+**Dashboard.** `GET /` redirects (`307 Temporary Redirect`) to `/dashboard`, which updates live over WebSocket (with polling as a fallback) and shows alias + sanitized underlying artifact/repo details across Slots, Live, Queue, and Model profiles cards alongside history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`. Community benchmark submissions (`locaility bench submit <REPORT_JSON>`) scrub free-text and PII before opening an opt-in, add-only PR to [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks). Energy tracking, CPU watt estimates, optional NUT/`upower` UPS wall-plug wattage and on-battery model auto-unload, and surplus-window scheduling are described in `docs/energy.md`.
 
 ## Tests
 

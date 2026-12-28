@@ -18,6 +18,7 @@ mod speed_served;
 pub mod speed_store;
 pub mod store;
 mod stream;
+pub mod submit;
 mod suites;
 mod verify;
 
@@ -43,6 +44,7 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench -- speed CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
+  locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr] [--out PATH]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
 
   --role ROLE      bench role: triage, code, writing, or reasoning
@@ -119,6 +121,9 @@ fn parse_args(argv: &[String]) -> Result<Opts, String> {
 pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     if argv.first().map(String::as_str) == Some("speed") {
         return speed::cmd_bench_speed(&argv[1..], state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("submit") {
+        return submit::cmd_bench_submit(&argv[1..], state_dir);
     }
     let challenger_argv = if argv.first().map(String::as_str) == Some("--") {
         &argv[1..]

@@ -38,6 +38,7 @@ locaility doctor             # install health check
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
+locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
 locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
@@ -148,7 +149,8 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `POST /v1/responses` | OpenAI Responses shape, same queue and usage path. |
 | `GET /health` | Status, version, `api_version`, slots, queued, running, idle timeout, nodes. |
 | `GET /admin/version` | Frozen contract versions (`api_version`, `config_schema_version`, `usage_db_schema_version`, `queue_db_schema_version`, `cli_contract_version`, `mcp_contract_version`). |
-| `GET /dashboard`, `/dashboard/ws` | Self-contained live page and WebSocket snapshot. |
+| `GET /` | `307 Temporary Redirect` to `/dashboard`. |
+| `GET /dashboard`, `/dashboard/ws` | Self-contained live page and WebSocket snapshot (with alias + sanitized artifact detail). |
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
 | `GET /admin/resources`, `/admin/monitor`, `/admin/energy` | Host reserve headroom and app-guard status, crash/OOM forensics samples and events, and power/UPS/surplus telemetry. |

@@ -41,7 +41,7 @@ const BUS_THROTTLE: Duration = Duration::from_millis(250);
 /// The live state the dashboard shows, in the same shapes as the REST endpoints.
 /// `live` is the pre-built live-view payload (see [`live_payload`]).
 pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
-    let (slots_n, idle, nodes_n, rates) = {
+    let (slots_n, idle, nodes_n, rates, model_details) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         (
             cfg.slots.len(),
@@ -51,6 +51,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
                 cfg.gateway.cloud_input_usd_per_1m,
                 cfg.gateway.cloud_output_usd_per_1m,
             ),
+            crate::model_display::model_display_map(&cfg),
         )
     };
     let usage = state
@@ -69,6 +70,8 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
     // Node topology (issue #33): the local host summary plus enriched worker
     // entries, in the same shape as GET /admin/nodes.
     let (host, nodes) = crate::node_view::build_nodes_payload(state);
+    let mut snap_slots = state.scheduler.snapshot_slots();
+    crate::model_display::attach_model_details(&mut snap_slots, &model_details);
     json!({
         "type": "snapshot",
         "health": {
@@ -80,7 +83,8 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
             "idle_timeout_s": idle,
             "nodes": nodes_n,
         },
-        "slots": {"slots": state.scheduler.snapshot_slots()},
+        "slots": {"slots": snap_slots, "model_details": &model_details},
+        "model_details": &model_details,
         "queue": state.scheduler.snapshot_queue(),
         "host": host,
         "nodes": nodes,
@@ -102,12 +106,19 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
 pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
     if allowed {
         let (upcoming, interrupted) = state.queue_store.snapshot_json();
+        let details = {
+            let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+            crate::model_display::model_display_map(&cfg)
+        };
+        let mut live_slots = state.live.snapshot();
+        crate::model_display::attach_model_details(&mut live_slots, &details);
         json!({
             "enabled": true,
             "max_lines": state.live.max_lines(),
-            "slots": state.live.snapshot(),
+            "slots": live_slots,
             "upcoming": upcoming,
             "interrupted": interrupted,
+            "model_details": details,
         })
     } else {
         json!({"enabled": false, "slots": [], "upcoming": [], "interrupted": []})

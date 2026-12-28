@@ -75,7 +75,7 @@ pub async fn list(
 
     let catalog = Catalog::load(state_dir);
     let mut local_rows = Vec::new();
-    for name in cfg.models.keys() {
+    for (name, spec) in &cfg.models {
         let r = resolve_for_config(
             &cfg,
             state_dir,
@@ -84,7 +84,12 @@ pub async fn list(
             posture_override,
             None,
         );
-        local_rows.push(summary_row(name, true, &r, cfg.gateway.task_fix_round_cap));
+        let detail = crate::model_display::model_detail_for_spec(name, spec);
+        let mut row = summary_row(name, true, &r, cfg.gateway.task_fix_round_cap);
+        if let (Some(obj), Some(d)) = (row.as_object_mut(), detail) {
+            obj.insert("model_detail".to_string(), json!(d));
+        }
+        local_rows.push(row);
     }
 
     let mut cloud_names: BTreeSet<String> = BTreeSet::new();

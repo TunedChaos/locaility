@@ -57,6 +57,11 @@ fn rendered_page() -> &'static str {
     })
 }
 
+/// GET / handler. Redirects visitors to the live dashboard.
+pub async fn redirect_root() -> axum::response::Redirect {
+    axum::response::Redirect::temporary("/dashboard")
+}
+
 /// GET /dashboard handler. Serves the self-contained HTML page.
 pub async fn handle() -> Response {
     Response::builder()
