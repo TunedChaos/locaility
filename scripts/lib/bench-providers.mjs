@@ -164,6 +164,8 @@ async function readSseStream(res, onEvent) {
   }
 }
 
+const responsesOnlyModels = new Set();
+
 async function callOpenAiCompat({
   isLocal,
   isOpenRouter = false,
@@ -176,6 +178,9 @@ async function callOpenAiCompat({
   profileHeader = '',
   taskKind = '',
 }) {
+  if (!isLocal && !isOpenRouter && responsesOnlyModels.has(model)) {
+    return callOpenAiResponses({ model, messages, maxTokens, effort });
+  }
   const url = isLocal
     ? gatewayUrl.replace(/\/$/, '') + '/v1/chat/completions'
     : isOpenRouter
@@ -234,6 +239,10 @@ async function callOpenAiCompat({
   }
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    if (!isLocal && !isOpenRouter && res.status === 404 && errText.includes('v1/responses')) {
+      responsesOnlyModels.add(model);
+      return callOpenAiResponses({ model, messages, maxTokens, effort });
+    }
     throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 400));
   }
 
@@ -314,6 +323,108 @@ function buildOpenRouterCandidates(model, messages, maxTokens, effort) {
     body: { model, messages, temperature: 0.0, max_tokens: maxTokens, stream: true, stream_options: { include_usage: true } },
   });
   return list;
+}
+
+export function buildOpenAiResponsesCandidates(model, messages, maxTokens, effort) {
+  const input = messages.map((m) => ({ role: m.role, content: m.content }));
+  const list = [];
+  if (effort && effort !== 'none') {
+    list.push({
+      eff: effort,
+      body: { model, input, max_output_tokens: maxTokens, reasoning: { effort }, stream: true },
+    });
+  }
+  list.push({
+    eff: 'default',
+    body: { model, input, max_output_tokens: maxTokens, stream: true },
+  });
+  return list;
+}
+
+async function callOpenAiResponses({ model, messages, maxTokens, effort }) {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) throw new Error('OPENAI_API_KEY is not set');
+  const url = 'https://api.openai.com/v1/responses';
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key };
+  const attempts = buildOpenAiResponsesCandidates(model, messages, maxTokens, effort);
+
+  let res;
+  let effectiveEffort = effort || 'default';
+  let tStart = performance.now();
+  for (let i = 0; i < attempts.length; i++) {
+    tStart = performance.now();
+    effectiveEffort = attempts[i].eff;
+    res = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(attempts[i].body) });
+    if (res.ok || res.status !== 400 || i === attempts.length - 1) break;
+    await res.text().catch(() => '');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 400));
+  }
+
+  let text = '';
+  let thinkChars = 0;
+  let firstAnyMs = null;
+  let firstVisibleMs = null;
+  let finishReason = 'stop';
+  let usage = null;
+
+  await readSseStream(res, (ev, raw) => {
+    let chunk;
+    try { chunk = JSON.parse(raw); } catch { return; }
+    const type = chunk.type || ev;
+    if (type === 'response.output_text.delta' && typeof chunk.delta === 'string' && chunk.delta) {
+      const now = performance.now() - tStart;
+      if (firstAnyMs === null) firstAnyMs = now;
+      if (firstVisibleMs === null) firstVisibleMs = now;
+      text += chunk.delta;
+    } else if (
+      (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') &&
+      typeof chunk.delta === 'string' &&
+      chunk.delta
+    ) {
+      if (firstAnyMs === null) firstAnyMs = performance.now() - tStart;
+      thinkChars += chunk.delta.length;
+    } else if ((type === 'response.completed' || type === 'response.incomplete') && chunk.response) {
+      if (chunk.response.usage) usage = chunk.response.usage;
+      if (chunk.response.status === 'incomplete') finishReason = 'length';
+      if (!text && Array.isArray(chunk.response.output)) {
+        for (const item of chunk.response.output) {
+          for (const c of item?.content || []) {
+            if (c?.type === 'output_text' && typeof c.text === 'string') text += c.text;
+          }
+        }
+      }
+    }
+  });
+
+  const wallMs = performance.now() - tStart;
+  const inputTokens = usage?.input_tokens ?? 0;
+  const cachedTokens = usage?.input_tokens_details?.cached_tokens ?? 0;
+  const billedOut = usage?.output_tokens ?? 0;
+  let thinkingTokens = usage?.output_tokens_details?.reasoning_tokens ?? 0;
+  let thinkingEstimated = false;
+  if (thinkingTokens === 0 && thinkChars > 0 && billedOut > 0) {
+    thinkingTokens = Math.round(billedOut * (thinkChars / (thinkChars + text.length)));
+    thinkingEstimated = true;
+  }
+  const visibleOut = Math.max(0, billedOut - thinkingTokens);
+  return finalizeMetrics({
+    text,
+    input_tokens: inputTokens,
+    cached_tokens: Math.max(0, cachedTokens),
+    visible_output_tokens: visibleOut,
+    thinking_tokens: thinkingTokens,
+    thinking_estimated: thinkingEstimated,
+    billed_output_tokens: billedOut,
+    ttft_ms: firstAnyMs ?? wallMs,
+    ttft_visible_ms: firstVisibleMs ?? wallMs,
+    wall_ms: wallMs,
+    predicted_tps: null,
+    finish_reason: finishReason,
+    effective_effort: effectiveEffort,
+  });
 }
 
 function buildOpenAiCandidates(model, messages, maxTokens, effort) {

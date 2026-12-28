@@ -180,7 +180,7 @@ function median(values) {
 function round4(n) { return Math.round(n * 10000) / 10000; }
 function round1(n) { return Math.round(n * 10) / 10; }
 
-function runSelfTest() {
+async function runSelfTest() {
   // 1. Merged Layer 0 + Layer 1 profile resolution & specificity
   const helium = resolveModelProfile('gemini-4-helium', 'balanced');
   assert.ok(helium, 'Expected gemini-4-helium profile from Layer 1 bundle');
@@ -289,12 +289,35 @@ function runSelfTest() {
       assert.ok(ox <= 1 || oy <= 1, `Labels ${i} and ${j} overlap (ox=${ox}, oy=${oy})`);
     }
   }
-  process.stdout.write('bench-cloud --self-test: ALL 6 TEST GROUPS PASSED\n');
+
+  // 7. OpenAI /v1/responses candidate & SSE event parser for Responses-only models (gpt-5.3-codex)
+  assert.equal(typeof providersMod.buildOpenAiResponsesCandidates, 'function', 'buildOpenAiResponsesCandidates missing');
+  const rc = providersMod.buildOpenAiResponsesCandidates('gpt-5.3-codex', [{ role: 'user', content: 'hi' }], 8192, 'medium');
+  assert.equal(rc[0].body.max_output_tokens, 8192);
+  assert.equal(rc[0].body.reasoning?.effort, 'medium');
+  assert.equal(rc[0].body.stream, true);
+
+  // 8. Error-path regression: non-200 on Gemini/Anthropic must surface HTTP status, not ReferenceError
+  const origFetch = globalThis.fetch;
+  const origGemKey = process.env.GEMINI_API_KEY;
+  try {
+    process.env.GEMINI_API_KEY = 'test-dummy';
+    globalThis.fetch = async () => ({ ok: false, status: 404, text: async () => 'model not found' });
+    await assert.rejects(
+      () => callProvider({ provider: 'gemini', model: 'gemini-nonexistent', messages: [{ role: 'user', content: 'x' }], maxTokens: 64, effort: 'low' }),
+      /HTTP 404: model not found/,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origGemKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = origGemKey;
+  }
+  process.stdout.write('bench-cloud --self-test: ALL 8 TEST GROUPS PASSED\n');
 }
 
 async function main() {
   if (process.argv.includes('--self-test')) {
-    runSelfTest();
+    await runSelfTest();
     return;
   }
   const cfg = parseArgs(process.argv.slice(2));
