@@ -5,36 +5,75 @@
 // Google Gemini, OpenAI, and Anthropic direct APIs.
 
 export const MODEL_RATES = {
-  'gemini-3.8-flash': { in: 0.825, out: 4.125 },
-  'gemini-3.7-flash': { in: 0.75, out: 3.75 },
-  'gemini-3.6-flash': { in: 0.75, out: 3.75 },
-  'gemini-3.1-pro-preview': { in: 2.0, out: 12.0 },
-  'gemini-4-hydrogen': { in: 1.5, out: 7.5 },
-  'gemini-4-helium': { in: 1.5, out: 7.5 },
-  'gemini-4-neon': { in: 3.0, out: 15.0 },
-  'gemini-4-carbon': { in: 4.0, out: 20.0 },
-  'gemini-4-argon': { in: 4.0, out: 20.0 },
-  'gpt-5.6-luna': { in: 0.2, out: 1.2 },
-  'gpt-5.6-terra': { in: 2.0, out: 12.0 },
-  'gpt-5.6-sol': { in: 5.5, out: 33.0 },
-  'gpt-5.4': { in: 2.5, out: 15.0 },
-  'gpt-5.3-codex': { in: 1.75, out: 14.0 },
-  'claude-haiku-5-5': { in: 0.1, out: 0.5 },
-  'claude-sonnet-5-6': { in: 2.0, out: 10.0 },
-  'claude-opus-5-6': { in: 4.0, out: 20.0 },
-  'deepseek/deepseek-v4.1-flash': { in: 0.05, out: 0.24 },
-  'deepseek/deepseek-v4.1-flash-1017': { in: 0.04, out: 0.30 },
-  'deepseek/deepseek-v4.1-flash-1214': { in: 0.02, out: 0.10 },
+  'gemini-3.1-flash-lite': { in: 0.25, out: 1.5, cached_in: 0.025 },
+  'gemini-3.5-flash-lite': { in: 0.3, out: 2.5, cached_in: 0.03 },
+  'gemini-3.6-flash': { in: 0.75, out: 3.75, cached_in: 0.075 },
+  'gemini-3.7-flash': { in: 0.75, out: 3.75, cached_in: 0.075 },
+  'gemini-3.8-flash': { in: 0.825, out: 4.125, cached_in: 0.0825 },
+  'gemini-3.1-pro-preview': { in: 2.0, out: 12.0, cached_in: 0.2 },
+  'gemini-4-helium': { in: 1.5, out: 7.5, cached_in: 0.075 },
+  'gemini-4-hydrogen': { in: 1.5, out: 7.5, cached_in: 0.075 },
+  'gemini-4-neon': { in: 3.0, out: 15.0, cached_in: 0.15 },
+  'gemini-4-carbon': { in: 4.0, out: 20.0, cached_in: 0.2 },
+  'gemini-4-argon': { in: 4.0, out: 20.0, cached_in: 0.2 },
+  'gpt-5.4-nano': { in: 0.2, out: 1.25, cached_in: 0.02 },
+  'gpt-5.6-luna': { in: 0.2, out: 1.2, cached_in: 0.02 },
+  'gpt-5.4-mini': { in: 0.75, out: 4.5, cached_in: 0.075 },
+  'gpt-5.3-codex': { in: 1.75, out: 14.0, cached_in: 0.175 },
+  'gpt-5.6-terra': { in: 2.0, out: 12.0, cached_in: 0.2 },
+  'gpt-5.4': { in: 2.5, out: 15.0, cached_in: 0.25 },
+  'gpt-5.5': { in: 5.0, out: 30.0, cached_in: 0.5 },
+  'gpt-5.6-sol': { in: 5.5, out: 33.0, cached_in: 0.55 },
+  'claude-haiku-5-5': { in: 0.1, out: 0.5, cached_in: 0.01 },
+  'claude-haiku-4-5-20251001': { in: 1.0, out: 5.0, cached_in: 0.1 },
+  'claude-sonnet-5-5': { in: 2.0, out: 10.0, cached_in: 0.1 },
+  'claude-sonnet-5-6': { in: 2.0, out: 10.0, cached_in: 0.1 },
+  'claude-sonnet-4-6': { in: 3.0, out: 15.0, cached_in: 0.3 },
+  'claude-opus-5-5': { in: 4.0, out: 20.0, cached_in: 0.2 },
+  'claude-opus-5-6': { in: 4.0, out: 20.0, cached_in: 0.2 },
+  'claude-opus-4-8': { in: 5.0, out: 25.0, cached_in: 0.5 },
+  'deepseek/deepseek-v4.1-flash-1214': { in: 0.02, out: 0.1, cached_in: 0.018 },
+  'deepseek/deepseek-v4-flash': { in: 0.09, out: 0.18, cached_in: 0.018 },
+  'deepseek/deepseek-v4.1-flash': { in: 0.05, out: 0.24, cached_in: 0.018 },
+  'deepseek/deepseek-v4.1-flash-1017': { in: 0.04, out: 0.3, cached_in: 0.0111 },
+  'deepseek/deepseek-r1-0528': { in: 0.5, out: 2.15, cached_in: 0.35 },
+  'deepseek/deepseek-v4-pro': { in: 0.85866, out: 1.5217, cached_in: 0.2 },
 };
 
-export function resolveRates(provider, model, overrideIn, overrideOut) {
+export function resolveRates(provider, model, overrideIn, overrideOut, profilePricing = null, profilePattern = '') {
   if (provider === 'local') {
     return { in: 0, out: 0, cached_in: 0 };
   }
-  const base = MODEL_RATES[model] ?? { in: 3.0, out: 15.0 };
+  const profRates = profilePricing && Number.isFinite(profilePricing.input_usd_per_1m) && Number.isFinite(profilePricing.output_usd_per_1m)
+    ? {
+        in: profilePricing.input_usd_per_1m,
+        out: profilePricing.output_usd_per_1m,
+        cached_in: Number.isFinite(profilePricing.cached_input_usd_per_1m)
+          ? profilePricing.cached_input_usd_per_1m
+          : profilePricing.input_usd_per_1m * 0.1,
+      }
+    : null;
+  const exactKnown = Object.prototype.hasOwnProperty.call(MODEL_RATES, model) ? MODEL_RATES[model] : null;
+  const patSpecificity = String(profilePattern || '').replace(/\*/g, '').length;
+  const shortLen = String(model || '').split('/').pop().length;
+  // Prefer profilePricing when pattern specifically targets this variant (or model isn't in MODEL_RATES);
+  // never let a shorter catch-all glob clobber an exact MODEL_RATES entry.
+  const base = (profRates && (!exactKnown || !profilePattern || patSpecificity >= shortLen))
+    ? profRates
+    : (exactKnown ?? profRates ?? { in: 3.0, out: 15.0 });
   const inRate = Number.isFinite(overrideIn) ? overrideIn : base.in;
   const outRate = Number.isFinite(overrideOut) ? overrideOut : base.out;
-  return { in: inRate, out: outRate, cached_in: inRate * 0.1 };
+  const cachedIn = Number.isFinite(overrideIn) ? inRate * 0.1 : (base.cached_in ?? inRate * 0.1);
+  return { in: inRate, out: outRate, cached_in: cachedIn };
+}
+
+export function stepDownMaxTokens(requestedMaxTokens) {
+  const req = Math.max(256, Math.floor(Number(requestedMaxTokens) || 4096));
+  const out = [req];
+  for (const cap of [8192, 4096]) {
+    if (cap < req) out.push(cap);
+  }
+  return out;
 }
 
 export function computeCostUsd(usage, rates) {
@@ -132,6 +171,8 @@ async function readSseStream(res, onEvent) {
   }
 }
 
+const responsesOnlyModels = new Set();
+
 async function callOpenAiCompat({
   isLocal,
   isOpenRouter = false,
@@ -141,7 +182,12 @@ async function callOpenAiCompat({
   maxTokens,
   effort,
   taskId,
+  profileHeader = '',
+  taskKind = '',
 }) {
+  if (!isLocal && !isOpenRouter && responsesOnlyModels.has(model)) {
+    return callOpenAiResponses({ model, messages, maxTokens, effort });
+  }
   const url = isLocal
     ? gatewayUrl.replace(/\/$/, '') + '/v1/chat/completions'
     : isOpenRouter
@@ -151,6 +197,8 @@ async function callOpenAiCompat({
   if (isLocal) {
     headers['X-LOCAILITY-Agent'] = 'bench-cloud';
     headers['X-LOCAILITY-Task'] = 'bench-' + taskId;
+    headers['X-LOCAILITY-Profile'] = profileHeader || 'off';
+    if (taskKind) headers['X-LOCAILITY-Task-Kind'] = taskKind;
   } else if (isOpenRouter) {
     const key = process.env.OPENROUTER_API_KEY;
     if (!key) throw new Error('OPENROUTER_API_KEY is not set');
@@ -163,24 +211,45 @@ async function callOpenAiCompat({
     headers.Authorization = 'Bearer ' + key;
   }
 
-  const attempts = isLocal
-    ? [{ body: { model, messages, temperature: 0.0, max_tokens: maxTokens, stream: true, stream_options: { include_usage: true } }, eff: 'local' }]
-    : isOpenRouter
-      ? buildOpenRouterCandidates(model, messages, maxTokens, effort)
-      : buildOpenAiCandidates(model, messages, maxTokens, effort);
-
+  const tokenSteps = isOpenRouter ? stepDownMaxTokens(maxTokens) : [maxTokens];
   let res;
   let effectiveEffort = effort || 'default';
   let tStart = performance.now();
-  for (let i = 0; i < attempts.length; i++) {
-    tStart = performance.now();
-    effectiveEffort = attempts[i].eff;
-    res = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(attempts[i].body) });
-    if (res.ok || res.status !== 400 || i === attempts.length - 1) break;
-    await res.text().catch(() => '');
+  for (let s = 0; s < tokenSteps.length; s++) {
+    const curMaxTokens = tokenSteps[s];
+    const localBody = {
+      model,
+      messages,
+      max_tokens: curMaxTokens,
+      stream: true,
+      stream_options: { include_usage: true },
+    };
+    if (!profileHeader || profileHeader === 'off') localBody.temperature = 0.0;
+    const attempts = isLocal
+      ? [{ body: localBody, eff: 'local' }]
+      : isOpenRouter
+        ? buildOpenRouterCandidates(model, messages, curMaxTokens, effort)
+        : buildOpenAiCandidates(model, messages, curMaxTokens, effort);
+
+    for (let i = 0; i < attempts.length; i++) {
+      tStart = performance.now();
+      effectiveEffort = attempts[i].eff;
+      res = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(attempts[i].body) });
+      if (res.ok || res.status !== 400 || i === attempts.length - 1) break;
+      await res.text().catch(() => '');
+    }
+    if (isOpenRouter && res && res.status === 402 && s < tokenSteps.length - 1) {
+      await res.text().catch(() => '');
+      continue;
+    }
+    break;
   }
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    if (!isLocal && !isOpenRouter && res.status === 404 && errText.includes('v1/responses')) {
+      responsesOnlyModels.add(model);
+      return callOpenAiResponses({ model, messages, maxTokens, effort });
+    }
     throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 400));
   }
 
@@ -261,6 +330,108 @@ function buildOpenRouterCandidates(model, messages, maxTokens, effort) {
     body: { model, messages, temperature: 0.0, max_tokens: maxTokens, stream: true, stream_options: { include_usage: true } },
   });
   return list;
+}
+
+export function buildOpenAiResponsesCandidates(model, messages, maxTokens, effort) {
+  const input = messages.map((m) => ({ role: m.role, content: m.content }));
+  const list = [];
+  if (effort && effort !== 'none') {
+    list.push({
+      eff: effort,
+      body: { model, input, max_output_tokens: maxTokens, reasoning: { effort }, stream: true },
+    });
+  }
+  list.push({
+    eff: 'default',
+    body: { model, input, max_output_tokens: maxTokens, stream: true },
+  });
+  return list;
+}
+
+async function callOpenAiResponses({ model, messages, maxTokens, effort }) {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) throw new Error('OPENAI_API_KEY is not set');
+  const url = 'https://api.openai.com/v1/responses';
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key };
+  const attempts = buildOpenAiResponsesCandidates(model, messages, maxTokens, effort);
+
+  let res;
+  let effectiveEffort = effort || 'default';
+  let tStart = performance.now();
+  for (let i = 0; i < attempts.length; i++) {
+    tStart = performance.now();
+    effectiveEffort = attempts[i].eff;
+    res = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(attempts[i].body) });
+    if (res.ok || res.status !== 400 || i === attempts.length - 1) break;
+    await res.text().catch(() => '');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 400));
+  }
+
+  let text = '';
+  let thinkChars = 0;
+  let firstAnyMs = null;
+  let firstVisibleMs = null;
+  let finishReason = 'stop';
+  let usage = null;
+
+  await readSseStream(res, (ev, raw) => {
+    let chunk;
+    try { chunk = JSON.parse(raw); } catch { return; }
+    const type = chunk.type || ev;
+    if (type === 'response.output_text.delta' && typeof chunk.delta === 'string' && chunk.delta) {
+      const now = performance.now() - tStart;
+      if (firstAnyMs === null) firstAnyMs = now;
+      if (firstVisibleMs === null) firstVisibleMs = now;
+      text += chunk.delta;
+    } else if (
+      (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') &&
+      typeof chunk.delta === 'string' &&
+      chunk.delta
+    ) {
+      if (firstAnyMs === null) firstAnyMs = performance.now() - tStart;
+      thinkChars += chunk.delta.length;
+    } else if ((type === 'response.completed' || type === 'response.incomplete') && chunk.response) {
+      if (chunk.response.usage) usage = chunk.response.usage;
+      if (chunk.response.status === 'incomplete') finishReason = 'length';
+      if (!text && Array.isArray(chunk.response.output)) {
+        for (const item of chunk.response.output) {
+          for (const c of item?.content || []) {
+            if (c?.type === 'output_text' && typeof c.text === 'string') text += c.text;
+          }
+        }
+      }
+    }
+  });
+
+  const wallMs = performance.now() - tStart;
+  const inputTokens = usage?.input_tokens ?? 0;
+  const cachedTokens = usage?.input_tokens_details?.cached_tokens ?? 0;
+  const billedOut = usage?.output_tokens ?? 0;
+  let thinkingTokens = usage?.output_tokens_details?.reasoning_tokens ?? 0;
+  let thinkingEstimated = false;
+  if (thinkingTokens === 0 && thinkChars > 0 && billedOut > 0) {
+    thinkingTokens = Math.round(billedOut * (thinkChars / (thinkChars + text.length)));
+    thinkingEstimated = true;
+  }
+  const visibleOut = Math.max(0, billedOut - thinkingTokens);
+  return finalizeMetrics({
+    text,
+    input_tokens: inputTokens,
+    cached_tokens: Math.max(0, cachedTokens),
+    visible_output_tokens: visibleOut,
+    thinking_tokens: thinkingTokens,
+    thinking_estimated: thinkingEstimated,
+    billed_output_tokens: billedOut,
+    ttft_ms: firstAnyMs ?? wallMs,
+    ttft_visible_ms: firstVisibleMs ?? wallMs,
+    wall_ms: wallMs,
+    predicted_tps: null,
+    finish_reason: finishReason,
+    effective_effort: effectiveEffort,
+  });
 }
 
 function buildOpenAiCandidates(model, messages, maxTokens, effort) {

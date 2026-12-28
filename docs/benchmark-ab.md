@@ -114,7 +114,9 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 
 ### Notes on Retry Churn Under Tighter Token Budgets or Smaller Models
 
-For the `v0.10.10` **20-task Local vs. Direct Cloud vs. LocAIlity Hybrid comparison** (12 routine + 8 Tier 2 Hard tasks across 5 local models, 12 complete direct-API runs on Google Gemini, OpenAI, and Anthropic, and a live `qwen4` + `claude-sonnet-5-6` Hybrid arm with 4 generated comparison charts), see [`docs/benchmarks/cloud-comparison-v0.10.md`](benchmarks/cloud-comparison-v0.10.md) and the sanitized dataset [`docs/benchmarks/cloud-comparison-v0.10.json`](benchmarks/cloud-comparison-v0.10.json).
+For the `v0.11.3` **38-run profile-tuned multi-variant Local vs. Cloud vs. LocAIlity Hybrid comparison and model buyer's guide** (`--use-profile --posture balanced` across 5 local models, 30 cloud variants on Google Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek, and 3 live Hybrid escalation arms starting at `20/20` for `$0.0019`), see [`docs/benchmarks/cloud-comparison-v0.11.md`](benchmarks/cloud-comparison-v0.11.md) and [`docs/benchmarks/cloud-comparison-v0.11.json`](benchmarks/cloud-comparison-v0.11.json).
+
+For the earlier `v0.10.10` / `v0.11.0` **20-task `4K` unprofiled baseline comparison**, see [`docs/benchmarks/cloud-comparison-v0.10.md`](benchmarks/cloud-comparison-v0.10.md) and the sanitized dataset [`docs/benchmarks/cloud-comparison-v0.10.json`](benchmarks/cloud-comparison-v0.10.json).
 
 For the `v0.10.8` 5-model local sweep combining `locaility bench speed` (`raw` and `served` throughput) with full 12-task `scripts/bench-ab.sh` runs across `qwen4`, `swift-qwen4`, `qwen3-coder`, `qwen`, and `qwen3-0.6b`, see [`docs/benchmarks/results-v0.10.md`](benchmarks/results-v0.10.md) (and the scrubbed throughput export [`docs/benchmarks/speed-v0.10.8.json`](benchmarks/speed-v0.10.8.json)).
 

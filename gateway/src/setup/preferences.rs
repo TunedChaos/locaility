@@ -139,6 +139,16 @@ pub const PREF_KEYS: &[PrefKey] = &[
     },
 ];
 
+/// Non-prompted advanced security preferences accepted by `locaility configure --set`.
+pub const OPTIONAL_PREF_KEYS: &[PrefKey] = &[PrefKey {
+    id: "require_attestation",
+    label: "Require SLSA provenance attestation",
+    description: "Require GitHub OIDC SLSA v1 build-provenance attestation verification via gh attestation verify on remote profile and binary downloads.",
+    kind: "enum",
+    choices: &["off", "on", "true", "false"],
+    default: "off",
+}];
+
 pub const GROKBOT_QUESTION: &str = "How should LocAIlity apply to your Grok Bots?";
 pub const GROKBOT_OPTIONS: &[(&str, &str)] = &[
     ("all", "Have all Grok Bots utilize LocAIlity from now on"),
@@ -159,7 +169,10 @@ pub const PROJECT_OPTIONS: &[(&str, &str)] = &[
 ];
 
 pub fn find_key(id: &str) -> Option<&'static PrefKey> {
-    PREF_KEYS.iter().find(|k| k.id == id)
+    PREF_KEYS
+        .iter()
+        .chain(OPTIONAL_PREF_KEYS.iter())
+        .find(|k| k.id == id)
 }
 
 fn is_grokbot(platform: Option<&str>) -> bool {

@@ -490,24 +490,30 @@ pub fn run_self_update(
         &actual[..16]
     );
 
+    let custom_source = archive_dir.is_some()
+        || std::env::var("LOCAILITY_RELEASE_BASE_URL")
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty())
+        || repo != DEFAULT_REPO;
+    let require_attest = crate::profiles::attestation::is_attestation_required(state_dir, false);
+    if crate::profiles::attestation::verify_github_release_artifact(
+        &archive_path,
+        DEFAULT_REPO,
+        ".github/workflows/release.yml",
+        custom_source,
+        require_attest,
+    )?
+    .is_verified()
+    {
+        println!("  verified SLSA build provenance ({DEFAULT_REPO})");
+    }
+
     let extracted = extract_gateway_binary(&archive_path, ext, &work.path.join("extract"))?;
     let bytes =
         fs::read(&extracted).map_err(|e| format!("cannot read {}: {e}", extracted.display()))?;
     install_binary_atomic(&dest, &bytes)?;
     println!("  installed {}", dest.display());
     link_multicall_rust(&opts.bin_dir, &dest, false);
-
-    // Remind the operator if a local gateway process is currently running.
-    let cfg_path = state_dir.join("config.json");
-    if cfg_path.is_file() {
-        if let Ok(cfg) = crate::config::Config::load(&cfg_path) {
-            if crate::doctor::gateway_health_check(&cfg).status == "ok" {
-                println!(
-                    "  note: local gateway is running; restart it when idle to activate v{version}"
-                );
-            }
-        }
-    }
 
     Ok(SelfUpdateOutcome { version, dest })
 }
@@ -588,6 +594,7 @@ pub fn handle_self_update_cmd(
         };
     }
     let _ = crate::version::record_installed(state_dir, &outcome.version);
+    crate::service::restart_after_update_if_idle(state_dir, &outcome.version, false);
     println!(
         "\n== Version: {} (binary updated; run `locaility install` to configure slots and rules)",
         outcome.version

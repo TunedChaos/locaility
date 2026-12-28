@@ -87,9 +87,14 @@ Layer 1) from [`TunedChaos/locaility-profiles`](https://github.com/TunedChaos/lo
   commands (`locaility install`, `locaility update`, `llm-find get --download`, or
   `locaility profile sync`), subject to a 24-hour TTL. Disable it anytime with `--offline` or
   `locaility configure --set profile_sync=off`.
-- **Fail-closed integrity and anti-poisoning validation:** Bundles are downloaded over HTTPS
-  TLS 1.2+ (plaintext HTTP is rejected for non-loopback URLs), verified against `SHA256SUMS`, and
-  validated per entry both before caching and again on read. Remote bundles cannot set `extra_body`,
+- **Fail-closed integrity, SLSA provenance, and anti-poisoning validation:** Bundles are bounded to
+  `<= 2 MiB` and `<= 4,096` patterns, downloaded over HTTPS TLS 1.2+ (plaintext HTTP is rejected for
+  non-loopback URLs), verified against `SHA256SUMS`, verified against GitHub OIDC SLSA v1
+  build-provenance attestations (`gh attestation verify --repo TunedChaos/locaility-profiles
+  --signer-workflow TunedChaos/locaility-profiles/.github/workflows/publish-bundle.yml
+  --source-ref refs/heads/main --deny-self-hosted-runners`) whenever `gh` is authenticated (enforce
+  strictly with `locaility profile sync --require-attestation` or `preferences.require_attestation=true`),
+  and validated per entry both before caching and again on read. Remote bundles cannot set `extra_body`,
   raw free-form `notes`, `policy: "enforce"`, out-of-range parameters, overly broad or bare-brand
   glob patterns, URLs, shell metacharacters, PII/private IPs, or prompt-injection markers. Any
   violation rejects the bundle and preserves the previous verified cache.
@@ -118,7 +123,7 @@ LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
 | Track | Covers | License |
 |---|---|---|
 | Code | `gateway/` (except `gateway/README.md`), `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/TunedChaos/locaility/blob/main/LICENSE) |
-| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
+| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `SECURITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
 
 GitHub Wiki pages live in [docs/wiki](https://github.com/TunedChaos/locaility/tree/main/docs/wiki)
 under Apache-2.0 and auto-sync to the Wiki on pushes to `main`. Edit them there, not in the Wiki UI.

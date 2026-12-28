@@ -658,6 +658,13 @@ pub(crate) fn cmd_install_with_info(
         let _ = version::record_installed(state_dir, &version::kit_version(state_dir));
         crate::profiles::sync::sync_on_install_best_effort(state_dir, offline);
     }
+    if is_update && !no_link {
+        crate::service::restart_after_update_if_idle(
+            state_dir,
+            &version::kit_version(state_dir),
+            dry_run,
+        );
+    }
 
     if !no_rules {
         if let Ok(all_plats) = load_platforms(state_dir) {

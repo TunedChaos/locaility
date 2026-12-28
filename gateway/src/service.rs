@@ -1,11 +1,13 @@
 // gateway/src/service.rs
-//! `locaility service install|remove|status`: run the gateway as a background
+//! `locaility service install|remove|restart|status`: run the gateway as a background
 //! service (systemd user units on Linux, launchd agents on macOS). User-scoped:
 //! no sudo, no system paths.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -15,8 +17,9 @@ const UNIT_NAME: &str = "locaility-gateway.service";
 const LAUNCHD_LABEL: &str = "com.locaility.gateway";
 
 const USAGE: &str = "usage: locaility service install [--dry-run] [--bin PATH]
-       | remove [--dry-run] | status
-install enables and starts the user unit; remove reverses it.";
+       | remove [--dry-run] | restart | status
+install enables and starts the user unit; remove reverses it;
+restart restarts the installed user unit.";
 
 /// Pure: render the systemd user unit that runs the gateway.
 pub(crate) fn render_systemd_unit(bin: &str, state_dir: &str) -> String {
@@ -154,6 +157,7 @@ pub fn cmd_service(argv: &[String], state_dir: &Path) -> i32 {
         }
         "install" => cmd_install(argv, state_dir, os),
         "remove" => cmd_remove(argv, os),
+        "restart" => cmd_restart(os),
         "status" => cmd_status(os),
         other => {
             eprintln!("locaility service: unknown command '{other}'\n{USAGE}");
@@ -299,6 +303,192 @@ fn cmd_status(os: &str) -> i32 {
     code
 }
 
+fn cmd_restart(os: &str) -> i32 {
+    let Some(path) = service_file_path(os) else {
+        eprintln!("locaility service: no service manager for OS '{os}'");
+        return 1;
+    };
+    if !path.is_file() {
+        eprintln!("locaility service: not installed ({})", path.display());
+        return 3;
+    }
+    let (code, out, label) = match os {
+        "linux" => {
+            let (c, o) = run_cmd("systemctl", &["--user", "restart", UNIT_NAME]);
+            (c, o, UNIT_NAME)
+        }
+        "macos" => match user_uid() {
+            Some(uid) => {
+                let (c, o) = run_cmd(
+                    "launchctl",
+                    &["kickstart", "-k", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
+                );
+                (c, o, LAUNCHD_LABEL)
+            }
+            None => (
+                -1,
+                "cannot determine uid (id -u failed)".to_string(),
+                LAUNCHD_LABEL,
+            ),
+        },
+        _ => return 1,
+    };
+    if code != 0 {
+        eprintln!("locaility service: restart failed:\n{out}");
+        return 1;
+    }
+    println!("restarted {label}");
+    0
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RestartDecision {
+    UpToDate,
+    DryRun,
+    BusyDeferred { running: u64, queued: u64 },
+    Idle,
+}
+
+pub(crate) fn health_version(health: &Value) -> Option<&str> {
+    health.get("version").and_then(Value::as_str)
+}
+
+pub(crate) fn classify_restart(
+    health: &Value,
+    target_version: &str,
+    dry_run: bool,
+) -> RestartDecision {
+    if health_version(health) == Some(target_version) {
+        return RestartDecision::UpToDate;
+    }
+    if dry_run {
+        return RestartDecision::DryRun;
+    }
+    let running = health.get("running").and_then(Value::as_u64).unwrap_or(0);
+    let queued = health.get("queued").and_then(Value::as_u64).unwrap_or(0);
+    if running > 0 || queued > 0 {
+        return RestartDecision::BusyDeferred { running, queued };
+    }
+    RestartDecision::Idle
+}
+
+fn probe_health(cfg: &crate::config::Config) -> Option<Value> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return None;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let url = format!("{}/health", crate::cli_use::gateway_url(cfg));
+    match rt.block_on(crate::http_client::get_json(&url, &[], 2.0)) {
+        Ok((200..=299, v)) if v.get("status").and_then(Value::as_str) == Some("ok") => Some(v),
+        _ => None,
+    }
+}
+
+fn wait_health_version(cfg: &crate::config::Config, timeout_secs: u64) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    while Instant::now() < deadline {
+        if let Some(v) = probe_health(cfg) {
+            if let Some(ver) = health_version(&v) {
+                return Some(ver.to_string());
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    None
+}
+
+fn service_active(os: &str) -> bool {
+    match os {
+        "linux" => run_cmd("systemctl", &["--user", "is-active", "--quiet", UNIT_NAME]).0 == 0,
+        "macos" => user_uid().is_some_and(|uid| {
+            run_cmd(
+                "launchctl",
+                &["print", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
+            )
+            .0 == 0
+        }),
+        _ => false,
+    }
+}
+
+fn restart_service_unit(os: &str) -> bool {
+    match os {
+        "linux" => run_cmd("systemctl", &["--user", "restart", UNIT_NAME]).0 == 0,
+        "macos" => user_uid().is_some_and(|uid| {
+            run_cmd(
+                "launchctl",
+                &["kickstart", "-k", &format!("gui/{uid}/{LAUNCHD_LABEL}")],
+            )
+            .0 == 0
+        }),
+        _ => false,
+    }
+}
+
+/// Restart a running local gateway after `locaility update` when the gateway is
+/// running an older version and has zero active or queued requests.
+pub fn restart_after_update_if_idle(state_dir: &Path, target_version: &str, dry_run: bool) {
+    let cfg_path = state_dir.join("config.json");
+    let Ok(cfg) = crate::cli_use::gw::load_view_config(&cfg_path, true) else {
+        return;
+    };
+    let Some(health) = probe_health(&cfg) else {
+        return;
+    };
+    let old = health_version(&health).unwrap_or("unknown").to_string();
+    match classify_restart(&health, target_version, dry_run) {
+        RestartDecision::UpToDate => {
+            println!("== Gateway: running v{target_version} (up to date)");
+        }
+        RestartDecision::DryRun => {
+            println!(
+                "== Gateway: running v{old}; dry run (would restart when idle to activate v{target_version})"
+            );
+        }
+        RestartDecision::BusyDeferred { running, queued } => {
+            println!(
+                "== Gateway: running v{old} ({running} active, {queued} queued); deferred restart so in-flight work finishes (run 'locaility service restart' when idle)"
+            );
+        }
+        RestartDecision::Idle => {
+            let os = std::env::consts::OS;
+            if let Some(path) = service_file_path(os) {
+                if path.is_file() && service_active(os) && restart_service_unit(os) {
+                    let new_ver =
+                        wait_health_version(&cfg, 10).unwrap_or_else(|| target_version.to_string());
+                    println!("== Gateway: restarted service (v{old} -> v{new_ver})");
+                    return;
+                }
+            }
+            if state_dir.join("gateway.json").is_file() {
+                crate::cli_use::gw::stop_gateway_daemon(state_dir);
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    match rt.block_on(crate::cli_use::start_gateway_daemon(
+                        &cfg, &cfg_path, state_dir,
+                    )) {
+                        Ok(_) => {
+                            let new_ver = wait_health_version(&cfg, 10)
+                                .unwrap_or_else(|| target_version.to_string());
+                            println!("== Gateway: restarted daemon (v{old} -> v{new_ver})");
+                        }
+                        Err(e) => eprintln!("locaility service: gateway restart failed: {e}"),
+                    }
+                }
+                return;
+            }
+            println!(
+                "== Gateway: running v{old} externally; restart process to activate v{target_version}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,5 +549,64 @@ mod tests {
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|&s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn classify_restart_covers_up_to_date_dry_run_busy_and_idle() {
+        use serde_json::json;
+
+        let same = json!({"status": "ok", "version": "0.11.3", "running": 0, "queued": 0});
+        assert_eq!(
+            classify_restart(&same, "0.11.3", false),
+            RestartDecision::UpToDate
+        );
+        assert_eq!(
+            classify_restart(&same, "0.11.3", true),
+            RestartDecision::UpToDate
+        );
+
+        let old_idle = json!({"status": "ok", "version": "0.10.10", "running": 0, "queued": 0});
+        assert_eq!(
+            classify_restart(&old_idle, "0.11.3", true),
+            RestartDecision::DryRun
+        );
+        assert_eq!(
+            classify_restart(&old_idle, "0.11.3", false),
+            RestartDecision::Idle
+        );
+
+        let busy_run = json!({"status": "ok", "version": "0.10.10", "running": 1, "queued": 0});
+        assert_eq!(
+            classify_restart(&busy_run, "0.11.3", false),
+            RestartDecision::BusyDeferred {
+                running: 1,
+                queued: 0
+            }
+        );
+
+        let busy_q = json!({"status": "ok", "version": "0.10.10", "running": 0, "queued": 2});
+        assert_eq!(
+            classify_restart(&busy_q, "0.11.3", false),
+            RestartDecision::BusyDeferred {
+                running: 0,
+                queued: 2
+            }
+        );
+    }
+
+    #[test]
+    fn restart_subcommand_returns_3_when_unit_not_installed() {
+        let _lock = crate::kit::test_env::lock_env();
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-service-restart-test");
+        {
+            let _home = crate::kit::test_env::EnvGuard::set("HOME", &dir);
+            let _profile = crate::kit::test_env::EnvGuard::set("USERPROFILE", &dir);
+            let state = Path::new("/nonexistent-state");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            assert_eq!(cmd_service(&args(&["restart"]), state), 3);
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            assert_eq!(cmd_service(&args(&["restart"]), state), 1);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

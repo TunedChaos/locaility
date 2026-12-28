@@ -132,7 +132,21 @@ const INJECTION_MARKERS: &[&str] = &[
 
 const SHELL_MARKERS: &[&str] = &["$(", "`", "|", ";", "&&"];
 const PATH_MARKERS: &[&str] = &["/home/", "/users/", ":\\users\\"];
-const TOKEN_PREFIXES: &[&str] = &["sk-", "ghp_", "gho_", "aiza", "hf_", "akia"];
+const TOKEN_PREFIXES: &[&str] = &[
+    "sk-",
+    "ghp_",
+    "gho_",
+    "github_pat_",
+    "aiza",
+    "hf_",
+    "akia",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxr-",
+    "xoxs-",
+    "glpat-",
+];
 
 fn has_control_or_spoof(ch: char) -> bool {
     if ch < '\u{20}' || ch == '\u{7f}' {

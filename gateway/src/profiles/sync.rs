@@ -27,6 +27,7 @@ use crate::config::is_loopback_host;
 use crate::kit;
 use crate::node_staging;
 
+use super::attestation;
 use super::sanitize::validate_remote_entry;
 use super::ModelProfileSpec;
 
@@ -34,6 +35,10 @@ pub const DEFAULT_PROFILES_REPO: &str = "TunedChaos/locaility-profiles";
 pub const CACHE_FILE: &str = "model_profiles.cache.json";
 pub const SYNC_META_FILE: &str = "model_profiles.sync.json";
 pub const DEFAULT_TTL_SECS: u64 = 24 * 3600;
+pub const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_SUMS_BYTES: u64 = 64 * 1024;
+pub const MAX_PROFILE_PATTERNS: usize = 4096;
+pub const SIGNER_WORKFLOW_REL: &str = ".github/workflows/publish-bundle.yml";
 const BUNDLE_ASSET: &str = "profiles-v1.json";
 const SUMS_ASSET: &str = "SHA256SUMS";
 
@@ -47,6 +52,8 @@ pub struct SyncMeta {
     pub source: String,
     pub family_count: usize,
     pub pattern_count: usize,
+    #[serde(default)]
+    pub attestation_verified: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,6 +63,8 @@ pub struct SyncOutcome {
     pub bundle_version: Option<String>,
     pub family_count: usize,
     pub pattern_count: usize,
+    pub attestation_verified: bool,
+    pub attestation_skipped_reason: Option<String>,
     pub cache_path: PathBuf,
 }
 
@@ -152,11 +161,11 @@ pub(crate) fn validate_base_url(raw: &str) -> Result<String, String> {
     ))
 }
 
-fn resolve_base_url() -> Result<(String, String), String> {
+fn resolve_base_url() -> Result<(String, String, bool), String> {
     if let Ok(custom) = std::env::var("LOCAILITY_PROFILES_BASE_URL") {
         if !custom.trim().is_empty() {
             let url = validate_base_url(&custom)?;
-            return Ok((url.clone(), url));
+            return Ok((url.clone(), url, true));
         }
     }
     let repo_raw = std::env::var("LOCAILITY_PROFILES_REPO")
@@ -164,15 +173,30 @@ fn resolve_base_url() -> Result<(String, String), String> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_PROFILES_REPO.to_string());
     let repo = validate_repo_slug(&repo_raw)?;
+    let custom_repo = repo != DEFAULT_PROFILES_REPO;
     let url = format!("https://github.com/{repo}/releases/latest/download");
-    Ok((url, repo))
+    Ok((url, repo, custom_repo))
 }
 
-fn curl_fetch(url: &str, dest: &Path) -> Result<(), String> {
+fn ensure_size_limit(path: &Path, max_bytes: u64, label: &str) -> Result<(), String> {
+    let len = fs::metadata(path)
+        .map_err(|e| format!("cannot inspect {label}: {e}"))?
+        .len();
+    if len > max_bytes {
+        return Err(format!(
+            "{label} size ({len} bytes) exceeds {max_bytes}-byte security limit"
+        ));
+    }
+    Ok(())
+}
+
+fn curl_fetch(url: &str, dest: &Path, max_bytes: u64) -> Result<(), String> {
     let mut cmd = Command::new("curl");
     cmd.arg("-fsSL")
         .arg("--max-time")
         .arg("30")
+        .arg("--max-filesize")
+        .arg(max_bytes.to_string())
         .arg("-A")
         .arg(format!("locaility/{}", kit::VERSION));
     if url.starts_with("https://") {
@@ -197,23 +221,39 @@ pub fn read_sync_meta(state_dir: &Path) -> Option<SyncMeta> {
 /// Sync `profiles-v1.json` + `SHA256SUMS` into `<state_dir>/model_profiles.cache.json`
 /// when enabled, online, and either `force == true` or the 24h TTL has elapsed.
 pub fn sync_if_due(state_dir: &Path, force: bool, offline: bool) -> Result<SyncOutcome, String> {
-    sync_if_due_with_base(state_dir, force, offline, None)
+    let req = attestation::is_attestation_required(state_dir, false);
+    sync_if_due_with_base_opts(state_dir, force, offline, None, req)
 }
 
+#[cfg(test)]
 pub(crate) fn sync_if_due_with_base(
     state_dir: &Path,
     force: bool,
     offline: bool,
     base_override: Option<&str>,
 ) -> Result<SyncOutcome, String> {
+    let req = attestation::is_attestation_required(state_dir, false);
+    sync_if_due_with_base_opts(state_dir, force, offline, base_override, req)
+}
+
+pub(crate) fn sync_if_due_with_base_opts(
+    state_dir: &Path,
+    force: bool,
+    offline: bool,
+    base_override: Option<&str>,
+    require_attestation: bool,
+) -> Result<SyncOutcome, String> {
     let cache_path = state_dir.join(CACHE_FILE);
+    let prev_meta = read_sync_meta(state_dir);
     if offline {
         return Ok(SyncOutcome {
             synced: false,
             skipped_reason: Some("offline".to_string()),
-            bundle_version: read_sync_meta(state_dir).map(|m| m.bundle_version),
+            bundle_version: prev_meta.as_ref().map(|m| m.bundle_version.clone()),
             family_count: 0,
             pattern_count: 0,
+            attestation_verified: prev_meta.as_ref().is_some_and(|m| m.attestation_verified),
+            attestation_skipped_reason: None,
             cache_path,
         });
     }
@@ -221,31 +261,37 @@ pub(crate) fn sync_if_due_with_base(
         return Ok(SyncOutcome {
             synced: false,
             skipped_reason: Some("disabled via preferences.profile_sync=off".to_string()),
-            bundle_version: read_sync_meta(state_dir).map(|m| m.bundle_version),
+            bundle_version: prev_meta.as_ref().map(|m| m.bundle_version.clone()),
             family_count: 0,
             pattern_count: 0,
+            attestation_verified: prev_meta.as_ref().is_some_and(|m| m.attestation_verified),
+            attestation_skipped_reason: None,
             cache_path,
         });
     }
     if !force && cache_path.is_file() {
-        if let Some(meta) = read_sync_meta(state_dir) {
-            if now_epoch().saturating_sub(meta.synced_at_epoch) < DEFAULT_TTL_SECS {
+        if let Some(meta) = prev_meta {
+            if now_epoch().saturating_sub(meta.synced_at_epoch) < DEFAULT_TTL_SECS
+                && (!require_attestation || meta.attestation_verified)
+            {
                 return Ok(SyncOutcome {
                     synced: false,
                     skipped_reason: Some("cache fresh (< 24h TTL)".to_string()),
                     bundle_version: Some(meta.bundle_version),
                     family_count: meta.family_count,
                     pattern_count: meta.pattern_count,
+                    attestation_verified: meta.attestation_verified,
+                    attestation_skipped_reason: None,
                     cache_path,
                 });
             }
         }
     }
 
-    let (base_url, source) = match base_override {
+    let (base_url, source, custom_source) = match base_override {
         Some(raw) => {
             let url = validate_base_url(raw)?;
-            (url.clone(), url)
+            (url.clone(), url, true)
         }
         None => resolve_base_url()?,
     };
@@ -253,8 +299,18 @@ pub(crate) fn sync_if_due_with_base(
     let bundle_tmp = tmp.path.join(BUNDLE_ASSET);
     let sums_tmp = tmp.path.join(SUMS_ASSET);
 
-    curl_fetch(&format!("{base_url}/{BUNDLE_ASSET}"), &bundle_tmp)?;
-    curl_fetch(&format!("{base_url}/{SUMS_ASSET}"), &sums_tmp)?;
+    curl_fetch(
+        &format!("{base_url}/{BUNDLE_ASSET}"),
+        &bundle_tmp,
+        MAX_BUNDLE_BYTES,
+    )?;
+    curl_fetch(
+        &format!("{base_url}/{SUMS_ASSET}"),
+        &sums_tmp,
+        MAX_SUMS_BYTES,
+    )?;
+    ensure_size_limit(&bundle_tmp, MAX_BUNDLE_BYTES, BUNDLE_ASSET)?;
+    ensure_size_limit(&sums_tmp, MAX_SUMS_BYTES, SUMS_ASSET)?;
 
     let sums_text = fs::read_to_string(&sums_tmp)
         .map_err(|e| format!("cannot read downloaded {SUMS_ASSET}: {e}"))?;
@@ -266,6 +322,14 @@ pub(crate) fn sync_if_due_with_base(
             "SHA-256 mismatch for {BUNDLE_ASSET}: expected {expected_sha}, got {actual_sha}"
         ));
     }
+
+    let attest_status = attestation::verify_github_release_artifact(
+        &bundle_tmp,
+        DEFAULT_PROFILES_REPO,
+        SIGNER_WORKFLOW_REL,
+        custom_source,
+        require_attestation,
+    )?;
 
     let raw_bundle = fs::read_to_string(&bundle_tmp)
         .map_err(|e| format!("cannot read downloaded {BUNDLE_ASSET}: {e}"))?;
@@ -279,6 +343,12 @@ pub(crate) fn sync_if_due_with_base(
         .and_then(Value::as_object)
         .filter(|m| !m.is_empty())
         .ok_or_else(|| format!("{BUNDLE_ASSET}: missing non-empty profiles object"))?;
+    if profiles_obj.len() > MAX_PROFILE_PATTERNS {
+        return Err(format!(
+            "{BUNDLE_ASSET}: pattern count ({}) exceeds {MAX_PROFILE_PATTERNS} limit",
+            profiles_obj.len()
+        ));
+    }
 
     // Fail-closed validation of EVERY remote entry before touching local cache.
     let mut families = std::collections::BTreeSet::new();
@@ -297,6 +367,8 @@ pub(crate) fn sync_if_due_with_base(
         .to_string();
     let family_count = families.len();
     let pattern_count = profiles_obj.len();
+    let attestation_verified = attest_status.is_verified();
+    let attestation_skipped_reason = attest_status.skipped_reason().map(str::to_string);
 
     fs::create_dir_all(state_dir)
         .map_err(|e| format!("cannot create {}: {e}", state_dir.display()))?;
@@ -309,6 +381,7 @@ pub(crate) fn sync_if_due_with_base(
         source,
         family_count,
         pattern_count,
+        attestation_verified,
     };
     let meta_json = serde_json::to_string_pretty(&meta).unwrap_or_default() + "\n";
     kit::atomic_write(&state_dir.join(SYNC_META_FILE), meta_json.as_bytes(), None)?;
@@ -319,14 +392,29 @@ pub(crate) fn sync_if_due_with_base(
         bundle_version: Some(bundle_version),
         family_count,
         pattern_count,
+        attestation_verified,
+        attestation_skipped_reason,
         cache_path,
     })
 }
 
-/// Load `<state_dir>/model_profiles.cache.json` with defense-in-depth per-entry
-/// re-validation so tampered or poisoned cache entries are always dropped.
+/// Load `<state_dir>/model_profiles.cache.json` with defense-in-depth size,
+/// entry-count, and per-entry re-validation so tampered or oversized caches
+/// fail closed.
 pub fn load_verified_cache(state_dir: &Path) -> BTreeMap<String, ModelProfileSpec> {
-    let Ok(raw) = fs::read_to_string(state_dir.join(CACHE_FILE)) else {
+    if attestation::is_attestation_required(state_dir, false)
+        && !read_sync_meta(state_dir).is_some_and(|m| m.attestation_verified)
+    {
+        return BTreeMap::new();
+    }
+    let cache_path = state_dir.join(CACHE_FILE);
+    let Ok(meta) = fs::metadata(&cache_path) else {
+        return BTreeMap::new();
+    };
+    if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES {
+        return BTreeMap::new();
+    }
+    let Ok(raw) = fs::read_to_string(&cache_path) else {
         return BTreeMap::new();
     };
     let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
@@ -338,6 +426,9 @@ pub fn load_verified_cache(state_dir: &Path) -> BTreeMap<String, ModelProfileSpe
     let Some(profiles_obj) = parsed.get("profiles").and_then(Value::as_object) else {
         return BTreeMap::new();
     };
+    if profiles_obj.len() > MAX_PROFILE_PATTERNS {
+        return BTreeMap::new();
+    }
     let mut out = BTreeMap::new();
     for (pat, val) in profiles_obj {
         if let Ok(spec) = validate_remote_entry(pat, val) {
@@ -361,18 +452,22 @@ pub fn sync_on_install_best_effort(state_dir: &Path, offline: bool) {
     }
 }
 
-/// CLI handler for `locaility profile sync [--force] [--offline] [--json]`.
+/// CLI handler for `locaility profile sync [--force] [--offline] [--require-attestation] [--json]`.
 pub fn cmd_sync(argv: &[String], state_dir: &Path) -> i32 {
     let mut force = false;
     let mut offline = false;
+    let mut cli_require_attest = false;
     let mut json_out = false;
     for arg in argv {
         match arg.as_str() {
             "--force" => force = true,
             "--offline" => offline = true,
+            "--require-attestation" => cli_require_attest = true,
             "--json" => json_out = true,
             "-h" | "--help" | "help" => {
-                println!("usage: locaility profile sync [--force] [--offline] [--json]");
+                println!(
+                    "usage: locaility profile sync [--force] [--offline] [--require-attestation] [--json]"
+                );
                 return 0;
             }
             other => {
@@ -381,7 +476,8 @@ pub fn cmd_sync(argv: &[String], state_dir: &Path) -> i32 {
             }
         }
     }
-    match sync_if_due(state_dir, force, offline) {
+    let require_attest = attestation::is_attestation_required(state_dir, cli_require_attest);
+    match sync_if_due_with_base_opts(state_dir, force, offline, None, require_attest) {
         Ok(res) => {
             if json_out {
                 println!(
@@ -393,13 +489,20 @@ pub fn cmd_sync(argv: &[String], state_dir: &Path) -> i32 {
                         "bundle_version": res.bundle_version,
                         "family_count": res.family_count,
                         "pattern_count": res.pattern_count,
+                        "attestation_verified": res.attestation_verified,
+                        "attestation_skipped_reason": res.attestation_skipped_reason,
                         "cache_path": res.cache_path,
                     }))
                     .unwrap_or_default()
                 );
             } else if res.synced {
+                let attest_tag = if res.attestation_verified {
+                    ", SLSA attestation verified"
+                } else {
+                    ""
+                };
                 println!(
-                    "synced {} families ({} patterns, v{}) -> {}",
+                    "synced {} families ({} patterns, v{}{attest_tag}) -> {}",
                     res.family_count,
                     res.pattern_count,
                     res.bundle_version.as_deref().unwrap_or("unknown"),

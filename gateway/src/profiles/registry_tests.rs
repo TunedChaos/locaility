@@ -26,8 +26,8 @@ use super::sanitize::{
     render_quirk_notes, validate_family_submission, validate_glob_pattern, validate_remote_entry,
 };
 use super::sync::{
-    is_profile_sync_enabled, load_verified_cache, sync_if_due_with_base, validate_base_url,
-    CACHE_FILE, SYNC_META_FILE,
+    is_profile_sync_enabled, load_verified_cache, read_sync_meta, sync_if_due_with_base,
+    sync_if_due_with_base_opts, validate_base_url, CACHE_FILE, SYNC_META_FILE,
 };
 use super::ProfilePolicy;
 
@@ -415,6 +415,116 @@ fn sync_respects_offline_and_preference_and_revalidates_tampered_cache() {
     let loaded = load_verified_cache(&dir.path);
     assert!(loaded.contains_key("acme-test-5*"));
     assert!(!loaded.contains_key("acme-poison-1*"));
+}
+
+#[test]
+fn remote_entry_and_cache_enforce_extended_token_parity_and_size_bounds() {
+    // Extended token prefix parity with locaility-profiles validator.
+    for leaked_pat in [
+        "sk-ant-api03-secret123*",
+        "akiaiosfodnn7example*",
+        "github_pat_11abcdef1234*",
+        "glpat-abcdef1234*",
+        "xoxb-123456-abcdef*",
+    ] {
+        let res = validate_remote_entry(leaked_pat, &valid_remote_cloud_entry());
+        assert!(
+            res.is_err(),
+            "expected credential pattern '{leaked_pat}' to be rejected"
+        );
+    }
+
+    // Oversized cache (> 2 MiB) on disk must fail closed to empty map.
+    let dir = TempDir::new("oversized-cache");
+    let valid_json = serde_json::to_string(&json!({
+        "schema_version": 1,
+        "profiles": {
+            "acme-test-5*": valid_remote_cloud_entry()
+        }
+    }))
+    .unwrap();
+    let padded = format!("{valid_json}{}", " ".repeat(2 * 1024 * 1024 + 64));
+    fs::write(dir.path.join(CACHE_FILE), padded).unwrap();
+    let loaded = load_verified_cache(&dir.path);
+    assert!(
+        loaded.is_empty(),
+        "expected oversized (> 2 MiB) cache file to be rejected fail-closed"
+    );
+
+    // Legacy SyncMeta JSON lacking attestation_verified defaults cleanly to false.
+    fs::write(
+        dir.path.join(SYNC_META_FILE),
+        r#"{"synced_at_epoch":1,"bundle_version":"2026.12.28","sha256":"00","source":"test","family_count":1,"pattern_count":1}"#,
+    )
+    .unwrap();
+    let legacy_meta = read_sync_meta(&dir.path).expect("parse legacy sync meta");
+    assert!(!legacy_meta.attestation_verified);
+
+    // Strict require_attestation against custom loopback mirror fails closed after SHA-256 passes.
+    let bundle = json!({
+        "schema_version": 1,
+        "bundle_version": "2026.12.28.1",
+        "profiles": {
+            "acme-test-5*": valid_remote_cloud_entry()
+        }
+    });
+    let bundle_text = serde_json::to_string_pretty(&bundle).unwrap() + "\n";
+    let digest = sha256_hex(bundle_text.as_bytes());
+    let sums = format!("{digest}  profiles-v1.json\n");
+    let mut routes = HashMap::new();
+    routes.insert("/profiles-v1.json".to_string(), (200, bundle_text));
+    routes.insert("/SHA256SUMS".to_string(), (200, sums));
+    let (base, _hits, handle) = spawn_mock_bundle_server(routes, 2);
+    let strict_err =
+        sync_if_due_with_base_opts(&dir.path, true, false, Some(&base), true).unwrap_err();
+    handle.join().expect("server thread");
+    assert!(
+        strict_err.contains("custom mirror"),
+        "expected custom mirror strict attestation error, got: {strict_err}"
+    );
+
+    // Unattested on-disk cache must be rejected by load_verified_cache once require_attestation=true.
+    let strict_cache_dir = TempDir::new("strict-cache-gate");
+    fs::write(strict_cache_dir.path.join(CACHE_FILE), &valid_json).unwrap();
+    fs::write(
+        strict_cache_dir.path.join(SYNC_META_FILE),
+        r#"{"synced_at_epoch":1,"bundle_version":"2026.12.28.1","sha256":"00","source":"test","family_count":1,"pattern_count":1,"attestation_verified":false}"#,
+    )
+    .unwrap();
+    assert_eq!(load_verified_cache(&strict_cache_dir.path).len(), 1);
+    let mut cfg_doc = json!({});
+    crate::setup::preferences::set_pref(
+        &strict_cache_dir.path,
+        &mut cfg_doc,
+        "require_attestation",
+        "on",
+        false,
+    )
+    .expect("configure --set require_attestation=on must be accepted");
+    fs::write(
+        strict_cache_dir.path.join("config.json"),
+        serde_json::to_string(&cfg_doc).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        load_verified_cache(&strict_cache_dir.path).is_empty(),
+        "unattested cache must be ignored when require_attestation=on"
+    );
+
+    // Underscore-bounded tokens/IPs rejected in Rust parity check, and CLI usage/completions include --require-attestation.
+    for underscored in [
+        "foo_sk-ant-api03-xxxx*",
+        "foo_akiaiosfodnn7example*",
+        "foo_github_pat_xxxx*",
+        "foo_127.0.0.1*",
+        "foo_169.254.169.254*",
+    ] {
+        assert!(
+            validate_remote_entry(underscored, &valid_remote_cloud_entry()).is_err(),
+            "expected '{underscored}' to be rejected"
+        );
+    }
+    assert!(super::cli::USAGE.contains("--require-attestation"));
 }
 
 #[test]

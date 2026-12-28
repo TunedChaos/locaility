@@ -27,7 +27,7 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {
-  let input = path.join(ROOT, 'docs/benchmarks/cloud-comparison-v0.10.json');
+  let input = path.join(ROOT, 'docs/benchmarks/cloud-comparison-v0.11.json');
   let outDir = path.join(ROOT, 'docs/images');
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--in') input = argv[++i];
@@ -44,12 +44,13 @@ function passPct(entry, useFirstPass = false) {
 }
 
 function buildParetoChart(entries) {
-  const W = 1280, H = 790;
-  const pad = { top: 132, right: 44, bottom: 86, left: 78 };
+  const dense = entries.length >= 32;
+  const W = dense ? 1440 : 1280, H = dense ? 1040 : 790;
+  const pad = { top: 132, right: 48, bottom: 86, left: 78 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
 
-  const localBandW = 205;
+  const localBandW = dense ? 245 : 205;
   const gapW = 28;
   const logLeft = pad.left + localBandW + gapW;
   const logW = plotW - localBandW - gapW;
@@ -65,21 +66,32 @@ function buildParetoChart(entries) {
     if (cost <= 0) {
       if (localCount === 1) return pad.left + localBandW / 2;
       const frac = localIndex / (localCount - 1);
-      return pad.left + 26 + frac * (localBandW - 52);
+      return pad.left + 30 + frac * (localBandW - 60);
     }
     const t = (Math.log10(cost) - minLog) / (maxLog - minLog);
     return logLeft + Math.max(0, Math.min(1, t)) * logW;
   };
-  const innerTop = pad.top + 46;
-  const innerH = plotH - 46;
-  const mapY = (pct) => innerTop + innerH - (Math.max(0, Math.min(100, pct)) / 100) * innerH;
+  const topHeadroom = dense ? 132 : 46;
+  const innerTop = pad.top + topHeadroom;
+  const innerH = plotH - topHeadroom;
+  const mapY = (pct) => {
+    const p = Math.max(0, Math.min(100, pct));
+    if (!dense) return innerTop + innerH - (p / 100) * innerH;
+    // Zoomed piecewise scale for dense sweeps: 65..100% spans upper 80%, 0..65% spans lower 20%
+    if (p >= 65) {
+      const f = (p - 65) / 35;
+      return innerTop + (1 - f) * (innerH * 0.80);
+    }
+    const f = p / 65;
+    return innerTop + innerH * 0.80 + (1 - f) * (innerH * 0.20);
+  };
 
   const out = [
     svgOpen(
       W,
       H,
-      'Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks)',
-      '12 Routine + 8 Tier 2 Hard tasks | Local Vulkan ($0 API) vs. Direct Cloud & OpenRouter (4K & Profile-Tuned) vs. LocAIlity Hybrid'
+      'Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks, v0.11 Profiles)',
+      '12 Routine + 8 Tier 2 Hard tasks | Local Vulkan ($0 API) vs. 30 Profile-Tuned Cloud Variants vs. 3 LocAIlity Hybrid Arms'
     ),
   ];
 
@@ -92,16 +104,24 @@ function buildParetoChart(entries) {
   );
 
   // Horizontal gridlines
-  for (const pct of [0, 20, 40, 60, 80, 100]) {
+  const yTicks = dense ? [0, 10, 65, 75, 85, 90, 95, 100] : [0, 20, 40, 60, 80, 100];
+  for (const pct of yTicks) {
     const y = mapY(pct);
     out.push(
       `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="${PALETTE.grid}" stroke-dasharray="${pct === 100 ? '4,4' : '2,3'}" />`,
       `<text x="${pad.left - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="tick">${pct}%</text>`
     );
   }
+  if (dense) {
+    const brkY = (mapY(65) + mapY(10)) / 2;
+    out.push(
+      `<line x1="${pad.left - 7}" y1="${(brkY - 3).toFixed(1)}" x2="${pad.left + 7}" y2="${(brkY - 9).toFixed(1)}" stroke="${PALETTE.axis}" stroke-width="1.6" />`,
+      `<line x1="${pad.left - 7}" y1="${(brkY + 4).toFixed(1)}" x2="${pad.left + 7}" y2="${(brkY - 2).toFixed(1)}" stroke="${PALETTE.axis}" stroke-width="1.6" />`
+    );
+  }
 
   // Vertical log ticks
-  for (const tick of [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0]) {
+  for (const tick of [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0]) {
     const lg = Math.log10(tick);
     if (lg < minLog || lg > maxLog) continue;
     const x = mapX(tick);
@@ -148,82 +168,24 @@ function buildParetoChart(entries) {
         );
         out.push(markerSvg('hollow-circle', x, yFp, 5.5, color));
         obstacles.push({ x, y: yFp, r: 7 });
+        for (let sy = Math.min(yFp, yFinal) + 18; sy < Math.max(yFp, yFinal) - 12; sy += 22) {
+          obstacles.push({ x, y: sy, r: 4 });
+        }
       }
     }
 
     const r = e.arm === 'hybrid' ? 9 : 7;
     obstacles.push({ x, y: yFinal, r: r + 2 });
 
+    const bold = e.arm === 'hybrid' || e.model === 'swift-qwen4' || e.model === 'qwen4';
     const label = `${shortModelName(e)} (${e.summary.combined.passed}/${e.summary.combined.total})`;
-    const estW = Math.max(48, label.length * 7.1 + 14);
-    const isRightCrowded = x > W - pad.right - 260;
+    const estW = Math.max(52, label.length * (bold ? 7.7 : 7.0) + 14);
+    const isRightCrowded = x > W - pad.right - 275;
     let dx = isRightCrowded ? -(estW + 12) : 12;
-    let dy = -8;
-    // Hand-tuned initial nudges for tight clusters before relaxation
+    let dy = -10;
     if (isLocal) {
       dx = 14;
-      dy = e.model === 'qwen' ? 14 : e.model === 'qwen3-coder' ? -22 : -8;
-      if (e.model === 'swift-qwen4') { dx = 12; dy = -18; }
-      if (e.model === 'qwen4') { dx = 12; dy = -4; }
-    } else if (e.arm === 'hybrid') {
-      dx = -96;
-      dy = -44;
-    } else if (e.model === 'gemini-3.8-flash' && e.effort_effective === 'low') {
-      dx = -(estW + 46);
-      dy = -22;
-    } else if (e.model === 'claude-sonnet-5-6') {
-      dx = -(estW + 14);
-      dy = 22;
-    } else if (e.model === 'gemini-4-hydrogen' && e.effort_effective === 'low') {
-      dx = 26;
-      dy = -34;
-    } else if (e.model === 'gpt-5.6-terra') {
-      dx = 14;
-      dy = 24;
-    } else if (e.model === 'gpt-5.6-sol') {
-      dx = -44;
-      dy = 24;
-    } else if (e.model === 'claude-opus-5-6') {
-      dx = 14;
-      dy = 42;
-    } else if (e.model === 'gpt-5.6-luna') {
-      dx = 14;
-      dy = -10;
-    } else if (e.model === 'claude-haiku-5-5') {
-      dx = 16;
-      dy = 4;
-    } else if (e.model === 'gemini-4-neon') {
-      dx = -96;
-      dy = 20;
-    } else if (e.model === 'gemini-4-hydrogen' && e.effort_effective === 'medium') {
-      dx = -(estW + 12);
-      dy = -10;
-    } else if (e.model === 'gemini-3.8-flash' && e.effort_effective === 'medium') {
-      dx = -(estW + 12);
-      dy = 10;
-    } else if (e.model === 'gemini-3.1-pro-preview') {
-      dx = -(estW + 12);
-      dy = 10;
-    } else if (e.provider === 'openrouter') {
-      if (e.model.endsWith('-1017') && e.label_tag === 'prof') {
-        dx = -(estW + 16);
-        dy = -26;
-      } else if (e.model.endsWith('-1214') && e.label_tag === 'prof') {
-        dx = -165;
-        dy = -26;
-      } else if (e.model.endsWith('-flash') && e.label_tag === 'prof') {
-        dx = 16;
-        dy = 36;
-      } else if (e.model.endsWith('-1017')) {
-        dx = 16;
-        dy = 46;
-      } else if (e.model.endsWith('-1214')) {
-        dx = 14;
-        dy = 22;
-      } else {
-        dx = 14;
-        dy = 18;
-      }
+      dy = e.model === 'qwen' ? -22 : e.model === 'qwen4' ? -24 : e.model === 'swift-qwen4' ? -22 : -14;
     }
 
     points.push({
@@ -234,9 +196,24 @@ function buildParetoChart(entries) {
       shape,
       r,
       text: label,
+      bold,
       dx,
       dy,
       preferLeft: isRightCrowded,
+    });
+  }
+
+  if (dense) {
+    const topSlots = [-116, -86, -56, -26, 14, 40];
+    const cloudTop = points.filter((p) => !(p.e.provider === 'local' && p.e.arm !== 'hybrid') && passPct(p.e, false) >= 99).sort((a, b) => a.x - b.x);
+    cloudTop.forEach((p, idx) => {
+      p.dy = topSlots[idx % topSlots.length];
+      p.dx = p.preferLeft ? -(Math.max(52, p.text.length * (p.bold ? 7.7 : 7.0) + 14) + 10) : (idx % 3 === 1 ? -46 : 10);
+    });
+    const band95 = points.filter((p) => !(p.e.provider === 'local' && p.e.arm !== 'hybrid') && passPct(p.e, false) >= 94 && passPct(p.e, false) < 99).sort((a, b) => a.x - b.x);
+    const midSlots = [-24, 14, -44, 34];
+    band95.forEach((p, idx) => {
+      p.dy = midSlots[idx % midSlots.length];
     });
   }
 
