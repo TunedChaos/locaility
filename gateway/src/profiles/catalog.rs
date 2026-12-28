@@ -44,8 +44,9 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Load from `<kit>/rules/model_profiles.json` when available, falling
-    /// back to the compiled-in `EMBEDDED_MODEL_PROFILES_JSON`.
+    /// Load Layer 0 from `<kit>/rules/model_profiles.json` (falling back to
+    /// compiled-in `EMBEDDED_MODEL_PROFILES_JSON`) and overlay Layer 1 from the
+    /// verified remote cache `<state_dir>/model_profiles.cache.json` when present.
     pub fn load(state_dir: Option<&Path>) -> Self {
         let raw = match state_dir {
             Some(dir) => kit::read_kit_text(
@@ -55,7 +56,29 @@ impl Catalog {
             ),
             None => kit::EMBEDDED_MODEL_PROFILES_JSON.to_string(),
         };
-        Self::from_json_str(&raw)
+        let mut catalog = Self::from_json_str(&raw);
+        if let Some(dir) = state_dir {
+            let remote = super::sync::load_verified_cache(dir);
+            for (pat, spec) in remote {
+                catalog.entries.insert(pat, spec);
+            }
+        }
+        catalog
+    }
+
+    /// Return the matched family name (or pattern) when `(model, api_model, source)`
+    /// matches a real non-wildcard profile entry in Layer 0 or Layer 1.
+    pub fn has_non_wildcard_family(
+        &self,
+        model: &str,
+        api_model: Option<&str>,
+        source: Option<&str>,
+    ) -> Option<String> {
+        let (pat, spec, kind) = self.lookup(model, api_model, source)?;
+        if kind == MatchKind::Wildcard {
+            return None;
+        }
+        Some(spec.family.clone().unwrap_or_else(|| pat.to_string()))
     }
 
     /// Parse directly from a JSON string. Invalid JSON yields an empty catalog

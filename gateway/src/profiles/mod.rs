@@ -9,7 +9,11 @@ pub mod apply;
 pub mod calibrate;
 pub mod catalog;
 pub mod cli;
+pub mod contribute;
 pub mod resolve;
+pub mod sanitize;
+mod sanitize_schema;
+pub mod sync;
 
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -18,6 +22,10 @@ mod tests;
 #[cfg(test)]
 #[path = "integration_tests.rs"]
 mod integration_tests;
+
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod registry_tests;
 
 use std::collections::BTreeMap;
 

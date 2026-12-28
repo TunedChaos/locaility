@@ -70,6 +70,7 @@ pub(crate) fn cmd_install_with_info(
     let mut yes = false;
     let mut reconfigure = false;
     let mut dry_run = false;
+    let mut offline = false;
     let mut self_update = false;
     let mut self_version: Option<String> = None;
 
@@ -238,6 +239,7 @@ pub(crate) fn cmd_install_with_info(
             "--yes" => yes = true,
             "--reconfigure" => reconfigure = true,
             "--dry-run" => dry_run = true,
+            "--offline" => offline = true,
             "--self" => {
                 if !is_update {
                     eprintln!("locaility: --self is only valid with `locaility update`");
@@ -654,6 +656,7 @@ pub(crate) fn cmd_install_with_info(
             let _ = kit::save_kit_root(state_dir, &root);
         }
         let _ = version::record_installed(state_dir, &version::kit_version(state_dir));
+        crate::profiles::sync::sync_on_install_best_effort(state_dir, offline);
     }
 
     if !no_rules {

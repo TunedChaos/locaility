@@ -174,10 +174,10 @@ _locaility_complete() {{
             fi
             ;;
         update)
-            COMPREPLY=( $(compgen -W "--self --version --bin-dir --dry-run --yes --reconfigure --from-source --no-build --no-rules --no-link --resources --layout --profile --runtime" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--self --version --bin-dir --dry-run --offline --yes --reconfigure --from-source --no-build --no-rules --no-link --resources --layout --profile --runtime" -- "$cur") )
             ;;
         install)
-            COMPREPLY=( $(compgen -W "--layout --profile --resources --runtime --context --platform --worker-platform --exclude-platform --bin-dir --iteration-level --max-rounds --max-send-backs --prune-unused --from-source --no-build --harness --install-harness --no-rules --no-link --yes --dry-run" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--layout --profile --resources --runtime --context --platform --worker-platform --exclude-platform --bin-dir --iteration-level --max-rounds --max-send-backs --prune-unused --from-source --no-build --harness --install-harness --no-rules --no-link --yes --dry-run --offline" -- "$cur") )
             ;;
         doctor|detect|version)
             COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
@@ -201,7 +201,7 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "--status --json --reconfigure --dry-run --mark --pending-options" -- "$cur") )
             ;;
         profile)
-            COMPREPLY=( $(compgen -W "list show set unset calibrate --json --task --posture --policy --apply --dry-run" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list show set unset calibrate sync contribute --json --task --posture --policy --apply --dry-run --force --offline --no-pr --out --family --yes" -- "$cur") )
             ;;
     esac
 }}
@@ -289,8 +289,16 @@ _locaility_dispatch() {{
                     fi
                     ;;
                 update)
-                    cmds=(--self --version --bin-dir --dry-run --yes --reconfigure --from-source --no-build --no-rules --no-link)
+                    cmds=(--self --version --bin-dir --dry-run --offline --yes --reconfigure --from-source --no-build --no-rules --no-link)
                     _describe 'option' cmds
+                    ;;
+                install)
+                    cmds=(--dry-run --offline --yes --no-rules --no-link --from-source --no-build)
+                    _describe 'option' cmds
+                    ;;
+                profile)
+                    cmds=(list show set unset calibrate sync contribute --json --dry-run --force --offline --no-pr)
+                    _describe 'profile action' cmds
                     ;;
                 service)
                     cmds=(install remove status)
@@ -377,6 +385,15 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from update' -l dry-run -d 'Preview without modifying files'\n",
     );
     out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from update' -l offline -d 'Skip remote profile bundle sync'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from install' -l offline -d 'Skip remote profile bundle sync'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from profile' -a 'list show set unset calibrate sync contribute'\n",
+    );
+    out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from service' -a 'install remove status'\n",
     );
     out.push_str(
@@ -450,7 +467,9 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
     }} elseif ($tokens[1].Value -eq 'rules') {{
         @('list', 'check', 'audit', 'install', 'remove', '--prune-backups', '--dry-run', '--json', '--all')
     }} elseif ($tokens[1].Value -eq 'update') {{
-        @('--self', '--version', '--bin-dir', '--dry-run', '--yes', '--reconfigure', '--from-source', '--no-build', '--no-rules')
+        @('--self', '--version', '--bin-dir', '--dry-run', '--offline', '--yes', '--reconfigure', '--from-source', '--no-build', '--no-rules')
+    }} elseif ($tokens[1].Value -eq 'profile') {{
+        @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--no-pr')
     }} else {{
         @('--help', '--json', '--dry-run')
     }}

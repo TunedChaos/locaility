@@ -77,6 +77,8 @@ pub struct GetOutcome {
     pub run_cmd: Option<String>,
     pub harness_msg: Option<String>,
     pub notify_msg: Option<String>,
+    pub profile_matched: Option<String>,
+    pub profile_contribute_hint: Option<String>,
     /// Memory/disk/quiet-hours snapshot from evaluation (issue #59).
     pub est_memory_gib: Option<f64>,
     pub memory_budget_gib: f64,
@@ -128,6 +130,8 @@ impl GetOutcome {
             "registered": self.registered,
             "dry_run": self.code == 0 && !self.downloaded && !self.scheduled,
             "run": self.run_cmd,
+            "profile_matched": self.profile_matched,
+            "profile_contribute_hint": self.profile_contribute_hint,
         })
     }
 }
@@ -338,6 +342,8 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         run_cmd: None,
         harness_msg: None,
         notify_msg: None,
+        profile_matched: None,
+        profile_contribute_hint: None,
         est_memory_gib: est.as_ref().map(|e| e.total_gib),
         memory_budget_gib: budget_gib,
         disk_free_gib: st.disk_free_gib,
@@ -436,6 +442,11 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             quant: Some(q_str),
             agent: req.agent.as_deref(),
         });
+        let _ = crate::profiles::sync::sync_if_due(state_dir, false, false);
+        let (matched, hint) =
+            crate::profiles::contribute::post_download_profile_status(state_dir, &name, &req.repo);
+        out.profile_matched = matched;
+        out.profile_contribute_hint = hint;
     } else {
         let steps = tool_steps(&name, &python, pip.as_deref(), &req.repo, &files, state_dir);
         run_tool_steps(&steps)?;
