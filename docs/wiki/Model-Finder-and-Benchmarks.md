@@ -161,10 +161,39 @@ Runs of `scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` at t
 
 For earlier `v0.9.x` multi-tier results plus two-host adaptive load balancing, KV-prefix affinity, and virtual model pool validation, see [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md).
 
+## Local vs. Direct Cloud vs. LocAIlity Hybrid Comparison (`v0.10.10`, 20 tasks)
+
+To quantify the real-world quality, latency, thinking-token, and spend trade-offs beyond routine tasks, `v0.10.10` adds an 8-task **Tier 2 Hard** deterministic suite ([`docs/benchmarks/ab-tasks-hard.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/ab-tasks-hard.json)) and a zero-Python multi-provider SSE runner ([`scripts/bench-cloud.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-cloud.mjs)) plus SVG/PNG chart renderer ([`scripts/bench-charts.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-charts.mjs)). All 18 complete 20-task runs (5 local models, 12 direct-API runs across Google Gemini, OpenAI, and Anthropic, and 1 live LocAIlity Hybrid arm) plus 4 retina charts and methodology notes are published in [`docs/benchmarks/cloud-comparison-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.md).
+
+![Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks)](https://github.com/TunedChaos/locaility/blob/main/docs/images/bench-pareto-cost-quality.png?raw=true)
+
+| Arm / Model | Combined (20) | Routine (12) | Hard (8) | API Spend | Median TTFT (1st / Vis) | Overall Speed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gemini-3.8-flash` (`low`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.0542` | 1.3s / 1.3s | 110.2 tok/s |
+| **Hybrid (`qwen4` + `claude-sonnet-5-6`)** | **20 / 20 (100%)** | 12 / 12 | 8 / 8 (4 esc) | **`$0.0740`** | 244 ms / 4.5s | 194.3 tok/s |
+| `claude-sonnet-5-6` (`medium`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.1873` | 2.1s / 2.1s | 138.1 tok/s |
+| `gemini-4-hydrogen` (`low`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.2125` | 1.7s / 3.1s | 222.3 tok/s |
+| `gpt-5.6-sol` (`medium`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.6075` | 1.5s / 1.5s | 118.5 tok/s |
+| `gpt-5.6-terra` (`medium`) | 19 / 20 (95%) | 12 / 12 | 7 / 8 | `$0.2332` | 2.2s / 2.2s | 70.6 tok/s |
+| `claude-opus-5-6` (`medium`) | 19 / 20 (95%) | 11 / 12 | 8 / 8 | `$0.4174` | 825 ms / 825 ms | 130.0 tok/s |
+| `swift-qwen4` (local `iterate`) | **17 / 20 (85%)** | 12 / 12 | 5 / 8 | **`$0.0000`** | 244 ms / 4.1s | 188.2 tok/s |
+| `gpt-5.6-luna` (`medium`) | 17 / 20 (85%) | 12 / 12 | 5 / 8 | `$0.0275` | 2.9s / 2.9s | 90.8 tok/s |
+| `qwen4` (local `iterate`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | **`$0.0000`** | 244 ms / 4.5s | 194.3 tok/s |
+| `claude-haiku-5-5` (`default`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | `$0.0171` | 2.9s / 2.9s | 228.1 tok/s |
+| `qwen3-coder` (local `iterate`) | 15 / 20 (75%) | 12 / 12 | 3 / 8 | **`$0.0000`** | **107 ms / 107 ms** | 183.2 tok/s |
+
+Key takeaways:
+- **Routine saturation locally:** Four of five local models score `12 / 12` at `$0` API spend and `107-381 ms` first-token TTFT.
+- **Hybrid economics:** LocAIlity Hybrid keeps `16 / 20` tasks (`80%`) completely local and hits `20 / 20` for `$0.0740` (2.5x cheaper than cloud-only `claude-sonnet-5-6`, 5.6x cheaper than `claude-opus-5-6`, and 8.2x cheaper than `gpt-5.6-sol`).
+- **Thinking-cap sensitivity:** Under a shared `4,096`-token per-call cap, Gemini `medium` models spent `91-93%` of tokens in hidden thinking and dropped to `12-14 / 20`; switching Gemini to `low` effort restored `20 / 20` at lower cost (`$0.0542` on `gemini-3.8-flash`).
+
 ## Canonical files
 
 - [`docs/model-finder.md`](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md): full finder spec, TODO list, and known gaps.
 - [`docs/bench-speed.md`](https://github.com/TunedChaos/locaility/blob/main/docs/bench-speed.md): unified `locaility bench speed` throughput benchmark spec and safety rails.
+- [`docs/benchmarks/cloud-comparison-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.md): `v0.10.10` 20-task Local vs. Direct Cloud vs. Hybrid comparison report and 4 retina PNG charts.
+- [`docs/benchmarks/cloud-comparison-v0.10.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.json): sanitized 20-task aggregate JSON dataset.
+- [`docs/benchmarks/ab-tasks-hard.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/ab-tasks-hard.json): 8-task Tier 2 Hard deterministic suite.
 - [`docs/benchmarks/results-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.10.md): anonymized `v0.10.8` 5-model throughput and 12-task A/B benchmark report.
 - [`docs/benchmarks/speed-v0.10.8.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/speed-v0.10.8.json): fail-closed scrubbed `locaility bench speed export` JSON dataset.
 - [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md): historical `v0.9.x` A/B results and two-host load balancing, KV-affinity, and virtual pool validation.

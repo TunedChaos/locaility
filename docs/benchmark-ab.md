@@ -17,7 +17,7 @@ All `/admin/usage`, `llm-ask usage`, and `/dashboard` views label dollar figures
 
 ## Benchmark Suite and Methodology
 
-The reproducible 12-task benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) and is driven by [`scripts/bench-ab.sh`](../scripts/bench-ab.sh). For unified raw and served throughput benchmarking (`locaility bench speed`), see [`docs/bench-speed.md`](bench-speed.md).
+The reproducible 12-task routine benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) (driven by [`scripts/bench-ab.sh`](../scripts/bench-ab.sh)), and the 8-task **Tier 2 Hard** deterministic suite lives in [`docs/benchmarks/ab-tasks-hard.json`](benchmarks/ab-tasks-hard.json) (driven by the zero-Python multi-provider SSE runner [`scripts/bench-cloud.mjs`](../scripts/bench-cloud.mjs) and chart renderer [`scripts/bench-charts.mjs`](../scripts/bench-charts.mjs)). For unified raw and served throughput benchmarking (`locaility bench speed`), see [`docs/bench-speed.md`](bench-speed.md).
 
 ### Task Mix (12 Deterministic Tasks)
 
@@ -114,7 +114,9 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 
 ### Notes on Retry Churn Under Tighter Token Budgets or Smaller Models
 
-For the latest `v0.10.8` 5-model sweep combining `locaility bench speed` (`raw` and `served` throughput) with full 12-task `scripts/bench-ab.sh` runs across `qwen4`, `swift-qwen4`, `qwen3-coder`, `qwen`, and `qwen3-0.6b`, see [`docs/benchmarks/results-v0.10.md`](benchmarks/results-v0.10.md) (and the scrubbed throughput export [`docs/benchmarks/speed-v0.10.8.json`](benchmarks/speed-v0.10.8.json)).
+For the `v0.10.10` **20-task Local vs. Direct Cloud vs. LocAIlity Hybrid comparison** (12 routine + 8 Tier 2 Hard tasks across 5 local models, 12 complete direct-API runs on Google Gemini, OpenAI, and Anthropic, and a live `qwen4` + `claude-sonnet-5-6` Hybrid arm with 4 generated comparison charts), see [`docs/benchmarks/cloud-comparison-v0.10.md`](benchmarks/cloud-comparison-v0.10.md) and the sanitized dataset [`docs/benchmarks/cloud-comparison-v0.10.json`](benchmarks/cloud-comparison-v0.10.json).
+
+For the `v0.10.8` 5-model local sweep combining `locaility bench speed` (`raw` and `served` throughput) with full 12-task `scripts/bench-ab.sh` runs across `qwen4`, `swift-qwen4`, `qwen3-coder`, `qwen`, and `qwen3-0.6b`, see [`docs/benchmarks/results-v0.10.md`](benchmarks/results-v0.10.md) (and the scrubbed throughput export [`docs/benchmarks/speed-v0.10.8.json`](benchmarks/speed-v0.10.8.json)).
 
 For the earlier `v0.9.x` multi-tier measurement comparing a large-tier 35B-A3B MoE model on a local 24 GiB GPU (`12 / 12` passed in `56.71 s`, `1` retry round, `12.3%` retry ratio, `$0.0131` excluded retry churn) against a small-tier 0.6B dense model routed over LAN to an 8 GiB worker GPU (`3 / 12` passed, `38` retry rounds, `84.2%` retry ratio, `$0.9846` excluded retry churn), plus two-host adaptive load balancing, KV-prefix affinity, and virtual pool overflow validation, see [`docs/benchmarks/results-v0.9.md`](benchmarks/results-v0.9.md).
 

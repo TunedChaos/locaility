@@ -68,7 +68,8 @@ flowchart LR
 | `profiles/` | llama.cpp single GPU, vLLM or SGLang multi-GPU, MLX on Apple Silicon, CPU-only, and distributed multi-node (`profiles/distributed.md`). |
 | `docs/dashboard.md` | Live `/dashboard` WebSocket stream, history charts, usage monitor, and admin auth defaults. |
 | `docs/bench-speed.md` | Unified raw and served throughput benchmark (`locaility bench speed`), safety holds, and fail-closed scrubbed exports. |
-| `docs/benchmark-ab.md` | Transparent ROI accounting (separating first-pass work from retry churn and cloud escalations) and the reproducible 12-task A/B benchmark (`scripts/bench-ab.sh`). |
+| `docs/benchmark-ab.md` | Transparent ROI accounting (separating first-pass work from retry churn and cloud escalations) and the reproducible 12-task routine plus 8-task Tier 2 Hard benchmark suites (`scripts/bench-ab.sh`, `scripts/bench-cloud.mjs`, `scripts/bench-charts.mjs`). |
+| `docs/benchmarks/cloud-comparison-v0.10.md` | Sanitized `v0.10.10` 20-task Local vs. Direct Cloud (Gemini, OpenAI, Anthropic) vs. LocAIlity Hybrid benchmark report, dataset (`cloud-comparison-v0.10.json`), and 4 retina PNG trade-off charts (`docs/images/bench-*.png`). |
 | `docs/benchmarks/results-v0.10.md` | Sanitized real-hardware `v0.10.8` throughput (`speed-v0.10.8.json`) and 12-task A/B benchmark results across 5 local models. |
 | `docs/distributed.md` | Same-machine multi-GPU isolation, networked `locaility-node` pooling, transport security, load balancing, node health checks and mid-request failover, and hardware test playbook. |
 | `docs/events.md` | Event-driven announcements: `llm-use wait` and `locaility_wait` blocking waits, SSE/WebSocket/Unix socket streams, webhooks, and per-request completion callbacks. |
@@ -118,6 +119,12 @@ Reproducible, anonymized real-hardware runs of `locaility bench speed --mode bot
 | `qwen` (27B dense, local) | 42.5 tok/s / 232.2 ms | **12 / 12 (100%)** | 12 / 12 (100%) | 0.0% (0 retries) | 241.70 s | `$0.1645` | `$0.0000` |
 | `qwen3-coder` (30B-A3B MoE, local) | 198.2 tok/s / 58.0 ms | 11 / 12 (91.7%) | 11 / 12 (91.7%) | 55.9% (4 retries) | **15.46 s** | `$0.0331` | `$0.0138` |
 | `qwen3-0.6b` (0.6B dense, LAN worker) | 226.7 tok/s / 46.6 ms | 3 / 12 (25.0%) | 1 / 12 (8.3%) | 84.0% (38 retries) | 416.07 s | `$0.2661` | `$0.9629` |
+
+### Local vs. Direct Cloud vs. LocAIlity Hybrid (`v0.10.10`, 20-task Pareto study)
+
+Extending the 12-task routine suite with 8 deterministic **Tier 2 Hard** tasks (`docs/benchmarks/ab-tasks-hard.json`) across 5 local models (`$0` API), 12 complete direct-API cloud runs (Google Gemini, OpenAI, Anthropic), and a live **LocAIlity Hybrid** arm (`qwen4` iterate first, escalating only the 4 unresolved hard tasks to `claude-sonnet-5-6`) shows the exact quality, cost, speed, and thinking-token trade-offs. LocAIlity Hybrid reaches **20 / 20 (100%)** for **`$0.0740`** (2.5x cheaper than cloud-only `claude-sonnet-5-6`, 5.6x cheaper than `claude-opus-5-6`, and 8.2x cheaper than `gpt-5.6-sol`) while keeping 80% of tasks completely local. Full tables, all 4 charts, Gemini `low` vs. `medium` thinking-cap analysis, and zero-Python reproduction commands live in [`docs/benchmarks/cloud-comparison-v0.10.md`](docs/benchmarks/cloud-comparison-v0.10.md):
+
+![Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks)](docs/images/bench-pareto-cost-quality.png)
 
 ## 1.0 Release Candidate: Help Test
 

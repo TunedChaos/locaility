@@ -1,0 +1,490 @@
+// scripts/lib/bench-providers.mjs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Zero-dependency SSE streaming API clients for local LocAIlity gateway,
+// Google Gemini, OpenAI, and Anthropic direct APIs.
+
+export const MODEL_RATES = {
+  'gemini-3.8-flash': { in: 0.825, out: 4.125 },
+  'gemini-3.7-flash': { in: 0.75, out: 3.75 },
+  'gemini-3.6-flash': { in: 0.75, out: 3.75 },
+  'gemini-3.1-pro-preview': { in: 2.0, out: 12.0 },
+  'gemini-4-hydrogen': { in: 1.5, out: 7.5 },
+  'gemini-4-helium': { in: 1.5, out: 7.5 },
+  'gemini-4-neon': { in: 3.0, out: 15.0 },
+  'gemini-4-carbon': { in: 4.0, out: 20.0 },
+  'gemini-4-argon': { in: 4.0, out: 20.0 },
+  'gpt-5.6-luna': { in: 0.2, out: 1.2 },
+  'gpt-5.6-terra': { in: 2.0, out: 12.0 },
+  'gpt-5.6-sol': { in: 5.5, out: 33.0 },
+  'gpt-5.4': { in: 2.5, out: 15.0 },
+  'gpt-5.3-codex': { in: 1.75, out: 14.0 },
+  'claude-haiku-5-5': { in: 0.1, out: 0.5 },
+  'claude-sonnet-5-6': { in: 2.0, out: 10.0 },
+  'claude-opus-5-6': { in: 4.0, out: 20.0 },
+};
+
+export function resolveRates(provider, model, overrideIn, overrideOut) {
+  if (provider === 'local') {
+    return { in: 0, out: 0, cached_in: 0 };
+  }
+  const base = MODEL_RATES[model] ?? { in: 3.0, out: 15.0 };
+  const inRate = Number.isFinite(overrideIn) ? overrideIn : base.in;
+  const outRate = Number.isFinite(overrideOut) ? overrideOut : base.out;
+  return { in: inRate, out: outRate, cached_in: inRate * 0.1 };
+}
+
+export function computeCostUsd(usage, rates) {
+  const inTok = Math.max(0, usage.input_tokens || 0);
+  const cachedTok = Math.min(inTok, Math.max(0, usage.cached_tokens || 0));
+  const uncachedIn = inTok - cachedTok;
+  const outTok = Math.max(0, usage.billed_output_tokens || 0);
+  return (uncachedIn * rates.in + cachedTok * (rates.cached_in ?? rates.in * 0.1) + outTok * rates.out) / 1e6;
+}
+
+export async function callProvider(opts) {
+  const { provider } = opts;
+  switch (provider) {
+    case 'local':
+      return callOpenAiCompat({ ...opts, isLocal: true });
+    case 'openai':
+      return callOpenAiCompat({ ...opts, isLocal: false });
+    case 'gemini':
+      return callGemini(opts);
+    case 'anthropic':
+      return callAnthropic(opts);
+    default:
+      throw new Error('unsupported provider: ' + String(provider));
+  }
+}
+
+export async function releaseLocalTask(gatewayUrl, taskId) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.LOCAILITY_ADMIN_TOKEN) {
+    headers.Authorization = 'Bearer ' + process.env.LOCAILITY_ADMIN_TOKEN;
+  }
+  const url = gatewayUrl.replace(/\/$/, '') + '/admin/tasks/bench-' + encodeURIComponent(taskId) + '/release';
+  try {
+    await fetch(url, { method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(5000) });
+  } catch {
+    // Best-effort cleanup of local task hold.
+  }
+}
+
+async function fetchWithRetry(url, init, maxAttempts = 3) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(240_000) });
+      if ((res.status === 429 || res.status === 503 || res.status === 529) && attempt < maxAttempts) {
+        await res.text().catch(() => '');
+        await sleep(attempt * 3000);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts) {
+        await sleep(attempt * 2000);
+        continue;
+      }
+    }
+  }
+  throw lastErr ?? new Error('request failed');
+}
+
+async function readSseStream(res, onEvent) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buf = '';
+  let eventName = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, nl).replace(/\r$/, '');
+      buf = buf.slice(nl + 1);
+      if (line === '') {
+        eventName = '';
+        continue;
+      }
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+        continue;
+      }
+      if (line.startsWith('data:')) {
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        onEvent(eventName, data);
+      }
+    }
+  }
+  if (buf.trim().startsWith('data:')) {
+    const data = buf.trim().slice(5).trim();
+    if (data && data !== '[DONE]') onEvent(eventName, data);
+  }
+}
+
+async function callOpenAiCompat({
+  isLocal,
+  gatewayUrl,
+  model,
+  messages,
+  maxTokens,
+  effort,
+  taskId,
+}) {
+  const baseUrl = isLocal ? gatewayUrl.replace(/\/$/, '') : 'https://api.openai.com';
+  const url = baseUrl + '/v1/chat/completions';
+  const headers = { 'Content-Type': 'application/json' };
+  if (isLocal) {
+    headers['X-LOCAILITY-Agent'] = 'bench-cloud';
+    headers['X-LOCAILITY-Task'] = 'bench-' + taskId;
+  } else {
+    const key = process.env.OPENAI_API_KEY;
+    if (!key) throw new Error('OPENAI_API_KEY is not set');
+    headers.Authorization = 'Bearer ' + key;
+  }
+
+  const attempts = isLocal
+    ? [{ body: { model, messages, temperature: 0.0, max_tokens: maxTokens, stream: true, stream_options: { include_usage: true } }, eff: 'local' }]
+    : buildOpenAiCandidates(model, messages, maxTokens, effort);
+
+  let res;
+  let effectiveEffort = effort || 'default';
+  let tStart = performance.now();
+  for (let i = 0; i < attempts.length; i++) {
+    tStart = performance.now();
+    effectiveEffort = attempts[i].eff;
+    res = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(attempts[i].body) });
+    if (res.ok || res.status !== 400 || i === attempts.length - 1) break;
+    await res.text().catch(() => '');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 400));
+  }
+
+  let text = '';
+  let thinkChars = 0;
+  let firstAnyMs = null;
+  let firstVisibleMs = null;
+  let finishReason = '';
+  let usage = null;
+  let timings = null;
+
+  await readSseStream(res, (_ev, raw) => {
+    let chunk;
+    try { chunk = JSON.parse(raw); } catch { return; }
+    if (chunk.usage) usage = chunk.usage;
+    if (chunk.timings) timings = chunk.timings;
+    const choice = chunk.choices && chunk.choices[0];
+    if (!choice) return;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice.delta || {};
+    const reasoning = delta.reasoning_content || delta.reasoning || '';
+    const content = delta.content || '';
+    if (reasoning) {
+      if (firstAnyMs === null) firstAnyMs = performance.now() - tStart;
+      thinkChars += reasoning.length;
+    }
+    if (content) {
+      const now = performance.now() - tStart;
+      if (firstAnyMs === null) firstAnyMs = now;
+      if (firstVisibleMs === null) firstVisibleMs = now;
+      text += content;
+    }
+  });
+
+  const wallMs = performance.now() - tStart;
+  const inputTokens = usage?.prompt_tokens ?? 0;
+  const cachedTokens = usage?.prompt_tokens_details?.cached_tokens ?? timings?.cache_n ?? 0;
+  const billedOut = usage?.completion_tokens ?? 0;
+  let thinkingTokens = usage?.completion_tokens_details?.reasoning_tokens ?? 0;
+  let thinkingEstimated = false;
+  if (thinkingTokens === 0 && thinkChars > 0 && billedOut > 0) {
+    thinkingTokens = Math.round(billedOut * (thinkChars / (thinkChars + text.length)));
+    thinkingEstimated = true;
+  }
+  const visibleOut = Math.max(0, billedOut - thinkingTokens);
+  return finalizeMetrics({
+    text,
+    input_tokens: inputTokens,
+    cached_tokens: Math.max(0, cachedTokens),
+    visible_output_tokens: visibleOut,
+    thinking_tokens: thinkingTokens,
+    thinking_estimated: thinkingEstimated,
+    billed_output_tokens: billedOut,
+    ttft_ms: firstAnyMs ?? wallMs,
+    ttft_visible_ms: firstVisibleMs ?? wallMs,
+    wall_ms: wallMs,
+    predicted_tps: timings?.predicted_per_second ?? null,
+    finish_reason: finishReason,
+    effective_effort: effectiveEffort,
+  });
+}
+
+function buildOpenAiCandidates(model, messages, maxTokens, effort) {
+  const list = [];
+  if (effort && effort !== 'none') {
+    list.push({
+      eff: effort,
+      body: {
+        model,
+        messages,
+        max_completion_tokens: maxTokens,
+        reasoning_effort: effort,
+        stream: true,
+        stream_options: { include_usage: true },
+      },
+    });
+  }
+  list.push({
+    eff: 'default',
+    body: {
+      model,
+      messages,
+      max_completion_tokens: maxTokens,
+      stream: true,
+      stream_options: { include_usage: true },
+    },
+  });
+  return list;
+}
+
+async function callGemini({ model, messages, maxTokens, effort }) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('GEMINI_API_KEY is not set');
+  const url =
+    'https://generativelanguage.googleapis.com/v1beta/models/' +
+    encodeURIComponent(model) +
+    ':streamGenerateContent?alt=sse';
+  const headers = { 'Content-Type': 'application/json', 'x-goog-api-key': key };
+  const contents = messages.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
+
+  const candidates = [];
+  if (effort && effort !== 'none') {
+    candidates.push({
+      eff: effort,
+      body: {
+        contents,
+        generationConfig: {
+          maxOutputTokens: maxTokens,
+          thinkingConfig: { thinkingLevel: effort.toUpperCase(), includeThoughts: true },
+        },
+      },
+    });
+  }
+  candidates.push({
+    eff: 'default',
+    body: { contents, generationConfig: { maxOutputTokens: maxTokens } },
+  });
+
+  let res;
+  let effectiveEffort = effort || 'default';
+  let tStart = performance.now();
+  for (let i = 0; i < candidates.length; i++) {
+    tStart = performance.now();
+    effectiveEffort = candidates[i].eff;
+    res = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(candidates[i].body) });
+    if (res.ok || res.status !== 400 || i === candidates.length - 1) break;
+    await res.text().catch(() => '');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 400));
+  }
+
+  let text = '';
+  let firstAnyMs = null;
+  let firstVisibleMs = null;
+  let finishReason = '';
+  let meta = null;
+
+  await readSseStream(res, (_ev, raw) => {
+    let chunk;
+    try { chunk = JSON.parse(raw); } catch { return; }
+    if (chunk.usageMetadata) meta = chunk.usageMetadata;
+    const cand = chunk.candidates && chunk.candidates[0];
+    if (!cand) return;
+    if (cand.finishReason) finishReason = cand.finishReason;
+    const parts = cand.content?.parts || [];
+    for (const part of parts) {
+      if (typeof part.text !== 'string' || !part.text) continue;
+      const now = performance.now() - tStart;
+      if (firstAnyMs === null) firstAnyMs = now;
+      if (part.thought) continue;
+      if (firstVisibleMs === null) firstVisibleMs = now;
+      text += part.text;
+    }
+  });
+
+  const wallMs = performance.now() - tStart;
+  const inputTokens = meta?.promptTokenCount ?? 0;
+  const cachedTokens = meta?.cachedContentTokenCount ?? 0;
+  const visibleOut = meta?.candidatesTokenCount ?? 0;
+  const thinkingTokens = meta?.thoughtsTokenCount ?? 0;
+  const billedOut = visibleOut + thinkingTokens;
+  return finalizeMetrics({
+    text,
+    input_tokens: inputTokens,
+    cached_tokens: Math.max(0, cachedTokens),
+    visible_output_tokens: visibleOut,
+    thinking_tokens: thinkingTokens,
+    thinking_estimated: false,
+    billed_output_tokens: billedOut,
+    ttft_ms: firstAnyMs ?? wallMs,
+    ttft_visible_ms: firstVisibleMs ?? wallMs,
+    wall_ms: wallMs,
+    predicted_tps: null,
+    finish_reason: finishReason,
+    effective_effort: effectiveEffort,
+  });
+}
+
+async function callAnthropic({ model, messages, maxTokens, effort }) {
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (!key) throw new Error('ANTHROPIC_API_KEY is not set');
+  const url = 'https://api.anthropic.com/v1/messages';
+  const headers = {
+    'Content-Type': 'application/json',
+    'x-api-key': key,
+    'anthropic-version': '2023-06-01',
+  };
+
+  const candidates = [];
+  if (effort && effort !== 'none' && !model.includes('haiku')) {
+    candidates.push({
+      eff: effort,
+      body: {
+        model,
+        messages,
+        max_tokens: maxTokens,
+        stream: true,
+        thinking: { type: 'adaptive' },
+        output_config: { effort },
+      },
+    });
+    candidates.push({
+      eff: 'budget-' + Math.min(2048, Math.floor(maxTokens / 2)),
+      body: {
+        model,
+        messages,
+        max_tokens: maxTokens,
+        stream: true,
+        thinking: { type: 'enabled', budget_tokens: Math.min(2048, Math.floor(maxTokens / 2)) },
+      },
+    });
+  }
+  candidates.push({
+    eff: 'default',
+    body: { model, messages, max_tokens: maxTokens, stream: true },
+  });
+
+  let res;
+  let effectiveEffort = effort || 'default';
+  let tStart = performance.now();
+  for (let i = 0; i < candidates.length; i++) {
+    tStart = performance.now();
+    effectiveEffort = candidates[i].eff;
+    res = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(candidates[i].body) });
+    if (res.ok || res.status !== 400 || i === candidates.length - 1) break;
+    await res.text().catch(() => '');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error('HTTP ' + res.status + ': ' + errText.slice(0, 400));
+  }
+
+  let text = '';
+  let thinkChars = 0;
+  let firstAnyMs = null;
+  let firstVisibleMs = null;
+  let finishReason = '';
+  let inputTokens = 0;
+  let cachedTokens = 0;
+  let billedOut = 0;
+
+  await readSseStream(res, (ev, raw) => {
+    let chunk;
+    try { chunk = JSON.parse(raw); } catch { return; }
+    const type = chunk.type || ev;
+    if (type === 'message_start' && chunk.message?.usage) {
+      inputTokens = chunk.message.usage.input_tokens ?? 0;
+      cachedTokens = chunk.message.usage.cache_read_input_tokens ?? 0;
+    } else if (type === 'content_block_delta' && chunk.delta) {
+      const now = performance.now() - tStart;
+      if (chunk.delta.type === 'thinking_delta' && chunk.delta.thinking) {
+        if (firstAnyMs === null) firstAnyMs = now;
+        thinkChars += chunk.delta.thinking.length;
+      } else if (chunk.delta.type === 'text_delta' && chunk.delta.text) {
+        if (firstAnyMs === null) firstAnyMs = now;
+        if (firstVisibleMs === null) firstVisibleMs = now;
+        text += chunk.delta.text;
+      }
+    } else if (type === 'message_delta') {
+      if (chunk.delta?.stop_reason) finishReason = chunk.delta.stop_reason;
+      if (chunk.usage?.output_tokens !== undefined) billedOut = chunk.usage.output_tokens;
+    }
+  });
+
+  const wallMs = performance.now() - tStart;
+  const thinkingEstimated = thinkChars > 0;
+  const thinkingTokens = thinkingEstimated && billedOut > 0
+    ? Math.round(billedOut * (thinkChars / (thinkChars + text.length)))
+    : 0;
+  const visibleOut = Math.max(0, billedOut - thinkingTokens);
+  return finalizeMetrics({
+    text,
+    input_tokens: inputTokens,
+    cached_tokens: Math.max(0, cachedTokens),
+    visible_output_tokens: visibleOut,
+    thinking_tokens: thinkingTokens,
+    thinking_estimated: thinkingEstimated,
+    billed_output_tokens: billedOut,
+    ttft_ms: firstAnyMs ?? wallMs,
+    ttft_visible_ms: firstVisibleMs ?? wallMs,
+    wall_ms: wallMs,
+    predicted_tps: null,
+    finish_reason: finishReason,
+    effective_effort: effectiveEffort,
+  });
+}
+
+function finalizeMetrics(m) {
+  const totalSec = Math.max(m.wall_ms / 1000, 0.001);
+  const visWindowSec = (m.wall_ms - m.ttft_visible_ms) / 1000;
+  const anyWindowSec = (m.wall_ms - m.ttft_ms) / 1000;
+  const hiddenThinking = m.thinking_tokens > 0 && Math.abs(m.ttft_ms - m.ttft_visible_ms) < 5;
+  const visibleTps = m.visible_output_tokens > 0
+    ? (visWindowSec > 0.05 ? m.visible_output_tokens / visWindowSec : m.visible_output_tokens / totalSec)
+    : 0;
+  const overallTps = m.billed_output_tokens > 0 ? m.billed_output_tokens / totalSec : 0;
+  const effTps = hiddenThinking
+    ? visibleTps
+    : (m.billed_output_tokens > 0
+      ? (anyWindowSec > 0.05 ? m.billed_output_tokens / anyWindowSec : overallTps)
+      : 0);
+  return {
+    ...m,
+    ttft_ms: round1(m.ttft_ms),
+    ttft_visible_ms: round1(m.ttft_visible_ms),
+    wall_ms: Math.round(m.wall_ms),
+    eff_tok_per_sec: round1(effTps),
+    visible_stream_tok_per_sec: round1(visibleTps),
+    overall_tok_per_sec: round1(overallTps),
+  };
+}
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
