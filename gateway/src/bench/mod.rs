@@ -19,6 +19,7 @@ pub mod speed_store;
 pub mod store;
 mod stream;
 pub mod submit;
+pub mod submit_scrub;
 mod suites;
 mod verify;
 
