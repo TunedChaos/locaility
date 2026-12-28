@@ -23,8 +23,8 @@ locaility detect             # hardware detected and which profile fits
 locaility plan               # slot layouts that fit, with example model sizes
 locaility install --dry-run  # show every change, write nothing
 locaility install            # layout, config, script links, rule files
-locaility install --layout ID --resources shared --iteration-level 2
-locaility update             # refresh; reuses the saved rules choices
+locaility install --layout ID --resources shared --iteration-level 2 [--offline]
+locaility update [--offline]  # refresh; reuses the saved rules choices and syncs verified profiles
 locaility update --self [--version X.Y.Z]  # download verified release binary, swap atomically, and refresh links
 locaility update-check       # check whether a newer release or checkout version is available
 locaility completions bash|zsh|fish|powershell  # emit shell completion script for all 7 entry points
@@ -43,7 +43,7 @@ locaility service            # run the gateway as a service (install|remove|stat
 locaility review-packet      # assemble a review packet for cloud review
 locaility monitor            # crash forensics: samples and OOM events (around|events|status)
 locaility energy             # power draw, generation, and surplus hints (status|history)
-locaility profile            # per-model parameter profiles (list|show|set|reset|posture|calibrate)
+locaility profile            # per-model parameter profiles (list|show|set|unset|posture|calibrate|sync|contribute)
 locaility release-notes      # generate release changelog markdown
 ```
 

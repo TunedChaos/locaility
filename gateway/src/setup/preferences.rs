@@ -129,6 +129,14 @@ pub const PREF_KEYS: &[PrefKey] = &[
         choices: &["eco", "balanced", "quality"],
         default: "balanced",
     },
+    PrefKey {
+        id: "profile_sync",
+        label: "Model profile sync",
+        description: "Sync SHA-256 verified model profiles from TunedChaos/locaility-profiles during install, update, and model downloads (never during inference).",
+        kind: "enum",
+        choices: &["on", "off"],
+        default: "on",
+    },
 ];
 
 pub const GROKBOT_QUESTION: &str = "How should LocAIlity apply to your Grok Bots?";

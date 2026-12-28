@@ -19,7 +19,7 @@ use super::resolve::resolve_for_config;
 use super::{ProfilePolicy, ProfilePosture};
 
 const USAGE: &str =
-    "locaility profile: inspect, override, and calibrate per-model parameter profiles.
+    "locaility profile: inspect, override, sync, calibrate, and contribute model profiles.
 
   locaility profile list [--kind local|cloud|all] [--posture eco|balanced|quality] [--json]
   locaility profile show MODEL [--task TASK] [--posture P] [--json]
@@ -28,7 +28,9 @@ const USAGE: &str =
                               [--reasoning-effort E] [--max-rounds N]
                               [--task TASK] [--input-usd F] [--output-usd F]
   locaility profile unset MODEL [--task TASK]
-  locaility profile calibrate [MODEL] [--apply] [--dry-run] [--json]";
+  locaility profile calibrate [MODEL] [--apply] [--dry-run] [--json]
+  locaility profile sync [--force] [--offline] [--json]
+  locaility profile contribute MODEL [--family SLUG] [--out PATH] [--dry-run] [--no-pr] [--force] [--json]";
 
 pub fn cmd_profile(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     let Some(sub) = argv.first().map(String::as_str) else {
@@ -45,6 +47,8 @@ pub fn cmd_profile(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "set" => cmd_set(&argv[1..], &state_dir),
         "unset" => cmd_unset(&argv[1..], &state_dir),
         "calibrate" => cmd_calibrate(&argv[1..], &state_dir),
+        "sync" => super::sync::cmd_sync(&argv[1..], &state_dir),
+        "contribute" => super::contribute::cmd_contribute(&argv[1..], &state_dir),
         other => {
             eprintln!("locaility profile: unknown subcommand '{other}'\n\n{USAGE}");
             2
