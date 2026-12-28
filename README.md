@@ -67,7 +67,9 @@ flowchart LR
 | `bin/llm-find` | Workload-based model finder (Rust): resolves workloads to capabilities, lists fitting Hugging Face candidates, and downloads plus registers models and tools (dry run by default, quiet-hours aware). |
 | `profiles/` | llama.cpp single GPU, vLLM or SGLang multi-GPU, MLX on Apple Silicon, CPU-only, and distributed multi-node (`profiles/distributed.md`). |
 | `docs/dashboard.md` | Live `/dashboard` WebSocket stream, history charts, usage monitor, and admin auth defaults. |
+| `docs/bench-speed.md` | Unified raw and served throughput benchmark (`locaility bench speed`), safety holds, and fail-closed scrubbed exports. |
 | `docs/benchmark-ab.md` | Transparent ROI accounting (separating first-pass work from retry churn and cloud escalations) and the reproducible 12-task A/B benchmark (`scripts/bench-ab.sh`). |
+| `docs/benchmarks/results-v0.10.md` | Sanitized real-hardware `v0.10.8` throughput (`speed-v0.10.8.json`) and 12-task A/B benchmark results across 5 local models. |
 | `docs/distributed.md` | Same-machine multi-GPU isolation, networked `locaility-node` pooling, transport security, load balancing, node health checks and mid-request failover, and hardware test playbook. |
 | `docs/events.md` | Event-driven announcements: `llm-use wait` and `locaility_wait` blocking waits, SSE/WebSocket/Unix socket streams, webhooks, and per-request completion callbacks. |
 | `docs/energy.md` | Energy tracking, CPU watt estimates, optional NUT/`upower` UPS wall-power telemetry and on-battery model auto-unload, and surplus-window scheduling. |
@@ -101,18 +103,21 @@ flowchart LR
 
 | Tier | Platforms, profiles, and features | Verification notes |
 |---|---|---|
-| **Verified on real hardware** | `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker with signed/pinned transport, health/failover, and LAN staging), and `cpu` / `1-hybrid` CPU slots | Exercised end-to-end on live hardware across releases; see [`STABILITY.md`](STABILITY.md) and [`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md). |
+| **Verified on real hardware** | `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker with signed/pinned transport, health/failover, and LAN staging), and `cpu` / `1-hybrid` CPU slots | Exercised end-to-end on live hardware across releases; see [`STABILITY.md`](STABILITY.md), [`docs/benchmarks/results-v0.10.md`](docs/benchmarks/results-v0.10.md), and [`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md). |
 | **Verified in CI** | Signed prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); `energy.ups` NUT/`upower` telemetry and on-battery model auto-unload | Covered by automated unit, black-box HTTP/CLI/MCP, chaos/soak, Playwright dashboard, and offline mock tests on GitHub runners (live USB HID UPS check tracked in [#75](https://github.com/TunedChaos/locaility/issues/75)). |
 | **Experimental / community-verified** | `mlx-apple` (Apple Silicon unified memory with `mlx_lm.server`, [#7](https://github.com/TunedChaos/locaility/issues/7)) and `multi-gpu` (single-host multi-GPU vLLM and SGLang tensor/pipeline parallel, [#8](https://github.com/TunedChaos/locaility/issues/8)) | Hardware detection, sizing, GPU pinning, and orchestration are unit-tested and mock-tested in CI; real-hardware test reports and PRs are welcome on `#7` and `#8`. |
 
-### Measured local performance (`v0.9.x`, 12 deterministic tasks)
+### Measured local performance (`v0.10.8`, 5-model throughput and 12-task A/B sweep)
 
-Reproducible real-hardware runs of `./scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` on a two-node Linux workstation setup (full per-task tables and methodology in [`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md) and [`docs/benchmark-ab.md`](docs/benchmark-ab.md)):
+Reproducible, anonymized real-hardware runs of `locaility bench speed --mode both` (`llama.cpp` Vulkan build `13732`) and `./scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` on a two-node Linux workstation (24 GiB RDNA3 local GPU `slot1` plus 8 GiB LAN worker GPU `worker-gpu`). Full per-task matrices, build deltas, and scrubbed JSON data live in [`docs/benchmarks/results-v0.10.md`](docs/benchmarks/results-v0.10.md), [`docs/benchmarks/speed-v0.10.8.json`](docs/benchmarks/speed-v0.10.8.json), [`docs/bench-speed.md`](docs/bench-speed.md), and [`docs/benchmark-ab.md`](docs/benchmark-ab.md) (for earlier `v0.9.x` multi-node load balancing, KV-affinity, and virtual pool measurements, see [`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md)):
 
-| Local Tier | Pass Rate | First-Pass | Retry Ratio | Total Wall Time | Gross Cloud-Equiv | Excluded Retry Churn |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Large (35B-A3B MoE, 4-bit, local 24 GiB GPU) | **12 / 12 (100%)** | 11 / 12 (91.7%) | 12.3% (1 retry) | 56.71 s (4.73 s / task) | `$0.1479` | `$0.0131` |
-| Small (0.6B dense, LAN 8 GiB worker GPU) | **3 / 12 (25%)** | 1 / 12 (8.3%) | 84.2% (38 retries) | 428.20 s (5.33 s avg on passes) | `$0.2661` | `$0.9846` |
+| Model | Served TG / TTFT | 12-Task Pass Rate | First-Pass | Retry Share | Total Wall Time | Gross Cloud-Equiv | Excluded Retry Churn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `qwen4` (35B-A3B MoE, local) | 164.4 tok/s / 164.9 ms | **12 / 12 (100%)** | 12 / 12 (100%) | 0.0% (0 retries) | 56.95 s | `$0.1699` | `$0.0000` |
+| `swift-qwen4` (35B-A3B MoE, local) | 162.3 tok/s / 168.4 ms | **12 / 12 (100%)** | 11 / 12 (91.7%) | 22.9% (2 retries) | 57.84 s | `$0.1464` | `$0.0280` |
+| `qwen` (27B dense, local) | 42.5 tok/s / 232.2 ms | **12 / 12 (100%)** | 12 / 12 (100%) | 0.0% (0 retries) | 241.70 s | `$0.1645` | `$0.0000` |
+| `qwen3-coder` (30B-A3B MoE, local) | 198.2 tok/s / 58.0 ms | 11 / 12 (91.7%) | 11 / 12 (91.7%) | 55.9% (4 retries) | **15.46 s** | `$0.0331` | `$0.0138` |
+| `qwen3-0.6b` (0.6B dense, LAN worker) | 226.7 tok/s / 46.6 ms | 3 / 12 (25.0%) | 1 / 12 (8.3%) | 84.0% (38 retries) | 416.07 s | `$0.2661` | `$0.9629` |
 
 ## 1.0 Release Candidate: Help Test
 

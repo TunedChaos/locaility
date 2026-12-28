@@ -121,19 +121,53 @@ Replace an installed model for a role only after a challenger wins a benchmark f
 
 A model review benchmarks one challenger at a time and keeps it only if it wins. Never remove a model without that review.
 
-## Measured local performance (`v0.9.x`, 12 deterministic tasks)
+## Unified throughput benchmark: `locaility bench speed`
 
-Real-hardware runs of `scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` on a two-node Linux setup demonstrate why tier routing and separated retry accounting matter (full tables in [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md)):
+`locaility bench speed` measures both offline `raw` throughput (`llama-bench --offline` with preset flags forwarded) and live gateway `served` throughput (warmed, KV-prefix cache busted, decode-only `tg tok/s` and TTFT, excluded from usage ROI via `X-LOCAILITY-Agent: locaility-bench`) in one command.
 
-| Local Tier | Pass Rate | First-Pass | Retry Ratio | Wall Time | Gross Cloud-Equiv | Excluded Retry Churn |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Large (35B-A3B MoE, local 24 GiB GPU) | 12 / 12 (100%) | 11 / 12 (91.7%) | 12.3% (1 retry) | 56.71 s | `$0.1479` | `$0.0131` |
-| Small (0.6B dense, LAN 8 GiB worker GPU) | 3 / 12 (25%) | 1 / 12 (8.3%) | 84.2% (38 retries) | 428.20 s | `$0.2661` | `$0.9846` |
+```sh
+locaility bench speed --mode both --now                     # measure all installed models (default window: quiet hours)
+locaility bench speed show                                  # latest measured results per (model, mode)
+locaility bench speed export --out speed.json --format json # fail-closed scrubbed JSON or CSV export
+```
+
+See [`docs/bench-speed.md`](https://github.com/TunedChaos/locaility/blob/main/docs/bench-speed.md) for profile coverage, safety holds, and dashboard integration.
+
+## Measured local performance (`v0.10.8`, anonymized two-node Linux workstation)
+
+Measured on `locaility-gateway` `0.10.8` (`2026-12-28`, `llama.cpp` Vulkan build `13732`) across a 24 GiB RDNA3 coordinator GPU (`slot1`, 20.4 GiB budget) and an 8 GiB LAN worker GPU (`worker-gpu`, 6.0 GiB budget, signed LAN transport). Full per-task tables and methodology live in [`docs/benchmarks/results-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.10.md) and [`docs/benchmarks/speed-v0.10.8.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/speed-v0.10.8.json).
+
+### Unified throughput (`locaility bench speed --mode both`, pp512 / tg128, 5 repeats)
+
+| Model | Quant | Type | Ctx | Raw PP / TG (tok/s) | Served Backend | Served PP / TG (tok/s) | Served TTFT (ms) |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: |
+| `qwen4` | `UD-IQ4_XS` | MoE | 131,072 | 3,014.6 / 143.9 | Vulkan (`13732`) | 1,525.0 / 164.4 | 164.9 |
+| `swift-qwen4` | `IQ4_XS` | MoE | 131,072 | 3,052.0 / 143.7 | Vulkan (`13732`) | 1,442.2 / 162.3 | 168.4 |
+| `qwen3-coder` | `UD-Q4_K_XL` | MoE | 81,920 | 4,030.0 / 234.9 | Vulkan (`13732`) | 3,068.4 / 198.2 | 58.0 |
+| `qwen` | `Q4_K_M` | dense | 65,536 | 942.1 / 45.6 | Vulkan (`13732`) | 711.1 / 42.5 | 232.2 |
+| `qwen3-0.6b` | `Q8_0` | dense | 32,768 | 23,823.8 / 614.6 | `remote` (LAN worker) | 2,858.5 / 226.7 | 46.6 |
+
+### Real-task A/B quality, iterate fix-loop, and ROI (`scripts/bench-ab.sh`, 12 deterministic tasks)
+
+Runs of `scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` at temperature `0.0`, verified with `rustc`, `jq`, and doc linters (`$3 / $15` per 1M reference cloud pricing):
+
+| Model | Slot | Pass Rate | First-Pass | Retry Share | Wall Time | Gross Cloud-Equiv | Excluded Retry Churn |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `qwen4` | `slot1` | **12 / 12 (100%)** | 12 / 12 (100%) | 0.0% (0 retries) | 56.95 s | `$0.1699` | `$0.0000` |
+| `swift-qwen4` | `slot1` | **12 / 12 (100%)** | 11 / 12 (91.7%) | 22.9% (2 retries) | 57.84 s | `$0.1464` | `$0.0280` |
+| `qwen` | `slot1` | **12 / 12 (100%)** | 12 / 12 (100%) | 0.0% (0 retries) | 241.70 s | `$0.1645` | `$0.0000` |
+| `qwen3-coder` | `slot1` | 11 / 12 (91.7%) | 11 / 12 (91.7%) | 55.9% (4 retries) | **15.46 s** | `$0.0331` | `$0.0138` |
+| `qwen3-0.6b` | `worker-gpu` | 3 / 12 (25.0%) | 1 / 12 (8.3%) | 84.0% (38 retries) | 416.07 s | `$0.2661` | `$0.9629` |
+
+For earlier `v0.9.x` multi-tier results plus two-host adaptive load balancing, KV-prefix affinity, and virtual model pool validation, see [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md).
 
 ## Canonical files
 
 - [`docs/model-finder.md`](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md): full finder spec, TODO list, and known gaps.
-- [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md): anonymized real-hardware multi-tier A/B benchmark results.
+- [`docs/bench-speed.md`](https://github.com/TunedChaos/locaility/blob/main/docs/bench-speed.md): unified `locaility bench speed` throughput benchmark spec and safety rails.
+- [`docs/benchmarks/results-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.10.md): anonymized `v0.10.8` 5-model throughput and 12-task A/B benchmark report.
+- [`docs/benchmarks/speed-v0.10.8.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/speed-v0.10.8.json): fail-closed scrubbed `locaility bench speed export` JSON dataset.
+- [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md): historical `v0.9.x` A/B results and two-host load balancing, KV-affinity, and virtual pool validation.
 - [`docs/benchmark-ab.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmark-ab.md): A/B benchmark methodology and separated ROI accounting.
 - [`rules/capabilities.json`](https://github.com/TunedChaos/locaility/blob/main/rules/capabilities.json): capability catalog and tool install recipes.
 - [`rules/bench_suites.json`](https://github.com/TunedChaos/locaility/blob/main/rules/bench_suites.json): bench suite definitions.
