@@ -70,7 +70,22 @@ fn hardware_drift_omitted_without_config_file() {
     let checks = collect(&dir);
     assert_eq!(checks.len(), 8);
     assert!(checks.iter().all(|c| c.id != "hardware_drift"));
+    assert!(checks.iter().all(|c| c.id != "systemd_linger"));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn linger_check_maps_states_deterministically() {
+    use crate::service::LingerState;
+    assert_eq!(linger_check_from_state(&LingerState::Enabled).status, "ok");
+    assert_eq!(
+        linger_check_from_state(&LingerState::Disabled).status,
+        "warn"
+    );
+    assert_eq!(
+        linger_check_from_state(&LingerState::Unavailable("missing".into())).status,
+        "warn"
+    );
 }
 
 #[tokio::test]

@@ -116,6 +116,59 @@ pub fn read_kit_text(state_dir: &Path, rel: &str, fallback: &str) -> String {
     fallback.to_string()
 }
 
+/// Write private secret `content` (`0600` on Unix from creation, never world-readable)
+/// to a sibling temp file and atomically rename over `path`.
+pub fn atomic_write_private(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".locaility-priv-{}-{seq}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+        if let Err(e) = f.write_all(content) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("cannot write {}: {e}", tmp.display()));
+        }
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    if let Err(e) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", tmp.display()));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        #[cfg(windows)]
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "cannot rename {} -> {}: {e}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Write `content` to a sibling temp file and atomically rename over `path`.
 pub fn atomic_write(
     path: &Path,

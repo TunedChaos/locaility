@@ -17,16 +17,42 @@ use crate::node::{
 use crate::runtime;
 
 pub(crate) async fn health(State(state): State<NodeState>) -> Response {
-    let guard = state.rt.lock().await;
-    let slots = runtime::slots_or_default(&guard.cfg);
+    let (runtime_name, slots_len, loaded_slots, base_url) = {
+        let guard = state.rt.lock().await;
+        let slots = runtime::slots_or_default(&guard.cfg);
+        let assignments = guard.assignments().await;
+        (
+            guard.cfg.runtime.clone(),
+            slots.len(),
+            assignments.len(),
+            guard.base_url(),
+        )
+    };
+    let busy_slots = if loaded_slots == 0 {
+        0
+    } else {
+        let probe_url = format!("{}/slots", base_url.trim_end_matches('/'));
+        match crate::http_client::get_json(&probe_url, &[], 0.5).await {
+            Ok((200..=299, Value::Array(arr))) => arr
+                .iter()
+                .filter(|item| {
+                    item.get("is_processing").and_then(Value::as_bool) == Some(true)
+                        || item.get("state").and_then(Value::as_u64) == Some(1)
+                })
+                .count(),
+            _ => loaded_slots,
+        }
+    };
     reply(
         &state,
         StatusCode::OK,
         json!({
             "status": "ok",
             "version": crate::kit::VERSION,
-            "runtime": guard.cfg.runtime,
-            "slots": slots.len(),
+            "runtime": runtime_name,
+            "slots": slots_len,
+            "loaded_slots": loaded_slots,
+            "busy_slots": busy_slots,
         }),
     )
 }

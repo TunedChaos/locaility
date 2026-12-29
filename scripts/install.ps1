@@ -320,7 +320,7 @@ try {
     if ($upgrade) {
         Write-Info "Next step: run 'locaility update' to refresh config and rules."
     } else {
-        Write-Info "Next step: run 'locaility install' to configure slots and rules."
+        Write-Info "Next step: run 'locaility install' (primary device) or 'locaility install --role worker' (dedicated worker node)."
     }
 } finally {
     Invoke-Cleanup

@@ -120,7 +120,52 @@ pub fn collect(state_dir: &Path) -> Vec<Check> {
     if let Some(drift) = hardware_drift_check(state_dir, &cfg) {
         checks.push(drift);
     }
+    if let Some(linger) = systemd_linger_check(state_dir) {
+        checks.push(linger);
+    }
     checks
+}
+
+pub(crate) fn linger_check_from_state(state: &crate::service::LingerState) -> Check {
+    match state {
+        crate::service::LingerState::Enabled => Check::new(
+            "systemd_linger",
+            "ok",
+            "systemd user linger is enabled (user services survive logout and reboot)",
+        ),
+        crate::service::LingerState::Disabled => Check::new(
+            "systemd_linger",
+            "warn",
+            "systemd user linger is disabled; run: loginctl enable-linger",
+        ),
+        crate::service::LingerState::Unavailable(msg) => Check::new(
+            "systemd_linger",
+            "warn",
+            format!("cannot verify systemd user linger ({msg})"),
+        ),
+    }
+}
+
+fn systemd_linger_check(state_dir: &Path) -> Option<Check> {
+    if std::env::consts::OS != "linux" || !state_dir.join("config.json").is_file() {
+        return None;
+    }
+    let gw_unit = crate::service::service_file_path_for(
+        "linux",
+        crate::service::Target::Gateway,
+        crate::service::Scope::User,
+    )
+    .is_some_and(|p| p.is_file());
+    let node_unit = crate::service::service_file_path_for(
+        "linux",
+        crate::service::Target::Node,
+        crate::service::Scope::User,
+    )
+    .is_some_and(|p| p.is_file());
+    if !gw_unit && !node_unit {
+        return None;
+    }
+    Some(linger_check_from_state(&crate::service::check_linger(None)))
 }
 
 /// 9. Live hardware capability vs configured slots/profile across local and

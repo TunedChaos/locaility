@@ -119,6 +119,14 @@ Ask about each remaining listed setting, with Keep defaults first:
 
 Follow the answered values afterwards. For example, do not download a model without asking unless `model_downloads` is `auto` and the model is within `model_download_limit_gib`; do not use other machines on the network unless `networked_nodes` is `on`; and schedule heavy GPU work inside `quiet_hours` unless `heavy_gpu` is `anytime`. These preferences guide agents; they do not turn on network access or downloads by themselves.
 
+## 0b. Choose machine role (ASK)
+
+Before installing on a fresh machine, ask the user what role this machine will play:
+
+1. **Primary device (`primary`, default):** the main machine where you run coding agents, the coordinator gateway (`locaility-gateway`), and local models.
+2. **Dedicated remote worker node (`worker`):** a secondary GPU/CPU machine serving another coordinator over LAN or Tailscale (`locaility-node`). Pass `--role worker` to `locaility install` (skips global coding-agent rule files by default, writes a `0600` `~/.config/locaility/node.env` token, offers `locaility service install --node`, and prints the coordinator pairing command). Note: you can also provision a remote worker directly from the primary coordinator over SSH with `locaility node add <name> --ssh <user@host>`.
+3. **Both (`both`):** runs the primary coordinator gateway and rules plus a `locaility-node` worker service (`--role both`).
+
 ## 1. Install or build the standalone binary (ASK)
 
 LocAIlity is a single standalone Rust multi-call binary (`locaility-gateway`, linked as `locaility`, `locaility-node`, `locaility-mcp`, `llm-use`, `llm-ask`, and `llm-find`). Python is not required, and no git clone is required for the prebuilt binary.
