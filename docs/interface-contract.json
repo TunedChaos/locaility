@@ -327,6 +327,7 @@
       "hooks",
       "install",
       "monitor",
+      "node",
       "plan",
       "profile",
       "release-notes",
@@ -402,6 +403,7 @@
     ],
     "mcp_flags": [
       "--help",
+      "--read-only",
       "--state-dir",
       "--version"
     ]
@@ -411,16 +413,23 @@
     "tools": [
       "locaility_ask",
       "locaility_challengers",
+      "locaility_config",
+      "locaility_doctor",
       "locaility_find_get",
+      "locaility_find_manage",
       "locaility_list",
       "locaility_log_errors",
       "locaility_need",
+      "locaility_node",
       "locaility_pick",
       "locaility_plan",
       "locaility_profile",
+      "locaility_rules",
       "locaility_run",
+      "locaility_service",
       "locaility_skip",
       "locaility_status",
+      "locaility_telemetry",
       "locaility_unload",
       "locaility_usage",
       "locaility_wait"

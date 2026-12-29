@@ -13,12 +13,14 @@ use serde_json::Value;
 
 use crate::kit;
 
+mod json_api;
 mod linger;
 mod render;
 #[cfg(test)]
 mod tests;
 mod update_restart;
 
+pub use json_api::{execute_service_json, ServiceJsonReq};
 pub use linger::{check_linger, enable_linger, LingerState};
 pub(crate) use render::{
     launchd_label, render_launchd_plist, render_node_launchd_plist, render_node_systemd_unit,
@@ -260,6 +262,32 @@ fn default_service_user() -> Option<String> {
     None
 }
 
+pub(super) fn render_target_unit(
+    os: &str,
+    target: Target,
+    bin: &str,
+    state_dir: &str,
+    scope: Scope,
+    effective_user: Option<&str>,
+    node: &NodeOpts,
+) -> Result<String, String> {
+    match (os, target) {
+        ("linux", Target::Gateway) => {
+            Ok(render_systemd_unit(bin, state_dir, scope, effective_user))
+        }
+        ("linux", Target::Node) => Ok(render_node_systemd_unit(
+            bin,
+            state_dir,
+            scope,
+            effective_user,
+            node,
+        )),
+        ("macos", Target::Gateway) => Ok(render_launchd_plist(bin, state_dir)),
+        ("macos", Target::Node) => Ok(render_node_launchd_plist(bin, state_dir, node)),
+        _ => Err(format!("unsupported OS '{os}'")),
+    }
+}
+
 fn install_one(state_dir: &Path, os: &str, opts: &ServiceOpts, target: Target) -> i32 {
     let bin = match target {
         Target::Gateway => resolve_bin(opts.bin.as_deref(), state_dir),
@@ -282,29 +310,16 @@ fn install_one(state_dir: &Path, os: &str, opts: &ServiceOpts, target: Target) -
             .then(default_service_user)
             .flatten()
     });
-    let content = match (os, target) {
-        ("linux", Target::Gateway) => render_systemd_unit(
-            &bin.to_string_lossy(),
-            &state_dir.to_string_lossy(),
-            opts.scope,
-            effective_user.as_deref(),
-        ),
-        ("linux", Target::Node) => render_node_systemd_unit(
-            &bin.to_string_lossy(),
-            &state_dir.to_string_lossy(),
-            opts.scope,
-            effective_user.as_deref(),
-            &opts.node,
-        ),
-        ("macos", Target::Gateway) => {
-            render_launchd_plist(&bin.to_string_lossy(), &state_dir.to_string_lossy())
-        }
-        ("macos", Target::Node) => render_node_launchd_plist(
-            &bin.to_string_lossy(),
-            &state_dir.to_string_lossy(),
-            &opts.node,
-        ),
-        _ => unreachable!("service_file_path already rejected '{os}'"),
+    let Ok(content) = render_target_unit(
+        os,
+        target,
+        &bin.to_string_lossy(),
+        &state_dir.to_string_lossy(),
+        opts.scope,
+        effective_user.as_deref(),
+        &opts.node,
+    ) else {
+        unreachable!("service_file_path already rejected '{os}'");
     };
     if opts.dry_run {
         println!("# dry-run: would write {}", path.display());

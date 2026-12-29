@@ -19,7 +19,7 @@ The goal: **minimize total cloud model usage without lowering the quality of the
 | [Architecture and Hybrid Workflow](https://github.com/TunedChaos/locaility/wiki/Architecture-and-Hybrid-Workflow) | How the local-first loop, gateway, and iteration levels fit together. |
 | [Hardware Profiles and Resources](https://github.com/TunedChaos/locaility/wiki/Hardware-Profiles-and-Resources) | Slot layouts for your hardware, resource reserves, app-aware guard. |
 | [Multi-Node and Distributed](https://github.com/TunedChaos/locaility/wiki/Multi-Node-and-Distributed) | Pooling GPUs across machines with `locaility-node`. |
-| [CLI and MCP Reference](https://github.com/TunedChaos/locaility/wiki/CLI-and-MCP-Reference) | Command cheat sheets, 15 MCP tools, gateway endpoints. |
+| [CLI and MCP Reference](https://github.com/TunedChaos/locaility/wiki/CLI-and-MCP-Reference) | Command cheat sheets, 22 MCP tools, gateway endpoints. |
 | [Agent Platforms and Rules](https://github.com/TunedChaos/locaility/wiki/Agent-Platforms-and-Rules) | The 22 supported platforms plus generic `AGENTS.md` and how rules get installed. |
 | [Dashboard, ROI, and Energy](https://github.com/TunedChaos/locaility/wiki/Dashboard-ROI-and-Energy) | Live dashboard, usage ROI, energy tracking. |
 | [Model Finder and Benchmarks](https://github.com/TunedChaos/locaility/wiki/Model-Finder-and-Benchmarks) | Finding models with `llm-find`, `locaility bench speed`, challenger suites, and real-hardware results. |

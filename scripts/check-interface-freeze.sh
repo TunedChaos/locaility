@@ -108,7 +108,7 @@ jq -r '.cli.llm_use_commands[]' "$CONTRACT" | sort -u > "$TMP/use_expected.txt"
 compare_sets "llm-use CLI subcommands" "$TMP/use_actual.txt" "$TMP/use_expected.txt"
 
 # 6. Verify MCP tools in gateway/src/mcp/*.rs match docs/interface-contract.json.
-grep -hoE '"name":[[:space:]]*"locaility_[a-z_]+"' gateway/src/mcp/tools.rs gateway/src/mcp/tools_plan.rs gateway/src/mcp/tools_profile.rs gateway/src/mcp/finder_tools.rs \
+grep -hoE '"name":[[:space:]]*"locaility_[a-z_]+"' gateway/src/mcp/tools*.rs gateway/src/mcp/finder_tools.rs \
   | sed -E 's/.*"locaility_/locaility_/; s/"$//' \
   | sort -u > "$TMP/mcp_actual.txt"
 jq -r '.mcp.tools[]' "$CONTRACT" | sort -u > "$TMP/mcp_expected.txt"
