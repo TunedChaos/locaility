@@ -5,7 +5,9 @@
 //! private `0600` file (`~/.config/locaility/remote-node.env`) that is never
 //! echoed to stdout, stderr, or MCP JSON payloads.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::BufRead;
+#[cfg(unix)]
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use crate::cli_install::role::{env_value, generate_hex_token_32b};
@@ -200,12 +202,13 @@ fn parse_token_line(raw: &str) -> Result<String, String> {
     Ok(token.to_string())
 }
 
+#[cfg(unix)]
 struct EchoGuard {
     active: bool,
 }
 
+#[cfg(unix)]
 impl EchoGuard {
-    #[cfg(unix)]
     fn disable() -> Self {
         let active = std::process::Command::new("stty")
             .args(["-F", "/dev/tty", "-echo"])
@@ -214,12 +217,9 @@ impl EchoGuard {
             .unwrap_or(false);
         Self { active }
     }
-    #[cfg(not(unix))]
-    fn disable() -> Self {
-        Self { active: false }
-    }
 }
 
+#[cfg(unix)]
 impl Drop for EchoGuard {
     fn drop(&mut self) {
         if !self.active {

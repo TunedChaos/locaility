@@ -4,15 +4,21 @@
 //! defenses, mock OpenSSH provisioning/rotation/update/purge, `0600` token
 //! isolation, and coordinator `nodes` + `slots[]` registration).
 
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 
+#[cfg(unix)]
 use super::crud::{
     add_node_exec, edit_node_exec, list_nodes_json, remove_node_exec, rotate_node_token_exec,
     update_nodes_exec, NodeAddReq, NodeEditReq,
 };
-use super::env_file::{default_token_env_for, read_remote_node_token, validate_node_name};
+use super::env_file::validate_node_name;
+#[cfg(unix)]
+use super::env_file::{default_token_env_for, read_remote_node_token};
 use super::ssh::validate_ssh_target;
+#[cfg(unix)]
 use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
 
 #[test]
