@@ -91,7 +91,7 @@ function buildParetoChart(entries) {
       W,
       H,
       'Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks, v0.11 Profiles)',
-      '12 Routine + 8 Tier 2 Hard tasks | Local Vulkan ($0 API) vs. 30 Profile-Tuned Cloud Variants vs. 3 LocAIlity Hybrid Arms'
+      '12 Routine + 8 Tier 2 Hard tasks | 6 Local & LAN Worker GPU Runs ($0 API) vs. 30 Profile-Tuned Cloud Variants vs. 3 LocAIlity Hybrid Arms'
     ),
   ];
 

@@ -152,15 +152,19 @@ function verifyText(task, replyText, options) {
   return { ok: true, error: '' };
 }
 
+export function scrubVerifierOutput(text) {
+  return String(text ?? '').replace(/\/(home|Users)\/[A-Za-z0-9._-]+/g, '/<HOME>');
+}
+
 function conciseError(err) {
   if (!err) return '';
-  const merged = [toText(err.stderr), toText(err.stdout)].filter(Boolean).join('\n');
+  const merged = scrubVerifierOutput([toText(err.stderr), toText(err.stdout)].filter(Boolean).join('\n'));
   const lines = merged
     .split('\n')
     .map((l) => l.trimEnd())
     .filter(Boolean);
   if (lines.length > 0) return lines.slice(0, MAX_LINES).join('\n');
-  const message = toText(err.message).trim();
+  const message = scrubVerifierOutput(toText(err.message).trim());
   return message ? message.split('\n').slice(0, MAX_LINES).join('\n') : '';
 }
 

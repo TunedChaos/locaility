@@ -309,6 +309,8 @@ async function callOpenAiCompat({
     predicted_tps: timings?.predicted_per_second ?? null,
     finish_reason: finishReason,
     effective_effort: effectiveEffort,
+    served_slot: isLocal ? (res.headers?.get?.('x-locaility-slot') || null) : null,
+    queue_ms: isLocal ? Number(res.headers?.get?.('x-locaility-queue-ms') || 0) : 0,
   });
 }
 

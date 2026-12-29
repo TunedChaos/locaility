@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "bundle_version": "2026.12.28.3",
-  "updated": "2026-12-28",
+  "bundle_version": "2026.12.29.1",
+  "updated": "2026-12-29",
   "description": "Curated per-model inference parameter profiles, guardrail bounds, per-task overrides, posture deltas, cloud pricing (USD per 1M tokens), and quirk hints for LocAIlity.",
   "profiles": {
     "qwen4*": {
@@ -439,7 +439,7 @@
       "evidence": {
         "hard_passed": 0,
         "hard_total": 8,
-        "measured_date": "2026-12-28",
+        "measured_date": "2026-12-29",
         "routine_passed": 2,
         "routine_total": 12,
         "suite_version": "ab-v0.11",
@@ -453,9 +453,9 @@
           "samples": 1
         },
         "gpu-8g": {
-          "median_tg_tok_s": 200.3,
+          "median_tg_tok_s": 205.1,
           "recommended_max_rounds": 2,
-          "samples": 1
+          "samples": 2
         }
       },
       "kind": "local",
