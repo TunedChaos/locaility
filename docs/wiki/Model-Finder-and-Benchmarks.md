@@ -161,39 +161,46 @@ Runs of `scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` at t
 
 For earlier `v0.9.x` multi-tier results plus two-host adaptive load balancing, KV-prefix affinity, and virtual model pool validation, see [`docs/benchmarks/results-v0.9.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/results-v0.9.md).
 
-## Local vs. Direct Cloud vs. LocAIlity Hybrid Comparison (`v0.11.3`, 38 runs, 20 tasks)
+## Local vs. Direct Cloud vs. LocAIlity Hybrid Comparison (`v0.11`, 38 runs, 20 tasks)
 
-To quantify the real-world quality, latency, thinking-token, and spend trade-offs beyond routine tasks, `v0.10.10` added an 8-task **Tier 2 Hard** deterministic suite ([`docs/benchmarks/ab-tasks-hard.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/ab-tasks-hard.json)) and a zero-Python multi-provider SSE runner ([`scripts/bench-cloud.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-cloud.mjs)) plus SVG/PNG chart renderer ([`scripts/bench-charts.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-charts.mjs)). `v0.11.3` benchmarks **38 complete 20-task runs** (`--use-profile --posture balanced`) across all 5 installed local models, 30 cloud variants (Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek), and 3 live LocAIlity Hybrid arms. The full leaderboard, per-task matrix, and model buyer's guide are published in [`docs/benchmarks/cloud-comparison-v0.11.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.11.md) (with the earlier `4K` unprofiled baseline preserved in [`docs/benchmarks/cloud-comparison-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.md)).
+To quantify the real-world quality, latency, thinking-token, and spend trade-offs beyond routine tasks, `v0.10.10` added an 8-task **Tier 2 Hard** deterministic suite ([`docs/benchmarks/ab-tasks-hard.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/ab-tasks-hard.json)) and a zero-Python multi-provider SSE runner ([`scripts/bench-cloud.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-cloud.mjs)) plus SVG/PNG chart renderer ([`scripts/bench-charts.mjs`](https://github.com/TunedChaos/locaility/blob/main/scripts/bench-charts.mjs)). The `v0.11` study (measured on `v0.11.3` with the identical inference engine and 62-pattern profile catalog in `v0.11.4+`) benchmarks **38 complete 20-task runs** (`--use-profile --posture balanced`) across all 5 installed local models, 30 cloud variants (Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek), and 3 live LocAIlity Hybrid arms. The full 38-run leaderboard, per-task matrix, and model buyer's guide are published in [`docs/benchmarks/cloud-comparison-v0.11.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.11.md), individual validated runs and the SLSA-attested `leaderboard-v1.json` release live in [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks), and the earlier `4K` unprofiled baseline is archived in [`docs/benchmarks/cloud-comparison-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.md).
 
-![Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks)](https://github.com/TunedChaos/locaility/blob/main/docs/images/bench-pareto-cost-quality.png?raw=true)
+![Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks, v0.11 Profiles)](https://github.com/TunedChaos/locaility/blob/main/docs/images/bench-pareto-cost-quality.png?raw=true)
+
+Selected frontier and reference arms from the 38-run `v0.11` leaderboard (`--use-profile --posture balanced`):
 
 | Arm / Model | Combined (20) | Routine (12) | Hard (8) | API Spend | Median TTFT (1st / Vis) | Overall Speed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gemini-3.8-flash` (`low`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.0542` | 1.3s / 1.3s | 110.2 tok/s |
-| **Hybrid (`qwen4` + `claude-sonnet-5-6`)** | **20 / 20 (100%)** | 12 / 12 | 8 / 8 (4 esc) | **`$0.0740`** | 244 ms / 4.5s | 194.3 tok/s |
-| `claude-sonnet-5-6` (`medium`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.1873` | 2.1s / 2.1s | 138.1 tok/s |
-| `gemini-4-hydrogen` (`low`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.2125` | 1.7s / 3.1s | 222.3 tok/s |
-| `gpt-5.6-sol` (`medium`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.6075` | 1.5s / 1.5s | 118.5 tok/s |
-| `gpt-5.6-terra` (`medium`) | 19 / 20 (95%) | 12 / 12 | 7 / 8 | `$0.2332` | 2.2s / 2.2s | 70.6 tok/s |
-| `claude-opus-5-6` (`medium`) | 19 / 20 (95%) | 11 / 12 | 8 / 8 | `$0.4174` | 825 ms / 825 ms | 130.0 tok/s |
-| `deepseek-v4.1-flash-1017` (`prof`) | **18 / 20 (90%)** | 12 / 12 | **6 / 8** | **`$0.0225`** | 483 ms / 4.2s | 238.4 tok/s |
-| `swift-qwen4` (local `iterate`) | **17 / 20 (85%)** | 12 / 12 | 5 / 8 | **`$0.0000`** | 244 ms / 4.1s | 188.2 tok/s |
-| `gpt-5.6-luna` (`medium`) | 17 / 20 (85%) | 12 / 12 | 5 / 8 | `$0.0275` | 2.9s / 2.9s | 90.8 tok/s |
-| `qwen4` (local `iterate`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | **`$0.0000`** | 244 ms / 4.5s | 194.3 tok/s |
-| `deepseek-v4.1-flash-1214` (`prof`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | **`$0.0068`** | 416 ms / 3.2s | **269.2 tok/s** |
-| `claude-haiku-5-5` (`default`) | 16 / 20 (80%) | 12 / 12 | 4 / 8 | `$0.0171` | 2.9s / 2.9s | 228.1 tok/s |
-| `qwen3-coder` (local `iterate`) | 15 / 20 (75%) | 12 / 12 | 3 / 8 | **`$0.0000`** | **107 ms / 107 ms** | 183.2 tok/s |
+| **Hybrid (`qwen4` + `claude-haiku-5-5`)** | **20 / 20 (100%)** | 12 / 12 | 8 / 8 (1 esc) | **`$0.0019`** | 222 ms / 4.2s | 201.0 tok/s |
+| **Hybrid (`swift-qwen4` + `claude-sonnet-5-6`)** | **20 / 20 (100%)** | 12 / 12 | 8 / 8 (1 esc) | **`$0.0273`** | 244 ms / 3.8s | 200.4 tok/s |
+| **Hybrid (`qwen4` + `gemini-3.8-flash`)** | **20 / 20 (100%)** | 12 / 12 | 8 / 8 (4 esc) | **`$0.0319`** | 230 ms / 4.1s | 201.7 tok/s |
+| `gemini-3.7-flash` (`low`, `8192`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | **`$0.0501`** | 1.4s / 1.4s | 97.5 tok/s |
+| `gemini-3.8-flash` (`low`, `8192`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.0574` | 1.3s / 1.3s | 103.4 tok/s |
+| `gemini-4-helium` (`low`, `8192`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.1453` | 1.7s / 2.5s | 204.9 tok/s |
+| `claude-sonnet-5-5` / `5-6` (`medium`, `8192`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.1817` | 791 ms / 791 ms | 152.7 tok/s |
+| `gpt-5.6-terra` (`medium`, `8192`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.2520` | 2.0s / 2.0s | 58.3 tok/s |
+| `claude-opus-5-6` (`medium`, `12288`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.3742` | 1.0s / 1.0s | 127.6 tok/s |
+| `gemini-4-neon` (`low`, `12288`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.5548` | 3.2s / 6.6s | 123.9 tok/s |
+| `gpt-5.6-sol` (`medium`, `12288`) | **20 / 20 (100%)** | 12 / 12 | 8 / 8 | `$0.7066` | 1.6s / 1.6s | 113.5 tok/s |
+| **`qwen` (27B dense, local `iterate`)** | **19 / 20 (95%)** | 12 / 12 | **7 / 8** | **`$0.0000`** | 391 ms / 23.1s | 44.5 tok/s |
+| `deepseek/deepseek-v4.1-flash-1214` (`12288`) | **19 / 20 (95%)** | 12 / 12 | **7 / 8** | **`$0.0057`** | 403 ms / 3.4s | **247.5 tok/s** |
+| `claude-haiku-5-5` (`default`, `4K/8K`) | **19 / 20 (95%)** | 12 / 12 | **7 / 8** | **`$0.0194`** | 2.5s / 2.5s | 238.5 tok/s |
+| `gpt-5.6-luna` (`medium`, `8192`) | **19 / 20 (95%)** | 12 / 12 | **7 / 8** | `$0.0263` | 2.7s / 2.7s | 97.8 tok/s |
+| **`qwen4` (35B-A3B MoE, local `iterate`)** | **18 / 20 (90%)** | 12 / 12 | **6 / 8** | **`$0.0000`** | 242 ms / 4.1s | 200.0 tok/s |
+| **`swift-qwen4` (35B-A3B MoE, local `iterate`)** | 17 / 20 (85%) | 12 / 12 | 5 / 8 | **`$0.0000`** | 249 ms / 3.6s | 201.0 tok/s |
+| **`qwen3-coder` (30B-A3B MoE, local `iterate`)** | 14 / 20 (70%) | 11 / 12 | 3 / 8 | **`$0.0000`** | **106 ms / 106 ms** | 184.2 tok/s |
 
 Key takeaways:
-- **Routine saturation locally:** Four of five local models score `12 / 12` at `$0` API spend and `107-381 ms` first-token TTFT.
-- **Hybrid economics:** LocAIlity Hybrid keeps `16 / 20` tasks (`80%`) completely local and hits `20 / 20` for `$0.0740` (2.5x cheaper than cloud-only `claude-sonnet-5-6`, 5.6x cheaper than `claude-opus-5-6`, and 8.2x cheaper than `gpt-5.6-sol`).
-- **Per-model parameter profiles:** Gemini `medium` models spent `91-93%` of tokens in hidden thinking under `4,096` and dropped to `12-14 / 20`, whereas switching Gemini to `low` effort restored `20 / 20` (`$0.0542` on `gemini-3.8-flash`). In contrast, DeepSeek V4.1 Flash still burned `87-92%` reasoning tokens at `low` effort; enabling `locaility profile` (`--use-profile --posture quality`) raised `deepseek-v4.1-flash-1017` from `15 / 20` to **`18 / 20` (`$0.0225`, new Pareto frontier point)** and `deepseek-v4.1-flash-1214` to `16 / 20` at **`269.2 tok/s`** for `$0.0068`.
+- **Hybrid ROI dominance:** **Hybrid (`qwen4` + `claude-haiku-5-5`)** solves `19 / 20` tasks locally with zero egress and rescues the single unresolved hard task for **`$0.0019`** (`20 / 20`, 95x cheaper than cloud-only `claude-sonnet-5-6` and 372x cheaper than `gpt-5.6-sol`).
+- **Offline 24 GiB GPU accuracy:** Per-model parameter profiles (`8K/12K` headroom and `max_rounds: 2`) lifted local 27B **`qwen`** from `15 / 20` to **`19 / 20` (95%, `7 / 8` Hard)** at `$0` API spend while cutting wall time by `2.16x`, tying `claude-opus-4-8` (`$0.6023`) and `gemini-3.1-pro-preview` (`$0.4807`) completely offline.
+- **Per-model parameter profile lift across cloud labs:** Replacing flat `4K` caps with family-tuned ceilings and effort settings lifted `gemini-3.1-pro-preview` (`+35%`, `12/20` -> `19/20`), `gemini-4-neon` (`+30%`, `14/20` -> `20/20`, 18% cheaper), `deepseek/deepseek-v4.1-flash-1214` (`+25%`, `14/20` -> `19/20` for `$0.0057`), `claude-haiku-5-5` (`+15%`, `16/20` -> `19/20` for `$0.0194`), `gpt-5.6-luna` (`+10%`, `17/20` -> `19/20`), and `claude-opus-5-6` (`19/20` -> `20/20`, 10% cheaper).
 
 ## Canonical files
 
+- [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks): append-only, fail-closed community benchmark registry and SLSA-attested `leaderboard-v1.json` releases (`43` validated runs across `ab-v0.11` and `ab-v0.10`).
 - [`docs/model-finder.md`](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md): full finder spec, TODO list, and known gaps.
 - [`docs/bench-speed.md`](https://github.com/TunedChaos/locaility/blob/main/docs/bench-speed.md): unified `locaility bench speed` throughput benchmark spec and safety rails.
-- [`docs/benchmarks/cloud-comparison-v0.11.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.11.md): `v0.11.3` 38-run profile-tuned multi-variant benchmark report, model buyer's guide, and 4 retina PNG charts.
+- [`docs/benchmarks/cloud-comparison-v0.11.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.11.md): `v0.11` 38-run profile-tuned multi-variant benchmark report, model buyer's guide, and 4 retina PNG charts.
 - [`docs/benchmarks/cloud-comparison-v0.11.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.11.json): sanitized 38-run aggregate JSON dataset.
 - [`docs/benchmarks/cloud-comparison-v0.10.md`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.md): `v0.10.10` 20-task `4K` unprofiled baseline comparison report.
 - [`docs/benchmarks/cloud-comparison-v0.10.json`](https://github.com/TunedChaos/locaility/blob/main/docs/benchmarks/cloud-comparison-v0.10.json): sanitized 20-task aggregate JSON dataset.
