@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyTask } from './lib/bench-verify.mjs';
+import { scrubVerifierOutput, verifyTask } from './lib/bench-verify.mjs';
 import {
   mapTaskKind,
   resetMergedProfileCache,
@@ -51,6 +51,8 @@ function parseArgs(argv) {
     escalateEffortExplicit: false,
     inRate: NaN,
     outRate: NaN,
+    expectSlot: '',
+    labelTag: '',
     outPath: '',
   };
   for (let i = 0; i < argv.length; i++) {
@@ -75,6 +77,8 @@ function parseArgs(argv) {
       case '--escalate-effort': cfg.escalateEffort = next(); cfg.escalateEffortExplicit = true; break;
       case '--in-rate': cfg.inRate = Number(next()); break;
       case '--out-rate': cfg.outRate = Number(next()); break;
+      case '--expect-slot': cfg.expectSlot = next(); break;
+      case '--label-tag': cfg.labelTag = next(); break;
       case '--out': cfg.outPath = next(); break;
       case '-h': case '--help':
         printUsage();
@@ -108,7 +112,13 @@ function parseArgs(argv) {
   return cfg;
 }
 
-globalThis.__benchHooks = { mapTaskKind, resolveTaskParams, wouldExceedBudget };
+function assertExpectedSlot(expectSlot, servedSlot) {
+  if (expectSlot && servedSlot !== expectSlot) {
+    throw Object.assign(new Error(`expected served slot '${expectSlot}', got '${servedSlot || 'none'}'`), { fatal: true });
+  }
+}
+
+globalThis.__benchHooks = { assertExpectedSlot, mapTaskKind, parseArgs, resolveTaskParams, wouldExceedBudget };
 
 function printUsage() {
   process.stdout.write(
@@ -125,6 +135,8 @@ function printUsage() {
     '  --task <id>                    Run only a single task id\n' +
     '  --escalate-provider <p>        Cloud provider for hybrid escalation\n' +
     '  --escalate-model <m>           Cloud model for hybrid escalation\n' +
+    '  --expect-slot <slot>           Require local gateway X-LOCAILITY-Slot match\n' +
+    '  --label-tag <tag>              Optional chart/report label tag\n' +
     '  --out <path>                   Write JSON report to file\n'
   );
 }
@@ -350,8 +362,58 @@ async function runSelfTest() {
     assert.ok(md.includes('| `gemini-3.5-flash-lite` | FAIL | FAIL |'), 'gemini-3.5-flash-lite glob must be FAIL, not TRUNC');
     assert.ok(md.includes('| `claude-haiku-4-5-20251001` | FAIL | FAIL |'), 'claude-haiku-4-5-20251001 glob must be FAIL, not TRUNC');
     assert.ok(md.includes('| `qwen3-0.6b` (local `slot1`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL |'), 'qwen3-0.6b sec-review must be TRUNC');
+    assert.ok(md.includes('| `qwen3-0.6b` (LAN `worker-gpu`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL | FAIL | FAIL |'), 'qwen3-0.6b LAN worker Hard row parity');
   }
-  process.stdout.write('bench-cloud --self-test: ALL 10 TEST GROUPS PASSED\n');
+
+  // 11. Local X-LOCAILITY-Slot capture, --expect-slot enforcement, and --label-tag parsing
+  const origFetchSlot = globalThis.fetch;
+  try {
+    const encoder = new TextEncoder();
+    const ssePayload = [
+      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'X-LOCAILITY-Slot': 'worker-gpu', 'X-LOCAILITY-Queue-Ms': '4' }),
+      body: new ReadableStream({
+        start(ctrl) {
+          ctrl.enqueue(encoder.encode(ssePayload));
+          ctrl.close();
+        },
+      }),
+    });
+    const localRes = await callProvider({
+      provider: 'local',
+      gatewayUrl: 'http://127.0.0.1:18765',
+      model: 'qwen3-0.6b',
+      messages: [{ role: 'user', content: 'hi' }],
+      maxTokens: 16,
+      effort: 'none',
+      taskId: 'slot-check',
+    });
+    assert.equal(localRes.served_slot, 'worker-gpu', 'callProvider(local) must capture X-LOCAILITY-Slot');
+    assert.equal(localRes.queue_ms, 4, 'callProvider(local) must capture X-LOCAILITY-Queue-Ms');
+  } finally {
+    globalThis.fetch = origFetchSlot;
+  }
+  assert.equal(typeof globalThis.__benchHooks?.parseArgs, 'function', 'parseArgs hook missing');
+  const parsedWorker = globalThis.__benchHooks.parseArgs([
+    '--arm', 'local', '--model', 'qwen3-0.6b', '--expect-slot', 'worker-gpu', '--label-tag', 'LAN worker',
+  ]);
+  assert.equal(parsedWorker.expectSlot, 'worker-gpu');
+  assert.equal(parsedWorker.labelTag, 'LAN worker');
+  assert.equal(typeof globalThis.__benchHooks?.assertExpectedSlot, 'function', 'assertExpectedSlot hook missing');
+  globalThis.__benchHooks.assertExpectedSlot('worker-gpu', 'worker-gpu');
+  globalThis.__benchHooks.assertExpectedSlot('', 'slot1');
+  assert.throws(
+    () => globalThis.__benchHooks.assertExpectedSlot('worker-gpu', 'slot1'),
+    (err) => err.fatal === true && /expected served slot 'worker-gpu', got 'slot1'/.test(err.message),
+  );
+  assert.equal(scrubVerifierOutput('/' + 'home/alice/.rustup/lib.rs /tmp/locaility-bench-cloud-q194yJ/s.rs'), '<home>/.rustup/lib.rs <bench-tmp>/s.rs');
+  process.stdout.write('bench-cloud --self-test: ALL 11 TEST GROUPS PASSED\n');
 }
 
 async function main() {
@@ -373,6 +435,7 @@ async function main() {
   let runCostUsd = 0;
   let budgetHalted = false;
   let effectiveEffort = cfg.effort;
+  const servedSlotsSet = new Set();
   const runStart = performance.now();
 
   try {
@@ -410,6 +473,7 @@ async function main() {
       let cloudIn = 0, cloudOut = 0, cloudVis = 0, cloudThink = 0, cloudCached = 0;
       let taskCostUsd = 0;
       let firstTtftMs = 0, firstVisTtftMs = 0, firstTps = 0, firstOverallTps = 0, firstVisTps = 0;
+      let firstSlot = null;
       let thinkingEstimated = false;
 
       for (let round = 1; round <= taskMaxRounds; round++) {
@@ -436,7 +500,13 @@ async function main() {
             profileHeader: cfg.useProfile ? cfg.posture : 'off',
             taskKind: taskResolved.taskKind,
           });
+          if (cfg.provider === 'local') {
+            assertExpectedSlot(cfg.expectSlot, res.served_slot);
+            if (res.served_slot) servedSlotsSet.add(res.served_slot);
+            if (round === 1) firstSlot = res.served_slot;
+          }
         } catch (err) {
+          if (err?.fatal) { if (cfg.provider === 'local') await releaseLocalTask(cfg.gatewayUrl, task.id); throw err; }
           lastErr = 'api error: ' + String(err.message || err);
           break;
         }
@@ -600,6 +670,7 @@ async function main() {
         cloud_cached: cloudCached,
         thinking_estimated: thinkingEstimated,
         cost_usd: round4(taskCostUsd),
+        ...(firstSlot ? { served_slot: firstSlot } : {}),
         error: lastErr,
       });
     }
@@ -625,6 +696,9 @@ async function main() {
     arm: cfg.arm,
     provider: cfg.provider,
     model: cfg.model,
+    ...(cfg.labelTag ? { label_tag: cfg.labelTag } : {}),
+    ...(cfg.expectSlot ? { expected_slot: cfg.expectSlot } : {}),
+    ...(servedSlotsSet.size ? { served_slots: [...servedSlotsSet] } : {}),
     escalate_provider: cfg.escalateProvider || null,
     escalate_model: cfg.escalateModel || null,
     suite: cfg.suite,

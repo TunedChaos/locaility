@@ -1,17 +1,17 @@
 <!-- docs/benchmarks/cloud-comparison-v0.11.md -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# Multi-Variant Profile-Tuned Benchmark & Model Buyer's Guide (`v0.11.3`)
+# Multi-Variant Profile-Tuned Benchmark & Model Buyer's Guide (`v0.11`)
 
-This report publishes reproducible, sanitized real-hardware and live-API measurements across **38 complete 20-task runs** (`760` deterministic task evaluations) with LocAIlity `v0.11.3` per-model parameter profiles active (`--use-profile --posture balanced`):
+This report publishes reproducible, sanitized real-hardware and live-API measurements across **39 complete 20-task runs** (`780` deterministic task evaluations) with LocAIlity `v0.11` per-model parameter profiles active (`--use-profile --posture balanced`):
 
-- **5 installed local open-weight models** served via `locaility-gateway` on a single 24 GiB desktop GPU (`$0.00` API fees)
+- **6 local and LAN worker GPU runs across 5 installed open-weight models** served via `locaility-gateway` across a 24 GiB coordinator GPU (`slot1`) and an 8 GiB signed LAN worker GPU (`worker-gpu`) (`$0.00` API fees)
 - **30 complete cloud variant runs** across OpenRouter (DeepSeek V4 & V4.1 Flash), Google Gemini 3 & 4, Anthropic Claude 4 & 5, and OpenAI GPT-5 (`nano`, `mini`, `luna`, `codex`, `terra`, `5.4`, `5.5`, `sol`)
 - **3 live LocAIlity Hybrid escalation arms** (`qwen4 + claude-haiku-5-5`, `swift-qwen4 + claude-sonnet-5-6`, and `qwen4 + gemini-3.8-flash`)
 
 Every single task is graded deterministically by `rustc --edition=2021 --test` (with a 10-second execution watchdog), `jq` schema/category verification, or strict Markdown/CLI-width linters. Zero LLM-as-a-judge scoring is used.
 
-- **Version currency:** Measured on `2026-12-28` with `locaility-gateway` `v0.11.3`, `llama.cpp` Vulkan build `13732`, and the 62-pattern profile catalog; remains current for `v0.11.4+` (identical inference routing, task suites, and profile resolution).
+- **Version currency:** Measured on `2026-12-28` (`v0.11.3`, 38-run local + cloud + Hybrid sweep) and `2026-12-29` (`v0.11.5`, distributed LAN worker `worker-gpu` 20-task run, 5-repeat served speed probe, and dual-node concurrent non-eviction check) with `llama.cpp` Vulkan build `13732` and the 62-pattern profile catalog; remains current for `v0.11.6+` (identical inference routing, task suites, and profile resolution).
 - **Compiled community leaderboard (SLSA-attested):** [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks) ([latest release](https://github.com/TunedChaos/locaility-benchmarks/releases/latest))
 - **Sanitized dataset:** [`cloud-comparison-v0.11.json`](cloud-comparison-v0.11.json)
 - **Prior `4K` unprofiled baseline (`v0.10.10` / `v0.11.0`):** [`cloud-comparison-v0.10.md`](cloud-comparison-v0.10.md)
@@ -57,7 +57,7 @@ Every single task is graded deterministically by `rustc --edition=2021 --test` (
 
 ## 2. Visual Trade-Off Overview
 
-### 2.1 Quality vs. API Cost Pareto Frontier (38 Complete Runs)
+### 2.1 Quality vs. API Cost Pareto Frontier (39 Complete Runs)
 
 ![Quality vs. API Cost Pareto Frontier (20 Deterministic Tasks, v0.11 Profiles)](../images/bench-pareto-cost-quality.png)
 
@@ -75,7 +75,7 @@ Every single task is graded deterministically by `rustc --edition=2021 --test` (
 
 ---
 
-## 3. Complete 20-Task Leaderboard (38 Runs, `--use-profile --posture balanced`)
+## 3. Complete 20-Task Leaderboard (39 Runs, `--use-profile --posture balanced`)
 
 Local models execute in LocAIlity `iterate` mode (reporting both `pass@1` first-pass `fp` and final iterate score within their family profile's `max_rounds` of `2` to `4`). Cloud variants execute single-shot `pass@1` over native SSE (`gpt-5.3-codex` over OpenAI `/v1/responses` SSE). Overall `tok/s` equals total billed output tokens (visible plus thinking) divided by total wall seconds.
 
@@ -118,7 +118,8 @@ Local models execute in LocAIlity `iterate` mode (reporting both `pass@1` first-
 | **`gpt-5.4-mini`** | openai (`medium`, `8192`) | 15 / 20 (75%) | 11 / 12 | 4 / 8 | `$0.2360` | 3.1s / 3.1s | 152.2 tok/s | 336.8 s | 51.7K (92%) |
 | **`qwen3-coder` (30B-A3B MoE)** | local (`local`, `4K..8K`, `r<=4`) | 14 / 20 (70%, fp 13) | 11 / 12 | 3 / 8 | **`$0.0000`** | **106ms / 106ms** | 184.2 tok/s | 155.1 s | 26.5K (0%) |
 | **`deepseek/deepseek-v4-flash`** | openrouter (`medium`, `12288`) | 14 / 20 (70%) | 10 / 12 | 4 / 8 | `$0.0175` | 398ms / 17.5s | 126.6 tok/s | 794.8 s | 94.4K (95%) |
-| **`qwen3-0.6b` (0.6B triage)** | local (`local`, `2048`, `r<=2`) | 2 / 20 (10%, fp 2) | 2 / 12 | 0 / 8 | **`$0.0000`** | **56ms** / 4.0s | **517.6 tok/s** | 119.3 s | 61.2K (98%*) |
+| **`qwen3-0.6b` (0.6B, local `slot1`)** | local (`local`, `2048`, `r<=2`) | 2 / 20 (10%, fp 2) | 2 / 12 | 0 / 8 | **`$0.0000`** | **56ms** / 4.0s | **517.6 tok/s** | 119.3 s | 61.2K (98%*) |
+| **`qwen3-0.6b` (0.6B, LAN `worker-gpu`)** | local (`remote LAN`, `2048`, `r<=2`) | 1 / 20 (5%, fp 1) | 1 / 12 | 0 / 8 | **`$0.0000`** | 172ms / 10.1s | 201.0 tok/s | 319.4 s | 63.3K (95%*) |
 
 `*` Thinking split estimated from streamed `reasoning_content` / `thinking_delta` character ratio where the API reports combined `output_tokens`.
 `+` Anthropic adaptive thinking tokens are billed inside `output_tokens` without a separate wire-level count when `thinking_delta` is unstreamed.
@@ -170,13 +171,39 @@ Legend: `PASS` = passed round 1; `P(rN)` = local iterate loop rescued on round `
 | `claude-haiku-4-5-20251001` | FAIL | FAIL | PASS | PASS | FAIL | FAIL | PASS | FAIL | **3 / 8** |
 | `qwen3-coder` (local) | `P(r2)` | FAIL | FAIL | PASS | FAIL | FAIL | PASS | FAIL | **3 / 8** |
 | `qwen3-0.6b` (local `slot1`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL | **0 / 8** |
+| `qwen3-0.6b` (LAN `worker-gpu`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL | FAIL | FAIL | **0 / 8** |
+
+### 4.1 Distributed 2-Node LAN Worker (`worker-gpu`) Throughput & Parallel Non-Eviction Dispatch (`v0.11.5`)
+
+To benchmark LocAIlity's distributed multi-node pooling alongside the local 24 GiB `slot1` sweep, `qwen3-0.6b` (`Qwen/Qwen3-0.6B-GGUF:Q8_0`, `32,768` context) was evaluated directly on the secondary 8 GiB LAN worker node (`worker-gpu`, `6.0 GiB` effective slot budget, HMAC-signed and identity-pinned LAN transport) across three workloads:
+
+1. **5-repeat served throughput probe** (`locaility bench speed qwen3-0.6b --mode served --repeats 5 --pp 512 --tg 128 --now`)
+2. **Full 20-task `v0.11` profile suite** (`--use-profile --posture balanced --expect-slot worker-gpu`, verifying `X-LOCAILITY-Slot: worker-gpu` on all 39 rounds)
+3. **Dual-node concurrent non-eviction dispatch** (`qwen4` `35B-A3B` MoE resident on local `slot1` while `qwen3-0.6b` runs simultaneously on remote `worker-gpu`)
+
+| Execution Target | Hardware Class | Served PP / TG (`locaility bench speed`, 5 reps) | Served Client / Server TG TTFT | 20-Task Profile Score | 20-Task Median Eff / Overall Speed | 20-Task Median 1st-Token TTFT | 20-Task Wall Time |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Local `slot1`** | 24 GiB RDNA3 (`20.4 GiB` budget, Vulkan `13732`) | 23,823.8 / 614.6 tok/s (`raw` baseline) | n/a (`raw`) | 2 / 20 (`R:2/12`, `H:0/8`) | 524.8 / 517.6 tok/s | 55.6 ms | 119.3 s |
+| **LAN `worker-gpu`** | 8 GiB Pascal (`6.0 GiB` budget, signed LAN) | **2,734.3 / 220.6 tok/s** (`+/-3.35`) | **43.24 ms** / **25.47 ms** (`8.89 ms` `queue_wait_ms`) | 1 / 20 (`R:1/12`, `H:0/8`) | **205.1 / 201.0 tok/s** | 171.6 ms | 319.4 s |
+
+**Dual-node parallel non-eviction verification (`slot1` + `worker-gpu` simultaneously warm):**
+
+| Concurrent Request | Target Slot | HTTP Status | Queue Wait (`X-LOCAILITY-Queue-Ms`) | Completion Tokens | Individual Elapsed | Combined Parallel Wall Time | Slot Evictions |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `qwen4` (`35B-A3B` MoE Rust task) | `slot1` (local 24 GiB) | `200` | `0 ms` | 96 | 2,033 ms | **2,033 ms** (`2,755 ms` sequential sum) | **0** |
+| `qwen3-0.6b` (`0.6B` triage task) | `worker-gpu` (LAN 8 GiB) | `200` | `0 ms` | 96 | **722 ms** | (completed inside `qwen4` window) | **0** |
+
+Key distributed takeaways:
+- **Low signed LAN overhead:** End-to-end client TG TTFT on `worker-gpu` averaged **`43.24 ms`** against **`25.47 ms`** server-side TG prompt evaluation (`17.77 ms` client-minus-server TG delta including first-token decode; `8.89 ms` mean `queue_wait_ms` across all 10 PP and TG probes, `contended: false`).
+- **Zero-eviction triage offload:** Keeping `qwen3-0.6b` pinned/warm on the 8 GiB LAN worker lets agents execute `triage` and `extract` classification calls in `~0.7 s` (`>200 tok/s`) in parallel with active `qwen4` coding sessions on `slot1`, eliminating the `10-20 s` model unload/reload penalty of swapping a `20 GiB` coder out of `slot1`.
+- **Empirical `avoid_tasks` validation:** Both `slot1` (`2/20`) and `worker-gpu` (`1/20`) confirm that a `0.6B` thinking model spends `95-98%` of its `2,048`-token ceiling inside reasoning on multi-function Rust and Tier 2 Hard tasks, validating `locaility-profiles` setting `avoid_tasks: ["code", "hard"]` on `qwen3-0.6b*`.
 
 ---
 
 ## 5. Methodology Transparency, Spend Ledger & Excluded SKUs
 
 - **Hard `$10.00` cumulative session budget (`$8.0343` actual spend):** Every cloud and Hybrid invocation shared one append-only JSONL spend ledger (`--budget-usd 10.00`) plus pre-call worst-case token reservation (`wouldExceedBudget` in [`scripts/lib/bench-profiles.mjs`](../../scripts/lib/bench-profiles.mjs)) so the final task could never overshoot `$10.00`. Total session cloud API spend across all Wave A, Wave B, smoke-test, and Hybrid calls finished at **`$8.0343`** (`$1.97` below the `$10.00` cap).
-- **Hardware provenance:** Local runs executed sequentially on an anonymized Linux `x86_64` workstation (16-core desktop CPU, 32 GiB RAM, 24 GiB RDNA3 GPU `slot1` with `20.4 GiB` shared budget, `llama.cpp` Vulkan build `13732`). Because the secondary LAN worker node was offline during this sweep, `qwen3-0.6b` ran pinned to local `slot1` (`517.6 tok/s` overall, `524.8 tok/s` effective decode).
+- **Hardware provenance:** Local coordinator runs executed sequentially on an anonymized Linux `x86_64` workstation (16-core desktop CPU, 32 GiB RAM, 24 GiB RDNA3 GPU `slot1` with `20.4 GiB` shared budget, `llama.cpp` Vulkan build `13732`). Distributed LAN worker runs executed through `locaility-gateway` over HMAC-signed, identity-pinned LAN transport to an anonymized secondary Linux `x86_64` node (12-core desktop CPU, 32 GiB RAM, 8 GiB Pascal GPU `worker-gpu` with `6.0 GiB` slot budget). `qwen3-0.6b` was benchmarked on both `slot1` (`517.6 tok/s` overall) and `worker-gpu` (`201.0 tok/s` overall; `2,734.3 tok/s` PP and `220.6 tok/s` TG in 5-repeat served speed probes) so both hardware brackets (`gpu-24g` and `gpu-8g`) are directly comparable on the exact same 20-task suite.
 - **Retired or credit-gated SKUs recorded in `unavailable_or_credit_gated`:**
   1. `gemini-4-argon`: Google's Generative Language API returned `HTTP 404 NOT_FOUND` (`"models/gemini-4-argon is no longer available to new users. Please update your code to use models/gemini-4-carbon"`). `gemini-4-carbon` is fully measured above (`17/20`, `$0.3142`).
   2. `deepseek/deepseek-r1-0528` & `deepseek/deepseek-v4-pro`: The prepaid OpenRouter test wallet reached `$0.0029` remaining (`HTTP 402 openrouter_credits`) after completing `deepseek-v4.1-flash-1214` (`19/20`, `$0.0057`) and `deepseek-v4-flash` (`14/20`, `$0.0175`). Both profiles remain seeded in `TunedChaos/locaility-profiles` at `suite_version: "catalog-v1"` with verified zero-drift pricing rather than fabricating unmeasured scores.
@@ -192,7 +219,13 @@ node scripts/bench-cloud.mjs --self-test
 node scripts/bench-cloud.mjs \
   --arm local --provider local --model qwen4 \
   --suite both --use-profile --posture balanced \
-  --out local-qwen4.json
+# 2b. Pin a 20-task run to a dedicated LAN worker slot (verifies X-LOCAILITY-Slot on every round)
+llm-use load qwen3-0.6b --slot worker-gpu
+node scripts/bench-cloud.mjs \
+  --arm local --provider local --model qwen3-0.6b \
+  --expect-slot worker-gpu --label-tag "LAN worker" \
+  --suite both --use-profile --posture balanced \
+  --out local-qwen3-0.6b-worker.json
 llm-use down
 
 # 3. Direct cloud or OpenRouter variant with shared spend circuit breaker

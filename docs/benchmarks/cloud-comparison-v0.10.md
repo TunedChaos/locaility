@@ -4,13 +4,13 @@
 # Local vs. Direct Cloud vs. LocAIlity Hybrid Benchmark (`v0.10.10` / `v0.11.0`, Archived `4K` Baseline)
 
 > [!NOTE]
-> **Superseded by [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md):** This page archives the initial `4K` flat-cap baseline (`v0.10.10` / `v0.11.0`, 24 runs) before per-model parameter profiles were rolled out across all labs. For the latest **38-run profile-tuned multi-variant benchmark, retina PNG charts, and model buyer's guide**, see [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md) and the compiled community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks).
+> **Superseded by [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md):** This page archives the initial `4K` flat-cap baseline (`v0.10.10` / `v0.11.0`, 24 runs) before per-model parameter profiles were rolled out across all labs. For the latest **39-run profile-tuned multi-variant benchmark, distributed LAN worker metrics, retina PNG charts, and model buyer's guide**, see [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md) and the compiled community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks).
 
 This report publishes reproducible, sanitized real-hardware and direct-API measurements comparing **5 local models** served via `locaility-gateway` (`$0` API fees), **18 complete charted cloud runs** across Google Gemini, OpenAI, Anthropic, and OpenRouter (DeepSeek V4.1 Flash at both `4K` baseline and profile-tuned ceilings), and **1 live LocAIlity Hybrid escalation arm** (`qwen4` local iterate with live escalation to `claude-sonnet-5-6` on unresolved failures only), plus **3 additional `4K low` OpenRouter ablation runs** stored in the dataset.
 
 Every task is verified deterministically by `rustc --edition=2021 --test` (with a 10-second execution watchdog), `jq` schema/category validation, or strict documentation linters. Zero LLM-as-a-judge scoring is used.
 
-- **Latest 38-run profile-tuned report & live charts:** [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md)
+- **Latest 39-run profile-tuned report & live charts:** [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md)
 - **Sanitized archived dataset:** [`cloud-comparison-v0.10.json`](cloud-comparison-v0.10.json)
 - **Task suites:** [`ab-tasks.json`](ab-tasks.json) (12 Routine tasks) + [`ab-tasks-hard.json`](ab-tasks-hard.json) (8 Tier 2 Hard tasks)
 - **Zero-Python runner & chart generator:** [`scripts/bench-cloud.mjs`](../../scripts/bench-cloud.mjs), [`scripts/bench-charts.mjs`](../../scripts/bench-charts.mjs)
@@ -18,7 +18,7 @@ Every task is verified deterministically by `rustc --edition=2021 --test` (with 
 
 ## 1. Visual Trade-Off Charts
 
-The repository's live PNG charts in `docs/images/bench-*.png` now visualize the latest 38-run `v0.11` profile-tuned study in [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md#2-visual-trade-off-overview). To re-render the historical 24-run `v0.10` charts locally from the archived JSON dataset:
+The repository's live PNG charts in `docs/images/bench-*.png` now visualize the latest 39-run `v0.11` profile-tuned study in [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md#2-visual-trade-off-overview). To re-render the historical 24-run `v0.10` charts locally from the archived JSON dataset:
 
 ```sh
 node scripts/bench-charts.mjs --in docs/benchmarks/cloud-comparison-v0.10.json --out-dir /tmp/v010-charts

@@ -108,13 +108,13 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 | Local fix-loop retry tokens (in / out) | 0 / 0 (0.0% retry ratio) | 0 / 0 |
 | Net cloud tokens spent (in / out) | 0 / 0 | 1,897 / 10,507 |
 | Total wall-clock time (12 tasks) | 57.89 s (4.82 s / task avg) | Provider-dependent |
-| Net cloud spend | $0.0000 | $0.1614 (gross reference) |
-| Gross cloud-equivalent upper bound | $0.1614 | N/A |
-| Retry churn cost excluded from savings | $0.0000 | N/A |
+| Net cloud spend | `$0.0000` | `$0.1614` (gross reference) |
+| Gross cloud-equivalent upper bound | `$0.1614` | N/A |
+| Retry churn cost excluded from savings | `$0.0000` | N/A |
 
 ### Notes on Retry Churn Under Tighter Token Budgets or Smaller Models
 
-For the `v0.11` (measured on `v0.11.3`, current on `v0.11.4+`) **38-run profile-tuned multi-variant Local vs. Cloud vs. LocAIlity Hybrid comparison and model buyer's guide** (`--use-profile --posture balanced` across 5 local models, 30 cloud variants on Google Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek, and 3 live Hybrid escalation arms starting at `20/20` for `$0.0019`), see [`docs/benchmarks/cloud-comparison-v0.11.md`](benchmarks/cloud-comparison-v0.11.md), [`docs/benchmarks/cloud-comparison-v0.11.json`](benchmarks/cloud-comparison-v0.11.json), and the compiled SLSA-attested community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks).
+For the `v0.11` (measured on `v0.11.3` and `v0.11.5`, current on `v0.11.6+`) **39-run profile-tuned multi-variant Local vs. Cloud vs. LocAIlity Hybrid comparison and model buyer's guide** (`--use-profile --posture balanced` across 6 local and LAN worker GPU runs on 5 open-weight models, 30 cloud variants on Google Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek, and 3 live Hybrid escalation arms starting at `20/20` for `$0.0019`), see [`docs/benchmarks/cloud-comparison-v0.11.md`](benchmarks/cloud-comparison-v0.11.md), [`docs/benchmarks/cloud-comparison-v0.11.json`](benchmarks/cloud-comparison-v0.11.json), and the compiled SLSA-attested community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks).
 
 For the earlier `v0.10.10` / `v0.11.0` **20-task `4K` unprofiled baseline comparison**, see [`docs/benchmarks/cloud-comparison-v0.10.md`](benchmarks/cloud-comparison-v0.10.md) and the sanitized dataset [`docs/benchmarks/cloud-comparison-v0.10.json`](benchmarks/cloud-comparison-v0.10.json).
 
