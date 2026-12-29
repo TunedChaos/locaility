@@ -267,9 +267,9 @@ fn auth_probe_hint(cfg: &Config, node_name: &str, err: &str) -> String {
     if env_name.is_empty() {
         return String::new();
     }
-    let is_set = std::env::var(env_name)
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty());
+    let is_set = !crate::node_auth::resolve_node_env(env_name)
+        .trim()
+        .is_empty();
     if !is_set {
         format!("; hint: export {env_name} or start the local gateway")
     } else {

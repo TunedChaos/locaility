@@ -2,6 +2,9 @@
 //! Native Rust worker node agent (locaility-node) for Mode A multi-machine pooling.
 //! Request signing and replay protection live in crate::node_transport (issue #5).
 
+#[path = "node_cli/mod.rs"]
+pub mod cli;
+
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;

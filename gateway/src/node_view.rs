@@ -50,7 +50,7 @@ pub(crate) fn node_has_signing_key(node: &NodeConfig) -> bool {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(node.token_env.as_str());
-    !crate::node_auth::parse_tokens(&std::env::var(var).unwrap_or_default()).is_empty()
+    !crate::node_auth::parse_tokens(&crate::node_auth::resolve_node_env(var)).is_empty()
 }
 
 /// Round to one decimal place so GiB sums stay readable in the payload.
