@@ -11,6 +11,8 @@ This report publishes reproducible, sanitized real-hardware and live-API measure
 
 Every single task is graded deterministically by `rustc --edition=2021 --test` (with a 10-second execution watchdog), `jq` schema/category verification, or strict Markdown/CLI-width linters. Zero LLM-as-a-judge scoring is used.
 
+- **Version currency:** Measured on `2026-12-28` with `locaility-gateway` `v0.11.3`, `llama.cpp` Vulkan build `13732`, and the 62-pattern profile catalog; remains current for `v0.11.4+` (identical inference routing, task suites, and profile resolution).
+- **Compiled community leaderboard (SLSA-attested):** [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks) ([latest release](https://github.com/TunedChaos/locaility-benchmarks/releases/latest))
 - **Sanitized dataset:** [`cloud-comparison-v0.11.json`](cloud-comparison-v0.11.json)
 - **Prior `4K` unprofiled baseline (`v0.10.10` / `v0.11.0`):** [`cloud-comparison-v0.10.md`](cloud-comparison-v0.10.md)
 - **Task suites:** [`ab-tasks.json`](ab-tasks.json) (12 Routine tasks) + [`ab-tasks-hard.json`](ab-tasks-hard.json) (8 Tier 2 Hard tasks)
