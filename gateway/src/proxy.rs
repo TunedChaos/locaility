@@ -89,7 +89,13 @@ pub async fn proxy(
         Err(err) => return err.into_response(),
     };
     let mut model = target.model;
-    if requested_model.as_deref() != Some(model.as_str()) || secrets_redacted > 0 || stripped > 0 {
+    let profile_report =
+        crate::profiles::apply::apply_for_state(&state, &headers, &path, &model, &mut body_json);
+    if requested_model.as_deref() != Some(model.as_str())
+        || secrets_redacted > 0
+        || stripped > 0
+        || profile_report.modified()
+    {
         raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
     }
     let stream = json_truthy(body_json.get("stream"));
@@ -216,6 +222,7 @@ pub async fn proxy(
         target.pool.as_deref(),
         target.resolved_via_alias_or_pool.then_some(model.as_str()),
     );
+    crate::profiles::apply::stamp_profile_header(&mut resp_headers, &profile_report);
     // Issue #2: the client can see a request that failed over to a sibling
     // slot after its first node died mid-request.
     if let Some(ref slot) = failed_over_slot {
@@ -248,7 +255,8 @@ pub async fn proxy(
             live_req_id,
         )
         .with_task_events(request_id.clone(), callback_url)
-        .with_queue_guard(handed_queue);
+        .with_queue_guard(handed_queue)
+        .with_max_rounds(profile_report.max_rounds);
         // Live view (issue #17): tap the same lines the usage scanner reads.
         let live = live_enabled(&state).then(|| state.live.clone());
         let mut live_tokens = 0u64;
@@ -426,7 +434,13 @@ pub async fn proxy(
     state.scheduler.release(&dispatch.slot_name);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
-        finalize_task_hold(&state, &task, &dispatch.slot_name).await;
+        finalize_task_hold_with_cap(
+            &state,
+            &task,
+            &dispatch.slot_name,
+            profile_report.max_rounds,
+        )
+        .await;
     }
     let mut resp = match Response::builder().status(status).body(Body::from(payload)) {
         Ok(resp) => resp,
@@ -434,6 +448,18 @@ pub async fn proxy(
     };
     *resp.headers_mut() = resp_headers;
     resp
+}
+
+/// Same as `finalize_task_hold`, honoring an optional per-model profile `max_rounds` cap.
+pub(crate) async fn finalize_task_hold_with_cap(
+    state: &AppState,
+    task: &str,
+    slot: &str,
+    cap: Option<i64>,
+) {
+    if let Ok(Some(released)) = state.task_holds.finalize_with_cap(task, slot, cap).await {
+        state.scheduler.release_task_hold(&released);
+    }
 }
 
 #[path = "proxy_helpers.rs"]

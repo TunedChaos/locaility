@@ -5,6 +5,7 @@
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
+use super::antigravity::evaluate_antigravity;
 use super::eval::{evaluate_hook, HookEvent, HookOpts};
 use super::install::{cmd_hooks, run_platform_action, HookPlatform};
 use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
@@ -387,6 +388,178 @@ fn hooks_install_check_remove_and_dry_run_across_all_adapters() {
     );
     assert_eq!(rc, 0);
     assert!(!out_file.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn antigravity_strict_protojson_keys_and_guard_blocks() {
+    let _lock = lock_env();
+    let _no_dl = EnvGuard::remove("LOCAILITY_DOWNLOAD_APPROVED");
+    let _no_admin = EnvGuard::remove("LOCAILITY_ADMIN_APPROVED");
+    // Keep the test hermetic: never trigger the real CI webhook registration.
+    let _no_ls = EnvGuard::remove("ANTIGRAVITY_LS_ADDRESS");
+    let _no_csrf = EnvGuard::remove("ANTIGRAVITY_CSRF_TOKEN");
+    let dir = unique_temp_dir("locaility-hook-antigravity");
+    let opts = HookOpts::default();
+
+    // SessionStart emits ONLY injectSteps with a nested systemMessage.
+    let ss = evaluate_antigravity(Some(HookEvent::SessionStart), &json!({}), &dir, &opts);
+    assert!(ss.get("injectSteps").is_some());
+    assert!(ss.get("decision").is_none());
+    assert!(ss.get("continue").is_none());
+    let step = &ss["injectSteps"][0];
+    assert_eq!(step.as_object().map(|o| o.len()), Some(1));
+    assert!(step
+        .pointer("/systemMessage/systemMessage")
+        .and_then(Value::as_str)
+        .is_some());
+
+    // PreToolUse allow emits ONLY {"decision": "allow"}.
+    let allow = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "run_command", "args": {"command": "ls -la"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(allow, json!({"decision": "allow"}));
+
+    // Hard block (direct model server) emits ONLY decision + reason.
+    let deny = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "run_command", "args": {"command": "llama-server --model x.gguf"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(deny["decision"], "deny");
+    assert_eq!(deny.as_object().map(|o| o.len()), Some(2));
+
+    // 'locaility update --help' is rejected and points at update-check.
+    let upd = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "run_command", "args": {"command": "locaility update --help"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(upd["decision"], "deny");
+    assert!(upd["reason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("locaility update-check"));
+
+    // Protected path write is rejected.
+    let prot = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "write_file", "args": {"Path": "~/.grok/AGENTS.md", "Content": "x"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(prot["decision"], "deny");
+    assert!(prot["reason"].as_str().unwrap_or("").contains("protected"));
+
+    // Protected path shell mutation is rejected.
+    let prot_sh = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "run_command", "args": {"command": "rm ~/.grok/AGENTS.md"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(prot_sh["decision"], "deny");
+
+    // MCP admin tool with apply: true forces a user-approval ask.
+    let admin = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "locaility_config", "args": {"apply": true}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(admin["decision"], "force_ask");
+
+    // Unapproved download forces a user-approval ask.
+    let dl = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "run_command", "args": {"command": "llm-find get org/repo --download"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(dl["decision"], "force_ask");
+
+    // PostToolUse returns the empty object.
+    let post = evaluate_antigravity(
+        Some(HookEvent::PostToolUse),
+        &json!({
+            "artifactDirectoryPath": dir.display().to_string(),
+            "toolCall": {"name": "run_command", "args": {"command": "llm-ask qwen4 x"}}
+        }),
+        &dir,
+        &opts,
+    );
+    assert_eq!(post, json!({}));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn antigravity_rejects_python_write_in_zero_python_repo() {
+    let _lock = lock_env();
+    let dir = unique_temp_dir("locaility-hook-zeropy");
+    // Mark the temp dir as a zero-Python repository.
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts/check-no-python.sh"),
+        "#!/usr/bin/env bash\n",
+    )
+    .unwrap();
+    let opts = HookOpts::default();
+
+    // Writing a *.py file inside the repo is denied.
+    let py = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "write_file", "args": {"Path": format!("{}/helper.py", dir.display()), "Content": "print(1)"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(py["decision"], "deny");
+    assert!(py["reason"].as_str().unwrap_or("").contains("zero Python"));
+
+    // Writing a Python shebang script (non-.py) inside the repo is denied.
+    let shebang = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "write_file", "args": {"Path": format!("{}/tool", dir.display()), "Content": "#!/usr/bin/env python3\nprint(1)"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(shebang["decision"], "deny");
+
+    // Writing a non-Python file inside the repo is allowed.
+    let rs = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "write_file", "args": {"Path": format!("{}/main.rs", dir.display()), "Content": "fn main() {}"}}}),
+        &dir,
+        &opts,
+    );
+    assert_eq!(rs["decision"], "allow");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn antigravity_format_auto_detected_from_payload() {
+    let _lock = lock_env();
+    let _no_dl = EnvGuard::remove("LOCAILITY_DOWNLOAD_APPROVED");
+    let dir = unique_temp_dir("locaility-hook-agfmt");
+    let opts = HookOpts::default();
+
+    // A payload with hookEventName + toolCall routes to the Antigravity
+    // evaluator even without an explicit event argument, yielding strict keys.
+    let payload = json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": "conv-1",
+        "toolCall": {"name": "run_command", "args": {"command": "llama-server --model x.gguf"}}
+    });
+    let out = evaluate_antigravity(None, &payload, &dir, &opts);
+    assert_eq!(out["decision"], "deny");
+    assert_eq!(out.as_object().map(|o| o.len()), Some(2));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

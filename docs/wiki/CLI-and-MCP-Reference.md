@@ -23,8 +23,8 @@ locaility detect             # hardware detected and which profile fits
 locaility plan               # slot layouts that fit, with example model sizes
 locaility install --dry-run  # show every change, write nothing
 locaility install            # layout, config, script links, rule files
-locaility install --layout ID --resources shared --iteration-level 2
-locaility update             # refresh; reuses the saved rules choices
+locaility install --layout ID --resources shared --iteration-level 2 [--offline]
+locaility update [--offline]  # refresh; reuses the saved rules choices and syncs verified profiles
 locaility update --self [--version X.Y.Z]  # download verified release binary, swap atomically, and refresh links
 locaility update-check       # check whether a newer release or checkout version is available
 locaility completions bash|zsh|fish|powershell  # emit shell completion script for all 7 entry points
@@ -39,10 +39,12 @@ locaility setup              # guided setup (--pending-options, --set ID=VALUE, 
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
 locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
-locaility service            # run the gateway as a service (install|remove|status)
+locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
+locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review
 locaility monitor            # crash forensics: samples and OOM events (around|events|status)
 locaility energy             # power draw, generation, and surplus hints (status|history)
+locaility profile            # per-model parameter profiles (list|show|set|unset|posture|calibrate|sync|contribute)
 locaility release-notes      # generate release changelog markdown
 ```
 
@@ -105,9 +107,9 @@ llm-find run-pending   # run the queue
 
 Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md).
 
-## The 14 MCP tools
+## The 22 MCP tools
 
-`locaility-gateway mcp` (also reachable as `locaility-mcp`) exposes:
+`locaility-gateway mcp` (also reachable as `locaility-mcp`, with optional `--read-only`) exposes:
 
 | Tool | Wraps |
 |---|---|
@@ -115,6 +117,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_list` | Configured models with loaded state and slot. |
 | `locaility_pick` | Best model or multi-step strategy (`plan`, `prompt`, `min_context`, `allow_chain`, `subtasks`) across healthy nodes/slots. |
 | `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, optional `apply` + `release`, LAN staging plans, and download-approval guardrails). |
+| `locaility_profile` | Resolve or list per-model parameter profiles, bounds, per-model pricing, and `avoid_tasks` hints (`action`: `list` or `show`). |
 | `locaility_run` | Heavy task wrapper, equivalent to `llm-use run`. |
 | `locaility_ask` | One local pass, equivalent to `llm-ask`. |
 | `locaility_unload` | Unload a model or slot once idle. |
@@ -125,6 +128,13 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_need` | Workload to capabilities and fitting candidates (optional `node` for remote workers). |
 | `locaility_find_get` | Dry-run plan or approved download and registration (optional `node` for remote workers). |
 | `locaility_challengers` | External challenger discovery vs installed incumbents and local bench scores. |
+| `locaility_find_manage` | Finder status, installed inventory, capability catalog, pending downloads, unused-model prune, and model removal (`apply` dry-run default). |
+| `locaility_doctor` | Install health checks (`doctor`), live hardware `detect`, `version`, and `update_check`. |
+| `locaility_config` | Progressive setup, user preferences, profile overrides/sync, and `/admin/reload` (`apply` dry-run default). |
+| `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system service units and `loginctl` linger inspection (`apply` dry-run default). |
+| `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, zero-downtime token rotation, and busy-safe updates (`apply` dry-run default). |
+| `locaility_rules` | Agent platform rules, native lifecycle hooks, and local harness selection/sync (`apply` dry-run default). |
+| `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git `review_packet`, and `bench_history`. |
 
 ## Gateway HTTP API
 
@@ -145,6 +155,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `POST /admin/nodes/discover`, `/admin/nodes/events` | Trigger node discovery (`static`/`file`/`env`) and ingest HMAC-signed worker lifecycle events. |
 | `POST /admin/queue/{request_id}/cancel`, `POST /admin/queue/{request_id}/dismiss` | Cancel a queued prompt (`410` to client, `409` if already running) or dismiss a crash-recovered interrupted entry. |
 | `POST /admin/plan`, `POST /admin/plan/{task_id}/release` | Dynamic per-subtask GPU/CPU and multi-node placement with optional non-disruptive apply and temporary TTL leases. |
+| `GET /admin/profiles`, `POST /admin/profiles` | Inspect resolved local and cloud per-model parameter profiles, or persist user `model_profiles` overrides to `config.json` with hot reload. |
 | `POST /admin/nodes/{name}/stage` | Authenticated + HMAC-signed LAN model staging with streaming SHA-256 verification (never internet downloads). |
 | `POST /admin/load`, `POST /admin/unload`, `POST /admin/reload` | Slot control and config reload. |
 | `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `POST /admin/nodes/{name}/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
@@ -153,6 +164,6 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /admin/webhooks`, `POST /admin/webhooks`, `DELETE /admin/webhooks/{id}` | List, register, and remove runtime event webhooks (subject to `gateway.webhook_allowed_hosts`). |
 | `POST /admin/tasks/{id}/hold`, `POST /admin/tasks/{id}/release`, `POST /admin/tasks/{id}/heartbeat`, `POST /admin/tasks/release-all` | Task hold control (explicit idle-slot hold, release, heartbeat, release-all). |
 
-Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Session` (explicit KV-prefix affinity key), `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Route` (`single-slot`, `weighted`, `adaptive`, `affinity`, or `pool-overflow`), optional `X-LOCAILITY-Pool` and `X-LOCAILITY-Resolved-Model`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. `llm-use list`, `llm-use status`, and `llm-use top` also display configured virtual pools, slot EWMA `tok/s` and predicted wait times, and load-balancing counters. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
+Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Session` (explicit KV-prefix affinity key), `X-LOCAILITY-Profile` (`off` or `<posture>[:<policy>]`), `X-LOCAILITY-Task-Kind`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Profile` (applied pattern, posture, policy, and injected fields), `X-LOCAILITY-Route` (`single-slot`, `weighted`, `adaptive`, `affinity`, or `pool-overflow`), optional `X-LOCAILITY-Pool` and `X-LOCAILITY-Resolved-Model`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. `llm-use list`, `llm-use status`, and `llm-use top` also display configured virtual pools, slot EWMA `tok/s` and predicted wait times, and load-balancing counters. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
 
 Full contract, status codes, queue and swap rules, and SQLite schema: [docs/gateway-spec.md](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md), [docs/interface-contract.json](https://github.com/TunedChaos/locaility/blob/main/docs/interface-contract.json), and [docs/migrations.md](https://github.com/TunedChaos/locaility/blob/main/docs/migrations.md). Live content, charts, and ROI: [docs/dashboard.md](https://github.com/TunedChaos/locaility/blob/main/docs/dashboard.md) and [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]]. Node health and failover: [[Multi-Node and Distributed|Multi-Node-and-Distributed]].

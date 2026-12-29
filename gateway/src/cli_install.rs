@@ -22,10 +22,14 @@ use crate::version;
 
 #[path = "cli_install_bin.rs"]
 mod bin_install;
+#[path = "cli_install_role.rs"]
+pub(crate) mod role;
 
 use bin_install::build_rust_gateway;
 pub(crate) use bin_install::link_multicall_rust;
 pub use bin_install::prompt_line;
+pub(crate) use role::build_layout_slots_json;
+use role::MachineRole;
 
 pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
     cmd_install_with_info(argv, state_dir, is_update, None)
@@ -56,6 +60,8 @@ pub(crate) fn cmd_install_with_info(
     let mut platforms = Vec::new();
     let mut worker_platforms = Vec::new();
     let mut exclude_platforms = Vec::new();
+    let mut role_arg: Option<String> = None;
+    let mut force_rules = false;
     let mut no_rules = false;
     let mut no_link = false;
     let mut bin_dir = runtime::expand_home("~/.local/bin");
@@ -70,6 +76,7 @@ pub(crate) fn cmd_install_with_info(
     let mut yes = false;
     let mut reconfigure = false;
     let mut dry_run = false;
+    let mut offline = false;
     let mut self_update = false;
     let mut self_version: Option<String> = None;
 
@@ -233,11 +240,20 @@ pub(crate) fn cmd_install_with_info(
                 }
             },
             "--install-harness" => install_harness = true,
+            "--role" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => role_arg = Some(v),
+                Err(e) => {
+                    eprintln!("locaility: {e}");
+                    return 2;
+                }
+            },
+            "--rules" => force_rules = true,
             "--no-rules" => no_rules = true,
             "--no-link" => no_link = true,
             "--yes" => yes = true,
             "--reconfigure" => reconfigure = true,
             "--dry-run" => dry_run = true,
+            "--offline" => offline = true,
             "--self" => {
                 if !is_update {
                     eprintln!("locaility: --self is only valid with `locaility update`");
@@ -312,6 +328,18 @@ pub(crate) fn cmd_install_with_info(
     print!("{}", planner::format_options(&options));
 
     let mut cfg_val = load_config_json(state_dir);
+    let interactive_role =
+        !yes && !dry_run && (!is_update || reconfigure) && io::stdin().is_terminal();
+    let machine_role = match role::resolve_role(role_arg.as_deref(), &cfg_val, interactive_role) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("locaility: {e}");
+            return 2;
+        }
+    };
+    if machine_role == MachineRole::Worker && !force_rules && platforms.is_empty() {
+        no_rules = true;
+    }
     let saved_id = cfg_val
         .pointer("/layout/id")
         .and_then(Value::as_str)
@@ -349,7 +377,12 @@ pub(crate) fn cmd_install_with_info(
     // A fresh interactive install asks for the iteration level and, for
     // iterate, the fix-round and send-back caps; explicit flags always win.
     // Dry runs never block waiting for stdin prompts.
-    if !yes && !dry_run && !is_update && io::stdin().is_terminal() {
+    if !yes
+        && !dry_run
+        && !is_update
+        && machine_role != MachineRole::Worker
+        && io::stdin().is_terminal()
+    {
         if level_arg.is_none() {
             let answer = prompt_line(
                 "Iteration level (1=single, 2=iterate, 3=local-only)",
@@ -544,16 +577,31 @@ pub(crate) fn cmd_install_with_info(
         }
     }
 
-    let setup_opts = crate::setup::ProgressiveOpts {
-        yes,
-        dry_run,
-        reconfigure,
-        harness_arg: harness_arg.as_deref(),
-        install_harness,
-    };
-    if let Err(e) = crate::setup::run_progressive(state_dir, &mut cfg_val, &profile, &setup_opts) {
-        eprintln!("locaility: setup step failed: {e}");
-        return 2;
+    if machine_role != MachineRole::Worker {
+        let setup_opts = crate::setup::ProgressiveOpts {
+            yes,
+            dry_run,
+            reconfigure,
+            harness_arg: harness_arg.as_deref(),
+            install_harness,
+        };
+        if let Err(e) =
+            crate::setup::run_progressive(state_dir, &mut cfg_val, &profile, &setup_opts)
+        {
+            eprintln!("locaility: setup step failed: {e}");
+            return 2;
+        }
+    }
+    {
+        let setup_obj = cfg_val
+            .as_object_mut()
+            .unwrap()
+            .entry("setup")
+            .or_insert_with(|| json!({}));
+        if !setup_obj.is_object() {
+            *setup_obj = json!({});
+        }
+        setup_obj["machine_role"] = json!(machine_role.as_str());
     }
 
     if is_update {
@@ -613,30 +661,7 @@ pub(crate) fn cmd_install_with_info(
     }
 
     let drift_report = check_fleet_hardware_drift(&cfg_val, &info);
-    let has_remote_nodes = cfg_val
-        .get("nodes")
-        .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty());
-    if !drift_report.warnings.is_empty()
-        || !drift_report.probe_errors.is_empty()
-        || has_remote_nodes
-    {
-        println!("\n== Hardware capability check");
-        for w in &drift_report.warnings {
-            println!("  WARNING: {}", w.message);
-        }
-        for (node, err) in &drift_report.probe_errors {
-            println!(
-                "  WARNING: node '{node}': live hardware probe failed ({err}); keeping configured slot budgets"
-            );
-        }
-        if drift_report.warnings.is_empty() && drift_report.probe_errors.is_empty() {
-            println!(
-                "  all {} configured node(s) match live hardware",
-                drift_report.probed_nodes
-            );
-        }
-    }
+    role::print_fleet_drift(&drift_report, &cfg_val);
 
     if !dry_run {
         crate::schema::stamp_config_schema_version(&mut cfg_val);
@@ -654,6 +679,14 @@ pub(crate) fn cmd_install_with_info(
             let _ = kit::save_kit_root(state_dir, &root);
         }
         let _ = version::record_installed(state_dir, &version::kit_version(state_dir));
+        crate::profiles::sync::sync_on_install_best_effort(state_dir, offline);
+    }
+    if is_update && !no_link {
+        crate::service::restart_after_update_if_idle(
+            state_dir,
+            &version::kit_version(state_dir),
+            dry_run,
+        );
     }
 
     if !no_rules {
@@ -676,6 +709,15 @@ pub(crate) fn cmd_install_with_info(
             }
         }
     }
+    let role_code = role::finish_worker_role(
+        state_dir,
+        machine_role,
+        !yes && !dry_run && !is_update && io::stdin().is_terminal(),
+        dry_run,
+    );
+    if role_code != 0 {
+        return role_code;
+    }
     println!(
         "\n== Version: {}{}",
         version::kit_version(state_dir),
@@ -686,31 +728,6 @@ pub(crate) fn cmd_install_with_info(
         }
     );
     0
-}
-
-fn build_layout_slots_json(chosen: &LayoutOption) -> Vec<Value> {
-    planner::build_slots(chosen)
-        .into_iter()
-        .map(|s| {
-            let mut slot = json!({
-                "name": s.name,
-                "role": s.role,
-                "memory_gib": s.memory_gib,
-                "max_concurrency": s.max_concurrency,
-                "tensor_parallel_size": s.tensor_parallel_size,
-            });
-            if let Some(dev) = s.device {
-                slot["device"] = json!(dev);
-            }
-            if s.keep_warm {
-                slot["keep_warm"] = json!(true);
-            }
-            if let Some(idle) = s.idle_timeout_s {
-                slot["idle_timeout_s"] = json!(idle);
-            }
-            slot
-        })
-        .collect()
 }
 
 /// Probe live hardware for the local host and all configured remote nodes in

@@ -27,7 +27,9 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility hook <event>                         native agent lifecycle hook handler (stdin -> stdout JSON)
   locaility hooks install | check | remove       wire native lifecycle hooks into agent platforms
   locaility harness list | select | sync-models | migrate   local agent harness catalog
-  locaility service install | remove | status    run the gateway as a service
+  locaility node list | status | add | edit | remove | rotate-token | update | service
+                                                manage and provision distributed worker nodes
+  locaility service install | remove | restart | status  run the gateway or node as a service
   locaility doctor [--json]                      deterministic health checks for this install
   locaility setup [--status|--json] [--reconfigure] [--dry-run] [--mark ID=STATUS]
                                                 configure unconfigured features, one at a time
@@ -35,6 +37,8 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
                                                 scope and preference prompts for settings never answered
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
                                                 hardware challenger benchmark for one role
+  locaility profile list|show|set|unset|calibrate|sync|contribute
+                                                inspect, override, calibrate, sync, and contribute model profiles
   locaility review-packet [--base REF] [--out PATH] [--risk]
                                                 compact markdown review packet for the cloud pass
   locaility monitor around|events|status       crash forensics: samples and OOM events
@@ -432,11 +436,13 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "harness" => crate::harness::cmd_harness(&argv[1..], &state_dir),
         "install" => crate::cli_install::cmd_install(&argv[1..], &state_dir, false),
         "update" => crate::cli_install::cmd_install(&argv[1..], &state_dir, true),
+        "node" => crate::node::cli::cmd_node(&argv[1..], &state_dir),
         "service" => crate::service::cmd_service(&argv[1..], &state_dir),
         "doctor" => crate::doctor::run(&argv[1..], &state_dir),
         "configure" => crate::setup::cmd_configure(&argv[1..], &state_dir),
         "setup" => crate::setup::cmd_setup(&argv[1..], &state_dir),
         "bench" => crate::bench::cmd_bench(argv[1..].to_vec(), state_dir.clone()),
+        "profile" => crate::profiles::cli::cmd_profile(argv[1..].to_vec(), state_dir.clone()),
         "review-packet" => crate::cli_review::cmd_review_packet(&argv[1..], &state_dir),
         "monitor" => crate::monitor::cmd_monitor(&argv[1..], &state_dir),
         "energy" => crate::energy::cmd_energy(&argv[1..], &state_dir),

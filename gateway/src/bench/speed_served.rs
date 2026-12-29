@@ -291,10 +291,17 @@ fn rep_sample(kind: &str, rep: u32, sample: &StreamSample) -> Value {
 fn probe_headers(extra_headers: &[(String, String)]) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = extra_headers
         .iter()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case(AGENT_HEADER))
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case(AGENT_HEADER)
+                && !k.eq_ignore_ascii_case(crate::profiles::PROFILE_HEADER)
+        })
         .cloned()
         .collect();
     headers.push((AGENT_HEADER.to_string(), BENCH_AGENT.to_string()));
+    headers.push((
+        crate::profiles::PROFILE_HEADER.to_string(),
+        "off".to_string(),
+    ));
     headers
 }
 

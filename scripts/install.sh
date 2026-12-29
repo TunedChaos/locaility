@@ -513,7 +513,7 @@ Pass --version X.Y.Z, set LOCAILITY_RELEASE_VERSION, or use --from-source."
   if [ "$upgrade" -eq 1 ]; then
     info "Next step: run 'locaility update' to refresh config and rules."
   else
-    info "Next step: run 'locaility install' to configure slots and rules."
+    info "Next step: run 'locaility install' (primary device) or 'locaility install --role worker' (dedicated worker node)."
   fi
 }
 

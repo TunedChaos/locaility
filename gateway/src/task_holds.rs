@@ -179,7 +179,19 @@ impl TaskHolds {
     /// then auto-release when the task finished its declared steps or reached
     /// the fix-round cap. Returns the task id when the hold auto-released, so
     /// the caller can clear the scheduler's claim on the slot.
+    #[cfg(test)]
     pub(crate) fn finalize_sync(&self, task: &str, slot: &str) -> Result<Option<String>, String> {
+        self.finalize_sync_with_cap(task, slot, None)
+    }
+
+    /// Same as [`Self::finalize_sync`], allowing a per-model profile `max_rounds`
+    /// cap override to replace the global `fix_round_cap` for this request.
+    pub(crate) fn finalize_sync_with_cap(
+        &self,
+        task: &str,
+        slot: &str,
+        cap_override: Option<i64>,
+    ) -> Result<Option<String>, String> {
         let now = epoch_now();
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
@@ -205,9 +217,12 @@ impl TaskHolds {
         let Some(&(steps_declared, steps_done, rounds)) = rows.first() else {
             return Ok(None); // hold already gone; nothing to release
         };
+        let base_cap = cap_override
+            .filter(|&n| n > 0)
+            .unwrap_or(self.fix_round_cap);
         let effective_cap = steps_declared
             .filter(|&n| n > 0)
-            .map_or(self.fix_round_cap, |n| n.max(self.fix_round_cap));
+            .map_or(base_cap, |n| n.max(base_cap));
         let done =
             steps_declared.is_some_and(|n| n > 0 && steps_done >= n) || rounds >= effective_cap;
         if !done {
@@ -471,10 +486,19 @@ impl TaskHolds {
     }
 
     pub async fn finalize(&self, task: &str, slot: &str) -> Result<Option<String>, String> {
+        self.finalize_with_cap(task, slot, None).await
+    }
+
+    pub async fn finalize_with_cap(
+        &self,
+        task: &str,
+        slot: &str,
+        cap_override: Option<i64>,
+    ) -> Result<Option<String>, String> {
         let me = self.clone();
         let task = task.to_string();
         let slot = slot.to_string();
-        tokio::task::spawn_blocking(move || me.finalize_sync(&task, &slot))
+        tokio::task::spawn_blocking(move || me.finalize_sync_with_cap(&task, &slot, cap_override))
             .await
             .unwrap_or_else(|e| Err(format!("finalize task: {e}")))
     }

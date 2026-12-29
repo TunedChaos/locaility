@@ -11,8 +11,8 @@ const require = createRequire(import.meta.url);
 const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
 const ENERGY_IDS = ['today', '24h', '7d', '30d'];
-const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'speed', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
-const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button', '#live-upcoming-toggle', '#live-upcoming-select', '#live-upcoming-prev', '#live-upcoming-next', '#live-upcoming-expand', '#live-upcoming-cancel', '#live-upcoming-confirm', '#live-upcoming-keep', 'button.live-int-copy', 'button.live-int-dismiss'];
+const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'profiles', 'speed', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
+const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', '#profiles-view summary', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button', '#live-upcoming-toggle', '#live-upcoming-select', '#live-upcoming-prev', '#live-upcoming-next', '#live-upcoming-expand', '#live-upcoming-cancel', '#live-upcoming-confirm', '#live-upcoming-keep', 'button.live-int-copy', 'button.live-int-dismiss'];
 
 function parseArgs(argv) {
   const out = { url: '', authUrl: '', token: '' };

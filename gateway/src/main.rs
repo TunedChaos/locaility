@@ -88,6 +88,7 @@ mod node_view;
 mod placement;
 mod planner;
 mod pools;
+mod profiles;
 mod protocols;
 mod proxy;
 mod queue_store;
@@ -248,6 +249,10 @@ pub fn router(state: state::AppState) -> Router {
             post(staging::stage_model_to_node),
         )
         .route("/admin/plan", post(admin_plan::admin_plan))
+        .route(
+            "/admin/profiles",
+            get(profiles::admin::list).post(profiles::admin::update),
+        )
         .route(
             "/admin/plan/{task_id}/release",
             post(admin_plan::admin_plan_release),
@@ -728,16 +733,12 @@ async fn run_gateway(args_vec: Vec<String>) {
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     reaper.abort();
     node_health_task.abort();
-    if let Some(handle) = discovery_refresh {
-        handle.abort();
-    }
+    discovery_refresh.inspect(|h| h.abort());
     webhook_dispatcher.abort();
-    if let Some(handle) = event_socket_task {
-        handle.abort();
-    }
-    if let Some(p) = event_socket_path {
+    event_socket_task.inspect(|h| h.abort());
+    event_socket_path.inspect(|p| {
         let _ = std::fs::remove_file(p);
-    }
+    });
     sighup_task.abort();
 }
 

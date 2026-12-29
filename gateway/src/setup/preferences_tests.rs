@@ -36,6 +36,8 @@ fn defaults_are_safe() {
         ("networked_nodes", "off"),
         ("updates", "notify"),
         ("usage_log", "on"),
+        ("profile_posture", "balanced"),
+        ("profile_sync", "on"),
     ];
     assert_eq!(PREF_KEYS.len(), want.len());
     for (id, def) in want {
@@ -57,6 +59,15 @@ fn validation_rejects_bad_values() {
     assert!(validate(n, "-1").is_err());
     assert!(validate(n, "big").is_err());
     assert_eq!(validate(n, "12.5").unwrap(), json!(12.5));
+    let pp = find_key("profile_posture").unwrap();
+    assert!(validate(pp, "turbo").is_err());
+    assert_eq!(validate(pp, "ECO").unwrap(), json!("eco"));
+    assert_eq!(validate(pp, "balanced").unwrap(), json!("balanced"));
+    assert_eq!(validate(pp, "quality").unwrap(), json!("quality"));
+    let ps = find_key("profile_sync").unwrap();
+    assert!(validate(ps, "maybe").is_err());
+    assert_eq!(validate(ps, "OFF").unwrap(), json!("off"));
+    assert_eq!(validate(ps, "on").unwrap(), json!("on"));
 }
 
 #[test]

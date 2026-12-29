@@ -354,7 +354,7 @@ pub fn coordinator_headers_with_hash(
     body_sha256_hex: &str,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let tokens = parse_tokens(&std::env::var(token_env).unwrap_or_default());
+    let tokens = parse_tokens(&crate::node_auth::resolve_node_env(token_env));
     if let Some(first) = tokens.first() {
         out.push(("Authorization".to_string(), format!("Bearer {first}")));
     }
@@ -362,7 +362,7 @@ pub fn coordinator_headers_with_hash(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(token_env);
-    let keys = parse_tokens(&std::env::var(key_env).unwrap_or_default());
+    let keys = parse_tokens(&crate::node_auth::resolve_node_env(key_env));
     if let Some(first) = keys.first() {
         out.extend(signed_request_headers_with_hash(
             method,

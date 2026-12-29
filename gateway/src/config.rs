@@ -64,6 +64,11 @@ pub struct Config {
     pub resources: Value,
     /// Optional hardware profile recorded at install time (issue #60).
     pub profile: Option<String>,
+    /// User per-model inference parameter profile overrides keyed by exact
+    /// model name or family glob (applied on top of rules/model_profiles.json).
+    pub model_profiles: BTreeMap<String, crate::profiles::ModelProfileSpec>,
+    /// Active user profile posture: "eco", "balanced" (default), or "quality".
+    pub profile_posture: Option<String>,
     /// Optional benchmark settings (`bench.speed`, issue #85).
     pub bench: BenchConfig,
     /// Path the config was read from, kept for /admin/reload.
@@ -102,6 +107,8 @@ impl Default for Config {
             webhooks: Vec::new(),
             resources: Value::Null,
             profile: None,
+            model_profiles: BTreeMap::new(),
+            profile_posture: None,
             bench: BenchConfig::default(),
             source_path: None,
         }
@@ -253,6 +260,9 @@ pub struct ModelSpec {
     /// already runs a replica), "prefer_local" (local node first).
     #[serde(default = "default_replica_policy")]
     pub replica_policy: String,
+    /// Optional inline per-model inference parameter profile override.
+    #[serde(default)]
+    pub profile: Option<crate::profiles::ModelProfileSpec>,
     /// The complete raw entry, kept for change detection on reload.
     #[serde(skip)]
     pub raw: Value,
@@ -287,6 +297,7 @@ impl Default for ModelSpec {
             pin: None,
             max_replicas: default_one(),
             replica_policy: default_replica_policy(),
+            profile: None,
             raw: Value::Null,
         }
     }
@@ -374,6 +385,12 @@ struct RawConfig {
     #[serde(default)]
     profile: Option<String>,
     #[serde(default)]
+    model_profiles: BTreeMap<String, crate::profiles::ModelProfileSpec>,
+    #[serde(default)]
+    profile_posture: Option<String>,
+    #[serde(default)]
+    preferences: Value,
+    #[serde(default)]
     bench: Option<BenchConfig>,
 }
 
@@ -455,6 +472,13 @@ impl Config {
             webhooks: raw.webhooks,
             resources: raw.resources,
             profile: raw.profile,
+            model_profiles: raw.model_profiles,
+            profile_posture: raw.profile_posture.or_else(|| {
+                raw.preferences
+                    .get("profile_posture")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }),
             bench: raw.bench.unwrap_or_default(),
             source_path,
         })

@@ -71,6 +71,37 @@ pub(super) fn definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "locaility_find_manage",
+            "description": "Mirror llm-find local inventory and cleanup commands: inspect finder status, installed models, capability catalog, pending quiet-hours downloads, unused-model prune recommendations, or remove a configured model entry. Mutating actions (prune, remove) default to dry-run (apply=false); ask the user before setting apply=true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "installed", "caps", "pending", "prune", "remove"],
+                        "description": "Operation to perform (default: 'status')."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Configured model name (required for action='remove')."
+                    },
+                    "window_days": {
+                        "type": "integer",
+                        "description": "Usage lookback window in days for action='prune'."
+                    },
+                    "min_requests": {
+                        "type": "integer",
+                        "description": "Minimum request threshold for action='prune'."
+                    },
+                    "apply": {
+                        "type": "boolean",
+                        "description": "false (default) returns a dry-run preview; true updates config.json after user approval."
+                    }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -81,6 +112,7 @@ pub(super) async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<V
         "locaility_need" => Some(call_need(args, state_dir).await),
         "locaility_find_get" => Some(call_find_get(args, state_dir).await),
         "locaility_challengers" => Some(call_challengers(args, state_dir).await),
+        "locaility_find_manage" => Some(call_find_manage(args, state_dir).await),
         _ => None,
     }
 }
@@ -258,5 +290,131 @@ async fn call_challengers(args: &Value, state_dir: &Path) -> Value {
     match discover_challengers(&opts, state_dir).await {
         Ok(report) => tool_ok(serde_json::to_string(&report).unwrap_or_default()),
         Err(e) => tool_err(e.msg),
+    }
+}
+
+async fn call_find_manage(args: &Value, state_dir: &Path) -> Value {
+    let state = state_dir.to_path_buf();
+    let args_owned = args.clone();
+    tokio::task::spawn_blocking(move || exec_find_manage(&args_owned, &state))
+        .await
+        .unwrap_or_else(|e| tool_err(format!("find_manage task failed: {e}")))
+}
+
+fn exec_find_manage(args: &Value, state_dir: &Path) -> Value {
+    use crate::finder::actions::{
+        load_state_config, machine_state, normalized_models_map, pending_rows,
+        save_config_with_backup,
+    };
+    use crate::finder::hf::{is_model_downloaded, load_catalog, model_caps};
+    use crate::finder::prune::{parse_models_cleanup_config, plan_prune, query_model_usage};
+
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status");
+    let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let mut cfg = load_state_config(state_dir);
+
+    match action {
+        "status" => {
+            let st = machine_state(&cfg, state_dir, None);
+            tool_ok(serde_json::to_string(&st).unwrap_or_default())
+        }
+        "installed" => {
+            let rows: Vec<Value> = normalized_models_map(&cfg)
+                .into_iter()
+                .map(|(name, spec)| {
+                    let caps: Vec<String> = model_caps(&spec).into_iter().collect();
+                    json!({
+                        "name": name,
+                        "source": spec.get("source"),
+                        "memory_gib": spec.get("memory_gib"),
+                        "downloaded": is_model_downloaded(&spec),
+                        "capabilities": caps,
+                    })
+                })
+                .collect();
+            tool_ok(serde_json::to_string(&json!({"models": rows})).unwrap_or_default())
+        }
+        "caps" => match load_catalog(state_dir) {
+            Ok((caps, _)) => tool_ok(serde_json::to_string(&caps).unwrap_or_default()),
+            Err(e) => tool_err(e.msg),
+        },
+        "pending" => match pending_rows(state_dir) {
+            Ok(rows) => {
+                tool_ok(serde_json::to_string(&json!({"pending": rows})).unwrap_or_default())
+            }
+            Err(e) => tool_err(e.msg),
+        },
+        "prune" => {
+            let cc = parse_models_cleanup_config(&cfg);
+            let win = args
+                .get("window_days")
+                .and_then(Value::as_u64)
+                .unwrap_or(cc.window_days);
+            let min_req = args.get("min_requests").and_then(Value::as_u64);
+            let now_s = crate::monitor::now_epoch();
+            let usage = query_model_usage(&state_dir.join("locaility.db"), win, now_s);
+            let report = plan_prune(&cfg, &usage, Some(win), min_req);
+            let mut removed = Vec::new();
+            if apply {
+                if let Some(models_obj) = cfg.get_mut("models").and_then(Value::as_object_mut) {
+                    for cand in report.candidates.iter().filter(|c| c.removable) {
+                        if models_obj.remove(&cand.name).is_some() {
+                            removed.push(cand.name.clone());
+                        }
+                    }
+                }
+                if !removed.is_empty() {
+                    if let Err(e) = save_config_with_backup(state_dir, &cfg) {
+                        return tool_err(e.msg);
+                    }
+                }
+            }
+            tool_ok(
+                serde_json::to_string(&json!({
+                    "dry_run": !apply,
+                    "removed": removed,
+                    "report": report,
+                }))
+                .unwrap_or_default(),
+            )
+        }
+        "remove" => {
+            let Some(name) = args
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return tool_err("action='remove' requires a non-empty 'name'".to_string());
+            };
+            let exists = cfg
+                .get("models")
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.contains_key(name));
+            if !exists {
+                return tool_err(format!("model '{name}' is not configured"));
+            }
+            if apply {
+                if let Some(models_obj) = cfg.get_mut("models").and_then(Value::as_object_mut) {
+                    models_obj.remove(name);
+                }
+                if let Err(e) = save_config_with_backup(state_dir, &cfg) {
+                    return tool_err(e.msg);
+                }
+            }
+            tool_ok(
+                serde_json::to_string(&json!({
+                    "dry_run": !apply,
+                    "action": "remove",
+                    "name": name,
+                    "removed": apply,
+                }))
+                .unwrap_or_default(),
+            )
+        }
+        other => tool_err(format!("unknown action '{other}'")),
     }
 }

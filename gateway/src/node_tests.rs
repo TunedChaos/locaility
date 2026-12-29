@@ -115,4 +115,6 @@ async fn health_handler_reports_version_and_node_id() {
     assert_eq!(body["status"], json!("ok"));
     assert_eq!(body["version"], json!(crate::kit::VERSION));
     assert_eq!(body["node_id"], json!("worker-1"));
+    assert_eq!(body["loaded_slots"], json!(0));
+    assert_eq!(body["busy_slots"], json!(0));
 }

@@ -342,11 +342,19 @@ impl UsageDb {
         out_rate: f64,
     ) -> Value {
         let conn = self.conn.clone();
+        let state_dir = self.state_dir.clone();
         let key = group_expr(group_by).to_string();
         let since = since_epoch.map(|epoch| clock::epoch_to_utc_iso(epoch as i64));
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
-            build_report(&conn, &key, since.as_deref(), in_rate, out_rate)
+            build_report(
+                &conn,
+                Some(&state_dir),
+                &key,
+                since.as_deref(),
+                in_rate,
+                out_rate,
+            )
         })
         .await
         .unwrap_or_else(|_| empty_report(0, 0))
@@ -402,6 +410,25 @@ impl UsageDb {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let since = since_epoch.map(clock::epoch_to_utc_iso);
         roi::query_cloud_totals(&conn, since.as_deref())
+    }
+
+    /// Aggregate per-model priced `(cloud_spend_usd, escalation_spend_usd)`
+    /// since `since_epoch` (UTC) for CLI usage reporting.
+    pub(crate) fn cloud_spend_since(
+        &self,
+        since_epoch: Option<i64>,
+        fallback_in: f64,
+        fallback_out: f64,
+    ) -> (f64, f64) {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let since = since_epoch.map(clock::epoch_to_utc_iso);
+        roi::query_cloud_spend_usd(
+            &conn,
+            since.as_deref(),
+            Some(&self.state_dir),
+            fallback_in,
+            fallback_out,
+        )
     }
 }
 
@@ -617,8 +644,10 @@ fn upsert_effort(conn: &Connection, task_id: &str, rounds: i64) {
 #[path = "usage_roi.rs"]
 mod roi;
 
+#[cfg(test)]
+pub use roi::roi_fields;
 use roi::{build_report, empty_report, import_jsonl};
-pub use roi::{price_local_savings, roi_fields, RoiTotals};
+pub use roi::{price_local_savings, roi_fields_with_cloud_spend, RoiTotals};
 pub(crate) use roi::{query_cloud_totals, round4, CloudTotals};
 
 #[cfg(test)]

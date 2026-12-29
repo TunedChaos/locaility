@@ -17,7 +17,7 @@ All `/admin/usage`, `llm-ask usage`, and `/dashboard` views label dollar figures
 
 ## Benchmark Suite and Methodology
 
-The reproducible 12-task benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) and is driven by [`scripts/bench-ab.sh`](../scripts/bench-ab.sh). For unified raw and served throughput benchmarking (`locaility bench speed`), see [`docs/bench-speed.md`](bench-speed.md).
+The reproducible 12-task routine benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) (driven by [`scripts/bench-ab.sh`](../scripts/bench-ab.sh)), and the 8-task **Tier 2 Hard** deterministic suite lives in [`docs/benchmarks/ab-tasks-hard.json`](benchmarks/ab-tasks-hard.json) (driven by the zero-Python multi-provider SSE runner [`scripts/bench-cloud.mjs`](../scripts/bench-cloud.mjs) and chart renderer [`scripts/bench-charts.mjs`](../scripts/bench-charts.mjs)). For unified raw and served throughput benchmarking (`locaility bench speed`), see [`docs/bench-speed.md`](bench-speed.md).
 
 ### Task Mix (12 Deterministic Tasks)
 
@@ -108,12 +108,18 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 | Local fix-loop retry tokens (in / out) | 0 / 0 (0.0% retry ratio) | 0 / 0 |
 | Net cloud tokens spent (in / out) | 0 / 0 | 1,897 / 10,507 |
 | Total wall-clock time (12 tasks) | 57.89 s (4.82 s / task avg) | Provider-dependent |
-| Net cloud spend | $0.0000 | $0.1614 (gross reference) |
-| Gross cloud-equivalent upper bound | $0.1614 | N/A |
-| Retry churn cost excluded from savings | $0.0000 | N/A |
+| Net cloud spend | `$0.0000` | `$0.1614` (gross reference) |
+| Gross cloud-equivalent upper bound | `$0.1614` | N/A |
+| Retry churn cost excluded from savings | `$0.0000` | N/A |
 
 ### Notes on Retry Churn Under Tighter Token Budgets or Smaller Models
 
-For a full side-by-side `v0.9.x` multi-tier measurement comparing a large-tier 35B-A3B MoE model on a local 24 GiB GPU (`12 / 12` passed in `56.71 s`, `1` retry round, `12.3%` retry ratio, `$0.0131` excluded retry churn) against a small-tier 0.6B dense model routed over LAN to an 8 GiB worker GPU (`3 / 12` passed, `38` retry rounds, `84.2%` retry ratio, `$0.9846` excluded retry churn), see [`docs/benchmarks/results-v0.9.md`](benchmarks/results-v0.9.md).
+For the `v0.11` (measured on `v0.11.3` and `v0.11.5`, current on `v0.11.6+`) **39-run profile-tuned multi-variant Local vs. Cloud vs. LocAIlity Hybrid comparison and model buyer's guide** (`--use-profile --posture balanced` across 6 local and LAN worker GPU runs on 5 open-weight models, 30 cloud variants on Google Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek, and 3 live Hybrid escalation arms starting at `20/20` for `$0.0019`), see [`docs/benchmarks/cloud-comparison-v0.11.md`](benchmarks/cloud-comparison-v0.11.md), [`docs/benchmarks/cloud-comparison-v0.11.json`](benchmarks/cloud-comparison-v0.11.json), and the compiled SLSA-attested community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks).
+
+For the earlier `v0.10.10` / `v0.11.0` **20-task `4K` unprofiled baseline comparison**, see [`docs/benchmarks/cloud-comparison-v0.10.md`](benchmarks/cloud-comparison-v0.10.md) and the sanitized dataset [`docs/benchmarks/cloud-comparison-v0.10.json`](benchmarks/cloud-comparison-v0.10.json).
+
+For the `v0.10.8` 5-model local sweep combining `locaility bench speed` (`raw` and `served` throughput) with full 12-task `scripts/bench-ab.sh` runs across `qwen4`, `swift-qwen4`, `qwen3-coder`, `qwen`, and `qwen3-0.6b`, see [`docs/benchmarks/results-v0.10.md`](benchmarks/results-v0.10.md) (and the scrubbed throughput export [`docs/benchmarks/speed-v0.10.8.json`](benchmarks/speed-v0.10.8.json)).
+
+For the earlier `v0.9.x` multi-tier measurement comparing a large-tier 35B-A3B MoE model on a local 24 GiB GPU (`12 / 12` passed in `56.71 s`, `1` retry round, `12.3%` retry ratio, `$0.0131` excluded retry churn) against a small-tier 0.6B dense model routed over LAN to an 8 GiB worker GPU (`3 / 12` passed, `38` retry rounds, `84.2%` retry ratio, `$0.9846` excluded retry churn), plus two-host adaptive load balancing, KV-prefix affinity, and virtual pool overflow validation, see [`docs/benchmarks/results-v0.9.md`](benchmarks/results-v0.9.md).
 
 In an earlier calibration run where `debug-cache-ttl` hit the 2,400-token reasoning ceiling on round 1 before emitting the closing code block, the deterministic `rustc` verifier caught the truncated output and triggered a second local round (`550` retry input tokens, `1,016` retry output tokens), which passed cleanly on round 2 (`19.95 s` total, zero cloud escalation). Under LocAIlity's separated ROI accounting, retry tokens are always isolated as `retry` overhead (`est_retry_churn_usd`) rather than added to the gross cloud-equivalent savings figure, keeping reported savings honest even when smaller local models need 2 to 5 fix rounds.

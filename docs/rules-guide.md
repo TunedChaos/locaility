@@ -110,7 +110,7 @@ Decide whether MCP is worthwhile for your agent platform:
 - Shell-capable agents (CLI/IDE coding agents) should prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, no client MCP tool timeouts); MCP is optional.
 - Non-shell or MCP-first agents benefit from registering the server with their client.
 
-Fourteen tools are exposed, in advertising order:
+Twenty-two tools are exposed, in advertising order (mutating admin tools default to `apply: false` dry-run previews and can be disabled entirely via `locaility-mcp --read-only` or `gateway.mcp_read_only: true`):
 
 | Tool | Purpose |
 | --- | --- |
@@ -120,6 +120,7 @@ Fourteen tools are exposed, in advertising order:
 | `locaility_list` | Configured models, load state, tiers, pick hints. |
 | `locaility_pick` | Best model or multi-step strategy for a task description. |
 | `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, optional apply/release and LAN staging). |
+| `locaility_profile` | Resolve or list per-model parameter profiles, bounds, pricing, and quirk hints. |
 | `locaility_unload` | Unload a model or the stack. |
 | `locaility_skip` | Record a skipped local pass with a reason. |
 | `locaility_usage` | Local vs non-local usage ratio. |
@@ -128,6 +129,13 @@ Fourteen tools are exposed, in advertising order:
 | `locaility_need` | Find a model for a capability no installed model covers. |
 | `locaility_find_get` | Native download pipeline for a found model. |
 | `locaility_challengers` | Discover external challenger models vs incumbents and bench history. |
+| `locaility_find_manage` | Finder inventory and cleanup (`status`, `installed`, `caps`, `pending`, `prune`, `remove`). |
+| `locaility_doctor` | Install health checks, live hardware detection, version sync, and update checks. |
+| `locaility_config` | Setup options, preferences, profile overrides/sync, and gateway hot-reload. |
+| `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system services and `loginctl` linger checks. |
+| `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, token rotation, and updates. |
+| `locaility_rules` | Agent platform rules, native lifecycle hook wiring, and local harness selection/sync. |
+| `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git review packets, and benchmark history. |
 
 Example client registration snippet:
 
@@ -172,7 +180,7 @@ Replace an installed model for a role only after a challenger wins a benchmark f
 - **Workspace cleanup**: after each task or step, delete temporary/scratch files, backup copies, one-off scripts, screenshots, and logs you created that are not needed to continue or finish the project.
 - **Unused-model pruning**: `models_cleanup.prune_unused` (default `true`, configurable via `locaility install --prune-unused` or `locaility setup --set prune_unused=...`) lets `llm-find prune` suggest removing unused model entries while preserving active high-quality models regardless of size, default models, `keep_models`, and sole capability providers.
 - **Post-update config prompts**: `locaility update` checks `<state-dir>/setup-state.json` for newly introduced config options. Interactive updates walk through them directly; non-interactive updates emit a `locaility.option_prompts.v1` JSON payload (also queryable via `locaility setup --pending-options`) so agents can present choices to the user and apply them via `locaility setup --set ID=VALUE` or dismiss them with `locaility setup --ack-options`.
-- **Scope and preference prompts**: `locaility configure` manages install-scope and behavior preferences stored under `preferences` in config.json: `scope_grokbot` (`all`, `this-bot`, `ask-new`; default `ask-new`), `scope_projects` (`global`, `project`, `ask-new`; default `ask-new`), `cloud_fallback` (`ask`, `auto`, `never`; default `ask`), `model_downloads` (`ask`, `auto`; default `ask`), `model_download_limit_gib` (default `0`), `heavy_gpu` (`anytime`, `quiet-hours`; default `quiet-hours`), `quiet_hours` (default `02:00-08:00`), `networked_nodes` (`off`, `on`; default `off`), `updates` (`manual`, `notify`, `auto`; default `notify`), and `usage_log` (`on`, `off`; default `on`). Answer status is tracked per key in `setup-state.json` as `answered` or `defaulted`. `locaility configure --json` lists keys never answered, `--set KEY=VALUE` records an answer, `--keep-defaults` accepts the defaults, `--show` prints values and status, and `--platform grokbot` tailors the scope question. Non-interactive installs apply defaults and mark them defaulted, so they are asked again on the next interactive run. See the ASK section of INSTALL.md.
+- **Scope and preference prompts**: `locaility configure` manages install-scope and behavior preferences stored under `preferences` in config.json: `scope_grokbot` (`all`, `this-bot`, `ask-new`; default `ask-new`), `scope_projects` (`global`, `project`, `ask-new`; default `ask-new`), `cloud_fallback` (`ask`, `auto`, `never`; default `ask`), `model_downloads` (`ask`, `auto`; default `ask`), `model_download_limit_gib` (default `0`), `heavy_gpu` (`anytime`, `quiet-hours`; default `quiet-hours`), `quiet_hours` (default `02:00-08:00`), `networked_nodes` (`off`, `on`; default `off`), `updates` (`manual`, `notify`, `auto`; default `notify`), `usage_log` (`on`, `off`; default `on`), and `profile_sync` (`on`, `off`; default `on`). Answer status is tracked per key in `setup-state.json` as `answered` or `defaulted`. `locaility configure --json` lists keys never answered, `--set KEY=VALUE` records an answer, `--keep-defaults` accepts the defaults, `--show` prints values and status, and `--platform grokbot` tailors the scope question. Non-interactive installs apply defaults and mark them defaulted, so they are asked again on the next interactive run. See the ASK section of INSTALL.md.
 
 `locaility bench` runs the same deterministic suite against both models through the gateway, scores them with a strict verifier, and promotes a challenger only when its pass rate is strictly higher, or its pass rate is equal with at least 10 percent higher throughput. With `--promote`, a winning challenger takes over the role. A newer model that only claims to beat an installed one for an existing role is not swapped in: note it for a scheduled or manual model review, which benchmarks one challenger at a time and keeps it only if it wins. Never remove a model without that review.
 

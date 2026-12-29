@@ -516,6 +516,8 @@ pub fn diff_configs(old: &Config, new: &Config) -> Value {
         .filter(|(k, v)| old.models.get(*k).is_some_and(|o| o.raw != v.raw))
         .map(|(k, _)| k)
         .collect();
+    let profiles_changed =
+        old.model_profiles != new.model_profiles || old.profile_posture != new.profile_posture;
     let slot_key = |c: &Config| -> Vec<(String, f64)> {
         c.slots
             .iter()
@@ -525,7 +527,7 @@ pub fn diff_configs(old: &Config, new: &Config) -> Value {
     let restart_needed = slot_key(old) != slot_key(new)
         || old.gateway.port != new.gateway.port
         || old.gateway.host != new.gateway.host;
-    json!({"added": added, "removed": removed, "changed": changed, "restart_needed": restart_needed})
+    json!({"added": added, "removed": removed, "changed": changed, "profiles_changed": profiles_changed, "restart_needed": restart_needed})
 }
 
 /// Reload the config from disk, apply it to live state, and re-sync the
@@ -571,6 +573,8 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.gateway.node_failure_threshold = new.gateway.node_failure_threshold;
         cfg.gateway.load_balancing = new.gateway.load_balancing.clone();
         cfg.dashboard = new.dashboard;
+        cfg.model_profiles = new.model_profiles;
+        cfg.profile_posture = new.profile_posture;
         result
     };
     state.lb.update_config(new.gateway.load_balancing);

@@ -121,7 +121,33 @@ pub const PREF_KEYS: &[PrefKey] = &[
         choices: &["on", "off"],
         default: "on",
     },
+    PrefKey {
+        id: "profile_posture",
+        label: "Model profile posture",
+        description: "Default optimization posture for per-model parameter profiles: eco (lower spend and faster), balanced (default), or quality (higher token and effort headroom).",
+        kind: "enum",
+        choices: &["eco", "balanced", "quality"],
+        default: "balanced",
+    },
+    PrefKey {
+        id: "profile_sync",
+        label: "Model profile sync",
+        description: "Sync SHA-256 verified model profiles from TunedChaos/locaility-profiles during install, update, and model downloads (never during inference).",
+        kind: "enum",
+        choices: &["on", "off"],
+        default: "on",
+    },
 ];
+
+/// Non-prompted advanced security preferences accepted by `locaility configure --set`.
+pub const OPTIONAL_PREF_KEYS: &[PrefKey] = &[PrefKey {
+    id: "require_attestation",
+    label: "Require SLSA provenance attestation",
+    description: "Require GitHub OIDC SLSA v1 build-provenance attestation verification via gh attestation verify on remote profile and binary downloads.",
+    kind: "enum",
+    choices: &["off", "on", "true", "false"],
+    default: "off",
+}];
 
 pub const GROKBOT_QUESTION: &str = "How should LocAIlity apply to your Grok Bots?";
 pub const GROKBOT_OPTIONS: &[(&str, &str)] = &[
@@ -143,7 +169,10 @@ pub const PROJECT_OPTIONS: &[(&str, &str)] = &[
 ];
 
 pub fn find_key(id: &str) -> Option<&'static PrefKey> {
-    PREF_KEYS.iter().find(|k| k.id == id)
+    PREF_KEYS
+        .iter()
+        .chain(OPTIONAL_PREF_KEYS.iter())
+        .find(|k| k.id == id)
 }
 
 fn is_grokbot(platform: Option<&str>) -> bool {

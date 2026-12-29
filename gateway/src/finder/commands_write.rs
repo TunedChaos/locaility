@@ -215,6 +215,12 @@ fn render_get_outcome(out: &get::GetOutcome) -> Result<i32, FindError> {
     if let Some(m) = &out.notify_msg {
         println!("{m}");
     }
+    if let Some(fam) = &out.profile_matched {
+        println!("profile:     {fam}");
+    }
+    if let Some(hint) = &out.profile_contribute_hint {
+        println!("hint:        {hint}");
+    }
     Ok(0)
 }
 

@@ -154,6 +154,8 @@ pub(crate) async fn run_translated_chat(
         Err(err) => return err.into_response(),
     };
     let mut model = target.model;
+    let profile_report =
+        crate::profiles::apply::apply_for_state(state, headers, endpoint, &model, &mut chat_body);
     let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
     let task_req = proxy::extract_task_request(headers);
     let request_id = proxy::new_request_id();
@@ -260,6 +262,7 @@ pub(crate) async fn run_translated_chat(
         target.pool.as_deref(),
         target.resolved_via_alias_or_pool.then_some(model.as_str()),
     );
+    crate::profiles::apply::stamp_profile_header(&mut resp_headers, &profile_report);
     // Issue #2: the client can see a request that failed over to a sibling
     // slot after its first node died mid-request.
     if let Some(ref slot) = failed_over_slot {
@@ -302,7 +305,13 @@ pub(crate) async fn run_translated_chat(
         in_flight.finish_queue_tracking();
         state.scheduler.release(&dispatch.slot_name);
         if let Some(task) = task_id {
-            proxy::finalize_task_hold(state, &task, &dispatch.slot_name).await;
+            proxy::finalize_task_hold_with_cap(
+                state,
+                &task,
+                &dispatch.slot_name,
+                profile_report.max_rounds,
+            )
+            .await;
         }
         let mut err_resp = (translator.error_response)(status, &message);
         for (name, value) in &resp_headers {
@@ -332,7 +341,8 @@ pub(crate) async fn run_translated_chat(
             live_req_id,
         )
         .with_task_events(request_id.clone(), callback_url)
-        .with_queue_guard(handed_queue);
+        .with_queue_guard(handed_queue)
+        .with_max_rounds(profile_report.max_rounds);
         // Live view (issue #17): tap the backend SSE payloads (pre-translation,
         // so the deltas are plain OpenAI chunks) as they are consumed.
         let live = proxy::live_enabled(state).then(|| state.live.clone());

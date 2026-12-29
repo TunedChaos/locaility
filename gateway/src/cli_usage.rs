@@ -399,10 +399,18 @@ pub fn cmd_usage(argv: &[String], db: &UsageDb) -> i32 {
         window.local, window.nonlocal
     );
     let gw = crate::config::GatewayConfig::default();
-    let roi = crate::usage::roi_fields(
+    let cloud_spend = (cloud.requests > 0).then(|| {
+        db.cloud_spend_since(
+            Some(dcut),
+            gw.cloud_input_usd_per_1m,
+            gw.cloud_output_usd_per_1m,
+        )
+    });
+    let roi = crate::usage::roi_fields_with_cloud_spend(
         &window.roi,
         gw.cloud_input_usd_per_1m,
         gw.cloud_output_usd_per_1m,
+        cloud_spend,
     );
     println!(
         "Estimated gross cloud saved (upper bound, first-pass only, last {days_eff} days): ${:.4} at {:.1}/{:.1} USD per 1M in/out tokens, net est. ${:.4}, cloud spend ${:.4} ({} escalations), retry ratio {:.1}% ({} retries, ${:.4} churn), local avg {:.1} tok/s, {:.0}% warm-hit",

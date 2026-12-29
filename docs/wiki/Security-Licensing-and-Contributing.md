@@ -77,6 +77,34 @@ verify`). The deterministic installers (`scripts/install.sh` and `scripts/instal
 on any checksum mismatch. Building from source remains a first-class path via `--from-source` or
 `cargo build --release --locked` in `gateway/`.
 
+### Verified remote profile registry and zero-telemetry contributions
+
+LocAIlity ships core provider and starter local profiles inside `rules/model_profiles.json`
+(Layer 0) and optionally overlays a verified community cache (`<state_dir>/model_profiles.cache.json`,
+Layer 1) from [`TunedChaos/locaility-profiles`](https://github.com/TunedChaos/locaility-profiles).
+
+- **Zero background fetches during inference:** Remote sync runs only during explicit network
+  commands (`locaility install`, `locaility update`, `llm-find get --download`, or
+  `locaility profile sync`), subject to a 24-hour TTL. Disable it anytime with `--offline` or
+  `locaility configure --set profile_sync=off`.
+- **Fail-closed integrity, SLSA provenance, and anti-poisoning validation:** Bundles are bounded to
+  `<= 2 MiB` and `<= 4,096` patterns, downloaded over HTTPS TLS 1.2+ (plaintext HTTP is rejected for
+  non-loopback URLs), verified against `SHA256SUMS`, verified against GitHub OIDC SLSA v1
+  build-provenance attestations (`gh attestation verify --repo TunedChaos/locaility-profiles
+  --signer-workflow TunedChaos/locaility-profiles/.github/workflows/publish-bundle.yml
+  --source-ref refs/heads/main --deny-self-hosted-runners`) whenever `gh` is authenticated (enforce
+  strictly with `locaility profile sync --require-attestation` or `preferences.require_attestation=true`),
+  and validated per entry both before caching and again on read. Remote bundles cannot set `extra_body`,
+  raw free-form `notes`, `policy: "enforce"`, out-of-range parameters, overly broad or bare-brand
+  glob patterns, URLs, shell metacharacters, PII/private IPs, or prompt-injection markers. Any
+  violation rejects the bundle and preserves the previous verified cache.
+- **Zero-telemetry opt-in contributions:** `locaility profile contribute <MODEL>` never runs
+  automatically and skips models already covered by Layer 0 or Layer 1. Hardware is anonymized to
+  a coarse VRAM/RAM bracket (`gpu-24g`, `unified-32g`, `cpu-only`), the generated JSON passes both
+  `verify_scrubbed` PII checks and the anti-poisoning schema validator, and the exact verbatim JSON
+  is shown on screen for explicit `[y/N]` user confirmation before opening a GitHub draft PR (or
+  saving locally with `--no-pr` / `--out`).
+
 ### Remote nodes
 
 Multi-node setups add per-node transport, signing, identity pinning, and CA verification.
@@ -95,7 +123,7 @@ LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
 | Track | Covers | License |
 |---|---|---|
 | Code | `gateway/` (except `gateway/README.md`), `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/TunedChaos/locaility/blob/main/LICENSE) |
-| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
+| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `SECURITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
 
 GitHub Wiki pages live in [docs/wiki](https://github.com/TunedChaos/locaility/tree/main/docs/wiki)
 under Apache-2.0 and auto-sync to the Wiki on pushes to `main`. Edit them there, not in the Wiki UI.

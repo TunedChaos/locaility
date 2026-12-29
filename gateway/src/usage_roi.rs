@@ -97,6 +97,80 @@ pub(crate) fn query_cloud_totals(conn: &Connection, since: Option<&str>) -> Clou
     .unwrap_or_default()
 }
 
+/// Query per-model cloud spend and escalation spend in USD using per-model
+/// catalog/config pricing (`profiles::resolve_pricing`), falling back to
+/// `(fallback_in, fallback_out)` when a model is unnamed or has no pricing entry.
+pub(crate) fn query_cloud_spend_usd(
+    conn: &Connection,
+    since: Option<&str>,
+    state_dir: Option<&Path>,
+    fallback_in: f64,
+    fallback_out: f64,
+) -> (f64, f64) {
+    let cfg = state_dir
+        .and_then(|d| crate::config::Config::load(&d.join("config.json")).ok())
+        .unwrap_or_default();
+    let (where_sql, args): (&str, Vec<String>) = match since {
+        Some(s) => (" AND c.ts >= ?", vec![s.to_string()]),
+        None => ("", vec![]),
+    };
+    let esc_expr = "(COALESCE(c.escalation, 0) = 1 \
+        OR LOWER(COALESCE(c.reason, '')) LIKE '%escalat%' \
+        OR (c.task_id <> '' AND EXISTS (\
+            SELECT 1 FROM usage u WHERE u.task_id = c.task_id \
+            AND u.kind = 'local' AND (u.outcome IS NULL OR u.outcome = 'ok'))))";
+    let sql = format!(
+        "SELECT c.model, \
+         COALESCE(SUM(c.tokens_in), 0), COALESCE(SUM(c.tokens_out), 0), \
+         COALESCE(SUM(c.cached_tokens), 0), \
+         COALESCE(SUM(CASE WHEN {esc} THEN c.tokens_in ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {esc} THEN c.tokens_out ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {esc} THEN c.cached_tokens ELSE 0 END), 0) \
+         FROM cloud_usage c WHERE 1=1{where_sql} GROUP BY c.model",
+        esc = esc_expr,
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return (0.0, 0.0);
+    };
+    let rows = match stmt.query_map(rusqlite::params_from_iter(args.iter()), |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+        ))
+    }) {
+        Ok(r) => r,
+        Err(_) => return (0.0, 0.0),
+    };
+    let mut cloud_usd = 0.0;
+    let mut esc_usd = 0.0;
+    for row in rows.filter_map(Result::ok) {
+        let (model, tin, tout, tcached, etin, etout, etcached) = row;
+        let (in_r, out_r, cached_r) = crate::profiles::resolve_pricing(
+            &cfg,
+            state_dir,
+            model.as_deref(),
+            fallback_in,
+            fallback_out,
+        );
+        let c_cached = tcached.min(tin.max(0));
+        let c_new = (tin - c_cached).max(0);
+        cloud_usd += (c_new as f64 / 1_000_000.0) * in_r
+            + (c_cached as f64 / 1_000_000.0) * cached_r
+            + (tout as f64 / 1_000_000.0) * out_r;
+        let e_cached = etcached.min(etin.max(0));
+        let e_new = (etin - e_cached).max(0);
+        esc_usd += (e_new as f64 / 1_000_000.0) * in_r
+            + (e_cached as f64 / 1_000_000.0) * cached_r
+            + (etout as f64 / 1_000_000.0) * out_r;
+    }
+    (cloud_usd, esc_usd)
+}
+
 /// Price one span of local work at cloud rates (the shared savings calc,
 /// issue #18): new prompt tokens at the full input rate, cached prompt tokens
 /// at 10% of it (the cache-hit discount), completion tokens at the output
@@ -119,7 +193,19 @@ pub fn price_local_savings(
 /// est_cloud_saved_usd / est_gross_cloud_saved_usd price first-pass local work
 /// only (excluding fix-loop retry churn) with cached prompt tokens at 10% of
 /// the input rate, and are explicitly marked as gross upper-bound estimates.
+#[cfg(test)]
 pub fn roi_fields(t: &RoiTotals, in_rate: f64, out_rate: f64) -> Value {
+    roi_fields_with_cloud_spend(t, in_rate, out_rate, None)
+}
+
+/// Same as [`roi_fields`], accepting optional per-model priced `(cloud_spend_usd,
+/// escalation_spend_usd)` computed from `cloud_usage` grouped by `model`.
+pub fn roi_fields_with_cloud_spend(
+    t: &RoiTotals,
+    in_rate: f64,
+    out_rate: f64,
+    cloud_spend_override: Option<(f64, f64)>,
+) -> Value {
     let avg_tok_s = if t.latency_ms > 0 {
         t.completion as f64 / (t.latency_ms as f64 / 1000.0)
     } else {
@@ -173,25 +259,30 @@ pub fn roi_fields(t: &RoiTotals, in_rate: f64, out_rate: f64) -> Value {
         out_rate,
     );
 
-    let cloud_cached = t.cloud_cached.min(t.cloud_tokens_in.max(0));
-    let cloud_new_in = (t.cloud_tokens_in - cloud_cached).max(0);
-    let cloud_spend_usd = price_local_savings(
-        cloud_new_in,
-        cloud_cached,
-        t.cloud_tokens_out,
-        in_rate,
-        out_rate,
-    );
-
-    let esc_cached = t.escalation_cached.min(t.escalation_tokens_in.max(0));
-    let esc_new_in = (t.escalation_tokens_in - esc_cached).max(0);
-    let escalation_spend_usd = price_local_savings(
-        esc_new_in,
-        esc_cached,
-        t.escalation_tokens_out,
-        in_rate,
-        out_rate,
-    );
+    let (cloud_spend_usd, escalation_spend_usd) = match cloud_spend_override {
+        Some(pair) => pair,
+        None => {
+            let cloud_cached = t.cloud_cached.min(t.cloud_tokens_in.max(0));
+            let cloud_new_in = (t.cloud_tokens_in - cloud_cached).max(0);
+            let cloud_usd = price_local_savings(
+                cloud_new_in,
+                cloud_cached,
+                t.cloud_tokens_out,
+                in_rate,
+                out_rate,
+            );
+            let esc_cached = t.escalation_cached.min(t.escalation_tokens_in.max(0));
+            let esc_new_in = (t.escalation_tokens_in - esc_cached).max(0);
+            let esc_usd = price_local_savings(
+                esc_new_in,
+                esc_cached,
+                t.escalation_tokens_out,
+                in_rate,
+                out_rate,
+            );
+            (cloud_usd, esc_usd)
+        }
+    };
 
     let net_saved_usd = first_pass_saved - cloud_spend_usd;
     let total_local = (fp_req + retry_req).max(t.ok);
@@ -254,6 +345,7 @@ pub(crate) fn round4(v: f64) -> f64 {
 
 pub(super) fn build_report(
     conn: &Connection,
+    state_dir: Option<&Path>,
     key: &str,
     since: Option<&str>,
     in_rate: f64,
@@ -376,6 +468,9 @@ pub(super) fn build_report(
     roi.escalation_tokens_out = cloud.escalation_tokens_out;
     roi.escalation_cached = cloud.escalation_cached;
 
+    let cloud_spend = (cloud.requests > 0)
+        .then(|| query_cloud_spend_usd(conn, since, state_dir, in_rate, out_rate));
+
     let total = local + skipped;
     let mut report = json!({
         "local_requests": local,
@@ -383,13 +478,19 @@ pub(super) fn build_report(
         "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
         "groups": groups,
     });
-    merge_roi(&mut report, &roi, in_rate, out_rate);
+    merge_roi(&mut report, &roi, in_rate, out_rate, cloud_spend);
     report
 }
 
 /// Copy the ROI fields into an existing report object (additive only).
-pub(super) fn merge_roi(report: &mut Value, roi: &RoiTotals, in_rate: f64, out_rate: f64) {
-    let fields = roi_fields(roi, in_rate, out_rate);
+pub(super) fn merge_roi(
+    report: &mut Value,
+    roi: &RoiTotals,
+    in_rate: f64,
+    out_rate: f64,
+    cloud_spend_override: Option<(f64, f64)>,
+) {
+    let fields = roi_fields_with_cloud_spend(roi, in_rate, out_rate, cloud_spend_override);
     if let (Some(dst), Some(src)) = (report.as_object_mut(), fields.as_object()) {
         for (k, v) in src {
             dst.insert(k.clone(), v.clone());
@@ -405,7 +506,7 @@ pub(super) fn empty_report(local: i64, skipped: i64) -> Value {
         "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
         "groups": [],
     });
-    merge_roi(&mut report, &RoiTotals::default(), 0.0, 0.0);
+    merge_roi(&mut report, &RoiTotals::default(), 0.0, 0.0, None);
     report
 }
 

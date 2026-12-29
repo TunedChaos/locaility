@@ -33,6 +33,11 @@ locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
 
 Default worker port is `18770`. `--advertise-host` is the address the coordinator can reach; when omitted on a non-loopback `--host`, the agent uses `--host`. The agent refuses to bind non-loopback unless `LOCAILITY_NODE_TOKEN` (or `--token-env`) is set, or `--allow-insecure-lan` is passed.
 
+You can automate worker setup in either direction:
+
+- **From the coordinator over OpenSSH:** `locaility node add worker-a --ssh ops@198.51.100.20` (or MCP `locaility_node` with dry-run preview first) installs a SHA-256-verified binary, writes `0600` `node.env` and `remote-node.env`, installs the service, registers `nodes.worker-a` plus `slots[]`, and hot-reloads `/admin/reload`. Use `locaility node list|status|edit|rotate-token|update|remove` for ongoing management.
+- **Directly on the worker machine:** `locaility install --role worker` and `locaility service install --node --advertise-host 198.51.100.20` (defaults to a hardened systemd `--user` unit with `--host 0.0.0.0` and `StartLimitIntervalSec=0`, plus `loginctl enable-linger` checks in `service` and `doctor`; pass `--system` under `sudo` for `/etc/systemd/system/locaility-node.service`). `locaility update` automatically restarts `locaility-node` when `busy_slots == 0`.
+
 ### Point the coordinator at it
 
 ```json
