@@ -28,23 +28,29 @@ pub fn parse_linger_output(code: i32, out: &str) -> LingerState {
     }
 }
 
-/// Probe the linger state of `user` (None = the invoking user) via loginctl.
-pub fn check_linger(user: Option<&str>) -> LingerState {
-    let mut args: Vec<&str> = vec!["show-user"];
-    if let Some(u) = user {
-        args.push(u);
+fn resolve_linger_user(user: Option<&str>) -> Option<String> {
+    if let Some(u) = user.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(u.to_string());
     }
-    args.extend(["-p", "Linger", "--value"]);
-    let (code, out) = run_cmd("loginctl", &args);
+    if let Some(u) = std::env::var("USER").ok().filter(|s| !s.trim().is_empty()) {
+        return Some(u.trim().to_string());
+    }
+    let (code, out) = run_cmd("id", &["-un"]);
+    (code == 0 && !out.trim().is_empty()).then(|| out.trim().to_string())
+}
+
+pub fn check_linger(user: Option<&str>) -> LingerState {
+    let Some(u) = resolve_linger_user(user) else {
+        return LingerState::Unavailable("cannot determine current username".to_string());
+    };
+    let (code, out) = run_cmd("loginctl", &["show-user", &u, "-p", "Linger", "--value"]);
     parse_linger_output(code, &out)
 }
 
-/// Enable linger for `user` (None = the invoking user). Returns the captured
-/// output so callers can surface a failure reason.
 pub fn enable_linger(user: Option<&str>) -> (i32, String) {
-    let mut args: Vec<&str> = vec!["enable-linger"];
-    if let Some(u) = user {
-        args.push(u);
-    }
+    let u = resolve_linger_user(user);
+    let args: Vec<&str> = u
+        .as_deref()
+        .map_or(vec!["enable-linger"], |n| vec!["enable-linger", n]);
     run_cmd("loginctl", &args)
 }
