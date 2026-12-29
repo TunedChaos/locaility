@@ -58,6 +58,7 @@ fn write_mock_ssh(dir: &Path, remote_ver: &str, busy_slots: u64) -> std::path::P
          printf 'ARGS:%s\\n' \"$*\" >> '{}'\n\
          last=''\n\
          for a in \"$@\"; do last=\"$a\"; done\n\
+         case \"$last\" in \"sh -c '\"*\"'\") ;; *) echo \"unquoted remote cmd: $last\" >&2; exit 9 ;; esac\n\
          case \"$last\" in\n\
            *'uname -s; uname -m; '*)\n\
              printf 'Linux\\nx86_64\\nlocaility-gateway {}\\n' ;;\n\

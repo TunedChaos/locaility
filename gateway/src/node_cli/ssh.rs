@@ -83,11 +83,8 @@ impl SshOpts {
         if let Some(port) = self.port {
             cmd.arg("-p").arg(port.to_string());
         }
-        cmd.arg("--")
-            .arg(&self.target)
-            .arg("sh")
-            .arg("-c")
-            .arg(sh_c_script);
+        let remote_cmd = format!("sh -c '{}'", sh_c_script.replace('\'', "'\\''"));
+        cmd.arg("--").arg(&self.target).arg(remote_cmd);
         cmd
     }
 }
