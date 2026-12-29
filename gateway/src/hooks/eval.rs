@@ -21,16 +21,11 @@ use crate::kit;
 use crate::selector;
 use crate::version;
 
+use super::guards;
 use super::probe::{probe_live_slots, sync_get_json};
 
 pub const DEFAULT_MAX_DIRECT_EDIT_LINES: usize = 25;
 const MAX_STORED_SESSIONS: usize = 32;
-
-const CODE_EXTENSIONS: &[&str] = &[
-    ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".java", ".c", ".cc",
-    ".cpp", ".cxx", ".h", ".hpp", ".cs", ".rb", ".swift", ".kt", ".kts", ".scala", ".zig",
-    ".svelte", ".vue", ".php", ".sh", ".bash", ".zsh", ".fish", ".sql", ".dart", ".lua",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
@@ -284,16 +279,6 @@ fn tool_input_from(payload: &Value) -> &Value {
         .unwrap_or(&Value::Null)
 }
 
-fn extract_shell_command(input: &Value) -> Option<&str> {
-    input
-        .get("command")
-        .or_else(|| input.get("CommandLine"))
-        .or_else(|| input.get("cmd"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
 fn block_response(rule: &str, reason: String) -> Value {
     json!({
         "event": HookEvent::PreToolUse.as_str(),
@@ -309,188 +294,49 @@ fn block_response(rule: &str, reason: String) -> Value {
     })
 }
 
-fn is_direct_model_server_cmd(cmd: &str) -> bool {
-    let lower = cmd.to_ascii_lowercase();
-    let targets = [
-        "llama-server",
-        "vllm serve",
-        "sglang.launch_server",
-        "mlx_lm.server",
-    ];
-    for seg in lower.split(&[';', '\n', '|', '&'][..]) {
-        let trimmed = seg.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // Skip search, inspection, or doc/git commands mentioning server names.
-        let first = trimmed.split_whitespace().next().unwrap_or("");
-        if matches!(
-            first,
-            "rg" | "grep"
-                | "egrep"
-                | "fgrep"
-                | "which"
-                | "type"
-                | "command"
-                | "echo"
-                | "printf"
-                | "git"
-                | "man"
-                | "ps"
-                | "pgrep"
-                | "pkill"
-                | "kill"
-                | "llm-use"
-                | "locaility"
-                | "locaility-gateway"
-                | "locaility-node"
-        ) {
-            continue;
-        }
-        for target in targets {
-            if trimmed.starts_with(target)
-                || trimmed.contains(&format!("/{target}"))
-                || trimmed.contains(&format!(" {target}"))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn is_ci_polling_loop(cmd: &str) -> bool {
-    let lower = cmd.to_ascii_lowercase();
-    let has_loop = lower.contains("while ")
-        || lower.contains("until ")
-        || lower.contains("for ")
-        || lower.starts_with("watch ")
-        || lower.contains("; watch ")
-        || lower.contains("&& watch ");
-    if !has_loop {
-        return false;
-    }
-    let has_ci_target = lower.contains("gh run")
-        || lower.contains("gh pr checks")
-        || lower.contains("gh workflow")
-        || (lower.contains("sleep") && (lower.contains("curl ") || lower.contains("wget ")));
-    if !has_ci_target {
-        return false;
-    }
-    if lower.contains("gh run watch") && !lower.contains("sleep") {
-        return false;
-    }
-    lower.contains("sleep") || lower.starts_with("watch ") || lower.contains(" watch ")
-}
-
-fn is_unapproved_download_cmd(cmd: &str, payload: &Value) -> bool {
-    if payload.get("approved").and_then(Value::as_bool) == Some(true)
-        || std::env::var("LOCAILITY_DOWNLOAD_APPROVED").as_deref() == Ok("1")
-    {
-        return false;
-    }
-    let lower = cmd.to_ascii_lowercase();
-    let mentions_get = lower.contains("llm-find") && lower.contains(" get ");
-    let wants_download = lower.contains("--download");
-    mentions_get && wants_download
-}
-
-fn is_code_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    CODE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-}
-
-fn edit_file_path(input: &Value) -> Option<&str> {
-    input
-        .get("path")
-        .or_else(|| input.get("Path"))
-        .or_else(|| input.get("file_path"))
-        .or_else(|| input.get("TargetFile"))
-        .and_then(Value::as_str)
-}
-
-fn count_written_lines(input: &Value) -> usize {
-    for key in [
-        "content",
-        "Content",
-        "new_string",
-        "Replacement",
-        "ReplacementContent",
-        "CodeContent",
-    ] {
-        if let Some(s) = input.get(key).and_then(Value::as_str) {
-            return s.lines().count();
-        }
-    }
-    for key in ["edits", "Edits", "ReplacementChunks"] {
-        if let Some(arr) = input.get(key).and_then(Value::as_array) {
-            return arr
-                .iter()
-                .map(|item| {
-                    item.get("Replacement")
-                        .or_else(|| item.get("replacement"))
-                        .or_else(|| item.get("new_string"))
-                        .or_else(|| item.get("ReplacementContent"))
-                        .and_then(Value::as_str)
-                        .map(|s| s.lines().count())
-                        .unwrap_or(0)
-                })
-                .sum();
-        }
-    }
-    0
-}
-
-fn is_file_edit_tool(tool_name: &str) -> bool {
-    matches!(
-        tool_name.to_ascii_lowercase().as_str(),
-        "write_file"
-            | "edit_file"
-            | "write"
-            | "edit"
-            | "multiedit"
-            | "write_to_file"
-            | "replace_file_content"
-            | "multi_replace_file_content"
-            | "create_file"
-            | "patch_file"
-    )
-}
-
 fn eval_pre_tool_use(payload: &Value, state_dir: &Path, raw_cfg: &Value, opts: &HookOpts) -> Value {
-    let tool = tool_name_from(payload);
-    let input = tool_input_from(payload);
+    let raw_tool = tool_name_from(payload);
+    let raw_input = tool_input_from(payload);
+    let (tool, input) = guards::unwrap_mcp_call(raw_tool, raw_input);
 
-    if let Some(cmd) = extract_shell_command(input) {
-        if is_direct_model_server_cmd(cmd) {
+    if let Some(cmd) = guards::extract_shell_command(input) {
+        if guards::is_direct_model_server_cmd(cmd) {
             return block_response(
                 "direct_model_server",
                 "LocAIlity rule: do not launch model servers directly; load and unload models through llm-use or the gateway.".to_string(),
             );
         }
-        if is_ci_polling_loop(cmd) {
+        if guards::is_ci_polling_loop(cmd) {
             return block_response(
                 "ci_polling_loop",
                 "LocAIlity rule: shell CI polling loops are blocked; use 'gh run watch', webhooks, or 'llm-use wait'.".to_string(),
             );
         }
-        if is_unapproved_download_cmd(cmd, payload) {
+        if guards::is_locaility_update_help_cmd(cmd) {
             return block_response(
-                "unapproved_download",
-                "LocAIlity rule: model downloads require a dry run and explicit user approval stating target node, download size, memory estimate, and free disk space.".to_string(),
+                "update_help",
+                "LocAIlity rule: 'locaility update --help' is blocked; run 'locaility update-check' to see whether an update is available.".to_string(),
             );
+        }
+        if let Some(reason) = guards::protected_path_shell(cmd) {
+            return block_response("protected_path", reason);
         }
     }
 
-    if tool == "locaility_find_get"
-        && input.get("download").and_then(Value::as_bool) == Some(true)
-        && payload.get("approved").and_then(Value::as_bool) != Some(true)
-        && std::env::var("LOCAILITY_DOWNLOAD_APPROVED").as_deref() != Ok("1")
-    {
-        return block_response(
-            "unapproved_download",
-            "LocAIlity rule: locaility_find_get with download=true requires prior dry run and explicit user approval.".to_string(),
-        );
+    if let Some(reason) = guards::needs_user_approval(tool, input, payload) {
+        let rule = if guards::is_unapproved_download(tool, input, payload) {
+            "unapproved_download"
+        } else {
+            "user_approval_required"
+        };
+        return block_response(rule, reason);
+    }
+
+    if let Some(reason) = guards::protected_path_write(tool, input) {
+        return block_response("protected_path", reason);
+    }
+    if let Some(reason) = guards::zero_python_repo_write(tool, input) {
+        return block_response("zero_python", reason);
     }
 
     let max_lines = opts
@@ -503,10 +349,10 @@ fn eval_pre_tool_use(payload: &Value, state_dir: &Path, raw_cfg: &Value, opts: &
         })
         .unwrap_or(DEFAULT_MAX_DIRECT_EDIT_LINES);
 
-    if is_file_edit_tool(tool) && max_lines > 0 {
-        if let Some(path) = edit_file_path(input) {
-            if is_code_path(path) {
-                let lines = count_written_lines(input);
+    if guards::is_file_edit_tool(tool) && max_lines > 0 {
+        if let Some(path) = guards::edit_file_path(input) {
+            if guards::is_code_path(path) {
+                let lines = guards::count_written_lines(input);
                 if lines > max_lines {
                     let sid = session_id_from(payload);
                     let store = load_store(state_dir);
@@ -539,7 +385,7 @@ fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
     let entry = store.sessions.entry(sid.clone()).or_default();
     let mut changed = false;
 
-    if let Some(cmd) = extract_shell_command(input) {
+    if let Some(cmd) = guards::extract_shell_command(input) {
         let lower = cmd.to_ascii_lowercase();
         let tokens: Vec<&str> = cmd.split_whitespace().collect();
         if lower.contains("llm-ask skip") {
@@ -612,22 +458,20 @@ fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
     })
 }
 
-fn eval_stop(state_dir: &Path) -> Value {
+pub(super) struct StopProbe {
+    pub idle_models: Vec<String>,
+    pub busy_slots: usize,
+    pub waiting_total: u64,
+    pub task_queue_len: usize,
+}
+
+pub(super) fn inspect_gateway_stop(state_dir: &Path) -> Option<StopProbe> {
     let cfg = Config::load(&state_dir.join("config.json")).unwrap_or_default();
     let base = gateway_url(&cfg);
     let token = std::env::var(&cfg.gateway.admin_token_env)
         .ok()
         .filter(|s| !s.is_empty());
-    let Some(slots_val) = sync_get_json(&base, "/admin/slots", token.as_deref()) else {
-        // Gateway stopped or unreachable: strictly fail open.
-        return json!({
-            "event": HookEvent::Stop.as_str(),
-            "decision": "allow",
-            "continue": true,
-            "gateway_online": false,
-            "idle_models": [],
-        });
-    };
+    let slots_val = sync_get_json(&base, "/admin/slots", token.as_deref())?;
     let queue_val = sync_get_json(&base, "/admin/queue", token.as_deref());
     let waiting_total: u64 = queue_val
         .as_ref()
@@ -661,15 +505,38 @@ fn eval_stop(state_dir: &Path) -> Value {
             }
         }
     }
+    Some(StopProbe {
+        idle_models,
+        busy_slots,
+        waiting_total,
+        task_queue_len,
+    })
+}
 
-    if !idle_models.is_empty() && busy_slots == 0 && waiting_total == 0 && task_queue_len == 0 {
-        let joined = idle_models.join(", ");
+fn eval_stop(state_dir: &Path) -> Value {
+    let Some(probe) = inspect_gateway_stop(state_dir) else {
+        // Gateway stopped or unreachable: strictly fail open.
+        return json!({
+            "event": HookEvent::Stop.as_str(),
+            "decision": "allow",
+            "continue": true,
+            "gateway_online": false,
+            "idle_models": [],
+        });
+    };
+
+    if !probe.idle_models.is_empty()
+        && probe.busy_slots == 0
+        && probe.waiting_total == 0
+        && probe.task_queue_len == 0
+    {
+        let joined = probe.idle_models.join(", ");
         return json!({
             "event": HookEvent::Stop.as_str(),
             "decision": "remind",
             "continue": true,
             "gateway_online": true,
-            "idle_models": idle_models,
+            "idle_models": probe.idle_models,
             "additionalContext": format!(
                 "Reminder: idle local model(s) loaded ({joined}) with an empty queue. Run 'llm-use down' unless another queued task needs them immediately."
             ),
@@ -681,8 +548,8 @@ fn eval_stop(state_dir: &Path) -> Value {
         "decision": "allow",
         "continue": true,
         "gateway_online": true,
-        "idle_models": idle_models,
-        "busy_slots": busy_slots,
-        "waiting": waiting_total,
+        "idle_models": probe.idle_models,
+        "busy_slots": probe.busy_slots,
+        "waiting": probe.waiting_total,
     })
 }
