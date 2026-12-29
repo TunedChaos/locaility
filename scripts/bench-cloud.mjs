@@ -135,6 +135,8 @@ function printUsage() {
     '  --task <id>                    Run only a single task id\n' +
     '  --escalate-provider <p>        Cloud provider for hybrid escalation\n' +
     '  --escalate-model <m>           Cloud model for hybrid escalation\n' +
+    '  --expect-slot <slot>           Require local gateway X-LOCAILITY-Slot match\n' +
+    '  --label-tag <tag>              Optional chart/report label tag\n' +
     '  --out <path>                   Write JSON report to file\n'
   );
 }
@@ -410,7 +412,7 @@ async function runSelfTest() {
     () => globalThis.__benchHooks.assertExpectedSlot('worker-gpu', 'slot1'),
     (err) => err.fatal === true && /expected served slot 'worker-gpu', got 'slot1'/.test(err.message),
   );
-  assert.equal(scrubVerifierOutput('/' + 'home/alice/.rustup/lib.rs'), '/<HOME>/.rustup/lib.rs');
+  assert.equal(scrubVerifierOutput('/' + 'home/alice/.rustup/lib.rs /tmp/locaility-bench-cloud-q194yJ/s.rs'), '<home>/.rustup/lib.rs <bench-tmp>/s.rs');
   process.stdout.write('bench-cloud --self-test: ALL 11 TEST GROUPS PASSED\n');
 }
 
@@ -504,7 +506,7 @@ async function main() {
             if (round === 1) firstSlot = res.served_slot;
           }
         } catch (err) {
-          if (err?.fatal) throw err;
+          if (err?.fatal) { if (cfg.provider === 'local') await releaseLocalTask(cfg.gatewayUrl, task.id); throw err; }
           lastErr = 'api error: ' + String(err.message || err);
           break;
         }

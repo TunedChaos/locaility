@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "bundle_version": "2026.12.29.1",
+  "bundle_version": "2026.12.29",
   "updated": "2026-12-29",
   "description": "Curated per-model inference parameter profiles, guardrail bounds, per-task overrides, posture deltas, cloud pricing (USD per 1M tokens), and quirk hints for LocAIlity.",
   "profiles": {
@@ -404,7 +404,7 @@
         "temperature": 0.1
       },
       "evidence": {
-        "measured_date": "2026-12-28",
+        "measured_date": "2026-12-29",
         "suite_version": "catalog-v1"
       },
       "family": "qwen3.5-small",
@@ -455,7 +455,7 @@
         "gpu-8g": {
           "median_tg_tok_s": 205.1,
           "recommended_max_rounds": 2,
-          "samples": 2
+          "samples": 1
         }
       },
       "kind": "local",
@@ -465,7 +465,7 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Ultra-small LAN worker model; reserve for fast triage, classification, and review JSON rather than Rust/hard coding (scored 3/20 on full suite)."
+      "notes": "Ultra-small LAN worker model; reserve for fast triage, classification, and review JSON rather than Rust/hard coding (scored 2/20 on local slot1, 1/20 on LAN worker-gpu in v0.11)."
     },
     "deepseek-r1*": {
       "bounds": {
@@ -2654,7 +2654,7 @@
         "temperature": 0.1
       },
       "evidence": {
-        "measured_date": "2026-12-28",
+        "measured_date": "2026-12-29",
         "suite_version": "catalog-v1"
       },
       "family": "qwen3.5-small",
@@ -2682,7 +2682,7 @@
         "temperature": 0.1
       },
       "evidence": {
-        "measured_date": "2026-12-28",
+        "measured_date": "2026-12-29",
         "suite_version": "catalog-v1"
       },
       "family": "qwen3.5-small",

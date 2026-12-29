@@ -153,7 +153,9 @@ function verifyText(task, replyText, options) {
 }
 
 export function scrubVerifierOutput(text) {
-  return String(text ?? '').replace(/\/(home|Users)\/[A-Za-z0-9._-]+/g, '/<HOME>');
+  return String(text ?? '')
+    .replace(/\/(home|Users)\/[A-Za-z0-9._-]+/g, '<home>')
+    .replace(/\/tmp\/locaility-bench-cloud-[A-Za-z0-9_-]+/g, '<bench-tmp>');
 }
 
 function conciseError(err) {

@@ -108,9 +108,9 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 | Local fix-loop retry tokens (in / out) | 0 / 0 (0.0% retry ratio) | 0 / 0 |
 | Net cloud tokens spent (in / out) | 0 / 0 | 1,897 / 10,507 |
 | Total wall-clock time (12 tasks) | 57.89 s (4.82 s / task avg) | Provider-dependent |
-| Net cloud spend | $0.0000 | $0.1614 (gross reference) |
-| Gross cloud-equivalent upper bound | $0.1614 | N/A |
-| Retry churn cost excluded from savings | $0.0000 | N/A |
+| Net cloud spend | `$0.0000` | `$0.1614` (gross reference) |
+| Gross cloud-equivalent upper bound | `$0.1614` | N/A |
+| Retry churn cost excluded from savings | `$0.0000` | N/A |
 
 ### Notes on Retry Churn Under Tighter Token Budgets or Smaller Models
 

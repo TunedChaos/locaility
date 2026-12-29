@@ -184,7 +184,7 @@ To benchmark LocAIlity's distributed multi-node pooling alongside the local 24 G
 | Execution Target | Hardware Class | Served PP / TG (`locaility bench speed`, 5 reps) | Served Client / Server TG TTFT | 20-Task Profile Score | 20-Task Median Eff / Overall Speed | 20-Task Median 1st-Token TTFT | 20-Task Wall Time |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Local `slot1`** | 24 GiB RDNA3 (`20.4 GiB` budget, Vulkan `13732`) | 23,823.8 / 614.6 tok/s (`raw` baseline) | n/a (`raw`) | 2 / 20 (`R:2/12`, `H:0/8`) | 524.8 / 517.6 tok/s | 55.6 ms | 119.3 s |
-| **LAN `worker-gpu`** | 8 GiB Pascal (`6.0 GiB` budget, signed LAN) | **2,734.3 / 220.6 tok/s** (`+/-3.35`) | **43.24 ms** / **25.47 ms** (`8.89 ms` LAN + proxy) | 1 / 20 (`R:1/12`, `H:0/8`) | **205.1 / 201.0 tok/s** | 171.6 ms | 319.4 s |
+| **LAN `worker-gpu`** | 8 GiB Pascal (`6.0 GiB` budget, signed LAN) | **2,734.3 / 220.6 tok/s** (`+/-3.35`) | **43.24 ms** / **25.47 ms** (`8.89 ms` `queue_wait_ms`) | 1 / 20 (`R:1/12`, `H:0/8`) | **205.1 / 201.0 tok/s** | 171.6 ms | 319.4 s |
 
 **Dual-node parallel non-eviction verification (`slot1` + `worker-gpu` simultaneously warm):**
 
@@ -194,7 +194,7 @@ To benchmark LocAIlity's distributed multi-node pooling alongside the local 24 G
 | `qwen3-0.6b` (`0.6B` triage task) | `worker-gpu` (LAN 8 GiB) | `200` | `0 ms` | 96 | **722 ms** | (completed inside `qwen4` window) | **0** |
 
 Key distributed takeaways:
-- **Sub-9 ms signed LAN overhead:** End-to-end client TTFT on `worker-gpu` averaged **`43.24 ms`** against **`25.47 ms`** server-side TG prompt time (`8.89 ms` mean coordinator + HMAC LAN transport delta across 10 probes, `contended: false`).
+- **Low signed LAN overhead:** End-to-end client TG TTFT on `worker-gpu` averaged **`43.24 ms`** against **`25.47 ms`** server-side TG prompt evaluation (`17.77 ms` client-minus-server TG delta including first-token decode; `8.89 ms` mean `queue_wait_ms` across all 10 PP and TG probes, `contended: false`).
 - **Zero-eviction triage offload:** Keeping `qwen3-0.6b` pinned/warm on the 8 GiB LAN worker lets agents execute `triage` and `extract` classification calls in `~0.7 s` (`>200 tok/s`) in parallel with active `qwen4` coding sessions on `slot1`, eliminating the `10-20 s` model unload/reload penalty of swapping a `20 GiB` coder out of `slot1`.
 - **Empirical `avoid_tasks` validation:** Both `slot1` (`2/20`) and `worker-gpu` (`1/20`) confirm that a `0.6B` thinking model spends `95-98%` of its `2,048`-token ceiling inside reasoning on multi-function Rust and Tier 2 Hard tasks, validating `locaility-profiles` setting `avoid_tasks: ["code", "hard"]` on `qwen3-0.6b*`.
 
