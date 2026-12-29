@@ -26,6 +26,7 @@ const LOCAILITY_CMDS: &[&str] = &[
     "hooks",
     "install",
     "monitor",
+    "node",
     "plan",
     "profile",
     "release-notes",
@@ -100,7 +101,7 @@ const NODE_FLAGS: &[&str] = &[
     "--version",
 ];
 
-const MCP_FLAGS: &[&str] = &["--help", "--state-dir", "--version"];
+const MCP_FLAGS: &[&str] = &["--help", "--read-only", "--state-dir", "--version"];
 
 pub fn render_completions(shell: &str) -> Result<String, String> {
     match shell.trim().to_ascii_lowercase().as_str() {

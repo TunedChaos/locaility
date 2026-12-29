@@ -252,3 +252,20 @@ fn dry_run_leaves_state_dir_untouched() {
     assert!(!dir.join("installed-version").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn worker_role_dry_run_records_nothing_and_skips_rules() {
+    let _lock = crate::kit::test_env::lock_env();
+    let dir = temp_state("worker-role");
+    let _h = crate::kit::test_env::EnvGuard::set("HOME", &dir);
+    let _p = crate::kit::test_env::EnvGuard::set("USERPROFILE", &dir);
+    let argv: Vec<String> = ["--role", "worker", "--dry-run", "--no-link"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let code = cmd_install_with_info(&argv, &dir, false, Some(sample_hw(12, "llamacpp-single")));
+    assert_eq!(code, 0);
+    assert!(!dir.join("config.json").exists());
+    assert!(!dir.join(".config/locaility/node.env").exists());
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -88,6 +88,9 @@ locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
 
 - `--advertise-host` is the IP or Tailscale/LAN hostname the coordinator gateway can reach. When omitted on a non-loopback `--host`, the agent uses `--host`.
 - Security guard: `locaility-node` refuses to bind to a non-loopback address unless `LOCAILITY_NODE_TOKEN` (or `--token-env`) is set, or `--allow-insecure-lan` is explicitly passed.
+- **First-class service installation, systemd hardening, and SSH provisioning:**
+  - **One-command remote SSH setup (from the primary coordinator):** run `locaility node add worker-a --ssh ops@198.51.100.20` (interactive TTY wizard, `--dry-run --json`, or MCP `locaility_node`). It delivers a SHA-256-verified release or coordinator binary, generates a 32-byte CSPRNG token into `0600` `~/.config/locaility/node.env` on the worker and `~/.config/locaility/remote-node.env` on the coordinator, installs the worker service, registers `nodes.worker-a` and remote `slots[]`, and hot-reloads `/admin/reload` without restarting `locaility-gateway`. Manage nodes afterwards with `locaility node list|status|edit|rotate-token|update|remove`.
+  - **Local worker install (on the worker machine itself):** run `locaility install --role worker` and `locaility service install --node --advertise-host 198.51.100.20` (pass `--system` under `sudo` for `/etc/systemd/system/locaility-node.service`, or keep the default `--user` unit and enable `loginctl enable-linger $USER` so the user unit survives SSH logout and reboots; `locaility doctor` checks `systemd_linger` automatically). Rendered systemd units always bind `--host 0.0.0.0` (so boot-time interface bring-up order never fails `bind()`) and set `StartLimitIntervalSec=0` in `[Unit]`. Running `locaility update` on a worker automatically restarts `locaility-node` once `busy_slots == 0`.
 
 ### Step B: Add `nodes` and slot `node` fields on the coordinator
 

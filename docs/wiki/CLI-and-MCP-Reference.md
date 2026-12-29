@@ -39,7 +39,8 @@ locaility setup              # guided setup (--pending-options, --set ID=VALUE, 
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
 locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
-locaility service            # run the gateway as a service (install|remove|restart|status)
+locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
+locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review
 locaility monitor            # crash forensics: samples and OOM events (around|events|status)
 locaility energy             # power draw, generation, and surplus hints (status|history)
@@ -106,9 +107,9 @@ llm-find run-pending   # run the queue
 
 Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md).
 
-## The 15 MCP tools
+## The 22 MCP tools
 
-`locaility-gateway mcp` (also reachable as `locaility-mcp`) exposes:
+`locaility-gateway mcp` (also reachable as `locaility-mcp`, with optional `--read-only`) exposes:
 
 | Tool | Wraps |
 |---|---|
@@ -127,6 +128,13 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_need` | Workload to capabilities and fitting candidates (optional `node` for remote workers). |
 | `locaility_find_get` | Dry-run plan or approved download and registration (optional `node` for remote workers). |
 | `locaility_challengers` | External challenger discovery vs installed incumbents and local bench scores. |
+| `locaility_find_manage` | Finder status, installed inventory, capability catalog, pending downloads, unused-model prune, and model removal (`apply` dry-run default). |
+| `locaility_doctor` | Install health checks (`doctor`), live hardware `detect`, `version`, and `update_check`. |
+| `locaility_config` | Progressive setup, user preferences, profile overrides/sync, and `/admin/reload` (`apply` dry-run default). |
+| `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system service units and `loginctl` linger inspection (`apply` dry-run default). |
+| `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, zero-downtime token rotation, and busy-safe updates (`apply` dry-run default). |
+| `locaility_rules` | Agent platform rules, native lifecycle hooks, and local harness selection/sync (`apply` dry-run default). |
+| `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git `review_packet`, and `bench_history`. |
 
 ## Gateway HTTP API
 

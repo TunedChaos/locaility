@@ -27,7 +27,9 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility hook <event>                         native agent lifecycle hook handler (stdin -> stdout JSON)
   locaility hooks install | check | remove       wire native lifecycle hooks into agent platforms
   locaility harness list | select | sync-models | migrate   local agent harness catalog
-  locaility service install | remove | restart | status  run the gateway as a service
+  locaility node list | status | add | edit | remove | rotate-token | update | service
+                                                manage and provision distributed worker nodes
+  locaility service install | remove | restart | status  run the gateway or node as a service
   locaility doctor [--json]                      deterministic health checks for this install
   locaility setup [--status|--json] [--reconfigure] [--dry-run] [--mark ID=STATUS]
                                                 configure unconfigured features, one at a time
@@ -434,6 +436,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "harness" => crate::harness::cmd_harness(&argv[1..], &state_dir),
         "install" => crate::cli_install::cmd_install(&argv[1..], &state_dir, false),
         "update" => crate::cli_install::cmd_install(&argv[1..], &state_dir, true),
+        "node" => crate::node::cli::cmd_node(&argv[1..], &state_dir),
         "service" => crate::service::cmd_service(&argv[1..], &state_dir),
         "doctor" => crate::doctor::run(&argv[1..], &state_dir),
         "configure" => crate::setup::cmd_configure(&argv[1..], &state_dir),

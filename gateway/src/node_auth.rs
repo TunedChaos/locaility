@@ -6,6 +6,36 @@
 
 use serde_json::Value;
 
+/// Resolve a coordinator node secret variable (`token_env` or `signing_key_env`):
+/// process environment takes precedence; falls back to `~/.config/locaility/remote-node.env`
+/// so newly added or rotated remote nodes work immediately on `/admin/reload`
+/// without restarting `locaility-gateway`. Never logs the resolved value.
+pub fn resolve_node_env(var_name: &str) -> String {
+    let trimmed = var_name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(val) = std::env::var(trimmed) {
+        if !val.trim().is_empty() {
+            return val;
+        }
+    }
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+    else {
+        return String::new();
+    };
+    let path = std::path::PathBuf::from(home)
+        .join(".config")
+        .join("locaility")
+        .join("remote-node.env");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    crate::cli_install::role::env_value(&text, trimmed).unwrap_or_default()
+}
+
 /// Split a comma-separated token string into non-empty trimmed tokens.
 /// Supports zero-downtime key rotation: a worker may hold "old,new" while
 /// both coordinators switch over, then drop "old".
