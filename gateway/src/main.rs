@@ -34,6 +34,7 @@ mod clock;
 mod config;
 mod config_normalize;
 mod contention;
+mod control;
 mod controller;
 #[cfg(test)]
 #[path = "cpu_slot_tests.rs"]
@@ -532,6 +533,7 @@ async fn run_gateway(args_vec: Vec<String>) {
     history::spawn_sampler(app_state.clone());
     monitor::spawn_sampler(app_state.clone());
     energy::spawn_sampler(app_state.clone());
+    let control_worker = app_state.control.spawn_idle_worker(app_state.clone());
     // Event bus fan-out (issue #34): webhook dispatcher, optional NDJSON unix
     // socket, and the worker-mode pusher when coordinator_event_url is set.
     // Each is best-effort; a failure to start one is logged and the others
@@ -619,6 +621,7 @@ async fn run_gateway(args_vec: Vec<String>) {
     // before aborting it (issue #34).
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     reaper.abort();
+    control_worker.abort();
     node_health_task.abort();
     discovery_refresh.inspect(|h| h.abort());
     webhook_dispatcher.abort();

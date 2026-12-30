@@ -1,3 +1,4 @@
+// gateway/src/dashboard_ws.rs
 //! GET /dashboard/ws: live dashboard updates over WebSocket.
 //!
 //! The server pushes a snapshot of health, slots, queue, and usage whenever
@@ -72,6 +73,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
     let (host, nodes) = crate::node_view::build_nodes_payload(state);
     let mut snap_slots = state.scheduler.snapshot_slots();
     crate::model_display::attach_model_details(&mut snap_slots, &model_details);
+    let locks = crate::control::locks::compute_locks(state).await;
     json!({
         "type": "snapshot",
         "health": {
@@ -96,6 +98,12 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         // assessment quantizes app memory to whole GiB, so it only changes
         // when an app starts/stops or crosses a GiB boundary: no push churn.
         "resources": crate::resources::snapshot(&crate::resources::state_dir()),
+        "control": {
+            "locks": locks,
+            "staged": state.control.snapshot_staged(),
+            "recent": state.control.recent_outcomes(),
+            "restart_required": state.control.restart_pending(),
+        },
     })
     .to_string()
 }
