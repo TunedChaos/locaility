@@ -211,9 +211,13 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
             },
             "--nominal-watts" => match take_opt_val(rest, &mut i, inline, k) {
                 Ok(v) => match v.parse::<f64>() {
-                    Ok(n) => nominal_watts = Some(n),
-                    Err(_) => {
-                        eprintln!("locaility energy ups: --nominal-watts must be a number");
+                    Ok(n) if n.is_finite() && (1.0..=20_000.0).contains(&n) => {
+                        nominal_watts = Some(n)
+                    }
+                    _ => {
+                        eprintln!(
+                            "locaility energy ups: --nominal-watts must be a finite number in 1..=20000"
+                        );
                         return 2;
                     }
                 },
@@ -224,9 +228,11 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
             },
             "--tare-w" => match take_opt_val(rest, &mut i, inline, k) {
                 Ok(v) => match v.parse::<f64>() {
-                    Ok(n) => tare_w = Some(n),
-                    Err(_) => {
-                        eprintln!("locaility energy ups: --tare-w must be a number");
+                    Ok(n) if n.is_finite() && (0.0..=5_000.0).contains(&n) => tare_w = Some(n),
+                    _ => {
+                        eprintln!(
+                            "locaility energy ups: --tare-w must be a finite number in 0..=5000"
+                        );
                         return 2;
                     }
                 },
@@ -235,7 +241,13 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
                     return 2;
                 }
             },
-            "--apply" => apply = true,
+            "--apply" => {
+                if sub != "setup" {
+                    eprintln!("locaility energy ups: --apply is only valid with 'setup'");
+                    return 2;
+                }
+                apply = true;
+            }
             "--json" => json_out = true,
             other => {
                 eprintln!("locaility energy ups: unknown option '{other}'");
@@ -339,6 +351,15 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
         return 0;
     }
 
+    if !Command::new("sudo")
+        .arg("-v")
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("locaility energy ups: sudo authentication failed");
+        return 1;
+    }
+
     if !nut_installed() && Path::new("/usr/bin/pacman").exists() {
         let st = Command::new("sudo")
             .args(["pacman", "-S", "--needed", "nut"])
@@ -349,32 +370,54 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
         }
     }
 
+    if !Command::new("sudo")
+        .args(["mkdir", "-p", "/etc/nut"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("locaility energy ups: failed to create /etc/nut");
+        return 1;
+    }
+
     for (dest, content) in [
         ("/etc/nut/nut.conf", rendered.nut_conf.as_str()),
         ("/etc/nut/ups.conf", rendered.ups_conf.as_str()),
         ("/etc/nut/upsd.conf", rendered.upsd_conf.as_str()),
     ] {
+        if Path::new(dest).exists() {
+            let bak = format!("{dest}.locaility-bak");
+            let _ = Command::new("sudo").args(["cp", "-a", dest, &bak]).status();
+        }
+        let tmp_dest = format!("{dest}.locaility.tmp");
         let mut child = match Command::new("sudo")
-            .args(["tee", dest])
+            .args(["tee", &tmp_dest])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
         {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("locaility energy ups: failed to spawn sudo tee {dest}: {e}");
+                eprintln!("locaility energy ups: failed to spawn sudo tee {tmp_dest}: {e}");
                 return 1;
             }
         };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(content.as_bytes());
+        let write_ok = child.stdin.take().is_some_and(|mut stdin| {
+            stdin.write_all(content.as_bytes()).is_ok() && stdin.flush().is_ok()
+        });
+        if !write_ok || !child.wait().is_ok_and(|s| s.success()) {
+            eprintln!("locaility energy ups: failed writing {tmp_dest}");
+            return 1;
         }
-        if !child.wait().is_ok_and(|s| s.success()) {
-            eprintln!("locaility energy ups: failed writing {dest}");
+        if !Command::new("sudo")
+            .args(["mv", "-f", &tmp_dest, dest])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            eprintln!("locaility energy ups: failed installing {dest}");
             return 1;
         }
     }
-    let _ = Command::new("sudo")
+    if !Command::new("sudo")
         .args([
             "chmod",
             "0640",
@@ -382,8 +425,12 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
             "/etc/nut/ups.conf",
             "/etc/nut/upsd.conf",
         ])
-        .status();
-    let _ = Command::new("sudo")
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("locaility energy ups: warning: chmod 0640 on /etc/nut/*.conf failed");
+    }
+    if !Command::new("sudo")
         .args([
             "systemctl",
             "enable",
@@ -391,38 +438,26 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
             "nut-driver-enumerator.service",
             "nut-server.service",
         ])
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!(
+            "locaility energy ups: warning: systemctl enable --now nut-driver-enumerator nut-server returned non-zero; verify NUT service units manually"
+        );
+    }
 
     let patch = EnergyConfigPatch {
         ups_enabled: Some(true),
+        ups_provider: Some("nut".to_string()),
+        ups_target: Some(target.clone()),
         nominal_watts,
         tare_w,
         ..Default::default()
     };
-    if let Err(e) = apply_patch_with_target(state_dir, &patch, Some(&target)) {
+    if let Err(e) = apply_patch_to_state(state_dir, &patch) {
         eprintln!("locaility energy ups: {e}");
         return 1;
     }
     println!("Enabled loopback NUT target '{target}' in config.json.");
     0
-}
-
-fn apply_patch_with_target(
-    state_dir: &Path,
-    patch: &EnergyConfigPatch,
-    target: Option<&str>,
-) -> Result<(), String> {
-    apply_patch_to_state(state_dir, patch)?;
-    if let Some(t) = target {
-        let path = state_dir.join("config.json");
-        let mut root: serde_json::Value = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({}));
-        root["energy"]["ups"]["provider"] = json!("nut");
-        root["energy"]["ups"]["target"] = json!(t);
-        let text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())? + "\n";
-        crate::kit::atomic_write(&path, text.as_bytes(), None)?;
-    }
-    Ok(())
 }

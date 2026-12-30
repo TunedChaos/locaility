@@ -21,8 +21,17 @@ pub struct PowerPoint {
 }
 
 impl PowerPoint {
+    pub fn sanitized(self) -> Self {
+        Self {
+            wall_w: self.wall_w.filter(|x| x.is_finite() && *x >= 0.0),
+            gpu_w: self.gpu_w.filter(|x| x.is_finite() && *x >= 0.0),
+            cpu_w: self.cpu_w.filter(|x| x.is_finite() && *x >= 0.0),
+        }
+    }
+
     pub fn has_any(&self) -> bool {
-        self.wall_w.is_some() || self.gpu_w.is_some() || self.cpu_w.is_some()
+        let s = self.sanitized();
+        s.wall_w.is_some() || s.gpu_w.is_some() || s.cpu_w.is_some()
     }
 
     pub fn from_json(v: &Value) -> Self {
@@ -123,6 +132,20 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+const MAX_SAMPLE_GAP_S: f64 = 15.0;
+
+pub(crate) fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Trapezoidal integration over `(ts_ms, PowerPoint)` samples with per-interval
 /// non-negative active-delta clamping (`max(0.0, avg_wall_w - idle_wall_w)`).
 pub fn integrate_power_window(
@@ -134,7 +157,7 @@ pub fn integrate_power_window(
 ) -> Option<BenchEnergySummary> {
     let mut samples: Vec<(u64, PowerPoint)> = raw_samples
         .iter()
-        .copied()
+        .map(|&(ts, p)| (ts, p.sanitized()))
         .filter(|(_, p)| p.has_any())
         .collect();
     if samples.is_empty() {
@@ -158,25 +181,33 @@ pub fn integrate_power_window(
     });
 
     let mut total_dt_s = 0.0;
+    for pair in samples.windows(2) {
+        let (t0, _) = pair[0];
+        let (t1, _) = pair[1];
+        if t1 > t0 {
+            total_dt_s += (((t1 - t0) as f64) / 1000.0).min(MAX_SAMPLE_GAP_S);
+        }
+    }
+
+    let wall_points: Vec<(u64, f64)> = samples
+        .iter()
+        .filter_map(|&(ts, p)| p.wall_w.map(|w| (ts, w)))
+        .collect();
     let mut wall_j = 0.0;
     let mut active_wall_j = 0.0;
     let mut any_wall_interval = false;
-
-    for pair in samples.windows(2) {
-        let (t0, p0) = pair[0];
-        let (t1, p1) = pair[1];
+    for pair in wall_points.windows(2) {
+        let (t0, w0) = pair[0];
+        let (t1, w1) = pair[1];
         if t1 <= t0 {
             continue;
         }
-        let dt_s = (t1 - t0) as f64 / 1000.0;
-        total_dt_s += dt_s;
-        if let (Some(w0), Some(w1)) = (p0.wall_w, p1.wall_w) {
-            let avg_w = (w0 + w1) / 2.0;
-            wall_j += avg_w * dt_s;
-            let active_w = (avg_w - idle_wall.unwrap_or(0.0)).max(0.0);
-            active_wall_j += active_w * dt_s;
-            any_wall_interval = true;
-        }
+        let dt_s = (((t1 - t0) as f64) / 1000.0).min(MAX_SAMPLE_GAP_S);
+        let avg_w = (w0 + w1) / 2.0;
+        wall_j += avg_w * dt_s;
+        let active_w = (avg_w - idle_wall.unwrap_or(0.0)).max(0.0);
+        active_wall_j += active_w * dt_s;
+        any_wall_interval = true;
     }
 
     let wall_wh = any_wall_interval.then(|| round6(wall_j / 3600.0));
@@ -228,7 +259,10 @@ pub fn resolve_target_node(cfg: &Config, model: &str) -> String {
         }) {
             let p = pin_str.trim();
             if let Some(node) = p.strip_prefix("node:") {
-                return node.trim().to_string();
+                let clean = node.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
             }
             if let Some(slot) = cfg.slots.iter().find(|s| s.name == p) {
                 return slot.node.clone().unwrap_or_else(|| "local".to_string());
@@ -316,8 +350,9 @@ pub async fn measure_http_idle_tare(
         return (IdleTare::default(), None);
     }
     let url = format!(
-        "{}/admin/energy/sample?node={node}",
-        gateway.trim_end_matches('/')
+        "{}/admin/energy/sample?node={}",
+        gateway.trim_end_matches('/'),
+        encode_query_component(node)
     );
     let Ok((200, first_val)) = crate::http_client::get_json(&url, headers, 3.0).await else {
         return (IdleTare::default(), None);
@@ -470,6 +505,7 @@ pub struct HttpPowerWindow {
     headers: Vec<(String, String)>,
     tare: IdleTare,
     cost_per_kwh: Option<f64>,
+    stop: Arc<AtomicBool>,
     samples: Arc<Mutex<Vec<(u64, PowerPoint)>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -483,13 +519,15 @@ impl HttpPowerWindow {
         cost_per_kwh: Option<f64>,
     ) -> Self {
         let url = format!(
-            "{}/admin/energy/sample?node={node}",
-            gateway.trim_end_matches('/')
+            "{}/admin/energy/sample?node={}",
+            gateway.trim_end_matches('/'),
+            encode_query_component(node)
         );
         let owned_headers: Vec<(String, String)> = headers
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect();
+        let stop = Arc::new(AtomicBool::new(false));
         let samples = Arc::new(Mutex::new(Vec::new()));
         if let Ok((200, v)) = crate::http_client::get_json(&url, headers, 2.5).await {
             let pt = PowerPoint::from_json(&v);
@@ -500,12 +538,16 @@ impl HttpPowerWindow {
                     .push((now_ms(), pt));
             }
         }
+        let stop_bg = Arc::clone(&stop);
         let samples_bg = Arc::clone(&samples);
         let url_bg = url.clone();
         let hdrs_bg = owned_headers.clone();
         let task = tokio::spawn(async move {
-            loop {
+            while !stop_bg.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
                 let refs: Vec<(&str, String)> = hdrs_bg
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.clone()))
@@ -527,13 +569,16 @@ impl HttpPowerWindow {
             headers: owned_headers,
             tare,
             cost_per_kwh,
+            stop,
             samples,
             task,
         }
     }
 
     pub async fn finish(self, tokens_out: u64) -> Option<BenchEnergySummary> {
+        self.stop.store(true, Ordering::Relaxed);
         self.task.abort();
+        let _ = self.task.await;
         let refs: Vec<(&str, String)> = self
             .headers
             .iter()

@@ -142,6 +142,67 @@ fn worker_signed_energy_endpoint_and_on_battery_load_block() {
 }
 
 #[test]
+fn worker_load_gate_boots_fail_closed_on_low_battery_and_clears_when_ups_disabled() {
+    let _env_lock = lock_env();
+    let dir = unique_temp_dir("node-ups-boot-gate");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&json!({
+            "runtime": "static",
+            "slots": [{"name": "worker-gpu", "role": "small", "memory_gib": 6.0, "gpus": [0]}],
+            "energy": {
+                "enabled": true,
+                "ups": {
+                    "enabled": true,
+                    "provider": "nut",
+                    "unload_on_battery": true,
+                    "low_battery_pct": 25.0
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let _ue = EnvGuard::set(
+        "LOCAILITY_TEST_UPS",
+        r#"{"state":"OB","low_battery":true,"wall_w":140.0,"battery_pct":12.0}"#,
+    );
+    let state = test_state_with_options(
+        Arc::new(EventBus::new()),
+        Some("tok-boot-0123456789abcdef"),
+        Some("worker-3900x"),
+        dir.clone(),
+        false,
+        false,
+    );
+
+    // 1. Even before the background loop runs its first tick, load_block_reason must probe & block!
+    let initial_blk = crate::node_energy::load_block_reason(&state);
+    assert!(
+        initial_blk.is_some(),
+        "expected immediate boot-time OB LB load block, got None"
+    );
+
+    // 2. Flipping ups.enabled to false in config.json must immediately clear the stale block.
+    fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&json!({
+            "runtime": "static",
+            "energy": { "enabled": true, "ups": { "enabled": false } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::node_energy::load_block_reason(&state),
+        None,
+        "disabling energy.ups must clear stale block_reason"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fleet_summary_aggregates_local_and_worker_node_energy_samples() {
     let dir = unique_temp_dir("fleet-energy-rollup");
     fs::create_dir_all(&dir).unwrap();

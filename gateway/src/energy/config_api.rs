@@ -40,6 +40,8 @@ pub struct EnergyConfigPatch {
     pub tare_w: Option<f64>,
     pub nominal_watts: Option<f64>,
     pub ups_enabled: Option<bool>,
+    pub ups_provider: Option<String>,
+    pub ups_target: Option<String>,
     pub clear_cost: bool,
 }
 
@@ -95,7 +97,12 @@ pub fn apply_patch_to_value(root: &mut Value, patch: &EnergyConfigPatch) -> Resu
             json!(cur.trim().to_ascii_uppercase()),
         );
     }
-    if patch.tare_w.is_some() || patch.nominal_watts.is_some() || patch.ups_enabled.is_some() {
+    if patch.tare_w.is_some()
+        || patch.nominal_watts.is_some()
+        || patch.ups_enabled.is_some()
+        || patch.ups_provider.is_some()
+        || patch.ups_target.is_some()
+    {
         let ups_val = energy.entry("ups".to_string()).or_insert_with(|| json!({}));
         if !ups_val.is_object() {
             *ups_val = json!({});
@@ -111,6 +118,12 @@ pub fn apply_patch_to_value(root: &mut Value, patch: &EnergyConfigPatch) -> Resu
         }
         if let Some(nom) = patch.nominal_watts {
             ups.insert("nominal_watts".to_string(), json!(nom));
+        }
+        if let Some(ref prov) = patch.ups_provider {
+            ups.insert("provider".to_string(), json!(prov.trim()));
+        }
+        if let Some(ref tgt) = patch.ups_target {
+            ups.insert("target".to_string(), json!(tgt.trim()));
         }
     }
     Ok(())

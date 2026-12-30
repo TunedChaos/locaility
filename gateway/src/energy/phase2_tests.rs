@@ -88,6 +88,45 @@ fn ups_setup_renders_loopback_nut_and_detects_sysfs_cyberpower() {
     assert_eq!(found[0].vendor_label, "CyberPower");
     let found_json = serde_json::to_string(&found).unwrap();
     assert!(!found_json.contains("CYALQ2001252"));
+
+    // Reject negative or non-finite --tare-w in ups CLI even in dry-run/render mode.
+    let rc_neg = ups_setup::cmd_energy_ups(
+        &[
+            "render".to_string(),
+            "--tare-w".to_string(),
+            "-10".to_string(),
+        ],
+        &dir,
+    );
+    assert_eq!(rc_neg, 2, "negative --tare-w must exit 2");
+    let rc_nan = ups_setup::cmd_energy_ups(
+        &[
+            "render".to_string(),
+            "--tare-w".to_string(),
+            "NaN".to_string(),
+        ],
+        &dir,
+    );
+    assert_eq!(rc_nan, 2, "NaN --tare-w must exit 2");
+    let rc_render_apply =
+        ups_setup::cmd_energy_ups(&["render".to_string(), "--apply".to_string()], &dir);
+    assert_eq!(rc_render_apply, 2, "render --apply must exit 2");
+
+    // Non-object energy/ups config values must heal cleanly without IndexMut panic.
+    let mut malformed = json!({"energy": true});
+    config_api::apply_patch_to_value(
+        &mut malformed,
+        &config_api::EnergyConfigPatch {
+            ups_enabled: Some(true),
+            ups_provider: Some("nut".to_string()),
+            ups_target: Some("ups@127.0.0.1".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("heals non-object energy without panic");
+    assert_eq!(malformed["energy"]["ups"]["provider"], "nut");
+    assert_eq!(malformed["energy"]["ups"]["target"], "ups@127.0.0.1");
+
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -102,6 +141,7 @@ fn energy_config_patch_validates_and_persists_kwh_rate() {
         nominal_watts: Some(810.0),
         ups_enabled: Some(true),
         clear_cost: false,
+        ..Default::default()
     };
     config_api::apply_patch_to_state(&dir, &patch).expect("valid patch persists");
     let loaded = load_config(Some(&dir.join("config.json")));

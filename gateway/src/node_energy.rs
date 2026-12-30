@@ -48,17 +48,30 @@ struct Inner {
     rapl: Rapl,
     ups_tracker: UpsTracker,
     latest: Option<NodeEnergySnapshot>,
+    last_sample_ms: u128,
 }
 
 #[derive(Default)]
 pub(crate) struct NodeEnergyState {
     inner: Mutex<Inner>,
+    sample_lock: tokio::sync::Mutex<()>,
+}
+
+fn now_ms_u128() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 impl NodeEnergyState {
-    pub(crate) fn block_reason(&self) -> Option<String> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.latest.as_ref().and_then(|s| s.block_reason.clone())
+    pub(crate) fn clear_ups_gate(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.ups_tracker = UpsTracker::default();
+        if let Some(ref mut s) = g.latest {
+            s.on_battery_active = false;
+            s.block_reason = None;
+        }
     }
 }
 
@@ -66,6 +79,18 @@ impl NodeEnergyState {
 /// worker's `UpsTracker` and unloading local GPU slots if the worker enters
 /// sustained battery (`OB`) or low-battery (`LB`) mode.
 pub(crate) async fn sample_once(state: &NodeState) -> NodeEnergySnapshot {
+    let _serial = state.energy.sample_lock.lock().await;
+    let cur_ms = now_ms_u128();
+    let has_test_override = std::env::var_os("LOCAILITY_TEST_UPS").is_some()
+        || std::env::var_os("LOCAILITY_TEST_ENERGY").is_some();
+    if !has_test_override {
+        let g = state.energy.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if cur_ms.saturating_sub(g.last_sample_ms) < 250 {
+            if let Some(ref cached) = g.latest {
+                return cached.clone();
+            }
+        }
+    }
     let cfg_path = state.state_dir.join("config.json");
     let cfg = load_config(Some(&cfg_path));
     let now = now_epoch();
@@ -110,6 +135,7 @@ pub(crate) async fn sample_once(state: &NodeState) -> NodeEnergySnapshot {
             let blk = g.ups_tracker.block_reason(&cfg.ups);
             (tr, active, blk)
         } else {
+            g.ups_tracker = UpsTracker::default();
             (UpsTransition::None, false, None)
         }
     };
@@ -178,15 +204,50 @@ pub(crate) async fn sample_once(state: &NodeState) -> NodeEnergySnapshot {
 
     {
         let mut g = state.energy.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.last_sample_ms = now_ms_u128();
         g.latest = Some(snap.clone());
     }
     snap
 }
 
 /// Non-empty reason when local GPU loads on this worker must be blocked due to
-/// UPS battery protection.
+/// UPS battery protection. Performs an initial synchronous UPS probe on first
+/// load attempt if no sample exists yet, and clears stale blocks immediately
+/// when `energy` or `energy.ups` is disabled in `config.json`.
 pub(crate) fn load_block_reason(state: &NodeState) -> Option<String> {
-    state.energy.block_reason()
+    let cfg = load_config(Some(&state.state_dir.join("config.json")));
+    if !cfg.enabled || !cfg.ups.enabled || !cfg.ups.unload_on_battery {
+        state.energy.clear_ups_gate();
+        return None;
+    }
+    {
+        let g = state.energy.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref latest) = g.latest {
+            return latest.block_reason.clone();
+        }
+    }
+    let now = now_epoch();
+    let ups_reading = read_ups(&cfg.ups);
+    let mut g = state.energy.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = g.ups_tracker.update(&cfg.ups, ups_reading.as_ref(), now);
+    let active = g.ups_tracker.is_on_battery_active();
+    let blk = g.ups_tracker.block_reason(&cfg.ups);
+    g.latest = Some(NodeEnergySnapshot {
+        ts: now,
+        wall_w: ups_reading.as_ref().and_then(|u| u.wall_w),
+        host_wall_w: ups_reading.as_ref().and_then(|u| u.host_wall_w),
+        tare_w: cfg.ups.tare_w,
+        ups_enabled: true,
+        ups_provider: ups_reading.as_ref().map(|u| u.provider.clone()),
+        ups_state: ups_reading.as_ref().map(|u| u.state.as_str().to_string()),
+        battery_pct: ups_reading.as_ref().and_then(|u| u.battery_pct),
+        load_pct: ups_reading.as_ref().and_then(|u| u.load_pct),
+        runtime_s: ups_reading.as_ref().and_then(|u| u.runtime_s),
+        on_battery_active: active,
+        block_reason: blk.clone(),
+        ..Default::default()
+    });
+    blk
 }
 
 /// Background energy + UPS monitor loop on `locaility-node`.
@@ -195,6 +256,7 @@ pub(crate) fn spawn_worker_energy_loop(state: NodeState) -> tokio::task::JoinHan
         loop {
             let cfg = load_config(Some(&state.state_dir.join("config.json")));
             if !cfg.enabled {
+                state.energy.clear_ups_gate();
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }

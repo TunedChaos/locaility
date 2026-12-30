@@ -263,3 +263,72 @@ fn speed_table_renders_wall_power_summary_line_when_energy_present() {
         "table output missing wall power line:\n{table}"
     );
 }
+
+#[test]
+fn power_window_filters_nan_samples_clamps_stalled_gaps_and_guards_empty_node_pin() {
+    let tare = IdleTare {
+        wall_w: Some(100.0),
+        gpu_w: None,
+        cpu_w: None,
+    };
+    let samples = vec![
+        (
+            1_000,
+            PowerPoint {
+                wall_w: Some(300.0),
+                gpu_w: Some(150.0),
+                cpu_w: None,
+            },
+        ),
+        (
+            2_000,
+            PowerPoint {
+                wall_w: Some(f64::NAN),
+                gpu_w: Some(150.0),
+                cpu_w: None,
+            },
+        ),
+        (
+            122_000,
+            PowerPoint {
+                wall_w: Some(300.0),
+                gpu_w: Some(150.0),
+                cpu_w: None,
+            },
+        ),
+    ];
+    let summary =
+        integrate_power_window("local", &tare, &samples, 100, None).expect("NaN-safe summary");
+    assert!(
+        summary.wall_joules.unwrap().is_finite(),
+        "wall_joules poisoned by NaN"
+    );
+    // 120s stalled gap must be clamped (<= 15s * 300W = 4500 J, not 36000 J).
+    assert!(
+        summary.wall_joules.unwrap() <= 5_000.0,
+        "stalled sampler gap was not clamped: {:?}",
+        summary.wall_joules
+    );
+
+    let mut models = std::collections::BTreeMap::new();
+    models.insert(
+        "m".to_string(),
+        crate::config::ModelSpec {
+            pin: Some(json!("node:   ")),
+            ..Default::default()
+        },
+    );
+    let cfg = crate::config::Config {
+        models,
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::bench::energy_window::resolve_target_node(&cfg, "m"),
+        "local",
+        "empty 'node:' pin must fall back to 'local'"
+    );
+    assert_eq!(
+        crate::bench::energy_window::encode_query_component("worker 1&evil=2"),
+        "worker%201%26evil%3D2"
+    );
+}
