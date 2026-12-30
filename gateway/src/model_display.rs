@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Sanitized model-artifact display helpers for dashboard and admin views.
 //!
-//! Converts a configured `ModelSpec` (`source` or `api_model`) into a compact,
-//! PII-free artifact label (for example `Qwen3.5-27B-GGUF:Q4_K_M` or
+//! Converts a configured `ModelSpec` (`source` or `api_model`) into a compact
+//! basename/artifact label (for example `Qwen3.5-27B-GGUF:Q4_K_M` or
 //! `qwen3-8b-q4_k_m.gguf`) by stripping local directory prefixes, home paths,
-//! Windows drive prefixes, and URL schemes/hosts.
+//! Windows drive prefixes, URL schemes/hosts, and query parameters.
 
 use std::collections::BTreeMap;
 

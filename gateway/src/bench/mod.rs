@@ -45,8 +45,8 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench -- speed CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
-  locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr] [--out PATH]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
+  locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr] [--out PATH]
 
   --role ROLE      bench role: triage, code, writing, or reasoning
   --suite PATH     use a custom suite file instead of rules/bench_suites.json

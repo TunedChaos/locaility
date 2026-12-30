@@ -1,6 +1,8 @@
 // gateway/src/bench/submit_scrub.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Numbers-only benchmark run scrubber for `locaility bench submit`.
+//! Numbers-only benchmark run scrubber and schema validator for `locaility bench submit`.
+
+use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
@@ -10,6 +12,169 @@ use crate::model_display::sanitize_source_str;
 
 pub const CANONICAL_AB_TASKS_SHA256: &str =
     "7c137ebd0a95e339dcc0757461de4683777b26acd12c8e69229c97760f3612c8";
+
+const ALLOWED_PROVIDERS: &[&str] = &[
+    "local",
+    "anthropic",
+    "openai",
+    "gemini",
+    "openrouter",
+    "deepseek",
+    "mistral",
+    "xai",
+    "cohere",
+    "groq",
+    "together",
+    "fireworks",
+    "bedrock",
+    "vertex",
+    "azure",
+    "perplexity",
+];
+
+const ALLOWED_BACKENDS: &[&str] = &["vulkan", "cuda", "metal", "rocm", "sycl", "cpu", "cloud"];
+const ALLOWED_RUNTIMES: &[&str] = &["llamacpp", "vllm", "ollama", "mlx", "cloud"];
+
+fn is_lower_alnum(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit()
+}
+
+/// Validate `suite_version` against `^[a-z0-9][a-z0-9._-]{2,31}$` with no `..`.
+pub fn validate_suite_version(s: &str) -> Result<(), String> {
+    let b = s.as_bytes();
+    if (3..=32).contains(&b.len())
+        && is_lower_alnum(b[0])
+        && b[1..]
+            .iter()
+            .all(|&c| is_lower_alnum(c) || matches!(c, b'.' | b'_' | b'-'))
+        && !s.contains("..")
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid suite version '{s}' (expected 3..32 chars matching [a-z0-9._-] without '..')"
+        ))
+    }
+}
+
+/// Validate `quantization` against `^(cloud|[A-Za-z0-9][A-Za-z0-9._-]{1,23})$` with no `..`.
+pub fn validate_quantization(q: &str) -> Result<(), String> {
+    if q == "cloud" {
+        return Ok(());
+    }
+    let b = q.as_bytes();
+    if (2..=24).contains(&b.len())
+        && b[0].is_ascii_alphanumeric()
+        && b[1..]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && !q.contains("..")
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid quantization '{q}' (expected 'cloud' or 2..24 chars matching [A-Za-z0-9._-] without '..')"
+        ))
+    }
+}
+
+/// Validate task `id` against `^[a-z0-9][a-z0-9_-]{2,63}$`.
+pub fn validate_task_id(id: &str) -> Result<(), String> {
+    let b = id.as_bytes();
+    if (3..=64).contains(&b.len())
+        && is_lower_alnum(b[0])
+        && b[1..]
+            .iter()
+            .all(|&c| is_lower_alnum(c) || matches!(c, b'_' | b'-'))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid task id '{id}' (expected 3..64 chars matching [a-z0-9_-])"
+        ))
+    }
+}
+
+/// Validate `locaility_version` against `^[0-9]+\.[0-9]+\.[0-9]+([.-][a-z0-9]+)*$`.
+pub fn is_valid_semver(s: &str) -> bool {
+    let mut main_and_pre = s.splitn(2, ['-', '.']);
+    let _ = main_and_pre.next();
+    let b = s.as_bytes();
+    let mut i = 0;
+    let take_digits = |idx: &mut usize| -> bool {
+        let start = *idx;
+        while *idx < b.len() && b[*idx].is_ascii_digit() {
+            *idx += 1;
+        }
+        *idx > start
+    };
+    if !take_digits(&mut i) || i >= b.len() || b[i] != b'.' {
+        return false;
+    }
+    i += 1;
+    if !take_digits(&mut i) || i >= b.len() || b[i] != b'.' {
+        return false;
+    }
+    i += 1;
+    if !take_digits(&mut i) {
+        return false;
+    }
+    while i < b.len() {
+        if !matches!(b[i], b'.' | b'-') {
+            return false;
+        }
+        i += 1;
+        let start = i;
+        while i < b.len() && is_lower_alnum(b[i]) {
+            i += 1;
+        }
+        if i == start {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(idx, c)| matches!(idx, 4 | 7) || c.is_ascii_digit())
+}
+
+/// Sanitize and validate a model identifier against `^[a-z0-9][a-z0-9._:/-]{1,96}$` (no `..`).
+pub fn sanitize_model_id(raw: &str) -> Result<String, String> {
+    let base = sanitize_source_str(raw).unwrap_or_else(|| raw.trim().to_string());
+    let mut out = String::new();
+    for ch in base.to_ascii_lowercase().chars() {
+        if ch.is_ascii_lowercase()
+            || ch.is_ascii_digit()
+            || matches!(ch, '.' | '_' | ':' | '/' | '-')
+        {
+            if !(ch == '.' && out.ends_with('.')) {
+                out.push(ch);
+            }
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+        if out.len() >= 97 {
+            break;
+        }
+    }
+    let trimmed = out
+        .trim_start_matches(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .trim_end_matches(['-', '.', '_', ':', '/'])
+        .to_string();
+    let b = trimmed.as_bytes();
+    if (2..=97).contains(&b.len()) && is_lower_alnum(b[0]) && !trimmed.contains("..") {
+        Ok(trimmed)
+    } else {
+        Err(format!("invalid model identifier '{raw}'"))
+    }
+}
 
 fn slugify(raw: &str, max_len: usize) -> String {
     let cleaned = sanitize_source_str(raw).unwrap_or_else(|| raw.to_string());
@@ -27,7 +192,8 @@ fn slugify(raw: &str, max_len: usize) -> String {
         }
     }
     let trimmed = out
-        .trim_matches(|c| matches!(c, '-' | '.' | '_'))
+        .trim_start_matches(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .trim_end_matches(['-', '.', '_'])
         .to_string();
     if trimmed.len() >= 2 {
         trimmed
@@ -77,7 +243,9 @@ pub fn build_scrubbed_run(
     quant_override: Option<&str>,
     posture: &str,
     hardware_bracket: &str,
+    default_backend: &str,
 ) -> Result<(String, Value), String> {
+    validate_suite_version(suite_version)?;
     if !matches!(posture, "off" | "eco" | "balanced" | "quality") {
         return Err(format!(
             "invalid posture '{posture}' (expected off|eco|balanced|quality)"
@@ -114,9 +282,7 @@ pub fn build_scrubbed_run(
         .or_else(|| entry.get("model_id"))
         .and_then(Value::as_str)
         .ok_or_else(|| "missing model name in benchmark report".to_string())?;
-    let sanitized_model = sanitize_source_str(raw_model)
-        .unwrap_or_else(|| raw_model.to_string())
-        .to_ascii_lowercase();
+    let sanitized_model = sanitize_model_id(raw_model)?;
     let model_slug = slugify(&sanitized_model, 48);
 
     let kind = entry
@@ -137,13 +303,17 @@ pub fn build_scrubbed_run(
         } else {
             "local"
         })
+        .trim()
         .to_ascii_lowercase();
+    if !ALLOWED_PROVIDERS.contains(&provider.as_str()) {
+        return Err(format!("unsupported provider '{provider}'"));
+    }
 
     let measured_date = raw
         .get("measured_date")
         .or_else(|| entry.get("measured_date"))
         .and_then(Value::as_str)
-        .filter(|s| s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-')
+        .filter(|s| is_iso_date(s))
         .map(str::to_string)
         .unwrap_or_else(clock::utc_today_iso);
 
@@ -151,6 +321,8 @@ pub fn build_scrubbed_run(
         .get("locaility_version")
         .or_else(|| entry.get("locaility_version"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| is_valid_semver(s))
         .unwrap_or(kit::VERSION);
 
     let tasks_sha256 = raw
@@ -165,11 +337,12 @@ pub fn build_scrubbed_run(
         .get("tasks")
         .and_then(Value::as_array)
         .ok_or_else(|| "missing tasks array in benchmark report".to_string())?;
-    if raw_tasks.is_empty() {
-        return Err("benchmark report has zero tasks".to_string());
+    if raw_tasks.is_empty() || raw_tasks.len() > 200 {
+        return Err("benchmark report must contain between 1 and 200 tasks".to_string());
     }
 
     let mut tasks = Vec::with_capacity(raw_tasks.len());
+    let mut seen_ids = BTreeSet::new();
     let mut routine_passed: u64 = 0;
     let mut routine_total: u64 = 0;
     let mut hard_passed: u64 = 0;
@@ -181,37 +354,45 @@ pub fn build_scrubbed_run(
         let id = t
             .get("id")
             .and_then(Value::as_str)
+            .map(str::trim)
             .ok_or_else(|| "task entry missing id".to_string())?;
+        validate_task_id(id)?;
+        if !seen_ids.insert(id.to_string()) {
+            return Err(format!("duplicate task id '{id}' in benchmark report"));
+        }
         let tier = t.get("tier").and_then(Value::as_str).unwrap_or("routine");
         let passed = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
         let fp = t
             .get("passed_first_pass")
             .and_then(Value::as_bool)
-            .unwrap_or(passed);
+            .unwrap_or(passed)
+            && passed;
         let esc = t.get("escalated").and_then(Value::as_bool).unwrap_or(false);
         let rounds = u64_field(t, "rounds").clamp(1, 10);
-        let ttft_ms = round1(f64_field(t, "ttft_ms"));
-        let wall_ms = u64_field(t, "wall_ms");
+        let ttft_ms = round1(f64_field(t, "ttft_ms")).min(600_000.0);
+        let wall_ms = u64_field(t, "wall_ms").min(3_600_000);
         let tokens_out = t
             .get("tokens_out")
             .and_then(Value::as_u64)
             .unwrap_or_else(|| {
                 u64_field(t, "local_fp_out")
-                    + u64_field(t, "local_retry_out")
-                    + u64_field(t, "cloud_out")
-            });
+                    .saturating_add(u64_field(t, "local_retry_out"))
+                    .saturating_add(u64_field(t, "cloud_out"))
+            })
+            .min(10_000_000);
         let tokens_thinking = t
             .get("tokens_thinking")
             .and_then(Value::as_u64)
             .unwrap_or_else(|| {
                 u64_field(t, "local_fp_thinking")
-                    + u64_field(t, "local_retry_thinking")
-                    + u64_field(t, "cloud_thinking")
-            });
+                    .saturating_add(u64_field(t, "local_retry_thinking"))
+                    .saturating_add(u64_field(t, "cloud_thinking"))
+            })
+            .min(10_000_000);
         let cost_usd = if kind == "local" {
             0.0
         } else {
-            round6(f64_field(t, "cost_usd"))
+            round6(f64_field(t, "cost_usd")).min(100.0)
         };
 
         if tier == "hard" {
@@ -248,14 +429,16 @@ pub fn build_scrubbed_run(
     }
 
     let s = entry.get("summary").unwrap_or(&Value::Null);
-    let tokens_in = u64_field(s, "tokens_in");
-    let tokens_visible = u64_field(s, "tokens_visible");
-    let tokens_thinking = u64_field(s, "tokens_thinking");
-    let tokens_out_total = u64_field(s, "tokens_out_total").max(tokens_visible + tokens_thinking);
+    let tokens_in = u64_field(s, "tokens_in").min(100_000_000);
+    let tokens_visible = u64_field(s, "tokens_visible").min(100_000_000);
+    let tokens_thinking = u64_field(s, "tokens_thinking").min(100_000_000);
+    let tokens_out_total = u64_field(s, "tokens_out_total")
+        .max(tokens_visible.saturating_add(tokens_thinking))
+        .min(100_000_000);
     let total_cost_usd = if kind == "local" {
         0.0
     } else {
-        round6(f64_field(s, "total_cost_usd"))
+        round6(f64_field(s, "total_cost_usd")).min(500.0)
     };
 
     let eff_bracket = if kind == "cloud" {
@@ -263,14 +446,21 @@ pub fn build_scrubbed_run(
     } else {
         hardware_bracket
     };
-    let quant = quant_override.map(str::to_string).unwrap_or_else(|| {
-        if kind == "cloud" {
-            "cloud".to_string()
-        } else {
-            "Q4_K_M".to_string()
-        }
-    });
+    let quant = quant_override
+        .map(|q| q.trim().to_string())
+        .unwrap_or_else(|| {
+            if kind == "cloud" {
+                "cloud".to_string()
+            } else {
+                "Q4_K_M".to_string()
+            }
+        });
+    validate_quantization(&quant)?;
+
     let run_id = slugify(&format!("{measured_date}-{model_slug}-{eff_bracket}"), 72);
+    if run_id.len() < 6 {
+        return Err(format!("generated run_id '{run_id}' is too short"));
+    }
 
     let effort_raw = entry
         .get("effort_effective")
@@ -280,6 +470,43 @@ pub fn build_scrubbed_run(
     let reasoning_effort = match effort_raw {
         "none" | "minimal" | "low" | "medium" | "high" | "local" | "default" => effort_raw,
         _ => "medium",
+    };
+
+    let raw_max_tokens = u64_field(entry, "max_tokens");
+    let max_tokens = if raw_max_tokens == 0 {
+        4096
+    } else {
+        raw_max_tokens.clamp(64, 131_072)
+    };
+
+    let backend = if kind == "cloud" {
+        "cloud".to_string()
+    } else {
+        entry
+            .get("backend")
+            .or_else(|| raw.get("backend"))
+            .and_then(Value::as_str)
+            .map(|b| b.trim().to_ascii_lowercase())
+            .filter(|b| b != "cloud" && ALLOWED_BACKENDS.contains(&b.as_str()))
+            .unwrap_or_else(|| {
+                if ALLOWED_BACKENDS.contains(&default_backend) && default_backend != "cloud" {
+                    default_backend.to_string()
+                } else {
+                    "vulkan".to_string()
+                }
+            })
+    };
+
+    let runtime = if kind == "cloud" {
+        "cloud".to_string()
+    } else {
+        entry
+            .get("runtime")
+            .or_else(|| raw.get("runtime"))
+            .and_then(Value::as_str)
+            .map(|r| r.trim().to_ascii_lowercase())
+            .filter(|r| r != "cloud" && ALLOWED_RUNTIMES.contains(&r.as_str()))
+            .unwrap_or_else(|| "llamacpp".to_string())
     };
 
     let mut doc = json!({
@@ -295,12 +522,12 @@ pub fn build_scrubbed_run(
         "provider": provider,
         "posture": posture,
         "reasoning_effort": reasoning_effort,
-        "max_tokens": u64_field(entry, "max_tokens").clamp(64, 131_072).max(4096),
+        "max_tokens": max_tokens,
         "max_rounds": u64_field(entry, "max_rounds").clamp(1, 10),
         "thinking_model": tokens_thinking > 0,
         "hardware_bracket": eff_bracket,
-        "backend": if kind == "cloud" { "cloud" } else { "vulkan" },
-        "runtime": if kind == "cloud" { "cloud" } else { "llamacpp" },
+        "backend": backend,
+        "runtime": runtime,
         "verified_maintainer": false,
         "summary": {
             "routine_passed": routine_passed,
@@ -309,11 +536,11 @@ pub fn build_scrubbed_run(
             "hard_total": hard_total,
             "first_pass_passed": first_pass_passed,
             "escalated_count": escalated_count,
-            "median_ttft_ms": round1(f64_field(s, "median_ttft_ms")),
-            "median_ttft_visible_ms": round1(f64_field(s, "median_ttft_visible_ms")),
-            "median_eff_tok_per_sec": round1(f64_field(s, "median_eff_tok_per_sec")),
-            "median_overall_tok_per_sec": round1(f64_field(s, "median_overall_tok_per_sec")),
-            "total_wall_ms": u64_field(s, "total_wall_ms"),
+            "median_ttft_ms": round1(f64_field(s, "median_ttft_ms")).min(600_000.0),
+            "median_ttft_visible_ms": round1(f64_field(s, "median_ttft_visible_ms")).min(600_000.0),
+            "median_eff_tok_per_sec": round1(f64_field(s, "median_eff_tok_per_sec")).min(100_000.0),
+            "median_overall_tok_per_sec": round1(f64_field(s, "median_overall_tok_per_sec")).min(100_000.0),
+            "total_wall_ms": u64_field(s, "total_wall_ms").min(86_400_000),
             "tokens_in": tokens_in,
             "tokens_out_total": tokens_out_total,
             "tokens_visible": tokens_visible,
@@ -323,23 +550,24 @@ pub fn build_scrubbed_run(
         "tasks": tasks,
     });
 
-    if let (Some(obj), Some(ep)) = (
-        doc.as_object_mut(),
-        entry.get("escalate_provider").and_then(Value::as_str),
-    ) {
-        obj.insert(
-            "escalate_provider".to_string(),
-            json!(ep.to_ascii_lowercase()),
-        );
+    if let Some(ep) = entry.get("escalate_provider").and_then(Value::as_str) {
+        let low_ep = ep.trim().to_ascii_lowercase();
+        if low_ep == "local" || !ALLOWED_PROVIDERS.contains(&low_ep.as_str()) {
+            return Err(format!("unsupported escalate_provider '{ep}'"));
+        }
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("escalate_provider".to_string(), json!(low_ep));
+        }
     }
-    if let (Some(obj), Some(em)) = (
-        doc.as_object_mut(),
-        entry.get("escalate_model").and_then(Value::as_str),
-    ) {
-        let clean_em = sanitize_source_str(em)
-            .unwrap_or_else(|| em.to_string())
-            .to_ascii_lowercase();
-        obj.insert("escalate_model_id".to_string(), json!(clean_em));
+    if let Some(em) = entry
+        .get("escalate_model")
+        .or_else(|| entry.get("escalate_model_id"))
+        .and_then(Value::as_str)
+    {
+        let clean_em = sanitize_model_id(em)?;
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("escalate_model_id".to_string(), json!(clean_em));
+        }
     }
 
     let rel_path = format!("runs/{suite_version}/{kind}/{model_slug}/{run_id}.json");

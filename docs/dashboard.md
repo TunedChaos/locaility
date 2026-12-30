@@ -1,6 +1,6 @@
 # Dashboard
 
-GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue, usage and the live prompt/output grid, plus history graphs. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings and Live open by default and the detailed history charts collapsed.
+GET /dashboard (also reachable via GET /, which responds with 307 Temporary Redirect to /dashboard) serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue, usage, speed benchmarks, model profiles, and the live prompt/output grid (displaying each model alias alongside its sanitized underlying GGUF or repo artifact subtitle when distinct), plus history graphs. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings and Live open by default and the detailed history charts collapsed.
 
 ## Layout, collapse, and card groups
 

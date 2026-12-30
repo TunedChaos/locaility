@@ -147,6 +147,7 @@ const modelDetailMap = new Map();
 
 function updateModelDetails(map) {
   if (!map || typeof map !== "object") return;
+  modelDetailMap.clear();
   for (const [k, v] of Object.entries(map)) {
     if (typeof v === "string" && v) modelDetailMap.set(k, v);
   }
