@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::config::ModelSpec;
+use crate::config::{
+    CostProfile, DiscoveryTrustConfig, ModelSpec, ProxyCloudBypassAction, RouterConfig,
+};
 
 /// The "dashboard" block (issue #17): presentation-only settings for
 /// /dashboard. All fields have defaults.
@@ -85,4 +87,142 @@ pub fn is_loopback_host(host: &str) -> bool {
     }
     host.parse::<std::net::IpAddr>()
         .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn clamp_finite(val: Option<f64>, default: f64, min: f64, max: f64) -> f64 {
+    match val {
+        Some(v) if v.is_finite() => v.clamp(min, max),
+        _ => default,
+    }
+}
+
+fn apply_router_overlay(out: &mut RouterConfig, raw: &Value) {
+    let Some(obj) = raw.as_object() else {
+        return;
+    };
+    if let Some(b) = obj.get("enabled").and_then(Value::as_bool) {
+        out.enabled = b;
+    }
+    if let Some(mode) = obj.get("mode").and_then(Value::as_str) {
+        if matches!(
+            mode.trim().to_ascii_lowercase().as_str(),
+            "legacy" | "deterministic" | "benchmark" | "off"
+        ) {
+            out.enabled = false;
+        }
+    }
+    if let Some(cp) = obj
+        .get("cost_profile")
+        .and_then(Value::as_str)
+        .and_then(CostProfile::parse)
+    {
+        out.cost_profile = cp;
+    }
+    out.prior_strength = clamp_finite(
+        obj.get("prior_strength").and_then(Value::as_f64),
+        out.prior_strength,
+        1.0,
+        50.0,
+    );
+    out.max_effective_samples = clamp_finite(
+        obj.get("max_effective_samples").and_then(Value::as_f64),
+        out.max_effective_samples,
+        10.0,
+        10_000.0,
+    );
+    out.ewma_alpha = clamp_finite(
+        obj.get("ewma_alpha").and_then(Value::as_f64),
+        out.ewma_alpha,
+        0.01,
+        1.0,
+    );
+    out.min_mature_samples = clamp_finite(
+        obj.get("min_mature_samples").and_then(Value::as_f64),
+        out.min_mature_samples,
+        5.0,
+        100.0,
+    );
+    if let Some(n) = obj.get("min_bypass_samples").and_then(Value::as_u64) {
+        out.min_bypass_samples = n.clamp(1, 1_000);
+    }
+    if let Some(b) = obj.get("cloud_bypass_enabled").and_then(Value::as_bool) {
+        out.cloud_bypass_enabled = b;
+    }
+    if let Some(act) = obj
+        .get("proxy_cloud_bypass_action")
+        .and_then(Value::as_str)
+        .and_then(ProxyCloudBypassAction::parse)
+    {
+        out.proxy_cloud_bypass_action = act;
+    }
+    if let Some(tier_s) = obj.get("exploration_max_tier").and_then(Value::as_str) {
+        if let Some(parsed) = crate::selector::Tier::parse(tier_s) {
+            out.exploration_max_tier = parsed.as_str().to_string();
+        }
+    }
+    out.exploration_budget_ratio = clamp_finite(
+        obj.get("exploration_budget_ratio").and_then(Value::as_f64),
+        out.exploration_budget_ratio,
+        0.0,
+        0.50,
+    );
+    out.default_kwh_usd = clamp_finite(
+        obj.get("default_kwh_usd").and_then(Value::as_f64),
+        out.default_kwh_usd,
+        0.0,
+        5.0,
+    );
+    if let Some(disc) = obj.get("discovery").and_then(Value::as_object) {
+        apply_discovery_trust_overlay(&mut out.discovery, disc);
+    }
+}
+
+fn apply_discovery_trust_overlay(
+    out: &mut DiscoveryTrustConfig,
+    disc: &serde_json::Map<String, Value>,
+) {
+    if let Some(arr) = disc.get("trusted_hf_orgs").and_then(Value::as_array) {
+        out.trusted_hf_orgs = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    if let Some(arr) = disc.get("allowed_mirror_hosts").and_then(Value::as_array) {
+        out.allowed_mirror_hosts = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    if let Some(b) = disc.get("require_pinned_revision").and_then(Value::as_bool) {
+        out.require_pinned_revision = b;
+    }
+    if let Some(b) = disc.get("inspect_gguf_templates").and_then(Value::as_bool) {
+        out.inspect_gguf_templates = b;
+    }
+    if let Some(b) = disc
+        .get("strict_stage_gguf_header")
+        .and_then(Value::as_bool)
+    {
+        out.strict_stage_gguf_header = b;
+    }
+}
+
+/// Normalize optional `gateway.router` and top-level `router` blocks (top-level wins).
+pub(crate) fn normalize_router_config(
+    top_router: Option<&Value>,
+    gw_router: Option<&Value>,
+) -> RouterConfig {
+    let mut cfg = RouterConfig::default();
+    if let Some(gw) = gw_router {
+        apply_router_overlay(&mut cfg, gw);
+    }
+    if let Some(top) = top_router {
+        apply_router_overlay(&mut cfg, top);
+    }
+    cfg
 }

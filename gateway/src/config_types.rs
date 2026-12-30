@@ -224,6 +224,9 @@ pub struct GatewayConfig {
     /// LLM-aware adaptive load balancing and KV-prefix affinity settings (issue #78).
     #[serde(default)]
     pub load_balancing: crate::lb::LoadBalancingConfig,
+    /// Optional nested `gateway.router` alias normalized into top-level `Config::router`.
+    #[serde(default)]
+    pub router: Option<serde_json::Value>,
 }
 
 impl Default for GatewayConfig {
@@ -257,6 +260,7 @@ impl Default for GatewayConfig {
             allowed_hosts: Vec::new(),
             webhook_allowed_hosts: Vec::new(),
             load_balancing: crate::lb::LoadBalancingConfig::default(),
+            router: None,
         }
     }
 }
@@ -343,4 +347,146 @@ pub struct BenchConfig {
 
 fn default_node_failure_threshold() -> u32 {
     2
+}
+
+/// Cost vs latency optimization profile for the expected-cost bandit router.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CostProfile {
+    Cheapest,
+    #[default]
+    Balanced,
+    Fastest,
+}
+
+impl CostProfile {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cheapest" | "eco" | "low_cost" => Some(Self::Cheapest),
+            "balanced" | "default" => Some(Self::Balanced),
+            "fastest" | "fast" | "low_latency" => Some(Self::Fastest),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cheapest => "cheapest",
+            Self::Balanced => "balanced",
+            Self::Fastest => "fastest",
+        }
+    }
+}
+
+/// Behavior on `/v1/*` proxy `"model": "auto"` requests when `bandit_cloud_bypass` triggers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyCloudBypassAction {
+    #[default]
+    HeadersOnly,
+    Reject,
+}
+
+impl ProxyCloudBypassAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "headers_only" | "headers-only" | "warn" => Some(Self::HeadersOnly),
+            "reject" | "error" | "503" => Some(Self::Reject),
+            _ => None,
+        }
+    }
+}
+
+/// Default vetted Hugging Face upstream labs and quantizer namespaces.
+pub fn default_trusted_hf_orgs() -> Vec<String> {
+    [
+        "Qwen",
+        "meta-llama",
+        "mistralai",
+        "google",
+        "deepseek-ai",
+        "microsoft",
+        "allenai",
+        "CohereLabs",
+        "NVIDIA",
+        "apple",
+        "HuggingFaceTB",
+        "ibm-granite",
+        "THUDM",
+        "01-ai",
+        "bigcode",
+        "ggml-org",
+        "bartowski",
+        "unsloth",
+        "mlx-community",
+        "TheBloke",
+        "MaziyarPanahi",
+        "lmstudio-community",
+        "second-state",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+/// Supply-chain trust and artifact hygiene settings under `router.discovery`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DiscoveryTrustConfig {
+    pub trusted_hf_orgs: Vec<String>,
+    pub allowed_mirror_hosts: Vec<String>,
+    pub require_pinned_revision: bool,
+    pub inspect_gguf_templates: bool,
+    pub strict_stage_gguf_header: bool,
+}
+
+impl Default for DiscoveryTrustConfig {
+    fn default() -> Self {
+        Self {
+            trusted_hf_orgs: default_trusted_hf_orgs(),
+            allowed_mirror_hosts: Vec::new(),
+            require_pinned_revision: true,
+            inspect_gguf_templates: true,
+            strict_stage_gguf_header: false,
+        }
+    }
+}
+
+/// Top-level `router` configuration block controlling the probabilistic bandit selector.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RouterConfig {
+    pub enabled: bool,
+    pub cost_profile: CostProfile,
+    pub prior_strength: f64,
+    pub max_effective_samples: f64,
+    pub ewma_alpha: f64,
+    pub min_mature_samples: f64,
+    pub min_bypass_samples: u64,
+    pub cloud_bypass_enabled: bool,
+    pub proxy_cloud_bypass_action: ProxyCloudBypassAction,
+    pub exploration_max_tier: String,
+    pub exploration_budget_ratio: f64,
+    pub default_kwh_usd: f64,
+    pub discovery: DiscoveryTrustConfig,
+}
+
+impl Default for RouterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            cost_profile: CostProfile::Balanced,
+            prior_strength: 5.0,
+            max_effective_samples: 100.0,
+            ewma_alpha: 0.20,
+            min_mature_samples: 10.0,
+            min_bypass_samples: 5,
+            cloud_bypass_enabled: true,
+            proxy_cloud_bypass_action: ProxyCloudBypassAction::HeadersOnly,
+            exploration_max_tier: "medium".to_string(),
+            exploration_budget_ratio: 0.10,
+            default_kwh_usd: 0.16,
+            discovery: DiscoveryTrustConfig::default(),
+        }
+    }
 }

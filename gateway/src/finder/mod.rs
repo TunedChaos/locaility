@@ -8,11 +8,14 @@ pub mod commands;
 pub mod commands_write;
 pub mod estimate;
 pub mod get;
+pub mod gguf_header;
 pub mod hf;
 pub mod hf_rank;
 pub mod prune;
+pub mod prune_scorecard;
 pub mod remote;
 pub mod tool_recipe;
+pub mod trust;
 
 use std::path::PathBuf;
 
@@ -41,16 +44,7 @@ pub const QUANT_PREF: &[&str] = &[
     "Q3_K_M",
 ];
 
-pub const WEIGHT_EXT: &[&str] = &[
-    ".safetensors",
-    ".bin",
-    ".pt",
-    ".pth",
-    ".ckpt",
-    ".onnx",
-    ".gguf",
-    ".msgpack",
-];
+pub const WEIGHT_EXT: &[&str] = &[".safetensors", ".gguf"];
 
 pub const SMALL_SUFFIXES: &[&str] = &[".json", ".txt", ".model", ".md"];
 
@@ -60,10 +54,10 @@ const USAGE: &str = "llm-find: workload-based model finder and downloader.
   llm-find installed [--json]                 configured models and tools, installed or not
   llm-find caps [--json]                      capability catalog and who covers it
   llm-find need <words...> [--node N] [--limit N] [--all] [--json] [--gated] [--max-gb X] [--explain]
-  llm-find challengers [--role ROLE] [--source all|hf|ollama|leaderboard] [--node N] [--limit N] [--max-gb X] [--json]
+  llm-find challengers [--role ROLE] [--source all|hf|ollama|leaderboard|openrouter] [--node N] [--limit N] [--max-gb X] [--json]
   llm-find get <repo> --capability CAP [--node N] [--quant Q] [--name N] [--ctx N] [--slot S]
-             [--agent A] [--download] [--now] [--schedule] [--json] [--max-gb X]
-             [--include GLOB] [--pip PKGS] [--python VER] [--run CMD]
+             [--revision SHA] [--allow-unverified-org] [--agent A] [--download] [--now]
+             [--schedule] [--json] [--max-gb X] [--include GLOB] [--pip PKGS] [--python VER] [--run CMD]
   llm-find prune [--days N] [--min-requests N] [--apply] [--yes] [--force] [--json]
   llm-find remove NAME [--yes]                remove an entry llm-find added
   llm-find pending [--json]                   queued downloads

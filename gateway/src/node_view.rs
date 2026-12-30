@@ -166,6 +166,22 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
     {
         host_entry["hardware"] = hw;
     }
+    {
+        let local_fp = {
+            let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+            crate::scorecard::fingerprint::local_hardware_fingerprint(&cfg, &[])
+        };
+        if let Ok(conn) = state.usage.conn.lock() {
+            if let Ok(summaries) =
+                crate::scorecard::store::top_summaries_for_node(&conn, "local", &local_fp, 3)
+            {
+                if !summaries.is_empty() {
+                    host_entry["hardware_fingerprint"] = json!(local_fp);
+                    host_entry["scorecard_summaries"] = json!(summaries);
+                }
+            }
+        }
+    }
     let ups_snap = crate::energy::latest_ups_snapshot();
     if let Some(loc_e) = crate::energy::fleet::latest_local_sample() {
         host_entry["energy"] = json!({
@@ -251,6 +267,13 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
             .summary_json(&name, None, &node_cfg_slots, &reserves)
         {
             entry["hardware"] = hw;
+        }
+        let (remote_fp, remote_sc) = state.node_health.scorecards_for(&name);
+        if let Some(fp) = remote_fp {
+            entry["hardware_fingerprint"] = json!(fp);
+        }
+        if !remote_sc.is_empty() {
+            entry["scorecard_summaries"] = json!(remote_sc);
         }
         if let Some(ne) = crate::energy::fleet::latest_remote_snapshot(&name) {
             entry["energy"] = json!({

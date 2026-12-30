@@ -13,12 +13,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub use crate::config_normalize::{is_loopback_host, DashboardConfig};
-use crate::config_normalize::{normalize_models, serde_value_from};
+use crate::config_normalize::{normalize_models, normalize_router_config, serde_value_from};
 
 #[path = "config_types.rs"]
 mod types;
 pub use types::{
-    BenchConfig, BenchSpeedConfig, DiscoveryConfig, GatewayConfig, NodeConfig, WebhookConfig,
+    BenchConfig, BenchSpeedConfig, CostProfile, DiscoveryConfig, DiscoveryTrustConfig,
+    GatewayConfig, NodeConfig, ProxyCloudBypassAction, RouterConfig, WebhookConfig,
 };
 
 fn default_replica_policy() -> String {
@@ -71,6 +72,8 @@ pub struct Config {
     pub profile_posture: Option<String>,
     /// Optional benchmark settings (`bench.speed`, issue #85).
     pub bench: BenchConfig,
+    /// Probabilistic bandit + expected-cost router configuration.
+    pub router: RouterConfig,
     /// Path the config was read from, kept for /admin/reload.
     pub source_path: Option<std::path::PathBuf>,
 }
@@ -110,6 +113,7 @@ impl Default for Config {
             model_profiles: BTreeMap::new(),
             profile_posture: None,
             bench: BenchConfig::default(),
+            router: RouterConfig::default(),
             source_path: None,
         }
     }
@@ -392,6 +396,8 @@ struct RawConfig {
     preferences: Value,
     #[serde(default)]
     bench: Option<BenchConfig>,
+    #[serde(default)]
+    router: Option<Value>,
 }
 
 fn default_runtime() -> String {
@@ -437,6 +443,7 @@ impl Config {
     ) -> Result<Self, String> {
         let gateway = raw.gateway.unwrap_or_default();
         gateway.load_balancing.validate()?;
+        let router = normalize_router_config(raw.router.as_ref(), gateway.router.as_ref());
         let dashboard = raw.dashboard.unwrap_or_default();
         let discovery = raw.discovery.unwrap_or_default();
         let slots = raw.slots.unwrap_or_default();
@@ -480,6 +487,7 @@ impl Config {
                     .map(str::to_string)
             }),
             bench: raw.bench.unwrap_or_default(),
+            router,
             source_path,
         })
     }

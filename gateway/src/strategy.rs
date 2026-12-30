@@ -14,9 +14,10 @@ use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{Config, ModelSpec};
+use crate::config::{Config, ModelSpec, ProxyCloudBypassAction};
 use crate::error::GatewayError;
-use crate::selector::{self, PickRequest, SlotSnapshot, Tier};
+use crate::scorecard::RoutingSource;
+use crate::selector::{self, BanditContext, PickRequest, SlotSnapshot, Tier};
 use crate::state::AppState;
 use crate::strategy_history::{load_model_perf_stats, ModelPerfStats};
 
@@ -75,6 +76,12 @@ pub struct StrategyPlan {
     pub steps: Vec<PlanStep>,
     pub estimated_latency_s: f64,
     pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_source: Option<RoutingSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_bypass: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -246,6 +253,9 @@ pub fn select_plan(
                         req.subtasks.len(),
                         topology
                     ),
+                    routing_source: None,
+                    expected_cost_usd: None,
+                    cloud_bypass: None,
                 });
             }
         }
@@ -261,7 +271,18 @@ pub fn select_plan(
         min_context: (min_context > 0).then_some(min_context),
         history: (!history.is_empty()).then(|| history.clone()),
     };
-    let primary = selector::select_model(cfg, slots, is_downloaded, &primary_req)?;
+    let primary_bctx = BanditContext {
+        state_dir: cfg
+            .source_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf),
+        input_tokens: (analysis.input_tokens > OVERHEAD_TOKENS).then_some(analysis.input_tokens),
+        rng_seed: None,
+        remote_fingerprints: None,
+    };
+    let primary =
+        selector::select_model_with_bandit(cfg, slots, is_downloaded, &primary_req, &primary_bctx)?;
     let primary_dev = slot_device_for(slots, primary.slot.as_deref());
     let primary_swap = model_swap_s(cfg, &primary.model, primary.would_swap);
     let primary_gen = expected_gen_s(history.get(&primary.model));
@@ -421,6 +442,9 @@ pub fn select_plan(
                             "multi-model draft/critique chain justified by quality gain over swap cost"
                                 .to_string()
                         },
+                        routing_source: primary.routing_source,
+                        expected_cost_usd: primary.expected_cost_usd,
+                        cloud_bypass: primary.cloud_bypass,
                     });
                 }
             }
@@ -458,17 +482,27 @@ pub fn select_plan(
         }],
         estimated_latency_s: round_1(primary_swap + primary_gen),
         rationale: primary.reason,
+        routing_source: primary.routing_source,
+        expected_cost_usd: primary.expected_cost_usd,
+        cloud_bypass: primary.cloud_bypass,
     })
 }
 
-/// Resolve `model` for a live gateway proxy request, using prompt complexity,
-/// context length, step headers, and SQLite performance history whenever the
-/// caller requests `"auto"` or `"auto:<task|tier>"`.
-pub(crate) fn resolve_auto_model_for_request(
+/// Resolved auto-routing metadata for `/v1/*` proxy endpoints.
+#[derive(Debug, Clone)]
+pub(crate) struct AutoModelResolution {
+    pub model: String,
+    pub routing_source: Option<RoutingSource>,
+    pub cloud_bypass: bool,
+}
+
+/// Resolve `model` for a live gateway proxy request, returning the concrete model
+/// plus probabilistic routing source and cloud-bypass recommendation.
+pub(crate) fn resolve_auto_target_for_request(
     state: &AppState,
     headers: &HeaderMap,
     body_json: &mut Value,
-) -> Result<String, GatewayError> {
+) -> Result<AutoModelResolution, GatewayError> {
     let mut model = match body_json.get("model").and_then(Value::as_str) {
         Some(m) if !m.is_empty() => m.to_string(),
         _ => {
@@ -477,6 +511,8 @@ pub(crate) fn resolve_auto_model_for_request(
             ))
         }
     };
+    let mut routing_source = None;
+    let mut cloud_bypass = false;
     if let Some((explicit_task, explicit_tier)) = selector::parse_auto_target(&model) {
         let task_req = crate::proxy::extract_task_request(headers);
         let step = task_req.as_ref().and_then(|t| t.step);
@@ -510,7 +546,7 @@ pub(crate) fn resolve_auto_model_for_request(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
 
-        let pick = {
+        let (pick, bypass_action) = {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
             let slots = state.scheduler.slot_snapshots();
             let req = PickRequest {
@@ -522,7 +558,14 @@ pub(crate) fn resolve_auto_model_for_request(
                 min_context,
                 history,
             };
-            if target_node.is_some() || target_slot.is_some() {
+            let bctx = BanditContext {
+                state_dir: Some(state.usage.state_dir.clone()),
+                input_tokens: (analysis.input_tokens > OVERHEAD_TOKENS)
+                    .then_some(analysis.input_tokens),
+                rng_seed: None,
+                remote_fingerprints: Some(state.node_health.remote_fingerprints()),
+            };
+            let resolved_pick = if target_node.is_some() || target_slot.is_some() {
                 let scoped: Vec<SlotSnapshot> = slots
                     .iter()
                     .filter(|s| {
@@ -533,7 +576,8 @@ pub(crate) fn resolve_auto_model_for_request(
                     .cloned()
                     .collect();
                 if !scoped.is_empty() {
-                    if let Ok(scoped_pick) = selector::select_model(&cfg, &scoped, &|_| true, &req)
+                    if let Ok(scoped_pick) =
+                        selector::select_model_with_bandit(&cfg, &scoped, &|_| true, &req, &bctx)
                     {
                         if allow_downgrade || scoped_pick.tier >= min_tier {
                             Ok(scoped_pick)
@@ -543,14 +587,14 @@ pub(crate) fn resolve_auto_model_for_request(
                                 min_tier.as_str()
                             )));
                         } else {
-                            selector::select_model(&cfg, &slots, &|_| true, &req)
+                            selector::select_model_with_bandit(&cfg, &slots, &|_| true, &req, &bctx)
                         }
                     } else if strict_pin {
                         return Err(GatewayError::node_unavailable(
                             "strict target node/slot cannot fit any configured model".to_string(),
                         ));
                     } else {
-                        selector::select_model(&cfg, &slots, &|_| true, &req)
+                        selector::select_model_with_bandit(&cfg, &slots, &|_| true, &req, &bctx)
                     }
                 } else if strict_pin {
                     let label = target_slot
@@ -561,14 +605,37 @@ pub(crate) fn resolve_auto_model_for_request(
                         "strict target '{label}' is unavailable or unhealthy"
                     )));
                 } else {
-                    selector::select_model(&cfg, &slots, &|_| true, &req)
+                    selector::select_model_with_bandit(&cfg, &slots, &|_| true, &req, &bctx)
                 }
             } else {
-                selector::select_model(&cfg, &slots, &|_| true, &req)
-            }
+                selector::select_model_with_bandit(&cfg, &slots, &|_| true, &req, &bctx)
+            };
+            (resolved_pick, cfg.router.proxy_cloud_bypass_action)
         };
         match pick {
             Ok(picked) => {
+                routing_source = picked.routing_source;
+                cloud_bypass = picked.cloud_bypass.unwrap_or(false);
+                if cloud_bypass && bypass_action == ProxyCloudBypassAction::Reject {
+                    let skip_rec = crate::usage::UsageRecord {
+                        kind: "skip".to_string(),
+                        model: Some(picked.model),
+                        reason: Some(RoutingSource::BanditCloudBypass.as_str().to_string()),
+                        status: Some(503),
+                        outcome: Some("cloud_bypass".to_string()),
+                        ..crate::usage::UsageRecord::default()
+                    };
+                    let _ = state.usage.append_sync(&skip_rec);
+                    return Err(GatewayError {
+                        status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        code: "bandit_cloud_bypass",
+                        err_type: "gateway",
+                        retry_after: None,
+                        message: picked.reason,
+                        capacity: None,
+                        cancel_reason: None,
+                    });
+                }
                 model = picked.model;
                 if let Some(obj) = body_json.as_object_mut() {
                     obj.insert("model".to_string(), Value::String(model.clone()));
@@ -577,7 +644,11 @@ pub(crate) fn resolve_auto_model_for_request(
             Err(msg) => return Err(GatewayError::unknown_model(msg)),
         }
     }
-    Ok(model)
+    Ok(AutoModelResolution {
+        model,
+        routing_source,
+        cloud_bypass,
+    })
 }
 
 #[cfg(test)]

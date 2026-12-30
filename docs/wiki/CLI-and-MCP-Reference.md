@@ -38,6 +38,7 @@ locaility doctor             # install health check
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
+locaility bench calibrate    # bootstrap empirical bandit scorecards (baseline + 1..3 installed challengers)
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
 locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)

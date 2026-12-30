@@ -257,6 +257,7 @@ Static, user-edited settings live in a config file (`config.json` in the state d
 - dashboard.live_content: whether the dashboard's live view (section 3.5) serves prompt and output content. Defaults to on when gateway.host is loopback-only (127.0.0.1, ::1, localhost, or unset) and off otherwise; an explicit value overrides either way. Content is only ever held in memory, never in the database or logs, and is served only per the live-content rules (issue #53: a configured admin token must be presented even from loopback, otherwise only loopback clients) even when on.
 - queue_store: durable inspection store for queued prompts (issues #45 and #46). Defaults to `persist_queued_prompts: true` and `backend: "sqlite"` (`<state-dir>/queue.db` in WAL mode with `0600` permissions, separate from `locaility.db`). Set `persist_queued_prompts: false` or `backend: "memory"` to keep queued prompts strictly in memory without creating `queue.db`. For multi-instance or external storage, set `backend: "valkey"` with `url` (`valkey://` or `valkeys://` TLS; embedded URL credentials are rejected; pass `auth_token_env` referencing an environment variable and optional `ca_cert`). Prompts pass through `secret_guard` before storage, are removed immediately via RAII guards on completion/disconnect/cancel/timeout, and any rows left behind by a crash are marked `interrupted` on restart (never auto-replayed) and pruned after `interrupted_ttl_s` (default 86400s).
 - bench: optional throughput benchmark settings under `bench.speed` (issue #85): `window_start` (default `"02:00"`), `window_end` (default `"08:00"`), `modes` (default `"both"`), `repeats` (default `5`), `pp` (default `512`), `tg` (default `128`), `nice` (default `19`), and `busy_timeout_s` (default `1800`). Requests tagged `X-LOCAILITY-Agent: locaility-bench` are excluded from usage, ROI, history, and strategy aggregates.
+- router: optional closed-loop probabilistic bandit router settings (`enabled`: default `true`; `cost_profile`: `"cheapest"`, `"balanced"` default, or `"fastest"`; `prior_strength`: default `5.0`; `max_effective_samples`: default `100.0`; `ewma_alpha`: default `0.20`; `min_mature_samples`: default `10.0`; `min_bypass_samples`: default `5`; `cloud_bypass_enabled`: default `true`; `proxy_cloud_bypass_action`: `"headers_only"` default or `"reject"`; `exploration_max_tier`: `"medium"` default; `exploration_budget_ratio`: default `0.10`; `discovery` trust allowlist block). Setting `"router": {"enabled": false}` switches immediately back to legacy deterministic selection.
 
 ## 5. Queue and swap semantics
 
@@ -304,7 +305,7 @@ Prompt and response text is never stored.
 | Queued prompt inspection and crash recovery | Separate `queue.db` table `queue_entries` (mode `0600`, or optional Valkey, or memory-only when `queue_store.persist_queued_prompts: false`) | Dashboard Upcoming view and post-crash copy/dismiss without auto-replay (rule 9). |
 | Task holds and blocked-task queue | `locaility.db` tables `task_holds` and `task_queue` | A task keeps its slot claim across requests, restarts, and crashes (section 5, Task holds). |
 | Finished request records, cloud spend, effort, and queue/resource history | `locaility.db` tables `usage`, `cloud_usage`, `effort_events`, `resource_samples` | Counts-only ROI reports and `/dashboard` history charts. |
-| Host telemetry, OOM forensics, energy, benchmarks, throughput speed runs, and downloads | `locaility.db` tables `monitor_samples`, `monitor_events`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `downloads` | Survives restarts for forensics, coordinator and remote worker energy integration, challenger history, throughput history, and download tracking. |
+| Host telemetry, OOM forensics, energy, benchmarks, throughput speed runs, scorecards, and downloads | `locaility.db` tables `monitor_samples`, `monitor_events`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `model_scorecards`, `downloads` | Survives restarts for forensics, coordinator and remote worker energy integration, challenger history, throughput history, per-node empirical bandit posteriors, and download tracking. |
 
 ### 7.2 Engine and settings
 
@@ -432,7 +433,7 @@ CREATE TABLE queue_entries (
 );
 ```
 
-See `docs/interface-contract.json` for the complete column definitions of `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `monitor_samples`, and `monitor_events`.
+See `docs/interface-contract.json` for the complete column definitions of `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `model_scorecards`, `monitor_samples`, and `monitor_events`.
 
 Retention: usage rows are kept; a user command can prune by age. The database stays small (a usage row is well under 200 bytes, so a million requests is roughly 150 MB at most, and typical home use is a few MB per year).
 

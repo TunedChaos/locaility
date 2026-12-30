@@ -157,6 +157,9 @@ pub(crate) async fn run_translated_chat(
     let profile_report =
         crate::profiles::apply::apply_for_state(state, headers, endpoint, &model, &mut chat_body);
     let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
+    if record.reason.is_none() {
+        record.reason = target.routing_source.map(|s| s.as_str().to_string());
+    }
     let task_req = proxy::extract_task_request(headers);
     let request_id = proxy::new_request_id();
     let callback_url = proxy::extract_callback_url_validated(state, headers);

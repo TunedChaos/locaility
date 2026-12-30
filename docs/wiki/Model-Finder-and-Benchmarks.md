@@ -90,8 +90,8 @@ Fitting candidates always sort ahead of ones that do not fit. Popularity is only
 | 5 | not enough disk (size plus `finder.disk_margin_gib`) |
 | 6 | estimate fits no slot |
 | 7 | large download outside quiet hours |
-| 8 | name taken |
-| 9 | verification failed |
+| 8 | name taken or unverified HF namespace confirmation required (`--allow-unverified-org --yes`) |
+| 9 | post-download SHA-256 or streaming GGUF `chat_template` header verification failed |
 
 Config, all optional:
 

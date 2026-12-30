@@ -1,148 +1,17 @@
 // gateway/src/selector_score.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Multi-node, busy-slot, and pin-aware scoring engine for `crate::selector` (issue #58).
+//! Multi-node, busy-slot, and pin-aware scoring engine for `crate::selector` (issue #58),
+//! layered with Tier 2 probabilistic expected-cost routing and Tier 3 benchmark failover.
 
-use std::cmp::Ordering;
-
+use super::rank::{
+    app_note_for, best_slot_for, finish_pick, pick_order, slot_fits_model, slot_order, Candidate,
+    PlacementKind,
+};
 use super::{
-    capability_score, infer_tier, task_target_tier, PickRequest, PickResult, SlotSnapshot, Tier,
+    capability_score, infer_tier, task_target_tier, BanditContext, PickRequest, PickResult,
+    SlotSnapshot, Tier,
 };
 use crate::config::{Config, ModelSpec};
-
-struct Candidate<'a> {
-    name: &'a str,
-    tier: Tier,
-    cap_score: u8,
-    history_score: f64,
-    mem_key: f64,
-    warm_idle: Option<&'a SlotSnapshot>,
-    warm_busy: Option<&'a SlotSnapshot>,
-    empty_idle: Option<&'a SlotSnapshot>,
-    cpu_warm_idle: Option<&'a SlotSnapshot>,
-    cpu_empty_idle: Option<&'a SlotSnapshot>,
-    swap_slot: Option<&'a SlotSnapshot>,
-}
-
-fn device_rank(device: &str, target_tier: Tier) -> u8 {
-    match (target_tier, device.eq_ignore_ascii_case("cpu")) {
-        (Tier::Small, true) => 0,
-        (Tier::Small, false) => 1,
-        (_, false) => 0,
-        (_, true) => 1,
-    }
-}
-
-fn slot_order(a: &SlotSnapshot, b: &SlotSnapshot, target_tier: Tier) -> Ordering {
-    a.in_flight
-        .cmp(&b.in_flight)
-        .then_with(|| device_rank(&a.device, target_tier).cmp(&device_rank(&b.device, target_tier)))
-        .then_with(|| a.name.cmp(&b.name))
-        .then_with(|| a.norm_node().cmp(b.norm_node()))
-}
-
-fn pick_order(
-    a: &Candidate<'_>,
-    sa: Option<&SlotSnapshot>,
-    b: &Candidate<'_>,
-    sb: Option<&SlotSnapshot>,
-    target_tier: Tier,
-) -> Ordering {
-    b.cap_score
-        .cmp(&a.cap_score)
-        .then_with(|| {
-            sa.map(|s| device_rank(&s.device, target_tier))
-                .cmp(&sb.map(|s| device_rank(&s.device, target_tier)))
-        })
-        .then_with(|| sa.map(|s| s.in_flight).cmp(&sb.map(|s| s.in_flight)))
-        .then_with(|| b.history_score.total_cmp(&a.history_score))
-        .then_with(|| a.mem_key.total_cmp(&b.mem_key))
-        .then_with(|| {
-            sa.map(|s| s.name.as_str())
-                .cmp(&sb.map(|s| s.name.as_str()))
-        })
-        .then_with(|| {
-            sa.map(SlotSnapshot::norm_node)
-                .cmp(&sb.map(SlotSnapshot::norm_node))
-        })
-        .then_with(|| a.name.cmp(b.name))
-}
-
-#[derive(Clone, Copy)]
-enum PlacementKind {
-    Warm,
-    Empty,
-    Swap,
-    NoSlots,
-}
-
-fn finish_pick(
-    c: &Candidate<'_>,
-    chosen: Option<&SlotSnapshot>,
-    kind: PlacementKind,
-    reason: String,
-    app_note: Option<&str>,
-) -> PickResult {
-    let loaded_slot = match (kind, chosen) {
-        (PlacementKind::Warm, Some(s)) => Some(s.name.clone()),
-        _ => None,
-    };
-    let would_swap = matches!(kind, PlacementKind::Swap);
-    let (node, slot, in_flight, max_concurrency, busy, parallel_ready) = match chosen {
-        Some(s) => {
-            let cap = s.max_concurrency.max(1);
-            let is_busy = s.in_flight >= cap;
-            let ready_now = !would_swap && !is_busy;
-            (
-                Some(s.norm_node().to_string()),
-                Some(s.name.clone()),
-                s.in_flight,
-                cap,
-                is_busy,
-                ready_now,
-            )
-        }
-        None => (None, None, 0, 0, false, false),
-    };
-    let reason = match app_note {
-        Some(note) => format!("{reason}{note}"),
-        None => reason,
-    };
-    PickResult {
-        model: c.name.to_string(),
-        tier: c.tier,
-        loaded_slot,
-        would_swap,
-        reason,
-        node,
-        slot,
-        in_flight,
-        max_concurrency,
-        busy,
-        parallel_ready,
-    }
-}
-
-/// The app-guard annotation for a pick (issue #22): shown only when the guard
-/// reduced the budget and the picked model still fits within it, so the reason
-/// explains a downsize the budget actually caused.
-fn app_note_for(picked_mem: f64, app_budget: Option<f64>, app_note: Option<&str>) -> Option<&str> {
-    match (app_budget, app_note) {
-        (Some(b), Some(note)) if picked_mem <= b => Some(note),
-        _ => None,
-    }
-}
-
-fn slot_fits_model(cfg: &Config, s: &SlotSnapshot, spec: &ModelSpec) -> bool {
-    (spec.bypasses_mem_cap(&cfg.runtime) || s.memory_gib >= spec.memory_gib)
-        && crate::sched_nodes::pin_matches_slot(
-            cfg,
-            &s.name,
-            s.norm_node(),
-            &s.device,
-            &s.node_tags,
-            Some(spec),
-        )
-}
 
 /// Select the best configured model for `req` given current slot occupancy.
 pub fn select_model(
@@ -150,6 +19,17 @@ pub fn select_model(
     slots: &[SlotSnapshot],
     is_downloaded_fn: &dyn Fn(&ModelSpec) -> bool,
     req: &PickRequest,
+) -> Result<PickResult, String> {
+    select_model_with_bandit(cfg, slots, is_downloaded_fn, req, &BanditContext::default())
+}
+
+/// Select the best configured model for `req` with explicit probabilistic bandit context.
+pub fn select_model_with_bandit(
+    cfg: &Config,
+    slots: &[SlotSnapshot],
+    is_downloaded_fn: &dyn Fn(&ModelSpec) -> bool,
+    req: &PickRequest,
+    bandit_ctx: &BanditContext,
 ) -> Result<PickResult, String> {
     if cfg.models.is_empty() {
         return Err("no models configured in config.json".to_string());
@@ -187,8 +67,7 @@ pub fn select_model(
 
     // App-aware budget (issue #22): heavy creative/game-dev apps hold VRAM
     // that no config records, so when the guard sees them the selector prefers
-    // a model that still fits the reduced budget. An explicit memory_budget_gib
-    // overrides the automatic reduction.
+    // a model that still fits the reduced budget.
     let (app_budget, app_note) = match req.memory_budget_gib {
         Some(v) => (Some(v.max(0.0)), None),
         None => {
@@ -255,8 +134,7 @@ pub fn select_model(
         fitting
     };
 
-    // Context-window gating (issue #30): prefer models whose configured context
-    // covers `min_context`; if none do, keep the largest-context fallback pool.
+    // Context-window gating (issue #30).
     let pool: Vec<(&String, &ModelSpec)> = match req.min_context.filter(|&n| n > 0) {
         Some(min_ctx) => {
             let matching: Vec<(&String, &ModelSpec)> = pool
@@ -273,9 +151,7 @@ pub fn select_model(
         None => pool,
     };
 
-    // Exclude disk-offload models from automatic `llm-use pick` unless no
-    // RAM/VRAM-resident model qualifies, so slow mmap streaming does not
-    // hijack interactive turns.
+    // Exclude disk-offload models unless no RAM/VRAM-resident model qualifies.
     let pool: Vec<(&String, &ModelSpec)> = {
         let resident: Vec<(&String, &ModelSpec)> = pool
             .iter()
@@ -360,17 +236,16 @@ pub fn select_model(
             } else {
                 spec.size_gib.unwrap_or(999.0)
             };
-            let history_score = req
-                .history
-                .as_ref()
-                .and_then(|h| h.get(name.as_str()))
-                .map(|s| s.composite_score())
-                .unwrap_or(0.0);
+            let hist_entry = req.history.as_ref().and_then(|h| h.get(name.as_str()));
+            let history_score = hist_entry.map(|s| s.composite_score()).unwrap_or(0.0);
             Candidate {
                 name: name.as_str(),
                 tier: infer_tier(name, spec),
+                spec,
                 cap_score: capability_score(spec, &keywords),
                 history_score,
+                history_tok_s: hist_entry.map(|s| s.avg_tok_s).filter(|&v| v > 0.0),
+                history_ttft_ms: hist_entry.map(|s| s.avg_ttft_ms).filter(|&v| v > 0.0),
                 mem_key,
                 warm_idle,
                 warm_busy,
@@ -389,6 +264,47 @@ pub fn select_model(
     } else {
         cap_matched
     };
+
+    // Tier 2: Probabilistic bandit + expected-cost selector over strictly feasible arms.
+    let fallback_source = match crate::bandit::evaluate_candidates(
+        cfg,
+        slots,
+        &active,
+        has_slots,
+        target_tier,
+        req.allow_swap,
+        req.min_context,
+        app_budget,
+        app_note.as_deref(),
+        bandit_ctx,
+    ) {
+        Ok(picked) => return Ok(picked),
+        Err(source) => source,
+    };
+
+    // Tier 3: Automatic failover to legacy deterministic benchmark/heuristic selector.
+    let mut legacy = select_tier3_legacy(
+        req,
+        &active,
+        &effective_slots,
+        has_slots,
+        target_tier,
+        app_budget,
+        app_note.as_deref(),
+    )?;
+    legacy.routing_source = Some(fallback_source);
+    Ok(legacy)
+}
+
+fn select_tier3_legacy(
+    req: &PickRequest,
+    active: &[&Candidate<'_>],
+    effective_slots: &[&SlotSnapshot],
+    has_slots: bool,
+    target_tier: Tier,
+    app_budget: Option<f64>,
+    app_note: Option<&str>,
+) -> Result<PickResult, String> {
     let has_saturated_primary = effective_slots
         .iter()
         .any(|s| s.ready && s.model.is_some() && s.is_busy());
@@ -413,12 +329,11 @@ pub fn select_model(
                 slot.norm_node(),
                 best.tier.as_str()
             ),
-            app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+            app_note_for(best.mem_key, app_budget, app_note),
         ));
     }
 
-    // 2a. Issue #27: Small/triage work prefers an idle dedicated CPU slot (warm
-    // or empty) over any GPU slot so warm GPU models stay undisturbed.
+    // 2a. Issue #27: Small/triage work prefers an idle dedicated CPU slot.
     if target_tier == Tier::Small {
         if let Some((best, slot, is_warm)) = active
             .iter()
@@ -463,7 +378,7 @@ pub fn select_model(
                 Some(slot),
                 kind,
                 reason,
-                app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+                app_note_for(best.mem_key, app_budget, app_note),
             ));
         }
     }
@@ -488,7 +403,7 @@ pub fn select_model(
                 slot.norm_node(),
                 best.tier.as_str()
             ),
-            app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+            app_note_for(best.mem_key, app_budget, app_note),
         ));
     }
 
@@ -517,7 +432,7 @@ pub fn select_model(
                     slot.name,
                     slot.norm_node()
                 ),
-                app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+                app_note_for(best.mem_key, app_budget, app_note),
             ));
         }
     }
@@ -546,7 +461,7 @@ pub fn select_model(
                 slot.norm_node(),
                 best.tier.as_str()
             ),
-            app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+            app_note_for(best.mem_key, app_budget, app_note),
         ));
     }
 
@@ -587,7 +502,7 @@ pub fn select_model(
                     slot.name,
                     slot.norm_node()
                 ),
-                app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+                app_note_for(best.mem_key, app_budget, app_note),
             ));
         }
     }
@@ -619,29 +534,12 @@ pub fn select_model(
                     slot.in_flight,
                     slot.max_concurrency.max(1)
                 ),
-                app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+                app_note_for(best.mem_key, app_budget, app_note),
             ));
         }
     }
 
     // 4. Closest tier >= target_tier (warm-idle > empty-idle > warm-busy > swap).
-    fn best_slot_for<'a>(
-        c: &Candidate<'a>,
-        has_slots: bool,
-    ) -> (u8, Option<&'a SlotSnapshot>, PlacementKind) {
-        if let Some(s) = c.warm_idle {
-            (0, Some(s), PlacementKind::Warm)
-        } else if let Some(s) = c.empty_idle {
-            (1, Some(s), PlacementKind::Empty)
-        } else if let Some(s) = c.warm_busy {
-            (2, Some(s), PlacementKind::Warm)
-        } else if has_slots {
-            (3, c.swap_slot, PlacementKind::Swap)
-        } else {
-            (3, None, PlacementKind::NoSlots)
-        }
-    }
-
     if let Some((best, _, chosen, kind)) = active
         .iter()
         .filter(|c| c.tier >= target_tier)
@@ -682,13 +580,14 @@ pub fn select_model(
             chosen,
             kind,
             reason,
-            app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+            app_note_for(best.mem_key, app_budget, app_note),
         ));
     }
 
     // 5. Fallback when only smaller models exist: pick the largest capable model.
     let (best, _, chosen, kind) = active
-        .into_iter()
+        .iter()
+        .copied()
         .map(|c| {
             let (rank, s, k) = best_slot_for(c, has_slots);
             (c, rank, s, k)
@@ -705,6 +604,6 @@ pub fn select_model(
         chosen,
         kind,
         format!("largest available {} tier fallback", best.tier.as_str()),
-        app_note_for(best.mem_key, app_budget, app_note.as_deref()),
+        app_note_for(best.mem_key, app_budget, app_note),
     ))
 }

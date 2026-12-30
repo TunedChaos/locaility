@@ -239,9 +239,14 @@ impl UsageDb {
             return true;
         }
         let conn = self.conn.clone();
+        let state_dir = self.state_dir.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
-            insert_record(&conn, &record)
+            let ok = insert_record(&conn, &record);
+            if ok {
+                crate::scorecard::feedback::on_local_usage_recorded(&conn, &state_dir, &record);
+            }
+            ok
         })
         .await
         .unwrap_or(false)
@@ -256,7 +261,11 @@ impl UsageDb {
             return true;
         }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        insert_record(&conn, record)
+        let ok = insert_record(&conn, record);
+        if ok {
+            crate::scorecard::feedback::on_local_usage_recorded(&conn, &self.state_dir, record);
+        }
+        ok
     }
 
     /// Insert a finished request record through the full recording path:
@@ -270,10 +279,15 @@ impl UsageDb {
             return true;
         }
         let conn = self.conn.clone();
+        let state_dir = self.state_dir.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut record = record;
-            record_successful_local(&conn, &mut record)
+            let ok = record_successful_local(&conn, &mut record);
+            if ok {
+                crate::scorecard::feedback::on_local_usage_recorded(&conn, &state_dir, &record);
+            }
+            ok
         })
         .await
         .unwrap_or(false)
@@ -287,7 +301,11 @@ impl UsageDb {
             return true;
         }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        record_successful_local(&conn, record)
+        let ok = record_successful_local(&conn, record);
+        if ok {
+            crate::scorecard::feedback::on_local_usage_recorded(&conn, &self.state_dir, record);
+        }
+        ok
     }
 
     /// Insert one recorded cloud-usage row (issue #18). Returns false on
@@ -299,9 +317,21 @@ impl UsageDb {
             return true;
         }
         let conn = self.conn.clone();
+        let state_dir = self.state_dir.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
-            insert_cloud_record(&conn, &record)
+            let is_esc = record.escalation
+                || record
+                    .reason
+                    .as_deref()
+                    .is_some_and(|r| r.to_ascii_lowercase().contains("escalat"));
+            let ok = insert_cloud_record(&conn, &record);
+            if ok {
+                crate::scorecard::feedback::on_cloud_usage_recorded(
+                    &conn, &state_dir, &record, is_esc,
+                );
+            }
+            ok
         })
         .await
         .unwrap_or(false)
@@ -315,7 +345,21 @@ impl UsageDb {
             return true;
         }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        insert_cloud_record(&conn, record)
+        let is_esc = record.escalation
+            || record
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.to_ascii_lowercase().contains("escalat"));
+        let ok = insert_cloud_record(&conn, record);
+        if ok {
+            crate::scorecard::feedback::on_cloud_usage_recorded(
+                &conn,
+                &self.state_dir,
+                record,
+                is_esc,
+            );
+        }
+        ok
     }
 
     /// The GET /admin/usage report in the usage_db.report shape. since_epoch is

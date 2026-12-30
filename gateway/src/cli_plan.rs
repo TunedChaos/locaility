@@ -146,7 +146,11 @@ pub(crate) async fn cmd_pick(
         min_context: min_ctx,
         history: (!history.is_empty()).then_some(history),
     };
-    match selector::select_model(cfg, &snaps, &runtime::is_downloaded, &req) {
+    let bctx = selector::BanditContext {
+        state_dir: Some(state_dir.to_path_buf()),
+        ..selector::BanditContext::default()
+    };
+    match selector::select_model_with_bandit(cfg, &snaps, &runtime::is_downloaded, &req, &bctx) {
         Ok(pick) => {
             if json_out {
                 println!("{}", serde_json::to_string(&pick).unwrap_or_default());
