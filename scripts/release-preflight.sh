@@ -79,6 +79,14 @@ fi
 ./scripts/render-homebrew-formula.sh --check
 ./scripts/sync-wiki.sh --dry-run
 
+step "Dashboard unit tests, typecheck, and static bundle build"
+if [ ! -d "$ROOT/dashboard/node_modules" ]; then
+  npm --prefix "$ROOT/dashboard" ci --no-audit --no-fund
+fi
+node --test "$ROOT"/dashboard/tests/*.test.mjs
+npm --prefix "$ROOT/dashboard" run check
+npm --prefix "$ROOT/dashboard" run build
+
 step "Rust format and clippy"
 cargo fmt --manifest-path gateway/Cargo.toml --check
 cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
@@ -98,7 +106,8 @@ fi
 
 if [ "$WITH_PLAYWRIGHT" -eq 1 ]; then
   step "Dashboard Playwright verification"
-  ./scripts/run-dashboard-playwright.sh
+  cargo build --manifest-path gateway/Cargo.toml --locked
+  ./scripts/run-dashboard-playwright.sh --bin "$ROOT/gateway/target/debug/locaility-gateway"
 fi
 
 printf '\nrelease-preflight: ALL GATES PASSED (version %s)\n' "$(tr -d '[:space:]' < VERSION)"

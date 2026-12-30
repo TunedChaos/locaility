@@ -288,36 +288,42 @@ async function main() {
     }
 
     await page.goto(`http://127.0.0.1:${port}/dashboard`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#nodes .node-item.node-worker', { timeout: 20000 });
+    await page.waitForSelector('#health .v', { timeout: 20000 });
+    await page.waitForSelector('#usage .v', { timeout: 20000 });
+    await page.waitForSelector('[data-section-id="overview-fleet"] .node-live-jump', { timeout: 20000 });
     await page.waitForSelector('#ch-models table', { timeout: 20000 });
-    await page.waitForSelector('#speed-bench table', { timeout: 20000 });
-    await page.waitForSelector('#live-grid .live-col', { timeout: 20000 });
     if (!measured) {
       await page.waitForSelector('#sample-data-banner:not([hidden])', { timeout: 10000 });
     }
     await page.waitForTimeout(400);
 
-    // Screenshot 1: Top overview (header + optional sample banner + Health + Savings + Usage ROI + Live).
+    // Screenshot 1: Top overview (header + optional sample banner + Health + Usage ROI + Active Live + Fleet Snapshot).
     const overviewClip = await page.evaluate(() => {
-      const live = document.querySelector('[data-section-id="live"]');
-      const rect = live.getBoundingClientRect();
+      const live = document.querySelector('[data-section-id="overview-live"]');
+      const fleet = document.querySelector('[data-section-id="overview-fleet"]');
+      const bottom = Math.max(
+        live ? live.getBoundingClientRect().bottom : 0,
+        fleet ? fleet.getBoundingClientRect().bottom : 0,
+      );
       return {
         x: 0,
         y: 0,
         width: window.innerWidth,
-        height: Math.ceil(rect.bottom + window.scrollY + 18),
+        height: Math.ceil(bottom + window.scrollY + 18),
       };
     });
     const overviewPath = path.join(args.outDir, 'dashboard-overview.png');
     await page.screenshot({ path: overviewPath, fullPage: true, clip: overviewClip });
 
-    // Screenshot 2: Multi-node control plane (Slots + Queue + Nodes + Speed benchmarks).
+    // Screenshot 2: Multi-node control plane (/dashboard/nodes: Fleet Topology + Configured Slots).
+    await page.goto(`http://127.0.0.1:${port}/dashboard/nodes`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#nodes .node-item.node-worker', { timeout: 20000 });
+    await page.waitForSelector('#slots table', { timeout: 20000 });
+    await page.waitForTimeout(300);
     const multinodeClip = await page.evaluate(() => {
-      const slots = document.querySelector('[data-section-id="slots"]');
-      const queue = document.querySelector('[data-section-id="queue"]');
       const nodes = document.querySelector('[data-section-id="nodes"]');
-      const speed = document.querySelector('[data-section-id="speed"]');
-      const rects = [slots, queue, nodes, speed].filter(Boolean).map((el) => el.getBoundingClientRect());
+      const slots = document.querySelector('[data-section-id="slots"]');
+      const rects = [nodes, slots].filter(Boolean).map((el) => el.getBoundingClientRect());
       const top = Math.max(0, Math.floor(Math.min(...rects.map((r) => r.top)) + window.scrollY - 14));
       const bottom = Math.ceil(Math.max(...rects.map((r) => r.bottom)) + window.scrollY + 18);
       return {

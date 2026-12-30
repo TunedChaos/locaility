@@ -149,7 +149,7 @@ Ask the user which install method they prefer:
     ```
     (From a local checkout, run `.\scripts\install.ps1`.)
   - Verify SLSA build provenance with `gh attestation verify <archive> --repo TunedChaos/locaility`.
-- **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked --manifest-path gateway/Cargo.toml` inside a checkout (requires Rust 1.89+). If no Rust toolchain is present, ASK before installing Rust via `rustup`.
+- **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked --manifest-path gateway/Cargo.toml` inside a checkout (requires Rust 1.89+ and Node.js 20+ / `npm` so `gateway/build.rs` can compile and embed the SvelteKit `dashboard/` bundle; `node` and `npm` are never needed for prebuilt binary installs or at runtime). If Rust or Node.js is missing during a source build, ASK before installing them.
 
 Make sure `~/.local/bin` (or the chosen `--bin-dir`) is on `PATH` so `locaility`, `llm-use`, `llm-ask`, and `llm-find` resolve directly. You can also generate shell completions with `locaility completions <bash|zsh|fish|powershell>`.
 
@@ -198,7 +198,7 @@ Pass the choice as `--resources dedicated|shared|light` to the install or update
 
 ## 5. Confirm gateway installation flags
 
-If you installed the prebuilt binary in Step 1, `locaility install` configures slots, rules, and links without needing `cargo`. If building from source inside a checkout, pass `--from-source` so `locaility install --from-source` compiles `gateway/` under `nice` with `cargo build --release --locked`. Passing `--gateway python` is retired (last shipped in `v0.7.0`) and exits with code 2.
+If you installed the prebuilt binary in Step 1, `locaility install` configures slots, rules, and links without needing `cargo`, `node`, or `npm`. If building from source inside a checkout, pass `--from-source` so `locaility install --from-source` compiles `dashboard/` and `gateway/` under `nice` with `cargo build --release --locked`. Passing `--gateway python` is retired (last shipped in `v0.7.0`) and exits with code 2.
 
 ## 6. Preview the install
 
@@ -272,7 +272,7 @@ llm-ask NAME "Reply with the word ready."
 llm-use down            # unload models and stop backends when finished
 ```
 
-Point agent harnesses at the gateway URL that `llm-use status` prints (OpenAI-compatible, `/v1`; Anthropic-style harnesses can point `ANTHROPIC_BASE_URL` at the same URL for `/v1/messages`). Set the header `X-LOCAILITY-Agent` if the harness allows it, so usage is attributed. The gateway also serves a self-contained `/dashboard` page (open it in a browser) showing health, slots, queue, and usage ROI. If anything looks off, run `locaility doctor` for eight baseline health checks (version sync, runtime binary, GPUs, PATH links, download lock, SQLite WAL, rule drift, gateway health) plus conditional `rules_audit` and `hardware_drift` checks.
+Point agent harnesses at the gateway URL that `llm-use status` prints (OpenAI-compatible, `/v1`; Anthropic-style harnesses can point `ANTHROPIC_BASE_URL` at the same URL for `/v1/messages`). Set the header `X-LOCAILITY-Agent` if the harness allows it, so usage is attributed. The gateway also serves an embedded 6-view `/dashboard` web app (open `http://127.0.0.1:18765/dashboard` in a browser) covering Overview, Live & Queue, Nodes & Slots, Models & Profiles, Energy & UPS (`$/kWh` utility pricing), and the Web Control Panel (`/dashboard/control`). If anything looks off, run `locaility doctor` for eight baseline health checks (version sync, runtime binary, GPUs, PATH links, download lock, SQLite WAL, rule drift, gateway health) plus conditional `rules_audit` and `hardware_drift` checks.
 
 ## 11. Report to the user
 

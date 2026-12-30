@@ -60,14 +60,11 @@
 		}
 
 		saving = true;
-		let res = await apiPost<Record<string, unknown>>('/admin/energy', parsed.directPayload);
-		if (!res.ok && (res.status === 404 || res.status === 405)) {
-			res = await apiPost<Record<string, unknown>>('/admin/control/config', {
-				dry_run: false,
-				mode: 'immediate',
-				patch: parsed.configPatch
-			});
-		}
+		const res = await apiPost<Record<string, unknown>>('/admin/control/config', {
+			dry_run: false,
+			mode: 'immediate',
+			patch: parsed.configPatch
+		});
 
 		if (res.ok) {
 			await Promise.all([

@@ -37,7 +37,7 @@ Local hardware can handle most of the work in a typical agent session: drafting,
 
 ## Dashboard & Architecture
 
-Built-in self-contained `/dashboard` (zero external assets or CDN) showing live health, honest first-pass vs retry-churn ROI, active streaming slots, adaptive EWMA load balancing, virtual pools, speed benchmarks (see [docs/bench-speed.md](docs/bench-speed.md)), and versioned multi-node worker cards. `scripts/capture-readme-screenshots.mjs` uses real measured results (`--bench-results PATH` or `--state-dir PATH`) when available, and falls back to synthetic RFC 5737 fixtures with a visible **"Sample data"** label inside the image (`--sample`):
+Built-in self-contained 6-view SvelteKit + Tailwind v4 + DaisyUI v5 `/dashboard` embedded directly in the single Rust binary (zero external assets, zero CDN, zero runtime Node.js requirement) covering **Overview** (`/dashboard`), **Live & Queue** (`/dashboard/live`), **Nodes & Slots** (`/dashboard/nodes`), **Models & Profiles** (`/dashboard/models`), **Energy & UPS** (`/dashboard/energy`, including USB HID UPS telemetry and `$/kWh` electricity-adjusted net ROI), and the **Web Control Panel** (`/dashboard/control`, with dry-run JSON diffs, live WebSocket execution-phase locks, `409` conflict guards, `Stage for Idle` auto-apply, and 1-click `config.json` backup rollback; see [docs/dashboard.md](docs/dashboard.md) and [docs/bench-speed.md](docs/bench-speed.md)). `scripts/capture-readme-screenshots.mjs` uses real measured results (`--bench-results PATH` or `--state-dir PATH`) when available, and falls back to synthetic RFC 5737 fixtures with a visible **"Sample data"** label inside the image (`--sample`):
 
 ![LocAIlity Dashboard Overview: Health, Usage ROI, and Live Streaming](docs/images/dashboard-overview.png)
 
@@ -67,7 +67,7 @@ flowchart LR
 | `bin/locaility-node` | Worker node agent for networked multi-machine GPU pooling (`docs/distributed.md`). |
 | `bin/llm-find` | Workload-based model finder (Rust): resolves workloads to capabilities, lists fitting Hugging Face candidates, and downloads plus registers models and tools (dry run by default, quiet-hours aware). |
 | `profiles/` | llama.cpp single GPU, vLLM or SGLang multi-GPU, MLX on Apple Silicon, CPU-only, and distributed multi-node (`profiles/distributed.md`). |
-| `docs/dashboard.md` | Live `/dashboard` WebSocket stream, history charts, usage monitor, and admin auth defaults. |
+| `docs/dashboard.md` | Embedded 6-view SvelteKit + DaisyUI v5 `/dashboard`, Web Control Panel (`/dashboard/control`), execution-phase locks, `Stage for Idle`, dry-run diffs, backup rollback, `$/kWh` pricing, and admin auth defaults. |
 | `docs/bench-speed.md` | Unified raw and served throughput benchmark (`locaility bench speed`), safety holds, and fail-closed scrubbed exports. |
 | `docs/benchmark-ab.md` | Transparent ROI accounting (separating first-pass work from retry churn and cloud escalations) and the reproducible 12-task routine plus 8-task Tier 2 Hard benchmark suites (`scripts/bench-ab.sh`, `scripts/bench-cloud.mjs`, `scripts/bench-charts.mjs`). |
 | `docs/benchmarks/cloud-comparison-v0.11.md` | Sanitized `v0.11` (measured on `v0.11.3` and `v0.11.5`, current on `v0.11.6+`) 39-run profile-tuned multi-variant benchmark and model buyer's guide across 6 local and LAN worker GPU runs (5 open-weight models across 24 GiB `slot1` and 8 GiB signed LAN `worker-gpu`), 30 cloud variants (Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, OpenRouter DeepSeek), and 3 live LocAIlity Hybrid arms (`cloud-comparison-v0.11.json`, `docs/images/bench-*.png`; compiled SLSA-attested community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks); archived `4K` baseline in `docs/benchmarks/cloud-comparison-v0.10.md`). |
@@ -99,7 +99,7 @@ flowchart LR
 - Linux (x86_64 or arm64), macOS (Apple Silicon prebuilt; Intel via `--from-source`), or Windows (x86_64 native; multi-call launchers link via symlink, NTFS hardlink, or `.cmd` shim)
 - Zero Python required to install or run LocAIlity (the legacy Python backup was removed in `0.7.2`, last shipped in `v0.7.0`)
 - A model runtime for your profile (llama.cpp, vLLM, SGLang, or MLX); see `profiles/`
-- Optional Rust 1.89+ toolchain only if building from source (`--from-source` or `cargo build --release --locked`)
+- Optional Rust 1.89+ and Node.js 20+ (`npm`) toolchains only if building from source (`--from-source` or `cargo build --release --locked`; prebuilt release binaries embed the compiled dashboard and need neither Rust nor Node.js)
 
 ### Hardware verification status
 
@@ -211,7 +211,7 @@ The iteration level decides how far local models go before a cloud model is used
 
 **Resource reserves.** The `resources` config section keeps RAM, VRAM, CPU threads and disk free for the rest of the machine. Presets are `dedicated` (minimal reserve), `shared` (default) and `light`, and each value can be overridden in GiB or as a percentage. Set a preset with `locaility install --resources PRESET`. See `docs/resources.md`.
 
-**Dashboard.** `GET /` redirects (`307 Temporary Redirect`) to `/dashboard`, which updates live over WebSocket (with polling as a fallback) and shows alias + sanitized underlying artifact/repo details across Slots, Live, Queue, and Model profiles cards alongside history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`. Community benchmark submissions (`locaility bench submit <REPORT_JSON>`) scrub free-text and PII before opening an opt-in, add-only PR to [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks). Energy tracking, CPU watt estimates, optional NUT/`upower` UPS wall-plug wattage and on-battery model auto-unload, and surplus-window scheduling are described in `docs/energy.md`.
+**Dashboard & Web Control Panel.** `GET /` redirects (`307 Temporary Redirect`) to `/dashboard`, an embedded 6-view SvelteKit + DaisyUI v5 app (`Overview`, `Live & Queue`, `Nodes & Slots`, `Models & Profiles`, `Energy & UPS`, and `Control Panel`) updating live over `/dashboard/ws` (with 2s polling fallback). Operators can inspect alias + sanitized artifact details, history graphs (1m to 30d), USB HID UPS battery/wall-wattage state, and `$/kWh` electricity-adjusted net ROI, or edit settings safely in `/dashboard/control` with dry-run JSON diffs, live execution-phase locking, `Stage for Idle` auto-apply, and 1-click `config.json.locaility-bak-*` rollback. See `docs/dashboard.md` and `docs/energy.md`. Community benchmark submissions (`locaility bench submit <REPORT_JSON>`) scrub free-text and PII before opening an opt-in, add-only PR to [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks).
 
 ## Tests
 
@@ -239,7 +239,7 @@ Usable for hardware detection, capacity planning, rule installation, model manag
 
 LocAIlity uses two licenses. See `NOTICE` for details.
 
-- **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the checkout wrappers, the installer and packaging scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/`). Full text in `LICENSE`.
+- **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the SvelteKit dashboard frontend, the checkout wrappers, the installer and packaging scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `dashboard/`, `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/`). Full text in `LICENSE`.
 - **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
 
 ## Commercial Licensing and Contributions

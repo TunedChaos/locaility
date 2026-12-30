@@ -37,7 +37,7 @@
 <section
 	data-section-id={id}
 	class="card min-w-0 border border-base-300 bg-base-200/90 shadow-xs {collapsed
-		? 'collapsed'
+		? 'collapsed self-start !h-auto'
 		: ''} {extraClass}"
 >
 	<div

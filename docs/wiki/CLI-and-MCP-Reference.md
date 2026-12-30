@@ -150,7 +150,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /health` | Status, version, `api_version`, slots, queued, running, idle timeout, nodes. |
 | `GET /admin/version` | Frozen contract versions (`api_version`, `config_schema_version`, `usage_db_schema_version`, `queue_db_schema_version`, `cli_contract_version`, `mcp_contract_version`). |
 | `GET /` | `307 Temporary Redirect` to `/dashboard`. |
-| `GET /dashboard`, `/dashboard/ws` | Self-contained live page and WebSocket snapshot (with alias + sanitized artifact detail). |
+| `GET /dashboard`, `/dashboard/{*path}`, `/dashboard/ws` | Embedded 6-view SvelteKit + DaisyUI v5 dashboard & Web Control Panel SPA and live WebSocket snapshot (including `control` execution locks and staged queue). |
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
 | `GET /admin/resources`, `/admin/monitor`, `/admin/energy` | Host reserve headroom and app-guard status, crash/OOM forensics samples and events, and power/UPS/surplus telemetry. |

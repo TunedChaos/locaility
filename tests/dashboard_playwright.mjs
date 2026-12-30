@@ -3,16 +3,31 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { controlAndEnergySuite } from './dashboard_playwright_control.mjs';
 import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
+import { placementDeviceCards } from './dashboard_playwright_placement.mjs';
+import { speedBenchCard } from './dashboard_playwright_speed.mjs';
 import { liveUpcomingCard } from './dashboard_playwright_upcoming.mjs';
-import { placementDeviceCards } from './dashboard_playwright_placement.mjs'; import { speedBenchCard } from './dashboard_playwright_speed.mjs';
 
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
-const ENERGY_IDS = ['today', '24h', '7d', '30d'];
-const DEFAULT_SECTIONS = ['health', 'savings', 'usage', 'live', 'slots', 'queue', 'nodes', 'models', 'profiles', 'speed', 'monitor', 'energy', 'history', 'share', 'effort', 'load'];
-const KNOWN_SELECTORS = ['#token', '#save', '#reset-layout', '#new-group-name', '#add-group', '#nodes-discover', '#ranges button', '#rangepop summary', '#rangeopts input', '#energy-ranges button', '#profiles-view summary', 'button.collapse', 'button.drag-handle', 'button.group-rename', 'button.group-delete', 'button.mon-event', 'button.mon-latest', 'button.live-expand', 'button.live-jump', 'button.node-live-jump', '#live-node-bar button', '#live-upcoming-toggle', '#live-upcoming-select', '#live-upcoming-prev', '#live-upcoming-next', '#live-upcoming-expand', '#live-upcoming-cancel', '#live-upcoming-confirm', '#live-upcoming-keep', 'button.live-int-copy', 'button.live-int-dismiss'];
+const KNOWN_OVERVIEW_SELECTORS = [
+  'header a[href]',
+  '[data-testid="theme-picker"]',
+  '[data-testid="token-toggle"]',
+  '#token',
+  '#save',
+  'nav[aria-label="Dashboard sections"] a[href]',
+  '.card-head a[href]',
+  '.card-head button[aria-controls]',
+  'button.node-live-jump',
+  'button.mon-event',
+  'button.mon-latest',
+  '#ranges button',
+  '#rangepop summary',
+  '#rangeopts input',
+];
 
 function parseArgs(argv) {
   const out = { url: '', authUrl: '', token: '' };
@@ -28,7 +43,9 @@ function parseArgs(argv) {
   return out;
 }
 
-function assert(cond, msg) { if (!cond) throw new Error(msg); }
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
 
 function resolvePlaywrightModule() {
   if (process.env.PLAYWRIGHT_MODULE) {
@@ -98,7 +115,9 @@ function resolveChromium(pw) {
       if (!/^(chromium|chromium-browser|chromium_headless_shell)-/.test(entry)) continue;
       cands.push(...scanExecutables(path.join(root, entry), 3));
     }
-    const newest = cands.filter((c) => fs.existsSync(c)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+    const newest = cands
+      .filter((c) => fs.existsSync(c))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
     if (newest) return newest;
   }
   for (const sys of ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
@@ -138,10 +157,24 @@ async function assertNoOverflow(page, label) {
 }
 
 async function newPage(browser, sink, size) {
-  const context = await browser.newContext({ viewport: size });
+  const context = await browser.newContext({ viewport: size || { width: 1440, height: 900 } });
   const page = await context.newPage();
   trackPage(page, sink);
   return { context, page };
+}
+
+async function waitGatewayConnected(page) {
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('#status');
+      if (!el) return false;
+      const title = el.getAttribute('title') || '';
+      const text = el.textContent || '';
+      return title.includes('(ok)') || /WS Live|Polling/.test(text);
+    },
+    null,
+    { timeout: 20000 },
+  );
 }
 
 async function clickAndAwait(page, match, action) {
@@ -164,7 +197,9 @@ async function clickButtonByText(page, selector, text, opts) {
 }
 
 async function pressedStates(page, selector) {
-  return page.$$eval(selector, (els) => els.map((el) => ({ text: el.textContent.trim(), pressed: el.getAttribute('aria-pressed') })));
+  return page.$$eval(selector, (els) =>
+    els.map((el) => ({ text: el.textContent.trim(), pressed: el.getAttribute('aria-pressed') })),
+  );
 }
 
 async function checkboxLabels(page) {
@@ -172,14 +207,15 @@ async function checkboxLabels(page) {
     els.map((el) => ({
       text: ((el.closest('label') || el.parentElement || el).textContent || '').trim(),
       checked: !!el.checked,
-    })));
+    })),
+  );
 }
 
 async function sectionState(page, id) {
   return page.evaluate((sid) => {
     const sec = document.querySelector('[data-section-id="' + sid + '"]');
     if (!sec) return null;
-    const btn = sec.querySelector(':scope > .card-head button.collapse') || sec.querySelector(':scope > .gbar button.collapse');
+    const btn = sec.querySelector(':scope > .card-head button[aria-controls]');
     const body = sec.querySelector(':scope > .card-body');
     if (!btn || !body) return null;
     const bodyRect = body.getBoundingClientRect();
@@ -195,53 +231,8 @@ async function sectionState(page, id) {
   }, id);
 }
 
-async function groupState(page, title) {
-  return page.evaluate((name) => {
-    const all = Array.from(document.querySelectorAll('.card-group'));
-    const grp = all.find((g) => ((g.querySelector('.group-title') || {}).textContent || '').trim() === name);
-    if (!grp) return null;
-    const empty = grp.querySelector('.group-empty');
-    return {
-      id: grp.getAttribute('data-group-id'),
-      title: ((grp.querySelector('.group-title') || {}).textContent || '').trim(),
-      count: ((grp.querySelector('.group-count') || {}).textContent || '').trim(),
-      emptyVisible: !!empty && empty.offsetParent !== null,
-      cards: Array.from(grp.querySelectorAll('.group-body [data-section-id]')).map((c) => c.getAttribute('data-section-id')),
-      topLevel: Array.from(document.querySelectorAll('#dash > [data-section-id]')).map((c) => c.getAttribute('data-section-id')),
-      nestedGroups: all.filter((g) => g.querySelector('.card-group')).length,
-    };
-  }, title);
-}
-
-// Issue #49: cards and groups are dragged by their whole header (the grip is
-// a visual cue and keyboard handle only, and interactive children are guarded
-// against starting drags), so drags are fired on .card-head / .gbar.
-async function dragOnto(page, srcSelector, targetSelector, place) {
-  await page.evaluate(
-    ([hsel, tsel, pos]) => {
-      const src = document.querySelector(hsel);
-      const dst = document.querySelector(tsel);
-      if (!src || !dst) throw new Error('drag target missing: ' + hsel + ' -> ' + tsel);
-      const rect = dst.getBoundingClientRect();
-      const frac = pos === 'before' ? 0.15 : 0.85;
-      const coords = { clientX: rect.left + rect.width * frac, clientY: rect.top + rect.height * frac };
-      const dt = new DataTransfer();
-      const fire = (el, type, extra) => {
-        const ev = new DragEvent(type, Object.assign({ bubbles: true, cancelable: true, dataTransfer: dt }, extra || {}));
-        el.dispatchEvent(ev);
-      };
-      fire(src, 'dragstart');
-      fire(dst, 'dragenter', coords);
-      fire(dst, 'dragover', coords);
-      fire(dst, 'drop', coords);
-      fire(src, 'dragend');
-    },
-    [srcSelector, targetSelector, place || 'after']
-  );
-}
-
 async function collapseToggle(page, id) {
-  const sel = '[data-section-id="' + id + '"] > .card-head button.collapse, [data-section-id="' + id + '"] > .gbar button.collapse';
+  const sel = '[data-section-id="' + id + '"] > .card-head button[aria-controls]';
   await page.locator(sel).first().click();
 }
 
@@ -258,17 +249,14 @@ async function runSuite(name, browser, sink, fn) {
   console.log('PASS: ' + name);
 }
 
-async function initialRender(browser, sink, url) {
+async function initialRenderAndNavigation(browser, sink, url) {
+  const base = url.replace(/\/+$/, '');
   const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => (document.querySelector('#status') || {}).textContent.includes('ok'), null, { timeout: 20000 });
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
+  await waitGatewayConnected(page);
   await page.waitForFunction(() => document.querySelectorAll('#ranges button').length >= 8, null, { timeout: 20000 });
   await assertNoOverflow(page, '1440x900');
-  await page.setViewportSize({ width: 900, height: 900 });
-  await page.waitForTimeout(250);
-  await assertNoOverflow(page, '900x900');
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.waitForTimeout(250);
+
   const unknown = await page.evaluate((sels) => {
     const visible = (el) => {
       const cs = getComputedStyle(el);
@@ -291,22 +279,60 @@ async function initialRender(browser, sink, url) {
       out.push(el.tagName.toLowerCase() + '#' + (el.id || '') + '.' + (el.className || '') + ' ' + (el.textContent || '').trim().slice(0, 30));
     }
     return out;
-  }, KNOWN_SELECTORS);
-  assert(unknown.length === 0, 'unknown clickable elements: ' + unknown.join(' | '));
-  const bad = await page.$$eval('button.collapse', (btns) =>
-    btns.filter((b) => !document.getElementById(b.getAttribute('aria-controls') || '')).map((b) => b.getAttribute('aria-controls'))
+  }, KNOWN_OVERVIEW_SELECTORS);
+  assert(unknown.length === 0, 'unknown clickable elements on Overview: ' + unknown.join(' | '));
+
+  const bad = await page.$$eval('.card-head button[aria-controls]', (btns) =>
+    btns.filter((b) => !document.getElementById(b.getAttribute('aria-controls') || '')).map((b) => b.getAttribute('aria-controls')),
   );
   assert(bad.length === 0, 'collapse aria-controls missing targets: ' + bad.join(', '));
-  await assertSingleMachineHostScopesHidden(page, assert);
+
+  // Verify DaisyUI theme switching and localStorage persistence.
+  await page.selectOption('[data-testid="theme-picker"]', 'dracula');
+  assert(
+    (await page.evaluate(() => document.documentElement.getAttribute('data-theme'))) === 'dracula',
+    'data-theme did not update to dracula',
+  );
+  assert(
+    (await page.evaluate(() => localStorage.getItem('locaility.dashboard.theme'))) === 'dracula',
+    'locaility.dashboard.theme did not persist dracula',
+  );
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitGatewayConnected(page);
+  assert(
+    (await page.evaluate(() => document.documentElement.getAttribute('data-theme'))) === 'dracula',
+    'dracula theme did not restore on reload',
+  );
+  await page.selectOption('[data-testid="theme-picker"]', 'locaility-dark');
+
+  // Verify multi-view navigation across all 6 routes via AppNav.
+  const navRoutes = [
+    ['Live & Queue', '/dashboard/live', '[data-section-id="live"]'],
+    ['Nodes & Slots', '/dashboard/nodes', '[data-section-id="nodes"]'],
+    ['Models & Profiles', '/dashboard/models', '[data-section-id="speed"]'],
+    ['Energy & UPS', '/dashboard/energy', '[data-section-id="energy"]'],
+    ['Control Panel', '/dashboard/control', '[role="tablist"][aria-label="Control Panel domains"]'],
+    ['Overview', '/dashboard', '[data-section-id="health"]'],
+  ];
+  for (const [label, expectedPath, landmark] of navRoutes) {
+    await page.locator('nav[aria-label="Dashboard sections"] a').filter({ hasText: label }).first().click();
+    await page.waitForSelector(landmark, { timeout: 15000 });
+    const pathname = await page.evaluate(() => window.location.pathname.replace(/\/+$/, ''));
+    assert(pathname === expectedPath, 'nav ' + label + ' expected ' + expectedPath + ', got ' + pathname);
+    await assertNoOverflow(page, 'nav_' + label);
+  }
+
+  await assertSingleMachineHostScopesHidden(page, assert, base);
   await context.close();
 }
 
 async function collapsePersist(browser, sink, url) {
   const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => (document.querySelector('#status') || {}).textContent.includes('ok'), null, { timeout: 20000 });
+  await waitGatewayConnected(page);
+  await page.waitForSelector('[data-section-id="models"]', { timeout: 20000 });
   const ids = await page.$$eval('[data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
-  assert(ids.length >= 14, 'expected 14 sections, saw ' + ids.length);
+  assert(ids.length >= 10, 'expected >=10 sections on Overview, saw ' + ids.length);
   for (const id of ids) {
     const before = await sectionState(page, id);
     assert(before, 'section missing contract: ' + id);
@@ -329,10 +355,12 @@ async function collapsePersist(browser, sink, url) {
     assert(back.bodyHeight > 0, id + ' re-expand body height zero');
     assert(back.height > after.height, id + ' height did not grow back');
   }
-  for (const id of ['monitor', 'energy', 'history']) await collapseToggle(page, id);
+  for (const id of ['health', 'monitor', 'history']) await collapseToggle(page, id);
+  const rawStored = await page.evaluate(() => localStorage.getItem('locaility.dashboard.collapsed'));
+  assert(rawStored && rawStored.includes('"monitor":true'), 'locaility.dashboard.collapsed missing monitor: ' + rawStored);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-section-id]', { timeout: 20000 });
-  for (const id of ['monitor', 'energy', 'history']) {
+  for (const id of ['health', 'monitor', 'history']) {
     const st = await sectionState(page, id);
     assert(st && st.display === 'none' && st.expanded === 'false', id + ' not persisted collapsed');
     await collapseToggle(page, id);
@@ -346,7 +374,7 @@ async function historyRanges(browser, sink, url) {
   await page.waitForSelector('#ranges button', { timeout: 20000 });
   for (const r of RANGE_IDS) {
     const res = await clickAndAwait(page, (u) => u.includes('/admin/history') && u.includes('range=' + encodeURIComponent(r)), () =>
-      clickButtonByText(page, '#ranges button', r)
+      clickButtonByText(page, '#ranges button', r),
     );
     if (res) assert(res.status() === 200, 'history range ' + r + ' status ' + res.status());
     const states = await pressedStates(page, '#ranges button');
@@ -406,30 +434,10 @@ async function historyRanges(browser, sink, url) {
   await context.close();
 }
 
-async function energyRanges(browser, sink, url) {
-  const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#energy-ranges button', { timeout: 20000 });
-  for (const r of ENERGY_IDS) {
-    const res = await clickAndAwait(page, (u) => u.includes('/admin/energy') && u.includes('range=' + r), () =>
-      clickButtonByText(page, '#energy-ranges button', r)
-    );
-    if (res) assert(res.status() === 200, 'energy range ' + r + ' status ' + res.status());
-    const states = await pressedStates(page, '#energy-ranges button');
-    assert(states.find((s) => s.text === r).pressed === 'true', 'energy ' + r + ' not pressed');
-    const stored = await page.evaluate(() => localStorage.getItem('locaility.energy.range'));
-    assert(stored === r, 'locaility.energy.range is ' + stored);
-  }
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#energy-ranges button', { timeout: 20000 });
-  const states = await pressedStates(page, '#energy-ranges button');
-  assert(states.find((s) => s.text === '30d').pressed === 'true', 'energy range not persisted');
-  await context.close();
-}
-
 async function nodesDiscover(browser, sink, url) {
+  const base = url.replace(/\/+$/, '');
   const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.goto(base + '/nodes', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#nodes-discover', { timeout: 20000 });
   const res = await clickAndAwait(page, (u) => u.includes('/admin/nodes/discover'), () => page.click('#nodes-discover'));
   assert(res, 'no POST /admin/nodes/discover response');
@@ -443,144 +451,37 @@ async function nodesDiscover(browser, sink, url) {
   await context.close();
 }
 
-async function cardGroups(browser, sink, url) {
-  const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-section-id]', { timeout: 20000 });
-  await page.fill('#new-group-name', '');
-  await page.click('#add-group');
-  await page.waitForSelector('.card-group', { timeout: 10000 });
-  let g = await page.evaluate(() => {
-    const all = Array.from(document.querySelectorAll('.card-group'));
-    const grp = all[all.length - 1];
-    return {
-      id: grp.getAttribute('data-group-id'),
-      title: ((grp.querySelector('.group-title') || {}).textContent || (grp.querySelector('.group-rename-input') || {}).value || '').trim(),
-      count: ((grp.querySelector('.group-count') || {}).textContent || '').trim(),
-      empty: !!grp.querySelector('.group-empty') && grp.querySelector('.group-empty').offsetParent !== null,
-    };
-  });
-  assert(g.title.length > 0, 'blank add produced empty title');
-  assert(g.count === '0', 'new group count is ' + g.count);
-  assert(g.empty, 'new group empty state not visible');
-  await page.fill('#new-group-name', 'Ops');
-  await page.press('#new-group-name', 'Enter');
-  assert((await page.$eval('#new-group-name', (el) => el.value)) === '', 'group name input not cleared');
-  g = await groupState(page, 'Ops');
-  assert(g, 'Ops group not created');
-  const opsId = g.id;
-  const grpSel = '.card-group[data-group-id="' + opsId + '"]';
-  await page.locator(grpSel + ' > .gbar button.group-rename').click();
-  // Clicking Rename a second time while already editing must not detach/break the input.
-  await page.locator(grpSel + ' > .gbar button.group-rename').click();
-  const focused = await page.evaluate(() => (document.activeElement || {}).className || '');
-  assert(String(focused).includes('group-rename-input'), 'rename input not focused: ' + focused);
-  await page.keyboard.press('Escape');
-  assert((await groupState(page, 'Ops')) !== null, 'Escape lost the rename');
-  await page.locator(grpSel + ' > .gbar button.group-rename').click();
-  await page.fill('.group-rename-input', 'Operations');
-  await page.press('.group-rename-input', 'Enter');
-  g = await groupState(page, 'Operations');
-  assert(g && g.title === 'Operations', 'rename to Operations failed');
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-section-id]', { timeout: 20000 });
-  assert((await groupState(page, 'Operations')) !== null, 'Operations did not persist');
-  await page.locator(grpSel + ' > .gbar button.group-rename').click();
-  await page.fill('.group-rename-input', 'Ops Room');
-  await page.press('.group-rename-input', 'Tab');
-  assert((await groupState(page, 'Ops Room')) !== null, 'blur rename failed');
-  await dragOnto(page, '[data-section-id="monitor"] > .card-head', grpSel + ' > .group-body');
-  await page.waitForSelector(grpSel + ' [data-section-id="monitor"]', { timeout: 10000 });
-  g = await groupState(page, 'Ops Room');
-  assert(g.cards.includes('monitor'), 'monitor not moved by header drag');
-  assert(g.count === '1', 'Ops Room count is ' + g.count);
-  assert(!g.emptyVisible, 'group-empty still visible with a member');
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-section-id]', { timeout: 20000 });
-  g = await groupState(page, 'Ops Room');
-  assert(g.cards.includes('monitor'), 'header drag not persisted');
-  await dragOnto(page, '[data-section-id="monitor"] > .card-head', '#dash');
-  await page.waitForSelector('#dash > [data-section-id="monitor"]', { timeout: 10000 });
-  g = await groupState(page, 'Ops Room');
-  assert(g.count === '0', 'Ops Room count after move out is ' + g.count);
-  await dragOnto(page, '[data-section-id="nodes"] > .card-head', grpSel + ' > .group-body');
-  await page.waitForSelector(grpSel + ' [data-section-id="nodes"]', { timeout: 10000 });
-  g = await groupState(page, 'Ops Room');
-  assert(g.cards.includes('nodes'), 'drag into group failed');
-  assert(g.count === '1', 'Ops Room count after drag is ' + g.count);
-  const before = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
-  assert(before.indexOf('health') < before.indexOf('savings'), 'expected health before savings initially');
-  await dragOnto(page, '[data-section-id="health"] > .card-head', '#dash > [data-section-id="savings"]', 'after');
-  const after = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
-  assert(after.indexOf('health') > after.indexOf('savings'), 'sibling drag reorder failed');
-  const grpOrderBefore = await page.$$eval('#dash > .card-group', (els) => els.map((e) => e.getAttribute('data-group-id')));
-  await dragOnto(page, grpSel + ' > .gbar', '#dash > [data-section-id="history"]', 'before');
-  const grpOrderAfter = await page.$$eval('#dash > .card-group', (els) => els.map((e) => e.getAttribute('data-group-id')));
-  assert(grpOrderAfter.indexOf(opsId) !== grpOrderBefore.indexOf(opsId), 'group reorder failed');
-  const nested = await page.$$eval('.card-group', (els) => els.filter((e) => e.querySelector('.card-group')).length);
-  assert(nested === 0, 'nested card groups detected');
-  const handleSel = '#dash > [data-section-id] .drag-handle';
-  await page.locator(handleSel).first().focus();
-  const orderStart = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
-  await page.keyboard.press('ArrowDown');
-  const orderDown = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
-  assert(orderDown.join() !== orderStart.join(), 'ArrowDown did not move card');
-  await page.keyboard.press('ArrowUp');
-  const orderUp = await page.$$eval('#dash > [data-section-id]', (els) => els.map((e) => e.getAttribute('data-section-id')));
-  assert(orderUp.join() === orderStart.join(), 'ArrowUp did not restore card order');
-  await page.locator(grpSel).locator('button.group-delete').click();
-  assert((await groupState(page, 'Ops Room')) === null, 'Ops Room not deleted');
-  assert((await page.$('#dash > [data-section-id="nodes"]')) !== null, 'nodes card lost on group delete');
-  assert(await page.$eval('#new-group-drop', (el) => el.parentElement === document.getElementById('dash') && el === el.parentElement.lastElementChild), 'placeholder not last in #dash');
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-section-id]', { timeout: 20000 });
-  assert((await groupState(page, 'Ops Room')) === null, 'group delete not persisted');
-  // Issue #49: the dashed #new-group-drop placeholder stays last in #dash and
-  // dropping a card on it creates a group holding that card.
-  await dragOnto(page, '[data-section-id="savings"] > .card-head', '#new-group-drop');
-  await page.waitForFunction(() => Array.from(document.querySelectorAll('.card-group .group-body [data-section-id]')).some((c) => c.getAttribute('data-section-id') === 'savings'), null, { timeout: 10000 });
-  assert(await page.$eval('#new-group-drop', (el) => el.parentElement.lastElementChild === el && el.previousElementSibling.classList.contains('card-group')), 'placeholder drop did not pin placeholder last');
-  // Issue #49: a drag starting on an interactive child (Collapse button) is
-  // blocked so clicks never start drags.
-  await page.evaluate(() => {
-    const btn = document.querySelector('[data-section-id="usage"] > .card-head button.collapse');
-    btn.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
-  });
-  assert(await page.$eval('[data-section-id="usage"]', (el) => !el.classList.contains('dragging')), 'drag from Collapse button not guarded');
-  // Issue #49: Shift+ArrowDown moves a top-level card into the next group.
-  await page.locator('[data-section-id="usage"] > .card-head .drag-handle').focus();
-  await page.keyboard.press('Shift+ArrowDown');
-  assert(await page.$eval('[data-section-id="usage"]', (el) => el.parentElement.classList.contains('group-body')), 'Shift+ArrowDown did not move card into a group');
-  await context.close();
-}
-
 async function monitorButtons(browser, sink, url) {
   const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('button.mon-event', { state: 'visible', timeout: 25000 });
   const res = await clickAndAwait(page, (u) => u.includes('/admin/monitor') && u.includes('around='), () =>
-    page.locator('button.mon-event').first().click()
+    page.locator('button.mon-event').first().click(),
   );
   assert(res, 'no monitor forensics request');
   assert(res.status() === 200, 'monitor around status ' + res.status());
   await page.waitForSelector('button.mon-latest', { state: 'visible', timeout: 10000 });
   const follow = await clickAndAwait(page, (u) => u.includes('/admin/monitor') && !u.includes('around='), () =>
-    page.locator('button.mon-latest').first().click()
+    page.locator('button.mon-latest').first().click(),
   );
   assert(follow && follow.status() === 200, 'follow latest request failed');
   await page.waitForSelector('button.mon-latest', { state: 'detached', timeout: 10000 });
   await context.close();
 }
 
-async function liveCard(browser, sink, url) {
+async function liveCard(browser, _sink, url) {
+  const base = url.replace(/\/+$/, '');
   const sink2 = { pageerrors: [], consoleErrors: [], http5xx: [] };
   const { context, page } = await newPage(browser, sink2, { width: 1440, height: 900 });
-  await page.addInitScript(() => { window.WebSocket = undefined; });
+  await page.addInitScript(() => {
+    window.WebSocket = undefined;
+  });
   await page.route('**/admin/live**', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        enabled: true,
         slots: [
           {
             slot: 'slot1',
@@ -596,9 +497,9 @@ async function liveCard(browser, sink, url) {
           },
         ],
       }),
-    })
+    }),
   );
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.goto(base + '/live', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelector('.live-col') && document.querySelector('.live-expand'), null, { timeout: 20000 });
   await page.waitForFunction(() => (document.querySelector('.live-prompt') || {}).textContent.includes('Short latest msg'), null, { timeout: 20000 });
   await page.click('.live-expand');
@@ -616,15 +517,22 @@ async function liveCard(browser, sink, url) {
   const outJump = page.locator('.live-pane').nth(1).locator('.live-jump');
   await outJump.waitFor({ state: 'visible', timeout: 10000 });
   await outJump.click();
-  await page.waitForFunction(() => {
-    const el = document.querySelector('.live-output');
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  }, null, { timeout: 10000 });
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('.live-output');
+      return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    },
+    null,
+    { timeout: 10000 },
+  );
   await outJump.waitFor({ state: 'hidden', timeout: 10000 });
-  // Issue #50: The "Live feed" jump link on the Nodes card re-expands and scrolls to the Live card.
-  await collapseToggle(page, 'live');
+
+  // Clicking "Live feed" on Nodes navigates to /dashboard/live filtered to that node.
+  await page.goto(base + '/nodes', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.node-live-jump[data-live-node="local"]', { timeout: 15000 });
   await page.click('.node-live-jump[data-live-node="local"]');
-  await page.waitForSelector('[data-section-id="live"]:not(.collapsed) .live-col', { timeout: 10000 });
+  await page.waitForSelector('[data-section-id="live"] .live-col[data-slot="slot1"]', { timeout: 10000 });
+
   const unexpectedConsole = sink2.consoleErrors.filter((m) => !/websocket/i.test(m));
   assert(sink2.pageerrors.length === 0, 'live_card_buttons pageerrors: ' + sink2.pageerrors.join(' | '));
   assert(unexpectedConsole.length === 0, 'live_card_buttons console errors: ' + unexpectedConsole.join(' | '));
@@ -632,74 +540,36 @@ async function liveCard(browser, sink, url) {
   await context.close();
 }
 
-async function resetLayout(browser, sink, url) {
-  const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-section-id]', { timeout: 20000 });
-  await collapseToggle(page, 'health');
-  await page.fill('#new-group-name', 'Temp Group');
-  await page.click('#add-group');
-  await page.waitForSelector('.card-group', { timeout: 10000 });
-  await page.click('#reset-layout');
-  await page.waitForTimeout(400);
-  const states = await page.$$eval('[data-section-id]', (els) =>
-    els.map((el) => {
-      const btn = el.querySelector(':scope > .card-head button.collapse') || el.querySelector(':scope > .gbar button.collapse');
-      return { id: el.getAttribute('data-section-id'), expanded: btn ? btn.getAttribute('aria-expanded') : null };
-    })
-  );
-  for (const s of states) assert(s.expanded === 'true', s.id + ' not expanded after reset');
-  const groups = await page.$$eval('.card-group', (els) =>
-    els.map((el) => ({
-      title: ((el.querySelector('.group-title') || {}).textContent || '').trim(),
-      cards: Array.from(el.querySelectorAll('.group-body [data-section-id]')).map((c) => c.getAttribute('data-section-id')),
-    }))
-  );
-  assert(groups.length === 1, 'expected 1 group after reset, saw ' + groups.length);
-  assert(groups[0].title === 'History', 'reset group title is ' + groups[0].title);
-  assert(['share', 'effort', 'load'].every((id) => groups[0].cards.includes(id)), 'reset group members wrong: ' + groups[0].cards.join(','));
-  const cleared = [
-    'locaility.dashboard.layout',
-    'locaility.dashboard.charts',
-    'locaility.dashboard.collapsed',
-    'locaility.dashboard.groups',
-  ];
-  for (const key of cleared) {
-    const val = await page.evaluate((k) => localStorage.getItem(k), key);
-    assert(val === null || val === '' || val === '[]' || val === '{}', key + ' not cleared: ' + val);
-  }
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-section-id]', { timeout: 20000 });
-  const groups2 = await page.$$eval('.card-group', (els) => els.map((el) => ((el.querySelector('.group-title') || {}).textContent || '').trim()));
-  assert(groups2.length === 1 && groups2[0] === 'History', 'reset not persisted: ' + groups2.join(','));
-  await context.close();
-}
-
-async function adminTokenAuth(browser, sink, opts) {
+async function adminTokenAuth(browser, _sink, opts) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const authSink = { pageerrors: [], consoleErrors: [], http5xx: [] };
   trackPage(page, authSink);
-  const slots = page.waitForResponse((res) => res.url().includes('/admin/slots') && res.status() === 401, { timeout: 25000 }).catch(() => null);
+  const slots401 = page.waitForResponse((res) => res.url().includes('/admin/slots') && res.status() === 401, { timeout: 25000 }).catch(() => null);
   await page.goto(opts.authUrl, { waitUntil: 'domcontentloaded' });
-  const unauth = await slots;
+  const unauth = await slots401;
   assert(unauth, 'no unauthenticated /admin/slots 401 observed');
   assert(authSink.pageerrors.length === 0, 'admin_token_auth_unauth pageerrors: ' + authSink.pageerrors.join(' | '));
   assert(authSink.http5xx.length === 0, 'admin_token_auth_unauth http 5xx: ' + authSink.http5xx.join(' | '));
   const nonAuthConsole = authSink.consoleErrors.filter((m) => !/401|Unauthorized|WebSocket/i.test(m));
   assert(nonAuthConsole.length === 0, 'admin_token_auth_unauth console errors: ' + nonAuthConsole.join(' | '));
-  await page.waitForSelector('#token', { timeout: 20000 });
+
+  // Token dialog auto-opens on 401 authRequired.
+  await page.waitForSelector('#token', { state: 'visible', timeout: 20000 });
   await page.fill('#token', opts.token);
   const okAfterSave = page.waitForResponse((res) => res.url().includes('/admin/slots') && res.status() === 200, { timeout: 25000 });
   await page.click('#save');
   await okAfterSave;
-  await page.waitForFunction(() => (document.querySelector('#status') || {}).textContent.includes('ok'), null, { timeout: 20000 });
+  await waitGatewayConnected(page);
   assert((await page.evaluate(() => localStorage.getItem('locaility_admin_token'))) === opts.token, 'admin token not stored');
+
   const okAfterReload = page.waitForResponse((res) => res.url().includes('/admin/slots') && res.status() === 200, { timeout: 25000 });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#token', { timeout: 20000 });
-  assert((await page.$eval('#token', (el) => el.value)) === opts.token, 'token not restored after reload');
   await okAfterReload;
+  await page.click('[data-testid="token-toggle"]');
+  await page.waitForSelector('#token', { state: 'visible', timeout: 10000 });
+  assert((await page.$eval('#token', (el) => el.value)) === opts.token, 'token not restored after reload');
+
   await page.fill('#token', '');
   await page.click('#save');
   await page.waitForTimeout(400);
@@ -711,7 +581,10 @@ async function adminTokenAuth(browser, sink, opts) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.url) { console.error('usage: node tests/dashboard_playwright.mjs --url <open-gateway-url> [--auth-url <auth-gateway-url> --token <token>]'); process.exit(2); }
+  if (!args.url) {
+    console.error('usage: node tests/dashboard_playwright.mjs --url <open-gateway-url> [--auth-url <auth-gateway-url> --token <token>]');
+    process.exit(2);
+  }
   const pwPath = resolvePlaywrightModule();
   if (!pwPath) {
     console.error('playwright not found: set PLAYWRIGHT_MODULE or install playwright');
@@ -725,20 +598,19 @@ async function main() {
   }
   const browser = await pw.chromium.launch({ headless: true, executablePath: exe });
   const sink = { pageerrors: [], consoleErrors: [], http5xx: [] };
+  const helpers = { assert, newPage, assertNoOverflow, collapseToggle, clickAndAwait, clickButtonByText, pressedStates };
   const steps = [
-    ['initial_render_and_inventory', () => initialRender(browser, sink, args.url)],
+    ['initial_render_and_navigation', () => initialRenderAndNavigation(browser, sink, args.url)],
     ['collapse_all_sections_and_persist', () => collapsePersist(browser, sink, args.url)],
     ['history_ranges_and_popover', () => historyRanges(browser, sink, args.url)],
-    ['energy_ranges', () => energyRanges(browser, sink, args.url)],
     ['nodes_discover', () => nodesDiscover(browser, sink, args.url)],
-    ['card_groups_full_lifecycle', () => cardGroups(browser, sink, args.url)],
     ['monitor_forensics_buttons', () => monitorButtons(browser, sink, args.url)],
     ['live_card_buttons', () => liveCard(browser, sink, args.url)],
-    ['live_upcoming_and_cancel', () => liveUpcomingCard(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
-    ['multinode_cards_and_zero_overflow', () => multinodeCards(browser, sink, args.url, { assert, newPage, assertNoOverflow, collapseToggle })],
-    ['placement_device_and_hardware_cards', () => placementDeviceCards(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
-    ['speed_bench_card_measured_and_sample', () => speedBenchCard(browser, sink, args.url, { assert, newPage, assertNoOverflow })],
-    ['reset_layout', () => resetLayout(browser, sink, args.url)],
+    ['live_upcoming_and_cancel', () => liveUpcomingCard(browser, sink, args.url, helpers)],
+    ['multinode_cards_and_zero_overflow', () => multinodeCards(browser, sink, args.url, helpers)],
+    ['placement_device_and_hardware_cards', () => placementDeviceCards(browser, sink, args.url, helpers)],
+    ['speed_bench_card_measured_and_sample', () => speedBenchCard(browser, sink, args.url, helpers)],
+    ['control_panel_and_energy_e2e', () => controlAndEnergySuite(browser, sink, args.url, helpers)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);
   for (const [name, fn] of steps) await runSuite(name, browser, sink, fn);
@@ -747,4 +619,7 @@ async function main() {
   console.log('OK: dashboard playwright suite complete');
 }
 
-main().catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
+main().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
