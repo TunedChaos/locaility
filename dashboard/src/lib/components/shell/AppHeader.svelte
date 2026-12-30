@@ -1,8 +1,8 @@
 <!-- dashboard/src/lib/components/shell/AppHeader.svelte -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { version as kitVersion } from '$app/environment';
-	import { base } from '$app/paths';
+	import { version as kitVersion } from '$app/env';
+	import { resolve } from '$app/paths';
 	import { getAdminToken } from '$lib/api/client';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
@@ -81,7 +81,7 @@
 	<div class="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2.5 px-4 py-2.5">
 		<div class="flex min-w-0 items-center gap-2.5">
 			<a
-				href="{base}/"
+				href={resolve('/')}
 				class="flex items-center gap-2 text-base-content no-underline hover:opacity-90"
 			>
 				<span
@@ -120,7 +120,7 @@
 
 			{#if gatewayStore.hasRemoteNodes}
 				<a
-					href="{base}/nodes"
+					href={resolve('/nodes')}
 					class="badge badge-sm border tabular-nums no-underline {gatewayStore.downNodesCount >
 					0
 						? 'border-error/45 bg-error/15 text-error'
@@ -132,7 +132,7 @@
 
 			{#if upsActive}
 				<a
-					href="{base}/energy"
+					href={resolve('/energy')}
 					class="badge badge-sm border border-error/50 bg-error/20 font-semibold text-error no-underline"
 				>
 					UPS ON BATTERY
@@ -141,7 +141,7 @@
 
 			{#if stagedCount > 0}
 				<a
-					href="{base}/control"
+					href={resolve('/control')}
 					class="badge badge-sm border border-warning/45 bg-warning/15 text-warning no-underline"
 				>
 					{stagedCount} staged
@@ -150,7 +150,7 @@
 
 			{#if gatewayStore.control.restart_required}
 				<a
-					href="{base}/control"
+					href={resolve('/control')}
 					class="badge badge-sm border border-warning/45 bg-warning/15 font-medium text-warning no-underline"
 				>
 					Restart needed

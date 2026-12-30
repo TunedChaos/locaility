@@ -14,6 +14,14 @@
 	const hintObj = $derived(energy?.hint ?? null);
 	const fleet = $derived(energy?.fleet ?? null);
 	const nodeEntries = $derived(energy?.nodes ?? []);
+	const nodeRows = $derived(
+		nodeEntries.map((ne) => ({
+			ne,
+			nodeName: ne.node || ne.name || 'worker',
+			nodeUpsState: ne.ups_state ?? ne.ups?.reading?.state ?? null,
+			nodeCost: ne.wall_cost ?? ne.summary?.cost ?? null
+		}))
+	);
 
 	const currency = $derived(summary?.currency || cfg?.currency || 'USD');
 	const rangeLabel = $derived(summary?.range || gatewayStore.energyRange);
@@ -271,52 +279,49 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each nodeEntries as ne (ne.node || ne.name)}
-									{@const nodeName = ne.node || ne.name || 'worker'}
-									{@const nodeUpsState = ne.ups_state ?? ne.ups?.reading?.state ?? null}
-									{@const nodeCost = ne.wall_cost ?? ne.summary?.cost ?? null}
+								{#each nodeRows as row (row.nodeName)}
 									<tr>
-										<td><NodeBadge node={nodeName} /></td>
-										<td class="font-mono text-xs">{ne.role || 'worker'}</td>
+										<td><NodeBadge node={row.nodeName} /></td>
+										<td class="font-mono text-xs">{row.ne.role || 'worker'}</td>
 										<td class="text-right font-mono tabular-nums">
-											{fmtFixed(ne.latest?.gpu_w, 0, ' W')}
+											{fmtFixed(row.ne.latest?.gpu_w, 0, ' W')}
 										</td>
 										<td class="text-right font-mono tabular-nums">
-											{fmtFixed(ne.latest?.cpu_w, 0, ' W')}
+											{fmtFixed(row.ne.latest?.cpu_w, 0, ' W')}
 										</td>
 										<td class="text-right font-mono tabular-nums">
 											{fmtFixed(
-												ne.wall_w ?? ne.latest?.wall_w ?? ne.ups?.reading?.wall_w,
+												row.ne.wall_w ?? row.ne.latest?.wall_w ?? row.ne.ups?.reading?.wall_w,
 												0,
 												' W'
 											)}
 										</td>
 										<td class="text-right font-mono tabular-nums">
 											{fmtKwh(
-												ne.host_wall_kwh ??
-													ne.wall_kwh ??
-													ne.total_kwh ??
-													ne.summary?.total_kwh
+												row.ne.host_wall_kwh ??
+													row.ne.wall_kwh ??
+													row.ne.total_kwh ??
+													row.ne.summary?.total_kwh
 											)}
 										</td>
 										<td class="text-right font-mono tabular-nums">
-											{nodeCost != null
-												? `${Number(nodeCost).toFixed(2)} ${ne.summary?.currency || currency}`
+											{row.nodeCost != null
+												? `${Number(row.nodeCost).toFixed(2)} ${row.ne.summary?.currency || currency}`
 												: '-'}
 										</td>
 										<td>
-											{#if nodeUpsState}
+											{#if row.nodeUpsState}
 												<span
-													class="badge badge-xs font-mono {nodeUpsState === 'OB'
+													class="badge badge-xs font-mono {row.nodeUpsState === 'OB'
 														? 'border-error/45 bg-error/15 text-error'
 														: 'border-success/40 bg-success/15 text-success'}"
 												>
-													{nodeUpsState}{ne.battery_pct != null
-														? ` ${Math.round(ne.battery_pct)}%`
+													{row.nodeUpsState}{row.ne.battery_pct != null
+														? ` ${Math.round(row.ne.battery_pct)}%`
 														: ''}
 												</span>
-											{:else if ne.error}
-												<span class="text-xs text-error">{ne.error}</span>
+											{:else if row.ne.error}
+												<span class="text-xs text-error">{row.ne.error}</span>
 											{:else}
 												<span class="text-xs text-base-content/45">-</span>
 											{/if}

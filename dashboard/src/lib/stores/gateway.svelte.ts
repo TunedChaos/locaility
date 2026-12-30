@@ -1,6 +1,6 @@
 // dashboard/src/lib/stores/gateway.svelte.ts
 import { goto } from '$app/navigation';
-import { base } from '$app/paths';
+import { resolve } from '$app/paths';
 import { apiGet, getAdminToken, onAuthError, setAdminToken } from '../api/client';
 import type { ControlStatePayload, ControlWsSlice } from '../types/control';
 import type { EnergyPayload, EnergyRange } from '../types/energy';
@@ -278,7 +278,7 @@ class GatewayStore {
 
 	selectLiveNodeAndNavigate(node: string): void {
 		this.liveNodeFilter = node || 'local';
-		void goto(`${base}/live`);
+		void goto(resolve('/live'));
 	}
 
 	mergeModelDetails(details?: Record<string, string> | null): void {
