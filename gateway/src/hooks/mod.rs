@@ -5,6 +5,7 @@
 
 pub mod antigravity;
 pub mod eval;
+pub(crate) mod fleet;
 pub mod guards;
 pub mod install;
 mod probe;

@@ -79,8 +79,9 @@ llm-use gateway stop             # gateway only
 
 ```sh
 llm-ask my-model "Summarize this file" -f notes.md   # answer only, no preamble
-llm-ask auto --task TASK [--plan --allow-chain] "draft the changelog"  # resolver picks model or multi-step strategy
-llm-ask chain ...                # run multi-step chained local passes (model:prompt stages)
+llm-ask auto --task TASK [--node NODE] [--slot SLOT] [--strict-pin] [--plan --allow-chain] "draft the changelog"
+llm-ask batch --subtask "code=coding:Implement parser" --subtask "docs=triage:Check README"   # concurrent multi-node fan-out
+llm-ask chain ...                # sequential chained passes or concurrent topological DAG (id + depends_on)
 llm-ask skip                     # record a deliberate cloud call (agent, tag, reason)
 llm-ask cloud                    # record cloud token spend and escalations for net ROI
 llm-ask usage --days 7           # local versus non-local ratio
@@ -120,7 +121,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, optional `apply` + `release`, LAN staging plans, and download-approval guardrails). |
 | `locaility_profile` | Resolve or list per-model parameter profiles, bounds, per-model pricing, and `avoid_tasks` hints (`action`: `list` or `show`). |
 | `locaility_run` | Heavy task wrapper, equivalent to `llm-use run`. |
-| `locaility_ask` | One local pass, equivalent to `llm-ask`. |
+| `locaility_ask` | One local pass or a concurrent multi-node `subtasks` DAG/batch (`node`, `slot`, `strict_pin`, `fail_fast`), equivalent to `llm-ask` and `llm-ask batch`. |
 | `locaility_unload` | Unload a model or slot once idle. |
 | `locaility_skip` | Record deliberate cloud work. |
 | `locaility_usage` | Local versus non-local usage report. |
@@ -156,7 +157,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /admin/resources`, `/admin/monitor`, `GET/POST /admin/energy`, `GET /admin/energy/sample` | Host reserve headroom and app-guard status, crash/OOM forensics samples and events, fleet + per-node power/UPS/surplus telemetry, user `$/kWh` tariff persistence, and `1 Hz` live benchmark power samples. |
 | `POST /admin/nodes/discover`, `/admin/nodes/events` | Trigger node discovery (`static`/`file`/`env`) and ingest HMAC-signed worker lifecycle events. |
 | `POST /admin/queue/{request_id}/cancel`, `POST /admin/queue/{request_id}/dismiss` | Cancel a queued prompt (`410` to client, `409` if already running) or dismiss a crash-recovered interrupted entry. |
-| `POST /admin/plan`, `POST /admin/plan/{task_id}/release` | Dynamic per-subtask GPU/CPU and multi-node placement with optional non-disruptive apply and temporary TTL leases. |
+| `POST /admin/plan`, `POST /admin/plan/{task_id}/release` | Fleet-scale per-subtask GPU/CPU and `1..N` multi-node water-filling placement enforcing per-subtask tier floors, `<task_id>:<subtask_id>` hold pre-binding (`apply: true`), and temporary TTL leases. |
 | `GET /admin/profiles`, `POST /admin/profiles` | Inspect resolved local and cloud per-model parameter profiles, or persist user `model_profiles` overrides to `config.json` with hot reload. |
 | `POST /admin/nodes/{name}/stage` | Authenticated + HMAC-signed LAN model staging with streaming SHA-256 verification (never internet downloads). |
 | `POST /admin/load`, `POST /admin/unload`, `POST /admin/reload` | Slot control and config reload. |

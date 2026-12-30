@@ -242,6 +242,29 @@ impl TaskHolds {
         self.delete_matching("WHERE task_id = ?1", &[&task])
     }
 
+    /// Release `task_or_batch` and any `<task_or_batch>:<subtask>` sibling holds
+    /// created by a multi-subtask placement plan or batch.
+    pub(crate) fn release_prefix_sync(
+        &self,
+        task_or_batch: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        self.delete_matching(
+            "WHERE task_id = ?1 OR substr(task_id, 1, length(?1) + 1) = ?1 || ':'",
+            &[&task_or_batch],
+        )
+    }
+
+    /// Return the first bound slot name currently held by `task`, if any.
+    pub(crate) fn slot_for_task_sync(&self, task: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT slot_name FROM task_holds WHERE task_id = ?1 ORDER BY created_at LIMIT 1",
+            params![task],
+            |row| row.get(0),
+        )
+        .ok()
+    }
+
     /// The current fix-round count of a task's hold on `slot` (issue #16),
     /// for the live dashboard view. None when the task holds nothing there.
     pub(crate) fn rounds_for(&self, task: &str, slot: &str) -> Option<i64> {
@@ -509,6 +532,17 @@ impl TaskHolds {
         tokio::task::spawn_blocking(move || me.release_sync(&task))
             .await
             .unwrap_or_else(|e| Err(format!("release task: {e}")))
+    }
+
+    pub async fn release_prefix(
+        &self,
+        task_or_batch: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        let me = self.clone();
+        let prefix = task_or_batch.to_string();
+        tokio::task::spawn_blocking(move || me.release_prefix_sync(&prefix))
+            .await
+            .unwrap_or_else(|e| Err(format!("release batch holds: {e}")))
     }
 
     pub async fn release_all(&self) -> Result<Vec<(String, String)>, String> {

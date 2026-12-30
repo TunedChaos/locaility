@@ -4,12 +4,14 @@
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { InterruptedEntry } from '$lib/types/gateway';
 	import {
+		batchQueuedRequestIds,
 		formatPromptSnippet,
 		formatUpcomingHeaderLabel,
 		formatUpcomingMetaLabel,
 		formatUpcomingOptionLabel,
 		formatUpcomingWait,
 		INITIAL_UPCOMING_STATE,
+		parseBatchTaskId,
 		reconcileUpcomingState,
 		type UpcomingUiState
 	} from '$lib/utils/view_helpers';
@@ -57,6 +59,10 @@
 			: -1
 	);
 	const selectedEntry = $derived(selectedIndex >= 0 ? upcoming[selectedIndex] : null);
+	const selectedBatch = $derived(parseBatchTaskId(selectedEntry?.task));
+	const siblingQueuedIds = $derived(
+		batchQueuedRequestIds(upcoming, selectedBatch?.batchId ?? null)
+	);
 	const headerLabel = $derived(formatUpcomingHeaderLabel(upcoming.length, interrupted.length));
 
 	function showStatus(msg: string): void {
@@ -110,6 +116,23 @@
 		if (res.ok) showStatus('Cancelled queued prompt.');
 		else if (res.status === 409) showStatus('Prompt already started running.');
 		else showStatus(res.message || `Cancel failed (HTTP ${res.status}).`);
+		await gatewayStore.refreshCore();
+	}
+
+	async function cancelBatchQueued(reqIds: readonly string[]): Promise<void> {
+		if (reqIds.length === 0 || busyAction) return;
+		busyAction = true;
+		let cancelledCount = 0;
+		for (const reqId of reqIds) {
+			const res = await apiPost<{ cancelled?: boolean }>(
+				`/admin/queue/${encodeURIComponent(reqId)}/cancel`,
+				{}
+			);
+			if (res.ok) cancelledCount += 1;
+		}
+		busyAction = false;
+		uiState = { ...uiState, pendingCancelId: null };
+		showStatus(`Cancelled ${cancelledCount}/${reqIds.length} queued batch prompt(s).`);
 		await gatewayStore.refreshCore();
 	}
 
@@ -240,7 +263,17 @@
 							<span class="ml-1">{selectedEntry.agent}</span>
 						</span>
 					{/if}
-					{#if selectedEntry.task}
+					{#if selectedBatch?.batchId}
+						<span
+							class="pill badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent"
+						>
+							batch {selectedBatch.batchId}
+						</span>
+						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+							<span class="text-base-content/55">subtask</span>
+							<span class="ml-1">{selectedBatch.subtaskId}</span>
+						</span>
+					{:else if selectedEntry.task}
 						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
 							<span class="text-base-content/55">task</span>
 							<span class="ml-1">{selectedEntry.task}</span>
@@ -318,6 +351,17 @@
 						>
 							Cancel queued prompt
 						</button>
+						{#if siblingQueuedIds.length > 1}
+							<button
+								id="live-upcoming-cancel-batch"
+								type="button"
+								disabled={busyAction}
+								class="btn btn-outline btn-warning btn-xs"
+								onclick={() => cancelBatchQueued(siblingQueuedIds)}
+							>
+								Cancel batch ({siblingQueuedIds.length})
+							</button>
+						{/if}
 					</div>
 				{/if}
 			{:else if interrupted.length === 0}

@@ -201,6 +201,7 @@ pub(crate) async fn cmd_plan_task(
 ) -> i32 {
     let allow_swap = argv.iter().any(|a| a == "--allow-swap");
     let allow_lan_stage = argv.iter().any(|a| a == "--allow-lan-stage");
+    let allow_tier_downgrade = argv.iter().any(|a| a == "--allow-tier-downgrade");
     let apply = argv.iter().any(|a| a == "--apply");
     let json_out = argv.iter().any(|a| a == "--json");
 
@@ -278,6 +279,7 @@ pub(crate) async fn cmd_plan_task(
         subtasks,
         allow_swap,
         allow_lan_stage,
+        allow_tier_downgrade,
         apply,
         ttl_s,
         overrides: None,

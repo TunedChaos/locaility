@@ -23,9 +23,10 @@ const TIMEOUT_S: f64 = 1800.0;
 const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print only the answer.
 
   llm-ask MODEL|auto[:TASK] [-s system|@file] [-f file]... [-t max_tokens] [--temp X] [--json]
-          [--task TASK] [--tier small|medium|large] [--allow-swap] [--plan] [--allow-chain]
-          [--agent NAME] [--show-thinking] [--tag label] [--down] [--notify-url URL]
-          [--on-done CMD] [--then MODEL \"instruction\"]... \"prompt\"
+          [--task TASK] [--tier small|medium|large] [--node NODE] [--slot SLOT] [--strict-pin]
+          [--allow-swap] [--plan] [--allow-chain] [--agent NAME] [--show-thinking] [--tag label]
+          [--down] [--notify-url URL] [--on-done CMD] [--then MODEL \"instruction\"]... \"prompt\"
+  llm-ask batch [--task-id ID] --subtask SPEC [--subtask SPEC]... [options]
   llm-ask chain SPEC.json [options] [\"task input\"]
   llm-ask skip --agent NAME --reason REASON [--tag label]
   llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
@@ -33,14 +34,11 @@ const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print 
 
 --agent NAME tags requests as the calling agent (X-LOCAILITY-Agent header and
 the direct usage record); it falls back to LOCAILITY_AGENT, then llm-ask.
-Empty names fall back to the default.
+--notify-url URL POSTs the gateway task outcome event on completion.
+--on-done CMD runs a shell command after completion with LOCAILITY_TASK_* env vars.";
 
---notify-url URL asks the gateway (issue #34) to POST the task outcome event
-(task.completed / task.failed) to this URL when each round of this invocation
-finishes (one per chain step); plaintext is allowed for loopback hosts only.
---on-done CMD runs a shell command after the last step with
-LOCAILITY_TASK_STATUS (ok/error), LOCAILITY_MODEL, and LOCAILITY_TASK_ID set.";
-
+#[path = "cli_ask_dag.rs"]
+pub mod dag;
 #[path = "cli_ask_parse.rs"]
 mod parse;
 
@@ -83,6 +81,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     if argv[0] == "usage" {
         return cmd_usage(&argv[1..], &db);
     }
+    if argv[0] == "batch" {
+        return dag::cmd_batch(&argv[1..], &default_state_dir).await;
+    }
     let is_chain = argv[0] == "chain";
     let slice = if is_chain { &argv[1..] } else { &argv[..] };
     let opts = match parse_ask_args(slice) {
@@ -120,6 +121,11 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             eprintln!("llm-ask: chain spec is not valid JSON");
             return 2;
         };
+        let ti = read_prompt(opts.prompt.as_deref(), false).unwrap_or(None);
+        if dag::is_dag_spec(&spec) {
+            return dag::cmd_dag_value(spec, &opts, &agent, &cfg, &rt, gw, &default_state_dir, ti)
+                .await;
+        }
         let Some(arr) = spec
             .get("steps")
             .and_then(Value::as_array)
@@ -144,7 +150,6 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 temp: s.get("temp").and_then(Value::as_f64),
             });
         }
-        let ti = read_prompt(opts.prompt.as_deref(), false).unwrap_or(None);
         (out, ti)
     } else {
         let p = match read_prompt(opts.prompt.as_deref(), true) {
@@ -370,8 +375,15 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             if gw {
                 hdrs.extend(task_headers(&task_id, steps.len(), i + 1));
-                // Issue #34: the gateway posts the task outcome event to the
-                // one-shot callback URL when this round finishes.
+                if let Some(n) = &opts.node {
+                    hdrs.push(("X-LOCAILITY-Node", n.clone()));
+                }
+                if let Some(s) = &opts.slot {
+                    hdrs.push(("X-LOCAILITY-Slot", s.clone()));
+                }
+                if opts.strict_pin {
+                    hdrs.push(("X-LOCAILITY-Pin-Mode", "strict".to_string()));
+                }
                 if let Some(url) = &opts.notify_url {
                     hdrs.push(("X-LOCAILITY-Callback-Url", url.clone()));
                 }
@@ -553,9 +565,10 @@ pub struct SingleAskParams {
     pub tag: Option<String>,
     pub task: Option<String>,
     pub tier: Option<Tier>,
-    /// Calling-agent name for X-LOCAILITY-Agent tagging (issue #19); None
-    /// falls back to LOCAILITY_AGENT, then "locaility-mcp".
     pub agent: Option<String>,
+    pub node: Option<String>,
+    pub slot: Option<String>,
+    pub strict_pin: bool,
     pub allow_swap: bool,
     pub down: bool,
 }
@@ -652,9 +665,16 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
         hdrs.push(("X-LOCAILITY-Task-Kind", tk.clone()));
     }
     if gw {
-        // Issue #16: a single-shot MCP ask is its own one-step task, so the
-        // slot is claimed for the request and released when it finishes.
         hdrs.extend(task_headers(&new_task_id("mcp"), 1, 1));
+        if let Some(n) = &p.node {
+            hdrs.push(("X-LOCAILITY-Node", n.clone()));
+        }
+        if let Some(s) = &p.slot {
+            hdrs.push(("X-LOCAILITY-Slot", s.clone()));
+        }
+        if p.strict_pin {
+            hdrs.push(("X-LOCAILITY-Pin-Mode", "strict".to_string()));
+        }
     }
     let t0 = Instant::now();
     let url = format!("{endpoint}/v1/chat/completions");

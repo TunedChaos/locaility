@@ -235,19 +235,66 @@ pub(crate) struct ResolvedTarget {
 }
 
 /// Resolve a virtual pool if `requested` matches a configured pool key.
+/// Honors optional `X-LOCAILITY-Node` / `X-LOCAILITY-Slot` targeting headers
+/// (with `X-LOCAILITY-Pin-Mode: strict` fast-fail or tier-safe fleet fallback).
 /// Returns `Ok(None)` when `requested` is not a pool name.
 pub(crate) fn resolve_if_pool(
     state: &AppState,
     requested: &str,
+    headers: &axum::http::HeaderMap,
 ) -> Result<Option<ResolvedTarget>, GatewayError> {
-    let pool = {
+    let (pool, cfg_clone) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-        cfg.pools.get(requested).cloned()
+        let Some(p) = cfg.pools.get(requested).cloned() else {
+            return Ok(None);
+        };
+        (p, cfg.clone())
     };
-    let Some(pool) = pool else {
-        return Ok(None);
-    };
-    let candidates = state.scheduler.pool_member_candidates(&pool.models);
+    let (target_node, target_slot, strict_pin) = crate::lb::extract_target_pin(headers);
+    let mut candidates = state.scheduler.pool_member_candidates(&pool.models);
+    if target_node.is_some() || target_slot.is_some() {
+        let snaps = state.scheduler.slot_snapshots();
+        let target_snaps: Vec<_> = snaps
+            .iter()
+            .filter(|s| {
+                s.node_healthy
+                    && target_slot.as_deref().is_none_or(|ts| s.name == ts)
+                    && target_node.as_deref().is_none_or(|tn| s.norm_node() == tn)
+            })
+            .collect();
+        let scoped: Vec<PoolCandidate> = candidates
+            .iter()
+            .filter(|c| {
+                let Some(spec) = cfg_clone.models.get(&c.model) else {
+                    return false;
+                };
+                target_snaps.iter().any(|s| {
+                    (spec.bypasses_mem_cap(&cfg_clone.runtime) || s.memory_gib >= spec.memory_gib)
+                        && crate::device::model_fits_device(&spec.device, &s.device)
+                        && crate::sched_nodes::pin_matches_slot(
+                            &cfg_clone,
+                            &s.name,
+                            s.norm_node(),
+                            &s.device,
+                            &s.node_tags,
+                            Some(spec),
+                        )
+                })
+            })
+            .cloned()
+            .collect();
+        if scoped.iter().any(|c| c.healthy) {
+            candidates = scoped;
+        } else if strict_pin {
+            let label = target_slot
+                .as_deref()
+                .or(target_node.as_deref())
+                .unwrap_or("target");
+            return Err(GatewayError::node_unavailable(format!(
+                "pool '{requested}' has no fitting member on strict target '{label}'"
+            )));
+        }
+    }
     let seq = WEIGHTED_SEQ.fetch_add(1, Ordering::Relaxed);
     let Some(pick) = select_member(&pool, &candidates, seq) else {
         return Err(GatewayError::node_unavailable(format!(

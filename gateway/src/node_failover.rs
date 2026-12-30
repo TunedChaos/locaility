@@ -122,12 +122,13 @@ pub(crate) async fn send_with_failover(
         proxy::stamp_record(record, &resp);
         return Ok((resp, dispatch.clone(), started, None));
     }
-    // No failover for the local node or unconfigured slots: the reference's
-    // 502 backend_error path (record appended, slot released there).
-    if !failover_applies(state, &dispatch.slot_name) {
+    // No failover for the local node, unconfigured slots, or strict node pins:
+    // the reference's 502 backend_error path (record appended, slot released there).
+    if hint.is_some_and(|h| h.strict_pin) || !failover_applies(state, &dispatch.slot_name) {
         in_flight.disarm();
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
+    let cleared = hint.map(crate::lb::RoutingHint::without_target);
     retry_on_sibling(
         state,
         dispatch,
@@ -135,7 +136,7 @@ pub(crate) async fn send_with_failover(
         task,
         model,
         pool,
-        hint,
+        cleared.as_ref(),
         path,
         raw,
         headers,
@@ -178,12 +179,16 @@ pub(crate) async fn collect_or_failover(
     if let Ok(collected) = resp.into_body().collect().await {
         return Ok((collected.to_bytes(), None));
     }
-    // No failover for the local node or unconfigured slots, and none when
-    // the send already failed over: plain 502.
-    if !allow_failover || !failover_applies(state, &dispatch.slot_name) {
+    // No failover for the local node, unconfigured slots, strict pins, and none
+    // when the send already failed over: plain 502.
+    if !allow_failover
+        || hint.is_some_and(|h| h.strict_pin)
+        || !failover_applies(state, &dispatch.slot_name)
+    {
         in_flight.disarm();
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
+    let cleared = hint.map(crate::lb::RoutingHint::without_target);
     let (retry_resp, retry_dispatch, retry_started, failed_slot) = retry_on_sibling(
         state,
         dispatch,
@@ -191,7 +196,7 @@ pub(crate) async fn collect_or_failover(
         task,
         model,
         pool,
-        hint,
+        cleared.as_ref(),
         path,
         raw,
         headers,
