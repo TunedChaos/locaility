@@ -100,6 +100,9 @@ pub async fn proxy(
     }
     let stream = json_truthy(body_json.get("stream"));
     let mut record = init_usage_record(&headers, &body_json, &model, &path, stream);
+    if record.reason.is_none() {
+        record.reason = target.routing_source.map(|s| s.as_str().to_string());
+    }
     let task_req = extract_task_request(&headers);
     // Issue #34: every proxied request gets a unique request id and an
     // optional one-shot callback URL for task-outcome notifications.
@@ -223,6 +226,14 @@ pub async fn proxy(
         target.resolved_via_alias_or_pool.then_some(model.as_str()),
     );
     crate::profiles::apply::stamp_profile_header(&mut resp_headers, &profile_report);
+    if let Some(src) = target.routing_source {
+        if let Ok(hv) = HeaderValue::from_str(src.as_str()) {
+            let _ = resp_headers.insert("X-LOCAILITY-Routing-Source", hv);
+        }
+    }
+    if target.cloud_bypass {
+        let _ = resp_headers.insert("X-LOCAILITY-Cloud-Bypass", HeaderValue::from_static("true"));
+    }
     // Issue #2: the client can see a request that failed over to a sibling
     // slot after its first node died mid-request.
     if let Some(ref slot) = failed_over_slot {

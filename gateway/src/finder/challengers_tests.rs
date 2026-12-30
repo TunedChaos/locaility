@@ -135,6 +135,7 @@ fn fixture_discovery_ranks_fitting_challengers_and_compares_incumbent_and_bench(
         node: None,
         limit: 5,
         max_gb: None,
+        seed_priors: true,
     };
     let report = run_async(discover_challengers(&opts, &dir)).unwrap();
     assert_eq!(report.target_node, "local");
@@ -237,6 +238,7 @@ fn benchmark_feed_merges_and_rejects_bad_source_flag() {
         node: None,
         limit: 3,
         max_gb: None,
+        seed_priors: true,
     };
     let report = run_async(discover_challengers(&opts, &dir)).unwrap();
     assert_eq!(report.sources, vec!["leaderboard"]);
@@ -312,4 +314,87 @@ fn model_speed_summary_prefers_measured_rows() {
     let (s2, r2, t2, src2) = model_speed_summary(&rows, "other");
     assert!(s2.is_none() && r2.is_none() && t2.is_none());
     assert_eq!(src2, "none");
+}
+
+#[test]
+fn openrouter_seeds_weak_priors_never_emits_weight_downloads_and_blocks_bad_domains() {
+    let lock = lock_env();
+    let dir = unique_temp_dir("locaility-challengers-openrouter");
+    let cfg = json!({
+        "runtime": "static",
+        "router": {"enabled": true, "prior_strength": 5.0},
+        "slots": [{"name": "s1", "role": "code", "memory_gib": 24.0}],
+        "models": {
+            "qwen3-coder": {
+                "source": "qwen/qwen3-coder",
+                "memory_gib": 14.0,
+                "size_gib": 12.0,
+                "capabilities": ["code"]
+            }
+        }
+    });
+    fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let or_fixture = dir.join("openrouter.json");
+    fs::write(
+        &or_fixture,
+        serde_json::to_string_pretty(&json!({
+            "data": [
+                {
+                    "id": "qwen/qwen3-coder",
+                    "context_length": 131072,
+                    "supported_parameters": ["tools", "tool_choice", "temperature"],
+                    "pricing": {"prompt": "0.0000003", "completion": "0.0000012"}
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let _g_fix = EnvGuard::remove("LOCAILITY_CHALLENGER_FIXTURE");
+    let _g_feed = EnvGuard::remove("LOCAILITY_BENCHMARK_FEED");
+    let _g_or = EnvGuard::set("LOCAILITY_OPENROUTER_FIXTURE", or_fixture.to_str().unwrap());
+    let _g_bad_ollama = EnvGuard::set("LOCAILITY_OLLAMA_API", "https://evil.example/api/tags");
+
+    let opts = ChallengerOpts {
+        role: Some("code".to_string()),
+        source: "ollama,openrouter".to_string(),
+        node: None,
+        limit: 5,
+        max_gb: None,
+        seed_priors: true,
+    };
+    let report = run_async(discover_challengers(&opts, &dir)).unwrap();
+    // Non-allowlisted Ollama URL must be blocked fail-closed.
+    assert!(report
+        .source_errors
+        .iter()
+        .any(|e| e.contains("ollama:") && e.contains("not in the local artifact allowlist")));
+    // OpenRouter must NEVER appear as a local weight download candidate.
+    assert!(report.roles[0].candidates.is_empty());
+
+    // Weak prior (alpha + beta == 5.0, is_seeded == false) must be seeded for installed qwen3-coder.
+    let conn = crate::scorecard::store::open_readonly(&dir)
+        .unwrap()
+        .unwrap();
+    let mut parsed = crate::config::Config::from_value(&cfg).unwrap();
+    parsed.source_path = Some(dir.join("config.json"));
+    let fp = crate::scorecard::fingerprint::local_hardware_fingerprint(&parsed, &[]);
+    let cards = crate::scorecard::store::list_for_node_fingerprint(&conn, "local", &fp).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].key.model_id, "qwen3-coder");
+    assert!(!cards[0].is_seeded);
+    assert!(((cards[0].alpha + cards[0].beta) - 5.0).abs() < 1e-6);
+
+    drop(_g_bad_ollama);
+    drop(_g_or);
+    drop(_g_feed);
+    drop(_g_fix);
+    drop(lock);
+    let _ = fs::remove_dir_all(&dir);
 }

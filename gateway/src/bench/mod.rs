@@ -7,6 +7,7 @@
 //! at least 10 percent higher throughput. With --promote a winning
 //! challenger is written into config.json and the gateway is reloaded.
 
+pub mod calibrate;
 pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
@@ -48,6 +49,7 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
 
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench -- speed CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
+  locaility bench calibrate [--role ROLE] [--models M1,M2] [--max-challengers 1..3] [--now] [--dry-run] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
   locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr] [--out PATH]
@@ -124,6 +126,9 @@ fn parse_args(argv: &[String]) -> Result<Opts, String> {
 
 /// Entry point from `locaility bench ...`. Returns the process exit code.
 pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
+    if argv.first().map(String::as_str) == Some("calibrate") {
+        return calibrate::cmd_bench_calibrate(&argv[1..], state_dir);
+    }
     if argv.first().map(String::as_str) == Some("speed") {
         return speed::cmd_bench_speed(&argv[1..], state_dir);
     }
@@ -312,6 +317,22 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
         }
         Err(e) => eprintln!("locaility: warning: cannot record run: {e}"),
     }
+    let bench_tier = calibrate::role_to_tier(&opts.role);
+    let hw_fp = crate::scorecard::fingerprint::local_hardware_fingerprint(cfg, &[]);
+    calibrate::record_bench_cases_to_scorecard(
+        state_dir,
+        cfg,
+        &crate::scorecard::ScorecardKey::new(&inc_node, &hw_fp, &opts.incumbent, bench_tier),
+        &inc_results,
+        inc_energy.as_ref(),
+    );
+    calibrate::record_bench_cases_to_scorecard(
+        state_dir,
+        cfg,
+        &crate::scorecard::ScorecardKey::new(&ch_node, &hw_fp, &opts.challenger, bench_tier),
+        &ch_results,
+        ch_energy.as_ref(),
+    );
 
     let mut promoted = false;
     if opts.promote {

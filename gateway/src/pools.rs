@@ -232,6 +232,8 @@ pub(crate) struct ResolvedTarget {
     pub pool: Option<String>,
     pub pool_overflowed: bool,
     pub resolved_via_alias_or_pool: bool,
+    pub routing_source: Option<crate::scorecard::RoutingSource>,
+    pub cloud_bypass: bool,
 }
 
 /// Resolve a virtual pool if `requested` matches a configured pool key.
@@ -309,6 +311,8 @@ pub(crate) fn resolve_if_pool(
         pool: Some(requested.to_string()),
         pool_overflowed: pick.overflowed,
         resolved_via_alias_or_pool: true,
+        routing_source: None,
+        cloud_bypass: false,
     }))
 }
 

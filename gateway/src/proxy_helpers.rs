@@ -332,8 +332,7 @@ pub(super) fn build_forward_request(
 }
 
 /// Resolve the request's model: virtual pools first (issue #78), then
-/// `auto[:task]` or alias expansion (issue #30), writing the concrete model
-/// name back into `body_json["model"]`.
+/// Resolve virtual pools or `auto[:task]` targets into `body_json["model"]`.
 pub(crate) fn resolve_model_and_rewrite(
     state: &AppState,
     headers: &HeaderMap,
@@ -351,13 +350,15 @@ pub(crate) fn resolve_model_and_rewrite(
         }
         return Ok(target);
     }
-    let model = crate::strategy::resolve_auto_model_for_request(state, headers, body_json)?;
-    let resolved_via_alias_or_pool = !requested.is_empty() && requested != model;
+    let auto = crate::strategy::resolve_auto_target_for_request(state, headers, body_json)?;
+    let resolved_via_alias_or_pool = !requested.is_empty() && requested != auto.model;
     Ok(crate::pools::ResolvedTarget {
-        model,
+        model: auto.model,
         pool: None,
         pool_overflowed: false,
         resolved_via_alias_or_pool,
+        routing_source: auto.routing_source,
+        cloud_bypass: auto.cloud_bypass,
     })
 }
 

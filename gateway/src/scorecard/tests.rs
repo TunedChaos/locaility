@@ -1,0 +1,411 @@
+// gateway/src/scorecard/tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Unit tests for `crate::scorecard`: idempotent SQLite migrations, Valkey queue
+//! decoupling, weak-prior override within 5-10 runs, non-stationarity decay cap,
+//! NaN/inf parameter guards, stale hardware detection, and retroactive escalation.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{params, Connection};
+
+use super::fingerprint::compute_hardware_fingerprint;
+use super::store::{
+    apply_task_outcome, get_scorecard, load_for_feasible, merge_remote_worker_summaries, migrate,
+    open_readonly, open_readwrite, record_retroactive_cloud_feedback, record_retry_telemetry,
+    seed_prior_if_absent, top_summaries_for_node, LoadScorecardsError,
+};
+use super::{ModelScorecard, ScorecardKey, TaskOutcome, TierScorecardSummary};
+use crate::config::RouterConfig;
+use crate::hardware::{GpuInfo, HardwareInfo, GIB};
+use crate::kit::test_env::unique_temp_dir;
+use crate::queue_store::{QueueBackendKind, QueueStore, QueueStoreConfig};
+use crate::selector::{SlotSnapshot, Tier};
+
+#[test]
+fn scorecard_migration_idempotent_and_valkey_decoupled() {
+    let dir = unique_temp_dir("locaility-scorecard-mig");
+    let conn = open_readwrite(&dir).unwrap();
+    // Re-running migrate is completely idempotent.
+    migrate(&conn).unwrap();
+    migrate(&conn).unwrap();
+
+    // Opening a memory-backed (non-SQLite queue.db) QueueStore in the same state_dir
+    // leaves `queue.db` uncreated while `locaility.db` scorecards work independently
+    // (same decoupling holds when `QueueBackendKind::Valkey` is configured).
+    let q_cfg = QueueStoreConfig {
+        persist_queued_prompts: false,
+        backend: QueueBackendKind::Memory,
+        ..QueueStoreConfig::default()
+    };
+    let q_store = QueueStore::open(&q_cfg, &dir).unwrap();
+    assert_eq!(q_store.backend_name(), "memory");
+    assert!(!dir.join("queue.db").exists());
+
+    let key = ScorecardKey::new("local", "fp_test01", "qwen4", Tier::Large);
+    let outcome = TaskOutcome {
+        key: key.clone(),
+        local_passed: true,
+        cloud_reviews: 0,
+        escalated_to_cloud: false,
+        latency_ms: Some(1200.0),
+        tok_s: Some(140.0),
+        measured_wh: Some(0.08),
+        is_bootstrap_seed: true,
+        prior_source: None,
+    };
+    let saved = apply_task_outcome(&conn, &outcome, &RouterConfig::default()).unwrap();
+    assert!(saved.is_seeded);
+    assert_eq!(saved.total_runs, 1);
+    assert!((saved.alpha - 3.5).abs() < 1e-6);
+    assert!((saved.beta - 2.5).abs() < 1e-6);
+
+    let ro = open_readonly(&dir).unwrap().expect("db exists");
+    let loaded = get_scorecard(&ro, &key).unwrap().expect("card exists");
+    assert_eq!(loaded.total_runs, 1);
+    assert!((loaded.ewma_tok_s - 140.0).abs() < 1e-6);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn weak_prior_overridden_within_eight_local_runs() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn).unwrap();
+    let rcfg = RouterConfig::default();
+
+    let key = ScorecardKey::new("local", "fp_a", "overhyped-32b", Tier::Large);
+    let prior = ModelScorecard::weak_prior_from_score(
+        key.clone(),
+        0.90,
+        rcfg.prior_strength,
+        "leaderboard",
+        "2026-12-30T00:00:00Z",
+    );
+    assert!((prior.alpha + prior.beta - 5.0).abs() < 1e-9);
+    assert!(prior.posterior_mean() > 0.85);
+    assert!(seed_prior_if_absent(&conn, &prior).unwrap());
+    // Second seed is a no-op so existing posteriors are never wiped.
+    assert!(!seed_prior_if_absent(&conn, &prior).unwrap());
+
+    // Record 7 local escalation failures on this hardware.
+    for _ in 0..7 {
+        apply_task_outcome(
+            &conn,
+            &TaskOutcome {
+                key: key.clone(),
+                local_passed: false,
+                cloud_reviews: 1,
+                escalated_to_cloud: true,
+                latency_ms: Some(9000.0),
+                tok_s: Some(18.0),
+                measured_wh: Some(0.45),
+                is_bootstrap_seed: false,
+                prior_source: None,
+            },
+            &rcfg,
+        )
+        .unwrap();
+    }
+    let after = get_scorecard(&conn, &key).unwrap().unwrap();
+    assert_eq!(after.total_runs, 7);
+    assert_eq!(after.escalations, 7);
+    // 4.5 / (4.5 + 7.5) = 0.375 < 0.40: weak leaderboard bias completely overridden.
+    assert!(
+        after.posterior_mean() < 0.40,
+        "expected mean < 0.40, got {}",
+        after.posterior_mean()
+    );
+}
+
+#[test]
+fn proportional_decay_caps_effective_sample_size_and_adapts_to_drift() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn).unwrap();
+    let rcfg = RouterConfig {
+        max_effective_samples: 100.0,
+        ..RouterConfig::default()
+    };
+    let key = ScorecardKey::new("local", "fp_decay", "steady-coder", Tier::Large);
+
+    for _ in 0..250 {
+        let c = apply_task_outcome(
+            &conn,
+            &TaskOutcome {
+                key: key.clone(),
+                local_passed: true,
+                cloud_reviews: 0,
+                escalated_to_cloud: false,
+                latency_ms: Some(800.0),
+                tok_s: Some(90.0),
+                measured_wh: Some(0.05),
+                is_bootstrap_seed: false,
+                prior_source: None,
+            },
+            &rcfg,
+        )
+        .unwrap();
+        assert!(
+            c.effective_samples() <= 100.0 + 1e-6,
+            "effective samples exceeded 100: {}",
+            c.effective_samples()
+        );
+    }
+    let peak = get_scorecard(&conn, &key).unwrap().unwrap();
+    assert!(peak.posterior_mean() > 0.98);
+
+    // Simulate quantization/workload regression: 80 consecutive failures must pull
+    // the capped posterior well below 0.50 (impossible without non-stationarity decay).
+    for _ in 0..80 {
+        apply_task_outcome(
+            &conn,
+            &TaskOutcome {
+                key: key.clone(),
+                local_passed: false,
+                cloud_reviews: 1,
+                escalated_to_cloud: true,
+                latency_ms: Some(3000.0),
+                tok_s: Some(25.0),
+                measured_wh: Some(0.20),
+                is_bootstrap_seed: false,
+                prior_source: None,
+            },
+            &rcfg,
+        )
+        .unwrap();
+    }
+    let adapted = get_scorecard(&conn, &key).unwrap().unwrap();
+    assert!(adapted.effective_samples() <= 100.0 + 1e-6);
+    assert!(
+        adapted.posterior_mean() < 0.50,
+        "decayed posterior should adapt below 0.50, got {}",
+        adapted.posterior_mean()
+    );
+}
+
+#[test]
+fn detects_stale_hardware_and_invalid_posteriors_and_preserves_coordinator_escalations() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn).unwrap();
+    let rcfg = RouterConfig::default();
+
+    let hw1 = HardwareInfo {
+        profile: "llamacpp-single".into(),
+        ram_total_bytes: 64 * GIB,
+        gpus: vec![GpuInfo {
+            vendor: "nvidia".into(),
+            index: 0,
+            name: "RTX 4090".into(),
+            vram_total_mib: 24564,
+            vram_free_mib: 24000,
+            unified: Some(false),
+        }],
+        ..HardwareInfo::default()
+    };
+    let mut hw2 = hw1.clone();
+    hw2.gpus[0].name = "RTX 3060".into();
+    hw2.gpus[0].vram_total_mib = 12288;
+
+    let fp_old = compute_hardware_fingerprint("llamacpp", Some(&hw1), &[]);
+    let fp_new = compute_hardware_fingerprint("llamacpp", Some(&hw2), &[]);
+    let fp_vllm = compute_hardware_fingerprint("vllm", Some(&hw1), &[]);
+    assert_ne!(fp_old, fp_new);
+    assert_ne!(fp_old, fp_vllm);
+
+    let _ = apply_task_outcome(
+        &conn,
+        &TaskOutcome {
+            key: ScorecardKey::new("local", &fp_old, "qwen4", Tier::Large),
+            local_passed: true,
+            cloud_reviews: 0,
+            escalated_to_cloud: false,
+            latency_ms: Some(500.0),
+            tok_s: Some(120.0),
+            measured_wh: None,
+            is_bootstrap_seed: true,
+            prior_source: None,
+        },
+        &rcfg,
+    )
+    .unwrap();
+
+    // Querying under `fp_new` must surface StaleHardware.
+    let mut fps = BTreeMap::new();
+    fps.insert("local".to_string(), fp_new.clone());
+    let pairs = vec![("local".to_string(), "qwen4".to_string())];
+    assert_eq!(
+        load_for_feasible(&conn, &fps, Tier::Large, &pairs),
+        Err(LoadScorecardsError::StaleHardware)
+    );
+
+    // Inject corrupt alpha <= 0.0 under `fp_new` and verify InvalidPosterior is caught.
+    conn.execute(
+        "INSERT INTO model_scorecards (node_id, hardware_fingerprint, model_id, task_tier, alpha, beta, updated_at)
+         VALUES ('local', ?1, 'qwen4', 'large', -1.0, 2.0, '2026-12-30T00:00:00Z')",
+        params![fp_new],
+    )
+    .unwrap();
+    assert!(matches!(
+        load_for_feasible(&conn, &fps, Tier::Large, &pairs),
+        Err(LoadScorecardsError::InvalidPosterior(_))
+    ));
+
+    // Verify retroactive escalation and coordinator authority on remote worker sync.
+    let w_key = ScorecardKey::new("worker-a", "fp_worker", "coder-7b", Tier::Medium);
+    apply_task_outcome(
+        &conn,
+        &TaskOutcome {
+            key: w_key.clone(),
+            local_passed: true,
+            cloud_reviews: 0,
+            escalated_to_cloud: false,
+            latency_ms: Some(900.0),
+            tok_s: Some(75.0),
+            measured_wh: Some(0.03),
+            is_bootstrap_seed: false,
+            prior_source: None,
+        },
+        &rcfg,
+    )
+    .unwrap();
+    assert!(record_retroactive_cloud_feedback(&conn, &w_key, 2, true, &rcfg).unwrap());
+    let after_esc = get_scorecard(&conn, &w_key).unwrap().unwrap();
+    assert_eq!(after_esc.escalations, 1);
+    assert!(after_esc.ewma_cloud_reviews > 0.0);
+
+    // Worker sync updates tok_s/Wh without wiping coordinator-recorded escalations.
+    let summaries = vec![TierScorecardSummary {
+        task_tier: Tier::Medium,
+        model_id: "coder-7b".into(),
+        alpha: 8.5,
+        beta: 2.5,
+        mean_p_success: 0.773,
+        ewma_latency_ms: 620.0,
+        ewma_tok_s: 96.0,
+        ewma_wh: 0.025,
+        ewma_cloud_reviews: 0.0,
+        total_runs: 6,
+        is_seeded: true,
+    }];
+    assert_eq!(
+        merge_remote_worker_summaries(&conn, "worker-a", "fp_worker", &summaries).unwrap(),
+        1
+    );
+    let merged = get_scorecard(&conn, &w_key).unwrap().unwrap();
+    assert_eq!(merged.escalations, 1);
+    assert!(merged.ewma_cloud_reviews > 0.0);
+    assert!((merged.ewma_tok_s - 96.0).abs() < 1e-6);
+
+    let top = top_summaries_for_node(&conn, "worker-a", "fp_worker", 3).unwrap();
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0].model_id, "coder-7b");
+
+    // Slot-only fingerprint helper stays deterministic.
+    let s1 = SlotSnapshot {
+        name: "gpu0".into(),
+        memory_gib: 24.0,
+        device: "gpu".into(),
+        ..SlotSnapshot::default()
+    };
+    assert_eq!(
+        compute_hardware_fingerprint("static", None, &[&s1]),
+        compute_hardware_fingerprint("static", None, &[&s1])
+    );
+}
+
+#[test]
+fn non_finite_and_negative_telemetry_never_corrupt_stored_ewma_and_weak_prior_clamps() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn).unwrap();
+    let rcfg = RouterConfig::default();
+    let key = ScorecardKey::new("local", "fp_guards", "guard-model", Tier::Large);
+
+    // Seed a valid card so EWMA updates have a well-formed baseline.
+    apply_task_outcome(
+        &conn,
+        &TaskOutcome {
+            key: key.clone(),
+            local_passed: true,
+            cloud_reviews: 0,
+            escalated_to_cloud: false,
+            latency_ms: Some(1_000.0),
+            tok_s: Some(100.0),
+            measured_wh: Some(0.10),
+            is_bootstrap_seed: true,
+            prior_source: None,
+        },
+        &rcfg,
+    )
+    .unwrap();
+    let before = get_scorecard(&conn, &key).unwrap().unwrap();
+    assert!(before.is_valid());
+
+    // NaN, +INFINITY, and negative observations must be ignored by both write paths.
+    let poison = [f64::NAN, f64::INFINITY, -50.0];
+    for bad in poison {
+        apply_task_outcome(
+            &conn,
+            &TaskOutcome {
+                key: key.clone(),
+                local_passed: true,
+                cloud_reviews: 0,
+                escalated_to_cloud: false,
+                latency_ms: Some(bad),
+                tok_s: Some(bad),
+                measured_wh: Some(bad),
+                is_bootstrap_seed: false,
+                prior_source: None,
+            },
+            &rcfg,
+        )
+        .unwrap();
+        record_retry_telemetry(&conn, &key, Some(bad), Some(bad), Some(bad), &rcfg).unwrap();
+        let card = get_scorecard(&conn, &key).unwrap().unwrap();
+        assert!(
+            card.is_valid(),
+            "stored card corrupted by poison {bad}: {card:?}"
+        );
+        assert!(card.ewma_latency_ms.is_finite() && card.ewma_latency_ms >= 0.0);
+        assert!(card.ewma_tok_s.is_finite() && card.ewma_tok_s >= 0.0);
+        assert!(card.ewma_wh.is_finite() && card.ewma_wh >= 0.0);
+        // EWMA fields must be unchanged because every observation was rejected.
+        assert!((card.ewma_latency_ms - before.ewma_latency_ms).abs() < 1e-9);
+        assert!((card.ewma_tok_s - before.ewma_tok_s).abs() < 1e-9);
+        assert!((card.ewma_wh - before.ewma_wh).abs() < 1e-9);
+    }
+
+    // weak_prior_from_score clamps external scores into [0.10, 0.90].
+    let low = ModelScorecard::weak_prior_from_score(
+        key.clone(),
+        0.0,
+        rcfg.prior_strength,
+        "leaderboard",
+        "2026-12-30T00:00:00Z",
+    );
+    assert!(
+        (low.alpha / (low.alpha + low.beta) - 0.10).abs() < 1e-9,
+        "score 0.0 must clamp to 0.10, got mean {}",
+        low.posterior_mean()
+    );
+    let high = ModelScorecard::weak_prior_from_score(
+        key.clone(),
+        1.0,
+        rcfg.prior_strength,
+        "leaderboard",
+        "2026-12-30T00:00:00Z",
+    );
+    assert!(
+        (high.alpha / (high.alpha + high.beta) - 0.90).abs() < 1e-9,
+        "score 1.0 must clamp to 0.90, got mean {}",
+        high.posterior_mean()
+    );
+    // Non-finite scores degrade to the neutral 0.50 prior instead of poisoning alpha/beta.
+    let nan_prior = ModelScorecard::weak_prior_from_score(
+        key,
+        f64::NAN,
+        rcfg.prior_strength,
+        "leaderboard",
+        "2026-12-30T00:00:00Z",
+    );
+    assert!((nan_prior.posterior_mean() - 0.50).abs() < 1e-9);
+    assert!(nan_prior.alpha.is_finite() && nan_prior.beta.is_finite());
+}

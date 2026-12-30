@@ -17,15 +17,17 @@ use crate::node::{
 use crate::runtime;
 
 pub(crate) async fn health(State(state): State<NodeState>) -> Response {
-    let (runtime_name, slots_len, loaded_slots, base_url) = {
+    let (runtime_name, slots_len, loaded_slots, base_url, hw_fp) = {
         let guard = state.rt.lock().await;
         let slots = runtime::slots_or_default(&guard.cfg);
         let assignments = guard.assignments().await;
+        let fp = crate::scorecard::fingerprint::local_hardware_fingerprint(&guard.cfg, &[]);
         (
             guard.cfg.runtime.clone(),
             slots.len(),
             assignments.len(),
             guard.base_url(),
+            fp,
         )
     };
     let busy_slots = if loaded_slots == 0 {
@@ -43,18 +45,33 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
             _ => loaded_slots,
         }
     };
-    reply(
-        &state,
-        StatusCode::OK,
-        json!({
-            "status": "ok",
-            "version": crate::kit::VERSION,
-            "runtime": runtime_name,
-            "slots": slots_len,
-            "loaded_slots": loaded_slots,
-            "busy_slots": busy_slots,
-        }),
-    )
+    let state_dir = state.state_dir.clone();
+    let fp_for_db = hw_fp.clone();
+    let summaries = tokio::task::spawn_blocking(move || {
+        crate::scorecard::store::open_readonly(&state_dir)
+            .ok()
+            .flatten()
+            .and_then(|conn| {
+                crate::scorecard::store::top_summaries_for_node(&conn, "local", &fp_for_db, 3).ok()
+            })
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut payload = json!({
+        "status": "ok",
+        "version": crate::kit::VERSION,
+        "runtime": runtime_name,
+        "slots": slots_len,
+        "loaded_slots": loaded_slots,
+        "busy_slots": busy_slots,
+        "hardware_fingerprint": hw_fp,
+    });
+    if !summaries.is_empty() {
+        payload["scorecard_summaries"] = json!(summaries);
+    }
+    reply(&state, StatusCode::OK, payload)
 }
 
 pub(crate) async fn hardware_info(
