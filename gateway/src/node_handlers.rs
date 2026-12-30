@@ -194,6 +194,19 @@ pub(crate) async fn load_slot(
             }
         }
     }
+    let slot_is_cpu = runtime::slots_or_default(&guard.cfg)
+        .iter()
+        .find(|s| s.name == slot)
+        .and_then(|s| s.device.as_deref())
+        .is_some_and(|d| d.eq_ignore_ascii_case("cpu"));
+    if !slot_is_cpu {
+        if let Some(reason) = crate::node_energy::load_block_reason(&state) {
+            return json_reply(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": {"message": reason, "code": "ups_on_battery", "type": "gateway"}}),
+            );
+        }
+    }
     match guard.load_slot(model, slot, false).await {
         Ok(target) => {
             let url = rewrite_advertise_url(&target.url, state.advertise_host.as_deref());

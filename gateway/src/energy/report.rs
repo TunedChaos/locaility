@@ -46,7 +46,7 @@ pub fn range_start(name: &str, now: i64) -> Option<i64> {
 /// energy since the restart. With no row before the range, counting starts
 /// at 0, so a fresh install still reports the energy recorded in the range.
 /// None when the range has no rows.
-fn segment_kwh(
+pub(super) fn segment_kwh(
     baseline: Option<f64>,
     rows: &[EnergySample],
     pick: fn(&EnergySample) -> f64,
@@ -74,6 +74,7 @@ pub struct RangeSummary {
     pub cpu_kwh: Option<f64>,
     pub total_kwh: Option<f64>,
     pub wall_kwh: Option<f64>,
+    pub host_wall_kwh: Option<f64>,
     pub generation_kwh: Option<f64>,
     pub net_kwh: Option<f64>,
     pub cost: Option<f64>,
@@ -125,13 +126,22 @@ pub fn summarize(
     } else {
         None
     };
+    let host_wall_kwh = wall_kwh.map(|wk| {
+        let tare_w = cfg
+            .ups
+            .tare_w
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .unwrap_or(0.0);
+        let tare_kwh = (tare_w * (covered / 3600.0)) / 1000.0;
+        (wk - tare_kwh).max(0.0)
+    });
     let total_kwh = match (gpu_kwh, cpu_kwh) {
         (Some(g), Some(c)) => Some(g + c),
         (Some(g), None) => Some(g),
         (None, Some(c)) => Some(c),
         _ => None,
     };
-    let net_base_kwh = wall_kwh.or(total_kwh);
+    let net_base_kwh = host_wall_kwh.or(wall_kwh).or(total_kwh);
     let net_kwh = match (net_base_kwh, generation_kwh) {
         (Some(t), Some(g)) => Some(t - g),
         _ => None,
@@ -140,7 +150,10 @@ pub fn summarize(
         .cost_per_kwh
         .zip(total_kwh)
         .map(|(rate, kwh)| kwh * rate);
-    let wall_cost = cfg.cost_per_kwh.zip(wall_kwh).map(|(rate, kwh)| kwh * rate);
+    let wall_cost = cfg
+        .cost_per_kwh
+        .zip(host_wall_kwh.or(wall_kwh))
+        .map(|(rate, kwh)| kwh * rate);
     let net_cost = cfg.cost_per_kwh.zip(net_kwh).map(|(rate, kwh)| kwh * rate);
     let surplus_share = if covered > 0.0 {
         Some(surplus_seconds / covered)
@@ -155,6 +168,7 @@ pub fn summarize(
         cpu_kwh,
         total_kwh,
         wall_kwh,
+        host_wall_kwh,
         generation_kwh,
         net_kwh,
         cost,
@@ -214,7 +228,53 @@ fn app_guard_defer(state_dir: &Path) -> bool {
     crate::app_guard::assess_from_state(state_dir).defer_heavy_jobs
 }
 
+/// Compute `(effective_kwh, electricity_cost)` over `[since_epoch, now]` when
+/// `cfg.cost_per_kwh` is configured (`> 0`) and energy samples exist.
+/// Prefers tared `host_wall_kwh`, falling back to `wall_kwh`, then `total_kwh`.
+pub fn power_cost_for_window(
+    conn: &Connection,
+    cfg: &EnergyConfig,
+    since_epoch: Option<i64>,
+    now: i64,
+) -> Option<(f64, f64)> {
+    let rate = cfg.cost_per_kwh.filter(|r| r.is_finite() && *r > 0.0)?;
+    let start = since_epoch.unwrap_or(0);
+    let baseline = sample_before(conn, start).ok().flatten();
+    let rows = samples_in_range(conn, start, now, None).ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let covered: f64 = rows.iter().map(|r| r.interval_s.max(0.0)).sum();
+    let wall_seen = rows.iter().any(|r| r.wall_w.is_some())
+        || baseline.as_ref().is_some_and(|b| b.wall_w.is_some());
+    let eff_kwh = if wall_seen {
+        let wk = segment_kwh(baseline.as_ref().map(|b| b.wall_wh), &rows, |r| r.wall_wh)?;
+        let tare_w = cfg
+            .ups
+            .tare_w
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .unwrap_or(0.0);
+        (wk - (tare_w * (covered / 3600.0)) / 1000.0).max(0.0)
+    } else {
+        let gk = segment_kwh(baseline.as_ref().map(|b| b.gpu_wh), &rows, |r| r.gpu_wh);
+        let ck = segment_kwh(baseline.as_ref().map(|b| b.cpu_wh), &rows, |r| r.cpu_wh);
+        match (gk, ck) {
+            (Some(g), Some(c)) => g + c,
+            (Some(g), None) => g,
+            (None, Some(c)) => c,
+            _ => return None,
+        }
+    };
+    let remote_kwh = super::fleet::remote_fleet_kwh_for_window(conn, since_epoch, now);
+    let total_eff_kwh = eff_kwh + remote_kwh;
+    Some((total_eff_kwh, total_eff_kwh * rate))
+}
+
 /// Config summary for the payload (no secrets).
+pub(crate) fn config_summary_json(cfg: &EnergyConfig) -> Value {
+    config_summary(cfg)
+}
+
 fn config_summary(cfg: &EnergyConfig) -> Value {
     json!({
         "enabled": cfg.enabled,
@@ -232,15 +292,17 @@ fn config_summary(cfg: &EnergyConfig) -> Value {
         "cpu_tdp_w": cfg.cpu_tdp_w,
         "prefer_surplus_windows": cfg.prefer_surplus_windows,
         "surplus_max_wait_s": cfg.surplus_max_wait_s,
-        "ups": if cfg.ups.enabled {
+        "ups": if cfg.ups.enabled || cfg.ups.tare_w.is_some() || cfg.ups.nominal_watts.is_some() {
             json!({
-                "enabled": true,
+                "enabled": cfg.ups.enabled,
                 "provider": cfg.ups.provider,
                 "target": cfg.ups.target,
                 "unload_on_battery": cfg.ups.unload_on_battery,
                 "on_battery_grace_s": cfg.ups.on_battery_grace_s,
                 "resume_min_battery_pct": cfg.ups.resume_min_battery_pct,
                 "low_battery_pct": cfg.ups.low_battery_pct,
+                "nominal_watts": cfg.ups.nominal_watts,
+                "tare_w": cfg.ups.tare_w,
             })
         } else {
             Value::Null
@@ -275,6 +337,7 @@ fn summary_json(s: &RangeSummary) -> Value {
         "cpu_kwh": s.cpu_kwh,
         "total_kwh": s.total_kwh,
         "wall_kwh": s.wall_kwh,
+        "host_wall_kwh": s.host_wall_kwh,
         "generation_kwh": s.generation_kwh,
         "net_kwh": s.net_kwh,
         "cost": s.cost,
@@ -303,6 +366,8 @@ pub fn build_payload(
     }
     let latest = latest_sample(conn)?;
     let summary = summarize(conn, cfg, range, now)?;
+    let (nodes_energy, fleet_energy) =
+        super::fleet::summarize_nodes_and_fleet(conn, cfg, latest.as_ref(), &summary, range, now);
     let hint = scheduling_hint(cfg, latest.as_ref(), app_guard_defer(state_dir));
     let ups_payload = if cfg.ups.enabled {
         let snap = super::latest_ups_snapshot();
@@ -321,6 +386,8 @@ pub fn build_payload(
         "range": range,
         "latest": latest.as_ref().map(sample_json),
         "summary": summary_json(&summary),
+        "nodes": nodes_energy,
+        "fleet": fleet_energy,
         "config": config_summary(cfg),
         "ups": ups_payload,
         "hint": {
@@ -339,8 +406,10 @@ const USAGE_ENERGY: &str = "usage: locaility energy [command] [options]
 
 Commands:
   status [--range RANGE] [--json]     latest reading and range summary
-  history [--range RANGE] [--json]   stored energy samples, newest first
-  help | -h | --help                 show this help
+  history [--range RANGE] [--json]    stored energy samples, newest first
+  set [--cost-per-kwh RATE] [...]     configure utility kWh rate, currency, and UPS tare
+  ups [detect | render | setup]       detect USB UPS and render/apply loopback NUT setup
+  help | -h | --help                  show this help
 
 Ranges: today (default), 24h, 7d, 30d";
 
@@ -516,8 +585,13 @@ pub fn cmd_energy(argv: &[String], state_dir: &Path) -> i32 {
         println!("{USAGE_ENERGY}");
         return 0;
     }
-    // Bare `locaility energy [--json]` defaults to status; only "history"
-    // is a real subcommand.
+    if sub == "set" {
+        return super::config_api::cmd_energy_set(&argv[1..], state_dir);
+    }
+    if sub == "ups" {
+        return super::ups_setup::cmd_energy_ups(&argv[1..], state_dir);
+    }
+    // Bare `locaility energy [--json]` defaults to status; "history" is a subcommand.
     let (sub, rest): (&str, &[String]) = if sub == "history" {
         ("history", &argv[1..])
     } else if sub == "status" {

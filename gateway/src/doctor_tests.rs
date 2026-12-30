@@ -88,6 +88,34 @@ fn linger_check_maps_states_deterministically() {
     );
 }
 
+#[test]
+fn ups_health_check_verifies_watts_and_warns_when_missing() {
+    let _lock = crate::kit::test_env::lock_env();
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-doctor-ups");
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"energy":{"ups":{"enabled":true,"provider":"nut"}}}"#,
+    )
+    .unwrap();
+    {
+        let _g = crate::kit::test_env::EnvGuard::set(
+            "LOCAILITY_TEST_UPS",
+            r#"{"state":"OL","wall_w":185.0,"battery_pct":100.0}"#,
+        );
+        let chk = ups_health_check(&dir).expect("ups_health present");
+        assert_eq!(chk.status, "ok", "{}", chk.detail);
+    }
+    {
+        let _g = crate::kit::test_env::EnvGuard::set(
+            "LOCAILITY_TEST_UPS",
+            r#"{"state":"OL","battery_pct":100.0}"#,
+        );
+        let chk = ups_health_check(&dir).expect("ups_health warn without watts");
+        assert_eq!(chk.status, "warn", "{}", chk.detail);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[tokio::test]
 async fn hardware_drift_reports_remote_downgrade_and_mixed_version_worker() {
     let down_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -160,6 +160,14 @@
     </div>
     <div class="card-body stack" id="body-energy">
       <div class="stat" id="energy-stats"><span class="muted">loading</span></div>
+      <div class="energy-rate-row">
+        <label class="muted" for="energy-rate-input">Rate ($/kWh)</label>
+        <input id="energy-rate-input" type="number" step="0.001" min="0" max="10" placeholder="0.16">
+        <input id="energy-currency-input" type="text" maxlength="3" placeholder="USD" aria-label="Currency code">
+        <input id="energy-tare-input" type="number" step="1" min="0" max="5000" placeholder="tare W" aria-label="UPS non-PC tare watts" title="Optional static watts of other devices sharing the UPS">
+        <button type="button" id="energy-rate-save" class="head-action">Save rate</button>
+        <span id="energy-rate-msg" class="muted"></span>
+      </div>
       <div id="energy-hint" class="muted"></div>
     </div>
   </div>

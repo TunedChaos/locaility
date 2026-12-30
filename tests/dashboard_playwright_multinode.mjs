@@ -52,6 +52,7 @@ function buildFixtures() {
     signed: true,
     identity_pinned: true,
     ca_verified: true,
+    energy: { wall_w: 162.4, ups_state: 'OL', battery_pct: 100 },
   };
   const down = {
     name: 'worker-backup',
@@ -164,6 +165,14 @@ function buildFixtures() {
       cloud_requests: 2,
     }],
     ['**/admin/resources**', { preset: 'shared', app_assessment: {} }],
+    ['**/admin/energy**', {
+      latest: { gpu_w: 220, cpu_w: 55, total_w: 275, wall_w: 320, cpu_estimated: false },
+      summary: { range: 'today', total_kwh: 0.72, wall_kwh: 0.84, wall_cost: 0.13 },
+      config: { cost_per_kwh: 0.16, currency: 'USD', ups: { enabled: true, tare_w: 40 } },
+      ups: { enabled: true, reading: { state: 'OL', battery_pct: 100, wall_w: 320, host_wall_w: 280 } },
+      fleet: { reporting_nodes: 2, wall_w: 482, wall_kwh: 1.24, wall_cost: 0.20 },
+      hint: { hint: 'normal line power' },
+    }],
   ];
 }
 
@@ -197,7 +206,7 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   assert((await gpuVer.innerText()).trim() === 'v0.9.5', 'worker-gpu missing v0.9.5 version pill');
   assert(!(await gpuVer.evaluate((el) => el.classList.contains('warn'))), 'matching worker version must not warn');
   const gpuText = await gpuCard.innerText();
-  for (const bit of ['w2 p10', 'https', 'CA', 'signed', 'pinned', 'discovered', 'gpu', 'fast']) {
+  for (const bit of ['w2 p10', 'https', 'CA', 'signed', 'pinned', 'discovered', 'gpu', 'fast', 'wall 162 W', 'UPS OL 100%']) {
     assert(gpuText.includes(bit), 'worker-gpu card missing ' + bit + ': ' + gpuText);
   }
   assert(!gpuText.includes('failure(s)'), 'healthy worker-gpu should hide failure text');
@@ -297,5 +306,33 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   assert(sink2.pageerrors.length === 0, 'multinode pageerrors: ' + sink2.pageerrors.join(' | '));
   assert(unexpectedConsole.length === 0, 'multinode console errors: ' + unexpectedConsole.join(' | '));
   assert(sink2.http5xx.length === 0, 'multinode http 5xx: ' + sink2.http5xx.join(' | '));
+  const energyStatsText = await page.locator('#energy-stats').innerText();
+  assert(energyStatsText.includes('fleet wall now'), 'energy missing fleet wall now: ' + energyStatsText);
+  assert((await page.locator('#energy-scope').innerText()).includes('fleet (2)'), 'energy-scope missing fleet (2)');
   await context.close();
+
+  // Live end-to-end utility kWh rate & UPS tare persistence against the real gateway.
+  const sink3 = { pageerrors: [], consoleErrors: [], http5xx: [] };
+  const live = await newPage(browser, sink3, { width: 1280, height: 900 });
+  await live.page.goto(url, { waitUntil: 'domcontentloaded' });
+  await live.page.waitForSelector('#energy-rate-save', { timeout: 15000 });
+  if (await live.page.locator('[data-section-id="energy"]').evaluate((el) => el.classList.contains('collapsed'))) {
+    await collapseToggle(live.page, 'energy');
+  }
+  await live.page.fill('#energy-rate-input', '0.165');
+  await live.page.fill('#energy-currency-input', 'USD');
+  await live.page.fill('#energy-tare-input', '35');
+  await live.page.click('#energy-rate-save');
+  await live.page.waitForFunction(
+    () => (document.getElementById('energy-rate-msg')?.textContent || '').trim() === 'saved',
+    { timeout: 10000 },
+  );
+  await live.page.reload({ waitUntil: 'domcontentloaded' });
+  await live.page.waitForFunction(
+    () => (document.getElementById('energy-rate-input')?.value || '') === '0.165',
+    { timeout: 10000 },
+  );
+  assert((await live.page.inputValue('#energy-tare-input')) === '35', 'persisted tare mismatch');
+  assert(sink3.pageerrors.length === 0 && sink3.http5xx.length === 0, 'live energy rate errors');
+  await live.context.close();
 }

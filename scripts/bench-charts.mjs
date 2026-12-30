@@ -384,7 +384,10 @@ function buildRoutineVsHardChart(entries) {
       );
     }
 
-    const summaryTxt = `${c.passed}/${c.total}  (R:${r.passed}/${r.total}, H:${h.passed}/${h.total})  ${fmtUsd(e.summary.total_cost_usd)}`;
+    const energyNote = typeof e.summary.wall_wh === 'number'
+      ? `  [${e.summary.wall_wh.toFixed(2)} Wh${typeof e.summary.joules_per_token === 'number' ? `, ${e.summary.joules_per_token.toFixed(2)} J/tok` : ''}]`
+      : '';
+    const summaryTxt = `${c.passed}/${c.total}  (R:${r.passed}/${r.total}, H:${h.passed}/${h.total})  ${fmtUsd(e.summary.total_cost_usd)}${energyNote}`;
     out.push(`<text x="${pad.left + barW + 10}" y="${y + 22}" class="label-sm">${esc(summaryTxt)}</text>`);
   });
 
@@ -537,6 +540,80 @@ function buildTokenThinkingChart(entries) {
   return out.join('\n');
 }
 
+export function buildEnergyEfficiencyChart(entries) {
+  const list = entries.filter((e) => typeof e?.summary?.wall_wh === 'number' || typeof e?.summary?.joules_per_token === 'number');
+  if (list.length === 0) return null;
+  list.sort((a, b) => (a.summary.joules_per_token ?? 1e9) - (b.summary.joules_per_token ?? 1e9));
+
+  const rowH = 40;
+  const pad = { top: 112, bottom: 56, left: 255, right: 44 };
+  const W = 1280;
+  const H = pad.top + list.length * rowH + pad.bottom;
+  const midGap = 86;
+  const panelW = (W - pad.left - pad.right - midGap) / 2;
+  const leftX = pad.left;
+  const rightX = pad.left + panelW + midGap;
+
+  const maxWh = Math.max(0.5, ...list.map((e) => e.summary.wall_wh || 0));
+  const maxJpt = Math.max(1.0, ...list.map((e) => e.summary.joules_per_token || 0));
+
+  const out = [
+    svgOpen(
+      W,
+      H,
+      'Measured Wall Energy & Efficiency (CyberPower UPS 1 Hz Auto-Tared)',
+      'Left: Total wall Wh (idle baseline vs. active inference delta) | Right: Active energy per output token (J/tok, lower is better)'
+    ),
+    `<text x="${leftX + panelW / 2}" y="92" text-anchor="middle" class="axis-title">Measured Wall Energy (Wh: solid active delta, tinted whole-UPS)</text>`,
+    `<text x="${rightX + panelW / 2}" y="92" text-anchor="middle" class="axis-title">Active Energy per Output Token (J/tok)</text>`,
+  ];
+
+  for (let k = 0; k <= 4; k++) {
+    const f = k / 4;
+    const x1 = leftX + f * (panelW - 125);
+    const x2 = rightX + f * (panelW - 135);
+    out.push(
+      `<line x1="${x1.toFixed(1)}" y1="${pad.top - 6}" x2="${x1.toFixed(1)}" y2="${H - pad.bottom}" stroke="${PALETTE.grid}" stroke-dasharray="2,3" />`,
+      `<text x="${x1.toFixed(1)}" y="${H - pad.bottom + 18}" text-anchor="middle" class="tick">${(f * maxWh).toFixed(2)} Wh</text>`,
+      `<line x1="${x2.toFixed(1)}" y1="${pad.top - 6}" x2="${x2.toFixed(1)}" y2="${H - pad.bottom}" stroke="${PALETTE.grid}" stroke-dasharray="2,3" />`,
+      `<text x="${x2.toFixed(1)}" y="${H - pad.bottom + 18}" text-anchor="middle" class="tick">${(f * maxJpt).toFixed(1)} J</text>`
+    );
+  }
+
+  list.forEach((e, i) => {
+    const y = pad.top + i * rowH;
+    const s = e.summary;
+    const color = providerColor(e.provider, e.arm);
+    if (i % 2 === 0) {
+      out.push(`<rect x="20" y="${y - 2}" width="${W - 40}" height="${rowH - 2}" fill="#f8fafc" rx="4" />`);
+    }
+    out.push(`<text x="${leftX - 12}" y="${y + 23}" text-anchor="end" class="label">${esc(shortModelName(e))}</text>`);
+
+    const totW = ((s.wall_wh || 0) / maxWh) * (panelW - 125);
+    const actW = ((s.active_wall_wh ?? s.wall_wh ?? 0) / maxWh) * (panelW - 125);
+    const wLabel = `${(s.active_wall_wh ?? s.wall_wh ?? 0).toFixed(2)} / ${(s.wall_wh || 0).toFixed(2)} Wh`;
+    out.push(
+      `<rect x="${leftX}" y="${y + 9}" width="${Math.max(2, totW).toFixed(1)}" height="18" rx="3" fill="${color}" fill-opacity="0.28" />`,
+      `<rect x="${leftX}" y="${y + 9}" width="${Math.max(2, actW).toFixed(1)}" height="18" rx="3" fill="${color}" />`,
+      `<text x="${(leftX + Math.max(totW, actW) + 6).toFixed(1)}" y="${y + 22}" class="label-sm">${esc(wLabel)}</text>`
+    );
+
+    const jpt = s.joules_per_token || 0;
+    const jptW = (jpt / maxJpt) * (panelW - 135);
+    const passStr = s.combined?.total ? ` (${s.combined.passed}/${s.combined.total})` : '';
+    out.push(
+      `<rect x="${rightX}" y="${y + 9}" width="${Math.max(2, jptW).toFixed(1)}" height="18" rx="3" fill="${color}" />`,
+      `<text x="${(rightX + jptW + 6).toFixed(1)}" y="${y + 22}" class="label-sm">${jpt.toFixed(2)} J/tok${esc(passStr)}</text>`
+    );
+  });
+
+  out.push(
+    `<text x="32" y="${H - 12}" class="footnote">Pre-run 1 Hz idle tare subtracts background loads sharing the UPS; active_wall_w = max(0, wall_w - idle_wall_w).</text>`,
+    '</svg>'
+  );
+  return out.join('\n');
+}
+
 function main() {
   const { input, outDir } = parseArgs(process.argv.slice(2));
   const data = JSON.parse(fs.readFileSync(input, 'utf8'));
@@ -549,6 +626,10 @@ function main() {
     ['bench-latency-throughput.png', buildLatencyThroughputChart(entries)],
     ['bench-token-thinking.png', buildTokenThinkingChart(entries)],
   ];
+  const energySvg = buildEnergyEfficiencyChart(entries);
+  if (energySvg) {
+    charts.push(['bench-energy-efficiency.png', energySvg]);
+  }
   for (const [name, svg] of charts) {
     const dest = path.join(outDir, name);
     renderSvgToPng(svg, dest, 2);
@@ -556,4 +637,6 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

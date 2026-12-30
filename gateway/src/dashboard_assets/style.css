@@ -391,3 +391,16 @@
     white-space: nowrap;
     max-width: 280px;
   }
+  .energy-rate-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .energy-rate-row input {
+    width: 72px;
+    padding: 3px 6px;
+    font-size: 12px;
+  }
+  #energy-currency-input { width: 50px; text-transform: uppercase; }

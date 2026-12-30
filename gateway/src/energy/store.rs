@@ -24,6 +24,23 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS energy_samples (
   cpu_estimated INTEGER NOT NULL DEFAULT 0,
   wall_w REAL,
   wall_wh REAL NOT NULL DEFAULT 0.0
+);
+CREATE TABLE IF NOT EXISTS node_energy_samples (
+  node TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  gpu_w REAL,
+  cpu_w REAL,
+  total_w REAL,
+  wall_w REAL,
+  tare_w REAL,
+  interval_s REAL,
+  gpu_wh REAL NOT NULL DEFAULT 0.0,
+  cpu_wh REAL NOT NULL DEFAULT 0.0,
+  wall_wh REAL NOT NULL DEFAULT 0.0,
+  cpu_estimated INTEGER NOT NULL DEFAULT 0,
+  ups_state TEXT,
+  battery_pct REAL,
+  PRIMARY KEY (node, ts)
 );";
 
 /// Additive migration, called next to `monitor::migrate` in `UsageDb::new`.
@@ -66,6 +83,7 @@ pub fn prune(conn: &Connection, now: i64, retention_days: i64) -> Result<u64, St
     let n = conn
         .execute("DELETE FROM energy_samples WHERE ts < ?1", [cutoff])
         .map_err(|e| e.to_string())?;
+    let _ = conn.execute("DELETE FROM node_energy_samples WHERE ts < ?1", [cutoff]);
     Ok(n as u64)
 }
 

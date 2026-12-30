@@ -123,7 +123,58 @@ pub fn collect(state_dir: &Path) -> Vec<Check> {
     if let Some(linger) = systemd_linger_check(state_dir) {
         checks.push(linger);
     }
+    if let Some(ups_chk) = ups_health_check(state_dir) {
+        checks.push(ups_chk);
+    }
     checks
+}
+
+pub(crate) fn ups_health_check(state_dir: &Path) -> Option<Check> {
+    let cfg_file = state_dir.join("config.json");
+    if !cfg_file.is_file() {
+        return None;
+    }
+    let ecfg = crate::energy::load_config(Some(&cfg_file));
+    if !ecfg.ups.enabled {
+        let detected = crate::energy::ups_setup::detect_local_usb_ups();
+        if !detected.is_empty() {
+            return Some(Check::new(
+                "ups_health",
+                "warn",
+                format!(
+                    "{} USB UPS detected ({}:{}) but energy.ups.enabled is false; run: locaility energy ups",
+                    detected[0].vendor_label, detected[0].vendor_id, detected[0].product_id
+                ),
+            ));
+        }
+        return None;
+    }
+    match crate::energy::read_ups(&ecfg.ups) {
+        Some(r) if r.wall_w.is_some() => Some(Check::new(
+            "ups_health",
+            "ok",
+            format!(
+                "UPS {} via {} ({:.0} W wall draw)",
+                r.state.as_str(),
+                r.provider,
+                r.wall_w.unwrap_or(0.0)
+            ),
+        )),
+        Some(r) => Some(Check::new(
+            "ups_health",
+            "warn",
+            format!(
+                "UPS {} via {} reports no wall watts; configure loopback NUT via: locaility energy ups",
+                r.state.as_str(),
+                r.provider
+            ),
+        )),
+        None => Some(Check::new(
+            "ups_health",
+            "warn",
+            "energy.ups.enabled is true but no UPS reading returned; verify NUT/upower with: locaility energy ups",
+        )),
+    }
 }
 
 pub(crate) fn linger_check_from_state(state: &crate::service::LingerState) -> Check {

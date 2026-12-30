@@ -197,87 +197,28 @@ pub fn select_models<'a>(
     Ok(out)
 }
 
-/// Render the spec table for measured rows plus skip notes.
-pub fn render_table(rows: &[SpeedBenchRow], skipped: &[Value]) -> String {
-    let mut out = format!(
-        "{:<7} {:<13} {:<8} {:<6} {:<7} {:<8} {:<6} {:>9} {:>9} {:>7}\n",
-        "mode",
-        "model",
-        "quant",
-        "type",
-        "ctx",
-        "backend",
-        "build",
-        "pp tok/s",
-        "tg tok/s",
-        "ttft ms"
-    );
-    for r in rows {
-        let arch = match r.arch.as_deref() {
-            Some("moe") => "MoE",
-            Some("dense") => "dense",
-            Some(other) => other,
-            None => "-",
-        };
-        let ctx = r.ctx.map_or_else(|| "-".to_string(), |v| v.to_string());
-        let pp = r
-            .pp_tok_s
-            .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
-        let tg = r
-            .tg_tok_s
-            .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
-        let ttft = r
-            .ttft_ms
-            .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
-        out.push_str(&format!(
-            "{:<7} {:<13} {:<8} {:<6} {:<7} {:<8} {:<6} {:>9} {:>9} {:>7}\n",
-            r.mode,
-            r.model,
-            r.quant.as_deref().unwrap_or("-"),
-            arch,
-            ctx,
-            r.backend.as_deref().unwrap_or("-"),
-            r.backend_build.as_deref().unwrap_or("-"),
-            pp,
-            tg,
-            ttft,
-        ));
-    }
-    for s in skipped {
-        let model = s.get("model").and_then(Value::as_str).unwrap_or("?");
-        let reason = s.get("reason").and_then(Value::as_str).unwrap_or("skipped");
-        out.push_str(&format!("skipped {model}: {reason}\n"));
-    }
-    out
-}
-
-/// Render the `schema: 1` JSON envelope.
-pub fn render_json(rows: &[SpeedBenchRow], skipped: &[Value]) -> String {
-    let results: Vec<Value> = rows.iter().map(SpeedBenchRow::to_json).collect();
-    serde_json::to_string_pretty(&json!({
-        "schema": 1,
-        "results": results,
-        "skipped": skipped,
-    }))
-    .unwrap_or_else(|_| "{\"schema\":1,\"results\":[],\"skipped\":[]}".to_string())
-}
+pub use crate::bench::speed_render::{render_json, render_table};
 
 /// Injectable raw benchmark command runner for tests.
 pub type RawRunner<'a> = dyn FnMut(&Path, &[String]) -> Result<String, String> + 'a;
 
-/// Run the raw batch with an injectable runner (used by unit tests).
 #[allow(clippy::too_many_arguments)]
-pub fn run_raw_batch(
+pub(super) fn run_raw_batch_with_energy(
     cfg: &Config,
     opts: &ResolvedSpeedOpts,
     selected: &[(String, &ModelSpec)],
     hub_dir: &Path,
     measured_at: &str,
     local_hw: &(Option<String>, Option<f64>),
+    energy_ctx: Option<(
+        &crate::energy::EnergyConfig,
+        crate::bench::energy_window::IdleTare,
+    )>,
     runner: &mut RawRunner<'_>,
 ) -> (Vec<SpeedBenchRow>, Vec<Value>) {
     let mut rows = Vec::new();
     let mut skipped = Vec::new();
+    let est_tokens_out = u64::from(opts.tg).saturating_mul(u64::from(opts.repeats));
     for (name, spec) in selected {
         let resolved = match speed_raw::resolve_local_gguf(spec, hub_dir) {
             Ok(r) => r,
@@ -288,7 +229,15 @@ pub fn run_raw_batch(
         };
         let settings = speed_raw::derive_raw_settings(cfg, spec, opts.pp, opts.tg, opts.repeats);
         let argv = speed_raw::llama_bench_argv(&resolved.path, &settings);
-        let output = match runner(&resolved.path, &argv) {
+        let pwin = energy_ctx.map(|(ecfg, tare)| {
+            crate::bench::energy_window::LocalRawPowerWindow::start(ecfg.clone(), tare)
+        });
+        let run_res = runner(&resolved.path, &argv);
+        let energy_summary = match (pwin, energy_ctx) {
+            (Some(w), Some((ecfg, _))) => w.finish(ecfg, est_tokens_out),
+            _ => None,
+        };
+        let output = match run_res {
             Ok(o) => o,
             Err(reason) => {
                 skipped.push(json!({"model": name, "mode": "raw", "reason": reason}));
@@ -303,7 +252,7 @@ pub fn run_raw_batch(
             }
         };
         let ctx = spec.context.map(|c| c as i64);
-        rows.push(speed_raw::build_speed_row(
+        let mut row = speed_raw::build_speed_row(
             name,
             measured_at,
             &resolved,
@@ -313,7 +262,15 @@ pub fn run_raw_batch(
             &settings,
             local_hw.0.clone(),
             local_hw.1,
-        ));
+        );
+        if let Some(en) = energy_summary {
+            if let Ok(en_val) = serde_json::to_value(en) {
+                if let Some(obj) = row.details.as_object_mut() {
+                    obj.insert("energy".to_string(), en_val);
+                }
+            }
+        }
+        rows.push(row);
     }
     (rows, skipped)
 }
@@ -527,13 +484,16 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
             speed_raw::RawProfileSupport::LlamaBench => match speed_raw::find_llama_bench(&cfg) {
                 Some(bench_bin) => {
                     let nice = scfg.nice;
-                    let (r, s) = run_raw_batch(
+                    let ecfg = crate::energy::load_config(Some(&cfg_path));
+                    let idle_tare = crate::bench::energy_window::measure_local_idle_tare(&ecfg, 4);
+                    let (r, s) = run_raw_batch_with_energy(
                         &cfg,
                         &opts,
                         &selected,
                         &hub_dir,
                         &measured_at,
                         &local_hw,
+                        Some((&ecfg, idle_tare)),
                         &mut |_path, argv| {
                             speed_safety::exec_llama_bench_niced(&bench_bin, argv, nice)
                         },
@@ -688,6 +648,10 @@ async fn run_served_batch(
         }
     }
     let client = build_backend_client();
+    let admin_hdrs = cli_use::admin_headers(cfg);
+    let est_tokens_out = u64::from(opts.tg).saturating_mul(u64::from(opts.repeats));
+    let mut node_tares: BTreeMap<String, (crate::bench::energy_window::IdleTare, Option<f64>)> =
+        BTreeMap::new();
     for (name, spec) in selected {
         let local_meta = raw_meta_by_model.get(name).cloned().unwrap_or_else(|| {
             let file_bytes = speed_raw::resolve_local_gguf(spec, hub_dir)
@@ -700,7 +664,30 @@ async fn run_served_batch(
                 gpu_memory_gib: local_hw.1,
             }
         });
-        match speed_served::measure_model_served(
+        let target_node = crate::bench::energy_window::resolve_target_node(cfg, name);
+        let (tare, rate) = match node_tares.get(&target_node).copied() {
+            Some(cached) => cached,
+            None => {
+                let measured = crate::bench::energy_window::measure_http_idle_tare(
+                    &gateway,
+                    &admin_hdrs,
+                    &target_node,
+                    4,
+                )
+                .await;
+                node_tares.insert(target_node.clone(), measured);
+                measured
+            }
+        };
+        let pwin = crate::bench::energy_window::HttpPowerWindow::start(
+            &gateway,
+            &admin_hdrs,
+            &target_node,
+            tare,
+            rate,
+        )
+        .await;
+        let served_res = speed_served::measure_model_served(
             &client,
             &gateway,
             &headers,
@@ -713,9 +700,19 @@ async fn run_served_batch(
             measured_at,
             &local_meta,
         )
-        .await
-        {
-            Ok(row) => rows.push(row),
+        .await;
+        let energy_summary = pwin.finish(est_tokens_out).await;
+        match served_res {
+            Ok(mut row) => {
+                if let Some(en) = energy_summary {
+                    if let Ok(en_val) = serde_json::to_value(en) {
+                        if let Some(obj) = row.details.as_object_mut() {
+                            obj.insert("energy".to_string(), en_val);
+                        }
+                    }
+                }
+                rows.push(row);
+            }
             Err(reason) => {
                 skipped.push(json!({"model": name, "mode": "served", "reason": reason}));
             }

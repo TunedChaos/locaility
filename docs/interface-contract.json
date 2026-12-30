@@ -148,6 +148,22 @@
           "gpu_power_w",
           "top_procs_json"
         ],
+        "node_energy_samples": [
+          "node",
+          "ts",
+          "gpu_w",
+          "cpu_w",
+          "total_w",
+          "wall_w",
+          "tare_w",
+          "interval_s",
+          "gpu_wh",
+          "cpu_wh",
+          "wall_wh",
+          "cpu_estimated",
+          "ups_state",
+          "battery_pct"
+        ],
         "resource_samples": [
           "ts",
           "queue_depth",
@@ -270,7 +286,8 @@
     "version_header": "X-LOCAILITY-API-Version",
     "endpoints": [
       { "path": "/admin/bench/speed", "methods": ["GET"] },
-      { "path": "/admin/energy", "methods": ["GET"] },
+      { "path": "/admin/energy", "methods": ["GET", "POST"] },
+      { "path": "/admin/energy/sample", "methods": ["GET"] },
       { "path": "/admin/history", "methods": ["GET"] },
       { "path": "/admin/live", "methods": ["GET"] },
       { "path": "/admin/load", "methods": ["POST"] },

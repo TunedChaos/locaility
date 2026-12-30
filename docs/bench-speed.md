@@ -41,6 +41,7 @@ Runs against the live gateway, reusing `gateway/src/bench/stream.rs` and the eff
 - decode-only `tg_tok_s` (`(tokens - 1) / ((elapsed - ttft) / 1000)`) or backend `timings.predicted_per_second` when present
 - optional backend `timings` block stored as a cross-check in `details_json`
 - slot locality attribution from `X-LOCAILITY-Slot` so models served on remote worker slots are labeled `remote` instead of inheriting local GPU metadata
+- automatic `1 Hz` power windows (`GET /admin/energy/sample?node=local|<worker>` in `served` mode, direct local sensors + UPS in `raw` mode) with a short pre-run idle tare (`active_wall_w = max(0, wall_w - idle_wall_w)`), recording `idle_wall_w`, `median_wall_w`, `active_wall_w`, `peak_wall_w`, `wall_wh`, `active_wall_wh`, and `joules_per_token` under `details.energy` when UPS wall-power telemetry is active
 - embedding-only models are skipped cleanly
 
 ## CLI commands

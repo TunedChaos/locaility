@@ -18,6 +18,21 @@ async function getJSON(path) {
   }
 }
 
+async function postJSON(path, body) {
+  try {
+    const headers = Object.assign({ "Content-Type": "application/json" }, authHeaders());
+    const r = await fetch(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = (data && data.error && data.error.message) ? data.error.message : ("HTTP " + r.status);
+      return { __error: msg };
+    }
+    return data;
+  } catch (e) {
+    return { __error: String(e && e.message || e) };
+  }
+}
+
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -137,6 +152,10 @@ function renderUsage(u) {
     stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "est. gross saved (upper bound)") +
     stat("$" + num(u.est_cloud_spend_usd, 0).toFixed(4), "est. cloud spend") +
     stat("$" + num(u.est_net_saved_usd, 0).toFixed(4), "est. net saved (upper bound)") +
+    (u.est_electricity_cost_usd !== undefined && u.est_electricity_cost_usd !== null
+      ? stat("$" + num(u.est_electricity_cost_usd, 0).toFixed(4), "est. electricity cost") +
+        stat("$" + num(u.est_net_after_power_usd, 0).toFixed(4), "est. net after power")
+      : "") +
     stat(fmtNum(retryTokens) + " ($" + num(u.est_retry_churn_usd, 0).toFixed(4) + ")", "retry churn") +
     stat(fmtNum(num(u.new_prompt_tokens, 0)) + " new / " + fmtNum(num(u.cached_prompt_tokens, 0)) + " cached", "prompt tokens") +
     stat(fmtNum(num(u.cloud_tokens_in, 0) + num(u.cloud_tokens_out, 0)) + " (" + num(u.cloud_requests, 0) + " req)", "recorded cloud tokens") +
@@ -300,6 +319,26 @@ function nodeHardwareLine(hw) {
   return '<span class="node-metric muted">hw: ' + esc(parts.join(", ")) + "</span>" + badge;
 }
 
+function nodeEnergyLine(en) {
+  if (!en || typeof en !== "object") return "";
+  const parts = [];
+  if (en.wall_w !== null && en.wall_w !== undefined) {
+    parts.push("wall " + Math.round(Number(en.wall_w)) + " W");
+  } else if (en.total_w !== null && en.total_w !== undefined) {
+    parts.push("pwr " + Math.round(Number(en.total_w)) + " W");
+  }
+  let pill = "";
+  if (en.ups_state) {
+    const pct = en.battery_pct !== null && en.battery_pct !== undefined
+      ? " " + Math.round(Number(en.battery_pct)) + "%"
+      : "";
+    const cls = en.ups_state === "OB" || en.on_battery_active ? "down" : "ready";
+    pill = ' <span class="pill ' + cls + '">UPS ' + esc(en.ups_state) + pct + "</span>";
+  }
+  if (!parts.length && !pill) return "";
+  return (parts.length ? '<span class="node-metric muted">' + esc(parts.join(", ")) + "</span>" : "") + pill;
+}
+
 // Coordinator host card: same three-row layout as workers so the node stack
 // reads cohesively.
 function nodeHostCard(host) {
@@ -324,6 +363,7 @@ function nodeHostCard(host) {
     num(host.in_flight, 0) + "/" + num(host.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
     nodeHardwareLine(host.hardware) +
+    nodeEnergyLine(host.energy) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +
@@ -376,6 +416,7 @@ function nodeWorkerCard(n, hostVersion) {
     num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
     nodeHardwareLine(n.hardware) +
+    nodeEnergyLine(n.energy) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +
