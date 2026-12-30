@@ -341,13 +341,10 @@ pub(crate) fn apply_dotted_patch(
 }
 
 pub(crate) fn validate_candidate_config(candidate: &Value) -> Result<Config, String> {
-    let serialized =
-        serde_json::to_string(candidate).map_err(|e| format!("cannot serialize config: {e}"))?;
-    let roundtripped: Value =
-        serde_json::from_str(&serialized).map_err(|e| format!("invalid config JSON: {e}"))?;
-    let parsed = Config::from_value(&roundtripped)?;
-    crate::queue_store::QueueStoreConfig::from_value(&roundtripped).map_err(|e| e.to_string())?;
-    if let Some(energy_val) = roundtripped.get("energy") {
+    serde_json::to_string(candidate).map_err(|e| format!("cannot serialize config: {e}"))?;
+    let parsed = Config::from_value(candidate)?;
+    crate::queue_store::QueueStoreConfig::from_value(candidate).map_err(|e| e.to_string())?;
+    if let Some(energy_val) = candidate.get("energy") {
         if !energy_val.is_null() {
             serde_json::from_value::<crate::energy::EnergyConfig>(energy_val.clone())
                 .map_err(|e| format!("invalid energy config: {e}"))?;

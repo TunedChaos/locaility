@@ -24,7 +24,7 @@ The config and the usage database live in the state directory:
 Inside it:
 
 - `config.json`, the static settings the gateway reads (ports, `slots`, `models`, `gateway`, `resources`, `nodes`). The Rust gateway also accepts TOML.
-- `locaility.db`, the SQLite usage database in WAL mode (`schema_version` 3): `schema_version`, `schema_migrations`, `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `monitor_samples`, and `monitor_events` tables (counts and metadata only; never prompt or response text).
+- `locaility.db`, the SQLite usage database in WAL mode (`schema_version` 3): `schema_version`, `schema_migrations`, `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `speed_benchmarks`, `monitor_samples`, and `monitor_events` tables (counts and metadata only; never prompt or response text).
 - `queue.db`, the private (`0600`) SQLite WAL queue store for crash-durable Upcoming queued prompts and non-retryable cancellation (optional Valkey backend, or memory-only with `queue_store.persist_queued_prompts: false`).
 - `server.log` and `logs/last-run.log` (combined output captured by `llm-use run`).
 - `backups/rules/`, rotated backups created when `locaility` edits agent rule files (keeps the 5 newest backups per target).

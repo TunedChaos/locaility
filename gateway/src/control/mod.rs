@@ -93,6 +93,8 @@ pub(crate) fn state_dir_for(state: &AppState) -> Result<PathBuf, Response> {
     config_and_state_dir_for(state).map(|(_, dir)| dir)
 }
 
+const MAX_CONTROL_BODY_BYTES: usize = 256 * 1024;
+
 pub(crate) fn parse_json_object(body: &Bytes, allow_empty: bool) -> Result<Value, Response> {
     if body.is_empty() {
         if allow_empty {
@@ -100,15 +102,8 @@ pub(crate) fn parse_json_object(body: &Bytes, allow_empty: bool) -> Result<Value
         }
         return Err(GatewayError::invalid_request("empty request body").into_response());
     }
-    let val: Value = serde_json::from_slice(body).map_err(|_| {
-        GatewayError::invalid_request("request body is not valid JSON").into_response()
-    })?;
-    if !val.is_object() {
-        return Err(
-            GatewayError::invalid_request("request body is not a JSON object").into_response(),
-        );
-    }
-    Ok(val)
+    crate::safe_json::parse_bounded_json_object(body, MAX_CONTROL_BODY_BYTES)
+        .map_err(|msg| GatewayError::invalid_request(msg).into_response())
 }
 
 /// Resolve `dry_run` with fail-safe default `true` (`dry_run` takes precedence;

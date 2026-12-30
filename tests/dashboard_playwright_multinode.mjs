@@ -61,6 +61,7 @@ function buildFixtures() {
     signed: true,
     identity_pinned: true,
     ca_verified: true,
+    energy: { wall_w: 162.4, ups_state: 'OL', battery_pct: 100 },
   };
   const down = {
     name: 'worker-backup',
@@ -173,6 +174,14 @@ function buildFixtures() {
       cloud_requests: 2,
     }],
     ['**/admin/resources**', { preset: 'shared', app_assessment: {} }],
+    ['**/admin/energy**', {
+      latest: { gpu_w: 220, cpu_w: 55, total_w: 275, wall_w: 320, cpu_estimated: false },
+      summary: { range: 'today', total_kwh: 0.72, wall_kwh: 0.84, wall_cost: 0.13 },
+      config: { cost_per_kwh: 0.16, currency: 'USD', ups: { enabled: true, tare_w: 40 } },
+      ups: { enabled: true, reading: { state: 'OL', battery_pct: 100, wall_w: 320, host_wall_w: 280 } },
+      fleet: { reporting_nodes: 2, wall_w: 482, wall_kwh: 1.24, wall_cost: 0.20 },
+      hint: { hint: 'normal line power' },
+    }],
   ];
 }
 
@@ -227,10 +236,13 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   }
   await assertResponsiveOverflow(page, assertNoOverflow, 'multinode-overview');
 
-  // 2. Energy (/dashboard/energy): host-scoped #energy-scope visible when remote nodes exist without fleet energy.
+  // 2. Energy (/dashboard/energy): fleet #energy-scope and fleet wall stats visible when remote nodes report fleet energy.
   await page.goto(base + '/energy', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#energy-scope', { timeout: 15000 });
   assert(await page.locator('#energy-scope').evaluate((el) => el.hidden === false), 'multi-node #energy-scope should be visible');
+  assert((await page.locator('#energy-scope').innerText()).includes('fleet (2)'), 'energy-scope missing fleet (2)');
+  const energyStatsText = await page.locator('#energy-stats').innerText();
+  assert(energyStatsText.includes('fleet wall now'), 'energy missing fleet wall now: ' + energyStatsText);
 
   // 3. Nodes & Slots (/dashboard/nodes): stacked cards, version skew warning, EWMA pills, Live feed jump.
   await page.goto(base + '/nodes', { waitUntil: 'domcontentloaded' });
@@ -251,7 +263,7 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   assert((await gpuVer.innerText()).trim() === 'v0.9.5', 'worker-gpu missing v0.9.5 version pill');
   assert(!(await gpuVer.evaluate((el) => el.classList.contains('warn'))), 'matching worker version must not warn');
   const gpuText = await gpuCard.innerText();
-  for (const bit of ['w2 p10', 'https', 'CA', 'signed', 'pinned', 'discovered', 'gpu', 'fast']) {
+  for (const bit of ['w2 p10', 'https', 'CA', 'signed', 'pinned', 'discovered', 'gpu', 'fast', 'wall 162 W', 'UPS OL 100%']) {
     assert(gpuText.includes(bit), 'worker-gpu card missing ' + bit + ': ' + gpuText);
   }
   assert(!gpuText.includes('failure(s)'), 'healthy worker-gpu should hide failure text');
@@ -308,4 +320,33 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   assert(unexpectedConsole.length === 0, 'multinode console errors: ' + unexpectedConsole.join(' | '));
   assert(sink2.http5xx.length === 0, 'multinode http 5xx: ' + sink2.http5xx.join(' | '));
   await context.close();
+
+  // Live end-to-end utility kWh rate & UPS tare persistence against the real gateway (/dashboard/energy).
+  const sink3 = { pageerrors: [], consoleErrors: [], http5xx: [] };
+  const live = await newPage(browser, sink3, { width: 1280, height: 900 });
+  await live.page.goto(base + '/energy', { waitUntil: 'domcontentloaded' });
+  await live.page.waitForSelector('#energy-rate-save', { timeout: 15000 });
+  await live.page.fill('#energy-rate-input', '0.165');
+  await live.page.fill('#energy-currency-input', 'USD');
+  await live.page.fill('#energy-tare-input', '35');
+  await live.page.click('#energy-rate-save');
+  await live.page.waitForFunction(
+    () => /saved/i.test((document.getElementById('energy-rate-msg')?.textContent || '').trim()),
+    null,
+    { timeout: 10000 },
+  );
+  await live.page.reload({ waitUntil: 'domcontentloaded' });
+  await live.page.waitForFunction(
+    () => Number(document.getElementById('energy-rate-input')?.value) === 0.165,
+    null,
+    { timeout: 10000 },
+  );
+  assert((await live.page.inputValue('#energy-tare-input')) === '35', 'persisted tare mismatch');
+  const unexpectedLiveConsole = sink3.consoleErrors.filter((m) => !isWsNoise(m));
+  assert(
+    sink3.pageerrors.length === 0 && unexpectedLiveConsole.length === 0 && sink3.http5xx.length === 0,
+    'live energy rate errors: ' + [...sink3.pageerrors, ...unexpectedLiveConsole, ...sink3.http5xx].join(' | '),
+  );
+  await live.page.waitForTimeout(1150);
+  await live.context.close();
 }

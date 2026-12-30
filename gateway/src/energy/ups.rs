@@ -41,6 +41,11 @@ pub struct UpsConfig {
     pub resume_min_battery_pct: Option<f64>,
     /// Battery charge at or below this percent triggers immediate unload.
     pub low_battery_pct: f64,
+    /// Optional UPS real-power nameplate rating in watts (e.g. 810.0) used with
+    /// `ups.load` when NUT omits both `ups.realpower` and `ups.realpower.nominal`.
+    pub nominal_watts: Option<f64>,
+    /// Optional static non-PC background load in watts sharing the UPS.
+    pub tare_w: Option<f64>,
 }
 
 impl Default for UpsConfig {
@@ -53,6 +58,8 @@ impl Default for UpsConfig {
             on_battery_grace_s: 8,
             resume_min_battery_pct: None,
             low_battery_pct: 20.0,
+            nominal_watts: None,
+            tare_w: None,
         }
     }
 }
@@ -104,6 +111,20 @@ pub fn parse_ups_config(energy_obj: &Value) -> UpsConfig {
     {
         cfg.low_battery_pct = v.clamp(0.0, 100.0);
     }
+    if let Some(v) = obj
+        .get("nominal_watts")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+    {
+        cfg.nominal_watts = Some(v.clamp(1.0, 20_000.0));
+    }
+    if let Some(v) = obj
+        .get("tare_w")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        cfg.tare_w = Some(v.clamp(0.0, 5_000.0));
+    }
     cfg
 }
 
@@ -134,8 +155,9 @@ impl UpsPowerState {
     }
 }
 
-/// One parsed UPS poll.
+/// One parsed UPS poll. Never stores `ups.serial` or `device.serial`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct UpsReading {
     /// `"nut"`, `"upower"`, or `"test"`.
     pub provider: String,
@@ -147,14 +169,22 @@ pub struct UpsReading {
     pub state: UpsPowerState,
     /// True when the provider explicitly flags low battery (`LB`).
     pub low_battery: bool,
-    /// Whole-system wall draw in watts, when reported or derivable.
+    /// Whole-UPS raw wall draw in watts, when reported or derivable.
     pub wall_w: Option<f64>,
+    /// Host wall draw in watts after subtracting optional static `tare_w` (`>= 0`).
+    pub host_wall_w: Option<f64>,
     /// Battery charge percent (`0..=100`).
     pub battery_pct: Option<f64>,
     /// UPS load percent (`0..=100`).
     pub load_pct: Option<f64>,
     /// Estimated remaining runtime in seconds.
     pub runtime_s: Option<u64>,
+}
+
+pub fn derive_host_wall_w(wall_w: Option<f64>, tare_w: Option<f64>) -> Option<f64> {
+    let w = wall_w?;
+    let tare = tare_w.filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0);
+    Some((w - tare).max(0.0))
 }
 
 // ---------------------------------------------------------------------------
@@ -210,7 +240,19 @@ fn classify_status(raw: &str) -> (UpsPowerState, bool) {
 }
 
 /// Parse `upsc <target>` output. Returns `None` if no `ups.status` is present.
+#[cfg(test)]
 pub fn parse_upsc_output(text: &str, target: Option<&str>) -> Option<UpsReading> {
+    parse_upsc_output_with_cfg(text, target, None, None)
+}
+
+/// Parse `upsc <target>` output with optional `nominal_watts` fallback and
+/// static `tare_w` subtraction. Deliberately ignores `ups.serial`/`device.serial`.
+pub fn parse_upsc_output_with_cfg(
+    text: &str,
+    target: Option<&str>,
+    nominal_watts: Option<f64>,
+    tare_w: Option<f64>,
+) -> Option<UpsReading> {
     let pairs = parse_key_values(text);
     let raw = kv(&pairs, "ups.status")?.trim().to_string();
     let (state, low_battery) = classify_status(&raw);
@@ -221,14 +263,14 @@ pub fn parse_upsc_output(text: &str, target: Option<&str>) -> Option<UpsReading>
         .and_then(leading_number)
         .filter(|v| *v >= 0.0)
         .or_else(|| {
-            let nominal = kv(&pairs, "ups.realpower.nominal").and_then(leading_number)?;
+            let nominal = kv(&pairs, "ups.realpower.nominal")
+                .and_then(leading_number)
+                .filter(|v| *v > 0.0)
+                .or_else(|| nominal_watts.filter(|v| v.is_finite() && *v > 0.0))?;
             let load = load_pct?;
-            if nominal > 0.0 {
-                Some((load / 100.0) * nominal)
-            } else {
-                None
-            }
+            Some((load / 100.0) * nominal)
         });
+    let host_wall_w = derive_host_wall_w(wall_w, tare_w);
     Some(UpsReading {
         provider: "nut".to_string(),
         target: target.map(str::to_string),
@@ -236,6 +278,7 @@ pub fn parse_upsc_output(text: &str, target: Option<&str>) -> Option<UpsReading>
         state,
         low_battery,
         wall_w,
+        host_wall_w,
         battery_pct: kv(&pairs, "battery.charge")
             .and_then(leading_number)
             .map(|v| v.clamp(0.0, 100.0)),
@@ -283,6 +326,7 @@ pub fn parse_upower_output(text: &str, target: Option<&str>) -> Option<UpsReadin
         state,
         low_battery: lower == "empty",
         wall_w,
+        host_wall_w: wall_w,
         battery_pct: kv(&pairs, "percentage")
             .and_then(|v| leading_number(v.trim_end_matches(['%', ' '])))
             .map(|v| v.clamp(0.0, 100.0)),
@@ -346,6 +390,11 @@ pub fn test_ups_override() -> Option<UpsReading> {
             .get("wall_w")
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 0.0),
+        host_wall_w: v
+            .get("host_wall_w")
+            .or_else(|| v.get("wall_w"))
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0),
         battery_pct: clamp_pct("battery_pct"),
         load_pct: clamp_pct("load_pct"),
         runtime_s: v.get("runtime_s").and_then(Value::as_u64),
@@ -401,13 +450,15 @@ fn upower_target(cfg: &UpsConfig) -> Option<String> {
 fn read_nut(cfg: &UpsConfig) -> Option<UpsReading> {
     let target = nut_target(cfg)?;
     let text = run_stdout("upsc", &[target.as_str()])?;
-    parse_upsc_output(&text, Some(target.as_str()))
+    parse_upsc_output_with_cfg(&text, Some(target.as_str()), cfg.nominal_watts, cfg.tare_w)
 }
 
 fn read_upower(cfg: &UpsConfig) -> Option<UpsReading> {
     let target = upower_target(cfg)?;
     let text = run_stdout("upower", &["-i", target.as_str()])?;
-    parse_upower_output(&text, Some(target.as_str()))
+    let mut r = parse_upower_output(&text, Some(target.as_str()))?;
+    r.host_wall_w = derive_host_wall_w(r.wall_w, cfg.tare_w);
+    Some(r)
 }
 
 /// Poll the configured UPS provider (blocking; call inside `spawn_blocking`).
@@ -415,7 +466,10 @@ pub fn read_ups(cfg: &UpsConfig) -> Option<UpsReading> {
     if !cfg.enabled {
         return None;
     }
-    if let Some(r) = test_ups_override() {
+    if let Some(mut r) = test_ups_override() {
+        if r.host_wall_w == r.wall_w && cfg.tare_w.is_some() {
+            r.host_wall_w = derive_host_wall_w(r.wall_w, cfg.tare_w);
+        }
         return Some(r);
     }
     match cfg.provider.trim().to_ascii_lowercase().as_str() {

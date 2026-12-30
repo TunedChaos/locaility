@@ -115,6 +115,15 @@ export interface NodeUpsSummary {
 	wall_w?: number | null;
 }
 
+export interface NodeEnergySlice {
+	wall_w?: number | null;
+	host_wall_w?: number | null;
+	total_w?: number | null;
+	ups_state?: string | null;
+	battery_pct?: number | null;
+	on_battery_active?: boolean;
+}
+
 export interface HostNodeSummary {
 	name: string;
 	role?: string;
@@ -129,6 +138,7 @@ export interface HostNodeSummary {
 	admin_auth?: boolean;
 	discovery_mode?: string | null;
 	hardware?: NodeHardware | null;
+	energy?: NodeEnergySlice | null;
 	wall_w?: number | null;
 	ups_state?: string | null;
 	ups?: NodeUpsSummary | null;
@@ -159,6 +169,7 @@ export interface WorkerNodeEntry {
 	ssh_target?: string | null;
 	ssh_port?: number | null;
 	service_scope?: string | null;
+	energy?: NodeEnergySlice | null;
 	wall_w?: number | null;
 	ups_state?: string | null;
 	ups?: NodeUpsSummary | null;

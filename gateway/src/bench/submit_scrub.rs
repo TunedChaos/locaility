@@ -210,12 +210,35 @@ fn round1(v: f64) -> f64 {
     }
 }
 
+fn round2(v: f64) -> f64 {
+    if v.is_finite() {
+        (v * 100.0).round() / 100.0
+    } else {
+        0.0
+    }
+}
+
+fn round4(v: f64) -> f64 {
+    if v.is_finite() {
+        (v * 10_000.0).round() / 10_000.0
+    } else {
+        0.0
+    }
+}
+
 fn round6(v: f64) -> f64 {
     if v.is_finite() {
         (v * 1_000_000.0).round() / 1_000_000.0
     } else {
         0.0
     }
+}
+
+fn opt_f64_clamped(v: &Value, key: &str, max: f64) -> Option<f64> {
+    v.get(key)
+        .and_then(Value::as_f64)
+        .filter(|f| f.is_finite() && *f >= 0.0)
+        .map(|f| f.min(max))
 }
 
 fn u64_field(v: &Value, key: &str) -> u64 {
@@ -413,7 +436,7 @@ pub fn build_scrubbed_run(
             escalated_count += 1;
         }
 
-        tasks.push(json!({
+        let mut task_obj = json!({
             "id": id,
             "tier": if tier == "hard" { "hard" } else { "routine" },
             "passed": passed,
@@ -425,7 +448,21 @@ pub fn build_scrubbed_run(
             "tokens_out": tokens_out,
             "tokens_thinking": tokens_thinking,
             "cost_usd": cost_usd,
-        }));
+        });
+        if kind != "cloud" {
+            if let Some(m) = task_obj.as_object_mut() {
+                if let Some(v) = opt_f64_clamped(t, "mean_wall_w", 10_000.0) {
+                    m.insert("mean_wall_w".to_string(), json!(round2(v)));
+                }
+                if let Some(v) = opt_f64_clamped(t, "active_wall_w", 10_000.0) {
+                    m.insert("active_wall_w".to_string(), json!(round2(v)));
+                }
+                if let Some(v) = opt_f64_clamped(t, "wall_joules", 36_000_000.0) {
+                    m.insert("wall_joules".to_string(), json!(round2(v)));
+                }
+            }
+        }
+        tasks.push(task_obj);
     }
 
     let s = entry.get("summary").unwrap_or(&Value::Null);
@@ -549,6 +586,34 @@ pub fn build_scrubbed_run(
         },
         "tasks": tasks,
     });
+
+    if kind != "cloud" {
+        if let Some(sum_obj) = doc.get_mut("summary").and_then(Value::as_object_mut) {
+            let idle_w = opt_f64_clamped(s, "idle_wall_w", 10_000.0).map(round2);
+            let median_w = opt_f64_clamped(s, "median_wall_w", 10_000.0).map(round2);
+            let peak_w = opt_f64_clamped(s, "peak_wall_w", 15_000.0).map(round2);
+            let active_w = opt_f64_clamped(s, "active_wall_w", 10_000.0)
+                .map(|v| round2(peak_w.map_or(v, |pk| v.min(pk))));
+            let wall_wh = opt_f64_clamped(s, "wall_wh", 100_000.0).map(round6);
+            let active_wh = opt_f64_clamped(s, "active_wall_wh", 100_000.0)
+                .map(|v| round6(wall_wh.map_or(v, |wh| v.min(wh))));
+            let j_per_tok = opt_f64_clamped(s, "joules_per_token", 100_000.0).map(round4);
+
+            for (k, val) in [
+                ("idle_wall_w", idle_w),
+                ("median_wall_w", median_w),
+                ("active_wall_w", active_w),
+                ("peak_wall_w", peak_w),
+                ("wall_wh", wall_wh),
+                ("active_wall_wh", active_wh),
+                ("joules_per_token", j_per_tok),
+            ] {
+                if let Some(n) = val {
+                    sum_obj.insert(k.to_string(), json!(n));
+                }
+            }
+        }
+    }
 
     if let Some(ep) = entry.get("escalate_provider").and_then(Value::as_str) {
         let low_ep = ep.trim().to_ascii_lowercase();

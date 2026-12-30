@@ -66,7 +66,8 @@ GPU, CPU (RAPL or `"cpu_estimated": true`), and optional NUT/`upower` USB HID UP
 | `energy.surplus_max_wait_s` | 300 | Longest hold waiting for a surplus window |
 | `energy.ups.enabled` | false | Enable NUT/`upower` wall-power telemetry and on-battery protection |
 | `energy.ups.provider` | `auto` | `nut`, `upower`, or `auto` |
-| `energy.ups.unload_on_battery` | true | Unload local models and defer new GPU loads after `on_battery_grace_s` on battery (`OB`) |
-| `energy.ups.tare_w` / `nominal_watts` | unset | Optional non-host UPS load offset (W) and nominal full-load wattage fallback |
+| `energy.ups.nominal_watts` | unset | Rated real-power capacity in watts used with `ups.load` when NUT omits `ups.realpower` |
+| `energy.ups.tare_w` | unset | Static background load in watts sharing the UPS (`host_wall_w = max(0, wall_w - tare_w)`) |
+| `energy.ups.unload_on_battery` | true | Unload local and worker models and defer new GPU loads after `on_battery_grace_s` on battery (`OB`) |
 
-See [[Events and Automation|Events-and-Automation]] and [docs/energy.md](https://github.com/TunedChaos/locaility/blob/main/docs/energy.md).
+Surplus scheduling and UPS protection: when a generation source is configured and the latest fresh sample shows net draw above `energy.surplus_threshold_w`, the scheduler holds new model loads until a surplus window appears (up to `energy.surplus_max_wait_s`). When `energy.ups.enabled` is true, `/dashboard/energy` and `/dashboard/nodes` surface wall-plug wattage, tared host wall draw, UPS state (`OL`/`OB` and battery percent), fleet + per-node worker wall draw (`node_energy_samples`), live `$/kWh` utility tariff editing (`POST /admin/control/config` and `POST /admin/energy`), `energy.ups_on_battery` / `energy.ups_on_line` events, and automatic local/worker model unload on sustained battery power. See [[Events and Automation|Events-and-Automation]] and [docs/energy.md](https://github.com/TunedChaos/locaility/blob/main/docs/energy.md).

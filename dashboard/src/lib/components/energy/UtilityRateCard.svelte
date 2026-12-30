@@ -96,6 +96,7 @@
 			<label class="flex flex-col gap-1">
 				<span class="font-medium text-base-content/80">Electricity Price ($/kWh)</span>
 				<input
+					id="energy-rate-input"
 					type="number"
 					name="cost_per_kwh"
 					min="0"
@@ -115,6 +116,7 @@
 			<label class="flex flex-col gap-1">
 				<span class="font-medium text-base-content/80">Currency</span>
 				<input
+					id="energy-currency-input"
 					type="text"
 					name="currency"
 					maxlength="3"
@@ -132,6 +134,7 @@
 			<label class="flex flex-col gap-1">
 				<span class="font-medium text-base-content/80">UPS Tare Offset (W)</span>
 				<input
+					id="energy-tare-input"
 					type="number"
 					name="tare_w"
 					min="0"
@@ -150,6 +153,7 @@
 			<label class="flex flex-col gap-1">
 				<span class="font-medium text-base-content/80">UPS Nominal Power (W)</span>
 				<input
+					id="energy-nominal-input"
 					type="number"
 					name="nominal_watts"
 					min="1"
@@ -168,6 +172,7 @@
 
 		{#if statusMsg}
 			<div
+				id="energy-rate-msg"
 				role="status"
 				class="rounded-md border px-2.5 py-1.5 {statusMsg.isError
 					? 'border-error/45 bg-error/15 text-error'
@@ -191,7 +196,7 @@
 					Reset
 				</button>
 			{/if}
-			<button type="submit" disabled={saving} class="btn btn-primary btn-sm">
+			<button id="energy-rate-save" type="submit" disabled={saving} class="btn btn-primary btn-sm">
 				{saving ? 'Saving...' : 'Save Utility Rate'}
 			</button>
 		</div>

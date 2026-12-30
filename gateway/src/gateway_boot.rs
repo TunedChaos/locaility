@@ -68,22 +68,6 @@ pub(crate) fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, S
     Ok(args)
 }
 
-pub(crate) fn default_state_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LOCAILITY_STATE").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("locaility");
-    }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .unwrap_or_default();
-    PathBuf::from(home)
-        .join(".local")
-        .join("state")
-        .join("locaility")
-}
-
 pub(crate) async fn shutdown_signal() {
     #[cfg(unix)]
     {

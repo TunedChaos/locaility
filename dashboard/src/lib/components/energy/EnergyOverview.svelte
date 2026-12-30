@@ -17,8 +17,18 @@
 
 	const currency = $derived(summary?.currency || cfg?.currency || 'USD');
 	const rangeLabel = $derived(summary?.range || gatewayStore.energyRange);
-	const hasFleetEnergy = $derived(Boolean(fleet || nodeEntries.length > 0));
-	const showLocalScope = $derived(gatewayStore.hasRemoteNodes && !hasFleetEnergy);
+	const fleetReportingNodes = $derived(
+		fleet?.reporting_nodes ??
+			fleet?.nodes_reporting ??
+			(nodeEntries.length > 0 ? 1 + nodeEntries.length : 1)
+	);
+	const hasFleetEnergy = $derived(Boolean(fleetReportingNodes > 1 || nodeEntries.length > 0));
+	const showScopeBadge = $derived(
+		fleetReportingNodes > 1 || (gatewayStore.hasRemoteNodes && !hasFleetEnergy)
+	);
+	const scopeBadgeLabel = $derived(
+		fleetReportingNodes > 1 ? `fleet (${fleetReportingNodes})` : 'local'
+	);
 
 	const wallNow = $derived(
 		latest?.wall_w !== null && latest?.wall_w !== undefined
@@ -27,6 +37,13 @@
 	);
 	const showWallNow = $derived(
 		Boolean(ups?.enabled || (wallNow !== null && wallNow !== undefined))
+	);
+	const hasTare = $derived((cfg?.ups?.tare_w ?? 0) > 0);
+	const hostWallNow = $derived(
+		hasTare && ups?.reading?.host_wall_w != null ? ups.reading.host_wall_w : null
+	);
+	const effectiveWallKwh = $derived(
+		hasTare && summary?.host_wall_kwh != null ? summary.host_wall_kwh : (summary?.wall_kwh ?? null)
 	);
 
 	const combinedHint = $derived.by(() => {
@@ -50,9 +67,11 @@
 	id="energy"
 	title="Power Draw, Generation & Cumulative Energy"
 	scopeId="energy-scope"
-	scopeLabel="local"
-	showScope={showLocalScope}
-	scopeTitle="Host-local power sensors (remote worker energy not aggregated)"
+	scopeLabel={scopeBadgeLabel}
+	showScope={showScopeBadge}
+	scopeTitle={fleetReportingNodes > 1
+		? `Aggregated across ${fleetReportingNodes} reporting nodes`
+		: 'Host-local power sensors (remote worker energy not aggregated)'}
 >
 	{#snippet headerActions()}
 		<div
@@ -119,6 +138,42 @@
 						</div>
 					{/if}
 
+					{#if hostWallNow !== null}
+						<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+							<div class="v font-mono text-base font-semibold text-accent tabular-nums">
+								{fmtFixed(hostWallNow, 0, ' W')}
+							</div>
+							<div class="l text-[11px] text-base-content/60">host wall (tared)</div>
+						</div>
+					{/if}
+
+					{#if fleetReportingNodes > 1 && fleet?.wall_w != null}
+						<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+							<div class="v font-mono text-base font-semibold text-info tabular-nums">
+								{fmtFixed(fleet.wall_w, 0, ' W')}
+							</div>
+							<div class="l text-[11px] text-base-content/60">fleet wall now</div>
+						</div>
+					{/if}
+
+					{#if fleetReportingNodes > 1 && fleet?.wall_kwh != null}
+						<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+							<div class="v font-mono text-base font-semibold text-info tabular-nums">
+								{fmtKwh(fleet.wall_kwh)}
+							</div>
+							<div class="l text-[11px] text-base-content/60">fleet wall kWh {rangeLabel}</div>
+						</div>
+					{/if}
+
+					{#if fleetReportingNodes > 1 && fleet?.wall_cost != null}
+						<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+							<div class="v font-mono text-base font-semibold text-info tabular-nums">
+								{Number(fleet.wall_cost).toFixed(2)} {currency}
+							</div>
+							<div class="l text-[11px] text-base-content/60">fleet wall cost {rangeLabel}</div>
+						</div>
+					{/if}
+
 					<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
 						<div class="v font-mono text-base font-semibold tabular-nums">
 							{fmtFixed(latest?.generation_w, 0, ' W')}
@@ -140,10 +195,10 @@
 						<div class="l text-[11px] text-base-content/60">kWh {rangeLabel}</div>
 					</div>
 
-					{#if summary?.wall_kwh !== null && summary?.wall_kwh !== undefined}
+					{#if effectiveWallKwh !== null}
 						<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
 							<div class="v font-mono text-base font-semibold text-accent tabular-nums">
-								{fmtKwh(summary.wall_kwh)}
+								{fmtKwh(effectiveWallKwh)}
 							</div>
 							<div class="l text-[11px] text-base-content/60">wall kWh {rangeLabel}</div>
 						</div>
@@ -216,9 +271,12 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each nodeEntries as ne (ne.name)}
+								{#each nodeEntries as ne (ne.node || ne.name)}
+									{@const nodeName = ne.node || ne.name || 'worker'}
+									{@const nodeUpsState = ne.ups_state ?? ne.ups?.reading?.state ?? null}
+									{@const nodeCost = ne.wall_cost ?? ne.summary?.cost ?? null}
 									<tr>
-										<td><NodeBadge node={ne.name} /></td>
+										<td><NodeBadge node={nodeName} /></td>
 										<td class="font-mono text-xs">{ne.role || 'worker'}</td>
 										<td class="text-right font-mono tabular-nums">
 											{fmtFixed(ne.latest?.gpu_w, 0, ' W')}
@@ -228,27 +286,34 @@
 										</td>
 										<td class="text-right font-mono tabular-nums">
 											{fmtFixed(
-												ne.latest?.wall_w ?? ne.ups?.reading?.wall_w,
+												ne.wall_w ?? ne.latest?.wall_w ?? ne.ups?.reading?.wall_w,
 												0,
 												' W'
 											)}
 										</td>
 										<td class="text-right font-mono tabular-nums">
-											{fmtKwh(ne.summary?.total_kwh)}
+											{fmtKwh(
+												ne.host_wall_kwh ??
+													ne.wall_kwh ??
+													ne.total_kwh ??
+													ne.summary?.total_kwh
+											)}
 										</td>
 										<td class="text-right font-mono tabular-nums">
-											{ne.summary?.cost != null
-												? `${Number(ne.summary.cost).toFixed(2)} ${ne.summary.currency || currency}`
+											{nodeCost != null
+												? `${Number(nodeCost).toFixed(2)} ${ne.summary?.currency || currency}`
 												: '-'}
 										</td>
 										<td>
-											{#if ne.ups?.reading?.state}
+											{#if nodeUpsState}
 												<span
-													class="badge badge-xs font-mono {ne.ups.reading.state === 'OB'
+													class="badge badge-xs font-mono {nodeUpsState === 'OB'
 														? 'border-error/45 bg-error/15 text-error'
 														: 'border-success/40 bg-success/15 text-success'}"
 												>
-													{ne.ups.reading.state}
+													{nodeUpsState}{ne.battery_pct != null
+														? ` ${Math.round(ne.battery_pct)}%`
+														: ''}
 												</span>
 											{:else if ne.error}
 												<span class="text-xs text-error">{ne.error}</span>

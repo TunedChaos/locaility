@@ -48,30 +48,71 @@
 	const nodeUrl = $derived(kind === 'host' ? host?.url || '' : worker?.url || '');
 
 	const nodeEnergySlice = $derived.by(() => {
-		const fromEnergyNodes = gatewayStore.energy?.nodes?.find((e) => e.name === name);
+		const fromEnergyNodes = gatewayStore.energy?.nodes?.find(
+			(e) => (e.node || e.name) === name
+		);
+		const en = kind === 'host' ? host?.energy : worker?.energy;
 		if (kind === 'host') {
 			const wallW =
+				en?.wall_w ??
 				host?.wall_w ??
+				fromEnergyNodes?.wall_w ??
 				fromEnergyNodes?.latest?.wall_w ??
 				gatewayStore.energy?.latest?.wall_w ??
 				gatewayStore.energy?.ups?.reading?.wall_w ??
 				null;
+			const totalW =
+				en?.total_w ??
+				fromEnergyNodes?.total_w ??
+				gatewayStore.energy?.latest?.total_w ??
+				null;
 			const upsState =
+				en?.ups_state ??
 				host?.ups?.state ??
 				host?.ups_state ??
+				fromEnergyNodes?.ups_state ??
 				fromEnergyNodes?.ups?.reading?.state ??
-				(gatewayStore.energy?.ups?.enabled ? (gatewayStore.energy?.ups?.reading?.state ?? null) : null);
-			return { wallW, upsState };
+				(gatewayStore.energy?.ups?.enabled
+					? (gatewayStore.energy?.ups?.reading?.state ?? null)
+					: null);
+			const batteryPct =
+				en?.battery_pct ??
+				host?.ups?.battery_pct ??
+				fromEnergyNodes?.battery_pct ??
+				(gatewayStore.energy?.ups?.enabled
+					? (gatewayStore.energy?.ups?.reading?.battery_pct ?? null)
+					: null);
+			const onBattery = Boolean(
+				en?.on_battery_active ||
+					host?.ups?.on_battery_active ||
+					gatewayStore.energy?.ups?.on_battery_active
+			);
+			return { wallW, totalW, upsState, batteryPct, onBattery };
 		}
 		return {
 			wallW:
+				en?.wall_w ??
 				worker?.wall_w ??
 				worker?.ups?.wall_w ??
+				fromEnergyNodes?.wall_w ??
 				fromEnergyNodes?.latest?.wall_w ??
 				fromEnergyNodes?.ups?.reading?.wall_w ??
 				null,
+			totalW: en?.total_w ?? fromEnergyNodes?.total_w ?? null,
 			upsState:
-				worker?.ups?.state ?? worker?.ups_state ?? fromEnergyNodes?.ups?.reading?.state ?? null
+				en?.ups_state ??
+				worker?.ups?.state ??
+				worker?.ups_state ??
+				fromEnergyNodes?.ups_state ??
+				fromEnergyNodes?.ups?.reading?.state ??
+				null,
+			batteryPct:
+				en?.battery_pct ??
+				worker?.ups?.battery_pct ??
+				fromEnergyNodes?.battery_pct ??
+				fromEnergyNodes?.ups?.reading?.battery_pct ??
+				null,
+			onBattery: Boolean(en?.on_battery_active || worker?.ups?.on_battery_active)
 		};
 	});
 
@@ -168,16 +209,23 @@
 		{/if}
 		{#if nodeEnergySlice.wallW != null}
 			<span class="pill badge badge-sm border-accent/35 bg-accent/10 font-mono text-[11px] text-accent tabular-nums">
-				{fmtFixed(nodeEnergySlice.wallW, 0, ' W')}
+				wall {fmtFixed(nodeEnergySlice.wallW, 0, ' W')}
+			</span>
+		{:else if nodeEnergySlice.totalW != null}
+			<span class="pill badge badge-sm border-base-300 bg-base-200 font-mono text-[11px] text-base-content/75 tabular-nums">
+				pwr {fmtFixed(nodeEnergySlice.totalW, 0, ' W')}
 			</span>
 		{/if}
 		{#if nodeEnergySlice.upsState}
 			<span
-				class="pill badge badge-sm font-mono text-[11px] {nodeEnergySlice.upsState === 'OB'
-					? 'border-error/45 bg-error/15 font-semibold text-error'
-					: 'border-success/40 bg-success/15 text-success'}"
+				class="pill badge badge-sm font-mono text-[11px] tabular-nums {nodeEnergySlice.upsState ===
+					'OB' || nodeEnergySlice.onBattery
+					? 'down border-error/45 bg-error/15 font-semibold text-error'
+					: 'ready border-success/40 bg-success/15 text-success'}"
 			>
-				UPS {nodeEnergySlice.upsState}
+				UPS {nodeEnergySlice.upsState}{nodeEnergySlice.batteryPct != null
+					? ` ${Math.round(nodeEnergySlice.batteryPct)}%`
+					: ''}
 			</span>
 		{/if}
 

@@ -9,21 +9,26 @@
 // with a hard cumulative USD budget circuit breaker and optional hybrid
 // local-iterate-then-cloud-escalation mode.
 
-import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scrubVerifierOutput, verifyTask } from './lib/bench-verify.mjs';
+import { verifyTask } from './lib/bench-verify.mjs';
 import {
   mapTaskKind,
-  resetMergedProfileCache,
   resolveModelProfile,
   resolveTaskParams,
   wouldExceedBudget,
 } from './lib/bench-profiles.mjs';
 import * as providersMod from './lib/bench-providers.mjs';
-import { placeLabels } from './lib/chart-svg.mjs';
+import {
+  probeIdleEnergyTare,
+  resolveTargetNodeForSlot,
+  startTaskEnergyWindow,
+  summarizeRunEnergy,
+  summarizeTier,
+} from './lib/bench-energy.mjs';
+import { runSelfTest } from './lib/bench-cloud-selftest.mjs';
 const { callProvider, computeCostUsd, releaseLocalTask, resolveRates } = providersMod;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -51,6 +56,7 @@ function parseArgs(argv) {
     escalateEffortExplicit: false,
     inRate: NaN,
     outRate: NaN,
+    costPerKwh: NaN,
     expectSlot: '',
     labelTag: '',
     outPath: '',
@@ -77,6 +83,7 @@ function parseArgs(argv) {
       case '--escalate-effort': cfg.escalateEffort = next(); cfg.escalateEffortExplicit = true; break;
       case '--in-rate': cfg.inRate = Number(next()); break;
       case '--out-rate': cfg.outRate = Number(next()); break;
+      case '--cost-per-kwh': cfg.costPerKwh = Number(next()); break;
       case '--expect-slot': cfg.expectSlot = next(); break;
       case '--label-tag': cfg.labelTag = next(); break;
       case '--out': cfg.outPath = next(); break;
@@ -136,6 +143,7 @@ function printUsage() {
     '  --escalate-provider <p>        Cloud provider for hybrid escalation\n' +
     '  --escalate-model <m>           Cloud model for hybrid escalation\n' +
     '  --expect-slot <slot>           Require local gateway X-LOCAILITY-Slot match\n' +
+    '  --cost-per-kwh <usd>           Utility electricity rate override for wall-power cost\n' +
     '  --label-tag <tag>              Optional chart/report label tag\n' +
     '  --out <path>                   Write JSON report to file\n'
   );
@@ -193,229 +201,6 @@ function median(values) {
 function round4(n) { return Math.round(n * 10000) / 10000; }
 function round1(n) { return Math.round(n * 10) / 10; }
 
-async function runSelfTest() {
-  // 1. Merged Layer 0 + Layer 1 profile resolution & specificity
-  const helium = resolveModelProfile('gemini-4-helium', 'balanced');
-  assert.ok(helium, 'Expected gemini-4-helium profile from Layer 1 bundle');
-  assert.equal(helium.reasoning_effort, 'low');
-  assert.equal(helium.max_tokens, 8192);
-  assert.equal(helium.pricing?.output_usd_per_1m, 7.5);
-
-  const nano = resolveModelProfile('gpt-5.4-nano', 'balanced');
-  const full54 = resolveModelProfile('gpt-5.4', 'balanced');
-  assert.equal(nano?.pricing?.output_usd_per_1m, 1.25, 'gpt-5.4-nano* must beat gpt-5.4*');
-  assert.equal(full54?.pricing?.output_usd_per_1m, 15.0);
-
-  // 2. Category -> profile task kind mapping & Haiku hard-task override
-  assert.equal(typeof globalThis.__benchHooks?.mapTaskKind, 'function', 'mapTaskKind missing');
-  const { mapTaskKind, resolveTaskParams, wouldExceedBudget } = globalThis.__benchHooks;
-  assert.equal(mapTaskKind('hard', 'coding', 'hard-code-glob'), 'hard');
-  assert.equal(mapTaskKind('routine', 'coding', 'code-semver'), 'code');
-  assert.equal(mapTaskKind('routine', 'debugging', 'debug-offbyone'), 'code');
-  assert.equal(mapTaskKind('routine', 'refactoring', 'refactor-dedup-linear'), 'code');
-  assert.equal(mapTaskKind('routine', 'review', 'review-sql-injection'), 'security_audit');
-  assert.equal(mapTaskKind('routine', 'docs', 'docs-changelog'), 'prose');
-
-  const haiku5 = resolveModelProfile('claude-haiku-5-5', 'balanced');
-  const haikuHard = resolveTaskParams(
-    { maxTokens: 4096, maxTokensExplicit: false, effort: 'none', effortExplicit: false },
-    haiku5,
-    { tier: 'hard', category: 'coding', id: 'hard-code-lru-ttl' },
-  );
-  assert.equal(haikuHard.maxTokens, 8192, 'Haiku 5.5 hard tasks must step up to 8192 max_tokens');
-
-  // 3. Verified pricing for all 33 target cloud variants (zero generic 3/15 unintended fallbacks)
-  const ALL_33 = [
-    ['openrouter', 'deepseek/deepseek-v4.1-flash-1214', 0.10],
-    ['openrouter', 'deepseek/deepseek-v4-flash', 0.18],
-    ['openrouter', 'deepseek/deepseek-v4.1-flash', 0.24],
-    ['openrouter', 'deepseek/deepseek-v4.1-flash-1017', 0.30],
-    ['openrouter', 'deepseek/deepseek-r1-0528', 2.15],
-    ['openrouter', 'deepseek/deepseek-v4-pro', 1.5217],
-    ['gemini', 'gemini-3.1-flash-lite', 1.50],
-    ['gemini', 'gemini-3.5-flash-lite', 2.50],
-    ['gemini', 'gemini-3.6-flash', 3.75],
-    ['gemini', 'gemini-3.7-flash', 3.75],
-    ['gemini', 'gemini-3.8-flash', 4.125],
-    ['gemini', 'gemini-4-helium', 7.50],
-    ['gemini', 'gemini-4-hydrogen', 7.50],
-    ['gemini', 'gemini-3.1-pro-preview', 12.00],
-    ['gemini', 'gemini-4-neon', 15.00],
-    ['gemini', 'gemini-4-carbon', 20.00],
-    ['gemini', 'gemini-4-argon', 20.00],
-    ['anthropic', 'claude-haiku-5-5', 0.50],
-    ['anthropic', 'claude-haiku-4-5-20251001', 5.00],
-    ['anthropic', 'claude-sonnet-5-5', 10.00],
-    ['anthropic', 'claude-sonnet-5-6', 10.00],
-    ['anthropic', 'claude-sonnet-4-6', 15.00],
-    ['anthropic', 'claude-opus-5-5', 20.00],
-    ['anthropic', 'claude-opus-5-6', 20.00],
-    ['anthropic', 'claude-opus-4-8', 25.00],
-    ['openai', 'gpt-5.4-nano', 1.25],
-    ['openai', 'gpt-5.6-luna', 1.20],
-    ['openai', 'gpt-5.4-mini', 4.50],
-    ['openai', 'gpt-5.3-codex', 14.00],
-    ['openai', 'gpt-5.6-terra', 12.00],
-    ['openai', 'gpt-5.4', 15.00],
-    ['openai', 'gpt-5.5', 30.00],
-    ['openai', 'gpt-5.6-sol', 33.00],
-  ];
-  for (const [prov, mod, expectedOut] of ALL_33) {
-    const prof = resolveModelProfile(mod, 'balanced');
-    const r = resolveRates(prov, mod, NaN, NaN, prof?.pricing, prof?.pattern);
-    assert.equal(r.out, expectedOut, `Rate mismatch for ${mod}: got ${r.out}, expected ${expectedOut}`);
-  }
-
-  // 4. OpenRouter 402 max_tokens step-down sequence
-  assert.equal(typeof providersMod.stepDownMaxTokens, 'function', 'stepDownMaxTokens missing');
-  assert.deepEqual(providersMod.stepDownMaxTokens(16384), [16384, 8192, 4096]);
-  assert.deepEqual(providersMod.stepDownMaxTokens(8192), [8192, 4096]);
-  assert.deepEqual(providersMod.stepDownMaxTokens(4096), [4096]);
-
-  // 5. Pre-call worst-case $10.00 budget reservation guard
-  assert.equal(
-    wouldExceedBudget(9.85, 10.0, 1800, 12288, { in: 5.5, out: 33.0 }).halt,
-    true,
-    'Must halt when worst-case call output could breach $10.00',
-  );
-  assert.equal(
-    wouldExceedBudget(9.50, 10.0, 1800, 12288, { in: 5.5, out: 33.0 }).halt,
-    false,
-    'Must permit call when worst-case call output fits within $10.00',
-  );
-
-  // 6. 2D scatter label relaxation on dense 100%-band cluster
-  const bounds = { minX: 320, maxX: 1310, minY: 136, maxY: 880 };
-  const dense = Array.from({ length: 14 }, (_, idx) => ({
-    x: 420 + idx * 44,
-    y: 182 + (idx % 2) * 18,
-    text: `model-variant-${idx + 1} (20/20)`,
-    dx: 10,
-    dy: -8,
-  }));
-  const placed = placeLabels(dense, bounds, dense.map((d) => ({ x: d.x, y: d.y, r: 9 })));
-  for (let i = 0; i < placed.length; i++) {
-    for (let j = i + 1; j < placed.length; j++) {
-      const a = placed[i], b = placed[j];
-      const ox = Math.min(a.lx + a.w, b.lx + b.w) - Math.max(a.lx, b.lx);
-      const oy = Math.min(a.ly + a.h, b.ly + b.h) - Math.max(a.ly, b.ly);
-      assert.ok(ox <= 1 || oy <= 1, `Labels ${i} and ${j} overlap (ox=${ox}, oy=${oy})`);
-    }
-  }
-
-  // 7. OpenAI /v1/responses candidate & SSE event parser for Responses-only models (gpt-5.3-codex)
-  assert.equal(typeof providersMod.buildOpenAiResponsesCandidates, 'function', 'buildOpenAiResponsesCandidates missing');
-  const rc = providersMod.buildOpenAiResponsesCandidates('gpt-5.3-codex', [{ role: 'user', content: 'hi' }], 8192, 'medium');
-  assert.equal(rc[0].body.max_output_tokens, 8192);
-  assert.equal(rc[0].body.reasoning?.effort, 'medium');
-  assert.equal(rc[0].body.stream, true);
-
-  // 8. Error-path regression: non-200 on Gemini/Anthropic must surface HTTP status, not ReferenceError
-  const origFetch = globalThis.fetch;
-  const origGemKey = process.env.GEMINI_API_KEY;
-  try {
-    process.env.GEMINI_API_KEY = 'test-dummy';
-    globalThis.fetch = async () => ({ ok: false, status: 404, text: async () => 'model not found' });
-    await assert.rejects(
-      () => callProvider({ provider: 'gemini', model: 'gemini-nonexistent', messages: [{ role: 'user', content: 'x' }], maxTokens: 64, effort: 'low' }),
-      /HTTP 404: model not found/,
-    );
-  } finally {
-    globalThis.fetch = origFetch;
-    if (origGemKey === undefined) delete process.env.GEMINI_API_KEY;
-    else process.env.GEMINI_API_KEY = origGemKey;
-  }
-
-  // 9. Standalone Layer-0-only fallback (clean clone without Layer 1 dist/ or synced cache)
-  const origBundle = process.env.LOCAILITY_PROFILES_BUNDLE;
-  const origXdg = process.env.XDG_STATE_HOME;
-  try {
-    process.env.LOCAILITY_PROFILES_BUNDLE = '/nonexistent-bundle.json';
-    process.env.XDG_STATE_HOME = '/nonexistent-state';
-    resetMergedProfileCache();
-    const l0Helium = resolveModelProfile('gemini-4-helium', 'balanced');
-    assert.ok(l0Helium, 'Layer 0 rules/model_profiles.json must resolve gemini-4-helium standalone');
-    for (const [prov, mod, expectedOut] of ALL_33) {
-      const prof = resolveModelProfile(mod, 'balanced');
-      const r = resolveRates(prov, mod, NaN, NaN, prof?.pricing, prof?.pattern);
-      assert.equal(r.out, expectedOut, `Layer-0 standalone rate mismatch for ${mod}: got ${r.out}, expected ${expectedOut}`);
-    }
-    const l0Haiku5 = resolveModelProfile('claude-haiku-5-5', 'balanced');
-    assert.equal(
-      resolveTaskParams({ maxTokens: 4096, maxTokensExplicit: false, effort: 'none', effortExplicit: false }, l0Haiku5, { tier: 'hard', category: 'coding', id: 'hard-code-lru-ttl' }).maxTokens,
-      8192,
-      'Layer-0 standalone Haiku 5.5 hard tasks must step up to 8192',
-    );
-  } finally {
-    if (origBundle === undefined) delete process.env.LOCAILITY_PROFILES_BUNDLE;
-    else process.env.LOCAILITY_PROFILES_BUNDLE = origBundle;
-    if (origXdg === undefined) delete process.env.XDG_STATE_HOME;
-    else process.env.XDG_STATE_HOME = origXdg;
-    resetMergedProfileCache();
-  }
-
-  // 10. Report Section 4 Hard Matrix TRUNC/FAIL parity against cloud-comparison-v0.11.json
-  const mdPath = path.join(ROOT, 'docs/benchmarks/cloud-comparison-v0.11.md');
-  if (fs.existsSync(mdPath)) {
-    const md = fs.readFileSync(mdPath, 'utf8');
-    assert.ok(md.includes('| `gemini-4-carbon` | FAIL | FAIL |'), 'gemini-4-carbon glob must be FAIL, not TRUNC');
-    assert.ok(md.includes('| `gemini-3.5-flash-lite` | FAIL | FAIL |'), 'gemini-3.5-flash-lite glob must be FAIL, not TRUNC');
-    assert.ok(md.includes('| `claude-haiku-4-5-20251001` | FAIL | FAIL |'), 'claude-haiku-4-5-20251001 glob must be FAIL, not TRUNC');
-    assert.ok(md.includes('| `qwen3-0.6b` (local `slot1`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL |'), 'qwen3-0.6b sec-review must be TRUNC');
-    assert.ok(md.includes('| `qwen3-0.6b` (LAN `worker-gpu`) | TRUNC | TRUNC | TRUNC | TRUNC | TRUNC | FAIL | FAIL | FAIL |'), 'qwen3-0.6b LAN worker Hard row parity');
-  }
-
-  // 11. Local X-LOCAILITY-Slot capture, --expect-slot enforcement, and --label-tag parsing
-  const origFetchSlot = globalThis.fetch;
-  try {
-    const encoder = new TextEncoder();
-    const ssePayload = [
-      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n',
-      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2}}\n\n',
-      'data: [DONE]\n\n',
-    ].join('');
-    globalThis.fetch = async () => ({
-      ok: true,
-      status: 200,
-      headers: new Headers({ 'X-LOCAILITY-Slot': 'worker-gpu', 'X-LOCAILITY-Queue-Ms': '4' }),
-      body: new ReadableStream({
-        start(ctrl) {
-          ctrl.enqueue(encoder.encode(ssePayload));
-          ctrl.close();
-        },
-      }),
-    });
-    const localRes = await callProvider({
-      provider: 'local',
-      gatewayUrl: 'http://127.0.0.1:18765',
-      model: 'qwen3-0.6b',
-      messages: [{ role: 'user', content: 'hi' }],
-      maxTokens: 16,
-      effort: 'none',
-      taskId: 'slot-check',
-    });
-    assert.equal(localRes.served_slot, 'worker-gpu', 'callProvider(local) must capture X-LOCAILITY-Slot');
-    assert.equal(localRes.queue_ms, 4, 'callProvider(local) must capture X-LOCAILITY-Queue-Ms');
-  } finally {
-    globalThis.fetch = origFetchSlot;
-  }
-  assert.equal(typeof globalThis.__benchHooks?.parseArgs, 'function', 'parseArgs hook missing');
-  const parsedWorker = globalThis.__benchHooks.parseArgs([
-    '--arm', 'local', '--model', 'qwen3-0.6b', '--expect-slot', 'worker-gpu', '--label-tag', 'LAN worker',
-  ]);
-  assert.equal(parsedWorker.expectSlot, 'worker-gpu');
-  assert.equal(parsedWorker.labelTag, 'LAN worker');
-  assert.equal(typeof globalThis.__benchHooks?.assertExpectedSlot, 'function', 'assertExpectedSlot hook missing');
-  globalThis.__benchHooks.assertExpectedSlot('worker-gpu', 'worker-gpu');
-  globalThis.__benchHooks.assertExpectedSlot('', 'slot1');
-  assert.throws(
-    () => globalThis.__benchHooks.assertExpectedSlot('worker-gpu', 'slot1'),
-    (err) => err.fatal === true && /expected served slot 'worker-gpu', got 'slot1'/.test(err.message),
-  );
-  assert.equal(scrubVerifierOutput('/' + 'home/alice/.rustup/lib.rs /tmp/locaility-bench-cloud-q194yJ/s.rs'), '<home>/.rustup/lib.rs <bench-tmp>/s.rs');
-  process.stdout.write('bench-cloud --self-test: ALL 11 TEST GROUPS PASSED\n');
-}
-
 async function main() {
   if (process.argv.includes('--self-test')) {
     await runSelfTest();
@@ -436,6 +221,16 @@ async function main() {
   let budgetHalted = false;
   let effectiveEffort = cfg.effort;
   const servedSlotsSet = new Set();
+  const taskEnergies = [];
+  const energyNode = cfg.provider === 'local'
+    ? await resolveTargetNodeForSlot(cfg.gatewayUrl, cfg.expectSlot, cfg.model)
+    : 'local';
+  const idleEnergy = cfg.provider === 'local'
+    ? await probeIdleEnergyTare(cfg.gatewayUrl, energyNode, 4, 950)
+    : { available: false, tare: { wall_w: null }, costPerKwh: null };
+  const effCostPerKwh = Number.isFinite(cfg.costPerKwh) && cfg.costPerKwh >= 0
+    ? cfg.costPerKwh
+    : idleEnergy.costPerKwh;
   const runStart = performance.now();
 
   try {
@@ -461,6 +256,9 @@ async function main() {
       }
 
       const taskStart = performance.now();
+      const energyWin = await startTaskEnergyWindow(
+        cfg.gatewayUrl, energyNode, idleEnergy.tare, effCostPerKwh, 1000, idleEnergy.available,
+      );
       let messages = [{ role: 'user', content: task.prompt }];
       let passed = false;
       let passedFirstPass = false;
@@ -570,6 +368,8 @@ async function main() {
       if (cfg.provider === 'local') {
         await releaseLocalTask(cfg.gatewayUrl, task.id);
       }
+      const taskEnergy = await energyWin.finish(fpOut + retryOut);
+      if (taskEnergy) taskEnergies.push(taskEnergy);
 
       if (cfg.arm === 'hybrid' && !passed && cfg.escalateProvider && cfg.escalateModel) {
         const escPrompt =
@@ -671,6 +471,12 @@ async function main() {
         thinking_estimated: thinkingEstimated,
         cost_usd: round4(taskCostUsd),
         ...(firstSlot ? { served_slot: firstSlot } : {}),
+        ...(taskEnergy ? {
+          mean_wall_w: taskEnergy.mean_wall_w,
+          active_wall_w: taskEnergy.active_wall_w,
+          wall_joules: taskEnergy.wall_joules,
+          ...(taskEnergy.electricity_cost_usd != null ? { electricity_cost_usd: taskEnergy.electricity_cost_usd } : {}),
+        } : {}),
         error: lastErr,
       });
     }
@@ -679,19 +485,9 @@ async function main() {
   }
 
   const totalWallMs = Math.round(performance.now() - runStart);
-  const summarizeTier = (tierName) => {
-    const subset = tierName ? results.filter((r) => r.tier === tierName) : results;
-    return {
-      total: subset.length,
-      passed: subset.filter((r) => r.passed).length,
-      first_pass_passed: subset.filter((r) => r.passed_first_pass).length,
-      escalated: subset.filter((r) => r.escalated).length,
-      wall_ms: subset.reduce((s, r) => s + r.wall_ms, 0),
-      cost_usd: round4(subset.reduce((s, r) => s + r.cost_usd, 0)),
-    };
-  };
-
   const sum = (fn) => results.reduce((acc, r) => acc + fn(r), 0);
+  const localTokensOut = sum((r) => r.local_fp_out + r.local_retry_out);
+  const runEnergySummary = summarizeRunEnergy(taskEnergies, idleEnergy.tare, localTokensOut, effCostPerKwh);
   const report = {
     arm: cfg.arm,
     provider: cfg.provider,
@@ -711,9 +507,9 @@ async function main() {
     measured_at: new Date().toISOString(),
     budget_halted: budgetHalted,
     summary: {
-      combined: summarizeTier(null),
-      routine: summarizeTier('routine'),
-      hard: summarizeTier('hard'),
+      combined: summarizeTier(results, null),
+      routine: summarizeTier(results, 'routine'),
+      hard: summarizeTier(results, 'hard'),
       total_rounds: sum((r) => r.rounds),
       retry_rounds: sum((r) => Math.max(0, r.rounds - 1)),
       median_ttft_ms: median(results.map((r) => r.ttft_ms)),
@@ -729,6 +525,7 @@ async function main() {
       thinking_estimated: results.some((r) => r.thinking_estimated),
       total_cost_usd: round4(runCostUsd),
       avg_wall_s: results.length ? round1(totalWallMs / results.length / 1000) : 0,
+      ...runEnergySummary,
     },
     tasks: results,
   };

@@ -48,6 +48,7 @@ export interface EnergySummary {
 	cpu_kwh?: number | null;
 	total_kwh?: number | null;
 	wall_kwh?: number | null;
+	host_wall_kwh?: number | null;
 	generation_kwh?: number | null;
 	net_kwh?: number | null;
 	cost?: number | null;
@@ -96,10 +97,20 @@ export interface EnergyHint {
 }
 
 export interface NodeEnergyEntry {
-	name: string;
+	name?: string;
+	node?: string;
 	role?: 'host' | 'worker' | string;
 	state?: string;
 	reachable?: boolean;
+	wall_w?: number | null;
+	host_wall_w?: number | null;
+	total_w?: number | null;
+	ups_state?: string | null;
+	battery_pct?: number | null;
+	wall_kwh?: number | null;
+	host_wall_kwh?: number | null;
+	total_kwh?: number | null;
+	wall_cost?: number | null;
 	latest?: EnergySample | null;
 	summary?: EnergySummary | null;
 	ups?: UpsPayload | null;
@@ -107,12 +118,14 @@ export interface NodeEnergyEntry {
 }
 
 export interface FleetEnergySummary {
+	reporting_nodes?: number;
 	total_w?: number | null;
 	gpu_w?: number | null;
 	cpu_w?: number | null;
 	wall_w?: number | null;
 	total_kwh?: number | null;
 	wall_kwh?: number | null;
+	host_wall_kwh?: number | null;
 	cost?: number | null;
 	wall_cost?: number | null;
 	currency?: string;
