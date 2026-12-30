@@ -201,9 +201,15 @@ pub async fn models(State(state): State<AppState>) -> Response {
 
 pub async fn slots(State(state): State<AppState>, headers: HeaderMap) -> Response {
     require_admin!(state, headers);
+    let details = {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        crate::model_display::model_display_map(&cfg)
+    };
+    let mut slots = state.scheduler.snapshot_slots();
+    crate::model_display::attach_model_details(&mut slots, &details);
     json_response(
         StatusCode::OK,
-        &json!({"slots": state.scheduler.snapshot_slots()}),
+        &json!({"slots": slots, "model_details": details}),
     )
 }
 
@@ -286,14 +292,21 @@ pub async fn live(
         );
     }
     let (upcoming, interrupted) = state.queue_store.snapshot_json();
+    let details = {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        crate::model_display::model_display_map(&cfg)
+    };
+    let mut live_slots = state.live.snapshot();
+    crate::model_display::attach_model_details(&mut live_slots, &details);
     json_response(
         StatusCode::OK,
         &json!({
             "enabled": enabled,
             "max_lines": state.live.max_lines(),
-            "slots": state.live.snapshot(),
+            "slots": live_slots,
             "upcoming": upcoming,
             "interrupted": interrupted,
+            "model_details": details,
         }),
     )
 }
@@ -310,9 +323,14 @@ pub async fn queue(State(state): State<AppState>, headers: HeaderMap) -> Respons
         state.task_holds.list_holds().await.unwrap_or_default(),
     );
     let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
+    let details = {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        crate::model_display::model_display_map(&cfg)
+    };
     if let Some(obj) = body.as_object_mut() {
         obj.insert("holds".to_string(), json!(holds));
         obj.insert("task_queue".to_string(), json!(task_queue));
+        obj.insert("model_details".to_string(), json!(details));
     }
     json_response(StatusCode::OK, &body)
 }

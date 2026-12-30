@@ -37,6 +37,8 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
                                                 scope and preference prompts for settings never answered
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
                                                 hardware challenger benchmark for one role
+  locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr]
+                                                scrub and submit a community benchmark run
   locaility profile list|show|set|unset|calibrate|sync|contribute
                                                 inspect, override, calibrate, sync, and contribute model profiles
   locaility review-packet [--base REF] [--out PATH] [--risk]

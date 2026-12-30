@@ -74,6 +74,7 @@ mod kit;
 mod lb;
 mod live;
 mod mcp;
+mod model_display;
 mod monitor;
 mod node;
 mod node_auth;
@@ -202,6 +203,7 @@ fn default_state_dir() -> PathBuf {
 
 pub fn router(state: state::AppState) -> Router {
     Router::new()
+        .route("/", get(dashboard::redirect_root))
         .route("/health", get(admin::health))
         .route("/dashboard", get(dashboard::handle))
         .route("/dashboard/ws", get(dashboard_ws::handle))

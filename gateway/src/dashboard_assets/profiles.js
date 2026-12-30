@@ -59,7 +59,7 @@ function renderProfiles(data) {
         : "";
       const note = warn + (r.notes || "");
       html +=
-        "<tr><td>" + esc(r.name || "-") + "</td>" +
+        "<tr><td>" + formatModelCell(r.name, r.model_detail) + "</td>" +
         "<td>" + profilePolicyPill(r.policy) + "</td>" +
         '<td class="num">' + esc(mt) + "</td>" +
         '<td class="num">' + esc(tp) + "</td>" +
