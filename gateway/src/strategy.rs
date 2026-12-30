@@ -493,8 +493,22 @@ pub(crate) fn resolve_auto_model_for_request(
 
         let effective_task = explicit_task.or_else(|| Some(analysis.inferred_task.clone()));
         let effective_tier = explicit_tier.or(Some(analysis.inferred_tier));
+        let min_tier = effective_tier.unwrap_or(Tier::Medium);
         let min_context =
             (analysis.input_tokens > OVERHEAD_TOKENS).then_some(analysis.min_context_tokens);
+        let (target_node, mut target_slot, strict_pin) = crate::lb::extract_target_pin(headers);
+        if target_node.is_none() && target_slot.is_none() {
+            if let Some(ref tr) = task_req {
+                target_slot = state
+                    .scheduler
+                    .held_slot_for_task(&tr.id)
+                    .or_else(|| state.task_holds.slot_for_task_sync(&tr.id));
+            }
+        }
+        let allow_downgrade = headers
+            .get("X-LOCAILITY-Allow-Tier-Downgrade")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
 
         let pick = {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
@@ -508,7 +522,50 @@ pub(crate) fn resolve_auto_model_for_request(
                 min_context,
                 history,
             };
-            selector::select_model(&cfg, &slots, &|_| true, &req)
+            if target_node.is_some() || target_slot.is_some() {
+                let scoped: Vec<SlotSnapshot> = slots
+                    .iter()
+                    .filter(|s| {
+                        s.node_healthy
+                            && target_slot.as_deref().is_none_or(|ts| s.name == ts)
+                            && target_node.as_deref().is_none_or(|tn| s.norm_node() == tn)
+                    })
+                    .cloned()
+                    .collect();
+                if !scoped.is_empty() {
+                    if let Ok(scoped_pick) = selector::select_model(&cfg, &scoped, &|_| true, &req)
+                    {
+                        if allow_downgrade || scoped_pick.tier >= min_tier {
+                            Ok(scoped_pick)
+                        } else if strict_pin {
+                            return Err(GatewayError::node_unavailable(format!(
+                                "strict target cannot satisfy '{}' tier floor",
+                                min_tier.as_str()
+                            )));
+                        } else {
+                            selector::select_model(&cfg, &slots, &|_| true, &req)
+                        }
+                    } else if strict_pin {
+                        return Err(GatewayError::node_unavailable(
+                            "strict target node/slot cannot fit any configured model".to_string(),
+                        ));
+                    } else {
+                        selector::select_model(&cfg, &slots, &|_| true, &req)
+                    }
+                } else if strict_pin {
+                    let label = target_slot
+                        .as_deref()
+                        .or(target_node.as_deref())
+                        .unwrap_or("target");
+                    return Err(GatewayError::node_unavailable(format!(
+                        "strict target '{label}' is unavailable or unhealthy"
+                    )));
+                } else {
+                    selector::select_model(&cfg, &slots, &|_| true, &req)
+                }
+            } else {
+                selector::select_model(&cfg, &slots, &|_| true, &req)
+            }
         };
         match pick {
             Ok(picked) => {

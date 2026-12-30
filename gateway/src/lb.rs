@@ -22,7 +22,7 @@ mod score;
 
 #[cfg(test)]
 use hint::SESSION_MIN_PREFIX_TOKENS;
-pub use hint::{extract_routing_hint, RoutingHint};
+pub use hint::{extract_routing_hint, extract_target_pin, RoutingHint};
 pub(crate) use hint::{record_usage_feedback, seed_from_usage_db, stamp_lb_headers};
 pub use score::{
     adaptive_score_ms, apply_completion, est_request_ms, est_wait_ms, ewma_update,

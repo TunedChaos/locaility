@@ -115,7 +115,7 @@ Twenty-two tools are exposed, in advertising order (mutating admin tools default
 | Tool | Purpose |
 | --- | --- |
 | `locaility_run` | Run a command with heavy-job handling (unload, nice, log, error slice). |
-| `locaility_ask` | Text pass through a local model. |
+| `locaility_ask` | Text pass or concurrent multi-node `subtasks` DAG/batch through local models. |
 | `locaility_status` | Gateway and slot status. |
 | `locaility_list` | Configured models, load state, tiers, pick hints. |
 | `locaility_pick` | Best model or multi-step strategy for a task description. |

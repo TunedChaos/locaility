@@ -178,15 +178,52 @@ pub enum CancelResult {
     NotFound,
 }
 
-/// A slot is usable by `task` when it is unclaimed or already claimed by
-/// that same task. Slots held by another task stay off limits for placement
-/// and dispatch even when unloaded.
+/// True when `held` and `task` are identical or are sibling `<batch_id>:<subtask_id>`
+/// tasks from the same placement plan or batch.
+pub(crate) fn same_or_sibling_task(held: &str, task: &str) -> bool {
+    if held == task {
+        return true;
+    }
+    match (held.split_once(':'), task.split_once(':')) {
+        (Some((hb, hs)), Some((tb, ts))) if !hb.is_empty() && !hs.is_empty() && !ts.is_empty() => {
+            hb == tb
+        }
+        _ => false,
+    }
+}
+
+/// A slot is usable by `task` when it is unclaimed, claimed by that same task,
+/// or claimed by a sibling subtask in the same `<batch_id>:*` batch.
+/// Slots held by an unrelated task stay off limits for placement and dispatch.
 pub(super) fn usable_for(slot: &Slot, task: Option<&str>) -> bool {
     match (&slot.held_by, task) {
-        (Some(held), Some(task)) => held == task,
+        (Some(held), Some(task)) => same_or_sibling_task(held, task),
         (Some(_), None) => false,
         (None, _) => true,
     }
+}
+
+/// True when `slot` satisfies any explicit `target_slot` / `target_node` in `hint`.
+pub(crate) fn slot_matches_target(slot: &Slot, hint: Option<&crate::lb::RoutingHint>) -> bool {
+    let Some(h) = hint else {
+        return true;
+    };
+    if let Some(ref ts) = h.target_slot {
+        if &slot.name != ts {
+            return false;
+        }
+    }
+    if let Some(ref tn) = h.target_node {
+        let eff_node = if slot.node.is_empty() {
+            "local"
+        } else {
+            slot.node.as_str()
+        };
+        if eff_node != tn {
+            return false;
+        }
+    }
+    true
 }
 
 /// A slot may receive a request when its node is not marked down (issue #2)
@@ -244,6 +281,7 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Dispatch {
     pub slot_name: String,
+    pub node_name: String,
     pub base_url: String,
     pub queue_ms: i64,
     pub api_model: Option<String>,

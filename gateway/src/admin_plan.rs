@@ -70,20 +70,18 @@ fn build_node_profiles(
         }
     }
 
-    let local_inventory: Vec<ModelInventoryEntry> = if cfg.runtime == "static" {
-        Vec::new()
-    } else {
-        cfg.models
-            .iter()
-            .map(|(name, spec)| ModelInventoryEntry {
-                name: name.clone(),
-                installed: crate::runtime::is_downloaded(spec),
-                size_gib: spec.size_gib.unwrap_or(spec.memory_gib),
-                memory_gib: spec.memory_gib,
-                checksum_sha256: None,
-            })
-            .collect()
-    };
+    let local_inventory: Vec<ModelInventoryEntry> = cfg
+        .models
+        .iter()
+        .map(|(name, spec)| ModelInventoryEntry {
+            name: name.clone(),
+            installed: (cfg.runtime == "static" && spec.source.is_none())
+                || crate::runtime::is_downloaded(spec),
+            size_gib: spec.size_gib.unwrap_or(spec.memory_gib),
+            memory_gib: spec.memory_gib,
+            checksum_sha256: None,
+        })
+        .collect();
 
     let mut profiles = Vec::new();
     for name in names {
@@ -131,7 +129,25 @@ fn build_node_profiles(
         let installed_models = if name == "local" {
             local_inventory.clone()
         } else {
-            Vec::new()
+            // Include models already loaded on healthy slots of this remote worker
+            // so warm remote models are recognized as locally present without a probe round-trip.
+            slots
+                .iter()
+                .filter(|s| s.norm_node() == name)
+                .filter_map(|s| s.model.as_ref())
+                .map(|m| {
+                    let spec = cfg.models.get(m);
+                    let mem = spec.map(|sp| sp.memory_gib).unwrap_or(4.0);
+                    let size = spec.and_then(|sp| sp.size_gib).unwrap_or(mem);
+                    ModelInventoryEntry {
+                        name: m.clone(),
+                        installed: true,
+                        size_gib: size,
+                        memory_gib: mem,
+                        checksum_sha256: None,
+                    }
+                })
+                .collect()
         };
         profiles.push(NodeProfile {
             name: name.clone(),
@@ -261,7 +277,7 @@ pub(crate) async fn admin_plan(
         _ => build_node_profiles(&state, &cfg, &slots, &throughput),
     };
 
-    let plan = match compute_placement(&cfg, &slots, &profiles, &req) {
+    let mut plan = match compute_placement(&cfg, &slots, &profiles, &req) {
         Ok(p) => p,
         Err(msg) => {
             return json_response(
@@ -276,6 +292,9 @@ pub(crate) async fn admin_plan(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(clock::new_request_task_id);
+    for a in &mut plan.assignments {
+        a.task_id = Some(format!("{task_id}:{}", a.subtask_id));
+    }
 
     let mut applied_slots: Vec<Value> = Vec::new();
     let mut skipped_slots: Vec<Value> = Vec::new();
@@ -283,6 +302,35 @@ pub(crate) async fn admin_plan(
     if req.apply {
         let mut touched: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for a in &plan.assignments {
+            let sub_tid = a
+                .task_id
+                .clone()
+                .unwrap_or_else(|| format!("{task_id}:{}", a.subtask_id));
+            if matches!(a.action, PlacementAction::ReuseWarm) && touched.insert(a.slot.clone()) {
+                let live_snaps = state.scheduler.slot_snapshots();
+                if let Some(cur) = live_snaps
+                    .iter()
+                    .find(|s| s.name == a.slot && s.in_flight == 0)
+                {
+                    state.scheduler.set_slot_held(&a.slot, &sub_tid);
+                    let hold_req = crate::task_holds::TaskRequest {
+                        id: sub_tid.clone(),
+                        pid: None,
+                        steps_declared: Some(1),
+                        step: Some(0),
+                    };
+                    let _ = state
+                        .task_holds
+                        .bind(
+                            &sub_tid,
+                            &a.slot,
+                            cur.model.as_deref().unwrap_or(&a.model),
+                            &hold_req,
+                        )
+                        .await;
+                }
+                continue;
+            }
             if !matches!(
                 a.action,
                 PlacementAction::LoadEmpty | PlacementAction::ReassignIdle
@@ -321,11 +369,23 @@ pub(crate) async fn admin_plan(
                         &a.model,
                         req.ttl_s,
                     );
+                    state.scheduler.set_slot_held(&a.slot, &sub_tid);
+                    let hold_req = crate::task_holds::TaskRequest {
+                        id: sub_tid.clone(),
+                        pid: None,
+                        steps_declared: Some(1),
+                        step: Some(0),
+                    };
+                    let _ = state
+                        .task_holds
+                        .bind(&sub_tid, &a.slot, &a.model, &hold_req)
+                        .await;
                     applied_slots.push(json!({
                         "slot": a.slot,
                         "node": a.node,
                         "device": a.device,
                         "model": a.model,
+                        "task_id": sub_tid,
                         "previous_model": prev_model,
                         "expires_at_ms": lease.expires_at_ms,
                     }));
@@ -374,6 +434,8 @@ pub(crate) async fn admin_plan_release(
     if !admin::authorized(&state, &headers) {
         return unauthorized_response();
     }
+    let _ = state.task_holds.release_prefix(&task_id).await;
+    let holds_cleared = state.scheduler.release_task_hold_prefix(&task_id).len();
     let leases = state.placement_leases.release(&task_id);
     let mut results = Vec::new();
     for lease in &leases {
@@ -384,6 +446,7 @@ pub(crate) async fn admin_plan_release(
         EventFields::new().task(Some(task_id.as_str())),
         json!({
             "released_count": leases.len(),
+            "holds_cleared": holds_cleared,
             "results": results,
         }),
     );
@@ -393,6 +456,7 @@ pub(crate) async fn admin_plan_release(
             "ok": true,
             "task_id": task_id,
             "released_count": leases.len(),
+            "holds_cleared": holds_cleared,
             "results": results,
         }),
     )

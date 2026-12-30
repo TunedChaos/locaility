@@ -96,6 +96,35 @@ fn task_header_trimmed_and_capped() {
 }
 
 #[test]
+fn target_pin_headers_extracted_even_when_affinity_disabled() {
+    let mut headers = HeaderMap::new();
+    headers.insert("X-LOCAILITY-Node", "  worker-a  ".parse().unwrap());
+    headers.insert("X-LOCAILITY-Slot", "  slot-w1 ".parse().unwrap());
+    headers.insert("X-LOCAILITY-Pin-Mode", "STRICT".parse().unwrap());
+    let cfg = crate::lb::LoadBalancingConfig {
+        prefix_affinity: false,
+        ..Default::default()
+    };
+    let hint = crate::lb::extract_routing_hint(&headers, &serde_json::json!({}), &cfg);
+    assert_eq!(hint.target_node.as_deref(), Some("worker-a"));
+    assert_eq!(hint.target_slot.as_deref(), Some("slot-w1"));
+    assert!(hint.strict_pin);
+    let cleared = hint.without_target();
+    assert!(!cleared.has_target());
+    assert!(!cleared.strict_pin);
+}
+
+#[test]
+fn sibling_batch_task_holds_match_same_batch_and_reject_others() {
+    use crate::scheduler::same_or_sibling_task;
+    assert!(same_or_sibling_task("batch-99:sub-1", "batch-99:sub-2"));
+    assert!(same_or_sibling_task("batch-99:sub-1", "batch-99:sub-1"));
+    assert!(!same_or_sibling_task("batch-99:sub-1", "batch-100:sub-1"));
+    assert!(!same_or_sibling_task("batch-99:sub-1", "plain-task"));
+    assert!(!same_or_sibling_task(":sub-1", ":sub-2"));
+}
+
+#[test]
 fn absorbs_buffered_usage() {
     let mut rec = UsageRecord::default();
     absorb_usage(

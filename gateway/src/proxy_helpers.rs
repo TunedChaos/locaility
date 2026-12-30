@@ -345,7 +345,7 @@ pub(crate) fn resolve_model_and_rewrite(
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    if let Some(target) = crate::pools::resolve_if_pool(state, &requested)? {
+    if let Some(target) = crate::pools::resolve_if_pool(state, &requested, headers)? {
         if let Some(obj) = body_json.as_object_mut() {
             obj.insert("model".to_string(), Value::String(target.model.clone()));
         }
@@ -361,10 +361,7 @@ pub(crate) fn resolve_model_and_rewrite(
     })
 }
 
-/// Apply the configured secret guard to a parsed request body. Ok(count) is
-/// the number of tokens redacted (0 for "off" or a clean body); Err carries
-/// the 400 response for "block"-mode detections. The error names the detected
-/// kinds only, never the secret bytes (Phase D).
+/// Apply the configured secret guard to a parsed request body.
 pub(crate) fn apply_secret_guard(
     state: &AppState,
     body_json: &mut Value,
@@ -617,9 +614,9 @@ pub(crate) fn rewrite_api_model(
     Some(Bytes::from(serde_json::to_vec(body).unwrap_or_default()))
 }
 
-/// Response headers for a proxied reply: the backend's headers minus the
-/// hop-by-hop ones, plus the X-LOCAILITY-Model, X-LOCAILITY-Slot, and
-/// X-LOCAILITY-Queue-Ms diagnostics (spec 3.1).
+/// Response headers for a proxied reply (spec 3.1): upstream headers minus
+/// hop-by-hop ones, plus X-LOCAILITY-Model, X-LOCAILITY-Slot, X-LOCAILITY-Node,
+/// and X-LOCAILITY-Queue-Ms.
 pub(crate) fn build_locaility_headers(
     backend_headers: Option<&HeaderMap>,
     model: &str,
@@ -628,11 +625,10 @@ pub(crate) fn build_locaility_headers(
     let mut resp_headers = HeaderMap::new();
     if let Some(backend_headers) = backend_headers {
         for (name, value) in backend_headers {
-            if HOP_BY_HOP.contains(&name.as_str()) {
-                continue;
-            }
-            if let Ok(v) = HeaderValue::from_bytes(value.as_bytes()) {
-                resp_headers.append(name.clone(), v);
+            if !HOP_BY_HOP.contains(&name.as_str()) {
+                if let Ok(v) = HeaderValue::from_bytes(value.as_bytes()) {
+                    resp_headers.append(name.clone(), v);
+                }
             }
         }
     }
@@ -643,6 +639,10 @@ pub(crate) fn build_locaility_headers(
     let _ = resp_headers.insert(
         "X-LOCAILITY-Slot",
         HeaderValue::from_str(&dispatch.slot_name).unwrap_or(HeaderValue::from_static("")),
+    );
+    let _ = resp_headers.insert(
+        "X-LOCAILITY-Node",
+        HeaderValue::from_str(&dispatch.node_name).unwrap_or(HeaderValue::from_static("local")),
     );
     let _ = resp_headers.insert("X-LOCAILITY-Queue-Ms", HeaderValue::from(dispatch.queue_ms));
     resp_headers

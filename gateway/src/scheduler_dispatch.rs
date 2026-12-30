@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 
 use crate::config::{Config, ModelSpec};
 
-use super::types::{epoch_now, placeable, usable_for, Dispatch, Inner, Slot, SlotState, State};
+use super::types::{
+    epoch_now, placeable, slot_matches_target, usable_for, Dispatch, Inner, Slot, SlotState, State,
+};
 use super::Scheduler;
 
 // -- helpers; the caller holds the state mutex -----------------------------
@@ -79,13 +81,6 @@ pub(super) fn loading_slot(st: &State, model: &str) -> Option<usize> {
         .position(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Loading)
 }
 
-pub(super) fn loading_count(st: &State, model: &str) -> usize {
-    st.slots
-        .iter()
-        .filter(|s| s.model.as_deref() == Some(model) && s.state == SlotState::Loading)
-        .count()
-}
-
 pub(crate) fn slot_by_name(st: &State, name: &str) -> Option<usize> {
     st.slots.iter().position(|s| s.name == name)
 }
@@ -116,12 +111,49 @@ pub(crate) fn pick_slot(
     task: Option<&str>,
     exclude: &[String],
 ) -> Option<usize> {
+    pick_slot_targeted(cfg, caps, st, model, task, exclude, None)
+}
+
+fn target_has_healthy_fit(
+    cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
+    st: &State,
+    model: &str,
+    task: Option<&str>,
+    exclude: &[String],
+    hint: Option<&crate::lb::RoutingHint>,
+) -> bool {
+    if !hint.is_some_and(crate::lb::RoutingHint::has_target) {
+        return false;
+    }
+    st.slots.iter().any(|slot| {
+        slot_matches_target(slot, hint)
+            && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
+            && usable_for(slot, task)
+            && placeable(st, slot, exclude)
+    })
+}
+
+pub(crate) fn pick_slot_targeted(
+    cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
+    st: &State,
+    model: &str,
+    task: Option<&str>,
+    exclude: &[String],
+    hint: Option<&crate::lb::RoutingHint>,
+) -> Option<usize> {
+    let restrict_target = target_has_healthy_fit(cfg, caps, st, model, task, exclude, hint);
+    if hint.is_some_and(|h| h.has_target() && h.strict_pin) && !restrict_target {
+        return None;
+    }
     let fits_idx: Vec<usize> = st
         .slots
         .iter()
         .enumerate()
         .filter(|(_, slot)| {
-            crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
+            (!restrict_target || slot_matches_target(slot, hint))
+                && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
                 && usable_for(slot, task)
                 && placeable(st, slot, exclude)
         })
@@ -211,6 +243,7 @@ pub(super) fn deferred_by(
 /// capacity-normalized weighted least-load fallback otherwise. Explicit task
 /// holds always take precedence. Single-slot installs hit the zero-overhead
 /// `single-slot` fast path.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_dispatch(
     st: &mut State,
@@ -222,6 +255,37 @@ pub(super) fn try_dispatch(
     exclude: &[String],
     hint: Option<&crate::lb::RoutingHint>,
 ) -> Option<Dispatch> {
+    try_dispatch_targeted(
+        &Config::default(),
+        &crate::hardware_caps::NodeCapabilities::new(),
+        st,
+        lb,
+        model,
+        ticket_id,
+        arrival,
+        task,
+        exclude,
+        hint,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_dispatch_targeted(
+    cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
+    st: &mut State,
+    lb: &crate::lb::LoadBalancer,
+    model: &str,
+    ticket_id: u64,
+    arrival: Instant,
+    task: Option<&str>,
+    exclude: &[String],
+    hint: Option<&crate::lb::RoutingHint>,
+) -> Option<Dispatch> {
+    let restrict_target = target_has_healthy_fit(cfg, caps, st, model, task, exclude, hint);
+    if hint.is_some_and(|h| h.has_target() && h.strict_pin) && !restrict_target {
+        return None;
+    }
     let mut total_ready_names = Vec::new();
     let mut free = Vec::new();
     for (idx, slot) in st.slots.iter().enumerate() {
@@ -229,6 +293,7 @@ pub(super) fn try_dispatch(
             || slot.state != SlotState::Ready
             || !usable_for(slot, task)
             || !placeable(st, slot, exclude)
+            || (restrict_target && !slot_matches_target(slot, hint))
         {
             continue;
         }
@@ -281,6 +346,7 @@ pub(super) fn try_dispatch(
     let slot = &st.slots[idx];
     Some(Dispatch {
         slot_name: slot.name.clone(),
+        node_name: node_label(slot),
         base_url: slot.base_url.clone().unwrap_or_default(),
         queue_ms: arrival.elapsed().as_millis() as i64,
         api_model: slot.api_model.clone(),
@@ -302,6 +368,7 @@ pub(super) struct StartLoad {
 /// preferred. Scale-out replicas follow the model's replica placement policy
 /// (issue #1). Slots on down or disabled nodes and excluded slots (failover)
 /// are never chosen.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_place(
     cfg: &Config,
@@ -313,14 +380,44 @@ pub(super) fn try_place(
     task: Option<&str>,
     exclude: &[String],
 ) -> Option<StartLoad> {
+    try_place_targeted(cfg, caps, lb, st, model, head_arrival, task, exclude, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_place_targeted(
+    cfg: &Config,
+    caps: &crate::hardware_caps::NodeCapabilities,
+    lb: &crate::lb::LoadBalancer,
+    st: &mut State,
+    model: &str,
+    head_arrival: Instant,
+    task: Option<&str>,
+    exclude: &[String],
+    hint: Option<&crate::lb::RoutingHint>,
+) -> Option<StartLoad> {
     let spec = cfg.models.get(model)?.clone();
-    let ready = ready_slots(st, model, task, exclude);
-    let loading = loading_count(st, model);
+    let restrict_target = target_has_healthy_fit(cfg, caps, st, model, task, exclude, hint);
+    if hint.is_some_and(|h| h.has_target() && h.strict_pin) && !restrict_target {
+        return None;
+    }
+    let ready: Vec<usize> = ready_slots(st, model, task, exclude)
+        .into_iter()
+        .filter(|&idx| !restrict_target || slot_matches_target(&st.slots[idx], hint))
+        .collect();
+    let loading = st
+        .slots
+        .iter()
+        .filter(|s| {
+            s.model.as_deref() == Some(model)
+                && s.state == SlotState::Loading
+                && (!restrict_target || slot_matches_target(s, hint))
+        })
+        .count();
     let slot_idx = if ready.is_empty() {
         if loading > 0 {
             return None;
         }
-        pick_slot(cfg, caps, st, model, task, exclude)?
+        pick_slot_targeted(cfg, caps, st, model, task, exclude, hint)?
     } else {
         let max_replicas = spec.max_replicas.max(1);
         if ready.len() + loading >= max_replicas {
@@ -338,6 +435,7 @@ pub(super) fn try_place(
             .enumerate()
             .filter(|(_, s)| {
                 s.state == SlotState::Empty
+                    && (!restrict_target || slot_matches_target(s, hint))
                     && crate::hardware_caps::fits_model_live(cfg, caps, st, s, model)
                     && usable_for(s, task)
                     && placeable(st, s, exclude)

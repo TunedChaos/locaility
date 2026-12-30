@@ -7,6 +7,7 @@
 	import {
 		computeStreamDelta,
 		isScrolledAboveBottom,
+		parseBatchTaskId,
 		trimTextLines
 	} from '$lib/utils/view_helpers';
 
@@ -31,6 +32,7 @@
 
 	const device = $derived((slot.device || 'gpu').toLowerCase() === 'cpu' ? 'cpu' : 'gpu');
 	const isProcessing = $derived(slot.phase === 'processing');
+	const parsedTask = $derived(parseBatchTaskId(slot.task));
 	const stepLabel = $derived(
 		slot.step !== null && slot.step !== undefined
 			? `step ${slot.step}${slot.steps_declared ? `/${slot.steps_declared}` : ''}`
@@ -153,8 +155,17 @@
 			<ModelCell alias={slot.model} detail={slot.model_detail} />
 		</div>
 		<span class="live-slot font-mono text-xs font-medium text-info">{slot.slot}</span>
-		<span class="live-meta live-task text-xs text-base-content/60">
-			{slot.task ? `task ${slot.task}` : 'no task'}
+		<span class="live-meta live-task flex flex-wrap items-center gap-1 text-xs text-base-content/60">
+			{#if parsedTask?.batchId}
+				<span
+					class="pill badge badge-sm live-batch border-accent/40 bg-accent/15 font-mono text-[11px] text-accent"
+				>
+					batch {parsedTask.batchId}
+				</span>
+				<span class="font-mono text-xs text-base-content/80">{parsedTask.subtaskId}</span>
+			{:else}
+				{slot.task ? `task ${slot.task}` : 'no task'}
+			{/if}
 		</span>
 		{#if stepLabel}
 			<span class="live-meta live-step font-mono text-xs text-base-content/60">{stepLabel}</span>

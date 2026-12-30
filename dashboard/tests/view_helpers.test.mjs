@@ -21,7 +21,10 @@ import {
 	computeStreamDelta,
 	extractBlockedDownloadPlan,
 	extractRoleChallengers,
-	resolveUtilityRateDefaults
+	resolveUtilityRateDefaults,
+	parseBatchTaskId,
+	batchHoldCounts,
+	batchQueuedRequestIds
 } from '../src/lib/utils/view_helpers.ts';
 
 test('trimTextLines preserves trailing newline and drops oldest lines beyond maxLines', () => {
@@ -384,4 +387,34 @@ test('resolveUtilityRateDefaults falls back to serverState config when energy.co
 			nominalWatts: ''
 		}
 	);
+});
+
+test('parseBatchTaskId, batchHoldCounts, and batchQueuedRequestIds group multi-node batch subtasks', () => {
+	assert.equal(parseBatchTaskId(null), null);
+	assert.equal(parseBatchTaskId('   '), null);
+	assert.deepEqual(parseBatchTaskId('plain-task-1'), {
+		batchId: null,
+		subtaskId: 'plain-task-1',
+		raw: 'plain-task-1'
+	});
+	assert.deepEqual(parseBatchTaskId('batch-77:core-impl'), {
+		batchId: 'batch-77',
+		subtaskId: 'core-impl',
+		raw: 'batch-77:core-impl'
+	});
+
+	const counts = batchHoldCounts([
+		{ task: 'batch-77:core-impl' },
+		{ task: 'batch-77:docs-check' },
+		{ task: 'plain-task-1' }
+	]);
+	assert.deepEqual(counts, { 'batch-77': 2 });
+
+	const queued = [
+		{ request_id: 'req-1', task: 'batch-77:core-impl' },
+		{ request_id: 'req-2', task: 'other:sub' },
+		{ request_id: 'req-3', task: 'batch-77:docs-check' }
+	];
+	assert.deepEqual(batchQueuedRequestIds(queued, 'batch-77'), ['req-1', 'req-3']);
+	assert.deepEqual(batchQueuedRequestIds(queued, null), []);
 });

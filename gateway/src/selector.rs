@@ -289,7 +289,7 @@ pub fn task_target_tier(task: &str) -> (Tier, Vec<String>) {
     }
 }
 
-fn capability_score(spec: &ModelSpec, keywords: &[String]) -> u8 {
+pub(crate) fn capability_score(spec: &ModelSpec, keywords: &[String]) -> u8 {
     if keywords.is_empty() {
         return 1;
     }

@@ -249,19 +249,23 @@ fn routing_hint(prompt: &str, state_dir: &Path) -> String {
         memory_budget_gib: None,
         ..selector::PickRequest::default()
     };
+    let fleet_suffix = super::fleet::summarize_fleet(&cfg, &slots)
+        .map(|f| f.hint_suffix)
+        .unwrap_or_default();
     match selector::select_model(&cfg, &slots, &|_| true, &req) {
         Ok(pick) => format!(
-            "LocAIlity routing hint: tier={} pick={} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).",
+            "LocAIlity routing hint: tier={} pick={} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
             pick.tier.as_str(),
             pick.model,
             pick.node.as_deref().unwrap_or("local"),
             pick.slot.as_deref().unwrap_or("none"),
             pick.busy,
             pick.parallel_ready,
-            gateway_online
+            gateway_online,
+            fleet_suffix
         ),
         Err(reason) => format!(
-            "LocAIlity routing hint: tier={tier_s} (no local fit: {reason}; gateway_online={gateway_online})."
+            "LocAIlity routing hint: tier={tier_s} (no local fit: {reason}; gateway_online={gateway_online}).{fleet_suffix}"
         ),
     }
 }

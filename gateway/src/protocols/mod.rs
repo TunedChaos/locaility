@@ -493,6 +493,11 @@ pub(crate) async fn run_translated_chat(
             HeaderValue::from_str(&dispatch.slot_name)
                 .unwrap_or_else(|_| HeaderValue::from_static("")),
         );
+        let _ = resp_headers.insert(
+            "X-LOCAILITY-Node",
+            HeaderValue::from_str(&dispatch.node_name)
+                .unwrap_or_else(|_| HeaderValue::from_static("local")),
+        );
         let _ = resp_headers.insert("X-LOCAILITY-Queue-Ms", HeaderValue::from(dispatch.queue_ms));
         let _ = resp_headers.insert(
             "X-LOCAILITY-Failover",

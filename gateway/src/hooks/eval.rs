@@ -215,16 +215,18 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
         memory_budget_gib: None,
         ..selector::PickRequest::default()
     };
+    let fleet = super::fleet::summarize_fleet(&cfg, &slots);
+    let fleet_suffix = fleet.as_ref().map(|f| f.hint_suffix.as_str()).unwrap_or("");
     match selector::select_model(&cfg, &slots, &|_| true, &req) {
         Ok(pick) => {
             let pick_tier_s = pick.tier.as_str();
             let slot_s = pick.slot.as_deref().unwrap_or("none");
             let node_s = pick.node.as_deref().unwrap_or("local");
             let hint = format!(
-                "LocAIlity routing hint: tier={} pick={} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).",
-                pick_tier_s, pick.model, node_s, slot_s, pick.busy, pick.parallel_ready, gateway_online
+                "LocAIlity routing hint: tier={} pick={} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
+                pick_tier_s, pick.model, node_s, slot_s, pick.busy, pick.parallel_ready, gateway_online, fleet_suffix
             );
-            json!({
+            let mut resp = json!({
                 "event": HookEvent::PreInvocation.as_str(),
                 "decision": "allow",
                 "continue": true,
@@ -244,11 +246,18 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
                     "reason": pick.reason,
                 },
                 "additionalContext": hint,
-            })
+            });
+            if let (Some(f), Some(obj)) = (fleet, resp.as_object_mut()) {
+                obj.insert(
+                    "fleet".to_string(),
+                    serde_json::to_value(f).unwrap_or(Value::Null),
+                );
+            }
+            resp
         }
         Err(reason) => {
             let hint = format!(
-                "LocAIlity routing hint: tier={tier_s} (no local fit: {reason}; gateway_online={gateway_online})."
+                "LocAIlity routing hint: tier={tier_s} (no local fit: {reason}; gateway_online={gateway_online}).{fleet_suffix}"
             );
             json!({
                 "event": HookEvent::PreInvocation.as_str(),

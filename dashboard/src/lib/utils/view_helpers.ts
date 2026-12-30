@@ -380,3 +380,51 @@ export function resolveUtilityRateDefaults(
 		nominalWatts: numOr(energyCfg?.ups?.nominal_watts, rawUps?.nominal_watts, '')
 	};
 }
+
+export interface ParsedBatchTask {
+	batchId: string | null;
+	subtaskId: string;
+	raw: string;
+}
+
+export function parseBatchTaskId(task: string | null | undefined): ParsedBatchTask | null {
+	const raw = typeof task === 'string' ? task.trim() : '';
+	if (!raw) return null;
+	const colon = raw.indexOf(':');
+	if (colon > 0 && colon < raw.length - 1) {
+		const batchId = raw.slice(0, colon).trim();
+		const subtaskId = raw.slice(colon + 1).trim();
+		if (batchId && subtaskId && !/\s/.test(batchId) && !/\s/.test(subtaskId)) {
+			return { batchId, subtaskId, raw };
+		}
+	}
+	return { batchId: null, subtaskId: raw, raw };
+}
+
+export function batchHoldCounts(
+	holds: ReadonlyArray<{ task?: string | null }>
+): Record<string, number> {
+	const counts: Record<string, number> = {};
+	for (const h of holds) {
+		const parsed = parseBatchTaskId(h?.task);
+		if (parsed?.batchId) {
+			counts[parsed.batchId] = (counts[parsed.batchId] ?? 0) + 1;
+		}
+	}
+	return counts;
+}
+
+export function batchQueuedRequestIds(
+	entries: ReadonlyArray<{ request_id: string; task?: string | null }>,
+	batchId: string | null | undefined
+): string[] {
+	if (!batchId) return [];
+	const out: string[] = [];
+	for (const item of entries) {
+		const parsed = parseBatchTaskId(item?.task);
+		if (parsed?.batchId === batchId && item.request_id) {
+			out.push(item.request_id);
+		}
+	}
+	return out;
+}

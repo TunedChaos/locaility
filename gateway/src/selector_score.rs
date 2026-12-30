@@ -552,10 +552,12 @@ pub fn select_model(
 
     // 2e. Issue #58 spillover: when a primary warm slot is saturated, spill to an
     // idle warm or empty compatible slot on another healthy node or CPU slot
-    // (preferring largest tier, then warm before empty).
+    // that still meets `target_tier` (preferring closest tier >= target_tier, then warm before empty).
+    // Under-tier idle nodes do not hijack high-tier requests when a warm capable slot exists (step 3).
     if has_saturated_primary {
         if let Some((best, slot, is_warm)) = active
             .iter()
+            .filter(|c| c.tier >= target_tier)
             .filter_map(|c| {
                 if let Some(s) = c.warm_idle {
                     Some((*c, s, true))
@@ -564,8 +566,8 @@ pub fn select_model(
                 }
             })
             .min_by(|(a, sa, wa), (b, sb, wb)| {
-                b.tier
-                    .cmp(&a.tier)
+                a.tier
+                    .cmp(&b.tier)
                     .then_with(|| wb.cmp(wa))
                     .then_with(|| pick_order(a, Some(sa), b, Some(sb), target_tier))
             })
