@@ -71,6 +71,7 @@ pub(crate) const HOT_RELOAD_EXACT: &[&str] = &[
     "gateway.node_health_interval_s",
     "gateway.node_health_timeout_s",
     "gateway.node_failure_threshold",
+    "energy.enabled",
     "energy.cost_per_kwh",
     "energy.currency",
     "energy.interval_s",

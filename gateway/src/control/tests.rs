@@ -146,6 +146,7 @@ fn classify_config_path_separates_hot_locked_and_restart_tiers() {
         "gateway.secret_guard",
         "gateway.load_balancing",
         "gateway.load_balancing.mode",
+        "energy.enabled",
         "energy.cost_per_kwh",
         "energy.prefer_surplus_windows",
         "energy.ups.nominal_watts",

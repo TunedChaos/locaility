@@ -30,6 +30,7 @@ import {
 	nodeSort,
 	shouldSkipBackgroundAuxFetch
 } from '../utils/format';
+import { latestRecentOutcomeId } from '../utils/control_helpers';
 import {
 	ENERGY_RANGE_KEY,
 	GatewayWsTransport,
@@ -141,6 +142,9 @@ class GatewayStore {
 	private lastEnergyFetchAt = 0;
 	private lastSpeedFetchAt = 0;
 	private lastProfilesFetchAt = 0;
+	private recentOutcomeInitialized = false;
+	private lastRecentOutcomeId: string | null = null;
+	private readonly recentOutcomeListeners = new Set<(id: string) => void>();
 	private readonly transport: GatewayWsTransport;
 
 	constructor() {
@@ -306,6 +310,37 @@ class GatewayStore {
 		return { nodes: [], muted: false };
 	}
 
+	onNewRecentOutcome(listener: (id: string) => void): () => void {
+		this.recentOutcomeListeners.add(listener);
+		return () => {
+			this.recentOutcomeListeners.delete(listener);
+		};
+	}
+
+	syncControlSlice(slice: ControlWsSlice, fromFullControlState = false): void {
+		const nextSlice: ControlWsSlice = {
+			locks: slice.locks ?? [],
+			staged: slice.staged ?? [],
+			recent: slice.recent ?? [],
+			restart_required: Boolean(slice.restart_required)
+		};
+		const nextId = latestRecentOutcomeId(nextSlice.recent);
+		const shouldNotify =
+			!fromFullControlState &&
+			this.recentOutcomeInitialized &&
+			nextId !== null &&
+			nextId !== this.lastRecentOutcomeId;
+		this.recentOutcomeInitialized = true;
+		this.lastRecentOutcomeId = nextId;
+		this.control = nextSlice;
+		this.controlLoaded = true;
+		if (shouldNotify) {
+			for (const listener of this.recentOutcomeListeners) {
+				listener(nextId);
+			}
+		}
+	}
+
 	async refreshAll(): Promise<void> {
 		await Promise.all([
 			this.refreshCore(),
@@ -375,13 +410,7 @@ class GatewayStore {
 		}
 		if (resourcesRes.ok) this.resources = resourcesRes.data;
 		if (ctrlRes.ok) {
-			this.control = {
-				locks: ctrlRes.data.locks ?? [],
-				staged: ctrlRes.data.staged ?? [],
-				recent: ctrlRes.data.recent ?? [],
-				restart_required: Boolean(ctrlRes.data.restart_required)
-			};
-			this.controlLoaded = true;
+			this.syncControlSlice(ctrlRes.data, false);
 		}
 	}
 
@@ -499,13 +528,7 @@ class GatewayStore {
 		}
 		if (msg.resources) this.resources = msg.resources;
 		if (msg.control) {
-			this.control = {
-				locks: msg.control.locks ?? [],
-				staged: msg.control.staged ?? [],
-				recent: msg.control.recent ?? [],
-				restart_required: Boolean(msg.control.restart_required)
-			};
-			this.controlLoaded = true;
+			this.syncControlSlice(msg.control, false);
 		}
 		this.reconcileLiveFilter();
 

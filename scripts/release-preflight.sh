@@ -89,7 +89,7 @@ npm --prefix "$ROOT/dashboard" run build
 
 step "Rust format and clippy"
 cargo fmt --manifest-path gateway/Cargo.toml --check
-cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
+LOCAILITY_SKIP_DASHBOARD_BUILD=1 cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
 
 step "Supply-chain audit (cargo-deny)"
 if command -v cargo-deny >/dev/null 2>&1; then
@@ -101,12 +101,12 @@ fi
 
 if [ "$SKIP_CARGO_TEST" -eq 0 ]; then
   step "Full Rust unit, integration, and chaos test suite"
-  cargo test --manifest-path gateway/Cargo.toml --locked
+  LOCAILITY_SKIP_DASHBOARD_BUILD=1 cargo test --manifest-path gateway/Cargo.toml --locked
 fi
 
 if [ "$WITH_PLAYWRIGHT" -eq 1 ]; then
   step "Dashboard Playwright verification"
-  cargo build --manifest-path gateway/Cargo.toml --locked
+  LOCAILITY_SKIP_DASHBOARD_BUILD=1 cargo build --manifest-path gateway/Cargo.toml --locked
   ./scripts/run-dashboard-playwright.sh --bin "$ROOT/gateway/target/debug/locaility-gateway"
 fi
 

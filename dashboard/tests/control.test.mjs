@@ -18,7 +18,8 @@ import {
 	validateWebhookEnvName,
 	formatBytes,
 	formatJsonCompact,
-	isHostForbiddenError
+	isHostForbiddenError,
+	latestRecentOutcomeId
 } from '../src/lib/utils/control_helpers.ts';
 
 const SAMPLE_SERVER_STATE = {
@@ -440,4 +441,9 @@ test('resolveConflictStageTarget prioritizes conflicted backup restore even when
 	);
 	assert.deepEqual(resolveConflictStageTarget(null, 2), { kind: 'config' });
 	assert.deepEqual(resolveConflictStageTarget(null, 0), { kind: 'none' });
+	assert.equal(latestRecentOutcomeId([]), null);
+	assert.equal(
+		latestRecentOutcomeId([{ id: 'stg-1' }, { id: 'stg-2' }]),
+		'stg-2'
+	);
 });

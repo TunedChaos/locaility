@@ -384,3 +384,11 @@ export function formatJsonCompact(val: unknown): string {
 		return String(val);
 	}
 }
+
+export function latestRecentOutcomeId(
+	recent: ReadonlyArray<{ id?: string | null }> | null | undefined
+): string | null {
+	if (!Array.isArray(recent) || recent.length === 0) return null;
+	const last = recent[recent.length - 1];
+	return typeof last?.id === 'string' && last.id ? last.id : null;
+}

@@ -112,6 +112,8 @@ jobs:
         run: cargo fmt --check
       - name: cargo clippy
         shell: bash
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo-deny supply-chain check
         if: runner.os == 'Linux'
@@ -123,9 +125,13 @@ jobs:
           command-arguments: advisories licenses sources
       - name: cargo build
         shell: bash
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo build --release --locked
       - name: cargo test
         shell: bash
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo test --locked
       - name: Standalone binary smoke check (no Python required)
         shell: bash

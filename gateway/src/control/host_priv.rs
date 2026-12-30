@@ -44,6 +44,8 @@ const QUEUE_STORE_PRIV_KEYS: &[&str] = &[
 const MODEL_PRIV_KEYS: &[&str] = &["args", "source", "run", "pip", "python"];
 
 const NODE_PRIV_KEYS: &[&str] = &[
+    "url",
+    "allow_plaintext",
     "token",
     "token_env",
     "signing_key_env",

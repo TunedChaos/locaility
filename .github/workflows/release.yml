@@ -101,6 +101,8 @@ jobs:
       - name: Build release binary
         shell: bash
         working-directory: gateway
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo build --release --locked
       - name: Package archive (Unix)
         if: matrix.archive == 'tar.gz'

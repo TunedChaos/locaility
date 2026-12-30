@@ -82,9 +82,10 @@ fn parse_scope(args: &Value) -> Result<String, String> {
 
 fn requires_host_privilege(action: &str, req: &Value) -> bool {
     match action {
-        "add" => arg_str(req, "ssh_target").is_some(),
-        "remove" => flag(req, "purge_remote", false),
-        "rotate_token" | "update" => true,
+        "add" | "remove" | "rotate_token" | "update" => true,
+        "edit" => ["ssh_target", "url", "allow_plaintext"]
+            .iter()
+            .any(|k| req.get(*k).is_some_and(|v| !v.is_null())),
         _ => false,
     }
 }
@@ -313,8 +314,9 @@ pub async fn handle_nodes(
         }
         "update" => {
             let from_source = flag(&req_clone, "from_source", false);
+            let target = name.filter(|n| n != "*" && n != "all");
             match run_blocking_node(move || {
-                update_nodes_exec(&dir, name.as_deref(), from_source, true, dry_run)
+                update_nodes_exec(&dir, target.as_deref(), from_source, true, dry_run)
             })
             .await
             {

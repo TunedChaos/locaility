@@ -469,6 +469,10 @@ async fn control_system_and_ssh_reject_unauthenticated_non_loopback_peer_with_40
 
     for ssh_payload in [
         json!({"action": "add", "name": "w2", "ssh_target": "ops@192.0.2.20", "dry_run": true}),
+        json!({"action": "add", "name": "w2-url", "url": "http://192.0.2.20:18770", "dry_run": true}),
+        json!({"action": "edit", "name": "worker-1", "url": "http://192.0.2.99:18770", "dry_run": true}),
+        json!({"action": "edit", "name": "worker-1", "allow_plaintext": true, "dry_run": true}),
+        json!({"action": "remove", "name": "worker-1", "dry_run": true}),
         json!({"action": "remove", "name": "worker-1", "purge_remote": true, "dry_run": true}),
         json!({"action": "rotate_token", "name": "worker-1", "dry_run": true}),
         json!({"action": "update", "name": "worker-1", "dry_run": true}),
@@ -477,6 +481,13 @@ async fn control_system_and_ssh_reject_unauthenticated_non_loopback_peer_with_40
         assert_eq!(st, 403, "expected 403 for {ssh_payload}: {body}");
         assert_eq!(body["error"]["code"], json!("control_host_forbidden"));
     }
+    let (lan_edit_st, _) = post_json(
+        &lan_fx.base_url,
+        "/admin/control/nodes",
+        &json!({"action": "edit", "name": "worker-1", "enabled": false, "weight": 2.0, "dry_run": true}),
+    )
+    .await;
+    assert_eq!(lan_edit_st, 200);
 
     let (dl_st, dl_body) = post_json(
         &lan_fx.base_url,
@@ -501,6 +512,13 @@ async fn control_system_and_ssh_reject_unauthenticated_non_loopback_peer_with_40
     )
     .await;
     assert_eq!(tok_st, 400);
+    let (upd_all_st, _) = post_json(
+        &loop_fx.base_url,
+        "/admin/control/nodes",
+        &json!({"action": "update", "name": "*", "dry_run": true}),
+    )
+    .await;
+    assert_eq!(upd_all_st, 200);
 
     hold_slot1(&loop_fx.state, "svc-lock-1", "alpha").await;
     let (svc_409, svc_body) = post_json(
@@ -673,6 +691,8 @@ async fn control_config_and_restore_reject_host_execution_paths_from_lan_peer_wi
         json!({"webhooks": [{"url": "http://127.0.0.1:9999/hook", "events": ["slot.open"]}]}),
         json!({"gateway.admin_token_env": "OTHER_ENV"}),
         json!({"nodes.worker-1.token_env": "OTHER_NODE_ENV"}),
+        json!({"nodes.worker-1.url": "http://192.0.2.55:9999"}),
+        json!({"nodes.worker-1.allow_plaintext": false}),
     ] {
         let (st, body) = post_json(
             &lan_fx.base_url,

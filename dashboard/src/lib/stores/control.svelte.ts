@@ -10,6 +10,7 @@ import {
 	buildConfigDelta,
 	computeDirtySummary,
 	effectiveConfigValue,
+	latestRecentOutcomeId,
 	reconcileApplyOutcome,
 	resolveConflictStageTarget,
 	resolvePathTier,
@@ -44,6 +45,20 @@ class ControlStore {
 	drawerTab = $state<ControlDrawerTab>('diff');
 	submitting = $state(false);
 	lastMessage = $state<ControlMessage | null>(null);
+
+	private loadSeq = 0;
+	private pendingReloadOutcomeId: string | null = null;
+
+	constructor() {
+		gatewayStore.onNewRecentOutcome((outcomeId) => {
+			if (this.serverState === null) return;
+			if (this.loading) {
+				this.pendingReloadOutcomeId = outcomeId;
+			} else {
+				void this.loadState();
+			}
+		});
+	}
 
 	private readonly effectiveLocks = $derived(
 		resolveEffectiveLocks(
@@ -99,20 +114,25 @@ class ControlStore {
 	}
 
 	async loadState(): Promise<ApiResult<ControlStatePayload>> {
+		const seq = ++this.loadSeq;
 		this.loading = true;
 		const res = await apiGet<ControlStatePayload>('/admin/control/state');
-		this.loading = false;
-		if (res.ok) {
-			this.serverState = res.data;
-			gatewayStore.control = {
-				locks: res.data.locks ?? [],
-				staged: res.data.staged ?? [],
-				recent: res.data.recent ?? [],
-				restart_required: Boolean(res.data.restart_required)
-			};
-			gatewayStore.controlLoaded = true;
-		} else {
-			this.lastMessage = { kind: 'error', text: res.message };
+		if (seq === this.loadSeq) {
+			this.loading = false;
+			if (res.ok) {
+				this.serverState = res.data;
+				gatewayStore.syncControlSlice(res.data, true);
+			} else {
+				this.lastMessage = { kind: 'error', text: res.message };
+			}
+			if (this.pendingReloadOutcomeId !== null) {
+				const targetId = this.pendingReloadOutcomeId;
+				this.pendingReloadOutcomeId = null;
+				const loadedId = res.ok ? latestRecentOutcomeId(res.data.recent) : null;
+				if (!res.ok || loadedId !== targetId) {
+					return this.loadState();
+				}
+			}
 		}
 		return res;
 	}

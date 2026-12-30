@@ -181,6 +181,10 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
     await sleep(1150);
 
     // 3. WebSocket Live Execution Lock + 409 Guard + Stage-for-Idle Auto-Apply
+    const presetLabel = page
+      .locator('#body-ctrl-gw-lb-reserves label')
+      .filter({ hasText: 'Resource Reserve Preset' })
+      .first();
     const holdRes = await fetchJson(origin + '/admin/tasks/e2e-hold-1/hold', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -217,10 +221,6 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
         { timeout: 15000 },
       );
 
-      const presetLabel = page
-        .locator('#body-ctrl-gw-lb-reserves label')
-        .filter({ hasText: 'Resource Reserve Preset' })
-        .first();
       await presetLabel.locator('select').selectOption('dedicated');
 
       await page.waitForFunction(
@@ -278,9 +278,23 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
       10000,
       '/admin/resources preset === dedicated after staged auto-apply',
     );
+    await waitUntil(
+      async () => (await presetLabel.locator('select').inputValue()) === 'dedicated',
+      10000,
+      'Control Panel select auto-refreshed to dedicated without Refresh State',
+    );
 
-    // 4. 1-Click Config Backup Rollback
+    // 4. 1-Click Config Backup Rollback (also verify post-drain backup appeared automatically)
     await drawer.getByRole('tab', { name: /Config Backups/i }).click();
+    await waitUntil(
+      async () => (await drawer.locator('table tbody tr').count()) >= 3,
+      10000,
+      'Config Backups auto-refreshed with post-staged backup snapshot',
+    );
+    assert(
+      (await drawer.locator('table tbody tr').first().locator('td').first().innerText()).trim() !== pre600Backup,
+      'expected newly created backup row above pre600Backup after staged drain',
+    );
     const targetBackupRow = drawer.locator('table tbody tr').filter({ hasText: pre600Backup }).first();
     await targetBackupRow.waitFor({ state: 'visible', timeout: 10000 });
     const restoreRes = page.waitForResponse(
