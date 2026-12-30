@@ -479,6 +479,32 @@ pub(super) fn build_report(
         "groups": groups,
     });
     merge_roi(&mut report, &roi, in_rate, out_rate, cloud_spend);
+    if let Some(dir) = state_dir {
+        let ecfg = crate::energy::load_config(Some(&dir.join("config.json")));
+        let since_epoch = since.and_then(clock::parse_since).map(|f| f as i64);
+        let now = crate::energy::now_epoch();
+        if let Some((kwh, power_cost)) =
+            crate::energy::power_cost_for_window(conn, &ecfg, since_epoch, now)
+        {
+            let net_saved = report["est_net_saved_usd"].as_f64().unwrap_or(0.0);
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("energy_kwh".to_string(), json!(round4(kwh)));
+                obj.insert(
+                    "cost_per_kwh".to_string(),
+                    json!(ecfg.cost_per_kwh.unwrap_or(0.0)),
+                );
+                obj.insert("electricity_currency".to_string(), json!(ecfg.currency));
+                obj.insert(
+                    "est_electricity_cost_usd".to_string(),
+                    json!(round4(power_cost)),
+                );
+                obj.insert(
+                    "est_net_after_power_usd".to_string(),
+                    json!(round4(net_saved - power_cost)),
+                );
+            }
+        }
+    }
     report
 }
 

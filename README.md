@@ -74,7 +74,7 @@ flowchart LR
 | `docs/benchmarks/results-v0.10.md` | Sanitized real-hardware `v0.10.8` throughput (`speed-v0.10.8.json`) and 12-task A/B benchmark results across 5 local models. |
 | `docs/distributed.md` | Same-machine multi-GPU isolation, networked `locaility-node` pooling, transport security, load balancing, node health checks and mid-request failover, and hardware test playbook. |
 | `docs/events.md` | Event-driven announcements: `llm-use wait` and `locaility_wait` blocking waits, SSE/WebSocket/Unix socket streams, webhooks, and per-request completion callbacks. |
-| `docs/energy.md` | Energy tracking, CPU watt estimates, optional NUT/`upower` UPS wall-power telemetry and on-battery model auto-unload, and surplus-window scheduling. |
+| `docs/energy.md` | Energy tracking, CPU watt estimates, loopback NUT/`upower` UPS wall-power telemetry (`locaility energy ups`), distributed worker (`locaility-node`) signed `/energy` + on-battery model auto-unload, user `$/kWh` utility tariff ROI, `1 Hz` auto-tared benchmark power capture, and surplus-window scheduling. |
 | `docs/model-finder.md` | How llm-find estimates memory, ranks candidates, discovers external challengers (`challengers`), prunes unused models (`prune`), and schedules downloads. |
 | `docs/gateway-spec.md` | Gateway HTTP API, queue and swap rules, config, storage, and SQLite schema. |
 | `docs/interface-contract.json` | Machine-readable frozen v1 interface contract (config keys, SQLite tables, `/admin/*` endpoints, CLI subcommands, MCP tools) enforced in CI by `scripts/check-interface-freeze.sh`. |
@@ -211,7 +211,7 @@ The iteration level decides how far local models go before a cloud model is used
 
 **Resource reserves.** The `resources` config section keeps RAM, VRAM, CPU threads and disk free for the rest of the machine. Presets are `dedicated` (minimal reserve), `shared` (default) and `light`, and each value can be overridden in GiB or as a percentage. Set a preset with `locaility install --resources PRESET`. See `docs/resources.md`.
 
-**Dashboard.** `/dashboard` updates live over WebSocket, with polling as a fallback, and shows history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`. Energy tracking, CPU watt estimates, optional NUT/`upower` UPS wall-plug wattage and on-battery model auto-unload, and surplus-window scheduling are described in `docs/energy.md`.
+**Dashboard.** `GET /` redirects (`307 Temporary Redirect`) to `/dashboard`, which updates live over WebSocket (with polling as a fallback) and shows alias + sanitized underlying artifact/repo details across Slots, Live, Queue, and Model profiles cards alongside history graphs for local vs cloud share, effort, model performance, queue and load, and savings over ranges from 1 minute to 30 days. See `docs/dashboard.md`. Community benchmark submissions (`locaility bench submit <REPORT_JSON>`) scrub free-text and PII before opening an opt-in, add-only PR to [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks). Energy tracking, CPU watt estimates, optional NUT/`upower` UPS wall-plug wattage and on-battery model auto-unload, and surplus-window scheduling are described in `docs/energy.md`.
 
 ## Tests
 

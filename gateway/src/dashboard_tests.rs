@@ -467,7 +467,7 @@ async fn dashboard_includes_speed_card_and_sample_banner() {
     let resp = handle().await;
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let html = String::from_utf8_lossy(&bytes);
-    assert!(html.contains("data-section-id=\"speed\""));
+    assert!(html.contains("class=\"card dash-span-2\" data-section-id=\"speed\""));
     assert!(html.contains("id=\"speed-bench\""));
     assert!(html.contains("id=\"sample-data-banner\""));
     assert!(html.contains("/admin/bench/speed"));
@@ -485,4 +485,19 @@ async fn dashboard_includes_model_profiles_card() {
     assert!(html.contains("/admin/profiles"));
     assert!(html.contains("renderProfiles"));
     assert!(html.contains("Model profiles"));
+    assert!(html.contains("formatModelCell"));
+    assert!(html.contains("live-model-detail"));
+}
+
+#[tokio::test]
+async fn root_redirects_temporarily_to_dashboard() {
+    use axum::response::IntoResponse;
+    let resp = redirect_root().await.into_response();
+    assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+    let loc = resp
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(loc, "/dashboard");
 }

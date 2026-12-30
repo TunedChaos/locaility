@@ -73,6 +73,7 @@ function renderLive(live) {
   // Issue #50: keep the latest valid payload so filter changes and "Live feed"
   // jump links can re-render without waiting for the next refresh.
   lastLive = live;
+  if (live.model_details) updateModelDetails(live.model_details);
   if (live.max_lines) liveMaxLines = live.max_lines;
   const slots = live.slots || [];
   // Issue #50: group slots by their owning node; a missing node means "local".
@@ -355,7 +356,7 @@ function createLiveCol(name) {
     '<div class="live-head">' +
       '<span class="pill live-node"></span>' +
       '<span class="pill live-device"></span>' +
-      '<span class="live-model"></span><span class="live-slot"></span>' +
+      '<span class="live-model"></span><span class="live-model-detail"></span><span class="live-slot"></span>' +
       '<span class="live-meta live-task"></span><span class="live-meta live-step"></span>' +
       '<span class="live-meta live-round"></span><span class="live-meta live-elapsed"></span>' +
       '<span class="live-meta live-rate"></span><span class="live-meta live-done" hidden>done</span>' +
@@ -394,6 +395,7 @@ function createLiveCol(name) {
     node: col.querySelector(".live-node"),
     device: col.querySelector(".live-device"),
     model: col.querySelector(".live-model"),
+    modelDetail: col.querySelector(".live-model-detail"),
     slot: col.querySelector(".live-slot"),
     task: col.querySelector(".live-task"),
     step: col.querySelector(".live-step"),
@@ -424,6 +426,13 @@ function updateLiveCol(e, s, force) {
     e.device.classList.toggle("dev-gpu", dev === "gpu");
   }
   setText(e.model, s.model || "-");
+  if (e.modelDetail) {
+    const det = s.model_detail || (s.model ? modelDetailMap.get(s.model) : "") || "";
+    const show = det && (!s.model || det.toLowerCase() !== String(s.model).toLowerCase());
+    setText(e.modelDetail, show ? det : "");
+    e.modelDetail.title = show ? det : "";
+    e.modelDetail.hidden = !show;
+  }
   setText(e.slot, s.slot);
   setText(e.task, s.task ? "task " + s.task : "no task");
   let step = "";
@@ -552,6 +561,7 @@ function stopPolling() {
   if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
 }
 function applySnapshot(m) {
+  if (m.model_details) updateModelDetails(m.model_details);
   const qObj = Object.assign({}, m.queue || {});
   // Issue #51: Rust WS snapshots place holds and task_queue at the top level.
   if (qObj.holds === undefined && m.holds !== undefined) qObj.holds = m.holds;

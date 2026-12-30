@@ -74,12 +74,14 @@ pub struct Report<'a> {
     pub ch_stats: ModelStats,
     pub inc_results: &'a [CaseResult],
     pub ch_results: &'a [CaseResult],
+    pub inc_energy: Option<Value>,
+    pub ch_energy: Option<Value>,
 }
 
 /// The `--json` payload: one object with role, models, winner, promotion
-/// state, both stat blocks, and every per-case result.
+/// state, both stat blocks, optional measured energy blocks, and every per-case result.
 pub fn render_json(r: &Report) -> Value {
-    json!({
+    let mut out = json!({
         "role": r.role,
         "incumbent": r.incumbent,
         "challenger": r.challenger,
@@ -91,7 +93,14 @@ pub fn render_json(r: &Report) -> Value {
             "incumbent": cases_json(r.inc_results),
             "challenger": cases_json(r.ch_results),
         },
-    })
+    });
+    if let Some(ref ie) = r.inc_energy {
+        out["incumbent_energy"] = ie.clone();
+    }
+    if let Some(ref ce) = r.ch_energy {
+        out["challenger_energy"] = ce.clone();
+    }
+    out
 }
 
 /// One model's cell in the human table: status plus speed, or the failure
@@ -152,6 +161,9 @@ pub fn render_human(r: &Report) -> String {
         r.inc_stats.tok_s,
         r.inc_stats.avg_ttft_ms
     ));
+    if let Some(line) = format_energy_line(r.incumbent, r.inc_energy.as_ref()) {
+        out.push_str(&line);
+    }
     out.push_str(&format!(
         "{}: pass {}/{} ({:.0}%)  {:.1} tok/s  avg ttft {:.0} ms\n",
         r.challenger,
@@ -161,6 +173,9 @@ pub fn render_human(r: &Report) -> String {
         r.ch_stats.tok_s,
         r.ch_stats.avg_ttft_ms
     ));
+    if let Some(line) = format_energy_line(r.challenger, r.ch_energy.as_ref()) {
+        out.push_str(&line);
+    }
     let winner_model = if r.winner == "challenger" {
         r.challenger
     } else {
@@ -171,6 +186,24 @@ pub fn render_human(r: &Report) -> String {
         out.push_str(" [promoted]");
     }
     out
+}
+
+fn format_energy_line(model: &str, energy: Option<&Value>) -> Option<String> {
+    let en = energy?.as_object()?;
+    let med_w = en.get("median_wall_w").and_then(Value::as_f64)?;
+    let act_w = en
+        .get("active_wall_w")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let wh = en.get("wall_wh").and_then(Value::as_f64).unwrap_or(0.0);
+    let jpt = en
+        .get("joules_per_token")
+        .and_then(Value::as_f64)
+        .map(|v| format!(", {v:.2} J/tok"))
+        .unwrap_or_default();
+    Some(format!(
+        "  {model} wall power: {med_w:.1} W (active +{act_w:.1} W, {wh:.4} Wh{jpt})\n"
+    ))
 }
 
 #[cfg(test)]
@@ -241,6 +274,8 @@ mod tests {
             ch_stats: aggregate(&ch),
             inc_results: &inc,
             ch_results: &ch,
+            inc_energy: None,
+            ch_energy: None,
         };
         let v = render_json(&report);
         assert_eq!(v["role"], "code");
@@ -266,6 +301,8 @@ mod tests {
             ch_stats: aggregate(&ch),
             inc_results: &inc,
             ch_results: &ch,
+            inc_energy: None,
+            ch_energy: None,
         };
         let text = render_human(&report);
         assert!(text.contains("old"));

@@ -1,6 +1,6 @@
 # Dashboard
 
-GET /dashboard serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue, usage and the live prompt/output grid, plus history graphs. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings and Live open by default and the detailed history charts collapsed.
+GET /dashboard (also reachable via GET /, which responds with 307 Temporary Redirect to /dashboard) serves a self-contained page (plain HTML, CSS and vanilla JavaScript embedded in the binary, no CDN, no build step). It shows health, slots, queue, usage, speed benchmarks, model profiles, and the live prompt/output grid (displaying each model alias alongside its sanitized underlying GGUF or repo artifact subtitle when distinct), plus history graphs. Every card and section has a collapse toggle in its header; the collapsed state is remembered per browser in localStorage, with Health, Savings and Live open by default and the detailed history charts collapsed.
 
 ## Layout, collapse, and card groups
 
@@ -78,8 +78,9 @@ To prevent local fix-loop retries from inflating estimated cloud savings:
 
 - **First-pass vs retry churn**: each local generation row records `rounds` and `is_retry` (`0` for first-pass `rounds <= 1`, `1` for fix-loop retries `rounds > 1`). Only first-pass local tokens feed `est_cloud_saved_usd` / `est_gross_cloud_saved_usd` (labeled `est. gross saved (upper bound)` in the dashboard and `savings_basis: "gross_upper_bound_first_pass"` in JSON). Retry requests, retry tokens, `retry_ratio`, `retry_pct`, and `est_retry_churn_usd` are reported separately so loop overhead stays visible.
 - **Cloud spend and escalations**: rows recorded via `POST /admin/usage/cloud` or `llm-ask cloud` populate `est_cloud_spend_usd` and `est_net_saved_usd` (`est_gross_cloud_saved_usd - est_cloud_spend_usd`). Any cloud row explicitly marked with `escalation: true` (`--escalation`), carrying a reason containing `escalat`, or sharing a `task_id` with an earlier local request is counted under `escalation_requests`, `escalation_tokens_in`, `escalation_tokens_out`, and `est_escalation_spend_usd`.
+- **Inline utility rate and net-of-electricity ROI**: the Energy card includes an inline **Utility rate** control (`$/kWh`, currency code, optional `UPS tare W`, and **Save** calling `POST /admin/energy`) alongside fleet + per-node wall-draw summaries when remote workers report energy (`node_energy_samples`). When `energy.cost_per_kwh` is configured, `/admin/usage` and the Savings card also surface `est_electricity_cost_usd` and `est_net_after_power_usd`.
 - **Reproducible real-task A/B evidence**: see [docs/benchmark-ab.md](benchmark-ab.md) for the 12-task coding, debugging, refactoring, and review benchmark comparing cloud-only execution against LocAIlity's local-first workflow.
-- **Unified throughput benchmarks**: see [docs/bench-speed.md](bench-speed.md) for `locaility bench speed` (`raw`, `served`, `show`, scrubbed `export`), `GET /admin/bench/speed`, and the Speed benchmarks dashboard card (with `"Sample data"` labeling for placeholders).
+- **Unified throughput benchmarks**: see [docs/bench-speed.md](bench-speed.md) for `locaility bench speed` (`raw`, `served`, `show`, scrubbed `export`), `GET /admin/bench/speed`, and the 2-column scrollable Speed benchmarks dashboard card (sticky table headers, horizontal and vertical overflow containment, and `"Sample data"` labeling for placeholders).
 
 The gateway samples queue depth, RAM, VRAM and CPU every 10 seconds into resource_samples and keeps 31 days.
 
@@ -93,7 +94,7 @@ Task effort: a client marks a task by sending an `X-LOCAILITY-Task` header (up t
 
 ## Database migration
 
-On start, the gateway runs forward-only schema migrations automatically for `locaility.db` (currently frozen at schema version `3`, covering `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `monitor_samples`, `monitor_events`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, and `speed_benchmarks`) and `queue.db` (schema version `1`, `queue_entries`), rejecting newer-than-supported schema versions fail-closed. Nothing is dropped or rewritten, and existing rows are kept; see [docs/migrations.md](migrations.md).
+On start, the gateway runs forward-only schema migrations automatically for `locaility.db` (currently frozen at schema version `3`, covering `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `monitor_samples`, `monitor_events`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, and `speed_benchmarks`) and `queue.db` (schema version `1`, `queue_entries`), rejecting newer-than-supported schema versions fail-closed. Nothing is dropped or rewritten, and existing rows are kept; see [docs/migrations.md](migrations.md).
 
 ## Local distributed test
 

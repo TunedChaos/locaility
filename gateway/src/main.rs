@@ -17,6 +17,7 @@ mod app_identity;
 mod bench;
 mod cli_ask;
 mod cli_completions;
+mod cli_entry;
 mod cli_install;
 pub(crate) mod cli_install_win;
 mod cli_kit;
@@ -74,10 +75,12 @@ mod kit;
 mod lb;
 mod live;
 mod mcp;
+mod model_display;
 mod monitor;
 mod node;
 mod node_auth;
 mod node_discovery;
+mod node_energy;
 mod node_failover;
 mod node_handlers;
 mod node_health;
@@ -184,24 +187,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(args)
 }
 
-fn default_state_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LOCAILITY_STATE").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("locaility");
-    }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .unwrap_or_default();
-    PathBuf::from(home)
-        .join(".local")
-        .join("state")
-        .join("locaility")
-}
+use cli_entry::{default_state_dir, dispatch_mode, gateway_worker_threads};
 
 pub fn router(state: state::AppState) -> Router {
     Router::new()
+        .route("/", get(dashboard::redirect_root))
         .route("/health", get(admin::health))
         .route("/dashboard", get(dashboard::handle))
         .route("/dashboard/ws", get(dashboard_ws::handle))
@@ -272,7 +262,14 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
         .route("/admin/monitor", get(monitor::handle))
-        .route("/admin/energy", get(energy::handle))
+        .route(
+            "/admin/energy",
+            get(energy::handle).post(energy::config_api::handle_update_config),
+        )
+        .route(
+            "/admin/energy/sample",
+            get(energy::live_sample::handle_live_sample),
+        )
         .route("/admin/usage/skip", post(admin::usage_skip))
         .route("/admin/usage/cloud", post(admin::usage_cloud))
         .route("/admin/load", post(admin::load))
@@ -340,53 +337,6 @@ fn spawn_sighup_reload(state: state::AppState) -> tokio::task::JoinHandle<()> {
 #[cfg(not(unix))]
 fn spawn_sighup_reload(_state: state::AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(std::future::pending::<()>())
-}
-
-/// Multi-call dispatch by executable basename (argv[0]) or explicit
-/// subcommand (`locaility`/`kit`, `node`, `use`, `ask`, `find`, `mcp`, `gateway`). Returns `(mode, skip_first_arg)`.
-fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
-    let base = std::path::Path::new(argv0)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(argv0)
-        .strip_suffix(".exe")
-        .unwrap_or_else(|| {
-            std::path::Path::new(argv0)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(argv0)
-        });
-    match base {
-        "locaility" => return ("kit", false),
-        "locaility-node" => return ("node", false),
-        "llm-use" => return ("use", false),
-        "llm-ask" => return ("ask", false),
-        "llm-find" => return ("find", false),
-        "locaility-mcp" => return ("mcp", false),
-        _ => {}
-    }
-    match first_arg {
-        Some("kit" | "locaility") => ("kit", true),
-        Some(
-            "detect" | "plan" | "rules" | "hook" | "hooks" | "install" | "update" | "version"
-            | "--version" | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
-            | "review-packet" | "monitor" | "energy" | "completions" | "configure"
-            | "release-notes",
-        ) => ("kit", false),
-        Some("node") => ("node", true),
-        Some("find") => ("find", true),
-        Some("use") => ("use", true),
-        Some("ask") => ("ask", true),
-        Some("mcp") => ("mcp", true),
-        Some("gateway") => ("gateway", true),
-        _ => ("gateway", false),
-    }
-}
-
-fn gateway_worker_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(2, 4))
-        .unwrap_or(2)
 }
 
 fn main() {
@@ -742,6 +692,8 @@ async fn run_gateway(args_vec: Vec<String>) {
     sighup_task.abort();
 }
 
+#[cfg(test)]
+mod node_energy_tests;
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod tests;

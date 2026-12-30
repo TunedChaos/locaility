@@ -24,7 +24,7 @@ pub struct SchemaOption {
     pub path: &'static str,
     pub label: &'static str,
     pub description: &'static str,
-    /// One of `bool`, `int`, or `enum`.
+    /// One of `bool`, `int`, `float`, or `enum`.
     pub kind: &'static str,
     /// Allowed values for `enum` options; empty for the other kinds.
     pub choices: &'static [&'static str],
@@ -113,6 +113,17 @@ pub const SCHEMA_OPTIONS: &[SchemaOption] = &[
         choices: &["sqlite", "valkey", "memory"],
         default_value: "sqlite",
         introduced_in: "0.8.2",
+    },
+    SchemaOption {
+        id: "cost_per_kwh",
+        path: "energy.cost_per_kwh",
+        label: "Electricity rate per kWh",
+        description: "Your utility provider's electricity rate per kWh (for example 0.16) \
+                      used to compute wall-power cost and net-of-electricity ROI.",
+        kind: "float",
+        choices: &[],
+        default_value: "0.16",
+        introduced_in: "0.11.10",
     },
 ];
 
@@ -258,6 +269,17 @@ pub fn apply_option_setting(cfg: &mut Value, id: &str, raw_value: &str) -> Resul
                 .map_err(|_| format!("option '{id}' expects a whole number, got '{raw}'"))?;
             if n < 0 {
                 return Err(format!("option '{id}' cannot be negative ({n})"));
+            }
+            json!(n)
+        }
+        "float" => {
+            let n: f64 = raw
+                .parse()
+                .map_err(|_| format!("option '{id}' expects a decimal number, got '{raw}'"))?;
+            if !n.is_finite() || !(0.0..=10.0).contains(&n) {
+                return Err(format!(
+                    "option '{id}' expects a finite number in 0.0..=10.0, got '{raw}'"
+                ));
             }
             json!(n)
         }

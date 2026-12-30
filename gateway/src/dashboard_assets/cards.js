@@ -18,6 +18,21 @@ async function getJSON(path) {
   }
 }
 
+async function postJSON(path, body) {
+  try {
+    const headers = Object.assign({ "Content-Type": "application/json" }, authHeaders());
+    const r = await fetch(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = (data && data.error && data.error.message) ? data.error.message : ("HTTP " + r.status);
+      return { __error: msg };
+    }
+    return data;
+  } catch (e) {
+    return { __error: String(e && e.message || e) };
+  }
+}
+
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -137,10 +152,34 @@ function renderUsage(u) {
     stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "est. gross saved (upper bound)") +
     stat("$" + num(u.est_cloud_spend_usd, 0).toFixed(4), "est. cloud spend") +
     stat("$" + num(u.est_net_saved_usd, 0).toFixed(4), "est. net saved (upper bound)") +
+    (u.est_electricity_cost_usd !== undefined && u.est_electricity_cost_usd !== null
+      ? stat("$" + num(u.est_electricity_cost_usd, 0).toFixed(4), "est. electricity cost") +
+        stat("$" + num(u.est_net_after_power_usd, 0).toFixed(4), "est. net after power")
+      : "") +
     stat(fmtNum(retryTokens) + " ($" + num(u.est_retry_churn_usd, 0).toFixed(4) + ")", "retry churn") +
     stat(fmtNum(num(u.new_prompt_tokens, 0)) + " new / " + fmtNum(num(u.cached_prompt_tokens, 0)) + " cached", "prompt tokens") +
     stat(fmtNum(num(u.cloud_tokens_in, 0) + num(u.cloud_tokens_out, 0)) + " (" + num(u.cloud_requests, 0) + " req)", "recorded cloud tokens") +
     stat(num(u.escalation_requests, 0) + " (" + fmtNum(escTokens) + " tok)", "cloud escalations"));
+}
+
+const modelDetailMap = new Map();
+
+function updateModelDetails(map) {
+  if (!map || typeof map !== "object") return;
+  modelDetailMap.clear();
+  for (const [k, v] of Object.entries(map)) {
+    if (typeof v === "string" && v) modelDetailMap.set(k, v);
+  }
+}
+
+function formatModelCell(alias, explicitDetail) {
+  if (!alias) return "-";
+  const detail = explicitDetail || modelDetailMap.get(alias) || "";
+  if (!detail || detail.toLowerCase() === String(alias).toLowerCase()) {
+    return esc(alias);
+  }
+  return '<div class="model-cell"><span class="model-alias">' + esc(alias) +
+    '</span><span class="model-detail" title="' + esc(detail) + '">' + esc(detail) + "</span></div>";
 }
 
 function renderSlots(s, reserve, resources) {
@@ -148,6 +187,7 @@ function renderSlots(s, reserve, resources) {
     setHTMLIfChanged($("slots"), '<span class="muted">unavailable</span>');
     return;
   }
+  if (s.model_details) updateModelDetails(s.model_details);
   const rows = s.slots || [];
   slotNodeMap.clear();
   for (const r of rows) if (r.name) slotNodeMap.set(r.name, r.node || "local");
@@ -188,7 +228,7 @@ function renderSlots(s, reserve, resources) {
     }
     html += '<tr><td><div class="cell-nodes"><span>' + esc(r.name) + "</span>" + devPill + "</div></td>" +
       "<td>" + nodeBadge(r.node || "local", false) + "</td>" +
-      "<td>" + esc(r.model || "-") + "</td>" +
+      "<td>" + formatModelCell(r.model, r.model_detail) + "</td>" +
       '<td><div class="cell-nodes">' + statePills + "</div></td>" +
       '<td class="num">' + num(r.in_flight, 0) + "</td>" +
       '<td class="num">' + num(r.idle_for_s, 0) + "s</td></tr>";
@@ -279,6 +319,26 @@ function nodeHardwareLine(hw) {
   return '<span class="node-metric muted">hw: ' + esc(parts.join(", ")) + "</span>" + badge;
 }
 
+function nodeEnergyLine(en) {
+  if (!en || typeof en !== "object") return "";
+  const parts = [];
+  if (en.wall_w !== null && en.wall_w !== undefined) {
+    parts.push("wall " + Math.round(Number(en.wall_w)) + " W");
+  } else if (en.total_w !== null && en.total_w !== undefined) {
+    parts.push("pwr " + Math.round(Number(en.total_w)) + " W");
+  }
+  let pill = "";
+  if (en.ups_state) {
+    const pct = en.battery_pct !== null && en.battery_pct !== undefined
+      ? " " + Math.round(Number(en.battery_pct)) + "%"
+      : "";
+    const cls = en.ups_state === "OB" || en.on_battery_active ? "down" : "ready";
+    pill = ' <span class="pill ' + cls + '">UPS ' + esc(en.ups_state) + pct + "</span>";
+  }
+  if (!parts.length && !pill) return "";
+  return (parts.length ? '<span class="node-metric muted">' + esc(parts.join(", ")) + "</span>" : "") + pill;
+}
+
 // Coordinator host card: same three-row layout as workers so the node stack
 // reads cohesively.
 function nodeHostCard(host) {
@@ -303,6 +363,7 @@ function nodeHostCard(host) {
     num(host.in_flight, 0) + "/" + num(host.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
     nodeHardwareLine(host.hardware) +
+    nodeEnergyLine(host.energy) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +
@@ -355,6 +416,7 @@ function nodeWorkerCard(n, hostVersion) {
     num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
     nodeHardwareLine(n.hardware) +
+    nodeEnergyLine(n.energy) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +
@@ -368,6 +430,7 @@ function renderQueue(q) {
     setHTMLIfChanged($("queue"), '<span class="muted">unavailable</span>');
     return;
   }
+  if (q.model_details) updateModelDetails(q.model_details);
   const models = q.models || {};
   lastQueueModels = models;
   const keys = Object.keys(models);
@@ -419,7 +482,7 @@ function renderQueue(q) {
     html += '<div class="muted" style="margin-bottom:6px">waiting for resource reserve</div>' +
       '<table><thead><tr><th>model</th><th class="num">waited</th><th>last check</th></tr></thead><tbody>';
     for (const r of reserve) {
-      html += "<tr><td>" + esc(r.model || "-") + "</td>" +
+      html += "<tr><td>" + formatModelCell(r.model) + "</td>" +
         '<td class="num">' + Math.round(num(r.waited_s, 0)) + "s</td>" +
         "<td>" + esc(r.reason || "-") + "</td></tr>";
     }
@@ -436,7 +499,7 @@ function renderQueue(q) {
       const node = h.node || slotNodeMap.get(h.slot) || "local";
       html += "<tr><td>" + esc(h.task) + '</td><td><div class="cell-nodes"><span>' + esc(h.slot || "-") +
         "</span>" + nodeBadge(node, false) + "</div></td>" +
-        "<td>" + esc(h.model || "-") + "</td>" +
+        "<td>" + formatModelCell(h.model) + "</td>" +
         '<td class="num">' + num(h.rounds, 0) + "</td>" +
         '<td class="num">' + steps + "</td>" +
         '<td class="num">' + Math.round(num(h.age_s, 0)) + "s</td></tr>";
@@ -447,7 +510,7 @@ function renderQueue(q) {
     html += '<div class="muted" style="margin-bottom:6px">queued tasks</div>' +
       '<table><thead><tr><th>task</th><th>model</th><th class="num">waiting</th></tr></thead><tbody>';
     for (const t of taskQueue) {
-      html += "<tr><td>" + esc(t.task) + "</td><td>" + esc(t.model || "-") + "</td>" +
+      html += "<tr><td>" + esc(t.task) + "</td><td>" + formatModelCell(t.model) + "</td>" +
         '<td class="num">' + Math.round(num(t.wait_s, 0)) + "s</td></tr>";
     }
     html += "</tbody></table>";
@@ -458,7 +521,7 @@ function renderQueue(q) {
       "</tr></thead><tbody>";
     for (const k of keys) {
       const m = models[k] || {};
-      html += "<tr><td>" + esc(k) + "</td>" +
+      html += "<tr><td>" + formatModelCell(k) + "</td>" +
         "<td>" + formatModelNodes(k) + "</td>" +
         '<td class="num">' + num(m.waiting, 0) + "</td>" +
         '<td class="num">' + num(m.in_flight, 0) + "</td>" +

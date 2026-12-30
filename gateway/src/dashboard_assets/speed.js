@@ -47,8 +47,12 @@ function renderSpeedBench(data) {
     const pp = r.pp_tok_s === null || r.pp_tok_s === undefined ? "-" : fmtNum(r.pp_tok_s);
     const tg = r.tg_tok_s === null || r.tg_tok_s === undefined ? "-" : fmtNum(r.tg_tok_s);
     const ttft = r.ttft_ms === null || r.ttft_ms === undefined ? "-" : fmtNum(r.ttft_ms);
+    const repoTail = r.hf_repo ? String(r.hf_repo).split(/[\\/]/).pop() : "";
+    const modelCell = typeof formatModelCell === "function"
+      ? formatModelCell(r.model, repoTail)
+      : esc(r.model || "-");
     html +=
-      "<tr><td>" + esc(r.model || "-") + "</td>" +
+      "<tr><td>" + modelCell + "</td>" +
       "<td>" + esc(r.mode || "-") + "</td>" +
       "<td>" + esc(r.quant || "-") + "</td>" +
       "<td>" + esc(r.backend || "-") + "</td>" +
