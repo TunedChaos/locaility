@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::config::Config;
+use crate::control::config_diff::{
+    apply_config_mutation_delta, persist_setup_tracking, validate_candidate_config,
+    ConfigMutationDelta,
+};
 use crate::control::locks::LockScope;
 use crate::kit;
 use crate::node::cli::crud::{
@@ -22,9 +26,7 @@ pub(crate) const BACKUP_PREFIX: &str = "config.json.locaility-bak-";
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StagedAction {
     ConfigWrite {
-        next_config: serde_json::Value,
-        seen_options: Vec<String>,
-        answered_prefs: Vec<String>,
+        delta: ConfigMutationDelta,
     },
     RestoreBackup {
         backup_name: String,
@@ -260,25 +262,15 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
     let (cfg_path, state_dir) = resolve_config_and_state_dir(state)?;
 
     match action {
-        StagedAction::ConfigWrite {
-            next_config,
-            seen_options,
-            answered_prefs,
-        } => {
-            let stamped = backup_and_write_config(&cfg_path, &state_dir, next_config.clone())?;
-            if !seen_options.is_empty() {
-                let mut seen = crate::setup::options::load_seen_options(&state_dir, &stamped);
-                for opt_id in seen_options {
-                    let trimmed = opt_id.trim();
-                    if !trimmed.is_empty() {
-                        seen.insert(trimmed.to_string());
-                    }
-                }
-                crate::setup::options::save_seen_options(&state_dir, &seen)?;
-            }
-            if !answered_prefs.is_empty() {
-                crate::setup::preferences::mark_answered(&state_dir, answered_prefs)?;
-            }
+        StagedAction::ConfigWrite { delta } => {
+            let raw = fs::read_to_string(&cfg_path)
+                .map_err(|e| format!("cannot read {}: {e}", cfg_path.display()))?;
+            let current_cfg: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("cannot parse {}: {e}", cfg_path.display()))?;
+            let (next_cfg, _, seen_options, answered_prefs) =
+                apply_config_mutation_delta(&state_dir, &current_cfg, delta)?;
+            let stamped = backup_and_write_config(&cfg_path, &state_dir, next_cfg)?;
+            persist_setup_tracking(&state_dir, &stamped, &seen_options, &answered_prefs)?;
             reload_and_check_restart(state).await
         }
         StagedAction::RestoreBackup { backup_name } => {
@@ -289,8 +281,10 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
             }
             let raw = fs::read_to_string(&backup_path)
                 .map_err(|e| format!("cannot read backup '{}': {e}", clean_name))?;
-            let parsed: Value = serde_json::from_str(&raw)
+            let mut parsed: Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("backup '{}' is not valid JSON: {e}", clean_name))?;
+            crate::schema::stamp_config_schema_version(&mut parsed);
+            validate_candidate_config(&parsed)?;
             backup_and_write_config(&cfg_path, &state_dir, parsed)?;
             reload_and_check_restart(state).await
         }

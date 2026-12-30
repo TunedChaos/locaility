@@ -1,14 +1,14 @@
 // gateway/src/control/config_diff.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pure config secret scrubbing, dotted-path patching, candidate schema
-//! validation, leaf-level diffing, and setup/preference view builders for
-//! `/admin/control/{state,config,backups/restore}`.
+//! validation, delta replay, host-privilege path classification, leaf-level
+//! diffing, and setup/preference view builders for `/admin/control/*`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path as FsPath;
 
-use serde::Serialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 use crate::admin;
 use crate::config::Config;
@@ -20,6 +20,38 @@ use crate::control::locks::{
 
 const MAX_PATCH_DEPTH: usize = 16;
 
+const HOST_PRIVILEGE_PREFIXES: &[&str] = &[
+    "server_bin",
+    "server_args",
+    "python",
+    "tools",
+    "harness",
+    "webhooks",
+    "discovery",
+    "gateway.admin_token",
+    "gateway.admin_token_env",
+    "gateway.allow_insecure_lan",
+    "gateway.event_socket",
+    "gateway.coordinator_event_url",
+    "gateway.coordinator_signing_key_env",
+    "gateway.allowed_hosts",
+    "gateway.webhook_allowed_hosts",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigMutationDelta {
+    #[serde(default)]
+    pub keep_defaults: bool,
+    #[serde(default)]
+    pub setup_set: Map<String, Value>,
+    #[serde(default)]
+    pub preferences_set: Map<String, Value>,
+    #[serde(default)]
+    pub ack_options: bool,
+    #[serde(default)]
+    pub patch: Map<String, Value>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ConfigChange {
     pub path: String,
@@ -27,6 +59,75 @@ pub(crate) struct ConfigChange {
     pub after: Value,
     pub tier: MutabilityTier,
     pub locked_by: Vec<String>,
+}
+
+fn matches_prefix_or_exact(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || (path.len() > prefix.len()
+            && path.starts_with(prefix)
+            && path.as_bytes()[prefix.len()] == b'.')
+}
+
+/// True when `dotted_path` modifies host-execution binaries/arguments/scripts
+/// or security-boundary gateway/node/webhook credentials and allowlists.
+pub(crate) fn is_host_privilege_config_path(dotted_path: &str) -> bool {
+    let path = dotted_path.trim();
+    if HOST_PRIVILEGE_PREFIXES
+        .iter()
+        .any(|p| matches_prefix_or_exact(path, p))
+    {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("models.") {
+        if let Some((_, Some(tail))) = split_named_collection("models", rest) {
+            let field = tail.split('.').next().unwrap_or("");
+            return matches!(field, "args" | "source" | "run" | "pip" | "python");
+        }
+    }
+    if let Some(rest) = path.strip_prefix("nodes.") {
+        if let Some((_, Some(tail))) = split_named_collection("nodes", rest) {
+            let field = tail.split('.').next().unwrap_or("");
+            return matches!(
+                field,
+                "token"
+                    | "token_env"
+                    | "signing_key_env"
+                    | "ca_cert"
+                    | "ssh_target"
+                    | "ssh_port"
+                    | "service_scope"
+            );
+        }
+    }
+    false
+}
+
+pub(crate) fn delta_touches_host_privilege(delta: &ConfigMutationDelta) -> bool {
+    for (raw_path, val) in &delta.patch {
+        let trimmed = raw_path.trim();
+        if is_host_privilege_config_path(trimmed) {
+            return true;
+        }
+        if matches!(trimmed, "models" | "nodes") {
+            if let Some(coll_map) = val.as_object() {
+                for (entry_name, entry_val) in coll_map {
+                    let base = format!("{trimmed}.{entry_name}");
+                    let mut leaves = BTreeMap::new();
+                    flatten_value_leaves(&base, entry_val, &mut leaves);
+                    if leaves.keys().any(|k| is_host_privilege_config_path(k)) {
+                        return true;
+                    }
+                }
+            }
+        } else if val.is_object() {
+            let mut leaves = BTreeMap::new();
+            flatten_value_leaves(trimmed, val, &mut leaves);
+            if leaves.keys().any(|k| is_host_privilege_config_path(k)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) fn scrub_config_secrets(cfg: &mut Value) {
@@ -215,19 +316,31 @@ fn apply_segments(target: &mut Value, segments: &[&str], value: Value) -> Result
 
     let head = segments[0];
     let rest = &segments[1..];
+    let is_delete = value.is_null();
     match target {
         Value::Object(map) => {
-            if value.is_null() && !map.contains_key(head) {
+            if is_delete && !map.contains_key(head) {
                 return Ok(());
             }
-            let child = map.entry(head.to_string()).or_insert_with(|| json!({}));
-            if !child.is_object() && !child.is_array() {
-                if value.is_null() {
-                    return Err(format!("config section '{head}' is not an object"));
+            {
+                let child = map.entry(head.to_string()).or_insert_with(|| json!({}));
+                if !child.is_object() && !child.is_array() {
+                    if is_delete {
+                        return Err(format!("config section '{head}' is not an object"));
+                    }
+                    *child = json!({});
                 }
-                *child = json!({});
+                apply_segments(child, rest, value)?;
             }
-            apply_segments(child, rest, value)
+            if is_delete
+                && map
+                    .get(head)
+                    .and_then(Value::as_object)
+                    .is_some_and(Map::is_empty)
+            {
+                map.remove(head);
+            }
+            Ok(())
         }
         Value::Array(arr) => {
             let idx: usize = head
@@ -256,6 +369,7 @@ pub(crate) fn apply_dotted_patch(
             "refusing to write literal secret at '{path}'; store tokens in environment variables via *_token_env"
         ));
     }
+    let is_delete = value.is_null();
     for coll in ["models", "nodes", "model_profiles"] {
         let prefix = format!("{coll}.");
         if let Some(rest) = path.strip_prefix(&prefix) {
@@ -265,37 +379,50 @@ pub(crate) fn apply_dotted_patch(
             let root = cfg
                 .as_object_mut()
                 .ok_or_else(|| "config root is not an object".to_string())?;
-            if value.is_null() && !root.contains_key(coll) {
+            if is_delete && !root.contains_key(coll) {
                 return Ok(());
             }
-            let coll_obj = root
-                .entry(coll.to_string())
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .ok_or_else(|| format!("config '{coll}' section must be an object"))?;
-            return match opt_tail {
-                None => {
-                    if value.is_null() {
-                        coll_obj.remove(entry_name);
-                    } else {
-                        coll_obj.insert(entry_name.to_string(), value);
+            let res = {
+                let coll_obj = root
+                    .entry(coll.to_string())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| format!("config '{coll}' section must be an object"))?;
+                match opt_tail {
+                    None => {
+                        if is_delete {
+                            coll_obj.remove(entry_name);
+                        } else {
+                            coll_obj.insert(entry_name.to_string(), value);
+                        }
+                        Ok(())
                     }
-                    Ok(())
-                }
-                Some(tail) => {
-                    if value.is_null() && !coll_obj.contains_key(entry_name) {
-                        return Ok(());
+                    Some(tail) => {
+                        if is_delete && !coll_obj.contains_key(entry_name) {
+                            return Ok(());
+                        }
+                        let entry_val = coll_obj
+                            .entry(entry_name.to_string())
+                            .or_insert_with(|| json!({}));
+                        if !entry_val.is_object() {
+                            *entry_val = json!({});
+                        }
+                        let segs: Vec<&str> = tail.split('.').collect();
+                        apply_segments(entry_val, &segs, value)
                     }
-                    let entry_val = coll_obj
-                        .entry(entry_name.to_string())
-                        .or_insert_with(|| json!({}));
-                    if !entry_val.is_object() {
-                        *entry_val = json!({});
-                    }
-                    let segs: Vec<&str> = tail.split('.').collect();
-                    apply_segments(entry_val, &segs, value)
                 }
             };
+            res?;
+            if is_delete
+                && opt_tail.is_none()
+                && root
+                    .get(coll)
+                    .and_then(Value::as_object)
+                    .is_some_and(Map::is_empty)
+            {
+                root.remove(coll);
+            }
+            return Ok(());
         }
     }
     let segs: Vec<&str> = path.split('.').collect();
@@ -318,13 +445,75 @@ pub(crate) fn validate_candidate_config(candidate: &Value) -> Result<Config, Str
     Ok(parsed)
 }
 
+/// Apply `delta` onto `base_cfg` (without touching disk), stamp `schema_version`,
+/// and validate the resulting document against all typed config schemas.
+pub(crate) fn apply_config_mutation_delta(
+    state_dir: &FsPath,
+    base_cfg: &Value,
+    delta: &ConfigMutationDelta,
+) -> Result<(Value, Config, Vec<String>, Vec<String>), String> {
+    let mut next_cfg = base_cfg.clone();
+    let mut seen_options: Vec<String> = Vec::new();
+    let mut answered_prefs: Vec<String> = Vec::new();
+
+    if delta.keep_defaults {
+        let kept = crate::setup::preferences::keep_defaults(state_dir, &mut next_cfg, None, true)?;
+        answered_prefs.extend(kept);
+    }
+    for (opt_id, raw_val) in &delta.setup_set {
+        let val_str = scalar_to_str(raw_val).map_err(|e| format!("setup_set.{opt_id}: {e}"))?;
+        crate::setup::options::apply_option_setting(&mut next_cfg, opt_id, &val_str)?;
+        seen_options.push(opt_id.clone());
+    }
+    for (pref_id, raw_val) in &delta.preferences_set {
+        let Some(key) = crate::setup::preferences::find_key(pref_id) else {
+            return Err(format!("unknown preference '{pref_id}'"));
+        };
+        let val_str =
+            scalar_to_str(raw_val).map_err(|e| format!("preferences_set.{pref_id}: {e}"))?;
+        let validated = crate::setup::preferences::validate(key, &val_str)?;
+        apply_dotted_patch(&mut next_cfg, &format!("preferences.{}", key.id), validated)?;
+        answered_prefs.push(key.id.to_string());
+    }
+    if delta.ack_options {
+        for opt in crate::setup::options::SCHEMA_OPTIONS {
+            seen_options.push(opt.id.to_string());
+        }
+    }
+    for (dotted, val) in &delta.patch {
+        apply_dotted_patch(&mut next_cfg, dotted, val.clone())?;
+    }
+
+    crate::schema::stamp_config_schema_version(&mut next_cfg);
+    let new_parsed = validate_candidate_config(&next_cfg)?;
+    Ok((next_cfg, new_parsed, seen_options, answered_prefs))
+}
+
+pub(crate) fn persist_setup_tracking(
+    state_dir: &FsPath,
+    stamped_cfg: &Value,
+    seen_options: &[String],
+    answered_prefs: &[String],
+) -> Result<(), String> {
+    if !seen_options.is_empty() {
+        let mut seen = crate::setup::options::load_seen_options(state_dir, stamped_cfg);
+        for id in seen_options {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                seen.insert(trimmed.to_string());
+            }
+        }
+        crate::setup::options::save_seen_options(state_dir, &seen)?;
+    }
+    if !answered_prefs.is_empty() {
+        crate::setup::preferences::mark_answered(state_dir, answered_prefs)?;
+    }
+    Ok(())
+}
+
 fn flatten_value_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, Value>) {
     match val {
         Value::Object(map) => {
-            if map.is_empty() {
-                out.insert(prefix.to_string(), json!({}));
-                return;
-            }
             for (k, child) in map {
                 let path = format!("{prefix}.{k}");
                 flatten_value_leaves(&path, child, out);
@@ -354,7 +543,11 @@ pub(crate) fn flatten_config_leaves(cfg: &Value, out: &mut BTreeMap<String, Valu
             if let Some(map) = v.as_object() {
                 for (entry_name, entry_val) in map {
                     let base = format!("{k}.{entry_name}");
-                    flatten_value_leaves(&base, entry_val, out);
+                    if entry_val.as_object().is_some_and(Map::is_empty) {
+                        out.insert(base, json!({}));
+                    } else {
+                        flatten_value_leaves(&base, entry_val, out);
+                    }
                 }
                 continue;
             }

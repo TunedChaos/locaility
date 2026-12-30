@@ -3,10 +3,12 @@
 //! `/admin/control/{state,config,staged/{id}/cancel,backups/restore}` handlers.
 
 use std::fs;
+use std::net::SocketAddr;
 use std::path::Path as FsPath;
 use std::time::UNIX_EPOCH;
 
 use axum::body::Bytes;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -15,16 +17,18 @@ use serde_json::{json, Value};
 use crate::admin;
 use crate::config::Config;
 use crate::control::config_diff::{
-    apply_dotted_patch, build_field_tiers, build_preferences, build_setup_options,
-    compute_diff_and_locks, scalar_to_str, scrub_config_secrets, validate_candidate_config,
+    apply_config_mutation_delta, build_field_tiers, build_preferences, build_setup_options,
+    compute_diff_and_locks, delta_touches_host_privilege, is_host_privilege_config_path,
+    persist_setup_tracking, scrub_config_secrets, validate_candidate_config, ConfigMutationDelta,
 };
 use crate::control::locks::compute_locks;
 use crate::control::staged::{
     backup_and_write_config, validate_backup_filename, StagedAction, BACKUP_PREFIX,
 };
 use crate::control::{
-    config_and_state_dir_for, execution_locked_response, parse_apply_mode, parse_json_object,
-    resolve_dry_run, scrub_home_paths,
+    config_and_state_dir_for, execution_locked_response, host_forbidden_response,
+    is_host_privilege_allowed, parse_apply_mode, parse_json_object, resolve_dry_run,
+    scrub_home_paths,
 };
 use crate::error::{json_response, not_found_response, unauthorized_response, GatewayError};
 use crate::events::GATEWAY_RELOADED;
@@ -126,31 +130,50 @@ pub async fn get_state(State(state): State<AppState>, headers: HeaderMap) -> Res
     )
 }
 
-fn persist_setup_tracking(
-    state_dir: &FsPath,
-    stamped_cfg: &Value,
-    seen_options: &[String],
-    answered_prefs: &[String],
-) -> Result<(), String> {
-    if !seen_options.is_empty() {
-        let mut seen = crate::setup::options::load_seen_options(state_dir, stamped_cfg);
-        for id in seen_options {
-            let trimmed = id.trim();
-            if !trimmed.is_empty() {
-                seen.insert(trimmed.to_string());
-            }
-        }
-        crate::setup::options::save_seen_options(state_dir, &seen)?;
+fn parse_delta_from_request(req: &Value) -> Result<ConfigMutationDelta, Response> {
+    let mut delta = ConfigMutationDelta {
+        keep_defaults: req
+            .get("keep_defaults")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        ack_options: req
+            .get("ack_options")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        ..Default::default()
+    };
+    if let Some(setup_val) = req.get("setup_set") {
+        let Some(setup_map) = setup_val.as_object() else {
+            return Err(
+                GatewayError::invalid_request("'setup_set' must be a JSON object").into_response(),
+            );
+        };
+        delta.setup_set = setup_map.clone();
     }
-    if !answered_prefs.is_empty() {
-        crate::setup::preferences::mark_answered(state_dir, answered_prefs)?;
+    if let Some(prefs_val) = req.get("preferences_set") {
+        let Some(prefs_map) = prefs_val.as_object() else {
+            return Err(
+                GatewayError::invalid_request("'preferences_set' must be a JSON object")
+                    .into_response(),
+            );
+        };
+        delta.preferences_set = prefs_map.clone();
     }
-    Ok(())
+    if let Some(patch_val) = req.get("patch") {
+        let Some(patch_map) = patch_val.as_object() else {
+            return Err(
+                GatewayError::invalid_request("'patch' must be a JSON object").into_response(),
+            );
+        };
+        delta.patch = patch_map.clone();
+    }
+    Ok(delta)
 }
 
 pub async fn update_config(
     State(state): State<AppState>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: Bytes,
 ) -> Response {
     if !admin::authorized(&state, &headers) {
@@ -169,6 +192,17 @@ pub async fn update_config(
         Ok(m) => m,
         Err(resp) => return resp,
     };
+    let delta = match parse_delta_from_request(&req) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+
+    let host_priv = is_host_privilege_allowed(&state, &headers, peer);
+    if !host_priv && delta_touches_host_privilege(&delta) {
+        return host_forbidden_response(
+            "modifying host-execution or security-boundary config fields requires a valid admin token or a loopback client",
+        );
+    }
 
     let old_cfg = match read_disk_config_json(&cfg_path) {
         Ok(v) => v,
@@ -179,103 +213,25 @@ pub async fn update_config(
         Err(e) => return GatewayError::invalid_request(e).into_response(),
     };
 
-    let mut next_cfg = old_cfg.clone();
-    let mut seen_options: Vec<String> = Vec::new();
-    let mut answered_prefs: Vec<String> = Vec::new();
-
-    if req
-        .get("keep_defaults")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        match crate::setup::preferences::keep_defaults(&state_dir, &mut next_cfg, None, true) {
-            Ok(kept) => answered_prefs.extend(kept),
+    let (next_cfg, new_parsed, seen_options, answered_prefs) =
+        match apply_config_mutation_delta(&state_dir, &old_cfg, &delta) {
+            Ok(res) => res,
             Err(e) => return GatewayError::invalid_request(e).into_response(),
-        }
-    }
-
-    if let Some(setup_val) = req.get("setup_set") {
-        let Some(setup_map) = setup_val.as_object() else {
-            return GatewayError::invalid_request("'setup_set' must be a JSON object")
-                .into_response();
         };
-        for (opt_id, raw_val) in setup_map {
-            let val_str = match scalar_to_str(raw_val) {
-                Ok(s) => s,
-                Err(e) => {
-                    return GatewayError::invalid_request(format!("setup_set.{opt_id}: {e}"))
-                        .into_response()
-                }
-            };
-            if let Err(e) =
-                crate::setup::options::apply_option_setting(&mut next_cfg, opt_id, &val_str)
-            {
-                return GatewayError::invalid_request(e).into_response();
-            }
-            seen_options.push(opt_id.clone());
-        }
-    }
-
-    if let Some(prefs_val) = req.get("preferences_set") {
-        let Some(prefs_map) = prefs_val.as_object() else {
-            return GatewayError::invalid_request("'preferences_set' must be a JSON object")
-                .into_response();
-        };
-        for (pref_id, raw_val) in prefs_map {
-            let Some(key) = crate::setup::preferences::find_key(pref_id) else {
-                return GatewayError::invalid_request(format!("unknown preference '{pref_id}'"))
-                    .into_response();
-            };
-            let val_str = match scalar_to_str(raw_val) {
-                Ok(s) => s,
-                Err(e) => {
-                    return GatewayError::invalid_request(format!("preferences_set.{pref_id}: {e}"))
-                        .into_response()
-                }
-            };
-            let validated = match crate::setup::preferences::validate(key, &val_str) {
-                Ok(v) => v,
-                Err(e) => return GatewayError::invalid_request(e).into_response(),
-            };
-            if let Err(e) =
-                apply_dotted_patch(&mut next_cfg, &format!("preferences.{}", key.id), validated)
-            {
-                return GatewayError::invalid_request(e).into_response();
-            }
-            answered_prefs.push(key.id.to_string());
-        }
-    }
-
-    if req
-        .get("ack_options")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        for opt in crate::setup::options::SCHEMA_OPTIONS {
-            seen_options.push(opt.id.to_string());
-        }
-    }
-
-    if let Some(patch_val) = req.get("patch") {
-        let Some(patch_map) = patch_val.as_object() else {
-            return GatewayError::invalid_request("'patch' must be a JSON object").into_response();
-        };
-        for (dotted, val) in patch_map {
-            if let Err(e) = apply_dotted_patch(&mut next_cfg, dotted, val.clone()) {
-                return GatewayError::invalid_request(e).into_response();
-            }
-        }
-    }
-
-    crate::schema::stamp_config_schema_version(&mut next_cfg);
-    let new_parsed = match validate_candidate_config(&next_cfg) {
-        Ok(c) => c,
-        Err(e) => return GatewayError::invalid_request(e).into_response(),
-    };
 
     let active_locks = compute_locks(&state).await;
     let (changes, reload_diff, required_scopes, blocking_locks, restart_needed) =
         compute_diff_and_locks(&old_cfg, &next_cfg, &old_parsed, &new_parsed, &active_locks);
+
+    if !host_priv
+        && changes
+            .iter()
+            .any(|c| is_host_privilege_config_path(&c.path))
+    {
+        return host_forbidden_response(
+            "modifying host-execution or security-boundary config fields requires a valid admin token or a loopback client",
+        );
+    }
 
     if dry_run {
         return json_response(
@@ -298,11 +254,7 @@ pub async fn update_config(
                 summary,
                 required_scopes,
                 restart_needed,
-                StagedAction::ConfigWrite {
-                    next_config: next_cfg,
-                    seen_options,
-                    answered_prefs,
-                },
+                StagedAction::ConfigWrite { delta },
             );
             return json_response(
                 StatusCode::ACCEPTED,
@@ -378,6 +330,7 @@ pub async fn cancel_staged(
 pub async fn restore_backup(
     State(state): State<AppState>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: Bytes,
 ) -> Response {
     if !admin::authorized(&state, &headers) {
@@ -451,6 +404,16 @@ pub async fn restore_backup(
             &new_parsed,
             &active_locks,
         );
+
+    if !is_host_privilege_allowed(&state, &headers, peer)
+        && changes
+            .iter()
+            .any(|c| is_host_privilege_config_path(&c.path))
+    {
+        return host_forbidden_response(
+            "restoring a backup that modifies host-execution or security-boundary config fields requires a valid admin token or a loopback client",
+        );
+    }
 
     if dry_run {
         return json_response(

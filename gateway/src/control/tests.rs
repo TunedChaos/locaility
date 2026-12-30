@@ -356,8 +356,6 @@ async fn compute_locks_captures_active_task_holds_between_rounds() {
 #[tokio::test]
 async fn staged_config_write_waits_for_hold_release_then_applies_and_reloads() {
     let fx = build_fixture("staged-cfg");
-    let before_disk: Value =
-        serde_json::from_str(&fs::read_to_string(&fx.config_path).unwrap()).unwrap();
 
     // Hold slot1 on local host.
     fx.state
@@ -380,20 +378,28 @@ async fn staged_config_write_waits_for_hold_release_then_applies_and_reloads() {
         .await
         .expect("bind hold");
 
-    let mut next_cfg = before_disk.clone();
-    next_cfg["default_model"] = json!("beta");
-    next_cfg["threads"] = json!(8);
-    next_cfg["preferences"]["cloud_fallback"] = json!("ask");
-
     let staged = fx.state.control.enqueue(
         &fx.state,
         "Set default_model to beta and threads to 8".to_string(),
         vec![LockScope::LocalHost],
         false,
         StagedAction::ConfigWrite {
-            next_config: next_cfg,
-            seen_options: vec!["secret_guard".to_string()],
-            answered_prefs: vec!["cloud_fallback".to_string()],
+            delta: super::config_diff::ConfigMutationDelta {
+                patch: serde_json::from_value(json!({
+                    "default_model": "beta",
+                    "threads": 8,
+                }))
+                .unwrap(),
+                setup_set: serde_json::from_value(json!({
+                    "secret_guard": "redact",
+                }))
+                .unwrap(),
+                preferences_set: serde_json::from_value(json!({
+                    "cloud_fallback": "ask",
+                }))
+                .unwrap(),
+                ..Default::default()
+            },
         },
     );
     assert!(!staged.id.is_empty());
