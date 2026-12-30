@@ -117,6 +117,43 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
     // 2. Control Panel Immediate Hot-Reload & Dry-Run Diff (/dashboard/control)
     await page.goto(base + '/control', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-control-tab="gateway"]', { timeout: 20000 });
+    await page.waitForFunction(
+      () => document.body.innerText.includes('require_attestation'),
+      null,
+      { timeout: 15000 },
+    );
+    const prefDupReport = await page.evaluate(() => {
+      const dupes = [];
+      for (const sel of document.querySelectorAll('#body-ctrl-preferences select, #body-ctrl-setup-options select')) {
+        const labels = Array.from(sel.options).map((o) => o.textContent.trim());
+        if (new Set(labels).size !== labels.length) {
+          dupes.push({ kind: 'select', label: sel.getAttribute('aria-label'), labels });
+        }
+      }
+      let attestLabels = null;
+      for (const card of document.querySelectorAll('#body-ctrl-preferences .grid > div')) {
+        const btns = Array.from(card.querySelectorAll('button[aria-pressed]')).map((b) =>
+          b.textContent.trim(),
+        );
+        if (btns.length > 0 && new Set(btns).size !== btns.length) {
+          dupes.push({ kind: 'buttons', text: card.textContent.slice(0, 60), btns });
+        }
+        if (card.textContent.includes('require_attestation')) {
+          attestLabels = btns;
+        }
+      }
+      return { dupes, attestLabels };
+    });
+    assert(
+      prefDupReport.dupes.length === 0,
+      'duplicate choice labels rendered in PreferencesPanel: ' + JSON.stringify(prefDupReport.dupes),
+    );
+    assert(
+      JSON.stringify(prefDupReport.attestLabels) === JSON.stringify(['Off', 'Required']),
+      'expected require_attestation buttons ["Off","Required"], got ' +
+        JSON.stringify(prefDupReport.attestLabels),
+    );
+
     await page.click('[data-control-tab="gateway"]');
     const idleLabel = page.locator('#body-ctrl-gw-tunables label').filter({ hasText: 'gateway.idle_timeout_s' }).first();
     const idleInput = idleLabel.locator('input[type="number"]');

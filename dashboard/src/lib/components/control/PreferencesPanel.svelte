@@ -8,7 +8,8 @@
 		effectivePrefString,
 		prefChoiceLabel,
 		prefChoiceSummary,
-		prefStatusExplanation
+		prefStatusExplanation,
+		uniquePrefChoices
 	} from '$lib/utils/control_helpers';
 
 	const preferences = $derived(controlStore.serverState?.preferences ?? []);
@@ -31,6 +32,7 @@
 			return {
 				pref,
 				val,
+				choices: uniquePrefChoices(pref),
 				selectedSummary: prefChoiceSummary(pref, val)
 			};
 		})
@@ -117,10 +119,10 @@
 									{row.pref.id} (default: {prefChoiceLabel(row.pref, row.pref.default)})
 								</span>
 
-								{#if row.pref.kind === 'enum' && row.pref.choices && row.pref.choices.length > 0}
-									{#if row.pref.choices.length <= 3}
+								{#if row.pref.kind === 'enum' && row.choices.length > 0}
+									{#if row.choices.length <= 3}
 										<div class="inline-flex overflow-hidden rounded-md border border-base-300 bg-base-200">
-											{#each row.pref.choices as choice (choice)}
+											{#each row.choices as choice (choice)}
 												<button
 													type="button"
 													title={prefChoiceSummary(row.pref, choice) || choice}
@@ -141,7 +143,7 @@
 											onchange={(e) => controlStore.setPref(row.pref.id, e.currentTarget.value)}
 											class="select select-bordered select-xs text-xs"
 										>
-											{#each row.pref.choices as choice (choice)}
+											{#each row.choices as choice (choice)}
 												<option value={choice}>{prefChoiceLabel(row.pref, choice)}</option>
 											{/each}
 										</select>

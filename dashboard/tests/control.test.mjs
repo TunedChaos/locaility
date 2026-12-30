@@ -9,6 +9,8 @@ import {
 	updateDraftSetup,
 	updateDraftPref,
 	effectivePrefString,
+	normalizePrefChoice,
+	uniquePrefChoices,
 	prefChoiceLabel,
 	prefChoiceSummary,
 	prefStatusExplanation,
@@ -476,4 +478,45 @@ test('prefChoiceLabel, prefChoiceSummary, and prefStatusExplanation format layma
 	assert.match(prefStatusExplanation('answered'), /chose this setting/i);
 	assert.match(prefStatusExplanation('defaulted'), /safe default/i);
 	assert.match(prefStatusExplanation('pending'), /not chosen/i);
+});
+
+test('uniquePrefChoices and normalizePrefChoice collapse duplicate labels and boolean aliases', () => {
+	const legacyAttestation = {
+		id: 'require_attestation',
+		path: 'preferences.require_attestation',
+		label: 'Require cryptographic build attestation',
+		description: 'Require GitHub OIDC SLSA v1 provenance',
+		kind: 'enum',
+		choices: ['off', 'on', 'true', 'false'],
+		choice_options: [
+			{ value: 'off', label: 'Off', summary: 'Check provenance when gh is signed in' },
+			{ value: 'on', label: 'Required', summary: 'Strictly require SLSA build attestation' },
+			{ value: 'true', label: 'Required', summary: 'Strictly require SLSA build attestation' },
+			{ value: 'false', label: 'Off', summary: 'Check provenance when gh is signed in' }
+		],
+		default: 'off',
+		value: 'true',
+		status: 'answered'
+	};
+
+	assert.deepEqual(uniquePrefChoices(legacyAttestation), ['off', 'on']);
+	const renderedLabels = uniquePrefChoices(legacyAttestation).map((c) =>
+		prefChoiceLabel(legacyAttestation, c)
+	);
+	assert.deepEqual(renderedLabels, ['Off', 'Required']);
+
+	assert.equal(normalizePrefChoice(legacyAttestation, 'true'), 'on');
+	assert.equal(normalizePrefChoice(legacyAttestation, '1'), 'on');
+	assert.equal(normalizePrefChoice(legacyAttestation, 'false'), 'off');
+	assert.equal(normalizePrefChoice(legacyAttestation, '0'), 'off');
+	assert.equal(effectivePrefString(legacyAttestation, {}), 'on');
+
+	const stateWithLegacy = {
+		...SAMPLE_SERVER_STATE,
+		preferences: [...SAMPLE_SERVER_STATE.preferences, legacyAttestation]
+	};
+	let draft = updateDraftPref(stateWithLegacy, {}, 'require_attestation', 'off');
+	assert.deepEqual(draft, { require_attestation: 'off' });
+	draft = updateDraftPref(stateWithLegacy, draft, 'require_attestation', 'on');
+	assert.deepEqual(draft, {});
 });

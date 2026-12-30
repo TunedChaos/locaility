@@ -311,3 +311,80 @@ fn newly_added_key_is_prompted_after_others_were_answered() {
     assert_eq!(pending, vec!["usage_log"]);
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn every_preference_key_has_unique_choices_and_unique_short_labels() {
+    use std::collections::BTreeSet;
+
+    for key in PREF_KEYS.iter().chain(OPTIONAL_PREF_KEYS.iter()) {
+        let mut seen_choices = BTreeSet::new();
+        let mut seen_labels = BTreeSet::new();
+        for choice in key.choices {
+            assert!(
+                seen_choices.insert(*choice),
+                "preference '{}' declares duplicate choice '{choice}'",
+                key.id
+            );
+            let label = choice_short_label(key.id, choice)
+                .trim()
+                .to_ascii_lowercase();
+            assert!(
+                seen_labels.insert(label.clone()),
+                "preference '{}' renders duplicate short label '{}' for choice '{choice}'",
+                key.id,
+                choice_short_label(key.id, choice)
+            );
+        }
+    }
+}
+
+#[test]
+fn require_attestation_exposes_canonical_choices_and_normalizes_aliases() {
+    let dir = temp_state("attest-canon");
+    let key = find_key("require_attestation").expect("require_attestation key");
+    assert_eq!(key.choices, &["off", "on"]);
+
+    for truthy in ["on", "ON", "true", "TRUE", "1", "yes", "enabled", " true "] {
+        assert_eq!(validate(key, truthy).unwrap(), json!("on"), "raw={truthy}");
+    }
+    for falsy in [
+        "off", "OFF", "false", "FALSE", "0", "no", "disabled", " false ",
+    ] {
+        assert_eq!(validate(key, falsy).unwrap(), json!("off"), "raw={falsy}");
+    }
+    assert_eq!(validate(key, "").unwrap(), json!("off"));
+    assert!(validate(key, "maybe").is_err());
+
+    for (stored, want) in [
+        (json!("on"), json!("on")),
+        (json!("true"), json!("on")),
+        (json!("TRUE"), json!("on")),
+        (json!(true), json!("on")),
+        (json!(1), json!("on")),
+        (json!("off"), json!("off")),
+        (json!("false"), json!("off")),
+        (json!(false), json!("off")),
+        (json!(0), json!("off")),
+    ] {
+        let cfg = json!({"preferences": {"require_attestation": stored}});
+        assert_eq!(effective_value(&cfg, key), want);
+    }
+
+    let mut cfg = json!({});
+    let written = set_pref(&dir, &mut cfg, "require_attestation", "true", false).unwrap();
+    assert_eq!(written, json!("on"));
+    assert_eq!(cfg["preferences"]["require_attestation"], json!("on"));
+
+    let built = crate::control::config_diff::build_preferences(
+        &dir,
+        &json!({"preferences": {"require_attestation": true}}),
+    );
+    let item = built
+        .iter()
+        .find(|p| p["id"] == "require_attestation")
+        .expect("require_attestation in build_preferences");
+    assert_eq!(item["choices"], json!(["off", "on"]));
+    assert_eq!(item["value"], json!("on"));
+    assert_eq!(item["choice_options"].as_array().unwrap().len(), 2);
+    fs::remove_dir_all(&dir).ok();
+}

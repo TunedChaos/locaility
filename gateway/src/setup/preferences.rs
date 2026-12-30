@@ -164,7 +164,7 @@ pub const OPTIONAL_PREF_KEYS: &[PrefKey] = &[PrefKey {
     description: "Strictly require GitHub OIDC SLSA v1 build-provenance verification via \
                   'gh attestation verify' whenever downloading remote profiles or binaries.",
     kind: "enum",
-    choices: &["off", "on", "true", "false"],
+    choices: &["off", "on"],
     default: "off",
 }];
 
@@ -339,16 +339,50 @@ pub fn config_value<'a>(cfg: &'a Value, key: &PrefKey) -> Option<&'a Value> {
     None
 }
 
+const ON_ALIASES: &[&str] = &["on", "true", "1", "yes", "y", "enabled"];
+const OFF_ALIASES: &[&str] = &["off", "false", "0", "no", "n", "disabled"];
+
+fn canonical_enum_choice(key: &PrefKey, raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if key.id == "scope_agents" && lower == LEGACY_THIS_AGENT_VAL {
+        return Some("this-agent");
+    }
+    if let Some(c) = key.choices.iter().copied().find(|c| *c == lower) {
+        return Some(c);
+    }
+    key.choices.iter().copied().find(|&c| match c {
+        "on" | "true" => ON_ALIASES.contains(&lower.as_str()),
+        "off" | "false" => OFF_ALIASES.contains(&lower.as_str()),
+        _ => false,
+    })
+}
+
+fn canonical_enum_json(key: &PrefKey, val: &Value) -> Value {
+    if key.kind != "enum" {
+        return val.clone();
+    }
+    match val {
+        Value::String(s) => canonical_enum_choice(key, s)
+            .map(|c| json!(c))
+            .unwrap_or_else(|| val.clone()),
+        Value::Bool(b) => canonical_enum_choice(key, if *b { "true" } else { "false" })
+            .map(|c| json!(c))
+            .unwrap_or_else(|| val.clone()),
+        Value::Number(n) => n
+            .as_i64()
+            .and_then(|i| canonical_enum_choice(key, if i != 0 { "1" } else { "0" }))
+            .map(|c| json!(c))
+            .unwrap_or_else(|| val.clone()),
+        _ => val.clone(),
+    }
+}
+
 pub fn effective_value(cfg: &Value, key: &PrefKey) -> Value {
     if let Some(val) = config_value(cfg, key) {
-        if key.id == "scope_agents"
-            && val
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(LEGACY_THIS_AGENT_VAL))
-        {
-            return json!("this-agent");
-        }
-        return val.clone();
+        return canonical_enum_json(key, val);
     }
     default_value(key)
 }
@@ -391,23 +425,15 @@ pub fn validate(key: &PrefKey, raw: &str) -> Result<Value, String> {
             }
             Ok(json!(raw))
         }
-        _ => {
-            let lower = raw.to_ascii_lowercase();
-            if key.id == "scope_agents" && lower == LEGACY_THIS_AGENT_VAL {
-                return Ok(json!("this-agent"));
-            }
-            key.choices
-                .iter()
-                .find(|c| **c == lower)
-                .map(|c| json!(c))
-                .ok_or_else(|| {
-                    format!(
-                        "{} expects one of {}, got '{raw}'",
-                        key.id,
-                        key.choices.join(", ")
-                    )
-                })
-        }
+        _ => canonical_enum_choice(key, raw)
+            .map(|c| json!(c))
+            .ok_or_else(|| {
+                format!(
+                    "{} expects one of {}, got '{raw}'",
+                    key.id,
+                    key.choices.join(", ")
+                )
+            }),
     }
 }
 
