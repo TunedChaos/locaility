@@ -39,7 +39,6 @@ pub const NODE_DOWN: &str = "node.down";
 pub const NODE_DRAINING: &str = "node.draining";
 pub const NODE_DISCOVERED: &str = "node.discovered";
 pub const GATEWAY_READY: &str = "gateway.ready";
-#[allow(dead_code)]
 pub const GATEWAY_RELOADED: &str = "gateway.reloaded";
 pub const GATEWAY_STOPPING: &str = "gateway.stopping";
 pub const DOWNLOAD_STARTED: &str = "download.started";

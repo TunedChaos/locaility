@@ -213,13 +213,42 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/tasks/{id}/hold", post(admin_tasks::hold))
         .route("/admin/tasks/{id}/release", post(admin_tasks::release))
         .route("/admin/tasks/{id}/heartbeat", post(admin_tasks::heartbeat))
-        .fallback(|uri: axum::http::Uri| async move {
-            if uri.path() == "/dashboard/" {
-                dashboard::handle().await
-            } else {
-                error::not_found_response(uri.path())
-            }
-        })
+        .route("/admin/control/state", get(control::config_api::get_state))
+        .route(
+            "/admin/control/config",
+            post(control::config_api::update_config),
+        )
+        .route(
+            "/admin/control/staged/{id}/cancel",
+            post(control::config_api::cancel_staged),
+        )
+        .route(
+            "/admin/control/backups/restore",
+            post(control::config_api::restore_backup),
+        )
+        .route(
+            "/admin/control/nodes",
+            post(control::nodes_api::handle_nodes),
+        )
+        .route(
+            "/admin/control/models",
+            get(control::models_api::get_models).post(control::models_api::post_models),
+        )
+        .route(
+            "/admin/control/system",
+            get(control::system_api::get_system).post(control::system_api::post_system),
+        )
+        .fallback(
+            |method: axum::http::Method, uri: axum::http::Uri| async move {
+                if matches!(method, axum::http::Method::GET | axum::http::Method::HEAD)
+                    && uri.path() == "/dashboard/"
+                {
+                    dashboard::handle().await
+                } else {
+                    error::not_found_response(uri.path())
+                }
+            },
+        )
         // Issue #53: Host allowlist + CSRF + JSON Content-Type enforcement
         // for every request (mutating methods and WS upgrades get the full
         // gauntlet). State carries the live config so reloads apply.

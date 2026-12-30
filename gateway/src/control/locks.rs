@@ -36,7 +36,7 @@ pub struct ExecutionLock {
     pub holds: usize,
 }
 
-const HOT_RELOAD_PREFIXES: &[&str] = &[
+pub(crate) const HOT_RELOAD_PREFIXES: &[&str] = &[
     "preferences",
     "setup",
     "model_profiles",
@@ -51,7 +51,7 @@ const HOT_RELOAD_PREFIXES: &[&str] = &[
     "gateway.webhook_allowed_hosts",
 ];
 
-const HOT_RELOAD_EXACT: &[&str] = &[
+pub(crate) const HOT_RELOAD_EXACT: &[&str] = &[
     "profile_posture",
     "gateway.idle_timeout_s",
     "gateway.idle_check_interval_s",
@@ -85,9 +85,9 @@ const HOT_RELOAD_EXACT: &[&str] = &[
     "energy.ups.tare_w",
 ];
 
-const RESTART_REQUIRED_PREFIXES: &[&str] = &["slots", "gpus", "layout"];
+pub(crate) const RESTART_REQUIRED_PREFIXES: &[&str] = &["slots", "gpus", "layout"];
 
-const RESTART_REQUIRED_EXACT: &[&str] = &[
+pub(crate) const RESTART_REQUIRED_EXACT: &[&str] = &[
     "gateway.host",
     "gateway.port",
     "gateway.admin_token_env",
@@ -99,7 +99,7 @@ const RESTART_REQUIRED_EXACT: &[&str] = &[
     "queue_store.persist_queued_prompts",
 ];
 
-const LOCAL_HOST_PREFIXES: &[&str] = &[
+pub(crate) const LOCAL_HOST_PREFIXES: &[&str] = &[
     "server_args",
     "tensor_split",
     "resources",
@@ -108,7 +108,7 @@ const LOCAL_HOST_PREFIXES: &[&str] = &[
     "defaults",
 ];
 
-const LOCAL_HOST_EXACT: &[&str] = &[
+pub(crate) const LOCAL_HOST_EXACT: &[&str] = &[
     "server_bin",
     "threads",
     "runtime",
@@ -169,6 +169,23 @@ const NODE_SPEC_FIELDS: &[&str] = &[
     "source",
 ];
 
+const MODEL_PROFILE_FIELDS: &[&str] = &[
+    "kind",
+    "provider",
+    "thinking_model",
+    "policy",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "reasoning_effort",
+    "max_rounds",
+    "pricing",
+    "avoid_tasks",
+    "notes",
+    "postures",
+    "tasks",
+];
+
 fn matches_prefix_or_exact(path: &str, prefix: &str) -> bool {
     path == prefix
         || (path.len() > prefix.len()
@@ -198,8 +215,27 @@ fn extract_named_target<'a>(rest: &'a str, known_fields: &[&str]) -> Option<&'a 
     Some(rest)
 }
 
-// TODO(task-3): wired into /admin/control/* config mutation preflight handlers.
-#[allow(dead_code)]
+/// Split `<rest>` under `models.`, `nodes.`, or `model_profiles.` into
+/// `(<entry_name>, <optional_remaining_tail>)`, preserving dots inside model
+/// names, node names, or glob patterns.
+pub(crate) fn split_named_collection<'a>(
+    collection: &str,
+    rest: &'a str,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let known = match collection {
+        "models" => MODEL_SPEC_FIELDS,
+        "nodes" => NODE_SPEC_FIELDS,
+        "model_profiles" => MODEL_PROFILE_FIELDS,
+        _ => return None,
+    };
+    let target = extract_named_target(rest, known)?;
+    if target.len() == rest.len() {
+        Some((target, None))
+    } else {
+        Some((target, Some(&rest[target.len() + 1..])))
+    }
+}
+
 pub fn classify_config_path(dotted_path: &str) -> (MutabilityTier, Vec<LockScope>) {
     let path = dotted_path.trim();
     if path.is_empty()

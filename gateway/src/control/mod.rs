@@ -1,33 +1,238 @@
 // gateway/src/control/mod.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Control plane lock classifier and staged-for-idle mutation coordinator.
+//! Control plane lock classifier, host-privilege guards, `/admin/control/*`
+//! API modules, and staged-for-idle mutation coordinator.
 
+pub mod config_api;
+pub(crate) mod config_diff;
 pub mod locks;
+pub mod models_api;
+pub mod nodes_api;
 pub mod staged;
+pub mod system_api;
 
+#[cfg(test)]
+mod api_tests;
 #[cfg(test)]
 mod tests;
 
 use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
-#[allow(unused_imports)]
-pub use locks::{
-    classify_config_path, compute_locks, matching_locks, ExecutionLock, LockScope, MutabilityTier,
-};
+#[cfg(test)]
+pub use locks::{classify_config_path, MutabilityTier};
+pub use locks::{compute_locks, matching_locks, ExecutionLock, LockScope};
 use staged::StagedItem;
 pub use staged::{apply_staged_action, AppliedRecord, StagedAction, StagedItemSummary};
 
 use crate::clock;
+use crate::error::{json_response, GatewayError};
 use crate::events::{CONTROL_STAGED, CONTROL_STAGED_APPLIED, CONTROL_STAGED_FAILED};
 use crate::state::AppState;
 
 const RECENT_OUTCOMES_CAP: usize = 16;
 const IDLE_WORKER_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Enforce host-privilege escalation safety on `/admin/control/system`,
+/// SSH-backed `/admin/control/nodes`, and local/remote downloads:
+/// - When an admin token is configured, requires a valid `Authorization: Bearer` token.
+/// - When no admin token is configured (loopback default OR `--allow-insecure-lan`),
+///   requires `peer.ip().is_loopback()`.
+pub fn is_host_privilege_allowed(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> bool {
+    if crate::admin::token_required(state) {
+        crate::admin::has_valid_admin_token(state, headers)
+    } else {
+        peer.ip().is_loopback()
+    }
+}
+
+pub(crate) fn host_forbidden_response(message: &str) -> Response {
+    json_response(
+        StatusCode::FORBIDDEN,
+        &json!({
+            "error": {
+                "message": message,
+                "type": "gateway",
+                "code": "control_host_forbidden",
+            }
+        }),
+    )
+}
+
+pub(crate) fn config_and_state_dir_for(state: &AppState) -> Result<(PathBuf, PathBuf), Response> {
+    let Some(cfg_path) = state.config_path.clone() else {
+        return Err(
+            GatewayError::invalid_request("gateway was started without a config file")
+                .into_response(),
+        );
+    };
+    let Some(state_dir) = cfg_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+    else {
+        return Err(
+            GatewayError::invalid_request("cannot determine gateway state directory")
+                .into_response(),
+        );
+    };
+    Ok((cfg_path, state_dir))
+}
+
+pub(crate) fn state_dir_for(state: &AppState) -> Result<PathBuf, Response> {
+    config_and_state_dir_for(state).map(|(_, dir)| dir)
+}
+
+pub(crate) fn parse_json_object(body: &Bytes, allow_empty: bool) -> Result<Value, Response> {
+    if body.is_empty() {
+        if allow_empty {
+            return Ok(json!({}));
+        }
+        return Err(GatewayError::invalid_request("empty request body").into_response());
+    }
+    let val: Value = serde_json::from_slice(body).map_err(|_| {
+        GatewayError::invalid_request("request body is not valid JSON").into_response()
+    })?;
+    if !val.is_object() {
+        return Err(
+            GatewayError::invalid_request("request body is not a JSON object").into_response(),
+        );
+    }
+    Ok(val)
+}
+
+/// Resolve `dry_run` with fail-safe default `true` (`dry_run` takes precedence;
+/// `apply` is accepted as an alias for `!dry_run`).
+pub(crate) fn resolve_dry_run(body: &Value) -> bool {
+    if let Some(d) = body.get("dry_run").and_then(Value::as_bool) {
+        return d;
+    }
+    if let Some(a) = body.get("apply").and_then(Value::as_bool) {
+        return !a;
+    }
+    true
+}
+
+pub(crate) fn parse_apply_mode(body: &Value) -> Result<&'static str, Response> {
+    match body.get("mode").and_then(Value::as_str) {
+        None | Some("immediate") => Ok("immediate"),
+        Some("stage_when_idle") => Ok("stage_when_idle"),
+        Some(other) => Err(GatewayError::invalid_request(format!(
+            "invalid mode '{other}' (expected 'immediate' or 'stage_when_idle')"
+        ))
+        .into_response()),
+    }
+}
+
+pub(crate) fn execution_locked_response(
+    blocking_locks: &[ExecutionLock],
+    extra: Option<(&str, Value)>,
+) -> Response {
+    let mut payload = json!({
+        "error": {
+            "message": "active execution locks prevent immediate apply; retry once idle or use mode='stage_when_idle'",
+            "type": "gateway",
+            "code": "execution_in_progress",
+        },
+        "blocking_locks": blocking_locks,
+    });
+    if let (Some((k, v)), Some(obj)) = (extra, payload.as_object_mut()) {
+        obj.insert(k.to_string(), v);
+    }
+    json_response(StatusCode::CONFLICT, &payload)
+}
+
+fn home_dir_prefix() -> Option<String> {
+    let raw = std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })?;
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']).to_string();
+    if trimmed.len() <= 1 {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn scrub_home_in_str(raw: &str, home: &str) -> Option<String> {
+    if raw.starts_with("http://") || raw.starts_with("https://") || !raw.contains(home) {
+        return None;
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    let mut changed = false;
+    while let Some(idx) = rest.find(home) {
+        let before_ok = idx == 0
+            || matches!(
+                rest.as_bytes()[idx - 1],
+                b' ' | b'(' | b'"' | b'\'' | b':' | b'='
+            );
+        let after_idx = idx + home.len();
+        let after_ok = after_idx == rest.len()
+            || matches!(
+                rest.as_bytes()[after_idx],
+                b'/' | b'\\' | b' ' | b')' | b'"' | b'\'' | b',' | b';'
+            );
+        if before_ok && after_ok {
+            out.push_str(&rest[..idx]);
+            out.push('~');
+            rest = &rest[after_idx..];
+            changed = true;
+        } else {
+            out.push_str(&rest[..after_idx]);
+            rest = &rest[after_idx..];
+        }
+    }
+    if changed {
+        out.push_str(rest);
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Scrub the current user's `$HOME` / `USERPROFILE` directory prefix to `~`
+/// on component boundaries across a JSON payload so display paths never leak
+/// host usernames over HTTP.
+pub(crate) fn scrub_home_paths(val: &mut Value) {
+    let Some(home) = home_dir_prefix() else {
+        return;
+    };
+    let mut stack = vec![val];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::String(s) => {
+                if let Some(clean) = scrub_home_in_str(s, &home) {
+                    *s = clean;
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    stack.push(item);
+                }
+            }
+            Value::Object(map) => {
+                for child in map.values_mut() {
+                    stack.push(child);
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 struct ControlInner {
     next_seq: u64,
@@ -45,6 +250,13 @@ pub struct ControlCoordinator {
     drain_lock: tokio::sync::Mutex<()>,
 }
 
+fn is_full_snapshot(action: &StagedAction) -> bool {
+    matches!(
+        action,
+        StagedAction::ConfigWrite { .. } | StagedAction::RestoreBackup { .. }
+    )
+}
+
 impl ControlCoordinator {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -58,8 +270,6 @@ impl ControlCoordinator {
         })
     }
 
-    // TODO(task-3): wired into /admin/control/* staging endpoints.
-    #[allow(dead_code)]
     pub fn enqueue(
         &self,
         state: &AppState,
@@ -99,8 +309,6 @@ impl ControlCoordinator {
         item_summary
     }
 
-    // TODO(task-3): wired into DELETE /admin/control/staged/{id}.
-    #[allow(dead_code)]
     pub fn cancel(&self, state: &AppState, id: &str) -> bool {
         let removed = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -155,11 +363,27 @@ impl ControlCoordinator {
 
     fn pop_next_unlocked(&self, locks: &[ExecutionLock]) -> Option<StagedItem> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let idx = inner
-            .pending
-            .iter()
-            .position(|item| matching_locks(&item.summary.scopes, locks).is_empty())?;
-        inner.pending.remove(idx)
+        let mut saw_locked_config_mutation = false;
+        let mut saw_locked_full_snapshot = false;
+        let mut found_idx = None;
+        for (idx, item) in inner.pending.iter().enumerate() {
+            if saw_locked_full_snapshot {
+                break;
+            }
+            if is_full_snapshot(&item.action) && saw_locked_config_mutation {
+                saw_locked_full_snapshot = true;
+                continue;
+            }
+            if matching_locks(&item.summary.scopes, locks).is_empty() {
+                found_idx = Some(idx);
+                break;
+            }
+            saw_locked_config_mutation = true;
+            if is_full_snapshot(&item.action) {
+                saw_locked_full_snapshot = true;
+            }
+        }
+        found_idx.and_then(|idx| inner.pending.remove(idx))
     }
 
     fn record_outcome(&self, record: AppliedRecord) {

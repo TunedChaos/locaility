@@ -16,7 +16,7 @@ use crate::node::cli::crud::{
 };
 use crate::state::AppState;
 
-const BACKUP_PREFIX: &str = "config.json.locaility-bak-";
+pub(crate) const BACKUP_PREFIX: &str = "config.json.locaility-bak-";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -92,7 +92,7 @@ fn resolve_config_and_state_dir(state: &AppState) -> Result<(PathBuf, PathBuf), 
     Ok((cfg_path, state_dir))
 }
 
-fn backup_and_write_config(
+pub(crate) fn backup_and_write_config(
     cfg_path: &Path,
     state_dir: &Path,
     mut next_val: Value,
@@ -118,7 +118,7 @@ fn backup_and_write_config(
     Ok(next_val)
 }
 
-fn validate_backup_filename(raw_name: &str) -> Result<&str, String> {
+pub(crate) fn validate_backup_filename(raw_name: &str) -> Result<&str, String> {
     let name = raw_name.trim();
     if !name.starts_with(BACKUP_PREFIX) || name.len() <= BACKUP_PREFIX.len() {
         return Err(format!(
