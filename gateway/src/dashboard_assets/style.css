@@ -100,7 +100,12 @@
     gap: 16px;
   }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events, #profiles-view { overflow-x: auto; }
+  #slots, #queue, #nodes, #ch-models, #monitor-procs, #monitor-events, #profiles-view, #speed-bench { overflow-x: auto; }
+  #speed-bench, #profiles-view { overflow-y: auto; max-height: 340px; }
+  #speed-bench thead th, #profiles-view thead th { position: sticky; top: 0; background: #161b22; z-index: 1; }
+  #speed-bench th, #speed-bench td { font-size: 12px; padding: 6px 6px; vertical-align: middle; }
+  #profiles-view th, #profiles-view td { font-size: 12px; padding: 6px 5px; vertical-align: top; }
+  #speed-bench .pill { font-size: 11px; padding: 1px 6px; white-space: nowrap; }
   #profiles-view td.prof-note { white-space: normal; word-break: break-word; min-width: 140px; max-width: 240px; font-size: 12px; }
   /* Issue #42: stacked card bodies (Usage Monitor, Energy) use a class, not
      ID selectors, so the collapse display rules above can win. */
@@ -215,6 +220,7 @@
   /* Dashboard layout: one grid so cards can be reordered within and across rows. */
   .dash { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
   .dash > .dash-full { grid-column: 1 / -1; }
+  @media (min-width: 1101px) { .dash > .dash-span-2 { grid-column: span 2; } }
   .dash > .graphs { margin-top: 0; }
   @media (max-width: 1100px) { .dash { grid-template-columns: minmax(0, 1fr); } }
   /* Issue #49: the grip stays as a visual cue and the keyboard handle; the
@@ -263,6 +269,7 @@
     gap: 16px; align-items: start;
   }
   .group-body.charts { grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 760px) { .group-body:not(.charts) > .dash-span-2 { grid-column: span 2; } }
   .group-body > .card.wide, .group-body > .dash-full { grid-column: 1 / -1; }
   .group-body.drop-target { outline-offset: -2px; }
   /* Issue #49: an empty group is a prominent dashed drop-zone card; it lights

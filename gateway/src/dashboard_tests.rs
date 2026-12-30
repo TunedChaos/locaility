@@ -467,7 +467,7 @@ async fn dashboard_includes_speed_card_and_sample_banner() {
     let resp = handle().await;
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let html = String::from_utf8_lossy(&bytes);
-    assert!(html.contains("data-section-id=\"speed\""));
+    assert!(html.contains("class=\"card dash-span-2\" data-section-id=\"speed\""));
     assert!(html.contains("id=\"speed-bench\""));
     assert!(html.contains("id=\"sample-data-banner\""));
     assert!(html.contains("/admin/bench/speed"));
