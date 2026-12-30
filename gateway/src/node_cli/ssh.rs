@@ -69,6 +69,25 @@ pub struct SshOpts {
     pub batch_mode: bool,
 }
 
+/// Frame a POSIX `sh -c` script into a single OpenSSH remote command string
+/// that decodes identically across POSIX login shells (`sh`, `bash`, `zsh`,
+/// `dash`) and `fish`. Because `fish` processes `\'` and `\\` inside single
+/// quotes whereas POSIX `sh` treats single quotes as strictly literal, both
+/// `'` (`'\''`) and `\` (`'\\'`) are emitted outside single-quoted spans.
+pub(crate) fn quote_sh_c_for_any_shell(sh_c_script: &str) -> String {
+    let mut out = String::with_capacity(sh_c_script.len() + 16);
+    out.push_str("sh -c '");
+    for ch in sh_c_script.chars() {
+        match ch {
+            '\'' => out.push_str("'\\''"),
+            '\\' => out.push_str("'\\\\'"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('\'');
+    out
+}
+
 impl SshOpts {
     fn command_for_sh_c(&self, sh_c_script: &str) -> Command {
         let mut cmd = Command::new(ssh_bin());
@@ -83,8 +102,9 @@ impl SshOpts {
         if let Some(port) = self.port {
             cmd.arg("-p").arg(port.to_string());
         }
-        let remote_cmd = format!("sh -c '{}'", sh_c_script.replace('\'', "'\\''"));
-        cmd.arg("--").arg(&self.target).arg(remote_cmd);
+        cmd.arg("--")
+            .arg(&self.target)
+            .arg(quote_sh_c_for_any_shell(sh_c_script));
         cmd
     }
 }
