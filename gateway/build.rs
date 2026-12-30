@@ -20,7 +20,6 @@ fn main() {
         "../VERSION",
         "../dashboard/package.json",
         "../dashboard/package-lock.json",
-        "../dashboard/svelte.config.js",
         "../dashboard/vite.config.ts",
         "../dashboard/tsconfig.json",
     ] {
