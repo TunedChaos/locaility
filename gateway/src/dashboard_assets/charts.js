@@ -453,11 +453,32 @@ function renderEnergy(e) {
     const tw = cfg.ups && cfg.ups.tare_w !== null && cfg.ups.tare_w !== undefined ? String(cfg.ups.tare_w) : "";
     tareEl.value = tw;
   }
+  const fleet = e.fleet || null;
+  let fleetStats = "";
+  const scopeEl = $("energy-scope");
+  if (fleet && num(fleet.reporting_nodes, 1) > 1) {
+    if (scopeEl) {
+      scopeEl.textContent = "fleet (" + num(fleet.reporting_nodes, 1) + ")";
+      scopeEl.hidden = false;
+    }
+    if (fleet.wall_w !== null && fleet.wall_w !== undefined) {
+      fleetStats += stat(fmtMon(fleet.wall_w, " W", 0), "fleet wall now");
+    }
+    if (fleet.wall_kwh !== null && fleet.wall_kwh !== undefined) {
+      fleetStats += stat(energyKwh(fleet.wall_kwh), "fleet wall kWh " + range);
+    }
+    if (fleet.wall_cost !== null && fleet.wall_cost !== undefined) {
+      fleetStats += stat(Number(fleet.wall_cost).toFixed(2) + " " + cur, "fleet wall cost " + range);
+    }
+  } else if (scopeEl) {
+    scopeEl.textContent = "local";
+  }
   setHTMLIfChanged($("energy-stats"),
     stat(fmtMon(l.gpu_w, " W", 0), "gpu now") +
     stat(fmtMon(l.cpu_w, " W", 0), l.cpu_estimated ? "cpu now (estimated)" : "cpu now") +
     stat(fmtMon(l.total_w, " W", 0), "total now") +
     upsStats +
+    fleetStats +
     stat(fmtMon(l.generation_w, " W", 0), "generation now") +
     stat(fmtMon(l.net_w, " W", 0), "net now") +
     stat(energyKwh(s.total_kwh), "kWh " + range) +

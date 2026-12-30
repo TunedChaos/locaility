@@ -74,7 +74,9 @@ pub fn apply_patch_to_value(root: &mut Value, patch: &EnergyConfigPatch) -> Resu
         *root = json!({});
     }
     let root_obj = root.as_object_mut().ok_or("config root is not an object")?;
-    let energy_val = root_obj.entry("energy".to_string()).or_insert_with(|| json!({}));
+    let energy_val = root_obj
+        .entry("energy".to_string())
+        .or_insert_with(|| json!({}));
     if !energy_val.is_object() {
         *energy_val = json!({});
     }

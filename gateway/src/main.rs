@@ -80,6 +80,7 @@ mod monitor;
 mod node;
 mod node_auth;
 mod node_discovery;
+mod node_energy;
 mod node_failover;
 mod node_handlers;
 mod node_health;
@@ -687,6 +688,8 @@ async fn run_gateway(args_vec: Vec<String>) {
     sighup_task.abort();
 }
 
+#[cfg(test)]
+mod node_energy_tests;
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod tests;

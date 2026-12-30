@@ -46,7 +46,7 @@ pub fn range_start(name: &str, now: i64) -> Option<i64> {
 /// energy since the restart. With no row before the range, counting starts
 /// at 0, so a fresh install still reports the energy recorded in the range.
 /// None when the range has no rows.
-fn segment_kwh(
+pub(super) fn segment_kwh(
     baseline: Option<f64>,
     rows: &[EnergySample],
     pick: fn(&EnergySample) -> f64,
@@ -265,7 +265,9 @@ pub fn power_cost_for_window(
             _ => return None,
         }
     };
-    Some((eff_kwh, eff_kwh * rate))
+    let remote_kwh = super::fleet::remote_fleet_kwh_for_window(conn, since_epoch, now);
+    let total_eff_kwh = eff_kwh + remote_kwh;
+    Some((total_eff_kwh, total_eff_kwh * rate))
 }
 
 /// Config summary for the payload (no secrets).
@@ -364,6 +366,8 @@ pub fn build_payload(
     }
     let latest = latest_sample(conn)?;
     let summary = summarize(conn, cfg, range, now)?;
+    let (nodes_energy, fleet_energy) =
+        super::fleet::summarize_nodes_and_fleet(conn, cfg, latest.as_ref(), &summary, range, now);
     let hint = scheduling_hint(cfg, latest.as_ref(), app_guard_defer(state_dir));
     let ups_payload = if cfg.ups.enabled {
         let snap = super::latest_ups_snapshot();
@@ -382,6 +386,8 @@ pub fn build_payload(
         "range": range,
         "latest": latest.as_ref().map(sample_json),
         "summary": summary_json(&summary),
+        "nodes": nodes_energy,
+        "fleet": fleet_energy,
         "config": config_summary(cfg),
         "ups": ups_payload,
         "hint": {

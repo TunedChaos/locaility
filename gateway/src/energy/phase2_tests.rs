@@ -112,21 +112,27 @@ fn energy_config_patch_validates_and_persists_kwh_rate() {
     assert!(loaded.ups.enabled);
 
     // Reject out-of-range values and non-ISO currency strings.
-    assert!(config_api::validate_energy_patch(&config_api::EnergyConfigPatch {
-        cost_per_kwh: Some(-0.01),
-        ..Default::default()
-    })
-    .is_err());
-    assert!(config_api::validate_energy_patch(&config_api::EnergyConfigPatch {
-        currency: Some("US$".to_string()),
-        ..Default::default()
-    })
-    .is_err());
-    assert!(config_api::validate_energy_patch(&config_api::EnergyConfigPatch {
-        nominal_watts: Some(0.0),
-        ..Default::default()
-    })
-    .is_err());
+    assert!(
+        config_api::validate_energy_patch(&config_api::EnergyConfigPatch {
+            cost_per_kwh: Some(-0.01),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    assert!(
+        config_api::validate_energy_patch(&config_api::EnergyConfigPatch {
+            currency: Some("US$".to_string()),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    assert!(
+        config_api::validate_energy_patch(&config_api::EnergyConfigPatch {
+            nominal_watts: Some(0.0),
+            ..Default::default()
+        })
+        .is_err()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -304,8 +304,14 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
             );
         } else {
             println!("Loopback NUT configuration preview (dry run; pass 'setup --apply' to apply interactively):");
-            println!("--- /etc/nut/nut.conf ---\n{}", rendered.nut_conf.trim_end());
-            println!("--- /etc/nut/ups.conf ---\n{}", rendered.ups_conf.trim_end());
+            println!(
+                "--- /etc/nut/nut.conf ---\n{}",
+                rendered.nut_conf.trim_end()
+            );
+            println!(
+                "--- /etc/nut/ups.conf ---\n{}",
+                rendered.ups_conf.trim_end()
+            );
             println!(
                 "--- /etc/nut/upsd.conf ---\n{}",
                 rendered.upsd_conf.trim_end()
@@ -369,7 +375,13 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
         }
     }
     let _ = Command::new("sudo")
-        .args(["chmod", "0640", "/etc/nut/nut.conf", "/etc/nut/ups.conf", "/etc/nut/upsd.conf"])
+        .args([
+            "chmod",
+            "0640",
+            "/etc/nut/nut.conf",
+            "/etc/nut/ups.conf",
+            "/etc/nut/upsd.conf",
+        ])
         .status();
     let _ = Command::new("sudo")
         .args([

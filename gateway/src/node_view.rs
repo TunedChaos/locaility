@@ -166,6 +166,19 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
     {
         host_entry["hardware"] = hw;
     }
+    let ups_snap = crate::energy::latest_ups_snapshot();
+    if let Some(loc_e) = crate::energy::fleet::latest_local_sample() {
+        host_entry["energy"] = json!({
+            "gpu_w": loc_e.gpu_w,
+            "cpu_w": loc_e.cpu_w,
+            "total_w": loc_e.total_w,
+            "wall_w": loc_e.wall_w.or_else(|| ups_snap.reading.as_ref().and_then(|r| r.wall_w)),
+            "host_wall_w": ups_snap.reading.as_ref().and_then(|r| r.host_wall_w),
+            "ups_state": ups_snap.reading.as_ref().map(|r| r.state.as_str()),
+            "battery_pct": ups_snap.reading.as_ref().and_then(|r| r.battery_pct),
+            "on_battery_active": ups_snap.on_battery_active,
+        });
+    }
     let mut entries = state
         .node_health
         .snapshot(&state.scheduler.health_slot_pairs());
@@ -238,6 +251,19 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
             .summary_json(&name, None, &node_cfg_slots, &reserves)
         {
             entry["hardware"] = hw;
+        }
+        if let Some(ne) = crate::energy::fleet::latest_remote_snapshot(&name) {
+            entry["energy"] = json!({
+                "gpu_w": ne.gpu_w,
+                "cpu_w": ne.cpu_w,
+                "total_w": ne.total_w,
+                "wall_w": ne.wall_w,
+                "host_wall_w": ne.host_wall_w,
+                "ups_state": ne.ups_state,
+                "battery_pct": ne.battery_pct,
+                "on_battery_active": ne.on_battery_active,
+                "block_reason": ne.block_reason,
+            });
         }
     }
     (host_entry, entries)

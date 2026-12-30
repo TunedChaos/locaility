@@ -239,6 +239,8 @@ pub(crate) struct NodeState {
     pub(crate) allow_downloads: bool,
     /// Worker-wide single-download lock so only one download runs at a time (issue #59).
     pub(crate) download_gate: Arc<Mutex<()>>,
+    /// Worker-local energy sensors and UPS battery state machine.
+    pub(crate) energy: Arc<crate::node_energy::NodeEnergyState>,
 }
 
 impl NodeState {
@@ -285,6 +287,7 @@ pub(crate) fn test_state_with_options(
         events,
         allow_downloads,
         download_gate: Arc::new(Mutex::new(())),
+        energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
     }
 }
 
@@ -293,6 +296,7 @@ pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/hardware", get(hardware_info))
+        .route("/energy", get(crate::node_energy::energy_info))
         .route("/slots", get(slots_info))
         .route("/models", get(crate::node_models::models_info))
         .route("/models/plan", post(crate::node_models::plan_model))
@@ -542,7 +546,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         events: Arc::clone(&events),
         allow_downloads,
         download_gate: Arc::new(Mutex::new(())),
+        energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
     };
+    let energy_task = crate::node_energy::spawn_worker_energy_loop(state.clone());
     // Worker-mode event pusher (issue #34): forward matching bus events to
     // the coordinator, signed with the first configured signing key.
     if let Some(url) = coordinator_url {
@@ -593,9 +599,11 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         })
         .await
     {
+        energy_task.abort();
         eprintln!("locaility-node: server error: {e}");
         return 1;
     }
+    energy_task.abort();
     0
 }
 

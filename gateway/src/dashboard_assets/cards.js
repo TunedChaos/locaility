@@ -319,6 +319,26 @@ function nodeHardwareLine(hw) {
   return '<span class="node-metric muted">hw: ' + esc(parts.join(", ")) + "</span>" + badge;
 }
 
+function nodeEnergyLine(en) {
+  if (!en || typeof en !== "object") return "";
+  const parts = [];
+  if (en.wall_w !== null && en.wall_w !== undefined) {
+    parts.push("wall " + Math.round(Number(en.wall_w)) + " W");
+  } else if (en.total_w !== null && en.total_w !== undefined) {
+    parts.push("pwr " + Math.round(Number(en.total_w)) + " W");
+  }
+  let pill = "";
+  if (en.ups_state) {
+    const pct = en.battery_pct !== null && en.battery_pct !== undefined
+      ? " " + Math.round(Number(en.battery_pct)) + "%"
+      : "";
+    const cls = en.ups_state === "OB" || en.on_battery_active ? "down" : "ready";
+    pill = ' <span class="pill ' + cls + '">UPS ' + esc(en.ups_state) + pct + "</span>";
+  }
+  if (!parts.length && !pill) return "";
+  return (parts.length ? '<span class="node-metric muted">' + esc(parts.join(", ")) + "</span>" : "") + pill;
+}
+
 // Coordinator host card: same three-row layout as workers so the node stack
 // reads cohesively.
 function nodeHostCard(host) {
@@ -343,6 +363,7 @@ function nodeHostCard(host) {
     num(host.in_flight, 0) + "/" + num(host.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
     nodeHardwareLine(host.hardware) +
+    nodeEnergyLine(host.energy) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +
@@ -395,6 +416,7 @@ function nodeWorkerCard(n, hostVersion) {
     num(n.in_flight, 0) + "/" + num(n.max_concurrency, 0) + " active</span>" +
     nodeSlotsLine(slots) +
     nodeHardwareLine(n.hardware) +
+    nodeEnergyLine(n.energy) +
     (models.length
       ? '<span class="node-metric muted">models: ' + esc(models.join(", ")) + "</span>"
       : '<span class="node-metric muted">idle</span>') +
