@@ -1,6 +1,6 @@
 <!-- dashboard/src/routes/+page.svelte -->
 <script lang="ts">
-	import { base } from '$app/paths';
+	import { resolve } from '$app/paths';
 	import HistorySection from '$lib/components/overview/HistorySection.svelte';
 	import MonitorForensicsCard from '$lib/components/overview/MonitorForensicsCard.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
@@ -250,7 +250,7 @@
 						{upcomingCount} upcoming
 					</span>
 				{/if}
-				<a href="{base}/live" class="btn btn-ghost btn-xs text-xs text-info no-underline">
+				<a href={resolve('/live')} class="btn btn-ghost btn-xs text-xs text-info no-underline">
 					Open Live & Queue
 				</a>
 			{/snippet}
@@ -288,10 +288,10 @@
 
 		<CollapsibleCard id="overview-fleet" title="Fleet & Power Snapshot" class="xl:col-span-6">
 			{#snippet headerActions()}
-				<a href="{base}/nodes" class="btn btn-ghost btn-xs text-xs text-info no-underline">
+				<a href={resolve('/nodes')} class="btn btn-ghost btn-xs text-xs text-info no-underline">
 					Nodes & Slots
 				</a>
-				<a href="{base}/energy" class="btn btn-ghost btn-xs text-xs text-info no-underline">
+				<a href={resolve('/energy')} class="btn btn-ghost btn-xs text-xs text-info no-underline">
 					Energy & UPS
 				</a>
 			{/snippet}

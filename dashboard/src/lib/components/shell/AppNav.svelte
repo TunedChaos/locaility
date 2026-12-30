@@ -1,6 +1,6 @@
 <!-- dashboard/src/lib/components/shell/AppNav.svelte -->
 <script lang="ts">
-	import { base } from '$app/paths';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
@@ -40,46 +40,47 @@
 					? 'restart'
 					: null;
 
+		const rootHref = resolve('/');
 		return [
 			{
 				key: 'overview',
 				label: 'Overview',
-				href: `${base}/`,
+				href: rootHref,
 				exact: true,
 				badge: null
 			},
 			{
 				key: 'live',
 				label: 'Live & Queue',
-				href: `${base}/live`,
+				href: resolve('/live'),
 				badge: liveBadge,
 				badgeTone: liveActive > 0 ? 'info' : 'neutral'
 			},
 			{
 				key: 'nodes',
 				label: 'Nodes & Slots',
-				href: `${base}/nodes`,
+				href: resolve('/nodes'),
 				badge: nodesBadge,
 				badgeTone: downNodes > 0 ? 'error' : 'neutral'
 			},
 			{
 				key: 'models',
 				label: 'Models & Profiles',
-				href: `${base}/models`,
+				href: resolve('/models'),
 				badge: localProfilesCount > 0 ? localProfilesCount : null,
 				badgeTone: 'neutral'
 			},
 			{
 				key: 'energy',
 				label: 'Energy & UPS',
-				href: `${base}/energy`,
+				href: resolve('/energy'),
 				badge: gatewayStore.upsOnBattery ? 'OB' : null,
 				badgeTone: gatewayStore.upsOnBattery ? 'error' : 'neutral'
 			},
 			{
 				key: 'control',
 				label: 'Control Panel',
-				href: `${base}/control`,
+				href: resolve('/control'),
 				badge: controlBadge,
 				badgeTone: controlBadge ? 'warning' : 'neutral'
 			}
@@ -90,7 +91,7 @@
 		const normPath = pathname.endsWith('/') && pathname.length > 1 ? pathname.slice(0, -1) : pathname;
 		const normHref = item.href.endsWith('/') && item.href.length > 1 ? item.href.slice(0, -1) : item.href;
 		if (item.exact) {
-			return normPath === normHref || normPath === '' || normPath === base;
+			return normPath === normHref || normPath === '';
 		}
 		return normPath === normHref || normPath.startsWith(`${normHref}/`);
 	}
