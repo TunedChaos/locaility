@@ -1,9 +1,93 @@
 <!-- dashboard/src/routes/live/+page.svelte -->
-<section class="card border border-base-300 bg-base-200 shadow-sm">
-	<div class="card-body">
-		<h2 class="card-title text-sm uppercase tracking-wider text-base-content/70">Live</h2>
-		<p class="text-sm text-base-content/80">
-			Real-time active slot feeds and upcoming queued prompts.
-		</p>
-	</div>
-</section>
+<script lang="ts">
+	import LiveNodeFilterBar from '$lib/components/live/LiveNodeFilterBar.svelte';
+	import LiveSlotColumn from '$lib/components/live/LiveSlotColumn.svelte';
+	import QueueAndHoldsCard from '$lib/components/live/QueueAndHoldsCard.svelte';
+	import UpcomingQueuePanel from '$lib/components/live/UpcomingQueuePanel.svelte';
+	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
+	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import { groupLiveSlotsByNode } from '$lib/utils/view_helpers';
+
+	const live = $derived(gatewayStore.live);
+	const maxLines = $derived(live?.max_lines ?? 500);
+	const slots = $derived(live?.slots ?? []);
+	const grouped = $derived(groupLiveSlotsByNode(slots, gatewayStore.liveNodeFilter));
+	const sectionedNodes = $derived(
+		grouped.feedNodes.map((node) => ({
+			node,
+			nodeSlots: grouped.byNode.get(node) ?? []
+		}))
+	);
+</script>
+
+<div class="flex min-w-0 flex-col gap-4">
+	<CollapsibleCard
+		id="live"
+		title="Live Streams"
+		countBadge={gatewayStore.activeLiveCount > 0
+			? `${gatewayStore.activeLiveCount} active`
+			: null}
+	>
+		<LiveNodeFilterBar />
+
+		<div id="live-grid" class="min-w-0">
+			{#if gatewayStore.liveRestricted || live?.enabled === false}
+				<div class="live-note py-6 text-center text-xs text-base-content/60">
+					Live content disabled or restricted.
+				</div>
+			{:else if gatewayStore.authRequired && !live}
+				<div class="live-note py-6 text-center text-xs text-warning">
+					Admin token required to view live slot streams.
+				</div>
+			{:else if !live}
+				<div class="live-note py-6 text-center text-xs text-base-content/55">
+					Live view loading...
+				</div>
+			{:else if grouped.sectioned}
+				<div class="flex min-w-0 flex-col gap-4">
+					{#each sectionedNodes as { node, nodeSlots } (node)}
+						<div class="live-node-section min-w-0" data-node={node}>
+							<div class="live-node-heading mb-2 flex flex-wrap items-center gap-2 text-xs">
+								<NodeBadge {node} />
+								<span class="font-medium text-base-content/80">
+									{node === 'local' ? 'Local host' : 'Worker node'}
+								</span>
+								<span class="text-base-content/55">
+									{nodeSlots.length} {nodeSlots.length === 1 ? 'feed' : 'feeds'}
+								</span>
+							</div>
+							<div
+								class="live-node-grid grid grid-cols-1 gap-3 lg:grid-cols-[repeat(auto-fill,minmax(min(100%,460px),1fr))]"
+							>
+								{#each nodeSlots as slot (slot.slot)}
+									<LiveSlotColumn {slot} {maxLines} />
+								{/each}
+							</div>
+						</div>
+					{/each}
+				</div>
+			{:else}
+				{#if grouped.flatSlots.length > 0}
+					<div
+						class="live-grid grid grid-cols-1 gap-3 lg:grid-cols-[repeat(auto-fill,minmax(min(100%,460px),1fr))]"
+					>
+						{#each grouped.flatSlots as slot (slot.slot)}
+							<LiveSlotColumn {slot} {maxLines} />
+						{/each}
+					</div>
+				{/if}
+
+				{#if grouped.emptyMessage}
+					<div class="live-note py-6 text-center text-xs text-base-content/60">
+						{grouped.emptyMessage}
+					</div>
+				{/if}
+			{/if}
+		</div>
+
+		<UpcomingQueuePanel />
+	</CollapsibleCard>
+
+	<QueueAndHoldsCard />
+</div>

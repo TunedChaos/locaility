@@ -108,6 +108,13 @@ export interface NodeHardware {
 	verified?: boolean;
 }
 
+export interface NodeUpsSummary {
+	state?: string | null;
+	battery_pct?: number | null;
+	on_battery_active?: boolean;
+	wall_w?: number | null;
+}
+
 export interface HostNodeSummary {
 	name: string;
 	role?: string;
@@ -122,6 +129,9 @@ export interface HostNodeSummary {
 	admin_auth?: boolean;
 	discovery_mode?: string | null;
 	hardware?: NodeHardware | null;
+	wall_w?: number | null;
+	ups_state?: string | null;
+	ups?: NodeUpsSummary | null;
 }
 
 export interface WorkerNodeEntry {
@@ -149,6 +159,9 @@ export interface WorkerNodeEntry {
 	ssh_target?: string | null;
 	ssh_port?: number | null;
 	service_scope?: string | null;
+	wall_w?: number | null;
+	ups_state?: string | null;
+	ups?: NodeUpsSummary | null;
 }
 
 export interface NodesPayload {
@@ -360,6 +373,7 @@ export interface SpeedBenchRow {
 	ttft_ms?: number | null;
 	measured_at?: string | null;
 	source?: 'measured' | 'sample' | string;
+	details?: Record<string, unknown> | null;
 }
 
 export interface SpeedBenchPayload {

@@ -1,9 +1,19 @@
 <!-- dashboard/src/routes/energy/+page.svelte -->
-<section class="card border border-base-300 bg-base-200 shadow-sm">
-	<div class="card-body">
-		<h2 class="card-title text-sm uppercase tracking-wider text-base-content/70">Energy</h2>
-		<p class="text-sm text-base-content/80">
-			Host power draw, cumulative energy usage, and solar generation telemetry.
-		</p>
+<script lang="ts">
+	import EnergyOverview from '$lib/components/energy/EnergyOverview.svelte';
+	import UpsStatusCard from '$lib/components/energy/UpsStatusCard.svelte';
+	import UtilityRateCard from '$lib/components/energy/UtilityRateCard.svelte';
+</script>
+
+<div class="flex min-w-0 flex-col gap-4">
+	<EnergyOverview />
+
+	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+		<div class="min-w-0 xl:col-span-6">
+			<UpsStatusCard />
+		</div>
+		<div class="min-w-0 xl:col-span-6">
+			<UtilityRateCard />
+		</div>
 	</div>
-</section>
+</div>

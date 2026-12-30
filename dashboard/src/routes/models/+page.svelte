@@ -1,9 +1,12 @@
 <!-- dashboard/src/routes/models/+page.svelte -->
-<section class="card border border-base-300 bg-base-200 shadow-sm">
-	<div class="card-body">
-		<h2 class="card-title text-sm uppercase tracking-wider text-base-content/70">Models</h2>
-		<p class="text-sm text-base-content/80">
-			Installed local models, throughput benchmarks, and parameter profiles.
-		</p>
-	</div>
-</section>
+<script lang="ts">
+	import ModelsInventory from '$lib/components/models/ModelsInventory.svelte';
+	import ProfilesEditor from '$lib/components/models/ProfilesEditor.svelte';
+	import SpeedBenchTable from '$lib/components/models/SpeedBenchTable.svelte';
+</script>
+
+<div class="flex min-w-0 flex-col gap-4">
+	<ModelsInventory />
+	<ProfilesEditor />
+	<SpeedBenchTable />
+</div>

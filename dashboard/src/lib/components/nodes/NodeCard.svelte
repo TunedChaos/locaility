@@ -1,0 +1,318 @@
+<!-- dashboard/src/lib/components/nodes/NodeCard.svelte -->
+<script lang="ts">
+	import { apiPost } from '$lib/api/client';
+	import LockBadge from '$lib/components/shell/LockBadge.svelte';
+	import { controlStore } from '$lib/stores/control.svelte';
+	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import type { HostNodeSummary, WorkerNodeEntry } from '$lib/types/gateway';
+	import { cleanVersion, fmtFixed } from '$lib/utils/format';
+	import { dedupeSlots, formatHardwareSummary, locksForNode } from '$lib/utils/view_helpers';
+
+	let {
+		kind,
+		host = null,
+		worker = null,
+		hostVersion = '',
+		onEditWorker,
+		onStatusMessage
+	}: {
+		kind: 'host' | 'worker';
+		host?: HostNodeSummary | null;
+		worker?: WorkerNodeEntry | null;
+		hostVersion?: string;
+		onEditWorker?: (worker: WorkerNodeEntry) => void;
+		onStatusMessage?: (msg: string, isError?: boolean) => void;
+	} = $props();
+
+	let pendingOp = $state<'remove' | 'rotate_token' | 'update' | null>(null);
+	let purgeRemote = $state(false);
+	let fromSource = $state(false);
+	let busy = $state(false);
+
+	const name = $derived(kind === 'host' ? host?.name || 'local' : worker?.name || 'worker');
+	const rawState = $derived(kind === 'host' ? host?.state || 'healthy' : worker?.state || 'healthy');
+	const isDown = $derived(rawState === 'down');
+	const nodeVer = $derived(cleanVersion(kind === 'host' ? host?.version : worker?.version));
+	const cleanHostVer = $derived(cleanVersion(hostVersion));
+	const versionSkew = $derived(
+		Boolean(kind === 'worker' && nodeVer && cleanHostVer && nodeVer !== cleanHostVer)
+	);
+	const slots = $derived(dedupeSlots(kind === 'host' ? host?.slots : worker?.slots));
+	const models = $derived(kind === 'host' ? (host?.models ?? []) : (worker?.models ?? []));
+	const hw = $derived(formatHardwareSummary(kind === 'host' ? host?.hardware : worker?.hardware));
+	const memGib = $derived(kind === 'host' ? (host?.memory_gib ?? 0) : (worker?.memory_gib ?? 0));
+	const inFlight = $derived(kind === 'host' ? (host?.in_flight ?? 0) : (worker?.in_flight ?? 0));
+	const maxConcurrency = $derived(
+		kind === 'host' ? (host?.max_concurrency ?? 0) : (worker?.max_concurrency ?? 0)
+	);
+	const nodeUrl = $derived(kind === 'host' ? host?.url || '' : worker?.url || '');
+
+	const nodeEnergySlice = $derived.by(() => {
+		const fromEnergyNodes = gatewayStore.energy?.nodes?.find((e) => e.name === name);
+		if (kind === 'host') {
+			const wallW =
+				host?.wall_w ??
+				fromEnergyNodes?.latest?.wall_w ??
+				gatewayStore.energy?.latest?.wall_w ??
+				gatewayStore.energy?.ups?.reading?.wall_w ??
+				null;
+			const upsState =
+				host?.ups?.state ??
+				host?.ups_state ??
+				fromEnergyNodes?.ups?.reading?.state ??
+				(gatewayStore.energy?.ups?.enabled ? (gatewayStore.energy?.ups?.reading?.state ?? null) : null);
+			return { wallW, upsState };
+		}
+		return {
+			wallW:
+				worker?.wall_w ??
+				worker?.ups?.wall_w ??
+				fromEnergyNodes?.latest?.wall_w ??
+				fromEnergyNodes?.ups?.reading?.wall_w ??
+				null,
+			upsState:
+				worker?.ups?.state ?? worker?.ups_state ?? fromEnergyNodes?.ups?.reading?.state ?? null
+		};
+	});
+
+	const activeNodeLocks = $derived(
+		kind === 'worker' ? locksForNode(name, gatewayStore.control.locks) : []
+	);
+	const weightVal = $derived(worker?.weight ?? 1);
+	const priorityVal = $derived(worker?.priority ?? 0);
+	const fails = $derived(worker?.consecutive_failures ?? 0);
+
+	async function runWorkerAction(
+		action: 'edit' | 'remove' | 'rotate_token' | 'update',
+		mode: 'immediate' | 'stage_when_idle' = 'immediate',
+		extra: Record<string, unknown> = {}
+	): Promise<void> {
+		if (!worker || busy) return;
+		busy = true;
+		const res = await apiPost<{ staged?: { id: string } }>('/admin/control/nodes', {
+			action,
+			name: worker.name,
+			dry_run: false,
+			mode,
+			...extra
+		});
+		busy = false;
+		pendingOp = null;
+		if (res.ok) {
+			onStatusMessage?.(
+				res.data?.staged
+					? `Staged ${action} on ${worker.name} for idle window.`
+					: `Completed ${action} on ${worker.name}.`,
+				false
+			);
+			await Promise.all([gatewayStore.refreshCore(), controlStore.loadState()]);
+		} else {
+			onStatusMessage?.(res.message, true);
+		}
+	}
+
+	function toggleEnabled(mode: 'immediate' | 'stage_when_idle'): void {
+		if (!worker) return;
+		void runWorkerAction('edit', mode, { enabled: worker.enabled === false });
+	}
+
+	function confirmOpArgs(): Record<string, unknown> {
+		if (pendingOp === 'remove') return { purge_remote: purgeRemote };
+		if (pendingOp === 'update') return { from_source: fromSource };
+		return {};
+	}
+</script>
+
+<div
+	class="node-item flex min-w-0 flex-col gap-2 rounded-lg border p-3 text-xs {kind === 'host'
+		? 'node-host border-base-300 bg-base-100/85'
+		: isDown
+			? 'node-worker node-down border-error/50 bg-error/10'
+			: 'node-worker border-base-300 bg-base-100/85'}"
+>
+	<div class="node-top flex min-w-0 flex-wrap items-center gap-2">
+		<span
+			class="pill badge badge-sm font-mono text-[11px] {isDown
+				? 'down border-error/45 bg-error/15 text-error'
+				: 'ready border-success/45 bg-success/15 text-success'}"
+		>
+			{isDown ? 'down' : 'ready'}
+		</span>
+		<strong class="font-mono text-xs font-semibold text-base-content">{name}</strong>
+		<span
+			class="pill badge badge-sm font-mono text-[11px] {kind === 'host'
+				? 'host border-info/40 bg-info/15 text-info'
+				: 'worker border-secondary/40 bg-secondary/15 text-secondary'}"
+		>
+			{kind}
+		</span>
+
+		{#if nodeVer}
+			<span
+				class="pill badge badge-sm node-ver font-mono text-[11px] {versionSkew
+					? 'warn border-warning/45 bg-warning/15 font-semibold text-warning'
+					: 'empty border-base-300 bg-base-200 text-base-content/70'}"
+				title={versionSkew ? `version mismatch (host v${cleanHostVer})` : 'LocAIlity version'}
+			>
+				v{nodeVer}
+			</span>
+		{/if}
+
+		{#if kind === 'worker' && worker?.enabled === false}
+			<span class="pill empty badge badge-sm border-base-300 bg-base-200 font-mono text-[11px] text-base-content/60">
+				disabled
+			</span>
+		{/if}
+		{#if nodeUrl}
+			<span class="node-url min-w-0 font-mono text-[11px] break-all text-base-content/60">{nodeUrl}</span>
+		{/if}
+		{#if nodeEnergySlice.wallW != null}
+			<span class="pill badge badge-sm border-accent/35 bg-accent/10 font-mono text-[11px] text-accent tabular-nums">
+				{fmtFixed(nodeEnergySlice.wallW, 0, ' W')}
+			</span>
+		{/if}
+		{#if nodeEnergySlice.upsState}
+			<span
+				class="pill badge badge-sm font-mono text-[11px] {nodeEnergySlice.upsState === 'OB'
+					? 'border-error/45 bg-error/15 font-semibold text-error'
+					: 'border-success/40 bg-success/15 text-success'}"
+			>
+				UPS {nodeEnergySlice.upsState}
+			</span>
+		{/if}
+
+		<div class="ml-auto flex flex-wrap items-center gap-1.5">
+			{#if kind === 'worker' && activeNodeLocks.length > 0}
+				<LockBadge locks={activeNodeLocks} compact={true} />
+			{/if}
+			<button
+				type="button"
+				data-live-node={kind === 'host' ? 'local' : name}
+				class="head-action node-live-jump btn btn-outline btn-xs text-xs"
+				onclick={() => gatewayStore.selectLiveNodeAndNavigate(kind === 'host' ? 'local' : name)}
+			>
+				Live feed
+			</button>
+
+			{#if kind === 'worker' && worker}
+				{#if worker.enabled === false}
+					<button type="button" disabled={busy} class="btn btn-outline btn-success btn-xs" onclick={() => toggleEnabled('immediate')}>Enable</button>
+				{:else if activeNodeLocks.length > 0}
+					<button type="button" disabled={busy} class="btn btn-outline btn-warning btn-xs" onclick={() => toggleEnabled('stage_when_idle')}>Stage Drain</button>
+				{:else}
+					<button type="button" disabled={busy} class="btn btn-outline btn-xs" onclick={() => toggleEnabled('immediate')}>Drain</button>
+				{/if}
+				<button type="button" disabled={busy} class="btn btn-ghost btn-xs" onclick={() => onEditWorker?.(worker)}>Edit</button>
+				<button type="button" disabled={busy} class="btn btn-ghost btn-xs" onclick={() => (pendingOp = pendingOp === 'rotate_token' ? null : 'rotate_token')}>Rotate Token</button>
+				<button type="button" disabled={busy} class="btn btn-ghost btn-xs" onclick={() => (pendingOp = pendingOp === 'update' ? null : 'update')}>Update</button>
+				<button type="button" disabled={busy} class="btn btn-ghost btn-xs text-error" onclick={() => (pendingOp = pendingOp === 'remove' ? null : 'remove')}>Remove</button>
+			{/if}
+		</div>
+	</div>
+
+	<div class="node-metrics flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+		<span class="node-metric font-mono text-xs tabular-nums">{memGib} GiB, {inFlight}/{maxConcurrency} active</span>
+		{#if slots.length > 0}
+			<span class="node-metric text-base-content/65">slots: {slots.join(', ')}</span>
+		{/if}
+		{#if hw.text}
+			<span class="node-metric inline-flex flex-wrap items-center gap-1.5 text-base-content/65">
+				<span>hw: {hw.text}</span>
+				{#if hw.unverified}
+					<span class="pill warn badge badge-xs border-warning/45 bg-warning/15 text-warning">unverified</span>
+				{/if}
+			</span>
+		{/if}
+		<span class="node-metric {models.length > 0 ? 'text-base-content/65' : 'text-base-content/50'}">
+			{models.length > 0 ? `models: ${models.join(', ')}` : 'idle'}
+		</span>
+	</div>
+
+	<div class="node-meta node-badges flex min-w-0 flex-wrap items-center gap-1.5">
+		{#if kind === 'host'}
+			<span
+				class="pill badge badge-sm font-mono text-[11px] {host?.admin_auth
+					? 'ready border-success/40 bg-success/15 text-success'
+					: 'empty border-base-300 bg-base-200 text-base-content/65'}"
+			>
+				{host?.admin_auth ? 'admin auth' : 'open (localhost)'}
+			</span>
+			{#if host?.discovery_mode}
+				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">
+					discovery: {host.discovery_mode}
+				</span>
+			{/if}
+		{:else if worker}
+			<span
+				class="pill badge badge-sm font-mono text-[11px] {worker.transport === 'https'
+					? 'ready border-success/40 bg-success/15 text-success'
+					: worker.transport === 'http'
+						? 'warn border-warning/45 bg-warning/15 text-warning'
+						: 'empty border-base-300 bg-base-200 text-base-content/65'}"
+			>
+				{worker.transport || 'unknown'}
+			</span>
+			{#if worker.ca_verified}
+				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">CA</span>
+			{/if}
+			{#if worker.signed}
+				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">signed</span>
+			{:else}
+				<span class="text-[11px] text-base-content/55">unsigned</span>
+			{/if}
+			{#if worker.identity_pinned}
+				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">pinned</span>
+			{/if}
+			<span
+				class="pill badge badge-sm font-mono text-[11px] {worker.source === 'discovered'
+					? 'ready border-success/40 bg-success/15 text-success'
+					: 'empty border-base-300 bg-base-200 text-base-content/65'}"
+			>
+				{worker.source || 'static'}
+			</span>
+			{#each worker.tags ?? [] as tag (tag)}
+				<span class="pill empty badge badge-sm border-base-300 bg-base-200 font-mono text-[11px] text-base-content/75">{tag}</span>
+			{/each}
+			{#if weightVal !== 1 || priorityVal !== 0}
+				<span class="font-mono text-[11px] text-base-content/60">w{weightVal} p{priorityVal}</span>
+			{/if}
+			{#if fails > 0 || isDown}
+				<span class="err node-err font-mono text-[11px] break-words text-error">
+					{fails} failure(s){worker.last_error ? `: ${worker.last_error}` : ''}
+				</span>
+			{/if}
+		{/if}
+	</div>
+
+	{#if kind === 'worker' && worker && pendingOp}
+		<div class="mt-1 flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" role="alert">
+			{#if pendingOp === 'remove'}
+				<span class="font-medium text-error">Remove worker {worker.name}?</span>
+				<label class="inline-flex items-center gap-1.5 text-xs text-base-content/80">
+					<input type="checkbox" bind:checked={purgeRemote} class="checkbox checkbox-xs" />
+					<span>Purge remote worker service via SSH</span>
+				</label>
+			{:else if pendingOp === 'rotate_token'}
+				<span class="font-medium text-warning">Rotate worker token for {worker.name} via SSH?</span>
+			{:else if pendingOp === 'update'}
+				<span class="font-medium text-info">Update LocAIlity binary on {worker.name}?</span>
+				<label class="inline-flex items-center gap-1.5 text-xs text-base-content/80">
+					<input type="checkbox" bind:checked={fromSource} class="checkbox checkbox-xs" />
+					<span>Build from source</span>
+				</label>
+			{/if}
+			<div class="ml-auto flex flex-wrap items-center gap-1.5">
+				{#if activeNodeLocks.length > 0}
+					<button type="button" disabled={busy} class="btn btn-warning btn-xs" onclick={() => runWorkerAction(pendingOp!, 'stage_when_idle', confirmOpArgs())}>
+						Stage for idle
+					</button>
+				{:else}
+					<button type="button" disabled={busy} class="btn btn-xs {pendingOp === 'remove' ? 'btn-error' : 'btn-primary'}" onclick={() => runWorkerAction(pendingOp!, 'immediate', confirmOpArgs())}>
+						Confirm {pendingOp}
+					</button>
+				{/if}
+				<button type="button" disabled={busy} class="btn btn-ghost btn-xs" onclick={() => (pendingOp = null)}>Cancel</button>
+			</div>
+		</div>
+	{/if}
+</div>
