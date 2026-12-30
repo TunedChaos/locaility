@@ -28,6 +28,36 @@ use serde_json::{json, Value};
 use crate::admin::VERSION;
 use tools::tool_err;
 
+const CORE_ALWAYS_LOAD_TOOLS: &[&str] = &[
+    "locaility_status",
+    "locaility_list",
+    "locaility_pick",
+    "locaility_plan",
+    "locaility_profile",
+    "locaility_run",
+    "locaility_ask",
+    "locaility_unload",
+    "locaility_skip",
+    "locaility_log_errors",
+    "locaility_wait",
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct McpSession {
+    pub client_name: Option<String>,
+}
+
+impl McpSession {
+    fn wants_claude_always_load(&self) -> bool {
+        if std::env::var("LOCAILITY_MCP_ALWAYS_LOAD").as_deref() == Ok("0") {
+            return false;
+        }
+        self.client_name
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case("claude-code"))
+    }
+}
+
 const MCP_USAGE: &str = "locaility-gateway mcp: newline-delimited stdio MCP server.
 
   locaility-gateway mcp [--state-dir DIR] [--read-only]
@@ -36,8 +66,9 @@ Exposes the core runtime, planning, profile, finder, diagnostics, config,
 service, node, rules, and telemetry tools over stdio JSON-RPC 2.0.
 Pass --read-only (or gateway.mcp_read_only: true) to block mutating admin/download calls.";
 
-/// All tool definitions in advertising order.
-fn all_definitions() -> Value {
+/// All tool definitions in advertising order, attaching Claude Code
+/// `_meta["anthropic/alwaysLoad"]: true` on core tools when negotiated.
+fn all_definitions(always_load_meta: bool) -> Value {
     let mut defs = tools::definitions();
     if let Some(arr) = defs.as_array_mut() {
         for group in [
@@ -52,6 +83,19 @@ fn all_definitions() -> Value {
         ] {
             if let Some(extra) = group.as_array() {
                 arr.extend(extra.iter().cloned());
+            }
+        }
+        if always_load_meta {
+            for tool in arr.iter_mut() {
+                let is_core = tool
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| CORE_ALWAYS_LOAD_TOOLS.contains(&n));
+                if is_core {
+                    if let Some(obj) = tool.as_object_mut() {
+                        obj.insert("_meta".to_string(), json!({"anthropic/alwaysLoad": true}));
+                    }
+                }
             }
         }
     }
@@ -130,10 +174,22 @@ pub async fn handle_request(
     handle_request_with_opts(req, state_dir, false, progress_tx).await
 }
 
+#[cfg(test)]
 pub async fn handle_request_with_opts(
     req: &Value,
     state_dir: &Path,
     read_only: bool,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
+) -> Option<Value> {
+    let mut session = McpSession::default();
+    handle_request_with_session(req, state_dir, read_only, &mut session, progress_tx).await
+}
+
+pub async fn handle_request_with_session(
+    req: &Value,
+    state_dir: &Path,
+    read_only: bool,
+    session: &mut McpSession,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
 ) -> Option<Value> {
     let id = req.get("id").cloned();
@@ -144,6 +200,14 @@ pub async fn handle_request_with_opts(
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
     let body = match method {
         "initialize" => {
+            if let Some(client) = params
+                .pointer("/clientInfo/name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                session.client_name = Some(client.to_string());
+            }
             let proto = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
@@ -162,7 +226,7 @@ pub async fn handle_request_with_opts(
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": {"tools": all_definitions()}
+            "result": {"tools": all_definitions(session.wants_claude_always_load())}
         }),
         "tools/call" => {
             let tool = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -219,6 +283,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
 
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
+    let mut session = McpSession::default();
     while let Some(raw) = line_rx.recv().await {
         let Ok(req) = serde_json::from_str::<Value>(&raw) else {
             continue;
@@ -227,7 +292,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<u64>();
         let tx_opt = progress_token.as_ref().map(|_| ptx);
 
-        let fut = handle_request_with_opts(&req, &state_dir, read_only, tx_opt);
+        let fut = handle_request_with_session(&req, &state_dir, read_only, &mut session, tx_opt);
         tokio::pin!(fut);
         let resp = loop {
             tokio::select! {

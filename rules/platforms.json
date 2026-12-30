@@ -2,6 +2,10 @@
   "version": 1,
   "project_targets": {
     "md": "AGENTS.md",
+    "antigravity": ".agents/rules/local-first.md",
+    "claude": "CLAUDE.md",
+    "gemini": "GEMINI.md",
+    "copilot": ".github/copilot-instructions.md",
     "cursor": ".cursor/rules/local-first.mdc"
   },
   "platforms": [
@@ -37,6 +41,7 @@
       "id": "claude",
       "name": "Claude Code",
       "target": "~/.claude/CLAUDE.md",
+      "project_target": "CLAUDE.md",
       "format": "md",
       "detect": [
         "~/.claude"
@@ -45,9 +50,23 @@
       "truncation_bytes": 40000
     },
     {
+      "id": "antigravity",
+      "name": "Antigravity (IDE, App & CLI)",
+      "target": "~/.gemini/config/rules/local-first.md",
+      "project_target": ".agents/rules/local-first.md",
+      "format": "agy-md",
+      "detect": [
+        "~/.gemini/config",
+        "~/.gemini/antigravity"
+      ],
+      "auto_load_dir": true,
+      "truncation_bytes": 24000
+    },
+    {
       "id": "gemini",
       "name": "Gemini CLI",
       "target": "~/.gemini/GEMINI.md",
+      "project_target": "GEMINI.md",
       "format": "md",
       "detect": [
         "~/.gemini"
@@ -108,6 +127,7 @@
       "id": "copilot",
       "name": "GitHub Copilot CLI",
       "target": "~/.copilot/copilot-instructions.md",
+      "project_target": ".github/copilot-instructions.md",
       "format": "md",
       "detect": [
         "~/.copilot"
@@ -232,6 +252,7 @@
       "id": "cursor",
       "name": "Cursor",
       "target": null,
+      "project_target": ".cursor/rules/local-first.mdc",
       "format": "mdc",
       "detect": [
         "~/.cursor"

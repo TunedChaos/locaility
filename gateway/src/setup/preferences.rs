@@ -157,16 +157,26 @@ pub const PREF_KEYS: &[PrefKey] = &[
     },
 ];
 
-/// Non-prompted advanced security preferences accepted by `locaility configure --set`.
-pub const OPTIONAL_PREF_KEYS: &[PrefKey] = &[PrefKey {
-    id: "require_attestation",
-    label: "Require cryptographic build attestation",
-    description: "Strictly require GitHub OIDC SLSA v1 build-provenance verification via \
-                  'gh attestation verify' whenever downloading remote profiles or binaries.",
-    kind: "enum",
-    choices: &["off", "on"],
-    default: "off",
-}];
+/// Non-prompted advanced security and hook preferences accepted by `locaility configure --set`.
+pub const OPTIONAL_PREF_KEYS: &[PrefKey] = &[
+    PrefKey {
+        id: "require_attestation",
+        label: "Require cryptographic build attestation",
+        description: "Strictly require GitHub OIDC SLSA v1 build-provenance verification via \
+                      'gh attestation verify' whenever downloading remote profiles or binaries.",
+        kind: "enum",
+        choices: &["off", "on"],
+        default: "off",
+    },
+    PrefKey {
+        id: "hook_enforcement",
+        label: "Pre-tool hook enforcement level",
+        description: "Lifecycle hook delegation enforcement mode: enforce (default, blocks unwrapped test/build commands and unconsulted delegatable code edits while failing open when gateway is offline), warn (non-blocking notices), or off.",
+        kind: "enum",
+        choices: &["off", "warn", "enforce"],
+        default: "enforce",
+    },
+];
 
 /// Map legacy preference IDs (such as `scope_grokbot`) to their canonical ID.
 pub fn canonical_key_id(id: &str) -> &str {

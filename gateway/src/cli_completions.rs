@@ -187,10 +187,10 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "install remove restart status" -- "$cur") )
             ;;
         hooks)
-            COMPREPLY=( $(compgen -W "install check remove" -- "$cur") )
+            COMPREPLY=( $(compgen -W "install check remove --platform --project --all --out --dry-run --json" -- "$cur") )
             ;;
         harness)
-            COMPREPLY=( $(compgen -W "list select sync-models migrate" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list select sync-models mcp migrate" -- "$cur") )
             ;;
         monitor)
             COMPREPLY=( $(compgen -W "around events status" -- "$cur") )
@@ -306,11 +306,11 @@ _locaility_dispatch() {{
                     _describe 'service action' cmds
                     ;;
                 hooks)
-                    cmds=(install check remove)
+                    cmds=(install check remove --platform --project --all --out --dry-run --json)
                     _describe 'hooks action' cmds
                     ;;
                 harness)
-                    cmds=(list select sync-models migrate)
+                    cmds=(list select sync-models mcp migrate)
                     _describe 'harness action' cmds
                     ;;
                 monitor)
@@ -404,7 +404,7 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from hooks' -a 'install check remove'\n",
     );
     out.push_str(
-        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list select sync-models migrate'\n",
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list select sync-models mcp migrate'\n",
     );
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from monitor' -a 'around events status'\n",

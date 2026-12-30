@@ -3,6 +3,7 @@
 //! `locaility rules list | check | audit | install | remove` subcommand and
 //! role-aware rule file writer (issues #64 and #12).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -163,6 +164,7 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
         "check" => {
             let mut entries = Vec::new();
             let mut stale = Vec::new();
+            let mut seen_targets: BTreeSet<PathBuf> = BTreeSet::new();
             for p in &selected {
                 let Some((target, fmt)) = rule_target(p, project.as_deref()) else {
                     let note = p.notes.as_deref().unwrap_or("no global file");
@@ -174,6 +176,9 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
                     }
                     continue;
                 };
+                if project.is_some() && !seen_targets.insert(target.clone()) {
+                    continue;
+                }
                 let Some((role, expected_text)) =
                     rules_text_for_platform(p, &text, &cfg, &worker_platforms, &exclude_platforms)
                 else {
@@ -216,9 +221,6 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
                 if !as_json {
                     let extra = err_msg.map(|e| format!(" ({e})")).unwrap_or_default();
                     println!("  {status:<7} {:<12} {}{extra}", p.id, target.display());
-                }
-                if project.is_some() && p.id != "cursor" {
-                    break;
                 }
             }
             let ok = stale.is_empty();
@@ -271,10 +273,14 @@ pub(crate) fn cmd_rules(argv: &[String], state_dir: &Path) -> i32 {
         }
         "remove" => {
             let backup_dir = rule_backup_dir(state_dir);
+            let mut seen_targets: BTreeSet<PathBuf> = BTreeSet::new();
             for p in &selected {
                 let Some((target, _)) = rule_target(p, project.as_deref()) else {
                     continue;
                 };
+                if project.is_some() && !seen_targets.insert(target.clone()) {
+                    continue;
+                }
                 if !target.exists() {
                     continue;
                 }
@@ -313,6 +319,7 @@ pub(crate) fn write_rules_list_with_roles(
     cli_excludes: &[String],
     backup_dir: Option<&Path>,
 ) {
+    let mut seen_targets: BTreeSet<PathBuf> = BTreeSet::new();
     for p in plats {
         let Some((target, fmt)) = rule_target(p, project) else {
             println!(
@@ -322,6 +329,9 @@ pub(crate) fn write_rules_list_with_roles(
             );
             continue;
         };
+        if project.is_some() && !seen_targets.insert(target.clone()) {
+            continue;
+        }
         let Some((role, rendered)) =
             rules_text_for_platform(p, text, cfg, cli_workers, cli_excludes)
         else {
@@ -349,9 +359,6 @@ pub(crate) fn write_rules_list_with_roles(
                     if let Some(t) = p.target.as_deref() {
                         println!("            add to ~/.aider.conf.yml:  read: [{t}]");
                     }
-                }
-                if project.is_some() && p.id != "cursor" {
-                    break;
                 }
             }
             Err(e) => eprintln!("  ERROR {:<12} {}: {e}", p.id, target.display()),

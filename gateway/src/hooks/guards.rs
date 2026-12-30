@@ -49,8 +49,30 @@ const CODE_EXTENSIONS: &[&str] = &[
 // Tool and input extraction helpers (shared by both evaluators).
 // ---------------------------------------------------------------------------
 
+/// Normalize MCP client tool prefixes (`mcp_locaility_*` in Antigravity eager mode
+/// and `mcp__locaility__*` in Claude Code / Cursor) to canonical `locaility_*` names.
+pub fn normalize_mcp_tool_name(tool: &str) -> &str {
+    if let Some(rest) = tool.strip_prefix("mcp__locaility__") {
+        if rest.starts_with("locaility_") {
+            return rest;
+        }
+    }
+    if let Some(rest) = tool.strip_prefix("mcp_locaility__") {
+        if rest.starts_with("locaility_") {
+            return rest;
+        }
+    }
+    if let Some(rest) = tool.strip_prefix("mcp_locaility_") {
+        if rest.starts_with("locaility_") {
+            return rest;
+        }
+        return &tool[4..];
+    }
+    tool
+}
+
 /// Unwrap lazy MCP wrapper calls (`call_mcp_tool` with `ToolName` + `Arguments`)
-/// so guard checks apply uniformly to direct and lazy-loaded MCP tools.
+/// and normalize eager/namespaced MCP tool names so guard checks apply uniformly.
 pub fn unwrap_mcp_call<'a>(tool: &'a str, input: &'a Value) -> (&'a str, &'a Value) {
     if tool == "call_mcp_tool" {
         if let Some(inner_tool) = input
@@ -62,10 +84,10 @@ pub fn unwrap_mcp_call<'a>(tool: &'a str, input: &'a Value) -> (&'a str, &'a Val
                 .get("Arguments")
                 .or_else(|| input.get("arguments"))
                 .unwrap_or(input);
-            return (inner_tool, inner_args);
+            return (normalize_mcp_tool_name(inner_tool), inner_args);
         }
     }
-    (tool, input)
+    (normalize_mcp_tool_name(tool), input)
 }
 
 pub fn is_file_edit_tool(tool_name: &str) -> bool {
@@ -73,6 +95,7 @@ pub fn is_file_edit_tool(tool_name: &str) -> bool {
         tool_name.to_ascii_lowercase().as_str(),
         "write_file"
             | "edit_file"
+            | "replace"
             | "write"
             | "edit"
             | "multiedit"
@@ -81,6 +104,13 @@ pub fn is_file_edit_tool(tool_name: &str) -> bool {
             | "multi_replace_file_content"
             | "create_file"
             | "patch_file"
+    )
+}
+
+pub fn is_file_create_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name.to_ascii_lowercase().as_str(),
+        "write_file" | "write" | "write_to_file" | "create_file"
     )
 }
 
@@ -101,6 +131,27 @@ pub fn extract_shell_command(input: &Value) -> Option<&str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+/// Extract a shell command from either `tool_input` or top-level `payload`
+/// (used by Cursor `beforeShellExecution`, which puts `command` at top level).
+pub fn extract_shell_command_any<'a>(
+    tool: &str,
+    input: &'a Value,
+    payload: &'a Value,
+) -> Option<&'a str> {
+    if let Some(c) = extract_shell_command(input) {
+        return Some(c);
+    }
+    let hook_ev = payload
+        .get("hook_event_name")
+        .or_else(|| payload.get("hookEventName"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if tool.is_empty() || hook_ev.eq_ignore_ascii_case("beforeShellExecution") {
+        return extract_shell_command(payload);
+    }
+    None
 }
 
 pub fn is_code_path(path: &str) -> bool {
@@ -459,4 +510,213 @@ pub fn needs_user_approval(tool: &str, input: &Value, payload: &Value) -> Option
         return Some(download_reason(tool));
     }
     admin_approval_needed(tool, input)
+}
+
+fn strip_shell_prefixes<'a>(mut tokens: &'a [&'a str]) -> &'a [&'a str] {
+    while let Some(&first) = tokens.first() {
+        if first.contains('=') && !first.starts_with('-') {
+            tokens = &tokens[1..];
+            continue;
+        }
+        if matches!(first, "time" | "nice" | "env") {
+            tokens = &tokens[1..];
+            continue;
+        }
+        break;
+    }
+    tokens
+}
+
+fn is_heavy_segment(tokens: &[&str]) -> bool {
+    let tokens = strip_shell_prefixes(tokens);
+    let Some(&bin_raw) = tokens.first() else {
+        return false;
+    };
+    if tokens
+        .iter()
+        .any(|t| matches!(*t, "--help" | "-h" | "--version" | "-V" | "--list"))
+    {
+        return false;
+    }
+    let bin = bin_raw.rsplit('/').next().unwrap_or(bin_raw);
+    let sub = tokens.get(1).copied().unwrap_or("");
+    let sub2 = tokens.get(2).copied().unwrap_or("");
+    match bin {
+        "cargo" => matches!(
+            sub,
+            "test" | "clippy" | "build" | "check" | "bench" | "nextest"
+        ),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            matches!(sub, "test" | "build" | "lint" | "check" | "typecheck")
+                || (sub == "run"
+                    && matches!(
+                        sub2,
+                        "test" | "build" | "lint" | "check" | "typecheck" | "verify"
+                    ))
+        }
+        "pytest" => true,
+        "python" | "python3" => sub == "-m" && sub2 == "pytest",
+        "uv" => sub == "run" && sub2 == "pytest",
+        "go" => matches!(sub, "test" | "build"),
+        "golangci-lint" => sub == "run",
+        "mvn" => matches!(sub, "test" | "package" | "verify"),
+        "gradle" | "gradlew" => matches!(sub, "test" | "build" | "check"),
+        _ => false,
+    }
+}
+
+/// Detect raw verbose test/build/lint commands that should be wrapped in
+/// `llm-use run --errors-only -- <cmd>` (or MCP `locaility_run`).
+pub fn unwrapped_heavy_shell_cmd(cmd: &str) -> Option<String> {
+    if std::env::var("LOCAILITY_IN_RUN").as_deref() == Ok("1") {
+        return None;
+    }
+    let lower = cmd.to_ascii_lowercase();
+    if lower.contains("llm-use run") {
+        return None;
+    }
+    for seg in lower.split(&[';', '\n', '|', '&'][..]) {
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        if tokens.is_empty() || tokens.first() == Some(&"cd") {
+            continue;
+        }
+        if is_heavy_segment(&tokens) {
+            return Some(format!(
+                "LocAIlity rule: wrap verbose test/build/lint commands in llm-use so local models unload cleanly and only error slices return. Run instead: llm-use run --errors-only -- {}",
+                cmd.trim()
+            ));
+        }
+    }
+    None
+}
+
+/// True when `path` is an allowlisted architecture, contract, config, doc,
+/// migration, or scratch path that cloud models may edit directly.
+pub fn is_allowlisted_edit_path(
+    path: &str,
+    extra_allowlist: &[String],
+    artifact_dir: Option<&Path>,
+) -> bool {
+    let normalized = path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    if lower.contains("/scratch/") {
+        return true;
+    }
+    if let Some(art) = artifact_dir {
+        if runtime::expand_home(path).starts_with(art) {
+            return true;
+        }
+    }
+    for custom in extra_allowlist {
+        let pat = custom.replace('\\', "/").to_ascii_lowercase();
+        if !pat.is_empty() && (lower.contains(&pat) || lower.ends_with(&pat)) {
+            return true;
+        }
+    }
+    for dir_seg in [
+        "/.agents/",
+        "/.cursor/",
+        "/.claude/",
+        "/.gemini/",
+        "/.github/",
+        "/migrations/",
+        "/schema/",
+    ] {
+        let trimmed = dir_seg.trim_start_matches('/');
+        if lower.contains(dir_seg) || lower.starts_with(trimmed) {
+            return true;
+        }
+    }
+    let fname = lower.rsplit('/').next().unwrap_or(&lower);
+    if matches!(
+        fname,
+        "agents.md"
+            | "claude.md"
+            | "gemini.md"
+            | "cargo.toml"
+            | "cargo.lock"
+            | "deny.toml"
+            | "package.json"
+            | "interface-contract.json"
+            | "migrations.md"
+    ) {
+        return true;
+    }
+    [
+        ".md", ".mdc", ".json", ".jsonc", ".toml", ".yaml", ".yml", ".lock",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+/// True when a file edit targets a clearly delegatable standalone test suite
+/// or brand-new standalone code module.
+pub fn is_delegatable_code_target(tool: &str, path: &str, written_lines: usize) -> bool {
+    if !is_code_path(path) {
+        return false;
+    }
+    let normalized = path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    let fname = lower.rsplit('/').next().unwrap_or(&lower);
+    let is_test_target = lower.contains("/tests/")
+        || lower.starts_with("tests/")
+        || lower.contains("/__tests__/")
+        || lower.starts_with("__tests__/")
+        || fname.starts_with("test_")
+        || [
+            "_test.rs",
+            "_tests.rs",
+            "tests.rs",
+            ".test.ts",
+            ".test.tsx",
+            ".test.js",
+            ".test.jsx",
+            ".spec.ts",
+            ".spec.tsx",
+            ".spec.js",
+            "_test.go",
+            "_test.py",
+        ]
+        .iter()
+        .any(|suf| fname.ends_with(suf));
+    if is_test_target && written_lines > 5 {
+        return true;
+    }
+    if is_file_create_tool(tool) && written_lines > 10 && !runtime::expand_home(path).exists() {
+        return true;
+    }
+    false
+}
+
+/// Returns `Some(override_spec)` when `tool`/`input` is a safe, non-mutating
+/// LocAIlity MCP tool or CLI routing/execution command eligible for optional auto-approve.
+pub fn safe_locaility_auto_approve(tool: &str, input: &Value, payload: &Value) -> Option<String> {
+    if needs_user_approval(tool, input, payload).is_some() {
+        return None;
+    }
+    if tool.starts_with("locaility_") {
+        return Some(format!("mcp(locaility:{tool})"));
+    }
+    let cmd = extract_shell_command_any(tool, input, payload)?;
+    let lower = cmd.to_ascii_lowercase();
+    if lower.contains('>') {
+        return None;
+    }
+    let mut saw_locaility = false;
+    for seg in lower.split(&[';', '\n', '|', '&'][..]) {
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        if tokens.is_empty() || tokens.first() == Some(&"cd") {
+            continue;
+        }
+        let bin = tokens[0].rsplit('/').next().unwrap_or(tokens[0]);
+        let sub = tokens.get(1).copied().unwrap_or("");
+        match bin {
+            "llm-use" | "llm-ask" => saw_locaility = true,
+            "locaility" if !matches!(sub, "update" | "install" | "service" | "node") => {
+                saw_locaility = true;
+            }
+            _ => return None,
+        }
+    }
+    saw_locaility.then(|| "command(llm-use|llm-ask|locaility)".to_string())
 }

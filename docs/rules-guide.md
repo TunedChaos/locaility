@@ -18,7 +18,20 @@ At render time the renderer:
 2. Substitutes `{level}` (the selected level name), `{max_rounds}`, and `{max_send_backs}`.
 3. Collapses runs of blank lines so the output stays tight.
 
-The renderer lives in `gateway/src/rules.rs` (the rules file is embedded via `include_str!` in `gateway/src/kit.rs`). Pick the level with `--iteration-level` on `locaility install`, `locaility update`, or `locaility rules install`. Defaults: level `iterate`, `max_rounds` 5, `max_send_backs` 3. See `docs/platform-install-matrix.md` for the full 23-platform target path and automated install/uninstall verification matrix.
+The renderer lives in `gateway/src/rules.rs` (the rules file is embedded via `include_str!` in `gateway/src/kit.rs`). Pick the level with `--iteration-level` on `locaility install`, `locaility update`, or `locaility rules install`. Defaults: level `iterate`, `max_rounds` 5, `max_send_backs` 3. See `docs/platform-install-matrix.md` for the full 24-platform target path and automated install/uninstall verification matrix.
+
+### Delegation boundary and platform frontmatter
+
+Every rendered orchestrator rule file codifies one explicit delegation boundary:
+
+- **Must delegate locally first:** standalone modules, helpers, parsers, data structs with clear specs, unit and integration test suites, boilerplate refactors, documentation updates, and build/lint/test commands (`llm-use run --errors-only -- <cmd>` or MCP `locaility_run`). Consult `locaility_pick` / `locaility_plan` (or `llm-use pick <task>`) before editing delegatable code or tests.
+- **Keep in cloud:** multi-module architecture planning, database or schema migrations, frozen contract edits (`docs/interface-contract.json`), reviewing local worker output (`locaility review-packet`), tiny surgical edits (`<= 20` lines in one file), and fallback after local retries reach `{max_rounds}` or LocAIlity returns `cloud_bypass: true`.
+
+Per-platform formatting stays within harness budgets without contradiction:
+
+- **Antigravity (`antigravity`, `.agents/rules/local-first.md` and `~/.gemini/config/rules/local-first.md`):** emits exact `snake_case` YAML frontmatter (`trigger: always_on` + `description`), keeping each file well below Antigravity's 24,000-byte per-file cap and preserving the shared 20,000-token global + `always_on` budget. Standalone `AGENTS.md` and `GEMINI.md` never carry rule-trigger YAML frontmatter.
+- **Cursor (`cursor`, `.cursor/rules/local-first.mdc`):** emits `.mdc` frontmatter (`alwaysApply: true` + `description`).
+- **Codex CLI, Claude Code, Gemini CLI, OpenCode, and GitHub Copilot:** emit clean Markdown managed blocks into `AGENTS.md` (< 4 KiB, well inside Codex's 32 KiB `project_doc_max_bytes`), `CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md`.
 
 ## The cloud-to-local send-back loop
 
@@ -144,11 +157,32 @@ Example client registration snippet:
   "mcpServers": {
     "locaility": {
       "command": "locaility-gateway",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "eager": true
     }
   }
 }
 ```
+
+### Zero-friction MCP tool visibility across client harnesses
+
+Some agent clients hide MCP tools behind lazy discovery or deferred tool search unless eager loading is configured. Wire or audit client MCP configs with:
+
+```sh
+locaility harness mcp check [--platform ID] [--project DIR] [--json]
+locaility harness mcp install --platform antigravity [--dry-run]
+locaility harness mcp install --platform claude [--project DIR] [--dry-run]
+```
+
+Supported client targets and root keys:
+
+- **Antigravity (`antigravity`):** `~/.gemini/config/mcp_config.json` (`mcpServers.locaility` with `"eager": true` so `mcp_locaility_*` tools appear directly in the agent's tool list; pass `--acp` for isolated ACP profiles that require lazy loading).
+- **Claude Code (`claude`):** `.mcp.json` / `~/.claude.json` (`mcpServers.locaility` with `"alwaysLoad": true`). When a client connects with `clientInfo.name == "claude-code"`, `locaility-gateway mcp` also attaches `_meta["anthropic/alwaysLoad"]: true` to core routing and execution tools (`LOCAILITY_MCP_ALWAYS_LOAD=0` opts out).
+- **Cursor (`cursor`):** `.cursor/mcp.json` / `~/.cursor/mcp.json` (`mcpServers`).
+- **Gemini CLI (`gemini`):** `.gemini/settings.json` / `~/.gemini/settings.json` (`mcpServers`).
+- **Codex CLI (`codex`):** `.codex/config.toml` / `~/.codex/config.toml` (`[mcp_servers.locaility]`).
+- **OpenCode (`opencode`):** `opencode.jsonc` / `opencode.json` (`mcp`).
+- **GitHub Copilot (`copilot`):** `.vscode/mcp.json` (`servers`) and `~/.copilot/mcp-config.json` (`mcpServers`).
 
 Always ask the user before editing any client MCP configuration file, or provide the snippet when you do not have file access. Keep client tool timeouts in mind for very long jobs.
 
@@ -195,34 +229,42 @@ Replace an installed model for a role only after a challenger wins a benchmark f
 
 Rules alone are advisory; agent lifecycle hooks turn them into enforcement. LocAIlity ships a native Rust hook handler (`locaility hook <event>`) and platform adapter installer (`locaility hooks install | check | remove`) directly inside the standalone `locaility-gateway` binary, with zero Python or external runtime dependencies and sub-millisecond evaluation.
 
-### Events and stdin/stdout JSON contract
+### Events, formats, enforcement levels, and escape hatches
 
-Every `locaility hook <event>` invocation reads an optional JSON payload on stdin (empty or TTY input defaults to `{}`) and writes one structured JSON object to stdout, exiting `0`. Whenever the gateway is stopped or unreachable, gateway probes fail open with an 800 ms timeout so sessions are never wedged.
+Every `locaility hook [<event>] [--format default|antigravity|claude|cursor|gemini]` invocation reads an optional JSON payload on stdin (empty or TTY input defaults to `{}`) and writes strictly one JSON object to stdout (all diagnostics go to stderr), exiting `0`.
 
-- `locaility hook session-start`: runs the daily `locaility update-check` (at most once per day, never downloads models or updates automatically). When a newer version is available, returns `"update_available": true` and an `additionalContext` notice telling the agent to ask the user before updating.
-- `locaility hook pre-invocation`: deterministically classifies the prompt tier (`small`, `medium`, or `large`) and selects the best local model using `selector::select_model` against live `/admin/slots` (falling back to config slots offline) with zero cloud tokens. Injects a one-line routing hint via `additionalContext` plus a structured `pick` object (`model`, `tier`, `node`, `slot`, `busy`, `parallel_ready`, `reason`).
-- `locaility hook pre-tool-use`: enforces hard guardrails and returns `"decision": "allow"` or `"decision": "block"` (`"continue": false`, `"reason"`, `"rule"`):
-  - `direct_server_launch`: blocks starting `llama-server`, `vllm serve`, `sglang.launch_server`, or `mlx_lm.server` directly instead of `llm-use` or the gateway.
-  - `ci_polling_loop`: blocks shell sleep/watch polling loops against `gh run`, `gh pr checks`, or CI checks.
-  - `model_download_approval`: blocks unapproved `llm-find get ... --download` shell commands and MCP `locaility_find_get` calls with `"download": true` unless the user approved the download.
-  - `large_direct_edit`: blocks direct code edits exceeding `hooks.max_direct_edit_lines` (default `25`, overridable via `--max-direct-lines N`) in a session where no prior local pass (`llm-ask`, local coding harness, `locaility_ask`) or `llm-ask skip` has been recorded.
-- `locaility hook post-tool-use`: updates per-session state (`local_pass_ran`, `local_pass_kind`, `active_model`) in `<state-dir>/hook-state.json` (bounded to the 32 most recent sessions) when `llm-ask`, `llm-ask skip`, local coding harnesses, `llm-use load/up/down`, or equivalent MCP tools run.
-- `locaility hook stop`: probes `/admin/slots` and `/admin/queue`; when idle loaded models remain with zero in-flight work and an empty queue, returns `"decision": "remind"` (`"continue": true`) with an `additionalContext` reminder to run `llm-use down`. Fails open (`"gateway_online": false`, `"decision": "allow"`) when the gateway is stopped.
-
-Set `"hooks": { "enabled": false }` in `config.json` to temporarily turn all hook evaluations into no-op `"allow"` responses.
+- `locaility hook session-start`: runs the daily `locaility update-check` (at most once per day, never downloads models or updates automatically) and injects one-time session context on Antigravity (avoiding repetitive `PreInvocation` `injectSteps` trajectory bloat).
+- `locaility hook pre-invocation`: deterministically classifies the prompt tier (`small`, `medium`, or `large`) and selects the best local model using `selector::select_model` against live `/admin/slots` (falling back to config slots offline) with zero cloud tokens.
+- `locaility hook pre-tool-use`: enforces two categories of rules under `hooks.enforcement` (`"enforce"` default, `"warn"`, or `"off"`, also configurable via `locaility configure --set hook_enforcement=warn` or `LOCAILITY_HOOK_ENFORCEMENT=off|warn|enforce`):
+  - **Hard safety and repo invariants** (active in `enforce` and `warn` even offline):
+    - `direct_model_server`: blocks starting `llama-server`, `vllm serve`, `sglang.launch_server`, or `mlx_lm.server` directly instead of `llm-use` or the gateway.
+    - `ci_polling_loop`: blocks shell `sleep`/`watch` polling loops against `gh run`, `gh pr checks`, or CI checks.
+    - `update_help`: blocks `locaility update --help` and redirects to `locaility update-check`.
+    - `protected_path` and `zero_python`: blocks mutations to protected paths and blocks `*.py` or Python shebang writes inside zero-Python repositories.
+    - `unapproved_download` / `user_approval_required`: requires explicit user approval on `llm-find get ... --download`, `locaility_find_get(download=true)`, and mutating MCP admin calls with `apply=true` (while optional `hooks.auto_approve: true` auto-allows safe non-mutating `locaility_*` / `llm-use` / `llm-ask` calls).
+  - **Local delegation gates** (enforced in `enforce` mode when the local gateway is online; emit non-blocking warnings in `warn` mode):
+    - `unwrapped_heavy_cmd`: blocks raw verbose build/test/lint commands (`cargo test`, `cargo clippy`, `npm test`, `pytest`, etc.) and instructs the model to run `llm-use run --errors-only -- <cmd>` (or `locaility_run`).
+    - `unconsulted_delegatable_edit`: blocks direct cloud writes to standalone test files or brand-new standalone code modules when the session has not yet consulted `locaility_pick` / `locaility_plan` / `llm-use pick`.
+    - `large_direct_edit`: blocks direct code edits exceeding `hooks.max_direct_edit_lines` (default `25`) before a local pass (`llm-ask`, `locaility_ask`, local coding harness) or `llm-ask skip`.
+  - **Mandatory fail-safe escape hatches (zero deadlocks):**
+    - Fails open automatically (with one concise stderr notice per session) whenever the local `locaility` gateway is stopped or unreachable.
+    - Unlocks delegation gates automatically when `locaility_pick` / `locaility_plan` returns `cloud_bypass: true`, when local retries reach `rules.max_rounds` (default `5`), on allowlisted architecture/contract/config/migration paths (`docs/interface-contract.json`, `Cargo.toml`, `AGENTS.md`, `.agents/**`, etc.), or when `LOCAILITY_BYPASS_HOOKS=1` is set.
+- `locaility hook post-tool-use`: updates per-session state (`pick_consulted`, `local_pass_ran`, `cloud_bypass`, `local_exec_attempts`, `active_model`) in `<state-dir>/hook-state.json` (unwrapping `call_mcp_tool`, `mcp_locaility_*`, and `mcp__locaility__*`).
+- `locaility hook stop`: probes `/admin/slots` and `/admin/queue`; when idle loaded models remain with zero in-flight work and an empty queue, reminds the agent to run `llm-use down`. Fails open when the gateway is stopped.
 
 ### Installing hook adapters
 
 ```sh
-locaility hooks install --platform claude       # Claude Code (~/.claude/settings.json)
-locaility hooks install --platform antigravity  # Antigravity (~/.gemini/antigravity/hooks.json)
-locaility hooks install --platform cursor       # Cursor (~/.cursor/hooks.json)
+locaility hooks install --platform antigravity [--project DIR]  # .agents/hooks.json or ~/.gemini/config/hooks.json
+locaility hooks install --platform claude [--project DIR]       # .claude/settings.json or ~/.claude/settings.json
+locaility hooks install --platform cursor [--project DIR]       # .cursor/hooks.json (project preferred for Cursor CLI) or ~/.cursor/hooks.json
+locaility hooks install --platform gemini [--project DIR]       # .gemini/settings.json or ~/.gemini/settings.json
 locaility hooks install --platform generic --out hooks.json
-locaility hooks check [--all] [--json]          # verify installed hook adapters
-locaility hooks remove --platform claude        # remove only LocAIlity-managed hook entries
+locaility hooks check [--project DIR] [--all] [--json]          # verify adapters, retired tool names, and MCP visibility
+locaility hooks remove --platform claude [--project DIR]        # remove only LocAIlity-managed hook entries
 ```
 
-All adapters back up existing config files before writing, merge idempotently while preserving unrelated user hooks, and support `--dry-run`.
+All adapters back up existing config files before writing, merge idempotently while preserving unrelated user hooks, and support `--dry-run`. After changing hooks or MCP configs, verify **Antigravity Workspace Trust** and reload the active window or session so changes take effect.
 
 ## Rule-file hygiene audit and worker-harness roles
 

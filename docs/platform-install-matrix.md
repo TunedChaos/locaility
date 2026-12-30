@@ -2,7 +2,7 @@
 
 This table lists every agent platform registered in `rules/platforms.json` along with its global rule file path, project-level path, format, detection paths, hygiene metadata, and automated verification status.
 
-All 23 platforms are verified automatically on every CI run by [`gateway/tests/platform_installer.rs`](../gateway/tests/platform_installer.rs), which reads `rules/platforms.json` directly and checks all six guarantees for every platform in an isolated temporary home/project directory:
+All 24 platforms are verified automatically on every CI run by [`gateway/tests/platform_installer.rs`](../gateway/tests/platform_installer.rs), which reads `rules/platforms.json` directly and checks all six guarantees for every platform in an isolated temporary home/project directory:
 
 1. `--dry-run` creates no files, modifies nothing, and creates no backups.
 2. Fresh install creates the exact target path with `BEGIN` / `END` markers (plus `.mdc` front matter for Cursor and the `~/.aider.conf.yml` hint for Aider).
@@ -18,14 +18,15 @@ All 23 platforms are verified automatically on every CI run by [`gateway/tests/p
 | `agents-md` | AGENTS.md standard (generic) | `~/.config/locaility/AGENTS.md` | `<project>/AGENTS.md` | `md` | always detected | no | no | - | Pass |
 | `grok` | Grok Build | `~/.grok/AGENTS.md` | `<project>/AGENTS.md` | `md` | `~/.grok` | no | no | - | Pass |
 | `codex` | Codex CLI | `~/.codex/AGENTS.md` | `<project>/AGENTS.md` | `md` | `~/.codex` | no | yes | 32,768 B | Pass |
-| `claude` | Claude Code | `~/.claude/CLAUDE.md` | `<project>/AGENTS.md` | `md` | `~/.claude` | no | yes | 40,000 B | Pass |
-| `gemini` | Gemini CLI | `~/.gemini/GEMINI.md` | `<project>/AGENTS.md` | `md` | `~/.gemini` | no | no | 40,000 B | Pass |
+| `claude` | Claude Code | `~/.claude/CLAUDE.md` | `<project>/CLAUDE.md` | `md` | `~/.claude` | no | yes | 40,000 B | Pass |
+| `antigravity` | Antigravity (IDE, App & CLI) | `~/.gemini/config/rules/local-first.md` | `<project>/.agents/rules/local-first.md` | `agy-md` | `~/.gemini/config`, `~/.gemini/antigravity` | yes | no | 24,000 B (20k tok shared) | Pass |
+| `gemini` | Gemini CLI | `~/.gemini/GEMINI.md` | `<project>/GEMINI.md` | `md` | `~/.gemini` | no | no | 40,000 B | Pass |
 | `qwen` | Qwen Code | `~/.qwen/QWEN.md` | `<project>/AGENTS.md` | `md` | `~/.qwen` | no | no | - | Pass |
 | `opencode` | opencode | `~/.config/opencode/AGENTS.md` | `<project>/AGENTS.md` | `md` | `~/.config/opencode` | no | yes | - | Pass |
 | `kilo` | Kilo Code | `~/.config/kilo/AGENTS.md` | `<project>/AGENTS.md` | `md` | `~/.config/kilo`, `~/.kilocode` | no | yes | - | Pass |
 | `zed` | Zed | `~/.config/zed/AGENTS.md` | `<project>/AGENTS.md` | `md` | `~/.config/zed` | no | no | - | Pass |
 | `goose` | Goose | `~/.config/goose/.goosehints` | `<project>/AGENTS.md` | `md` | `~/.config/goose` | no | yes | - | Pass |
-| `copilot` | GitHub Copilot CLI | `~/.copilot/copilot-instructions.md` | `<project>/AGENTS.md` | `md` | `~/.copilot` | no | no | - | Pass |
+| `copilot` | GitHub Copilot CLI | `~/.copilot/copilot-instructions.md` | `<project>/.github/copilot-instructions.md` | `md` | `~/.copilot` | no | no | - | Pass |
 | `windsurf` | Windsurf | `~/.codeium/windsurf/memories/global_rules.md` | `<project>/AGENTS.md` | `md` | `~/.codeium/windsurf` | no | no | 12,000 B | Pass |
 | `cline` | Cline | `~/Documents/Cline/Rules/local-first.md` | `<project>/AGENTS.md` | `md` | `~/Documents/Cline`, `~/.clinerules` | yes | yes | - | Pass |
 | `roo` | Roo Code | `~/.roo/rules/local-first.md` | `<project>/AGENTS.md` | `md` | `~/.roo` | yes | yes | - | Pass |

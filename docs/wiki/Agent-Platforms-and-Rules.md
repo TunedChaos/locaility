@@ -15,7 +15,7 @@ actually reads. You never hand-maintain those files.
 - Detection is optional and per platform: `rules/platforms.json` lists a
   `detect` path for each entry, and `agents-md` is always available.
 
-## Supported platforms (22 plus generic AGENTS.md)
+## Supported platforms (23 plus generic AGENTS.md)
 
 Paths come from [`rules/platforms.json`](https://github.com/TunedChaos/locaility/blob/main/rules/platforms.json).
 
@@ -24,8 +24,9 @@ Paths come from [`rules/platforms.json`](https://github.com/TunedChaos/locaility
 | AGENTS.md standard (generic) | `~/.config/locaility/AGENTS.md` | always available; point any AGENTS.md-aware tool here or copy the block into a project file |
 | Grok Build | `~/.grok/AGENTS.md` | detects `~/.grok` |
 | Codex CLI | `~/.codex/AGENTS.md` | detects `~/.codex` |
-| Claude Code | `~/.claude/CLAUDE.md` | detects `~/.claude` |
-| Gemini CLI | `~/.gemini/GEMINI.md` | detects `~/.gemini` |
+| Claude Code | `~/.claude/CLAUDE.md` | detects `~/.claude`; project target `CLAUDE.md` |
+| Antigravity (IDE, App & CLI) | `~/.gemini/config/rules/local-first.md` | detects `~/.gemini/config` or `~/.gemini/antigravity`; `agy-md` YAML frontmatter (`trigger: always_on` + `description`); project target `.agents/rules/local-first.md` |
+| Gemini CLI | `~/.gemini/GEMINI.md` | detects `~/.gemini`; project target `GEMINI.md` |
 | Qwen Code | `~/.qwen/QWEN.md` | detects `~/.qwen` |
 | opencode | `~/.config/opencode/AGENTS.md` | detects `~/.config/opencode` |
 | Kilo Code | `~/.config/kilo/AGENTS.md` | also detects `~/.kilocode` |
@@ -45,10 +46,13 @@ Paths come from [`rules/platforms.json`](https://github.com/TunedChaos/locaility
 | Aider | `~/.config/locaility/local-first.md` | installer writes the file and prints the `read:` line to add; it never edits `~/.aider.conf.yml` |
 | Cursor | none, global rules live in app settings | use a project install, or paste the rules into Settings > Rules |
 
-Cursor is the only entry with a null target and the `mdc` format. Project
-targets are `md` -> `AGENTS.md` and `cursor` -> `.cursor/rules/local-first.mdc`.
-All 23 platforms (dry-run, backup-first, double-install idempotency, user-content
-preservation, and uninstall) are verified automatically on every CI run; see
+Cursor is the only entry with a null global target and the `mdc` format. Project
+targets include `antigravity` -> `.agents/rules/local-first.md` (`agy-md` with
+`trigger: always_on`), `cursor` -> `.cursor/rules/local-first.mdc`, `claude` ->
+`CLAUDE.md`, `gemini` -> `GEMINI.md`, `copilot` -> `.github/copilot-instructions.md`,
+and `md` -> `AGENTS.md`. All 24 platforms (dry-run, backup-first, double-install
+idempotency, user-content preservation, and uninstall) are verified automatically
+on every CI run; see
 [`docs/platform-install-matrix.md`](https://github.com/TunedChaos/locaility/blob/main/docs/platform-install-matrix.md).
 
 ## Persistent individual agents, multi-bot gateways, and hybrid orchestrators
@@ -112,15 +116,16 @@ That writes `DIR/.cursor/rules/local-first.mdc`. Always ask before editing a
 client rules or MCP configuration file you do not own; otherwise print the
 exact snippet and let the user paste it.
 
-## Hard enforcement via native Rust lifecycle hooks
+## Hard enforcement via native Rust lifecycle hooks and eager MCP visibility
 
-Rules alone are advisory. LocAIlity ships a deterministic, sub-millisecond Rust hook handler (`locaility hook <event>`) and platform adapter installer (`locaility hooks install | check | remove` for `claude`, `antigravity`, `cursor`, and `generic`) inside the standalone `locaility-gateway` binary, with zero external runtime dependencies and fail-open behavior whenever the gateway is stopped:
+Rules alone are advisory. LocAIlity ships client MCP visibility wiring (`locaility harness mcp check | install | remove` across `antigravity`, `claude`, `cursor`, `gemini`, `codex`, `opencode`, and `copilot`), a deterministic sub-millisecond Rust hook handler (`locaility hook [<event>] --format default|antigravity|claude|cursor|gemini`), and a platform adapter installer (`locaility hooks install | check | remove` for `antigravity`, `claude`, `cursor`, `gemini`, and `generic`) inside the standalone `locaility-gateway` binary:
 
-- `locaility hook session-start`: run the daily `locaility update-check` before the first prompt of the day (at most once per day, never downloads models or auto-updates).
-- `locaility hook pre-invocation`: classify task tier (`small`/`medium`/`large`) and run swap-aware `selector::select_model` against live `/admin/slots` (falling back offline) to inject a one-line routing hint with zero cloud tokens.
-- `locaility hook pre-tool-use`: block direct model-server launches, CI polling loops, unapproved model downloads, and large direct code edits (default >25 lines via `hooks.max_direct_edit_lines`) before a local pass or `llm-ask skip` is recorded.
-- `locaility hook post-tool-use`: track per-session local-pass usage and active model state in `<state-dir>/hook-state.json`.
+- **Zero-friction MCP visibility:** configures `"eager": true` for Antigravity (`~/.gemini/config/mcp_config.json`), `"alwaysLoad": true` plus dynamic `_meta["anthropic/alwaysLoad"]: true` negotiation for Claude Code (`.mcp.json` / `~/.claude.json`), and exact schema targets for Cursor, Gemini CLI, Codex TOML (`[mcp_servers.locaility]`), OpenCode (`mcp`), and Copilot (`servers` / `mcpServers`).
+- `locaility hook session-start`: run the daily `locaility update-check` and inject one-time session context on Antigravity (avoiding repetitive `PreInvocation` `injectSteps` bloat).
+- `locaility hook pre-tool-use`: under `hooks.enforcement` (`enforce` default, `warn`, or `off`), block direct model-server launches, CI polling loops, `locaility update --help`, zero-Python violations, unapproved model downloads, raw verbose build/test/lint commands (redirecting to `llm-use run --errors-only -- <cmd>`), unconsulted delegatable test/module writes, and large direct code edits (>25 lines). Automatically fails open when the local gateway is stopped and honors `cloud_bypass: true`, max local retries, allowlisted contract/config paths, and `LOCAILITY_BYPASS_HOOKS=1`.
+- `locaility hook post-tool-use`: track per-session routing consultations, local passes, `cloud_bypass`, retry counts, and active model state in `<state-dir>/hook-state.json`.
 - `locaility hook stop`: probe `/admin/slots` and `/admin/queue` and remind the agent to run `llm-use down` when idle loaded models remain with an empty queue.
+- After updating hooks or MCP configs, verify Antigravity Workspace Trust and reload the active window or session so updated hooks and eager MCP tools take effect.
 
 - Enforcement is backed by observability. Gateway telemetry at `/dashboard`
   (including the Upcoming queued prompts panel and inline non-retryable cancel)

@@ -1,31 +1,28 @@
 // gateway/src/hooks/eval.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Core evaluation logic for `locaility hook <event>` (issue #63).
+//! Core evaluation logic and fail-safe policy engine for `locaility hook <event>`
+//! across all supported agent harnesses (issue #63).
 //!
-//! All checks are deterministic and sub-millisecond with zero external runtime
-//! dependencies. Gateway probes use short synchronous TCP timeouts and fail open
-//! whenever the gateway is stopped or unreachable.
+//! All checks are deterministic and sub-millisecond on the fast path with zero
+//! external runtime dependencies. Gateway probes use short synchronous loopback
+//! TCP timeouts and fail open whenever the gateway is stopped or unreachable.
 
-use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::cli_kit::load_config_json;
 use crate::cli_use::gateway_url;
 use crate::config::Config;
-use crate::kit;
 use crate::selector;
+use crate::setup::enforce::{resolve_hooks_policy, EnforcementLevel};
 use crate::version;
 
+use super::adapters::{encode_pre_tool, format_non_pre_tool, HookFormat, PreToolOutcome};
 use super::guards;
-use super::probe::{probe_live_slots, sync_get_json};
-
-pub const DEFAULT_MAX_DIRECT_EDIT_LINES: usize = 25;
-const MAX_STORED_SESSIONS: usize = 32;
+use super::probe::{probe_gateway_reachable, probe_live_slots, sync_get_json};
+pub use super::state::record_pick_consultation;
+use super::state::{load_store, now_unix, save_store, session_id_from, GLOBAL_PICK_TTL_SECS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
@@ -40,11 +37,16 @@ impl HookEvent {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "session-start" | "sessionstart" => Some(Self::SessionStart),
-            "pre-invocation" | "preinvocation" | "user-prompt-submit" | "userpromptsubmit" => {
-                Some(Self::PreInvocation)
+            "pre-invocation" | "preinvocation" | "user-prompt-submit" | "userpromptsubmit"
+            | "beforesubmitprompt" => Some(Self::PreInvocation),
+            "pre-tool-use"
+            | "pretooluse"
+            | "beforetool"
+            | "beforeshellexecution"
+            | "beforemcpexecution" => Some(Self::PreToolUse),
+            "post-tool-use" | "posttooluse" | "aftertool" | "afterfileedit" => {
+                Some(Self::PostToolUse)
             }
-            "pre-tool-use" | "pretooluse" => Some(Self::PreToolUse),
-            "post-tool-use" | "posttooluse" => Some(Self::PostToolUse),
             "stop" => Some(Self::Stop),
             _ => None,
         }
@@ -64,89 +66,72 @@ impl HookEvent {
 #[derive(Debug, Clone, Default)]
 pub struct HookOpts {
     pub max_direct_edit_lines: Option<usize>,
+    /// Optional deterministic test override for live gateway reachability.
+    pub gateway_online_override: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SessionState {
-    pub local_pass_ran: bool,
-    pub local_pass_kind: Option<String>,
-    pub active_model: Option<String>,
-    pub updated_at: u64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct HookStore {
-    sessions: BTreeMap<String, SessionState>,
-}
-
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn session_id_from(payload: &Value) -> String {
-    payload
-        .get("session_id")
-        .or_else(|| payload.get("sessionId"))
-        .or_else(|| payload.get("conversation_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default")
-        .to_string()
-}
-
-fn load_store(state_dir: &Path) -> HookStore {
-    let path = state_dir.join("hook-state.json");
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<HookStore>(&s).ok())
-        .unwrap_or_default()
-}
-
-fn save_store(state_dir: &Path, store: &mut HookStore) {
-    while store.sessions.len() > MAX_STORED_SESSIONS {
-        let oldest = store
-            .sessions
-            .iter()
-            .min_by_key(|(_, v)| v.updated_at)
-            .map(|(k, _)| k.clone());
-        if let Some(k) = oldest {
-            store.sessions.remove(&k);
-        } else {
-            break;
-        }
-    }
-    let _ = fs::create_dir_all(state_dir);
-    let path = state_dir.join("hook-state.json");
-    if let Ok(text) = serde_json::to_string_pretty(store) {
-        let _ = kit::atomic_write(&path, text.as_bytes(), None);
-    }
-}
-
+#[cfg(test)]
 pub fn evaluate_hook(
     event: HookEvent,
     payload: &Value,
     state_dir: &Path,
     opts: &HookOpts,
 ) -> Value {
+    evaluate_hook_formatted(HookFormat::Default, event, payload, state_dir, opts)
+}
+
+pub fn evaluate_hook_formatted(
+    format: HookFormat,
+    event: HookEvent,
+    payload: &Value,
+    state_dir: &Path,
+    opts: &HookOpts,
+) -> Value {
     let raw_cfg = load_config_json(state_dir);
-    if raw_cfg.pointer("/hooks/enabled").and_then(Value::as_bool) == Some(false) {
-        return json!({
-            "event": event.as_str(),
-            "decision": "allow",
-            "continue": true,
-            "disabled": true,
-        });
+    let policy = resolve_hooks_policy(&raw_cfg, opts.max_direct_edit_lines);
+    if policy.enforcement == EnforcementLevel::Off {
+        if event == HookEvent::PreToolUse {
+            if format == HookFormat::Default {
+                return json!({
+                    "event": event.as_str(),
+                    "decision": "allow",
+                    "continue": true,
+                    "disabled": true,
+                });
+            }
+            return encode_pre_tool(format, &PreToolOutcome::Allow);
+        }
+        return format_non_pre_tool(
+            format,
+            event,
+            json!({
+                "event": event.as_str(),
+                "decision": "allow",
+                "continue": true,
+                "disabled": true,
+            }),
+        );
     }
     match event {
-        HookEvent::SessionStart => eval_session_start(state_dir),
-        HookEvent::PreInvocation => eval_pre_invocation(payload, state_dir),
-        HookEvent::PreToolUse => eval_pre_tool_use(payload, state_dir, &raw_cfg, opts),
-        HookEvent::PostToolUse => eval_post_tool_use(payload, state_dir),
-        HookEvent::Stop => eval_stop(state_dir),
+        HookEvent::SessionStart => {
+            format_non_pre_tool(format, event, eval_session_start(state_dir))
+        }
+        HookEvent::PreInvocation => {
+            format_non_pre_tool(format, event, eval_pre_invocation(payload, state_dir))
+        }
+        HookEvent::PreToolUse => {
+            let outcome = decide_pre_tool_outcome(payload, state_dir, &raw_cfg, opts, None, None);
+            encode_pre_tool(format, &outcome)
+        }
+        HookEvent::PostToolUse => {
+            let out = eval_post_tool_use(payload, state_dir);
+            if format == HookFormat::Default {
+                out
+            } else {
+                json!({})
+            }
+        }
+        HookEvent::Stop => format_non_pre_tool(format, event, eval_stop(state_dir)),
     }
 }
 
@@ -271,64 +256,98 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
     }
 }
 
-fn tool_name_from(payload: &Value) -> &str {
+pub(crate) fn tool_name_from(payload: &Value) -> &str {
     payload
-        .get("tool_name")
+        .pointer("/toolCall/name")
+        .or_else(|| payload.get("tool_name"))
         .or_else(|| payload.get("tool"))
         .or_else(|| payload.get("name"))
         .and_then(Value::as_str)
         .unwrap_or("")
 }
 
-fn tool_input_from(payload: &Value) -> &Value {
+pub(crate) fn tool_input_from(payload: &Value) -> &Value {
     payload
-        .get("tool_input")
+        .pointer("/toolCall/args")
+        .or_else(|| payload.get("tool_input"))
         .or_else(|| payload.get("input"))
         .or_else(|| payload.get("arguments"))
         .unwrap_or(&Value::Null)
 }
 
-fn block_response(rule: &str, reason: String) -> Value {
-    json!({
-        "event": HookEvent::PreToolUse.as_str(),
-        "decision": "block",
-        "continue": false,
-        "rule": rule,
-        "reason": reason,
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    })
+/// Optional extra per-conversation state merged from Antigravity's scratch state.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ExtraSessionFlags {
+    pub local_pass_ran: bool,
+    pub pick_consulted: bool,
+    pub cloud_bypass: bool,
+    pub local_exec_attempts: u32,
 }
 
-fn eval_pre_tool_use(payload: &Value, state_dir: &Path, raw_cfg: &Value, opts: &HookOpts) -> Value {
+/// Single source of truth for `PreToolUse` / `BeforeTool` enforcement and
+/// fail-safe escape hatches across all supported harnesses.
+pub(crate) fn decide_pre_tool_outcome(
+    payload: &Value,
+    state_dir: &Path,
+    raw_cfg: &Value,
+    opts: &HookOpts,
+    artifact_dir: Option<&Path>,
+    extra: Option<ExtraSessionFlags>,
+) -> PreToolOutcome {
+    let policy = resolve_hooks_policy(raw_cfg, opts.max_direct_edit_lines);
+    if policy.enforcement == EnforcementLevel::Off {
+        return PreToolOutcome::Allow;
+    }
+
     let raw_tool = tool_name_from(payload);
     let raw_input = tool_input_from(payload);
     let (tool, input) = guards::unwrap_mcp_call(raw_tool, raw_input);
+    let extra = extra.unwrap_or_default();
+    let sid = session_id_from(payload);
 
-    if let Some(cmd) = guards::extract_shell_command(input) {
+    // 1. Hard safety and repo invariants (enforced even when gateway is offline).
+    if let Some(cmd) = guards::extract_shell_command_any(tool, input, payload) {
         if guards::is_direct_model_server_cmd(cmd) {
-            return block_response(
-                "direct_model_server",
-                "LocAIlity rule: do not launch model servers directly; load and unload models through llm-use or the gateway.".to_string(),
-            );
+            return PreToolOutcome::Deny {
+                rule: "direct_model_server".to_string(),
+                reason: "LocAIlity rule: do not launch model servers directly; load and unload models through 'llm-use load <model>' or the gateway.".to_string(),
+            };
         }
         if guards::is_ci_polling_loop(cmd) {
-            return block_response(
-                "ci_polling_loop",
-                "LocAIlity rule: shell CI polling loops are blocked; use 'gh run watch', webhooks, or 'llm-use wait'.".to_string(),
-            );
+            return PreToolOutcome::Deny {
+                rule: "ci_polling_loop".to_string(),
+                reason: "LocAIlity rule: shell CI polling loops are blocked; use 'gh run watch', webhooks, or 'llm-use wait'.".to_string(),
+            };
         }
         if guards::is_locaility_update_help_cmd(cmd) {
-            return block_response(
-                "update_help",
-                "LocAIlity rule: 'locaility update --help' is blocked; run 'locaility update-check' to see whether an update is available.".to_string(),
-            );
+            return PreToolOutcome::Deny {
+                rule: "update_help".to_string(),
+                reason: "LocAIlity rule: 'locaility update --help' is blocked; run 'locaility update-check' to see whether an update is available.".to_string(),
+            };
         }
         if let Some(reason) = guards::protected_path_shell(cmd) {
-            return block_response("protected_path", reason);
+            return PreToolOutcome::Deny {
+                rule: "protected_path".to_string(),
+                reason,
+            };
+        }
+        if cmd.to_ascii_lowercase().contains("opencode run") {
+            let store = load_store(state_dir);
+            let attempts = store
+                .sessions
+                .get(&sid)
+                .map(|s| s.local_exec_attempts)
+                .unwrap_or(0)
+                .max(extra.local_exec_attempts);
+            if attempts >= policy.max_rounds {
+                return PreToolOutcome::Deny {
+                    rule: "max_local_retries".to_string(),
+                    reason: format!(
+                        "LocAIlity rule: local exec attempt limit ({}) reached; finish the fix directly or run 'llm-use down' instead of retrying 'opencode run'.",
+                        policy.max_rounds
+                    ),
+                };
+            }
         }
     }
 
@@ -338,73 +357,169 @@ fn eval_pre_tool_use(payload: &Value, state_dir: &Path, raw_cfg: &Value, opts: &
         } else {
             "user_approval_required"
         };
-        return block_response(rule, reason);
+        return PreToolOutcome::Ask {
+            rule: rule.to_string(),
+            reason,
+        };
     }
 
     if let Some(reason) = guards::protected_path_write(tool, input) {
-        return block_response("protected_path", reason);
+        return PreToolOutcome::Deny {
+            rule: "protected_path".to_string(),
+            reason,
+        };
     }
     if let Some(reason) = guards::zero_python_repo_write(tool, input) {
-        return block_response("zero_python", reason);
+        return PreToolOutcome::Deny {
+            rule: "zero_python".to_string(),
+            reason,
+        };
     }
 
-    let max_lines = opts
-        .max_direct_edit_lines
-        .or_else(|| {
-            raw_cfg
-                .pointer("/hooks/max_direct_edit_lines")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-        })
-        .unwrap_or(DEFAULT_MAX_DIRECT_EDIT_LINES);
+    // 2. Optional auto-approve for safe LocAIlity MCP / CLI calls.
+    if policy.auto_approve {
+        if let Some(spec) = guards::safe_locaility_auto_approve(tool, input, payload) {
+            return PreToolOutcome::AutoApprove {
+                override_spec: Some(spec),
+            };
+        }
+    }
 
-    if guards::is_file_edit_tool(tool) && max_lines > 0 {
+    // 3. Local delegation gates (subject to escape hatches and gateway reachability).
+    let mut store = load_store(state_dir);
+    let now = now_unix();
+    let recent_global_pick = store.last_global_pick_at > 0
+        && now.saturating_sub(store.last_global_pick_at) <= GLOBAL_PICK_TTL_SECS;
+    let sess = store.sessions.get(&sid).cloned().unwrap_or_default();
+    let cloud_bypass = payload.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
+        || sess.cloud_bypass
+        || extra.cloud_bypass
+        || (recent_global_pick && store.last_global_cloud_bypass);
+    let retries_exhausted =
+        sess.local_exec_attempts.max(extra.local_exec_attempts) >= policy.max_rounds;
+    let local_pass_ran = sess.local_pass_ran || extra.local_pass_ran;
+    let pick_consulted =
+        local_pass_ran || sess.pick_consulted || extra.pick_consulted || recent_global_pick;
+
+    let mut candidate: Option<(&'static str, String)> = None;
+
+    if !cloud_bypass {
+        if let Some(cmd) = guards::extract_shell_command_any(tool, input, payload) {
+            if let Some(reason) = guards::unwrapped_heavy_shell_cmd(cmd) {
+                candidate = Some(("unwrapped_heavy_cmd", reason));
+            }
+        }
+    }
+
+    if candidate.is_none() && !cloud_bypass && !retries_exhausted && guards::is_file_edit_tool(tool)
+    {
         if let Some(path) = guards::edit_file_path(input) {
-            if guards::is_code_path(path) {
+            if !guards::is_allowlisted_edit_path(path, &policy.allowlist_paths, artifact_dir)
+                && guards::is_code_path(path)
+            {
                 let lines = guards::count_written_lines(input);
-                if lines > max_lines {
-                    let sid = session_id_from(payload);
-                    let store = load_store(state_dir);
-                    let ran = store.sessions.get(&sid).is_some_and(|s| s.local_pass_ran);
-                    if !ran {
-                        return block_response(
-                            "large_direct_edit",
-                            format!(
-                                "LocAIlity rule: direct code edit of {lines} lines to '{path}' exceeds threshold ({max_lines}) without a prior local pass in this session. Run a local pass (llm-ask or local coding harness) or record 'llm-ask skip --reason ...' first."
-                            ),
-                        );
-                    }
+                if policy.max_direct_edit_lines > 0
+                    && lines > policy.max_direct_edit_lines
+                    && !local_pass_ran
+                {
+                    candidate = Some((
+                        "large_direct_edit",
+                        format!(
+                            "LocAIlity rule: direct code edit of {lines} lines to '{path}' exceeds threshold ({}) without a prior local pass in this session. Consult 'llm-use pick code' / MCP 'locaility_pick' and run a local pass ('llm-ask <model>' / 'locaility_ask' / 'opencode run') or record 'llm-ask skip --agent <name> --reason <reason>' first.",
+                            policy.max_direct_edit_lines
+                        ),
+                    ));
+                } else if !pick_consulted && guards::is_delegatable_code_target(tool, path, lines) {
+                    candidate = Some((
+                        "unconsulted_delegatable_edit",
+                        format!(
+                            "LocAIlity rule: '{path}' ({lines} lines) is a delegatable standalone test/module target and this session has not consulted LocAIlity routing yet. Call MCP 'locaility_pick' (or run 'llm-use pick code') and delegate the first pass locally, or record 'llm-ask skip --agent <name> --reason <reason>'."
+                        ),
+                    ));
                 }
             }
         }
     }
 
-    json!({
-        "event": HookEvent::PreToolUse.as_str(),
-        "decision": "allow",
-        "continue": true,
-    })
+    let Some((rule, reason)) = candidate else {
+        return PreToolOutcome::Allow;
+    };
+
+    // Mandatory Escape Hatch: fail open with a single concise stderr warning when gateway is offline.
+    let gateway_online = opts.gateway_online_override.unwrap_or_else(|| {
+        let cfg = Config::load(&state_dir.join("config.json")).unwrap_or_default();
+        probe_gateway_reachable(&cfg)
+    });
+    if !gateway_online {
+        let entry = store.sessions.entry(sid).or_default();
+        if !entry.warned_offline {
+            eprintln!(
+                "locaility hook: local gateway is stopped or unreachable; failing open on '{rule}' so edits and commands are never deadlocked."
+            );
+            entry.warned_offline = true;
+            entry.updated_at = now;
+            save_store(state_dir, &mut store);
+        }
+        return PreToolOutcome::Allow;
+    }
+
+    if policy.enforcement == EnforcementLevel::Warn {
+        let entry = store.sessions.entry(sid).or_default();
+        if !entry.warned_rules.iter().any(|r| r == rule) {
+            eprintln!("locaility hook [warn:{rule}]: {reason}");
+            entry.warned_rules.push(rule.to_string());
+            entry.updated_at = now;
+            save_store(state_dir, &mut store);
+        }
+        return PreToolOutcome::Warn {
+            rule: rule.to_string(),
+            reason,
+        };
+    }
+
+    PreToolOutcome::Deny {
+        rule: rule.to_string(),
+        reason,
+    }
 }
 
-fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
-    let tool = tool_name_from(payload);
-    let input = tool_input_from(payload);
+pub(crate) fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
+    let raw_tool = tool_name_from(payload);
+    let raw_input = tool_input_from(payload);
+    let (tool, input) = guards::unwrap_mcp_call(raw_tool, raw_input);
     let sid = session_id_from(payload);
     let mut store = load_store(state_dir);
     let entry = store.sessions.entry(sid.clone()).or_default();
     let mut changed = false;
 
-    if let Some(cmd) = guards::extract_shell_command(input) {
+    if payload.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
+        || input.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
+    {
+        entry.cloud_bypass = true;
+        entry.pick_consulted = true;
+        changed = true;
+    }
+
+    if let Some(cmd) = guards::extract_shell_command_any(tool, input, payload) {
         let lower = cmd.to_ascii_lowercase();
         let tokens: Vec<&str> = cmd.split_whitespace().collect();
+        if lower.contains("llm-use pick")
+            || lower.contains("llm-use plan-task")
+            || lower.contains("locaility review-packet")
+        {
+            entry.pick_consulted = true;
+            changed = true;
+        }
         if lower.contains("llm-ask skip") {
+            entry.pick_consulted = true;
             entry.local_pass_ran = true;
             entry.local_pass_kind = Some("llm-ask-skip".to_string());
             changed = true;
         } else if lower.contains("llm-ask ") || lower.starts_with("llm-ask") {
+            entry.pick_consulted = true;
             entry.local_pass_ran = true;
             entry.local_pass_kind = Some("llm-ask".to_string());
-            if let Some(pos) = tokens.iter().position(|t| *t == "llm-ask") {
+            if let Some(pos) = tokens.iter().position(|t| t.ends_with("llm-ask")) {
                 if let Some(model) = tokens
                     .get(pos + 1)
                     .copied()
@@ -414,14 +529,21 @@ fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
                 }
             }
             changed = true;
-        } else if lower.contains("opencode run")
+        }
+        if lower.contains("opencode run")
             || lower.contains("aider ")
+            || lower.starts_with("aider")
             || lower.contains("goose run")
+            || lower.contains("cecli ")
+            || lower.contains("crush run")
         {
+            entry.pick_consulted = true;
             entry.local_pass_ran = true;
             entry.local_pass_kind = Some("local-harness".to_string());
+            entry.local_exec_attempts = entry.local_exec_attempts.saturating_add(1);
             changed = true;
-        } else if lower.contains("llm-use down") {
+        }
+        if lower.contains("llm-use down") {
             entry.active_model = None;
             changed = true;
         } else if lower.contains("llm-use load") || lower.contains("llm-use up") {
@@ -432,7 +554,14 @@ fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
                 }
             }
         }
+    } else if matches!(
+        tool,
+        "locaility_pick" | "locaility_plan" | "locaility_profile"
+    ) {
+        entry.pick_consulted = true;
+        changed = true;
     } else if matches!(tool, "locaility_ask" | "locaility_skip") {
+        entry.pick_consulted = true;
         entry.local_pass_ran = true;
         entry.local_pass_kind = Some(tool.to_string());
         if let Some(model) = input.get("model").and_then(Value::as_str) {
@@ -524,7 +653,6 @@ pub(super) fn inspect_gateway_stop(state_dir: &Path) -> Option<StopProbe> {
 
 fn eval_stop(state_dir: &Path) -> Value {
     let Some(probe) = inspect_gateway_stop(state_dir) else {
-        // Gateway stopped or unreachable: strictly fail open.
         return json!({
             "event": HookEvent::Stop.as_str(),
             "decision": "allow",

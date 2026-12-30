@@ -114,6 +114,10 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
     let _lock = lock_env();
     let _no_dl = EnvGuard::remove("LOCAILITY_DOWNLOAD_APPROVED");
     let dir = unique_temp_dir("locaility-hook-pre-tool");
+    let online_opts = HookOpts {
+        gateway_online_override: Some(true),
+        ..HookOpts::default()
+    };
 
     // 1. Direct model-server launch is blocked, while searching for its name is allowed.
     let srv_block = evaluate_hook(
@@ -203,12 +207,7 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
         "tool_name": "write_file",
         "tool_input": {"Path": "/repo/src/lib.rs", "Content": big_code}
     });
-    let edit_block = evaluate_hook(
-        HookEvent::PreToolUse,
-        &edit_payload,
-        &dir,
-        &HookOpts::default(),
-    );
+    let edit_block = evaluate_hook(HookEvent::PreToolUse, &edit_payload, &dir, &online_opts);
     assert_eq!(edit_block["decision"], "block");
     assert_eq!(edit_block["rule"], "large_direct_edit");
 
@@ -240,12 +239,7 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
     assert_eq!(post["session_state"]["active_model"], "qwen4");
 
     // Now the same large code edit is allowed!
-    let edit_after = evaluate_hook(
-        HookEvent::PreToolUse,
-        &edit_payload,
-        &dir,
-        &HookOpts::default(),
-    );
+    let edit_after = evaluate_hook(HookEvent::PreToolUse, &edit_payload, &dir, &online_opts);
     assert_eq!(edit_after["decision"], "allow");
 
     // llm-ask skip also unlocks large direct edits in a fresh session.
@@ -267,7 +261,7 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
             "tool_input": {"Path": "/repo/src/lib.rs", "Content": big_code}
         }),
         &dir,
-        &HookOpts::default(),
+        &online_opts,
     );
     assert_eq!(edit_s2["decision"], "allow");
 
