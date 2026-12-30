@@ -18,6 +18,21 @@ async function getJSON(path) {
   }
 }
 
+async function postJSON(path, body) {
+  try {
+    const headers = Object.assign({ "Content-Type": "application/json" }, authHeaders());
+    const r = await fetch(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = (data && data.error && data.error.message) ? data.error.message : ("HTTP " + r.status);
+      return { __error: msg };
+    }
+    return data;
+  } catch (e) {
+    return { __error: String(e && e.message || e) };
+  }
+}
+
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -137,6 +152,10 @@ function renderUsage(u) {
     stat("$" + num(u.est_cloud_saved_usd, 0).toFixed(4), "est. gross saved (upper bound)") +
     stat("$" + num(u.est_cloud_spend_usd, 0).toFixed(4), "est. cloud spend") +
     stat("$" + num(u.est_net_saved_usd, 0).toFixed(4), "est. net saved (upper bound)") +
+    (u.est_electricity_cost_usd !== undefined && u.est_electricity_cost_usd !== null
+      ? stat("$" + num(u.est_electricity_cost_usd, 0).toFixed(4), "est. electricity cost") +
+        stat("$" + num(u.est_net_after_power_usd, 0).toFixed(4), "est. net after power")
+      : "") +
     stat(fmtNum(retryTokens) + " ($" + num(u.est_retry_churn_usd, 0).toFixed(4) + ")", "retry churn") +
     stat(fmtNum(num(u.new_prompt_tokens, 0)) + " new / " + fmtNum(num(u.cached_prompt_tokens, 0)) + " cached", "prompt tokens") +
     stat(fmtNum(num(u.cloud_tokens_in, 0) + num(u.cloud_tokens_out, 0)) + " (" + num(u.cloud_requests, 0) + " req)", "recorded cloud tokens") +

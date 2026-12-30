@@ -237,12 +237,14 @@ pub(super) fn config_path(state_dir: &Path) -> std::path::PathBuf {
     state_dir.join("config.json")
 }
 
+pub mod config_api;
 mod report;
 mod sensors;
 mod store;
 pub mod ups;
+pub mod ups_setup;
 
-pub use report::{build_payload, cmd_energy};
+pub use report::{build_payload, cmd_energy, power_cost_for_window};
 #[cfg(test)]
 use report::{local_day_start, range_start, scheduling_hint, summarize};
 #[cfg(test)]
@@ -299,7 +301,7 @@ pub async fn handle(
     }
 }
 
-fn gateway_config_path(state: &crate::state::AppState) -> std::path::PathBuf {
+pub(crate) fn gateway_config_path(state: &crate::state::AppState) -> std::path::PathBuf {
     state
         .config_path
         .clone()
@@ -473,3 +475,5 @@ pub fn defer_load_for_surplus(waited_s: f64) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod phase2_tests;

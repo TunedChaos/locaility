@@ -429,13 +429,29 @@ function renderEnergy(e) {
     const st = r.state || "UNKNOWN";
     const pct = r.battery_pct !== null && r.battery_pct !== undefined ? " " + Math.round(r.battery_pct) + "%" : "";
     upsStats += stat(fmtMon(l.wall_w !== undefined && l.wall_w !== null ? l.wall_w : r.wall_w, " W", 0), "wall now (UPS)");
+    if (r.host_wall_w !== null && r.host_wall_w !== undefined && cfg.ups && num(cfg.ups.tare_w, 0) > 0) {
+      upsStats += stat(fmtMon(r.host_wall_w, " W", 0), "host wall (tared)");
+    }
     upsStats += stat(st + pct, "UPS state", st === "OB" ? "err" : "");
     if (s.wall_kwh !== null && s.wall_kwh !== undefined) {
-      upsStats += stat(energyKwh(s.wall_kwh), "wall kWh " + range);
+      upsStats += stat(energyKwh(s.host_wall_kwh !== null && s.host_wall_kwh !== undefined && cfg.ups && num(cfg.ups.tare_w, 0) > 0 ? s.host_wall_kwh : s.wall_kwh), "wall kWh " + range);
     }
     if (s.wall_cost !== null && s.wall_cost !== undefined) {
       upsStats += stat(Number(s.wall_cost).toFixed(2) + " " + cur, "wall cost " + range);
     }
+  }
+  const rateEl = $("energy-rate-input");
+  const curEl = $("energy-currency-input");
+  const tareEl = $("energy-tare-input");
+  if (rateEl && document.activeElement !== rateEl) {
+    rateEl.value = cfg.cost_per_kwh !== null && cfg.cost_per_kwh !== undefined ? String(cfg.cost_per_kwh) : "";
+  }
+  if (curEl && document.activeElement !== curEl) {
+    curEl.value = cfg.currency || "USD";
+  }
+  if (tareEl && document.activeElement !== tareEl) {
+    const tw = cfg.ups && cfg.ups.tare_w !== null && cfg.ups.tare_w !== undefined ? String(cfg.ups.tare_w) : "";
+    tareEl.value = tw;
   }
   setHTMLIfChanged($("energy-stats"),
     stat(fmtMon(l.gpu_w, " W", 0), "gpu now") +
@@ -464,6 +480,27 @@ function energyTick(force) {
 renderEnergyRanges();
 energyTick(true);
 setInterval(() => energyTick(false), 10000);
+if ($("energy-rate-save")) {
+  $("energy-rate-save").addEventListener("click", async () => {
+    const msg = $("energy-rate-msg");
+    const rateRaw = ($("energy-rate-input") && $("energy-rate-input").value || "").trim();
+    const curRaw = ($("energy-currency-input") && $("energy-currency-input").value || "USD").trim();
+    const tareRaw = ($("energy-tare-input") && $("energy-tare-input").value || "").trim();
+    const body = { currency: curRaw || "USD" };
+    if (rateRaw === "") body.clear_cost = true;
+    else body.cost_per_kwh = Number(rateRaw);
+    if (tareRaw !== "") body.tare_w = Number(tareRaw);
+    if (msg) msg.textContent = "saving...";
+    const res = await postJSON("/admin/energy", body);
+    if (res.__error !== undefined) {
+      if (msg) msg.textContent = "error: " + res.__error;
+      return;
+    }
+    if (msg) msg.textContent = "saved";
+    energyTick(true);
+    getJSON("/admin/usage").then(renderUsage);
+  });
+}
 
 // Redraw charts when their container width actually changes (rAF-debounced,
 // skipped while the tab is hidden). ResizeObserver, with window resize fallback.
