@@ -72,7 +72,9 @@ scheduling is unchanged.
 | `energy.surplus_max_wait_s` | 300 | Longest hold for a surplus window |
 | `energy.ups.enabled` | false | Enable optional UPS wall-power telemetry and on-battery protection |
 | `energy.ups.provider` | `auto` | UPS backend: `nut`, `upower`, or `auto` (tries NUT, then upower) |
-| `energy.ups.target` | unset | NUT target (`ups@host`, e.g. `ups@localhost`) or UPower device path |
+| `energy.ups.target` | unset | NUT target (`ups@host`, e.g. `ups@127.0.0.1`) or UPower device path |
+| `energy.ups.nominal_watts` | unset | Optional rated real-power capacity in watts (e.g. `810` for CyberPower `CST135UC`) used with `ups.load` when NUT firmware omits `ups.realpower` and `ups.realpower.nominal` |
+| `energy.ups.tare_w` | unset | Optional static non-PC background load in watts sharing the UPS (`host_wall_w = max(0, wall_w - tare_w)`) |
 | `energy.ups.unload_on_battery` | true | Automatically unload local models and defer new GPU loads on battery |
 | `energy.ups.on_battery_grace_s` | 8 | Debounce seconds on battery before unloading (ignores short voltage sags) |
 | `energy.ups.low_battery_pct` | 20 | Battery percentage threshold for immediate unload (also triggers on NUT `LB`) |
@@ -103,15 +105,32 @@ When a machine runs on a USB HID UPS, enabling `energy.ups` provides two capabil
 }
 ```
 
-### Setting up NUT (`upsc`) on Linux
+### Setting up NUT (`upsc`) on Linux (`locaility energy ups`)
 
-Install `nut` (`nut-client` + `nut-server` with `usbhid-ups`), configure `/etc/nut/ups.conf` for your USB HID UPS, start `nut-driver` and `nut-server`, and verify with:
+Many consumer USB HID UPS units (such as CyberPower `0764:0601`) omit `energy-rate` in Linux `upower` reports, so loopback NUT (`usbhid-ups` + `upsd` bound strictly to `127.0.0.1:3493`) is the recommended Linux backend. LocAIlity includes a dry-run-by-default provisioning helper that detects USB HID UPS units via `/sys/bus/usb/devices` without leaking `ups.serial` or `device.serial`:
 
 ```sh
-upsc ups@localhost
+locaility energy ups detect
+locaility energy ups render --name ups --nominal-watts 810
+locaility energy ups setup --nominal-watts 810 --tare-w 45          # dry-run plan
+locaility energy ups setup --nominal-watts 810 --tare-w 45 --apply  # interactive TTY + sudo
 ```
 
-Look for `ups.status` (`OL` / `OB` / `OB LB`), `battery.charge`, and either `ups.realpower` or both `ups.load` and `ups.realpower.nominal`. Set `energy.ups.provider` to `"nut"` (or `"auto"`) and `energy.ups.target` to `"ups@localhost"`.
+`locaility doctor` also runs a `ups_health` check when `config.json` exists and either `energy.ups.enabled` is true or a USB HID UPS is detected on the host.
+
+### Setting your utility `$/kWh` rate and net-of-electricity ROI
+
+End users can configure their electricity tariff (`cost_per_kwh`, 3-letter ISO `currency`, and optional static `tare_w`) in three ways:
+
+1. **Progressive setup**: `locaility setup --set cost_per_kwh=0.16` (or `--set cost_per_kwh=unset`).
+2. **CLI**: `locaility energy set --cost-per-kwh 0.16 --currency USD --tare-w 45` (writes `<state-dir>/config.json`).
+3. **Dashboard Energy card**: inline **Utility rate** inputs (`$/kWh`, currency code, `UPS tare W`, and **Save** calling `POST /admin/energy`).
+
+When `energy.cost_per_kwh` and measured kWh exist over the active usage window, `/admin/usage` and the `/dashboard` Savings card include `est_electricity_cost_usd` (preferring tared host wall kWh when `tare_w` is set, else `wall_kwh`, else `total_kwh`) and `est_net_after_power_usd = est_net_saved_usd - est_electricity_cost_usd`. Personal utility tariffs and UPS serial numbers are never included in `locaility bench submit` community benchmark runs.
+
+### Distributed multi-node worker UPS parity (`locaility-node`)
+
+Each `locaility-node` worker reads its own `<state-dir>/config.json` `energy` block, enforces `energy.ups.unload_on_battery` locally on its GPU slots (returning HTTP `503` `ups_on_battery` on `/load` while on battery and pushing `energy.ups_on_battery` / `energy.ups_on_line` events to the coordinator when `--coordinator-event-url` is set), and exposes an authenticated, HMAC-signature-guarded `GET /energy` endpoint. The coordinator records remote worker energy into `node_energy_samples`, rolls up `nodes` + `fleet` totals in `GET /admin/energy`, surfaces live per-node `wall_w` and `UPS OL/OB` badges on `/admin/nodes` and `/dashboard`, and exposes `GET /admin/energy/sample?node=local|<worker>` for `1 Hz` benchmark power capture.
 
 ### Setting up `upower` on Linux
 

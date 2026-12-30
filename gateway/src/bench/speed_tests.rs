@@ -178,13 +178,14 @@ fn batch_isolates_failures_and_renders_output() {
     .to_string();
 
     let local_hw = (Some("RDNA3".to_string()), Some(24.0));
-    let (rows, skipped) = run_raw_batch(
+    let (rows, skipped) = run_raw_batch_with_energy(
         &cfg,
         &opts,
         &selected,
         &dir,
         "2026-12-26T07:32:00Z",
         &local_hw,
+        None,
         &mut |_p, _a| Ok(fake_json.clone()),
     );
     assert_eq!(rows.len(), 1);

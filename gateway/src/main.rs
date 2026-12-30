@@ -266,6 +266,10 @@ pub fn router(state: state::AppState) -> Router {
             "/admin/energy",
             get(energy::handle).post(energy::config_api::handle_update_config),
         )
+        .route(
+            "/admin/energy/sample",
+            get(energy::live_sample::handle_live_sample),
+        )
         .route("/admin/usage/skip", post(admin::usage_skip))
         .route("/admin/usage/cloud", post(admin::usage_cloud))
         .route("/admin/load", post(admin::load))

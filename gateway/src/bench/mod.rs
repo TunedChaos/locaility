@@ -7,12 +7,16 @@
 //! at least 10 percent higher throughput. With --promote a winning
 //! challenger is written into config.json and the gateway is reloaded.
 
+pub mod energy_window;
+#[cfg(test)]
+mod energy_window_tests;
 mod promote;
 mod report;
 mod speed;
 pub mod speed_export;
 mod speed_parse;
 mod speed_raw;
+mod speed_render;
 mod speed_safety;
 mod speed_served;
 pub mod speed_store;
@@ -197,6 +201,13 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
     }
     let client = build_backend_client();
     let quiet = opts.json_out;
+    let admin_hdrs = cli_use::admin_headers(cfg);
+    let inc_node = energy_window::resolve_target_node(cfg, &opts.incumbent);
+    let (inc_tare, inc_rate) =
+        energy_window::measure_http_idle_tare(&gateway, &admin_hdrs, &inc_node, 4).await;
+    let inc_pwin =
+        energy_window::HttpPowerWindow::start(&gateway, &admin_hdrs, &inc_node, inc_tare, inc_rate)
+            .await;
 
     let mut inc_results = Vec::with_capacity(cases.len());
     for (n, case) in cases.iter().enumerate() {
@@ -213,6 +224,22 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
         }
         inc_results.push(res);
     }
+    let inc_stats = aggregate(&inc_results);
+    let inc_energy = inc_pwin
+        .finish(inc_stats.total_tokens)
+        .await
+        .and_then(|e| serde_json::to_value(e).ok());
+
+    let ch_node = energy_window::resolve_target_node(cfg, &opts.challenger);
+    let (ch_tare, ch_rate) = if ch_node == inc_node {
+        (inc_tare, inc_rate)
+    } else {
+        energy_window::measure_http_idle_tare(&gateway, &admin_hdrs, &ch_node, 4).await
+    };
+    let ch_pwin =
+        energy_window::HttpPowerWindow::start(&gateway, &admin_hdrs, &ch_node, ch_tare, ch_rate)
+            .await;
+
     let mut ch_results = Vec::with_capacity(cases.len());
     for (n, case) in cases.iter().enumerate() {
         let res = run_case(&client, &gateway, &opts.challenger, case).await;
@@ -229,8 +256,11 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
         ch_results.push(res);
     }
 
-    let inc_stats = aggregate(&inc_results);
     let ch_stats = aggregate(&ch_results);
+    let ch_energy = ch_pwin
+        .finish(ch_stats.total_tokens)
+        .await
+        .and_then(|e| serde_json::to_value(e).ok());
     let challenger_won = challenger_wins(
         inc_stats.pass_rate,
         ch_stats.pass_rate,
@@ -244,7 +274,7 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
     };
 
     // Record the run before any promotion so the table always has history.
-    let details = json!({
+    let mut details = json!({
         "gateway": gateway,
         "incumbent_stats": stats_json(&inc_stats),
         "challenger_stats": stats_json(&ch_stats),
@@ -253,6 +283,12 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
             "challenger": ch_results.iter().map(CaseResult::to_json).collect::<Vec<_>>(),
         },
     });
+    if let Some(ref ie) = inc_energy {
+        details["incumbent_energy"] = ie.clone();
+    }
+    if let Some(ref ce) = ch_energy {
+        details["challenger_energy"] = ce.clone();
+    }
     let row = BenchRow {
         ts: clock::utc_now_iso(),
         role: opts.role.clone(),
@@ -326,6 +362,8 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
         ch_stats,
         inc_results: &inc_results,
         ch_results: &ch_results,
+        inc_energy,
+        ch_energy,
     };
     if opts.json_out {
         println!("{}", render_json(&report));

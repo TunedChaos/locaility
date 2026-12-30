@@ -239,6 +239,7 @@ pub(super) fn config_path(state_dir: &Path) -> std::path::PathBuf {
 
 pub mod config_api;
 pub mod fleet;
+pub mod live_sample;
 mod report;
 mod sensors;
 mod store;
