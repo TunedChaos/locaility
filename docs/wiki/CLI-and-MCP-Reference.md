@@ -32,15 +32,15 @@ locaility rules check        # are the managed rule blocks current?
 locaility rules audit [--prune-backups [--dry-run]]  # rule hygiene check and legacy inline backup cleanup
 locaility rules install      # render and write rules into each platform file (--worker-platform, --exclude-platform)
 locaility rules remove       # strip the managed blocks back out
-locaility hook <event>       # native Rust lifecycle hook handler (session-start|pre-invocation|pre-tool-use|post-tool-use|stop)
-locaility hooks install|check|remove --platform claude|antigravity|cursor|generic
+locaility hook <event>       # native Rust lifecycle hook handler (--format default|antigravity|claude|cursor|gemini)
+locaility hooks install|check|remove --platform claude|antigravity|cursor|gemini|generic [--project DIR]
 locaility doctor             # install health check
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
 locaility bench calibrate    # bootstrap empirical bandit scorecards (baseline + 1..3 installed challengers)
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
-locaility harness            # local agent harness catalog (list|select|sync-models|migrate)
+locaility harness            # local agent harness catalog and client MCP wiring (list|select|sync-models|mcp|migrate)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review

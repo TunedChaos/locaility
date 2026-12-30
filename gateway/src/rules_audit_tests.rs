@@ -276,3 +276,113 @@ fn prune_backups_dry_run_and_apply_removes_only_legacy_locaility_backups() {
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&state);
 }
+
+#[test]
+fn audit_validates_antigravity_frontmatter_standalone_files_and_token_budget() {
+    let _lock = lock_env();
+    let home = unique_temp_dir("locaility-agy-fm-home");
+    let state = unique_temp_dir("locaility-agy-fm-state");
+    let proj = unique_temp_dir("locaility-agy-fm-proj");
+    let _h = EnvGuard::set("HOME", &home);
+
+    let agy_dir = home.join(".gemini").join("config").join("rules");
+    std::fs::create_dir_all(&agy_dir).unwrap();
+    let agy_file = agy_dir.join("local-first.md");
+
+    // 1. Missing YAML frontmatter on Antigravity rule file is flagged.
+    std::fs::write(&agy_file, rules::render_block("# Local-First AI Rules")).unwrap();
+    let rep1 = audit_rules(
+        &state,
+        &AuditOpts {
+            platforms: vec!["antigravity".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(rep1
+        .findings
+        .iter()
+        .any(|f| f.code == "agy_missing_frontmatter"));
+
+    // 2. camelCase 'alwaysOn' is rejected; exact snake_case 'trigger: always_on' is required.
+    std::fs::write(
+        &agy_file,
+        format!(
+            "---\ntrigger: alwaysOn\ndescription: Broken camelCase\n---\n\n{}",
+            rules::render_block("# Local-First AI Rules")
+        ),
+    )
+    .unwrap();
+    let rep2 = audit_rules(
+        &state,
+        &AuditOpts {
+            platforms: vec!["antigravity".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(rep2
+        .findings
+        .iter()
+        .any(|f| f.code == "agy_invalid_trigger"));
+
+    // 3. Valid snake_case 'trigger: always_on' + 'description' passes cleanly.
+    let valid_agy = rules::apply_block(None, "# Local-First AI Rules", "agy-md").unwrap();
+    std::fs::write(&agy_file, &valid_agy).unwrap();
+    let rep3 = audit_rules(
+        &state,
+        &AuditOpts {
+            platforms: vec!["antigravity".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(rep3.ok, "unexpected findings: {:?}", rep3.findings);
+
+    // 4. Standalone GEMINI.md / AGENTS.md must not carry rule-trigger YAML frontmatter.
+    std::fs::write(
+        home.join(".gemini").join("GEMINI.md"),
+        "---\ntrigger: always_on\ndescription: Oops\n---\n\n# Global Rules\n",
+    )
+    .unwrap();
+    let rep4 = audit_rules(
+        &state,
+        &AuditOpts {
+            platforms: vec!["gemini".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(rep4
+        .findings
+        .iter()
+        .any(|f| f.code == "unexpected_frontmatter"));
+
+    // 5. Shared 20,000-token budget warning triggers when aggregate always_on rules exceed 80% (~64 KB).
+    std::fs::write(
+        home.join(".gemini").join("GEMINI.md"),
+        "plain line without trigger frontmatter\n".repeat(1800),
+    )
+    .unwrap();
+    let proj_rules = proj.join(".agents").join("rules");
+    std::fs::create_dir_all(&proj_rules).unwrap();
+    std::fs::write(proj_rules.join("local-first.md"), &valid_agy).unwrap();
+    let rep5 = audit_rules(
+        &state,
+        &AuditOpts {
+            platforms: vec!["antigravity".into()],
+            project: Some(proj.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep5.findings.iter().any(|f| f.code == "agy_token_budget"),
+        "expected agy_token_budget in {:?}",
+        rep5.findings
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&state);
+    let _ = std::fs::remove_dir_all(&proj);
+}

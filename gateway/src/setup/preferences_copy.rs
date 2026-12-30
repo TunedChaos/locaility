@@ -111,6 +111,9 @@ pub fn choice_short_label(key_id: &str, choice: &str) -> &'static str {
         ("profile_sync", "off") => "Off",
         ("require_attestation", "off" | "false") => "Off",
         ("require_attestation", "on" | "true") => "Required",
+        ("hook_enforcement", "off") => "Off",
+        ("hook_enforcement", "warn") => "Warn only",
+        ("hook_enforcement", "enforce") => "Enforce",
         _ => match choice {
             "on" | "true" => "On",
             "off" | "false" => "Off",
@@ -177,6 +180,15 @@ pub fn choice_summary(key_id: &str, choice: &str) -> String {
         }
         ("require_attestation", "on" | "true") => {
             "Strictly require cryptographic GitHub OIDC SLSA build attestation via gh CLI on remote downloads"
+        }
+        ("hook_enforcement", "off") => {
+            "Disable pre-tool hook checks and allow all agent tool calls without interception"
+        }
+        ("hook_enforcement", "warn") => {
+            "Allow tool calls while surfacing non-blocking reminders to use local models and llm-use run"
+        }
+        ("hook_enforcement", "enforce") => {
+            "Enforce local-first delegation and llm-use run wrappers, automatically failing open when the gateway is stopped"
         }
         _ => return choice.to_string(),
     };

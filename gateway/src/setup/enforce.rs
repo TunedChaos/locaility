@@ -9,6 +9,131 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// Hook delegation enforcement posture (`off`, `warn`, or `enforce`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnforcementLevel {
+    Off,
+    Warn,
+    #[default]
+    Enforce,
+}
+
+impl EnforcementLevel {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "0" | "disabled" => Some(Self::Off),
+            "warn" | "warning" | "advisory" => Some(Self::Warn),
+            "enforce" | "strict" | "block" | "on" | "true" | "1" => Some(Self::Enforce),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Warn => "warn",
+            Self::Enforce => "enforce",
+        }
+    }
+}
+
+/// Resolved hook enforcement configuration from env vars + `config.json`.
+#[derive(Debug, Clone)]
+pub struct HooksPolicyConfig {
+    pub enforcement: EnforcementLevel,
+    pub auto_approve: bool,
+    pub max_direct_edit_lines: usize,
+    pub max_rounds: u32,
+    pub allowlist_paths: Vec<String>,
+}
+
+pub fn bypass_hooks_env_active() -> bool {
+    std::env::var("LOCAILITY_BYPASS_HOOKS")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+pub fn resolve_hooks_policy(
+    raw_cfg: &Value,
+    override_max_lines: Option<usize>,
+) -> HooksPolicyConfig {
+    let enforcement = if bypass_hooks_env_active() {
+        EnforcementLevel::Off
+    } else if let Some(lvl) = std::env::var("LOCAILITY_HOOK_ENFORCEMENT")
+        .ok()
+        .and_then(|v| EnforcementLevel::parse(&v))
+    {
+        lvl
+    } else if let Some(lvl) = raw_cfg
+        .pointer("/hooks/enforcement")
+        .and_then(Value::as_str)
+        .and_then(EnforcementLevel::parse)
+    {
+        lvl
+    } else if raw_cfg.pointer("/hooks/enabled").and_then(Value::as_bool) == Some(false) {
+        EnforcementLevel::Off
+    } else if let Some(lvl) = raw_cfg
+        .pointer("/preferences/hook_enforcement")
+        .and_then(Value::as_str)
+        .and_then(EnforcementLevel::parse)
+    {
+        lvl
+    } else {
+        EnforcementLevel::Enforce
+    };
+
+    let auto_approve = std::env::var("LOCAILITY_HOOK_AUTO_APPROVE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        || raw_cfg
+            .pointer("/hooks/auto_approve")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+    let max_direct_edit_lines = override_max_lines
+        .or_else(|| {
+            raw_cfg
+                .pointer("/hooks/max_direct_edit_lines")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+        })
+        .unwrap_or(25);
+
+    let max_rounds = std::env::var("LOCAILITY_MAX_EXEC_ATTEMPTS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .or_else(|| {
+            raw_cfg
+                .pointer("/rules/max_rounds")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32)
+                .filter(|&n| n >= 1)
+        })
+        .unwrap_or(5);
+
+    let allowlist_paths = raw_cfg
+        .pointer("/hooks/allowlist_paths")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    HooksPolicyConfig {
+        enforcement,
+        auto_approve,
+        max_direct_edit_lines,
+        max_rounds,
+        allowlist_paths,
+    }
+}
+
 fn read_json(path: PathBuf) -> Value {
     std::fs::read_to_string(path)
         .ok()

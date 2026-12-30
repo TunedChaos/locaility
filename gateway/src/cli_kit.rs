@@ -56,6 +56,8 @@ pub(crate) struct PlatformEntry {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) target: Option<String>,
+    #[serde(default)]
+    pub(crate) project_target: Option<String>,
     #[serde(default = "default_fmt")]
     pub(crate) format: String,
     #[serde(default)]
@@ -223,15 +225,19 @@ pub(crate) fn select_platforms(
 
 pub(crate) fn rule_target(p: &PlatformEntry, project: Option<&Path>) -> Option<(PathBuf, String)> {
     if let Some(proj) = project {
-        let (path, fmt) = if p.id == "cursor" {
-            (
-                proj.join(".cursor").join("rules").join("local-first.mdc"),
-                "mdc",
-            )
+        let rel = p.project_target.as_deref().unwrap_or(if p.id == "cursor" {
+            ".cursor/rules/local-first.mdc"
         } else {
-            (proj.join("AGENTS.md"), "md")
+            "AGENTS.md"
+        });
+        let fmt = if rel.ends_with(".mdc") {
+            "mdc"
+        } else if p.format == "agy-md" && rel.contains(".agents/rules/") {
+            "agy-md"
+        } else {
+            "md"
         };
-        return Some((path, fmt.to_string()));
+        return Some((proj.join(rel), fmt.to_string()));
     }
     let t = p.target.as_deref()?;
     Some((runtime::expand_home(t), p.format.clone()))

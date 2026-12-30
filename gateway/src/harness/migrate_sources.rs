@@ -266,9 +266,11 @@ fn mcp_json_sources(platform: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "gemini" => &[
             ("~/.gemini/settings.json", "/mcpServers"),
+            ("~/.gemini/config/mcp_config.json", "/mcpServers"),
             ("~/.gemini/antigravity/mcp_config.json", "/mcpServers"),
         ],
         "cursor" => &[("~/.cursor/mcp.json", "/mcpServers")],
+        "copilot" => &[("~/.copilot/mcp-config.json", "/mcpServers")],
         "zed" => &[("~/.config/zed/settings.json", "/context_servers")],
         _ => &[],
     }

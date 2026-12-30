@@ -7,6 +7,7 @@
 
 mod cli;
 mod docs;
+pub mod mcp_clients;
 mod migrate;
 mod migrate_apply;
 mod migrate_assets;

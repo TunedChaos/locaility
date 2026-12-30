@@ -20,6 +20,9 @@ use crate::doctor::Check;
 use crate::rules::{BEGIN, END};
 use crate::runtime;
 
+#[path = "rules_audit_checks.rs"]
+pub mod checks;
+
 pub const DEFAULT_SOFT_MAX_LINES: usize = 200;
 pub const DEFAULT_SOFT_MAX_BYTES: usize = 12_000;
 pub const DEFAULT_WARN_RATIO: f64 = 0.80;
@@ -242,7 +245,7 @@ pub fn audit_rules(state_dir: &Path, opts: &AuditOpts) -> Result<AuditReport, St
     for p in &selected {
         let role = platform_role(p, &cfg, &[], &[]).to_string();
         let target_opt = rule_target(p, opts.project.as_deref());
-        let Some((target, _)) = target_opt else {
+        let Some((target, fmt)) = target_opt else {
             // Check Cursor global rules dir for backup clutter if present.
             if p.id == "cursor" {
                 let cursor_dir = runtime::expand_home("~/.cursor/rules");
@@ -354,6 +357,10 @@ pub fn audit_rules(state_dir: &Path, opts: &AuditOpts) -> Result<AuditReport, St
                         auto_loaded: None,
                     });
                 }
+
+                let fm_findings = checks::check_rule_frontmatter(&p.id, &fmt, &target, &content);
+                plat_warnings += fm_findings.len();
+                findings.extend(fm_findings);
             }
         }
 
@@ -394,6 +401,23 @@ pub fn audit_rules(state_dir: &Path, opts: &AuditOpts) -> Result<AuditReport, St
             worker_capable: p.worker_capable,
             warnings: plat_warnings,
         });
+    }
+
+    if selected
+        .iter()
+        .any(|p| p.id == "antigravity" || p.id == "gemini")
+    {
+        let home = runtime::expand_home("~");
+        let budget_findings =
+            checks::audit_antigravity_token_budget(&home, opts.project.as_deref(), warn_ratio);
+        if !budget_findings.is_empty() {
+            if let Some(pa) = platforms.iter_mut().find(|p| p.id == "antigravity") {
+                pa.warnings += budget_findings.len();
+            } else if let Some(pa) = platforms.iter_mut().find(|p| p.id == "gemini") {
+                pa.warnings += budget_findings.len();
+            }
+            findings.extend(budget_findings);
+        }
     }
 
     let ok = findings.is_empty();

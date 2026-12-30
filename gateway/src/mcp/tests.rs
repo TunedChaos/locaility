@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::{handle_request, handle_request_with_opts};
+use super::{handle_request, handle_request_with_opts, handle_request_with_session, McpSession};
 
 #[test]
 fn handles_initialize_ping_and_tools_list() {
@@ -493,6 +493,94 @@ fn domain_tools_default_to_dry_run_and_read_only_blocks_mutations() {
             .unwrap();
         assert_eq!(r["result"]["isError"], false, "tool {tool} failed: {r}");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_code_negotiates_always_load_metadata_with_env_opt_out() {
+    let _lock = crate::kit::test_env::lock_env();
+    let _unset = crate::kit::test_env::EnvGuard::remove("LOCAILITY_MCP_ALWAYS_LOAD");
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-mcp-claude-meta");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1. Non-Claude client receives no _meta["anthropic/alwaysLoad"].
+    let mut other_sess = McpSession::default();
+    let _ = rt.block_on(handle_request_with_session(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "clientInfo": {"name": "cursor"}}
+        }),
+        &dir,
+        false,
+        &mut other_sess,
+        None,
+    ));
+    let other_tools = rt
+        .block_on(handle_request_with_session(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            &dir,
+            false,
+            &mut other_sess,
+            None,
+        ))
+        .unwrap();
+    assert!(other_tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t.get("_meta").is_none()));
+
+    // 2. Claude Code client receives _meta["anthropic/alwaysLoad"]: true on core tools only.
+    let mut claude_sess = McpSession::default();
+    let _ = rt.block_on(handle_request_with_session(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "clientInfo": {"name": "claude-code"}}
+        }),
+        &dir,
+        false,
+        &mut claude_sess,
+        None,
+    ));
+    let claude_tools = rt
+        .block_on(handle_request_with_session(
+            &json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}),
+            &dir,
+            false,
+            &mut claude_sess,
+            None,
+        ))
+        .unwrap();
+    let arr = claude_tools["result"]["tools"].as_array().unwrap();
+    let pick_tool = arr.iter().find(|t| t["name"] == "locaility_pick").unwrap();
+    assert_eq!(pick_tool["_meta"]["anthropic/alwaysLoad"], true);
+    let node_tool = arr.iter().find(|t| t["name"] == "locaility_node").unwrap();
+    assert!(node_tool.get("_meta").is_none());
+
+    // 3. LOCAILITY_MCP_ALWAYS_LOAD=0 disables _meta injection even for claude-code.
+    let _opt_out = crate::kit::test_env::EnvGuard::set("LOCAILITY_MCP_ALWAYS_LOAD", "0");
+    let opted_out = rt
+        .block_on(handle_request_with_session(
+            &json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"}),
+            &dir,
+            false,
+            &mut claude_sess,
+            None,
+        ))
+        .unwrap();
+    assert!(opted_out["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t.get("_meta").is_none()));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

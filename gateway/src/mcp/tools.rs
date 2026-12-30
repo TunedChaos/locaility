@@ -350,7 +350,15 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
             ..PlanRequest::default()
         };
         return match strategy::select_plan(&cfg, &snaps, &runtime::is_downloaded, &plan_req) {
-            Ok(plan) => tool_ok(serde_json::to_string(&plan).unwrap_or_default()),
+            Ok(plan) => {
+                let serialized = serde_json::to_value(&plan).unwrap_or_default();
+                let bypass = serialized
+                    .get("cloud_bypass")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+                tool_ok(serialized.to_string())
+            }
             Err(e) => tool_err(e),
         };
     }
@@ -367,7 +375,15 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         history: Some(history),
     };
     match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
-        Ok(pick) => tool_ok(serde_json::to_string(&pick).unwrap_or_default()),
+        Ok(pick) => {
+            let serialized = serde_json::to_value(&pick).unwrap_or_default();
+            let bypass = serialized
+                .get("cloud_bypass")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+            tool_ok(serialized.to_string())
+        }
         Err(e) => tool_err(e),
     }
 }
