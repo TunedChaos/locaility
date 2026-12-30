@@ -1,0 +1,118 @@
+// dashboard/src/lib/types/control.ts
+export type MutabilityTier = 'hot_reload' | 'execution_locked' | 'restart_required';
+
+export type LockScope =
+	| { scope: 'global' }
+	| { scope: 'local_host' }
+	| { scope: 'slot'; target: string }
+	| { scope: 'node'; target: string }
+	| { scope: 'model'; target: string };
+
+export interface ExecutionLock {
+	scope: 'global' | 'local_host' | 'slot' | 'node' | 'model' | string;
+	target: string | null;
+	reason: string;
+	running: number;
+	queued: number;
+	holds: number;
+}
+
+export interface StagedItemSummary {
+	id: string;
+	created_at: string;
+	kind: string;
+	summary: string;
+	scopes: LockScope[];
+	restart_needed: boolean;
+}
+
+export interface AppliedRecord {
+	id: string;
+	finished_at: string;
+	summary: string;
+	ok: boolean;
+	restart_needed: boolean;
+	error: string | null;
+}
+
+export interface ControlWsSlice {
+	locks: ExecutionLock[];
+	staged: StagedItemSummary[];
+	recent: AppliedRecord[];
+	restart_required: boolean;
+}
+
+export interface SetupOptionItem {
+	id: string;
+	path: string;
+	label: string;
+	description: string;
+	kind: string;
+	choices?: string[] | null;
+	default: unknown;
+	introduced_in: string;
+	current: unknown;
+	seen: boolean;
+}
+
+export interface PreferenceItem {
+	id: string;
+	path: string;
+	label: string;
+	description: string;
+	kind: string;
+	choices?: string[] | null;
+	default: string;
+	value: string;
+	status: string;
+}
+
+export interface BackupEntry {
+	name: string;
+	size_bytes: number;
+	modified_ts: number;
+}
+
+export interface ControlStatePayload {
+	config: Record<string, unknown>;
+	setup_options: SetupOptionItem[];
+	setup_features: Record<string, unknown>;
+	preferences: PreferenceItem[];
+	field_tiers: Record<string, MutabilityTier>;
+	locks: ExecutionLock[];
+	staged: StagedItemSummary[];
+	recent: AppliedRecord[];
+	restart_required: boolean;
+	backups: BackupEntry[];
+}
+
+export interface ConfigChangePreview {
+	path: string;
+	before: unknown;
+	after: unknown;
+	tier: MutabilityTier;
+	locked_by: string[];
+}
+
+export interface ConfigUpdateResponse {
+	ok?: boolean;
+	dry_run?: boolean;
+	applied?: boolean;
+	name?: string;
+	staged?: StagedItemSummary;
+	changes: ConfigChangePreview[];
+	reload_diff?: Record<string, unknown>;
+	reload?: Record<string, unknown>;
+	blocking_locks?: ExecutionLock[];
+	restart_needed?: boolean;
+}
+
+export interface ConflictLockError {
+	error: {
+		message: string;
+		type: string;
+		code: string;
+	};
+	blocking_locks: ExecutionLock[];
+	changes?: ConfigChangePreview[];
+}

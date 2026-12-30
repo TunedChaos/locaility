@@ -1,0 +1,414 @@
+// dashboard/src/lib/types/gateway.ts
+import type { ControlWsSlice } from './control';
+
+export type HistoryRange = '1m' | '5m' | '15m' | '30m' | '1h' | '24h' | '7d' | '30d';
+
+export interface HealthPayload {
+	status: string;
+	version: string;
+	slots: number;
+	queued: number;
+	running: number;
+	idle_timeout_s: number;
+	nodes: number;
+}
+
+export interface SlotEntry {
+	name: string;
+	node?: string;
+	device?: 'gpu' | 'cpu' | string;
+	model: string | null;
+	model_detail?: string | null;
+	state: 'ready' | 'loading' | 'empty' | string;
+	in_flight: number;
+	idle_for_s: number;
+	ewma_tok_s?: number | null;
+	est_wait_ms?: number | null;
+	samples?: number;
+	consecutive_errors?: number;
+	port?: number;
+}
+
+export interface SlotsPayload {
+	slots: SlotEntry[];
+	model_details?: Record<string, string>;
+}
+
+export interface QueueModelEntry {
+	waiting: number;
+	in_flight: number;
+	oldest_wait_ms: number;
+	nodes?: string[];
+	eligible_nodes?: string[];
+}
+
+export interface PoolMember {
+	model: string;
+	healthy: boolean;
+	ready: boolean;
+	est_wait_ms?: number | null;
+}
+
+export interface PoolEntry {
+	strategy: string;
+	overflow_wait_ms?: number;
+	advertise_in_models?: boolean;
+	members: PoolMember[];
+}
+
+export interface LoadBalancingStats {
+	mode: string;
+	affinity_hits: number;
+	affinity_misses: number;
+	affinity_spills: number;
+	pool_overflows: number;
+	scale_out_skips: number;
+}
+
+export interface TaskHoldEntry {
+	task: string;
+	slot: string;
+	node?: string;
+	model: string;
+	rounds: number;
+	steps_done: number;
+	steps_declared?: number | null;
+	age_s: number;
+}
+
+export interface TaskQueueEntry {
+	task: string;
+	model: string;
+	wait_s: number;
+}
+
+export interface ReserveWaitEntry {
+	model: string;
+	waited_s: number;
+	reason?: string | null;
+}
+
+export interface QueuePayload {
+	models: Record<string, QueueModelEntry>;
+	holds?: TaskHoldEntry[];
+	task_queue?: TaskQueueEntry[];
+	reserve_waiting?: ReserveWaitEntry[];
+	load_balancing?: LoadBalancingStats | null;
+	pools?: Record<string, PoolEntry>;
+	model_details?: Record<string, string>;
+}
+
+export interface NodeHardware {
+	gpu_count?: number;
+	vram_total_gib?: number;
+	gpu_budget_gib?: number;
+	cpu_count?: number;
+	ram_total_gib?: number;
+	disk_free_gib?: number;
+	verified?: boolean;
+}
+
+export interface HostNodeSummary {
+	name: string;
+	role?: string;
+	state: string;
+	version?: string | null;
+	url?: string;
+	slots: string[];
+	memory_gib: number;
+	max_concurrency: number;
+	in_flight: number;
+	models: string[];
+	admin_auth?: boolean;
+	discovery_mode?: string | null;
+	hardware?: NodeHardware | null;
+}
+
+export interface WorkerNodeEntry {
+	name: string;
+	url: string;
+	version?: string | null;
+	state: string;
+	consecutive_failures: number;
+	last_error?: string | null;
+	slots: string[];
+	source?: string;
+	tags?: string[];
+	weight?: number;
+	priority?: number;
+	enabled?: boolean;
+	memory_gib: number;
+	max_concurrency: number;
+	in_flight: number;
+	models: string[];
+	transport?: string;
+	signed?: boolean;
+	identity_pinned?: boolean;
+	ca_verified?: boolean;
+	hardware?: NodeHardware | null;
+	ssh_target?: string | null;
+	ssh_port?: number | null;
+	service_scope?: string | null;
+}
+
+export interface NodesPayload {
+	host: HostNodeSummary | null;
+	nodes: WorkerNodeEntry[];
+}
+
+export interface UsagePayload {
+	local_requests: number;
+	skipped: number;
+	local_ratio: number;
+	avg_tok_s: number;
+	warm_hit_pct: number;
+	retry_pct?: number;
+	retry_requests?: number;
+	retry_prompt_tokens?: number;
+	retry_completion_tokens?: number;
+	est_cloud_saved_usd: number;
+	est_cloud_spend_usd?: number;
+	est_net_saved_usd?: number;
+	est_retry_churn_usd?: number;
+	est_electricity_cost_usd?: number | null;
+	est_net_after_power_usd?: number | null;
+	is_estimate?: boolean;
+	new_prompt_tokens?: number;
+	cached_prompt_tokens?: number;
+	cloud_tokens_in?: number;
+	cloud_tokens_out?: number;
+	cloud_requests?: number;
+	escalation_requests?: number;
+	escalation_tokens_in?: number;
+	escalation_tokens_out?: number;
+}
+
+export interface LiveSlotEntry {
+	slot: string;
+	model: string;
+	model_detail?: string | null;
+	node?: string;
+	device?: string;
+	task?: string | null;
+	step?: number | null;
+	steps_declared?: number | null;
+	round?: number;
+	phase?: string;
+	elapsed_ms: number;
+	tok_per_s: number;
+	prompt_preview?: string;
+	prompt?: string;
+	output?: string;
+	done?: boolean;
+}
+
+export interface UpcomingEntry {
+	request_id: string;
+	position?: number;
+	model: string;
+	model_detail?: string | null;
+	wait_ms: number;
+	agent?: string | null;
+	task?: string | null;
+	step?: number | null;
+	steps_declared?: number | null;
+	prompt_preview?: string;
+	prompt?: string;
+}
+
+export interface InterruptedEntry {
+	request_id: string;
+	model: string;
+	agent?: string | null;
+	task?: string | null;
+	prompt_preview?: string;
+	prompt?: string;
+	interrupted_at?: string;
+}
+
+export interface LivePayload {
+	enabled?: boolean;
+	max_lines?: number;
+	slots: LiveSlotEntry[];
+	upcoming?: UpcomingEntry[];
+	interrupted?: InterruptedEntry[];
+	model_details?: Record<string, string>;
+}
+
+export interface ResourcesAppAssessment {
+	reason?: string | null;
+	defer_heavy_jobs?: boolean;
+	max_slots_cap?: number | null;
+	detected_apps?: string[];
+}
+
+export interface ResourcesPayload {
+	preset?: string;
+	ram_reserve_gib?: number;
+	vram_reserve_gib?: number;
+	app_assessment?: ResourcesAppAssessment;
+}
+
+export interface HistoryModelPerf {
+	model: string;
+	requests: number;
+	tok_s: number | null;
+	ttft_ms?: number | null;
+}
+
+export interface HistorySavings {
+	cloud_tokens_avoided?: number;
+	est_cloud_saved_usd?: number | null;
+	est_cloud_spend_usd?: number | null;
+	est_net_saved_usd?: number | null;
+	is_estimate?: boolean;
+	retry_pct?: number;
+	retry_tokens?: number;
+	new_prompt_tokens?: number;
+	cached_prompt_tokens?: number;
+	cloud_tokens_in?: number;
+	cloud_tokens_out?: number;
+	escalation_requests?: number;
+}
+
+export interface HistoryEffort {
+	tasks?: number;
+	avg_rounds?: number | null;
+	clean_first_pass_pct?: number | null;
+	avg_tokens?: number | null;
+	avg_wall_ms?: number | null;
+}
+
+export interface HistoryPayload {
+	range: string;
+	enough: boolean;
+	t: number[];
+	cloud_share?: {
+		local_requests: number[];
+		cloud_requests: number[];
+	};
+	models?: HistoryModelPerf[];
+	resources?: {
+		ram_used_gib: Array<number | null>;
+		vram_used_gib: Array<number | null>;
+		ram_reserve_gib?: number | null;
+		ram_total_gib?: number | null;
+	};
+	queue?: {
+		depth: Array<number | null>;
+	};
+	savings?: HistorySavings;
+	rates?: {
+		input_usd_per_1m?: number;
+		output_usd_per_1m?: number;
+	};
+	effort?: HistoryEffort;
+}
+
+export interface MonitorProcEntry {
+	name: string;
+	pid?: number | null;
+	rss_mib?: number | null;
+}
+
+export interface MonitorSample {
+	ts: number;
+	cpu_pct?: number | null;
+	ram_used_gib?: number | null;
+	ram_total_gib?: number | null;
+	swap_used_gib?: number | null;
+	vram_used_gib?: number | null;
+	vram_total_gib?: number | null;
+	gpu_util_pct?: number | null;
+	gpu_power_w?: number | null;
+	top_procs?: MonitorProcEntry[];
+}
+
+export interface MonitorEventEntry {
+	ts: number;
+	kind: string;
+	process?: string | null;
+	pid?: number | null;
+	summary: string;
+}
+
+export interface MonitorPayload {
+	latest_sample: MonitorSample | null;
+	events?: MonitorEventEntry[];
+	window?: {
+		from: number;
+		to: number;
+		samples?: MonitorSample[];
+		peak?: {
+			max_ram_used_gib?: number | null;
+			max_swap_used_gib?: number | null;
+			max_vram_used_gib?: number | null;
+			max_cpu_pct?: number | null;
+			max_gpu_power_w?: number | null;
+		};
+	};
+}
+
+export interface SpeedBenchRow {
+	model: string;
+	hf_repo?: string | null;
+	mode?: string | null;
+	quant?: string | null;
+	backend?: string | null;
+	pp_tok_s?: number | null;
+	tg_tok_s?: number | null;
+	ttft_ms?: number | null;
+	measured_at?: string | null;
+	source?: 'measured' | 'sample' | string;
+}
+
+export interface SpeedBenchPayload {
+	source: 'measured' | 'sample' | 'empty' | string;
+	results: SpeedBenchRow[];
+}
+
+export interface ProfilePricing {
+	input_usd_per_1m?: number | null;
+	output_usd_per_1m?: number | null;
+}
+
+export interface ProfileRow {
+	name: string;
+	model_detail?: string | null;
+	provider?: string | null;
+	policy?: string | null;
+	max_tokens?: number | null;
+	temperature?: number | null;
+	top_p?: number | null;
+	reasoning_effort?: string | null;
+	max_rounds?: number | null;
+	pricing?: ProfilePricing | null;
+	avoid_tasks?: string[];
+	notes?: string | null;
+}
+
+export interface ProfilesPayload {
+	posture?: string;
+	local?: ProfileRow[];
+	cloud?: ProfileRow[];
+}
+
+export interface WsSnapshotMessage {
+	type: 'snapshot';
+	health: HealthPayload;
+	slots: SlotsPayload;
+	model_details?: Record<string, string>;
+	queue: QueuePayload;
+	host: HostNodeSummary | null;
+	nodes: WorkerNodeEntry[];
+	holds?: TaskHoldEntry[];
+	task_queue?: TaskQueueEntry[];
+	usage: UsagePayload;
+	live: LivePayload;
+	resources?: ResourcesPayload;
+	control?: ControlWsSlice;
+}
+
+export interface WsLiveMessage extends LivePayload {
+	type: 'live';
+}

@@ -93,3 +93,21 @@
 	--depth: 1;
 	--noise: 0;
 }
+
+[hidden] {
+	display: none !important;
+}
+
+html,
+body {
+	overflow-x: hidden;
+}
+
+.tabular-nums {
+	font-variant-numeric: tabular-nums;
+}
+
+.err,
+.v.err {
+	color: var(--color-error);
+}
