@@ -55,6 +55,7 @@ mod events_sched;
 #[path = "events_tests.rs"]
 mod events_tests;
 mod finder;
+mod gateway_boot;
 mod hardware;
 mod hardware_caps;
 mod hardware_caps_fleet;
@@ -123,83 +124,9 @@ use std::sync::{Arc, RwLock};
 
 use axum::routing::{get, post};
 use axum::Router;
-
-const USAGE: &str = "usage: locaility-gateway [--config PATH] [--state-dir DIR] [--host HOST] [--port PORT] [--allow-insecure-lan]
-
-Options:
-  --config PATH         config file, JSON or TOML (default: <state-dir>/config.json)
-  --state-dir DIR       state directory for locaility.db (default: $LOCAILITY_STATE or ~/.local/state/locaility)
-  --host HOST           override gateway.host
-  --port PORT           override gateway.port
-  --allow-insecure-lan  allow non-loopback bind without an admin token (not recommended)
-  --help                show this help";
-
-struct Args {
-    config: Option<PathBuf>,
-    state_dir: Option<PathBuf>,
-    host: Option<String>,
-    port: Option<u16>,
-    allow_insecure_lan: bool,
-}
-
-fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut args = Args {
-        config: None,
-        state_dir: None,
-        host: None,
-        port: None,
-        allow_insecure_lan: false,
-    };
-    while let Some(arg) = it.next() {
-        let (key, inline) = match arg.split_once('=') {
-            Some((k, v)) if k.starts_with("--") => (k.to_string(), Some(v.to_string())),
-            _ => (arg.clone(), None),
-        };
-        if key == "--help" || key == "-h" {
-            return Err(String::new());
-        }
-        if key == "--allow-insecure-lan" {
-            args.allow_insecure_lan = true;
-            continue;
-        }
-        let mut value = || {
-            inline
-                .clone()
-                .or_else(|| it.next())
-                .ok_or_else(|| format!("{key} needs a value"))
-        };
-        match key.as_str() {
-            "--config" => args.config = Some(PathBuf::from(value()?)),
-            "--state-dir" => args.state_dir = Some(PathBuf::from(value()?)),
-            "--host" => args.host = Some(value()?),
-            "--port" => {
-                args.port = Some(
-                    value()?
-                        .parse()
-                        .map_err(|_| "--port must be a number".to_string())?,
-                )
-            }
-            other => return Err(format!("unknown argument: {other}")),
-        }
-    }
-    Ok(args)
-}
-
-fn default_state_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LOCAILITY_STATE").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("locaility");
-    }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .unwrap_or_default();
-    PathBuf::from(home)
-        .join(".local")
-        .join("state")
-        .join("locaility")
-}
+#[cfg(test)]
+use gateway_boot::Args;
+use gateway_boot::{default_state_dir, parse_args, shutdown_signal, spawn_sighup_reload, USAGE};
 
 pub fn router(state: state::AppState) -> Router {
     Router::new()
@@ -207,6 +134,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/health", get(admin::health))
         .route("/dashboard", get(dashboard::handle))
         .route("/dashboard/ws", get(dashboard_ws::handle))
+        .route("/dashboard/{*path}", get(dashboard::handle_subpath))
         // Event bus HTTP surface (issue #34): SSE stream, WebSocket stream,
         // and the blocking wait endpoint.
         .route("/events", get(events_http::events_sse))
@@ -284,7 +212,13 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/tasks/{id}/hold", post(admin_tasks::hold))
         .route("/admin/tasks/{id}/release", post(admin_tasks::release))
         .route("/admin/tasks/{id}/heartbeat", post(admin_tasks::heartbeat))
-        .fallback(|uri: axum::http::Uri| async move { error::not_found_response(uri.path()) })
+        .fallback(|uri: axum::http::Uri| async move {
+            if uri.path() == "/dashboard/" {
+                dashboard::handle().await
+            } else {
+                error::not_found_response(uri.path())
+            }
+        })
         // Issue #53: Host allowlist + CSRF + JSON Content-Type enforcement
         // for every request (mutating methods and WS upgrades get the full
         // gauntlet). State carries the live config so reloads apply.
@@ -293,55 +227,6 @@ pub fn router(state: state::AppState) -> Router {
             http_security::gateway_guard,
         ))
         .with_state(state)
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut term = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(_) => return std::future::pending().await,
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
-
-/// Spawn the SIGHUP listener: every hangup signal reloads the config from
-/// disk through the same code path as POST /admin/reload, then announces the
-/// diff on the event bus (issue #34).
-#[cfg(unix)]
-fn spawn_sighup_reload(state: state::AppState) -> tokio::task::JoinHandle<()> {
-    use tokio::signal::unix::{signal, SignalKind};
-    tokio::spawn(async move {
-        let Ok(mut hup) = signal(SignalKind::hangup()) else {
-            return;
-        };
-        loop {
-            if hup.recv().await.is_none() {
-                break;
-            }
-            match admin::reload_from_disk(&state).await {
-                Ok(diff) => {
-                    eprintln!("locaility-gateway: SIGHUP config reload: {diff}");
-                    state.events.emit(events::GATEWAY_RELOADED, diff);
-                }
-                Err(e) => eprintln!("locaility-gateway: SIGHUP config reload failed: {e}"),
-            }
-        }
-    })
-}
-
-#[cfg(not(unix))]
-fn spawn_sighup_reload(_state: state::AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(std::future::pending::<()>())
 }
 
 /// Multi-call dispatch by executable basename (argv[0]) or explicit

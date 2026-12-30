@@ -1,9 +1,10 @@
 # gateway/Cargo.toml
 [package]
 name = "locaility-gateway"
-version = "0.11.9"
+version = "0.12.0"
 edition = "2021"
 rust-version = "1.89"
+build = "build.rs"
 license = "AGPL-3.0-or-later"
 authors = ["FlyingMongoose"]
 description = "Production gateway for LocAIlity: one local OpenAI-compatible endpoint that coordinates model slots, queues, and usage logging."
