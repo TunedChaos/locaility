@@ -5,6 +5,10 @@
 		type DownloadPlan
 	} from '$lib/components/models/ModelDownloadPlanCard.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import {
+		extractBlockedDownloadPlan,
+		extractRoleChallengers
+	} from '$lib/utils/view_helpers';
 
 	let { onDownloaded }: { onDownloaded?: () => void } = $props();
 
@@ -32,7 +36,11 @@
 	}
 
 	interface ChallengerResponse {
-		roles?: Array<{ role: string; challengers?: ChallengerEntry[] }>;
+		roles?: Array<{
+			role: string;
+			candidates?: ChallengerEntry[];
+			challengers?: ChallengerEntry[];
+		}>;
 	}
 
 	let searchMode = $state<'need' | 'challengers'>('need');
@@ -54,6 +62,12 @@
 	let downloadMsg = $state<{ text: string; isError: boolean } | null>(null);
 
 	const selectableNodes = $derived(['local', ...gatewayStore.nodes.map((n) => n.name)]);
+	const challengerGroups = $derived(
+		(challengerResult?.roles ?? []).map((rg) => ({
+			role: rg.role,
+			items: extractRoleChallengers(rg)
+		}))
+	);
 
 	async function runSearch(): Promise<void> {
 		searchError = null;
@@ -120,8 +134,22 @@
 
 		const res = await apiPost<DownloadPlan>(endpoint, body);
 		planBusy = false;
-		if (res.ok) activePlan = { ...res.data, node: res.data.node || targetNode };
-		else downloadMsg = { text: res.message, isError: true };
+		if (res.ok) {
+			activePlan = { ...res.data, node: res.data.node || targetNode };
+		} else {
+			const blockedPlan = extractBlockedDownloadPlan<DownloadPlan>(res.raw);
+			if (blockedPlan) {
+				activePlan = {
+					...blockedPlan,
+					repo: blockedPlan.repo || repo,
+					capability: blockedPlan.capability || capability,
+					fits: blockedPlan.fits ?? false,
+					node: blockedPlan.node || targetNode
+				};
+			} else {
+				downloadMsg = { text: res.message, isError: true };
+			}
+		}
 	}
 
 	async function confirmDownload(): Promise<void> {
@@ -261,10 +289,10 @@
 		</div>
 	{/if}
 
-	{#if searchMode === 'challengers' && challengerResult?.roles}
+	{#if searchMode === 'challengers' && challengerGroups.length > 0}
 		<div class="mt-2.5 flex flex-col gap-2">
-			{#each challengerResult.roles as roleGroup (roleGroup.role)}
-				{#if (roleGroup.challengers ?? []).length > 0}
+			{#each challengerGroups as roleGroup (roleGroup.role)}
+				{#if roleGroup.items.length > 0}
 					<div class="overflow-x-auto">
 						<div class="mb-1 font-mono text-[11px] text-base-content/65">role: {roleGroup.role}</div>
 						<table class="table table-xs w-full">
@@ -278,7 +306,7 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each roleGroup.challengers ?? [] as ch (ch.id)}
+								{#each roleGroup.items as ch (ch.id)}
 									<tr>
 										<td class="font-mono text-xs">{ch.hf_repo || ch.id}</td>
 										<td class="text-xs">{ch.benchmark_label}: {ch.external_score.toFixed(1)}</td>

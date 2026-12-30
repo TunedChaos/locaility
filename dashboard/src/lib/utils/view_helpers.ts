@@ -289,8 +289,9 @@ export function formatHardwareSummary(hw?: NodeHardware | null): { text: string;
 
 export function locksForNode(nodeName: string, locks: readonly ExecutionLock[]): ExecutionLock[] {
 	return locks.filter((l) => {
-		if (l.scope === 'global') return true;
-		if (nodeName === 'local' && l.scope === 'local_host') return true;
+		if (nodeName === 'local') {
+			return l.scope === 'local_host' || (l.scope === 'node' && l.target === 'local');
+		}
 		return l.scope === 'node' && l.target === nodeName;
 	});
 }
@@ -309,5 +310,73 @@ export function locksForSlot(
 }
 
 export function locksForModel(modelName: string, locks: readonly ExecutionLock[]): ExecutionLock[] {
-	return locks.filter((l) => l.scope === 'global' || (l.scope === 'model' && l.target === modelName));
+	return locks.filter((l) => l.scope === 'model' && l.target === modelName);
+}
+
+export function computeStreamDelta(
+	prev: string,
+	next: string
+): { mode: 'noop' | 'append' | 'replace'; suffix: string } {
+	if (prev === next) return { mode: 'noop', suffix: '' };
+	if (prev.length > 0 && next.length > prev.length && next.startsWith(prev)) {
+		return { mode: 'append', suffix: next.slice(prev.length) };
+	}
+	return { mode: 'replace', suffix: next };
+}
+
+export function extractBlockedDownloadPlan<T>(raw: unknown): T | null {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+	const obj = raw as Record<string, unknown>;
+	if (obj.error !== undefined && obj.error !== null) return null;
+	if (Array.isArray(obj.blocked) || typeof obj.fits === 'boolean') {
+		return obj as unknown as T;
+	}
+	return null;
+}
+
+export function extractRoleChallengers<T>(
+	group: { candidates?: T[]; challengers?: T[] } | null | undefined
+): T[] {
+	return group?.candidates ?? group?.challengers ?? [];
+}
+
+export function resolveUtilityRateDefaults(
+	energyCfg:
+		| {
+				cost_per_kwh?: number | null;
+				currency?: string | null;
+				ups?: { tare_w?: number | null; nominal_watts?: number | null } | null;
+		  }
+		| null
+		| undefined,
+	rawServerConfig: Record<string, unknown> | null | undefined
+): { costPerKwh: string; currency: string; tareW: string; nominalWatts: string } {
+	const rawEnergy =
+		rawServerConfig?.energy && typeof rawServerConfig.energy === 'object'
+			? (rawServerConfig.energy as Record<string, unknown>)
+			: null;
+	const rawUps =
+		rawEnergy?.ups && typeof rawEnergy.ups === 'object'
+			? (rawEnergy.ups as Record<string, unknown>)
+			: null;
+
+	const numOr = (a: unknown, b: unknown, fallback: string): string => {
+		if (typeof a === 'number' && Number.isFinite(a)) return String(a);
+		if (typeof b === 'number' && Number.isFinite(b)) return String(b);
+		return fallback;
+	};
+
+	const rawCur =
+		typeof energyCfg?.currency === 'string' && energyCfg.currency.trim()
+			? energyCfg.currency
+			: typeof rawEnergy?.currency === 'string' && rawEnergy.currency.trim()
+				? rawEnergy.currency
+				: 'USD';
+
+	return {
+		costPerKwh: numOr(energyCfg?.cost_per_kwh, rawEnergy?.cost_per_kwh, '0'),
+		currency: rawCur.trim().toUpperCase(),
+		tareW: numOr(energyCfg?.ups?.tare_w, rawUps?.tare_w, ''),
+		nominalWatts: numOr(energyCfg?.ups?.nominal_watts, rawUps?.nominal_watts, '')
+	};
 }

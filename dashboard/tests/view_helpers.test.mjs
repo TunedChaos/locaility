@@ -17,7 +17,11 @@ import {
 	formatHardwareSummary,
 	locksForNode,
 	locksForSlot,
-	locksForModel
+	locksForModel,
+	computeStreamDelta,
+	extractBlockedDownloadPlan,
+	extractRoleChallengers,
+	resolveUtilityRateDefaults
 } from '../src/lib/utils/view_helpers.ts';
 
 test('trimTextLines preserves trailing newline and drops oldest lines beyond maxLines', () => {
@@ -238,6 +242,22 @@ test('extractSpeedEnergyMetrics, profile formatters, hardware summary, and lock 
 
 	const locks = [
 		{
+			scope: 'global',
+			target: null,
+			reason: 'Gateway has active requests, queued prompts, or task holds',
+			running: 1,
+			queued: 0,
+			holds: 1
+		},
+		{
+			scope: 'local_host',
+			target: null,
+			reason: 'Local host has active inference or task holds',
+			running: 1,
+			queued: 0,
+			holds: 1
+		},
+		{
 			scope: 'node',
 			target: 'worker-gpu',
 			reason: 'Node worker-gpu active',
@@ -262,8 +282,106 @@ test('extractSpeedEnergyMetrics, profile formatters, hardware summary, and lock 
 			holds: 1
 		}
 	];
+	// Specific targets match their locks while idle workers and unloaded models ignore global summary lock
+	assert.equal(locksForNode('local', locks).length, 1);
+	assert.equal(locksForNode('local', locks)[0].scope, 'local_host');
 	assert.equal(locksForNode('worker-gpu', locks).length, 1);
-	assert.equal(locksForNode('worker-idle', locks).length, 0);
+	assert.deepEqual(locksForNode('worker-idle', locks), []);
 	assert.equal(locksForSlot('slot1', 'local', 'qwen4', locks).length, 2);
 	assert.equal(locksForModel('qwen4', locks).length, 1);
+	assert.deepEqual(locksForModel('unloaded-model', locks), []);
+});
+
+test('extractRoleChallengers reads Rust RoleChallengerReport.candidates with challengers fallback', () => {
+	const candidate = { id: 'org/challenger', download_gib: 12.4 };
+	assert.deepEqual(extractRoleChallengers({ role: 'code', candidates: [candidate] }), [
+		candidate
+	]);
+	assert.deepEqual(extractRoleChallengers({ role: 'code', challengers: [candidate] }), [
+		candidate
+	]);
+	assert.deepEqual(extractRoleChallengers({ role: 'code' }), []);
+	assert.deepEqual(extractRoleChallengers(null), []);
+});
+
+test('extractBlockedDownloadPlan recovers HTTP 400 blocked fit-check plans and rejects error envelopes', () => {
+	const blockedPlan = {
+		code: 4,
+		repo: 'org/big-model-GGUF',
+		capability: 'code',
+		download_size_gib: 42.5,
+		memory_estimate_gib: 46.0,
+		slot_budget_gib: 24.0,
+		disk_free_before_gib: 120.0,
+		fits: false,
+		blocked: [{ code: 4, message: 'estimated memory 46.0 GiB exceeds slot budget 24.0 GiB' }]
+	};
+	assert.deepEqual(extractBlockedDownloadPlan(blockedPlan), blockedPlan);
+	assert.equal(
+		extractBlockedDownloadPlan({
+			error: { message: "'repo' is required", code: 'invalid_request' }
+		}),
+		null
+	);
+	assert.equal(extractBlockedDownloadPlan('HTTP 400'), null);
+	assert.equal(extractBlockedDownloadPlan(null), null);
+});
+
+test('computeStreamDelta appends suffix for monotonic streaming and replaces on trim or reset', () => {
+	assert.deepEqual(computeStreamDelta('hello', 'hello'), { mode: 'noop', suffix: '' });
+	assert.deepEqual(computeStreamDelta('', 'first token'), {
+		mode: 'replace',
+		suffix: 'first token'
+	});
+	assert.deepEqual(computeStreamDelta('first ', 'first second'), {
+		mode: 'append',
+		suffix: 'second'
+	});
+	assert.deepEqual(computeStreamDelta('line1\nline2\n', 'line2\nline3\n'), {
+		mode: 'replace',
+		suffix: 'line2\nline3\n'
+	});
+	assert.deepEqual(computeStreamDelta('old stream', ''), {
+		mode: 'replace',
+		suffix: ''
+	});
+});
+
+test('resolveUtilityRateDefaults falls back to serverState config when energy.config.ups is null', () => {
+	const energyCfgUpsDisabled = {
+		cost_per_kwh: 0.145,
+		currency: 'cad',
+		ups: null
+	};
+	const rawServerConfig = {
+		energy: {
+			cost_per_kwh: 0.145,
+			currency: 'CAD',
+			ups: {
+				enabled: false,
+				tare_w: 18,
+				nominal_watts: 900
+			}
+		}
+	};
+	assert.deepEqual(resolveUtilityRateDefaults(energyCfgUpsDisabled, rawServerConfig), {
+		costPerKwh: '0.145',
+		currency: 'CAD',
+		tareW: '18',
+		nominalWatts: '900'
+	});
+
+	// When user clears tare_w and nominal_watts (null in serverConfig), inputs become ''
+	assert.deepEqual(
+		resolveUtilityRateDefaults(
+			{ cost_per_kwh: 0.12, currency: 'USD', ups: null },
+			{ energy: { cost_per_kwh: 0.12, currency: 'USD', ups: {} } }
+		),
+		{
+			costPerKwh: '0.12',
+			currency: 'USD',
+			tareW: '',
+			nominalWatts: ''
+		}
+	);
 });

@@ -1,9 +1,14 @@
 <!-- dashboard/src/lib/components/live/LiveSlotColumn.svelte -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import type { LiveSlotEntry } from '$lib/types/gateway';
-	import { isScrolledAboveBottom, trimTextLines } from '$lib/utils/view_helpers';
+	import {
+		computeStreamDelta,
+		isScrolledAboveBottom,
+		trimTextLines
+	} from '$lib/utils/view_helpers';
 
 	let {
 		slot,
@@ -19,6 +24,10 @@
 
 	let promptPaneEl: HTMLDivElement | undefined = $state();
 	let outputPaneEl: HTMLDivElement | undefined = $state();
+	let outputPreEl: HTMLPreElement | undefined = $state();
+
+	let renderedPrompt = '';
+	let renderedOutput = '';
 
 	const device = $derived((slot.device || 'gpu').toLowerCase() === 'cpu' ? 'cpu' : 'gpu');
 	const isProcessing = $derived(slot.phase === 'processing');
@@ -44,6 +53,32 @@
 		!slot.output && isProcessing ? '' : String(slot.output || '')
 	);
 	const trimmedOutput = $derived(trimTextLines(rawOutput, maxLines).text);
+
+	function applyStreamText(
+		pane: HTMLElement,
+		target: HTMLElement,
+		prev: string,
+		next: string,
+		pinned: boolean
+	): string {
+		const delta = computeStreamDelta(prev, next);
+		if (delta.mode === 'append') {
+			target.appendChild(document.createTextNode(delta.suffix));
+		} else if (delta.mode === 'replace') {
+			const beforeHeight = pane.scrollHeight;
+			target.textContent = next;
+			if (!pinned) {
+				const removed = beforeHeight - pane.scrollHeight;
+				if (removed > 0) {
+					pane.scrollTop = Math.max(0, pane.scrollTop - removed);
+				}
+			}
+		}
+		if (pinned) {
+			pane.scrollTop = pane.scrollHeight;
+		}
+		return next;
+	}
 
 	function handlePromptScroll(): void {
 		if (!promptPaneEl) return;
@@ -84,27 +119,20 @@
 	}
 
 	$effect(() => {
-		const _text = trimmedPrompt;
-		const _expanded = promptExpanded;
-		void _text;
-		void _expanded;
-		if (!promptPinned || !promptPaneEl) return;
-		queueMicrotask(() => {
-			if (promptPinned && promptPaneEl) {
-				promptPaneEl.scrollTop = promptPaneEl.scrollHeight;
-			}
-		});
+		const next = trimmedPrompt;
+		const pane = promptPaneEl;
+		if (!pane) return;
+		const pinned = untrack(() => promptPinned);
+		renderedPrompt = applyStreamText(pane, pane, renderedPrompt, next, pinned);
 	});
 
 	$effect(() => {
-		const _out = trimmedOutput;
-		void _out;
-		if (!outputPinned || !outputPaneEl) return;
-		queueMicrotask(() => {
-			if (outputPinned && outputPaneEl) {
-				outputPaneEl.scrollTop = outputPaneEl.scrollHeight;
-			}
-		});
+		const next = trimmedOutput;
+		const pane = outputPaneEl;
+		const pre = outputPreEl;
+		if (!pane || !pre) return;
+		const pinned = untrack(() => outputPinned);
+		renderedOutput = applyStreamText(pane, pre, renderedOutput, next, pinned);
 	});
 </script>
 
@@ -175,7 +203,7 @@
 			class="live-prompt overflow-y-auto rounded-b-md border border-base-300 bg-base-200/40 p-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap {promptExpanded
 				? 'expanded h-72'
 				: 'h-28'}"
-		>{trimmedPrompt}</div>
+		></div>
 		<button
 			type="button"
 			hidden={promptPinned}
@@ -197,7 +225,10 @@
 			onscroll={handleOutputScroll}
 			class="live-output h-52 overflow-y-auto rounded-b-md border border-base-300 bg-base-300/35 p-2.5"
 		>
-			<pre class="m-0 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">{trimmedOutput}</pre>
+			<pre
+				bind:this={outputPreEl}
+				class="m-0 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"
+			></pre>
 			{#if !trimmedOutput && isProcessing}
 				<div class="live-wait py-1 font-mono text-xs text-base-content/55">
 					processing prompt...

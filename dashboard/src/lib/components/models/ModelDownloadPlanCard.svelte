@@ -13,7 +13,7 @@
 		disk_free_before_gib?: number;
 		disk_free_after_gib?: number;
 		fits?: boolean;
-		blocked?: Array<{ code?: string; message?: string; reason?: string }>;
+		blocked?: Array<{ code?: number | string; message?: string; reason?: string }>;
 		files?: string[];
 	}
 

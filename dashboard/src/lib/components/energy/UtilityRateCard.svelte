@@ -1,10 +1,14 @@
 <!-- dashboard/src/lib/components/energy/UtilityRateCard.svelte -->
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { apiPost } from '$lib/api/client';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
-	import { normalizeUtilityRateInput } from '$lib/utils/view_helpers';
+	import {
+		normalizeUtilityRateInput,
+		resolveUtilityRateDefaults
+	} from '$lib/utils/view_helpers';
 
 	let costPerKwh = $state('');
 	let currency = $state('USD');
@@ -15,23 +19,23 @@
 	let statusMsg = $state<{ text: string; isError: boolean } | null>(null);
 
 	const energyCfg = $derived(gatewayStore.energy?.config ?? null);
+	const serverCfg = $derived(controlStore.serverState?.config ?? null);
+
+	onMount(() => {
+		if (!controlStore.serverState && !controlStore.loading) {
+			void controlStore.loadState();
+		}
+	});
 
 	$effect(() => {
 		const cfg = energyCfg;
-		if (!cfg || dirty) return;
-		costPerKwh =
-			cfg.cost_per_kwh !== null && cfg.cost_per_kwh !== undefined
-				? String(cfg.cost_per_kwh)
-				: '0';
-		currency = (cfg.currency || 'USD').toUpperCase();
-		tareW =
-			cfg.ups?.tare_w !== null && cfg.ups?.tare_w !== undefined
-				? String(cfg.ups.tare_w)
-				: '';
-		nominalWatts =
-			cfg.ups?.nominal_watts !== null && cfg.ups?.nominal_watts !== undefined
-				? String(cfg.ups.nominal_watts)
-				: '';
+		const rawCfg = serverCfg;
+		if ((!cfg && !rawCfg) || dirty) return;
+		const resolved = resolveUtilityRateDefaults(cfg, rawCfg);
+		costPerKwh = resolved.costPerKwh;
+		currency = resolved.currency;
+		tareW = resolved.tareW;
+		nominalWatts = resolved.nominalWatts;
 	});
 
 	function markDirty(): void {
@@ -64,21 +68,22 @@
 				patch: parsed.configPatch
 			});
 		}
-		saving = false;
 
 		if (res.ok) {
+			await Promise.all([
+				controlStore.loadState(),
+				gatewayStore.fetchEnergy(gatewayStore.energyRange, true),
+				gatewayStore.refreshCore()
+			]);
+			saving = false;
 			dirty = false;
 			currency = parsed.directPayload.currency;
 			statusMsg = {
 				text: `Saved electricity pricing (${parsed.directPayload.cost_per_kwh} ${parsed.directPayload.currency}/kWh).`,
 				isError: false
 			};
-			await Promise.all([
-				gatewayStore.fetchEnergy(gatewayStore.energyRange, true),
-				gatewayStore.refreshCore(),
-				controlStore.loadState()
-			]);
 		} else {
+			saving = false;
 			statusMsg = { text: res.message, isError: true };
 		}
 	}
