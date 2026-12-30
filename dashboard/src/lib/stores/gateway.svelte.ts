@@ -24,7 +24,12 @@ import type {
 	WsLiveMessage,
 	WsSnapshotMessage
 } from '../types/gateway';
-import { ALL_HISTORY_RANGES, guardVisibleRanges, nodeSort } from '../utils/format';
+import {
+	ALL_HISTORY_RANGES,
+	guardVisibleRanges,
+	nodeSort,
+	shouldSkipBackgroundAuxFetch
+} from '../utils/format';
 import {
 	ENERGY_RANGE_KEY,
 	GatewayWsTransport,
@@ -65,6 +70,7 @@ class GatewayStore {
 		recent: [],
 		restart_required: false
 	});
+	controlLoaded = $state(false);
 	modelDetails = $state<Record<string, string>>({});
 
 	visibleRanges = $state<HistoryRange[]>(readStoredVisibleRanges());
@@ -153,6 +159,7 @@ class GatewayStore {
 			onUnauthorized: () => {
 				this.wsAuthenticated = false;
 				this.authRequired = true;
+				this.stopPolling();
 				this.connectionState = 'auth_required';
 			},
 			onDisconnected: () => {
@@ -177,6 +184,7 @@ class GatewayStore {
 
 		const unsubAuth = onAuthError(() => {
 			this.authRequired = true;
+			this.stopPolling();
 			if (!this.wsAuthenticated) this.connectionState = 'auth_required';
 		});
 
@@ -188,9 +196,11 @@ class GatewayStore {
 			if (document.hidden) {
 				this.pauseAll();
 			} else {
-				void this.refreshAll();
 				this.startAuxTimers();
-				this.transport.connect();
+				if (!this.authRequired) {
+					void this.refreshAll();
+					this.transport.connect();
+				}
 			}
 		};
 		document.addEventListener('visibilitychange', onVisibility);
@@ -218,7 +228,7 @@ class GatewayStore {
 		this.hasAdminToken = Boolean(getAdminToken());
 		this.authRequired = false;
 		this.wsAuthenticated = false;
-		this.transport.resetBackoff();
+		this.transport.clearUnauthorizedHalt();
 		this.transport.close();
 		void this.refreshAll();
 		this.transport.connect();
@@ -331,11 +341,13 @@ class GatewayStore {
 		);
 		if (any401) {
 			this.authRequired = true;
+			this.stopPolling();
 			if (!this.wsAuthenticated) this.connectionState = 'auth_required';
 			return;
 		}
 
 		this.authRequired = false;
+		this.transport.clearUnauthorizedHalt();
 		if (!this.wsAuthenticated) this.connectionState = 'polling';
 
 		if (slotsRes.ok) {
@@ -369,11 +381,13 @@ class GatewayStore {
 				recent: ctrlRes.data.recent ?? [],
 				restart_required: Boolean(ctrlRes.data.restart_required)
 			};
+			this.controlLoaded = true;
 		}
 	}
 
 	async fetchHistory(range: HistoryRange = this.historyRange, force = false): Promise<void> {
 		if (typeof document !== 'undefined' && document.hidden) return;
+		if (shouldSkipBackgroundAuxFetch(force, this.authRequired)) return;
 		const now = Date.now();
 		if (!force && now - this.lastHistoryFetchAt < 10_000 && this.historyByRange[range]) return;
 		this.lastHistoryFetchAt = now;
@@ -390,6 +404,7 @@ class GatewayStore {
 
 	async fetchMonitor(force = false): Promise<void> {
 		if (typeof document !== 'undefined' && document.hidden) return;
+		if (shouldSkipBackgroundAuxFetch(force, this.authRequired)) return;
 		const now = Date.now();
 		if (!force && now - this.lastMonitorFetchAt < 5_000) return;
 		this.lastMonitorFetchAt = now;
@@ -408,6 +423,7 @@ class GatewayStore {
 
 	async fetchEnergy(range: EnergyRange = this.energyRange, force = false): Promise<void> {
 		if (typeof document !== 'undefined' && document.hidden) return;
+		if (shouldSkipBackgroundAuxFetch(force, this.authRequired)) return;
 		const now = Date.now();
 		if (!force && now - this.lastEnergyFetchAt < 10_000) return;
 		this.lastEnergyFetchAt = now;
@@ -424,6 +440,7 @@ class GatewayStore {
 
 	async fetchSpeedBench(force = false): Promise<void> {
 		if (typeof document !== 'undefined' && document.hidden) return;
+		if (shouldSkipBackgroundAuxFetch(force, this.authRequired)) return;
 		const now = Date.now();
 		if (!force && now - this.lastSpeedFetchAt < 10_000) return;
 		this.lastSpeedFetchAt = now;
@@ -438,6 +455,7 @@ class GatewayStore {
 
 	async fetchProfiles(force = false): Promise<void> {
 		if (typeof document !== 'undefined' && document.hidden) return;
+		if (shouldSkipBackgroundAuxFetch(force, this.authRequired)) return;
 		const now = Date.now();
 		if (!force && now - this.lastProfilesFetchAt < 15_000) return;
 		this.lastProfilesFetchAt = now;
@@ -487,6 +505,7 @@ class GatewayStore {
 				recent: msg.control.recent ?? [],
 				restart_required: Boolean(msg.control.restart_required)
 			};
+			this.controlLoaded = true;
 		}
 		this.reconcileLiveFilter();
 

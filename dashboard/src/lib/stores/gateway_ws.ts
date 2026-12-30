@@ -1,8 +1,8 @@
 // dashboard/src/lib/stores/gateway_ws.ts
-import { getAdminToken } from '../api/client';
+import { getAdminToken } from '../api/client.ts';
 import type { EnergyRange } from '../types/energy';
 import type { HistoryRange, WsLiveMessage, WsSnapshotMessage } from '../types/gateway';
-import { ALL_ENERGY_RANGES, ALL_HISTORY_RANGES } from '../utils/format';
+import { ALL_ENERGY_RANGES, ALL_HISTORY_RANGES } from '../utils/format.ts';
 
 export const HISTORY_RANGE_KEY = 'locaility_dash_range';
 export const VISIBLE_RANGES_KEY = 'locaility_dash_visible_ranges';
@@ -72,10 +72,24 @@ export class GatewayWsTransport {
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private watchdogTimer: ReturnType<typeof setInterval> | null = null;
 	private lastMessageAt = 0;
+	private unauthorizedHalted = false;
 	private readonly cb: WsTransportCallbacks;
 
 	constructor(callbacks: WsTransportCallbacks) {
 		this.cb = callbacks;
+	}
+
+	isUnauthorizedHalted(): boolean {
+		return this.unauthorizedHalted;
+	}
+
+	clearUnauthorizedHalt(): void {
+		this.unauthorizedHalted = false;
+		this.retryMs = 1000;
+		if (this.retryTimer !== null) {
+			clearTimeout(this.retryTimer);
+			this.retryTimer = null;
+		}
 	}
 
 	startWatchdog(): void {
@@ -107,7 +121,7 @@ export class GatewayWsTransport {
 	}
 
 	connect(): void {
-		if (typeof window === 'undefined' || document.hidden) return;
+		if (typeof window === 'undefined' || document.hidden || this.unauthorizedHalted) return;
 		if (typeof window.WebSocket !== 'function') {
 			this.cb.onUnsupported();
 			return;
@@ -149,12 +163,18 @@ export class GatewayWsTransport {
 			}
 			const msgType = parsed.type;
 			if (msgType === 'snapshot') {
+				this.unauthorizedHalted = false;
 				this.retryMs = 1000;
 				this.cb.onSnapshot(parsed as unknown as WsSnapshotMessage);
 			} else if (msgType === 'live') {
 				this.cb.onLive(parsed as unknown as WsLiveMessage);
 			} else if (msgType === 'error') {
 				if (parsed.error === 'unauthorized') {
+					this.unauthorizedHalted = true;
+					if (this.retryTimer !== null) {
+						clearTimeout(this.retryTimer);
+						this.retryTimer = null;
+					}
 					this.cb.onUnauthorized();
 				}
 				try {
@@ -169,7 +189,9 @@ export class GatewayWsTransport {
 			if (this.ws !== sock) return;
 			this.ws = null;
 			this.cb.onDisconnected();
-			this.scheduleReconnect();
+			if (!this.unauthorizedHalted) {
+				this.scheduleReconnect();
+			}
 		};
 
 		sock.onerror = () => {
@@ -198,7 +220,7 @@ export class GatewayWsTransport {
 	}
 
 	private scheduleReconnect(): void {
-		if (this.retryTimer !== null) return;
+		if (this.retryTimer !== null || this.unauthorizedHalted) return;
 		if (typeof document !== 'undefined' && document.hidden) return;
 		const wait = this.retryMs;
 		this.retryMs = Math.min(this.retryMs * 2, 30_000);

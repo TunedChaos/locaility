@@ -315,3 +315,26 @@ export function locksForConfigPath(
 	if (scopes.length === 0 || activeLocks.length === 0) return [];
 	return activeLocks.filter((lock) => scopes.some((s) => scopeMatchesLock(s, lock)));
 }
+
+export function stagedCancelPath(id: string): string {
+	return `/admin/control/staged/${encodeURIComponent(id)}/cancel`;
+}
+
+export function resolveEffectiveLocks(
+	controlLoaded: boolean,
+	liveLocks: readonly ExecutionLock[],
+	serverLocks?: readonly ExecutionLock[] | null
+): readonly ExecutionLock[] {
+	return controlLoaded ? liveLocks : (serverLocks ?? []);
+}
+
+export function effectiveQueuedCount(
+	healthQueued?: number | null,
+	upcomingLength?: number | null
+): number {
+	return Math.max(healthQueued ?? 0, upcomingLength ?? 0);
+}
+
+export function shouldSkipBackgroundAuxFetch(force: boolean, authRequired: boolean): boolean {
+	return !force && authRequired;
+}

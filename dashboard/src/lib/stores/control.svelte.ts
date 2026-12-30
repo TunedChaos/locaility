@@ -1,12 +1,17 @@
 // dashboard/src/lib/stores/control.svelte.ts
-import { apiDelete, apiGet, apiPost, type ApiResult } from '../api/client';
+import { apiGet, apiPost, type ApiResult } from '../api/client';
 import type {
 	ConfigUpdateResponse,
 	ControlStatePayload,
 	ExecutionLock,
 	MutabilityTier
 } from '../types/control';
-import { classifyConfigPath, locksForConfigPath } from '../utils/format';
+import {
+	classifyConfigPath,
+	locksForConfigPath,
+	resolveEffectiveLocks,
+	stagedCancelPath
+} from '../utils/format';
 import { gatewayStore } from './gateway.svelte';
 
 export interface ControlMessage {
@@ -98,10 +103,11 @@ class ControlStore {
 	}
 
 	locksForPath(path: string): ExecutionLock[] {
-		const liveLocks =
-			gatewayStore.control.locks.length > 0
-				? gatewayStore.control.locks
-				: (this.serverState?.locks ?? []);
+		const liveLocks = resolveEffectiveLocks(
+			gatewayStore.controlLoaded,
+			gatewayStore.control.locks,
+			this.serverState?.locks
+		);
 		return locksForConfigPath(path, liveLocks);
 	}
 
@@ -117,6 +123,7 @@ class ControlStore {
 				recent: res.data.recent ?? [],
 				restart_required: Boolean(res.data.restart_required)
 			};
+			gatewayStore.controlLoaded = true;
 		} else {
 			this.lastMessage = { kind: 'error', text: res.message };
 		}
@@ -247,9 +254,7 @@ class ControlStore {
 
 	async cancelStaged(id: string): Promise<ApiResult<{ cancelled: boolean; id: string }>> {
 		this.submitting = true;
-		const res = await apiDelete<{ cancelled: boolean; id: string }>(
-			`/admin/control/staged/${encodeURIComponent(id)}`
-		);
+		const res = await apiPost<{ cancelled: boolean; id: string }>(stagedCancelPath(id), {});
 		this.submitting = false;
 		if (res.ok) {
 			this.lastMessage = { kind: 'info', text: `Cancelled staged item ${id}.` };

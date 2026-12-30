@@ -13,8 +13,13 @@ import {
 	nodeSort,
 	guardVisibleRanges,
 	classifyConfigPath,
-	locksForConfigPath
+	locksForConfigPath,
+	stagedCancelPath,
+	resolveEffectiveLocks,
+	effectiveQueuedCount,
+	shouldSkipBackgroundAuxFetch
 } from '../src/lib/utils/format.ts';
+import { GatewayWsTransport } from '../src/lib/stores/gateway_ws.ts';
 
 test('fmtNum formats nulls, small values, thousands, millions, and negatives', () => {
 	assert.equal(fmtNum(null), '-');
@@ -147,3 +152,114 @@ test('classifyConfigPath and locksForConfigPath match gateway control locks sema
 	assert.equal(localHostLocks.length, 1);
 	assert.equal(localHostLocks[0].scope, 'local_host');
 });
+
+test('stagedCancelPath builds POST /admin/control/staged/{id}/cancel path with URI encoding', () => {
+	assert.equal(stagedCancelPath('stg-42'), '/admin/control/staged/stg-42/cancel');
+	assert.equal(stagedCancelPath('id/with space'), '/admin/control/staged/id%2Fwith%20space/cancel');
+});
+
+test('resolveEffectiveLocks clears stale server locks when live controlLoaded slice empties to []', () => {
+	const staleServerLocks = [
+		{
+			scope: 'global',
+			target: null,
+			reason: 'Gateway has active requests, queued prompts, or task holds',
+			running: 1,
+			queued: 0,
+			holds: 0
+		}
+	];
+	assert.deepEqual(resolveEffectiveLocks(false, [], staleServerLocks), staleServerLocks);
+	assert.deepEqual(resolveEffectiveLocks(true, [], staleServerLocks), []);
+	assert.deepEqual(resolveEffectiveLocks(true, staleServerLocks, []), staleServerLocks);
+});
+
+test('effectiveQueuedCount avoids double counting and preserves count when live upcoming is restricted', () => {
+	assert.equal(effectiveQueuedCount(1, 1), 1);
+	assert.equal(effectiveQueuedCount(3, 0), 3);
+	assert.equal(effectiveQueuedCount(0, 2), 2);
+	assert.equal(effectiveQueuedCount(null, undefined), 0);
+});
+
+test('shouldSkipBackgroundAuxFetch and GatewayWsTransport halt churn while authRequired / unauthorized', async () => {
+	assert.equal(shouldSkipBackgroundAuxFetch(false, true), true);
+	assert.equal(shouldSkipBackgroundAuxFetch(true, true), false);
+	assert.equal(shouldSkipBackgroundAuxFetch(false, false), false);
+
+	const prevWindow = globalThis.window;
+	const prevDocument = globalThis.document;
+	const sockets = [];
+
+	class FakeWebSocket {
+		static CONNECTING = 0;
+		static OPEN = 1;
+		static CLOSING = 2;
+		static CLOSED = 3;
+
+		constructor(url) {
+			this.url = url;
+			this.readyState = FakeWebSocket.OPEN;
+			this.sent = [];
+			this.onopen = null;
+			this.onmessage = null;
+			this.onclose = null;
+			this.onerror = null;
+			sockets.push(this);
+		}
+
+		send(payload) {
+			this.sent.push(payload);
+		}
+
+		close() {
+			if (this.readyState === FakeWebSocket.CLOSED) return;
+			this.readyState = FakeWebSocket.CLOSED;
+			if (this.onclose) this.onclose();
+		}
+	}
+
+	globalThis.document = { hidden: false };
+	globalThis.window = {
+		location: { protocol: 'http:', host: '127.0.0.1:18765' },
+		WebSocket: FakeWebSocket
+	};
+
+	try {
+		let unauthorizedCalls = 0;
+		let disconnectedCalls = 0;
+		const transport = new GatewayWsTransport({
+			onSnapshot: () => {},
+			onLive: () => {},
+			onUnauthorized: () => {
+				unauthorizedCalls += 1;
+			},
+			onDisconnected: () => {
+				disconnectedCalls += 1;
+			},
+			onUnsupported: () => {}
+		});
+
+		transport.connect();
+		assert.equal(sockets.length, 1);
+
+		sockets[0].onmessage({ data: JSON.stringify({ type: 'error', error: 'unauthorized' }) });
+		assert.equal(unauthorizedCalls, 1);
+		assert.equal(disconnectedCalls, 1);
+		assert.equal(transport.isUnauthorizedHalted(), true);
+
+		// Calling connect() while halted must not open another WebSocket.
+		transport.connect();
+		assert.equal(sockets.length, 1);
+
+		// Clearing the halt (when updateAdminToken runs) allows reconnecting cleanly.
+		transport.clearUnauthorizedHalt();
+		assert.equal(transport.isUnauthorizedHalted(), false);
+		transport.connect();
+		assert.equal(sockets.length, 2);
+		transport.close();
+	} finally {
+		globalThis.window = prevWindow;
+		globalThis.document = prevDocument;
+	}
+});
+

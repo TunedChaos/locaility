@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import { effectiveQueuedCount } from '$lib/utils/format';
 
 	interface NavItem {
 		key: string;
@@ -16,8 +17,10 @@
 
 	const items = $derived.by((): NavItem[] => {
 		const liveActive = gatewayStore.activeLiveCount;
-		const queuedCount =
-			(gatewayStore.health?.queued ?? 0) + (gatewayStore.live?.upcoming?.length ?? 0);
+		const queuedCount = effectiveQueuedCount(
+			gatewayStore.health?.queued,
+			gatewayStore.live?.upcoming?.length
+		);
 		const liveBadge = liveActive > 0 ? liveActive : queuedCount > 0 ? `${queuedCount}q` : null;
 
 		const downNodes = gatewayStore.downNodesCount;

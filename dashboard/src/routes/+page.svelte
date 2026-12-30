@@ -7,13 +7,13 @@
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
-	import { cleanVersion, fmtFixed, fmtNum, fmtUsd } from '$lib/utils/format';
+	import { cleanVersion, effectiveQueuedCount, fmtFixed, fmtNum, fmtUsd } from '$lib/utils/format';
 
 	const health = $derived(gatewayStore.health);
 	const usage = $derived(gatewayStore.usage);
 	const liveSlots = $derived(gatewayStore.live?.slots ?? []);
 	const upcomingCount = $derived(
-		gatewayStore.live?.upcoming?.length ?? health?.queued ?? 0
+		effectiveQueuedCount(health?.queued, gatewayStore.live?.upcoming?.length)
 	);
 
 	const nodesDegraded = $derived(gatewayStore.downNodesCount > 0);
