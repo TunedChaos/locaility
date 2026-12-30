@@ -9,6 +9,9 @@ import {
 	updateDraftSetup,
 	updateDraftPref,
 	effectivePrefString,
+	prefChoiceLabel,
+	prefChoiceSummary,
+	prefStatusExplanation,
 	resolveConflictStageTarget,
 	buildConfigDelta,
 	computeDirtySummary,
@@ -446,4 +449,31 @@ test('resolveConflictStageTarget prioritizes conflicted backup restore even when
 		latestRecentOutcomeId([{ id: 'stg-1' }, { id: 'stg-2' }]),
 		'stg-2'
 	);
+});
+
+test('prefChoiceLabel, prefChoiceSummary, and prefStatusExplanation format layman labels with safe fallback', () => {
+	const agentPref = {
+		id: 'scope_agents',
+		path: 'preferences.scope_agents',
+		label: 'Individual AI agents and bots',
+		description: 'Persistent or orchestrated agents',
+		kind: 'enum',
+		choices: ['all', 'this-agent', 'ask-new'],
+		choice_options: [
+			{ value: 'all', label: 'All agents', summary: 'Every AI agent uses LocAIlity' },
+			{ value: 'this-agent', label: 'This agent only', summary: 'Only this agent uses LocAIlity' },
+			{ value: 'ask-new', label: 'Ask each time', summary: 'Ask on each new agent run' }
+		],
+		default: 'ask-new',
+		value: 'ask-new',
+		status: 'answered'
+	};
+	assert.equal(prefChoiceLabel(agentPref, 'this-agent'), 'This agent only');
+	assert.equal(prefChoiceSummary(agentPref, 'ask-new'), 'Ask on each new agent run');
+	// Fallback when choice_options is omitted
+	assert.equal(prefChoiceLabel(SAMPLE_SERVER_STATE.preferences[0], 'never'), 'never');
+	assert.equal(prefChoiceSummary(SAMPLE_SERVER_STATE.preferences[0], 'never'), '');
+	assert.match(prefStatusExplanation('answered'), /chose this setting/i);
+	assert.match(prefStatusExplanation('defaulted'), /safe default/i);
+	assert.match(prefStatusExplanation('pending'), /not chosen/i);
 });

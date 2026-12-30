@@ -51,6 +51,27 @@ All 23 platforms (dry-run, backup-first, double-install idempotency, user-conten
 preservation, and uninstall) are verified automatically on every CI run; see
 [`docs/platform-install-matrix.md`](https://github.com/TunedChaos/locaility/blob/main/docs/platform-install-matrix.md).
 
+## Persistent individual agents, multi-bot gateways, and hybrid orchestrators
+
+Not every AI system maps 1:1 to a local repository folder. `locaility configure`
+models two complementary install scopes (rendered into `## Saved preferences`
+and editable in `/dashboard/control` with plain-English explanations):
+
+- **`scope_agents` (`all` | `this-agent` | `ask-new`; legacy alias `scope_grokbot` / `this-bot`)**:
+  governs platforms that spin up named, persistent, scheduled, or orchestrated
+  individual agents or bots with per-agent identity, memory, or workspaces
+  alongside an account-level or gateway-level shared layer (such as Grok Bot,
+  OpenClaw, Letta, Hermes Agent, Docker Agent `cagent`, Lindy, Dust, AnythingLLM,
+  LibreChat, and Open WebUI).
+- **`scope_projects` (`global` | `project` | `ask-new`)**: governs workspace
+  coding tools working inside project folders and repositories on disk.
+- **Hybrid orchestrators (`--platform antigravity`, `factory`, `goose`, `deepagents`, `hybrid`)**:
+  systems such as Google Antigravity (with Gemini 4 Orchestrator and scheduled
+  automations) and Factory Droids expose both scopes, applying `scope_projects`
+  inside repository folders and `scope_agents` when launching standalone,
+  scheduled, or orchestrated individual agents, while short-lived helper
+  subagents spawned mid-task inherit the active session's scope.
+
 ## Rendered variants per iteration level
 
 The rules file holds one shared body plus three variants marked with HTML
