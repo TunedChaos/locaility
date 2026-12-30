@@ -41,7 +41,7 @@ Runs against the live gateway, reusing `gateway/src/bench/stream.rs` and the eff
 - decode-only `tg_tok_s` (`(tokens - 1) / ((elapsed - ttft) / 1000)`) or backend `timings.predicted_per_second` when present
 - optional backend `timings` block stored as a cross-check in `details_json`
 - slot locality attribution from `X-LOCAILITY-Slot` so models served on remote worker slots are labeled `remote` instead of inheriting local GPU metadata
-- automatic `1 Hz` power windows (`GET /admin/energy/sample?node=local|<worker>` in `served` mode, direct local sensors + UPS in `raw` mode) with a short pre-run idle tare (`active_wall_w = max(0, wall_w - idle_wall_w)`), recording `idle_wall_w`, `median_wall_w`, `active_wall_w`, `peak_wall_w`, `wall_wh`, `active_wall_wh`, and `joules_per_token` under `details.energy` when UPS wall-power telemetry is active
+- automatic `1 Hz` power windows (`GET /admin/energy/sample?node=local|<worker>` in `served` mode, direct local sensors + UPS in `raw` mode) with a short pre-run idle tare (`active_wall_w = max(0, wall_w - idle_wall_w)`), recording `idle_wall_w`, `median_wall_w`, `active_wall_w`, `peak_wall_w`, `wall_wh`, `active_wall_wh`, `joules_per_token`, `cost_per_kwh`, `cost_per_kwh_source`, and `electricity_cost_usd` (defaulting to the `$0.16/kWh` USD reference rate when `energy.cost_per_kwh` is unset) under `details.energy` when UPS wall-power telemetry is active
 - embedding-only models are skipped cleanly
 
 ## CLI commands
@@ -79,7 +79,7 @@ Optional keys live under `bench.speed` in `config.json`.
 - Before unloading local slots or starting probes, `bench speed` acquires an exclusive local task hold via `POST /admin/tasks/{id}/hold` (released on exit via `POST /admin/tasks/{id}/release`, with owner PID crash expiry) so incoming inference requests queue safely instead of competing for GPU VRAM during `llama-bench` or swapping models mid-repetition.
 - Slot snapshots, unloads, and restores apply only to local slots (`node == "local"`) by explicit slot name. `{"all": true}` is never used, so remote workers are never disturbed. When the local host started idle, benchmark-loaded local slots are cooperatively unloaded at the end of the run.
 - Served benchmark requests send `X-LOCAILITY-Agent: locaility-bench` (excluded from usage, ROI, history, strategy, and `effort_events` aggregates), record `server_pp_ttft_ms`, `server_tg_ttft_ms`, `queue_wait_ms`, and `contended` in `details`, and fall back to `timings.prompt_ms` or `elapsed_ms` when no content delta precedes stream end.
-- `bench speed export` fails closed if any scrub rule still matches (`scripts/scrub-check.sh` patterns, local hostname, and optional `scripts/scrub-extra.txt`).
+- `bench speed export` normalizes `details.energy` electricity pricing to the shared `$0.16/kWh` USD reference baseline (`cost_per_kwh: 0.16`, `cost_per_kwh_source: "default_reference_usd"`) so personal utility tariffs never leak, and fails closed if any scrub rule still matches (`scripts/scrub-check.sh` patterns, local hostname, and optional `scripts/scrub-extra.txt`).
 
 ## Profile support
 

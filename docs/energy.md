@@ -62,7 +62,7 @@ scheduling is unchanged.
 | `energy.enabled` | true | Run the energy sampler |
 | `energy.interval_s` | 10 | Seconds between samples |
 | `energy.retention_days` | 31 | Days of samples to keep |
-| `energy.cost_per_kwh` | unset | Price used for cost estimates |
+| `energy.cost_per_kwh` | unset (`0.16` setup & bench ref) | Price used for dashboard ROI cost estimates (`locaility setup` and benchmark harnesses default to `$0.16/kWh` USD reference) |
 | `energy.currency` | USD | Currency label |
 | `energy.generation` | unset | File or URL with a local generation reading |
 | `energy.surplus_threshold_w` | 0 | Net watts at or below this count as surplus |
@@ -126,7 +126,9 @@ End users can configure their electricity tariff (`cost_per_kwh`, 3-letter ISO `
 2. **CLI**: `locaility energy set --cost-per-kwh 0.16 --currency USD --tare-w 45` (writes `<state-dir>/config.json`).
 3. **Dashboard Energy card**: inline **Utility rate** inputs (`$/kWh`, currency code, `UPS tare W`, and **Save** calling `POST /admin/energy`).
 
-When `energy.cost_per_kwh` and measured kWh exist over the active usage window, `/admin/usage` and the `/dashboard` Savings card include `est_electricity_cost_usd` (preferring tared host wall kWh when `tare_w` is set, else `wall_kwh`, else `total_kwh`) and `est_net_after_power_usd = est_net_saved_usd - est_electricity_cost_usd`. Personal utility tariffs and UPS serial numbers are never included in `locaility bench submit` community benchmark runs.
+When `energy.cost_per_kwh` and measured kWh exist over the active usage window, `/admin/usage` and the `/dashboard` Savings card include `est_electricity_cost_usd` (preferring tared host wall kWh when `tare_w` is set, else `wall_kwh`, else `total_kwh`) and `est_net_after_power_usd = est_net_saved_usd - est_electricity_cost_usd`.
+
+In benchmarks (`locaility bench`, `locaility bench speed`, `scripts/bench-cloud.mjs`, and `scripts/bench-charts.mjs`), measured wall energy (`active_wall_wh`, falling back to `wall_wh`) is priced automatically using `--cost-per-kwh <usd>` when passed, else `energy.cost_per_kwh` from `config.json`, else the **`$0.16/kWh` USD reference baseline** (`cost_per_kwh_source: "default_reference_usd"`). Personal utility tariffs and UPS serial numbers are never included in `locaility bench submit` raw community run files (`locaility bench speed export` and `TunedChaos/locaility-benchmarks` `leaderboard-v1.json` always normalize electricity cost to the `$0.16/kWh` USD reference rate).
 
 ### Distributed multi-node worker UPS parity (`locaility-node`)
 

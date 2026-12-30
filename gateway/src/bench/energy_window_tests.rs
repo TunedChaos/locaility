@@ -167,6 +167,7 @@ fn submit_scrub_preserves_physical_wall_power_and_strips_personal_tariffs() {
                 "active_wall_wh": 0.7,
                 "joules_per_token": 2.1,
                 "cost_per_kwh": 0.16,
+                "cost_per_kwh_source": "default_reference_usd",
                 "electricity_cost_usd": 0.000174
             },
             "tasks": [{
@@ -210,6 +211,7 @@ fn submit_scrub_preserves_physical_wall_power_and_strips_personal_tariffs() {
     assert_eq!(doc["summary"]["active_wall_wh"], 0.7);
     assert_eq!(doc["summary"]["joules_per_token"], 2.1);
     assert!(doc["summary"].get("cost_per_kwh").is_none());
+    assert!(doc["summary"].get("cost_per_kwh_source").is_none());
     assert!(doc["summary"].get("electricity_cost_usd").is_none());
     assert!(doc.get("cost_per_kwh").is_none());
     assert!(doc.get("currency").is_none());
@@ -331,4 +333,135 @@ fn power_window_filters_nan_samples_clamps_stalled_gaps_and_guards_empty_node_pi
         crate::bench::energy_window::encode_query_component("worker 1&evil=2"),
         "worker%201%26evil%3D2"
     );
+}
+
+#[test]
+fn default_reference_kwh_rate_applies_when_unconfigured_and_normalizes_exports() {
+    use crate::bench::energy_window::{effective_bench_cost_per_kwh, DEFAULT_BENCH_COST_PER_KWH};
+    use crate::bench::speed_store::SpeedBenchRow;
+
+    assert!((DEFAULT_BENCH_COST_PER_KWH - 0.16).abs() < 1e-9);
+    assert_eq!(
+        effective_bench_cost_per_kwh(None),
+        (0.16, "default_reference_usd")
+    );
+    assert_eq!(
+        effective_bench_cost_per_kwh(Some(f64::NAN)),
+        (0.16, "default_reference_usd")
+    );
+    assert_eq!(
+        effective_bench_cost_per_kwh(Some(-0.25)),
+        (0.16, "default_reference_usd")
+    );
+    assert_eq!(
+        effective_bench_cost_per_kwh(Some(f64::INFINITY)),
+        (0.16, "default_reference_usd")
+    );
+    assert_eq!(effective_bench_cost_per_kwh(Some(0.0)), (0.0, "configured"));
+    assert_eq!(
+        effective_bench_cost_per_kwh(Some(0.24)),
+        (0.24, "configured")
+    );
+
+    let tare = IdleTare {
+        wall_w: Some(160.0),
+        gpu_w: Some(20.0),
+        cpu_w: Some(15.0),
+    };
+    let samples = vec![
+        (
+            1_000,
+            PowerPoint {
+                wall_w: Some(460.0),
+                gpu_w: Some(260.0),
+                cpu_w: Some(55.0),
+            },
+        ),
+        (
+            4_000,
+            PowerPoint {
+                wall_w: Some(460.0),
+                gpu_w: Some(260.0),
+                cpu_w: Some(55.0),
+            },
+        ),
+    ];
+    // 3s at 300W active delta = 900 J = 0.25 Wh; at default $0.16/kWh -> $0.000040.
+    let summary =
+        integrate_power_window("local", &tare, &samples, 180, None).expect("default rate");
+    assert_eq!(summary.cost_per_kwh, Some(0.16));
+    assert_eq!(
+        summary.cost_per_kwh_source.as_deref(),
+        Some("default_reference_usd")
+    );
+    assert!((summary.electricity_cost_usd.unwrap() - 0.00004).abs() < 1e-7);
+
+    let free_summary =
+        integrate_power_window("local", &tare, &samples, 180, Some(0.0)).expect("zero rate");
+    assert_eq!(free_summary.cost_per_kwh, Some(0.0));
+    assert_eq!(free_summary.electricity_cost_usd, Some(0.0));
+
+    let row = SpeedBenchRow {
+        id: None,
+        measured_at: "2026-12-30T18:00:00Z".to_string(),
+        mode: "served".to_string(),
+        model: "qwen4".to_string(),
+        hf_repo: None,
+        quant: Some("Q4_K_M".to_string()),
+        file_bytes: None,
+        arch: Some("moe".to_string()),
+        active_params_b: None,
+        ctx: Some(32768),
+        backend: Some("vulkan".to_string()),
+        device: None,
+        backend_build: Some("b5100".to_string()),
+        profile: Some("llamacpp-single".to_string()),
+        gpu_class: None,
+        gpu_memory_gib: None,
+        pp_tok_s: Some(1800.0),
+        tg_tok_s: Some(164.0),
+        tg_stddev: Some(1.0),
+        ttft_ms: Some(135.0),
+        repeats: 5,
+        details: json!({
+            "energy": serde_json::to_value(&summary).unwrap()
+        }),
+    };
+    let table = crate::bench::speed::render_table(std::slice::from_ref(&row), &[]);
+    assert!(
+        table.contains("$0.000040 @ $0.16/kWh ref"),
+        "expected default reference rate in speed table:\n{table}"
+    );
+
+    // Export normalizes personal tariffs (e.g. 0.3412) to the 0.16 USD/kWh reference baseline.
+    let mut personal_row = row;
+    personal_row.details = json!({
+        "energy": {
+            "node": "local",
+            "median_wall_w": 460.0,
+            "active_wall_w": 300.0,
+            "wall_wh": 0.75,
+            "active_wall_wh": 0.50,
+            "joules_per_token": 5.0,
+            "cost_per_kwh": 0.3412,
+            "cost_per_kwh_source": "configured",
+            "electricity_cost_usd": 0.000171
+        }
+    });
+    let exported = crate::bench::speed_export::export_rows_to_string(
+        &[personal_row],
+        "json",
+        Some("my-host"),
+        &[],
+    )
+    .expect("scrubbed export");
+    assert!(
+        !exported.contains("0.3412"),
+        "personal tariff leaked into speed export:\n{exported}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    let en = &parsed["results"][0]["details"]["energy"];
+    assert_eq!(en["cost_per_kwh"], json!(0.16));
+    assert_eq!(en["cost_per_kwh_source"], json!("default_reference_usd"));
+    assert_eq!(en["electricity_cost_usd"], json!(0.00008));
 }

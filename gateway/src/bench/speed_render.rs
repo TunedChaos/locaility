@@ -65,8 +65,9 @@ pub fn render_table(rows: &[SpeedBenchRow], skipped: &[Value]) -> String {
                     .and_then(Value::as_f64)
                     .map(|v| format!(", {v:.2} J/tok"))
                     .unwrap_or_default();
+                let elec = crate::bench::energy_window::format_electricity_cost_note(en);
                 out.push_str(&format!(
-                    "        wall power: {med_w:.1} W (active +{act_w:.1} W, {wh:.4} Wh{jpt})\n"
+                    "        wall power: {med_w:.1} W (active +{act_w:.1} W, {wh:.4} Wh{jpt}{elec})\n"
                 ));
             }
         }

@@ -13,6 +13,42 @@ use serde_json::Value;
 use crate::config::Config;
 use crate::energy::{live_sample::sample_local_live, EnergyConfig};
 
+/// Standard USD electricity rate (`$0.16/kWh`) used across LocAIlity benchmarks
+/// and progressive setup when no explicit user tariff override is configured.
+pub const DEFAULT_BENCH_COST_PER_KWH: f64 = 0.16;
+
+/// Resolve the effective `$/kWh` benchmark rate and provenance tag
+/// (`"configured"` for an explicit finite `>= 0.0` rate, else `"default_reference_usd"`).
+pub fn effective_bench_cost_per_kwh(configured: Option<f64>) -> (f64, &'static str) {
+    match configured {
+        Some(v) if v.is_finite() && v >= 0.0 => (v, "configured"),
+        _ => (DEFAULT_BENCH_COST_PER_KWH, "default_reference_usd"),
+    }
+}
+
+/// Format an inline benchmark electricity cost suffix (for example
+/// `", $0.000040 @ $0.16/kWh ref"`) when `electricity_cost_usd` is present.
+pub fn format_electricity_cost_note(en: &serde_json::Map<String, Value>) -> String {
+    let Some(cost) = en.get("electricity_cost_usd").and_then(Value::as_f64) else {
+        return String::new();
+    };
+    let rate = en
+        .get("cost_per_kwh")
+        .and_then(Value::as_f64)
+        .unwrap_or(DEFAULT_BENCH_COST_PER_KWH);
+    let is_ref = en
+        .get("cost_per_kwh_source")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s == "default_reference_usd");
+    let rate_str = if (rate * 100.0 - (rate * 100.0).round()).abs() < 1e-6 {
+        format!("{rate:.2}")
+    } else {
+        format!("{rate}")
+    };
+    let suffix = if is_ref { " ref" } else { "" };
+    format!(", ${cost:.6} @ ${rate_str}/kWh{suffix}")
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PowerPoint {
     pub wall_w: Option<f64>,
@@ -88,6 +124,10 @@ pub struct BenchEnergySummary {
     pub mean_gpu_w: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mean_cpu_w: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_per_kwh: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_per_kwh_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub electricity_cost_usd: Option<f64>,
 }
@@ -225,10 +265,9 @@ pub fn integrate_power_window(
     } else {
         None
     };
-    let electricity_cost_usd = cost_per_kwh
-        .filter(|r| r.is_finite() && *r > 0.0)
-        .zip(active_wall_wh.or(wall_wh))
-        .map(|(rate, wh)| round6((wh / 1000.0) * rate));
+    let (rate, rate_source) = effective_bench_cost_per_kwh(cost_per_kwh);
+    let ref_wh = active_wall_wh.or(wall_wh);
+    let electricity_cost_usd = ref_wh.map(|wh| round6((wh / 1000.0) * rate));
 
     Some(BenchEnergySummary {
         node: node.to_string(),
@@ -246,6 +285,8 @@ pub fn integrate_power_window(
         joules_per_token,
         mean_gpu_w: mean_opt(&gpu_vals).map(round2),
         mean_cpu_w: mean_opt(&cpu_vals).map(round2),
+        cost_per_kwh: ref_wh.map(|_| rate),
+        cost_per_kwh_source: ref_wh.map(|_| rate_source.to_string()),
         electricity_cost_usd,
     })
 }

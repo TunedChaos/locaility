@@ -11,6 +11,18 @@ const round2 = (n) => Math.round(n * 100) / 100;
 const round4 = (n) => Math.round(n * 10000) / 10000;
 const round6 = (n) => Math.round(n * 1000000) / 1000000;
 
+export const DEFAULT_BENCH_COST_PER_KWH = 0.16;
+
+export function resolveBenchCostPerKwh(cliCostPerKwh, gatewayCostPerKwh) {
+  if (typeof cliCostPerKwh === 'number' && Number.isFinite(cliCostPerKwh) && cliCostPerKwh >= 0) {
+    return { rate: cliCostPerKwh, source: 'cli_override' };
+  }
+  if (typeof gatewayCostPerKwh === 'number' && Number.isFinite(gatewayCostPerKwh) && gatewayCostPerKwh >= 0) {
+    return { rate: gatewayCostPerKwh, source: 'gateway_config' };
+  }
+  return { rate: DEFAULT_BENCH_COST_PER_KWH, source: 'default_reference_usd' };
+}
+
 function medianFinite(vals) {
   const clean = vals.filter((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
   if (clean.length === 0) return null;
@@ -159,9 +171,9 @@ export function integrateEnergySamples(tare, rawSamples, tokensOut, costPerKwh) 
   const activeWallWh = anyInterval ? Math.min(wallWh, round6(activeWallJ / 3600)) : 0;
   const refJoules = idleW !== null ? activeWallJ : wallJ;
   const jPerTok = anyInterval && tokensOut > 0 ? round4(Math.max(0, refJoules / tokensOut)) : null;
-  const rate = typeof costPerKwh === 'number' && Number.isFinite(costPerKwh) && costPerKwh > 0 ? costPerKwh : null;
+  const { rate } = resolveBenchCostPerKwh(costPerKwh, null);
   const refWh = idleW !== null ? activeWallWh : wallWh;
-  const elecUsd = rate !== null && anyInterval ? round6((refWh / 1000) * rate) : null;
+  const elecUsd = anyInterval ? round6((refWh / 1000) * rate) : null;
 
   return {
     mean_wall_w: round2(meanW),
@@ -203,7 +215,7 @@ export async function startTaskEnergyWindow(gatewayUrl, node, tare, costPerKwh, 
   };
 }
 
-export function summarizeRunEnergy(taskEnergies, tare, totalTokensOut, costPerKwh) {
+export function summarizeRunEnergy(taskEnergies, tare, totalTokensOut, costPerKwh, costPerKwhSource) {
   const valid = (taskEnergies || []).filter((e) => e && typeof e.mean_wall_w === 'number');
   if (valid.length === 0) return {};
   const idleW = typeof tare?.wall_w === 'number' && Number.isFinite(tare.wall_w) && tare.wall_w >= 0
@@ -218,9 +230,11 @@ export function summarizeRunEnergy(taskEnergies, tare, totalTokensOut, costPerKw
   const activeWallWh = Math.min(wallWh, round6(activeWallJ / 3600));
   const refJ = idleW !== null ? activeWallJ : wallJ;
   const jPerTok = totalTokensOut > 0 ? round4(Math.max(0, refJ / totalTokensOut)) : null;
-  const rate = typeof costPerKwh === 'number' && Number.isFinite(costPerKwh) && costPerKwh > 0 ? costPerKwh : null;
+  const resolved = resolveBenchCostPerKwh(costPerKwh, null);
+  const rate = resolved.rate;
+  const source = costPerKwhSource || resolved.source;
   const refWh = idleW !== null ? activeWallWh : wallWh;
-  const elecUsd = rate !== null ? round6((refWh / 1000) * rate) : null;
+  const elecUsd = round6((refWh / 1000) * rate);
 
   return {
     ...(idleW !== null ? { idle_wall_w: idleW } : {}),
@@ -230,7 +244,9 @@ export function summarizeRunEnergy(taskEnergies, tare, totalTokensOut, costPerKw
     wall_wh: wallWh,
     active_wall_wh: activeWallWh,
     ...(jPerTok !== null ? { joules_per_token: jPerTok } : {}),
-    ...(elecUsd !== null ? { electricity_cost_usd: elecUsd } : {}),
+    cost_per_kwh: rate,
+    cost_per_kwh_source: source,
+    electricity_cost_usd: elecUsd,
   };
 }
 
