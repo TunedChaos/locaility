@@ -130,7 +130,7 @@ macro_rules! require_admin {
 }
 
 /// Parse a JSON object body the same way the proxy does.
-pub(crate) fn read_json(body: &Bytes) -> Result<Value, GatewayError> {
+fn read_json(body: &Bytes) -> Result<Value, GatewayError> {
     if body.is_empty() {
         return Err(GatewayError::invalid_request("empty request body"));
     }

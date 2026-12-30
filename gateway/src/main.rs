@@ -102,6 +102,7 @@ mod resources;
 mod rules;
 mod rules_audit;
 mod runtime;
+mod safe_json;
 mod sanitize;
 mod sched_admin;
 mod sched_nodes;

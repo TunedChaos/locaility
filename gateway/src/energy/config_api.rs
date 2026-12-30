@@ -249,12 +249,9 @@ pub async fn handle_update_config(
     if !crate::admin::authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if body.len() > MAX_ENERGY_BODY_BYTES {
-        return GatewayError::invalid_request("request body exceeds 16 KiB limit").into_response();
-    }
-    let body_val = match crate::admin::read_json(&body) {
+    let body_val = match crate::safe_json::parse_bounded_json_object(&body, MAX_ENERGY_BODY_BYTES) {
         Ok(v) => v,
-        Err(err) => return err.into_response(),
+        Err(msg) => return GatewayError::invalid_request(msg).into_response(),
     };
     let patch = match parse_energy_patch_value(&body_val) {
         Ok(p) => p,
