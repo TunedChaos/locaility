@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{gateway_config_path, load_config};
@@ -32,8 +32,9 @@ Options:
   --json                 emit updated config JSON
   -h, --help             show this help";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+const MAX_ENERGY_BODY_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct EnergyConfigPatch {
     pub cost_per_kwh: Option<f64>,
     pub currency: Option<String>,
@@ -43,6 +44,83 @@ pub struct EnergyConfigPatch {
     pub ups_provider: Option<String>,
     pub ups_target: Option<String>,
     pub clear_cost: bool,
+}
+
+pub fn parse_energy_patch_value(val: &Value) -> Result<EnergyConfigPatch, String> {
+    let obj = val.as_object().ok_or("request body must be a JSON object")?;
+    let mut patch = EnergyConfigPatch::default();
+    for (key, v) in obj {
+        match key.as_str() {
+            "cost_per_kwh" => {
+                if !v.is_null() {
+                    patch.cost_per_kwh = Some(
+                        v.as_f64()
+                            .ok_or_else(|| format!("cost_per_kwh must be a number, got {v}"))?,
+                    );
+                }
+            }
+            "currency" => {
+                if !v.is_null() {
+                    patch.currency = Some(
+                        v.as_str()
+                            .ok_or_else(|| format!("currency must be a string, got {v}"))?
+                            .to_string(),
+                    );
+                }
+            }
+            "tare_w" => {
+                if !v.is_null() {
+                    patch.tare_w = Some(
+                        v.as_f64()
+                            .ok_or_else(|| format!("tare_w must be a number, got {v}"))?,
+                    );
+                }
+            }
+            "nominal_watts" => {
+                if !v.is_null() {
+                    patch.nominal_watts = Some(
+                        v.as_f64()
+                            .ok_or_else(|| format!("nominal_watts must be a number, got {v}"))?,
+                    );
+                }
+            }
+            "ups_enabled" => {
+                if !v.is_null() {
+                    patch.ups_enabled = Some(
+                        v.as_bool()
+                            .ok_or_else(|| format!("ups_enabled must be a boolean, got {v}"))?,
+                    );
+                }
+            }
+            "ups_provider" => {
+                if !v.is_null() {
+                    patch.ups_provider = Some(
+                        v.as_str()
+                            .ok_or_else(|| format!("ups_provider must be a string, got {v}"))?
+                            .to_string(),
+                    );
+                }
+            }
+            "ups_target" => {
+                if !v.is_null() {
+                    patch.ups_target = Some(
+                        v.as_str()
+                            .ok_or_else(|| format!("ups_target must be a string, got {v}"))?
+                            .to_string(),
+                    );
+                }
+            }
+            "clear_cost" => {
+                if !v.is_null() {
+                    patch.clear_cost = v
+                        .as_bool()
+                        .ok_or_else(|| format!("clear_cost must be a boolean, got {v}"))?;
+                }
+            }
+            other => return Err(format!("unknown key '{other}' in energy patch")),
+        }
+    }
+    Ok(patch)
 }
 
 pub fn validate_energy_patch(patch: &EnergyConfigPatch) -> Result<(), String> {
@@ -169,11 +247,21 @@ pub async fn handle_update_config(
     if !crate::admin::authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let patch: EnergyConfigPatch = match serde_json::from_slice(&body) {
-        Ok(p) => p,
+    if body.is_empty() {
+        return GatewayError::invalid_request("empty request body").into_response();
+    }
+    if body.len() > MAX_ENERGY_BODY_BYTES {
+        return GatewayError::invalid_request("request body exceeds 16 KiB limit").into_response();
+    }
+    let body_val: Value = match serde_json::from_slice::<Value>(&body) {
+        Ok(v) => v,
         Err(e) => {
             return GatewayError::invalid_request(format!("invalid JSON body: {e}")).into_response()
         }
+    };
+    let patch = match parse_energy_patch_value(&body_val) {
+        Ok(p) => p,
+        Err(e) => return GatewayError::invalid_request(e).into_response(),
     };
     if let Err(e) = validate_energy_patch(&patch) {
         return GatewayError::invalid_request(e).into_response();

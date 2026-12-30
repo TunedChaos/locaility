@@ -345,32 +345,21 @@ pub fn summarize_nodes_and_fleet(
         let raw_rows = node_samples_in_range(conn, node, start, now);
         let samples: Vec<EnergySample> = raw_rows.iter().map(node_row_to_sample).collect();
         let covered: f64 = raw_rows.iter().map(|r| r.interval_s.max(0.0)).sum();
-        let latest_mem = latest_remote_snapshot(node);
-        let latest_db = raw_rows.last();
+        let latest_db = raw_rows
+            .last()
+            .cloned()
+            .or_else(|| node_sample_before(conn, node, now));
 
-        let wall_w = latest_mem
+        let wall_w = latest_db.as_ref().and_then(|r| r.wall_w);
+        let total_w = latest_db.as_ref().and_then(|r| r.total_w);
+        let tare_w = latest_db
             .as_ref()
-            .and_then(|s| s.wall_w)
-            .or_else(|| latest_db.and_then(|r| r.wall_w));
-        let total_w = latest_mem
-            .as_ref()
-            .and_then(|s| s.total_w)
-            .or_else(|| latest_db.and_then(|r| r.total_w));
-        let tare_w = latest_mem
-            .as_ref()
-            .and_then(|s| s.tare_w)
-            .or_else(|| latest_db.and_then(|r| r.tare_w))
+            .and_then(|r| r.tare_w)
             .filter(|t| t.is_finite() && *t > 0.0)
             .unwrap_or(0.0);
         let host_wall_w = wall_w.map(|w| (w - tare_w).max(0.0));
-        let ups_state = latest_mem
-            .as_ref()
-            .and_then(|s| s.ups_state.clone())
-            .or_else(|| latest_db.and_then(|r| r.ups_state.clone()));
-        let battery_pct = latest_mem
-            .as_ref()
-            .and_then(|s| s.battery_pct)
-            .or_else(|| latest_db.and_then(|r| r.battery_pct));
+        let ups_state = latest_db.as_ref().and_then(|r| r.ups_state.clone());
+        let battery_pct = latest_db.as_ref().and_then(|r| r.battery_pct);
 
         let wall_seen = samples.iter().any(|s| s.wall_w.is_some())
             || base.as_ref().is_some_and(|b| b.wall_w.is_some());
