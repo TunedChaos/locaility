@@ -292,9 +292,9 @@ fn config_summary(cfg: &EnergyConfig) -> Value {
         "cpu_tdp_w": cfg.cpu_tdp_w,
         "prefer_surplus_windows": cfg.prefer_surplus_windows,
         "surplus_max_wait_s": cfg.surplus_max_wait_s,
-        "ups": if cfg.ups.enabled {
+        "ups": if cfg.ups.enabled || cfg.ups.tare_w.is_some() || cfg.ups.nominal_watts.is_some() {
             json!({
-                "enabled": true,
+                "enabled": cfg.ups.enabled,
                 "provider": cfg.ups.provider,
                 "target": cfg.ups.target,
                 "unload_on_battery": cfg.ups.unload_on_battery,

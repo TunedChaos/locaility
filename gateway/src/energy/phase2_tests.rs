@@ -111,6 +111,20 @@ fn energy_config_patch_validates_and_persists_kwh_rate() {
     assert_eq!(loaded.ups.nominal_watts, Some(810.0));
     assert!(loaded.ups.enabled);
 
+    // Even before ups.enabled is turned on, config_summary_json must surface saved tare_w
+    // so the /dashboard Energy card input round-trips user tare edits across reloads.
+    let disabled_tare = EnergyConfig {
+        ups: ups::UpsConfig {
+            enabled: false,
+            tare_w: Some(35.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let summary = report::config_summary_json(&disabled_tare);
+    assert_eq!(summary["ups"]["enabled"], false);
+    assert_eq!(summary["ups"]["tare_w"], 35.0);
+
     // Reject out-of-range values and non-ISO currency strings.
     assert!(
         config_api::validate_energy_patch(&config_api::EnergyConfigPatch {
