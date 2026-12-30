@@ -138,6 +138,7 @@ fn worker_signed_energy_endpoint_and_on_battery_load_block() {
 
         srv.abort();
         let _ = fs::remove_dir_all(&dir);
+        crate::energy::fleet::clear_fleet_snapshots();
     });
 }
 
@@ -204,13 +205,14 @@ fn worker_load_gate_boots_fail_closed_on_low_battery_and_clears_when_ups_disable
 
 #[test]
 fn fleet_summary_aggregates_local_and_worker_node_energy_samples() {
+    crate::energy::fleet::clear_fleet_snapshots();
     let dir = unique_temp_dir("fleet-energy-rollup");
     fs::create_dir_all(&dir).unwrap();
     let db = crate::usage::UsageDb::new(&dir).unwrap();
     let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
     let now = crate::energy::now_epoch();
 
-    // Seed local host energy (0.5 kWh wall) and worker-3900x energy (0.3 kWh wall).
+    // Seed local host energy (0.5 kWh wall) and worker-rollup-node energy (0.3 kWh wall).
     crate::energy::insert_sample(
         &conn,
         &crate::energy::EnergySample {
@@ -253,7 +255,7 @@ fn fleet_summary_aggregates_local_and_worker_node_energy_samples() {
     crate::energy::fleet::insert_node_sample(
         &conn,
         &crate::energy::fleet::NodeEnergyRow {
-            node: "worker-3900x".to_string(),
+            node: "worker-rollup-node".to_string(),
             ts: now - 3600,
             gpu_w: Some(110.0),
             cpu_w: Some(40.0),
@@ -273,7 +275,7 @@ fn fleet_summary_aggregates_local_and_worker_node_energy_samples() {
     crate::energy::fleet::insert_node_sample(
         &conn,
         &crate::energy::fleet::NodeEnergyRow {
-            node: "worker-3900x".to_string(),
+            node: "worker-rollup-node".to_string(),
             ts: now - 5,
             gpu_w: Some(110.0),
             cpu_w: Some(40.0),
@@ -305,7 +307,8 @@ fn fleet_summary_aggregates_local_and_worker_node_energy_samples() {
         .as_f64()
         .expect("fleet wall_cost");
     assert!((fleet_cost - 0.16).abs() < 1e-4, "got {fleet_cost}");
-    assert_eq!(payload["nodes"][0]["node"], "worker-3900x");
+    assert_eq!(payload["nodes"][0]["node"], "worker-rollup-node");
 
     let _ = fs::remove_dir_all(&dir);
+    crate::energy::fleet::clear_fleet_snapshots();
 }

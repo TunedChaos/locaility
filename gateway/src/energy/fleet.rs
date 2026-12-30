@@ -58,6 +58,12 @@ pub fn latest_remote_snapshot(node: &str) -> Option<NodeEnergySnapshot> {
     g.get(node).cloned()
 }
 
+#[cfg(test)]
+pub fn clear_fleet_snapshots() {
+    let mut g = FLEET_LATEST.lock().unwrap_or_else(|e| e.into_inner());
+    g.clear();
+}
+
 /// Probe a remote `locaility-node` worker's signed `GET /energy` endpoint.
 pub async fn probe_remote_node_energy(
     name: &str,

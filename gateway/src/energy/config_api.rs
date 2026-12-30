@@ -47,7 +47,9 @@ pub struct EnergyConfigPatch {
 }
 
 pub fn parse_energy_patch_value(val: &Value) -> Result<EnergyConfigPatch, String> {
-    let obj = val.as_object().ok_or("request body must be a JSON object")?;
+    let obj = val
+        .as_object()
+        .ok_or("request body must be a JSON object")?;
     let mut patch = EnergyConfigPatch::default();
     for (key, v) in obj {
         match key.as_str() {
