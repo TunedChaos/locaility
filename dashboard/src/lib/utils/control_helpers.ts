@@ -114,6 +114,30 @@ export function effectivePrefString(
 	return pref.default ?? '';
 }
 
+export function prefChoiceLabel(
+	pref: PreferenceItem | null | undefined,
+	choice: string
+): string {
+	const match = pref?.choice_options?.find((opt) => opt.value === choice);
+	return match?.label?.trim() ? match.label : choice;
+}
+
+export function prefChoiceSummary(
+	pref: PreferenceItem | null | undefined,
+	choice: string
+): string {
+	const match = pref?.choice_options?.find((opt) => opt.value === choice);
+	return match?.summary?.trim() ? match.summary : '';
+}
+
+export function prefStatusExplanation(status: string): string {
+	if (status === 'answered') return 'You chose this setting yourself.';
+	if (status === 'defaulted') {
+		return 'LocAIlity applied a safe default automatically; you can change or confirm it anytime.';
+	}
+	return 'You have not chosen this setting yet.';
+}
+
 export function updateDraftPref(
 	serverState: ControlStatePayload | null,
 	draft: DraftPrefs,

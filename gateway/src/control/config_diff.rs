@@ -85,6 +85,17 @@ pub(crate) fn build_preferences(state_dir: &FsPath, cfg: &Value) -> Vec<Value> {
         .iter()
         .chain(crate::setup::preferences::OPTIONAL_PREF_KEYS.iter())
         .map(|k| {
+            let choice_options: Vec<Value> = k
+                .choices
+                .iter()
+                .map(|c| {
+                    json!({
+                        "value": c,
+                        "label": crate::setup::preferences::choice_short_label(k.id, c),
+                        "summary": crate::setup::preferences::option_text(k, c),
+                    })
+                })
+                .collect();
             json!({
                 "id": k.id,
                 "path": format!("preferences.{}", k.id),
@@ -92,6 +103,7 @@ pub(crate) fn build_preferences(state_dir: &FsPath, cfg: &Value) -> Vec<Value> {
                 "description": k.description,
                 "kind": k.kind,
                 "choices": k.choices,
+                "choice_options": choice_options,
                 "default": k.default,
                 "value": crate::setup::preferences::effective_value(cfg, k),
                 "status": crate::setup::preferences::key_status(&answers, k.id),
@@ -380,6 +392,14 @@ pub(crate) fn apply_config_mutation_delta(
         let val_str =
             scalar_to_str(raw_val).map_err(|e| format!("preferences_set.{pref_id}: {e}"))?;
         let validated = crate::setup::preferences::validate(key, &val_str)?;
+        if key.id == "scope_agents" {
+            if let Some(prefs_obj) = next_cfg
+                .get_mut("preferences")
+                .and_then(Value::as_object_mut)
+            {
+                prefs_obj.remove(crate::setup::preferences::LEGACY_SCOPE_AGENTS_ID);
+            }
+        }
         apply_dotted_patch(&mut next_cfg, &format!("preferences.{}", key.id), validated)?;
         answered_prefs.push(key.id.to_string());
     }

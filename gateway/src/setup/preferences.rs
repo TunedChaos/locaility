@@ -11,16 +11,23 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
+pub use super::preferences_copy::{
+    choice_short_label, choice_summary, classify_platform_scope, PlatformScopeKind,
+    AGENT_SCOPE_OPTIONS, AGENT_SCOPE_QUESTION, GROKBOT_OPTIONS, GROKBOT_QUESTION, PROJECT_OPTIONS,
+    PROJECT_QUESTION,
+};
 use crate::kit;
 
 pub const STATE_FILE: &str = "setup-state.json";
 pub const PAYLOAD_SCHEMA: &str = "locaility.configure.v1";
 pub const INTRODUCED_IN: &str = "0.10.0";
+
+pub const LEGACY_SCOPE_AGENTS_ID: &str = "scope_grokbot";
+pub const LEGACY_THIS_AGENT_VAL: &str = "this-bot";
 
 pub struct PrefKey {
     pub id: &'static str,
@@ -34,37 +41,42 @@ pub struct PrefKey {
 
 pub const PREF_KEYS: &[PrefKey] = &[
     PrefKey {
-        id: "scope_grokbot",
-        label: "Grok Bot scope",
-        description: "Which Grok Bots use LocAIlity: all bots from now on, only this bot, \
-                      or ask each time a new bot is created.",
+        id: "scope_agents",
+        label: "Individual AI agents and bots",
+        description: "For AI systems that spin up separate named, persistent, scheduled, or \
+                      orchestrated agents or bots with their own identity or memory (such as \
+                      Grok Bot, OpenClaw, Letta, Hermes Agent, or Google Antigravity \
+                      Orchestrator): choose whether all of them use LocAIlity, only the current \
+                      one does, or each new one asks first.",
         kind: "enum",
-        choices: &["all", "this-bot", "ask-new"],
+        choices: &["all", "this-agent", "ask-new"],
         default: "ask-new",
     },
     PrefKey {
         id: "scope_projects",
-        label: "Project scope",
-        description: "Where this agent tool uses LocAIlity: every project or workspace, \
-                      only this project, or ask in each new project.",
+        label: "Project and folder workspaces",
+        description: "For coding tools working inside code folders and repositories on this \
+                      computer (such as Claude Code, Codex, Cursor, opencode, Grok Build, or \
+                      Antigravity in a repo): choose whether LocAIlity applies in every project, \
+                      only the current project, or asks when you open a new project.",
         kind: "enum",
         choices: &["global", "project", "ask-new"],
         default: "ask-new",
     },
     PrefKey {
         id: "cloud_fallback",
-        label: "Cloud fallback",
-        description: "What to do when local models cannot serve a job: ask each time, \
-                      fall back to cloud automatically, or never use cloud.",
+        label: "When local models need cloud help",
+        description: "What to do if a task is too large or difficult for your local models: ask \
+                      you first, fall back to a cloud AI automatically, or stay strictly local.",
         kind: "enum",
         choices: &["ask", "auto", "never"],
         default: "ask",
     },
     PrefKey {
         id: "model_downloads",
-        label: "Model downloads",
-        description: "Always ask before downloading a model, or allow downloads \
-                      automatically up to model_download_limit_gib.",
+        label: "Downloading new AI models",
+        description: "Always ask before downloading a model to disk, or allow automatic \
+                      downloads for models up to the size limit below.",
         kind: "enum",
         choices: &["ask", "auto"],
         default: "ask",
@@ -72,67 +84,73 @@ pub const PREF_KEYS: &[PrefKey] = &[
     PrefKey {
         id: "model_download_limit_gib",
         label: "Automatic download size limit (GiB)",
-        description: "Largest model that model_downloads=auto may download without asking. \
-                      0 means every download still asks.",
+        description: "Largest model size (in GiB) that can download automatically when \
+                      model_downloads is set to auto. Set to 0 so every download still asks.",
         kind: "number",
         choices: &[],
         default: "0",
     },
     PrefKey {
         id: "heavy_gpu",
-        label: "Heavy GPU work",
-        description: "Run heavy GPU work anytime, or only inside the quiet_hours window.",
+        label: "Heavy graphics card (GPU) jobs",
+        description: "Allow heavy background GPU work such as speed benchmarks anytime, or only \
+                      during your quiet-hours window when you are away.",
         kind: "enum",
         choices: &["anytime", "quiet-hours"],
         default: "quiet-hours",
     },
     PrefKey {
         id: "quiet_hours",
-        label: "Quiet-hours window",
-        description: "Local-time window HH:MM-HH:MM for heavy GPU work when heavy_gpu is \
-                      quiet-hours. A start later than the end means the window crosses midnight.",
+        label: "Quiet-hours time window",
+        description: "Local 24-hour time window (HH:MM-HH:MM, for example 02:00-08:00) when \
+                      heavy GPU jobs may run. A start time later than the end crosses midnight.",
         kind: "time_range",
         choices: &[],
         default: "02:00-08:00",
     },
     PrefKey {
         id: "networked_nodes",
-        label: "Networked nodes",
-        description: "Use other machines on your network for local models. Off unless you \
-                      turn it on.",
+        label: "Other computers on your network",
+        description: "Allow LocAIlity to run local models across other paired worker computers \
+                      on your LAN or Tailscale network. Off unless you turn it on.",
         kind: "enum",
         choices: &["off", "on"],
         default: "off",
     },
     PrefKey {
         id: "updates",
-        label: "Updates",
-        description: "Update manually, get notified when an update is available, or install \
-                      automatically after CI passes.",
+        label: "LocAIlity software updates",
+        description: "Update manually yourself, get notified when a new release is ready, or \
+                      install verified updates automatically after automated CI checks pass.",
         kind: "enum",
         choices: &["manual", "notify", "auto"],
         default: "notify",
     },
     PrefKey {
         id: "usage_log",
-        label: "Usage log",
-        description: "Record local versus non-local usage in the usage log.",
+        label: "Local usage and savings log",
+        description: "Keep a private local log of local versus cloud requests so the dashboard \
+                      can show your local share and estimated cost savings.",
         kind: "enum",
         choices: &["on", "off"],
         default: "on",
     },
     PrefKey {
         id: "profile_posture",
-        label: "Model profile posture",
-        description: "Default optimization posture for per-model parameter profiles: eco (lower spend and faster), balanced (default), or quality (higher token and effort headroom).",
+        label: "Model speed vs quality balance",
+        description: "Default tuning posture for model parameter profiles: eco (faster and lower \
+                      power), balanced (recommended default), or quality (extra reasoning \
+                      headroom).",
         kind: "enum",
         choices: &["eco", "balanced", "quality"],
         default: "balanced",
     },
     PrefKey {
         id: "profile_sync",
-        label: "Model profile sync",
-        description: "Sync SHA-256 verified model profiles from TunedChaos/locaility-profiles during install, update, and model downloads (never during inference).",
+        label: "Community model profile updates",
+        description: "Download SHA-256 verified model tuning profiles from \
+                      TunedChaos/locaility-profiles during install, update, and model downloads \
+                      (never during AI prompts).",
         kind: "enum",
         choices: &["on", "off"],
         default: "on",
@@ -142,58 +160,58 @@ pub const PREF_KEYS: &[PrefKey] = &[
 /// Non-prompted advanced security preferences accepted by `locaility configure --set`.
 pub const OPTIONAL_PREF_KEYS: &[PrefKey] = &[PrefKey {
     id: "require_attestation",
-    label: "Require SLSA provenance attestation",
-    description: "Require GitHub OIDC SLSA v1 build-provenance attestation verification via gh attestation verify on remote profile and binary downloads.",
+    label: "Require cryptographic build attestation",
+    description: "Strictly require GitHub OIDC SLSA v1 build-provenance verification via \
+                  'gh attestation verify' whenever downloading remote profiles or binaries.",
     kind: "enum",
     choices: &["off", "on", "true", "false"],
     default: "off",
 }];
 
-pub const GROKBOT_QUESTION: &str = "How should LocAIlity apply to your Grok Bots?";
-pub const GROKBOT_OPTIONS: &[(&str, &str)] = &[
-    ("all", "Have all Grok Bots utilize LocAIlity from now on"),
-    (
-        "this-bot",
-        "Have only this bot utilize LocAIlity from now on",
-    ),
-    (
-        "ask-new",
-        "Ask the user every time a new bot is created if they want to use LocAIlity on the new bot",
-    ),
-];
-pub const PROJECT_QUESTION: &str = "Where should this agent tool use LocAIlity?";
-pub const PROJECT_OPTIONS: &[(&str, &str)] = &[
-    ("global", "Use LocAIlity in every project or workspace"),
-    ("project", "Use LocAIlity only in this project"),
-    ("ask-new", "Ask in each new project or workspace"),
-];
+/// Map legacy preference IDs (such as `scope_grokbot`) to their canonical ID.
+pub fn canonical_key_id(id: &str) -> &str {
+    let trimmed = id.trim();
+    if trimmed.eq_ignore_ascii_case(LEGACY_SCOPE_AGENTS_ID) {
+        "scope_agents"
+    } else {
+        trimmed
+    }
+}
 
 pub fn find_key(id: &str) -> Option<&'static PrefKey> {
+    let cid = canonical_key_id(id);
     PREF_KEYS
         .iter()
         .chain(OPTIONAL_PREF_KEYS.iter())
-        .find(|k| k.id == id)
+        .find(|k| k.id.eq_ignore_ascii_case(cid))
 }
 
-fn is_grokbot(platform: Option<&str>) -> bool {
-    platform.is_some_and(|p| p.eq_ignore_ascii_case("grokbot"))
+fn is_legacy_grokbot_platform(platform: Option<&str>) -> bool {
+    platform.is_some_and(|p| p.trim().eq_ignore_ascii_case("grokbot"))
 }
 
-/// scope_grokbot is only offered to Grok Bot; scope_projects to every other
-/// tool. With no platform given, both are offered.
+/// Whether `key` applies to `platform`:
+/// - `AgentsOnly` platforms (Grok Bot, OpenClaw, Letta, Hermes, etc.): `scope_agents`
+/// - `ProjectsOnly` platforms (Codex, Claude Code, Grok Build, Cursor, etc.): `scope_projects`
+/// - `Hybrid` platforms (Antigravity / Orchestrator, Factory, Goose, or None): both
 pub fn applies(key: &PrefKey, platform: Option<&str>) -> bool {
-    match (key.id, platform) {
-        (_, None) => true,
-        ("scope_grokbot", p) => is_grokbot(p),
-        ("scope_projects", p) => !is_grokbot(p),
+    let kind = classify_platform_scope(platform);
+    match key.id {
+        "scope_agents" => matches!(
+            kind,
+            PlatformScopeKind::AgentsOnly | PlatformScopeKind::Hybrid
+        ),
+        "scope_projects" => matches!(
+            kind,
+            PlatformScopeKind::ProjectsOnly | PlatformScopeKind::Hybrid
+        ),
         _ => true,
     }
 }
 
 pub(super) fn normalize_platform(p: Option<&str>) -> Result<Option<String>, String> {
-    match p {
+    match p.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(None),
-        Some(s) if s.eq_ignore_ascii_case("grokbot") => Ok(Some("grokbot".into())),
         Some(s) if s.eq_ignore_ascii_case("other") || s.eq_ignore_ascii_case("all") => Ok(None),
         Some(s) => Ok(Some(s.to_ascii_lowercase())),
     }
@@ -217,7 +235,7 @@ fn list_field(state: &Map<String, Value>, field: &str) -> BTreeSet<String> {
         .map(|a| {
             a.iter()
                 .filter_map(Value::as_str)
-                .map(str::to_string)
+                .map(|s| canonical_key_id(s).to_string())
                 .collect()
         })
         .unwrap_or_default()
@@ -229,11 +247,18 @@ pub struct AnswerState {
     pub defaulted: BTreeSet<String>,
 }
 
+/// Loads answered/defaulted sets, mapping legacy `scope_grokbot` entries to
+/// `scope_agents` in memory so upgraded installs are never re-prompted.
 pub fn load_answers(state_dir: &Path) -> AnswerState {
     let st = read_state(state_dir);
+    let answered = list_field(&st, "answered");
+    let mut defaulted = list_field(&st, "defaulted");
+    for id in &answered {
+        defaulted.remove(id);
+    }
     AnswerState {
-        answered: list_field(&st, "answered"),
-        defaulted: list_field(&st, "defaulted"),
+        answered,
+        defaulted,
     }
 }
 
@@ -256,19 +281,21 @@ fn save_answers(state_dir: &Path, a: &AnswerState) -> Result<(), String> {
 }
 
 fn mark(a: &mut AnswerState, id: &str, answered: bool) {
+    let cid = canonical_key_id(id);
     if answered {
-        a.defaulted.remove(id);
-        a.answered.insert(id.to_string());
-    } else if !a.answered.contains(id) {
-        a.defaulted.insert(id.to_string());
+        a.defaulted.remove(cid);
+        a.answered.insert(cid.to_string());
+    } else if !a.answered.contains(cid) {
+        a.defaulted.insert(cid.to_string());
     }
 }
 
 /// "answered", "defaulted", or "pending".
 pub fn key_status(a: &AnswerState, id: &str) -> &'static str {
-    if a.answered.contains(id) {
+    let cid = canonical_key_id(id);
+    if a.answered.contains(cid) {
         "answered"
-    } else if a.defaulted.contains(id) {
+    } else if a.defaulted.contains(cid) {
         "defaulted"
     } else {
         "pending"
@@ -296,14 +323,34 @@ fn default_value(key: &PrefKey) -> Value {
     }
 }
 
-pub fn config_value<'a>(cfg: &'a Value, key: &PrefKey) -> Option<&'a Value> {
+fn direct_config_value<'a>(cfg: &'a Value, key: &PrefKey) -> Option<&'a Value> {
     cfg.get("preferences").and_then(|p| p.get(key.id))
 }
 
+pub fn config_value<'a>(cfg: &'a Value, key: &PrefKey) -> Option<&'a Value> {
+    if let Some(v) = direct_config_value(cfg, key) {
+        return Some(v);
+    }
+    if key.id == "scope_agents" {
+        return cfg
+            .get("preferences")
+            .and_then(|p| p.get(LEGACY_SCOPE_AGENTS_ID));
+    }
+    None
+}
+
 pub fn effective_value(cfg: &Value, key: &PrefKey) -> Value {
-    config_value(cfg, key)
-        .cloned()
-        .unwrap_or_else(|| default_value(key))
+    if let Some(val) = config_value(cfg, key) {
+        if key.id == "scope_agents"
+            && val
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(LEGACY_THIS_AGENT_VAL))
+        {
+            return json!("this-agent");
+        }
+        return val.clone();
+    }
+    default_value(key)
 }
 
 fn parse_hhmm(s: &str) -> Option<u32> {
@@ -346,6 +393,9 @@ pub fn validate(key: &PrefKey, raw: &str) -> Result<Value, String> {
         }
         _ => {
             let lower = raw.to_ascii_lowercase();
+            if key.id == "scope_agents" && lower == LEGACY_THIS_AGENT_VAL {
+                return Ok(json!("this-agent"));
+            }
             key.choices
                 .iter()
                 .find(|c| **c == lower)
@@ -362,14 +412,19 @@ pub fn validate(key: &PrefKey, raw: &str) -> Result<Value, String> {
 }
 
 fn put_config(cfg: &mut Value, id: &str, value: Value) -> Result<(), String> {
+    let cid = canonical_key_id(id);
     let obj = cfg
         .as_object_mut()
         .ok_or_else(|| "config.json is not an object".to_string())?;
-    obj.entry("preferences".to_string())
+    let prefs = obj
+        .entry("preferences".to_string())
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| "config preferences section is not an object".to_string())?
-        .insert(id.to_string(), value);
+        .ok_or_else(|| "config preferences section is not an object".to_string())?;
+    if cid == "scope_agents" {
+        prefs.remove(LEGACY_SCOPE_AGENTS_ID);
+    }
+    prefs.insert(cid.to_string(), value);
     Ok(())
 }
 
@@ -413,7 +468,7 @@ pub fn set_pref(
 }
 
 /// Non-interactive: give every unanswered key its default when the config
-/// does not already hold a value, and record it as defaulted (not answered).
+/// does not already hold a canonical value, and record it as defaulted.
 /// Returns the ids that are still waiting for an answer.
 pub fn apply_defaults_noninteractive(
     state_dir: &Path,
@@ -424,10 +479,13 @@ pub fn apply_defaults_noninteractive(
     let mut changed = false;
     for key in PREF_KEYS {
         if a.answered.contains(key.id) {
+            if direct_config_value(cfg, key).is_none() && config_value(cfg, key).is_some() {
+                put_config(cfg, key.id, effective_value(cfg, key))?;
+            }
             continue;
         }
-        if config_value(cfg, key).is_none() {
-            put_config(cfg, key.id, default_value(key))?;
+        if direct_config_value(cfg, key).is_none() {
+            put_config(cfg, key.id, effective_value(cfg, key))?;
             changed = true;
         }
         if !a.defaulted.contains(key.id) {
@@ -461,10 +519,13 @@ pub fn keep_defaults(
     let mut kept = Vec::new();
     for key in PREF_KEYS {
         if a.answered.contains(key.id) || !applies(key, platform) {
+            if direct_config_value(cfg, key).is_none() && config_value(cfg, key).is_some() {
+                put_config(cfg, key.id, effective_value(cfg, key))?;
+            }
             continue;
         }
-        if config_value(cfg, key).is_none() {
-            put_config(cfg, key.id, default_value(key))?;
+        if direct_config_value(cfg, key).is_none() {
+            put_config(cfg, key.id, effective_value(cfg, key))?;
         }
         mark(&mut a, key.id, true);
         kept.push(key.id.to_string());
@@ -507,22 +568,13 @@ pub fn mark_answered(state_dir: &Path, ids: &[String]) -> Result<(), String> {
 
 // ---------- payloads ----------
 
-pub(super) fn option_text(key: &PrefKey, choice: &str) -> String {
-    let table: &[(&str, &str)] = match key.id {
-        "scope_grokbot" => GROKBOT_OPTIONS,
-        "scope_projects" => PROJECT_OPTIONS,
-        _ => &[],
-    };
-    table
-        .iter()
-        .find(|(c, _)| *c == choice)
-        .map(|(_, t)| (*t).to_string())
-        .unwrap_or_else(|| choice.to_string())
+pub fn option_text(key: &PrefKey, choice: &str) -> String {
+    choice_summary(key.id, choice)
 }
 
 pub(super) fn question_text(key: &PrefKey) -> String {
     match key.id {
-        "scope_grokbot" => GROKBOT_QUESTION.to_string(),
+        "scope_agents" => AGENT_SCOPE_QUESTION.to_string(),
         "scope_projects" => PROJECT_QUESTION.to_string(),
         _ => key.label.to_string(),
     }
@@ -536,7 +588,11 @@ fn key_json(state_dir_status: &str, cfg: &Value, key: &PrefKey) -> Value {
     })];
     if key.kind == "enum" {
         for c in key.choices {
-            options.push(json!({"choice": c, "text": option_text(key, c)}));
+            options.push(json!({
+                "choice": c,
+                "label": choice_short_label(key.id, c),
+                "text": option_text(key, c),
+            }));
         }
     }
     json!({
@@ -562,6 +618,7 @@ pub fn prompt_payload(state_dir: &Path, cfg: &Value, platform: Option<&str>) -> 
         .iter()
         .map(|k| key_json(key_status(&a, k.id), cfg, k))
         .collect();
+    let kind = classify_platform_scope(platform);
     let mut out = json!({
         "schema": PAYLOAD_SCHEMA,
         "action_required": !keys.is_empty(),
@@ -573,18 +630,41 @@ pub fn prompt_payload(state_dir: &Path, cfg: &Value, platform: Option<&str>) -> 
         "keep_defaults_command": "locaility configure --keep-defaults",
         "keys": keys,
     });
-    if platform.is_none() || is_grokbot(platform) {
-        out["grokbot_question"] = json!({
-            "id": "scope_grokbot",
-            "question": GROKBOT_QUESTION,
-            "options": GROKBOT_OPTIONS.iter().map(|(c, t)| json!({"choice": c, "text": t})).collect::<Vec<_>>(),
+    if matches!(
+        kind,
+        PlatformScopeKind::AgentsOnly | PlatformScopeKind::Hybrid
+    ) {
+        out["agent_question"] = json!({
+            "id": "scope_agents",
+            "question": AGENT_SCOPE_QUESTION,
+            "options": AGENT_SCOPE_OPTIONS
+                .iter()
+                .map(|(c, t)| json!({"choice": c, "text": t}))
+                .collect::<Vec<_>>(),
         });
     }
-    if !is_grokbot(platform) {
+    // Preserve `grokbot_question` as a legacy mirror when unfiltered or explicitly on grokbot.
+    if platform.is_none() || is_legacy_grokbot_platform(platform) {
+        out["grokbot_question"] = json!({
+            "id": LEGACY_SCOPE_AGENTS_ID,
+            "question": GROKBOT_QUESTION,
+            "options": GROKBOT_OPTIONS
+                .iter()
+                .map(|(c, t)| json!({"choice": c, "text": t}))
+                .collect::<Vec<_>>(),
+        });
+    }
+    if matches!(
+        kind,
+        PlatformScopeKind::ProjectsOnly | PlatformScopeKind::Hybrid
+    ) {
         out["project_question"] = json!({
             "id": "scope_projects",
             "question": PROJECT_QUESTION,
-            "options": PROJECT_OPTIONS.iter().map(|(c, t)| json!({"choice": c, "text": t})).collect::<Vec<_>>(),
+            "options": PROJECT_OPTIONS
+                .iter()
+                .map(|(c, t)| json!({"choice": c, "text": t}))
+                .collect::<Vec<_>>(),
         });
     }
     out

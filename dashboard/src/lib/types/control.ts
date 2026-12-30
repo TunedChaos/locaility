@@ -55,6 +55,12 @@ export interface SetupOptionItem {
 	seen: boolean;
 }
 
+export interface PreferenceChoiceOption {
+	value: string;
+	label: string;
+	summary: string;
+}
+
 export interface PreferenceItem {
 	id: string;
 	path: string;
@@ -62,6 +68,7 @@ export interface PreferenceItem {
 	description: string;
 	kind: string;
 	choices?: string[] | null;
+	choice_options?: PreferenceChoiceOption[] | null;
 	default: string;
 	value: string | number;
 	status: string;

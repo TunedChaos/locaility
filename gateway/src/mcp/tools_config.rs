@@ -54,7 +54,7 @@ pub fn definitions() -> Value {
                     },
                     "platform": {
                         "type": "string",
-                        "description": "Optional agent platform filter (e.g. grokbot) for preferences."
+                        "description": "Optional agent platform or topology filter for preferences (e.g. agents, grokbot, openclaw, letta, hermes for persistent individual-agent scope; hybrid, antigravity, factory, goose for dual agent+project scope; or codex, claude, gemini, grok for project scope)."
                     },
                     "force": {
                         "type": "boolean",

@@ -23,6 +23,7 @@ mod cmd;
 pub mod enforce;
 pub mod preferences;
 mod preferences_cli;
+pub mod preferences_copy;
 pub use preferences_cli::{after_install, cmd_configure};
 pub mod options;
 mod run;

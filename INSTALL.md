@@ -53,8 +53,10 @@ Follow these steps in order. If running from an unlinked git checkout before `~/
 Run this section after Step 0 on every fresh install, update, or "already current" check, and again before Step 11. It covers settings the user has never answered, including settings added by a later version.
 
 ```sh
-locaility configure --json                      # unanswered settings, as a prompt payload
-locaility configure --json --platform grokbot   # same, tailored for Grok Bot
+locaility configure --json                         # all unanswered settings, as a prompt payload
+locaility configure --json --platform agents       # persistent individual-agent / multi-bot platforms (Grok Bot, OpenClaw, Letta, Hermes, etc.)
+locaility configure --json --platform antigravity  # hybrid orchestrators that use both project and individual-agent scopes (Antigravity, Factory, Goose)
+locaility configure --json --platform codex        # workspace coding tools that use project scope (Codex, Claude Code, Grok Build, Cursor, opencode, etc.)
 ```
 
 The payload (`locaility.configure.v1`) lists every setting whose status is `pending` (never configured) or `defaulted` (a non-interactive install applied the default, but the user never answered). If `action_required` is false, continue.
@@ -62,38 +64,43 @@ The payload (`locaility.configure.v1`) lists every setting whose status is `pend
 Rules for asking:
 
 - Ask the user about every listed setting. Always offer **Keep defaults** as the first option, before the individual choices.
-- If the user picks Keep defaults, run `locaility configure --keep-defaults` (add `--platform grokbot` on Grok Bot so only the settings that apply there are marked answered).
+- If the user picks Keep defaults, run `locaility configure --keep-defaults` (pass `--platform <id>` so only the settings that apply to your platform topology are marked answered).
 - Otherwise record each answer with `locaility configure --set KEY=VALUE`.
 - Ask only about the listed settings. Settings already answered are not asked again. After an update, only settings added since the last answers appear.
 - If nobody is available to answer (an unattended install), run `locaility configure --non-interactive`. It applies the defaults, marks them `defaulted`, and they are asked again the next time the user is present. `locaility install` and `locaility update` do the same on their own when there is no terminal or `--yes` is passed, and ask directly when run in a terminal.
 - `locaility configure --show` prints every setting with its value and status (`answered`, `defaulted`, or `pending`).
 
-### If you are Grok Bot
+### If you spin up persistent, scheduled, or orchestrated individual agents or bots
 
-Grok Bot has no rule file on disk, and LocAIlity has no `grokbot` platform target (the `grok` target is the Grok Build CLI). So Grok Bot keeps this choice in its own shared skill and memory, and records it in the config with `locaility configure`.
+This section applies whenever your platform creates **named, persistent, scheduled, or orchestrated individual agents or bots** with their own identity, memory, or isolated workspace alongside an account-level or gateway-level shared layer:
 
-If `scope_grokbot` is listed as unanswered, ask:
+- **Multi-bot and stateful agent platforms (`--platform agents`, `grokbot`, `openclaw`, `letta`, `hermes`, `cagent`, `lindy`, `dust`, `anythingllm`, `librechat`, `open-webui`):** e.g., Grok Bot (persistent cloud-VM bots with shared account skills/profile memory; note that `--platform grok` is the local Grok Build CLI), OpenClaw (`openclaw agents add <name>` with per-agent `agentDir`, `SOUL.md`, `AGENTS.md`, `MEMORY.md` plus shared gateway skills), Letta (persistent `agent_id` instances with per-agent `MemFS` plus shared memory blocks), Hermes Agent, Docker Agent (`cagent`), and self-hosted multi-persona hubs.
+- **Hybrid orchestrator platforms (`--platform hybrid`, `antigravity`, `agy`, `orchestrator`, `factory`, `goose`, `deepagents`):** platforms such as **Google Antigravity (with Gemini 4 Orchestrator, scheduled `/automation` jobs, or SDK-leased agents)** and **Factory Droids** that work inside project folders (`scope_projects`, below) **and** spin up standalone, scheduled, or multi-agent orchestrated runs (`scope_agents`). Note: short-lived helper subagents spawned mid-task inside an active workspace session inherit the parent session's scope rather than prompting separately.
 
-**How should LocAIlity apply to your Grok Bots?**
+If `scope_agents` is listed as unanswered (legacy alias `scope_grokbot` and value `this-bot` remain accepted for backward compatibility), ask:
 
-1. Keep defaults (ask each time a new bot is created)
-2. Have all Grok Bots utilize LocAIlity from now on
-3. Have only this bot utilize LocAIlity from now on
-4. Ask the user every time a new bot is created if they want to use LocAIlity on the new bot
+**How should LocAIlity apply to your standalone, persistent, or orchestrated AI agents and bots?**
+
+1. Keep defaults (ask each time a new agent or bot runs)
+2. Have all standalone, persistent, or orchestrated AI agents and bots use LocAIlity from now on
+3. Have only this individual AI agent or bot use LocAIlity from now on
+4. Ask each time a new standalone, persistent, or orchestrated AI agent or bot runs
 
 Then:
 
-- **All Grok Bots** (`locaility configure --set scope_grokbot=all`): save a shared skill or rule named "LocAIlity install or update" that every bot runs as its standard first step, and save a shared user profile fact that says all Grok Bots use LocAIlity. Shared skills and user profile memory are visible to all of the user's Grok Bots, so new bots pick this up on their first run. Each bot still follows Step 0 and asks before changing any existing file.
-- **Only this bot** (`locaility configure --set scope_grokbot=this-bot`): record the choice in this bot's own behavior memory only. Do not save a shared skill or shared fact. Other bots do not install or apply LocAIlity unless the user asks that bot.
-- **Ask for each new bot** (`locaility configure --set scope_grokbot=ask-new`): save a shared skill or rule named "LocAIlity install or update" whose first step is to ask the user whether this bot should use LocAIlity. Each new bot asks on its first run and records its own answer in its own behavior memory. A bot whose user says no does not apply LocAIlity.
+- **All individual agents / bots** (`locaility configure --set scope_agents=all`): persist this in your platform's shared account or gateway layer so every new agent or bot inherits it on first run (for example: on Grok Bot, save a shared skill named "LocAIlity install or update" plus a shared user-profile fact; on OpenClaw or Hermes Agent, enable the shared gateway skill; on Letta, record it in a shared memory block; on hybrid orchestrators like Antigravity, install global rules/hooks so standalone and scheduled orchestrator runs pick it up automatically). Each agent still follows Step 0 and asks before modifying any existing file.
+- **Only this agent / bot** (`locaility configure --set scope_agents=this-agent`): record the choice in this specific agent's private memory or isolated workspace only (for example: this bot's own behavior memory on Grok Bot, this agent's `agentDir` `AGENTS.md`/`MEMORY.md` on OpenClaw, or this conversation/automation prompt). Do not write a shared account-wide skill or global rule; other agents and bots do not apply LocAIlity unless the user enables them.
+- **Ask for each new agent / bot** (`locaility configure --set scope_agents=ask-new`): save a shared skill or rule named "LocAIlity install or update" whose first step asks the user whether that new persistent, scheduled, or orchestrated agent/bot should use LocAIlity, then records the answer in that agent's own private memory or workspace.
 
-Do not store secrets in skills or memory. If the user later wants to change the scope, run `locaility configure --set scope_grokbot=VALUE` and update the shared skill and memory to match.
+Do not store secrets in skills or memory. If the user later wants to change the scope, run `locaility configure --set scope_agents=VALUE` and update your shared skill, rule, or memory to match.
 
-### If you are another agent or agentic tool
+### If you work in project folders or code repositories
+
+This section applies to workspace-oriented coding CLIs and IDEs (`codex`, `claude`, `grok` [Grok Build], `gemini` [Gemini CLI], `cursor`, `opencode`, `windsurf`, `cline`, `roo`, `zed`, `aider`, etc.) as well as **hybrid orchestrators** (`antigravity`, `factory`, `goose`, `deepagents`) when working inside a project directory.
 
 If `scope_projects` is listed as unanswered, ask:
 
-**Where should this agent tool use LocAIlity?**
+**Which project folders and code repositories should use LocAIlity?**
 
 1. Keep defaults (ask in each new project or workspace)
 2. Use LocAIlity in every project or workspace

@@ -173,13 +173,16 @@ const USAGE: &str = "usage: locaility configure [options]
   --set KEY=VALUE       set a preference and mark it answered; repeatable
   --keep-defaults       accept current values for unanswered settings and mark them answered
   --defaults            reset every preference to its default and mark it answered
-  --platform grokbot    tailor scope questions to Grok Bot (or: other)
+  --platform ID         tailor scope questions to a platform or topology
+                        (agents, grokbot, openclaw, letta, hermes; hybrid,
+                        antigravity, factory, goose; or codex, claude, grok)
   --non-interactive     never prompt
   --dry-run             show what would happen; write nothing
   -h | --help | help    show this help
 
-Keys: scope_grokbot, scope_projects, cloud_fallback, model_downloads,
-model_download_limit_gib, heavy_gpu, quiet_hours, networked_nodes, updates, usage_log.";
+Keys: scope_agents (alias: scope_grokbot), scope_projects, cloud_fallback,
+model_downloads, model_download_limit_gib, heavy_gpu, quiet_hours,
+networked_nodes, updates, usage_log, profile_posture, profile_sync.";
 
 pub fn cmd_configure(argv: &[String], state_dir: &Path) -> i32 {
     if argv
