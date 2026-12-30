@@ -20,24 +20,6 @@ use crate::control::locks::{
 
 const MAX_PATCH_DEPTH: usize = 16;
 
-const HOST_PRIVILEGE_PREFIXES: &[&str] = &[
-    "server_bin",
-    "server_args",
-    "python",
-    "tools",
-    "harness",
-    "webhooks",
-    "discovery",
-    "gateway.admin_token",
-    "gateway.admin_token_env",
-    "gateway.allow_insecure_lan",
-    "gateway.event_socket",
-    "gateway.coordinator_event_url",
-    "gateway.coordinator_signing_key_env",
-    "gateway.allowed_hosts",
-    "gateway.webhook_allowed_hosts",
-];
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigMutationDelta {
     #[serde(default)]
@@ -59,75 +41,6 @@ pub(crate) struct ConfigChange {
     pub after: Value,
     pub tier: MutabilityTier,
     pub locked_by: Vec<String>,
-}
-
-fn matches_prefix_or_exact(path: &str, prefix: &str) -> bool {
-    path == prefix
-        || (path.len() > prefix.len()
-            && path.starts_with(prefix)
-            && path.as_bytes()[prefix.len()] == b'.')
-}
-
-/// True when `dotted_path` modifies host-execution binaries/arguments/scripts
-/// or security-boundary gateway/node/webhook credentials and allowlists.
-pub(crate) fn is_host_privilege_config_path(dotted_path: &str) -> bool {
-    let path = dotted_path.trim();
-    if HOST_PRIVILEGE_PREFIXES
-        .iter()
-        .any(|p| matches_prefix_or_exact(path, p))
-    {
-        return true;
-    }
-    if let Some(rest) = path.strip_prefix("models.") {
-        if let Some((_, Some(tail))) = split_named_collection("models", rest) {
-            let field = tail.split('.').next().unwrap_or("");
-            return matches!(field, "args" | "source" | "run" | "pip" | "python");
-        }
-    }
-    if let Some(rest) = path.strip_prefix("nodes.") {
-        if let Some((_, Some(tail))) = split_named_collection("nodes", rest) {
-            let field = tail.split('.').next().unwrap_or("");
-            return matches!(
-                field,
-                "token"
-                    | "token_env"
-                    | "signing_key_env"
-                    | "ca_cert"
-                    | "ssh_target"
-                    | "ssh_port"
-                    | "service_scope"
-            );
-        }
-    }
-    false
-}
-
-pub(crate) fn delta_touches_host_privilege(delta: &ConfigMutationDelta) -> bool {
-    for (raw_path, val) in &delta.patch {
-        let trimmed = raw_path.trim();
-        if is_host_privilege_config_path(trimmed) {
-            return true;
-        }
-        if matches!(trimmed, "models" | "nodes") {
-            if let Some(coll_map) = val.as_object() {
-                for (entry_name, entry_val) in coll_map {
-                    let base = format!("{trimmed}.{entry_name}");
-                    let mut leaves = BTreeMap::new();
-                    flatten_value_leaves(&base, entry_val, &mut leaves);
-                    if leaves.keys().any(|k| is_host_privilege_config_path(k)) {
-                        return true;
-                    }
-                }
-            }
-        } else if val.is_object() {
-            let mut leaves = BTreeMap::new();
-            flatten_value_leaves(trimmed, val, &mut leaves);
-            if leaves.keys().any(|k| is_host_privilege_config_path(k)) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 pub(crate) fn scrub_config_secrets(cfg: &mut Value) {
@@ -243,17 +156,15 @@ fn is_forbidden_secret_patch(path: &str, val: &Value) -> bool {
         return true;
     }
     if let Some(rest) = path.strip_prefix("nodes.") {
-        if let Some((_, opt_tail)) = split_named_collection("nodes", rest) {
-            match opt_tail {
-                Some(tail)
-                    if tail.eq_ignore_ascii_case("token")
-                        || tail.to_ascii_lowercase().starts_with("token.") =>
-                {
-                    return true;
-                }
-                None if val.get("token").is_some_and(|v| !v.is_null()) => return true,
-                _ => {}
-            }
+        if rest
+            .split('.')
+            .skip(1)
+            .any(|seg| seg.eq_ignore_ascii_case("token"))
+        {
+            return true;
+        }
+        if val.get("token").is_some_and(|v| !v.is_null()) {
+            return true;
         }
     }
     false

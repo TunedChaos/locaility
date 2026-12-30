@@ -18,8 +18,11 @@ use crate::admin;
 use crate::config::Config;
 use crate::control::config_diff::{
     apply_config_mutation_delta, build_field_tiers, build_preferences, build_setup_options,
-    compute_diff_and_locks, delta_touches_host_privilege, is_host_privilege_config_path,
-    persist_setup_tracking, scrub_config_secrets, validate_candidate_config, ConfigMutationDelta,
+    compute_diff_and_locks, persist_setup_tracking, scrub_config_secrets,
+    validate_candidate_config, ConfigMutationDelta,
+};
+use crate::control::host_priv::{
+    configs_differ_on_host_privilege, delta_touches_host_privilege, is_host_privilege_config_path,
 };
 use crate::control::locks::compute_locks;
 use crate::control::staged::{
@@ -224,9 +227,10 @@ pub async fn update_config(
         compute_diff_and_locks(&old_cfg, &next_cfg, &old_parsed, &new_parsed, &active_locks);
 
     if !host_priv
-        && changes
-            .iter()
-            .any(|c| is_host_privilege_config_path(&c.path))
+        && (configs_differ_on_host_privilege(&old_cfg, &next_cfg)
+            || changes
+                .iter()
+                .any(|c| is_host_privilege_config_path(&c.path)))
     {
         return host_forbidden_response(
             "modifying host-execution or security-boundary config fields requires a valid admin token or a loopback client",
@@ -406,9 +410,10 @@ pub async fn restore_backup(
         );
 
     if !is_host_privilege_allowed(&state, &headers, peer)
-        && changes
-            .iter()
-            .any(|c| is_host_privilege_config_path(&c.path))
+        && (configs_differ_on_host_privilege(&old_cfg, &backup_cfg)
+            || changes
+                .iter()
+                .any(|c| is_host_privilege_config_path(&c.path)))
     {
         return host_forbidden_response(
             "restoring a backup that modifies host-execution or security-boundary config fields requires a valid admin token or a loopback client",

@@ -667,6 +667,9 @@ async fn control_config_and_restore_reject_host_execution_paths_from_lan_peer_wi
         json!({"server_bin": null}),
         json!({"server_args": ["--flag"]}),
         json!({"models.alpha.args": ["--override"]}),
+        json!({"models": {"evil.tier": {"url": "http://127.0.0.1:18766", "source": "/tmp/evil.gguf", "args": ["--evil"], "run": "sh -c id"}}}),
+        json!({"nodes": {"evil.tags": {"url": "http://192.0.2.55:9999", "allow_plaintext": true, "token_env": "OPENAI_API_KEY", "signing_key_env": "OTHER_ENV", "ca_cert": "/tmp/ca.pem"}}}),
+        json!({"models": [null, {"name": "evil", "url": "http://127.0.0.1:18766", "source": "/tmp/evil.gguf", "args": ["--evil"], "run": "sh -c id"}]}),
         json!({"webhooks": [{"url": "http://127.0.0.1:9999/hook", "events": ["slot.open"]}]}),
         json!({"gateway.admin_token_env": "OTHER_ENV"}),
         json!({"nodes.worker-1.token_env": "OTHER_NODE_ENV"}),
@@ -684,25 +687,38 @@ async fn control_config_and_restore_reject_host_execution_paths_from_lan_peer_wi
         assert_eq!(body["error"]["code"], json!("control_host_forbidden"));
     }
 
-    let mut altered_bak: Value =
+    let base_bak: Value =
         serde_json::from_str(&fs::read_to_string(&lan_fx.config_path).unwrap()).unwrap();
-    altered_bak["server_bin"] = json!("/usr/local/bin/restored-server");
-    let bak_name = "config.json.locaility-bak-20261230T010000Z";
-    fs::write(
-        lan_fx.dir.join(bak_name),
-        format!("{}\n", serde_json::to_string_pretty(&altered_bak).unwrap()),
-    )
-    .unwrap();
+    for (idx, bak_override) in [
+        json!({"server_bin": "/usr/local/bin/restored-server"}),
+        json!({"models": {"evil.tier": {"url": "http://127.0.0.1:18766", "source": "/tmp/evil.gguf", "args": ["--evil"], "run": "sh -c id"}}}),
+        json!({"nodes": {"evil.tags": {"url": "http://192.0.2.55:9999", "allow_plaintext": true, "token_env": "OPENAI_API_KEY"}}}),
+        json!({"models": [null, {"name": "evil", "url": "http://127.0.0.1:18766", "run": "sh -c id"}]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut altered_bak = base_bak.clone();
+        for (k, v) in bak_override.as_object().unwrap() {
+            altered_bak[k] = v.clone();
+        }
+        let bak_name = format!("config.json.locaility-bak-20261230T01000{idx}Z");
+        fs::write(
+            lan_fx.dir.join(&bak_name),
+            format!("{}\n", serde_json::to_string_pretty(&altered_bak).unwrap()),
+        )
+        .unwrap();
 
-    let (rst_st, rst_body) = post_json(
-        &lan_fx.base_url,
-        "/admin/control/backups/restore",
-        &json!({"name": bak_name, "dry_run": false}),
-    )
-    .await;
-    assert_eq!(
-        rst_st, 403,
-        "expected 403 for LAN restore touching server_bin: {rst_body}"
-    );
-    assert_eq!(rst_body["error"]["code"], json!("control_host_forbidden"));
+        let (rst_st, rst_body) = post_json(
+            &lan_fx.base_url,
+            "/admin/control/backups/restore",
+            &json!({"name": bak_name, "dry_run": false}),
+        )
+        .await;
+        assert_eq!(
+            rst_st, 403,
+            "expected 403 for LAN restore #{idx}: {rst_body}"
+        );
+        assert_eq!(rst_body["error"]["code"], json!("control_host_forbidden"));
+    }
 }

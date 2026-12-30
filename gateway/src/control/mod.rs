@@ -5,6 +5,7 @@
 
 pub mod config_api;
 pub(crate) mod config_diff;
+pub mod host_priv;
 pub mod locks;
 pub mod models_api;
 pub mod nodes_api;
