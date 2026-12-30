@@ -17,9 +17,44 @@ use super::crud::{
 use super::env_file::validate_node_name;
 #[cfg(unix)]
 use super::env_file::{default_token_env_for, read_remote_node_token};
-use super::ssh::validate_ssh_target;
+use super::ssh::{quote_sh_c_for_any_shell, validate_ssh_target};
 #[cfg(unix)]
 use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
+
+#[test]
+fn quotes_sh_c_safely_for_posix_and_fish_shells() {
+    let quoted = quote_sh_c_for_any_shell(r"printf '%s\n' '\'");
+    assert_eq!(quoted, r"sh -c 'printf '\''%s'\\'n'\'' '\'''\\''\'''");
+
+    #[cfg(unix)]
+    {
+        use std::process::Command;
+        for (script, expected) in [
+            (r#"printf "%s\n" "hello""#, "hello"),
+            ("printf '%s\\n' 'hello'", "hello"),
+            (r#"printf "a\\\\b\n""#, r"a\b"),
+            (r"printf '%s\n' '\'", r"\"),
+            (r#"x="a'b\c"; printf "<%s>\n" "$x""#, r"<a'b\c>"),
+        ] {
+            let remote_cmd = quote_sh_c_for_any_shell(script);
+            let sh_out = Command::new("sh")
+                .args(["-c", &remote_cmd])
+                .output()
+                .expect("sh available");
+            assert!(sh_out.status.success(), "sh failed on {remote_cmd}");
+            assert_eq!(String::from_utf8_lossy(&sh_out.stdout).trim(), expected);
+
+            if let Ok(fish_out) = Command::new("fish").args(["-c", &remote_cmd]).output() {
+                assert!(
+                    fish_out.status.success(),
+                    "fish failed on {remote_cmd}: {}",
+                    String::from_utf8_lossy(&fish_out.stderr)
+                );
+                assert_eq!(String::from_utf8_lossy(&fish_out.stdout).trim(), expected);
+            }
+        }
+    }
+}
 
 #[test]
 fn rejects_ssh_option_injection_and_bad_node_names() {
@@ -58,6 +93,7 @@ fn write_mock_ssh(dir: &Path, remote_ver: &str, busy_slots: u64) -> std::path::P
          printf 'ARGS:%s\\n' \"$*\" >> '{}'\n\
          last=''\n\
          for a in \"$@\"; do last=\"$a\"; done\n\
+         case \"$last\" in \"sh -c '\"*\"'\") ;; *) echo \"unquoted remote cmd: $last\" >&2; exit 9 ;; esac\n\
          case \"$last\" in\n\
            *'uname -s; uname -m; '*)\n\
              printf 'Linux\\nx86_64\\nlocaility-gateway {}\\n' ;;\n\
