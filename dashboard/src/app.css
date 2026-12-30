@@ -98,7 +98,12 @@
 	display: none !important;
 }
 
-html,
+html {
+	overflow-x: clip;
+	scroll-padding-top: 4.5rem;
+	scroll-padding-bottom: 5.5rem;
+}
+
 body {
 	overflow-x: clip;
 }

@@ -390,6 +390,7 @@ async function historyRanges(browser, sink, url) {
   await clickButtonByText(page, '#ranges button', '24h');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#ranges button', { timeout: 20000 });
+  await page.waitForSelector('#usage .v', { timeout: 20000 });
   const after = await pressedStates(page, '#ranges button');
   assert(after.find((s) => s.text === '24h').pressed === 'true', '24h not persisted after reload');
   await page.click('#rangepop > summary');
@@ -398,13 +399,13 @@ async function historyRanges(browser, sink, url) {
     const boxes = await checkboxLabels(page);
     const idx = boxes.findIndex((b) => b.text === label);
     assert(idx >= 0, 'checkbox missing: ' + label);
-    await page.locator('#rangeopts input[type=checkbox]').nth(idx).uncheck({ force: true });
+    await page.locator('#rangeopts input[type=checkbox]').nth(idx).uncheck();
   };
   const check = async (label) => {
     const boxes = await checkboxLabels(page);
     const idx = boxes.findIndex((b) => b.text === label);
     assert(idx >= 0, 'checkbox missing: ' + label);
-    await page.locator('#rangeopts input[type=checkbox]').nth(idx).check({ force: true });
+    await page.locator('#rangeopts input[type=checkbox]').nth(idx).check();
   };
   await uncheck('1m');
   assert((await pressedStates(page, '#ranges button')).find((s) => s.text === '1m') === undefined, '1m button still visible');
@@ -421,7 +422,7 @@ async function historyRanges(browser, sink, url) {
   const last = (await checkboxLabels(page)).filter((b) => b.checked);
   assert(last.length === 1, 'expected one checkbox left, saw ' + last.length);
   const lastIdx = (await checkboxLabels(page)).findIndex((b) => b.text === last[0].text);
-  await page.locator('#rangeopts input[type=checkbox]').nth(lastIdx).click({ force: true });
+  await page.locator('#rangeopts input[type=checkbox]').nth(lastIdx).click();
   const still = (await checkboxLabels(page)).find((b) => b.text === last[0].text);
   assert(still && still.checked, 'last checkbox could be unchecked');
   for (const b of await checkboxLabels(page)) {
