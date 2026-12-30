@@ -251,7 +251,12 @@ fn remove_models_from_value(
     }
 }
 
-pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Result<(), String> {
+async fn reload_and_check_restart(state: &AppState) -> Result<bool, String> {
+    let diff = crate::admin::reload_from_disk(state).await?;
+    Ok(diff.get("restart_needed").and_then(Value::as_bool) == Some(true))
+}
+
+pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Result<bool, String> {
     let (cfg_path, state_dir) = resolve_config_and_state_dir(state)?;
 
     match action {
@@ -274,8 +279,7 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
             if !answered_prefs.is_empty() {
                 crate::setup::preferences::mark_answered(&state_dir, answered_prefs)?;
             }
-            crate::admin::reload_from_disk(state).await?;
-            Ok(())
+            reload_and_check_restart(state).await
         }
         StagedAction::RestoreBackup { backup_name } => {
             let clean_name = validate_backup_filename(backup_name)?;
@@ -288,8 +292,7 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
             let parsed: Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("backup '{}' is not valid JSON: {e}", clean_name))?;
             backup_and_write_config(&cfg_path, &state_dir, parsed)?;
-            crate::admin::reload_from_disk(state).await?;
-            Ok(())
+            reload_and_check_restart(state).await
         }
         StagedAction::NodeMutation { op, node, args } => {
             let op_owned = op.clone();
@@ -301,8 +304,7 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
             })
             .await
             .map_err(|e| format!("staged node mutation worker failed: {e}"))??;
-            crate::admin::reload_from_disk(state).await?;
-            Ok(())
+            reload_and_check_restart(state).await
         }
         StagedAction::ModelRemove { models } => {
             let targets: BTreeSet<String> = models
@@ -320,8 +322,7 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
                 .map_err(|e| format!("cannot parse {}: {e}", cfg_path.display()))?;
             remove_models_from_value(&mut cfg_val, &targets)?;
             backup_and_write_config(&cfg_path, &state_dir, cfg_val)?;
-            crate::admin::reload_from_disk(state).await?;
-            Ok(())
+            reload_and_check_restart(state).await
         }
     }
 }

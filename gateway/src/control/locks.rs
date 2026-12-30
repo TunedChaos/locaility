@@ -153,6 +153,8 @@ const MODEL_SPEC_FIELDS: &[&str] = &[
 const NODE_SPEC_FIELDS: &[&str] = &[
     "url",
     "token_env",
+    "timeout_s",
+    "node_id",
     "signing_key_env",
     "allow_plaintext",
     "ca_cert",
@@ -163,6 +165,7 @@ const NODE_SPEC_FIELDS: &[&str] = &[
     "priority",
     "ssh_target",
     "ssh_port",
+    "service_scope",
     "source",
 ];
 
@@ -174,7 +177,9 @@ fn matches_prefix_or_exact(path: &str, prefix: &str) -> bool {
 }
 
 /// Extract `<name>` from `<collection>.<name>` or `<collection>.<name>.<field>`,
-/// preserving dots inside versioned model or node names such as `qwen3-0.6b`.
+/// preserving dots inside model or node names (such as `my-model.gguf`,
+/// `phi-3.mini`, `worker.lan`, or `worker-1.0`) whenever the trailing segment
+/// is not one of the schema's top-level `known_fields`.
 fn extract_named_target<'a>(rest: &'a str, known_fields: &[&str]) -> Option<&'a str> {
     if rest.is_empty() {
         return None;
@@ -190,16 +195,7 @@ fn extract_named_target<'a>(rest: &'a str, known_fields: &[&str]) -> Option<&'a 
             return Some(candidate);
         }
     }
-    match rest.split_once('.') {
-        None => Some(rest),
-        Some((head, tail)) => {
-            if tail.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
-                Some(rest)
-            } else {
-                Some(head).filter(|s| !s.is_empty())
-            }
-        }
-    }
+    Some(rest)
 }
 
 // TODO(task-3): wired into /admin/control/* config mutation preflight handlers.

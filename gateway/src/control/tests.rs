@@ -188,48 +188,42 @@ fn classify_config_path_separates_hot_locked_and_restart_tiers() {
         classify_config_path("default_model"),
         (MutabilityTier::ExecutionLocked, vec![LockScope::LocalHost])
     );
-    assert_eq!(
-        classify_config_path("nodes.worker-1.weight"),
-        (
-            MutabilityTier::ExecutionLocked,
-            vec![LockScope::Node("worker-1".to_string())]
-        )
-    );
-    assert_eq!(
-        classify_config_path("nodes.worker-1"),
-        (
-            MutabilityTier::ExecutionLocked,
-            vec![LockScope::Node("worker-1".to_string())]
-        )
-    );
-    assert_eq!(
-        classify_config_path("models.qwen4"),
-        (
-            MutabilityTier::ExecutionLocked,
-            vec![LockScope::Model("qwen4".to_string())]
-        )
-    );
-    assert_eq!(
-        classify_config_path("models.qwen4.context"),
-        (
-            MutabilityTier::ExecutionLocked,
-            vec![LockScope::Model("qwen4".to_string())]
-        )
-    );
-    assert_eq!(
-        classify_config_path("models.qwen3-0.6b"),
-        (
-            MutabilityTier::ExecutionLocked,
-            vec![LockScope::Model("qwen3-0.6b".to_string())]
-        )
-    );
-    assert_eq!(
-        classify_config_path("models.qwen3-0.6b.context"),
-        (
-            MutabilityTier::ExecutionLocked,
-            vec![LockScope::Model("qwen3-0.6b".to_string())]
-        )
-    );
+    for (path, expected_model) in [
+        ("models.qwen4", "qwen4"),
+        ("models.qwen4.context", "qwen4"),
+        ("models.qwen3-0.6b", "qwen3-0.6b"),
+        ("models.qwen3-0.6b.context", "qwen3-0.6b"),
+        ("models.my-model.gguf", "my-model.gguf"),
+        ("models.my-model.gguf.context", "my-model.gguf"),
+        ("models.phi-3.mini", "phi-3.mini"),
+    ] {
+        assert_eq!(
+            classify_config_path(path),
+            (
+                MutabilityTier::ExecutionLocked,
+                vec![LockScope::Model(expected_model.to_string())]
+            ),
+            "unexpected model scope for {path}"
+        );
+    }
+    for (path, expected_node) in [
+        ("nodes.worker-1", "worker-1"),
+        ("nodes.worker-1.weight", "worker-1"),
+        ("nodes.worker.lan", "worker.lan"),
+        ("nodes.worker.lan.weight", "worker.lan"),
+        ("nodes.worker-1.0.timeout_s", "worker-1.0"),
+        ("nodes.worker-1.node_id", "worker-1"),
+        ("nodes.worker-1.service_scope", "worker-1"),
+    ] {
+        assert_eq!(
+            classify_config_path(path),
+            (
+                MutabilityTier::ExecutionLocked,
+                vec![LockScope::Node(expected_node.to_string())]
+            ),
+            "unexpected node scope for {path}"
+        );
+    }
 
     // Unknown or malformed paths default fail-safe to ExecutionLocked + Global.
     for unknown in ["mystery.setting", "", "nodes.", "models..bad"] {
@@ -639,4 +633,56 @@ async fn staged_cancel_backup_restore_model_remove_and_restart_flag() {
         fx.state.config.read().unwrap().models.contains_key("beta"),
         "beta should be restored in live config"
     );
+}
+
+#[tokio::test]
+async fn restore_backup_propagates_reload_restart_needed_when_enqueued_false() {
+    let fx = build_fixture("restore-restart");
+    assert!(!fx.state.control.restart_pending());
+
+    let mut altered: Value =
+        serde_json::from_str(&fs::read_to_string(&fx.config_path).unwrap()).unwrap();
+    altered["gateway"]["port"] = json!(19999);
+    altered["slots"][0]["memory_gib"] = json!(24.0);
+    let backup_name = "config.json.locaility-bak-20261230T000000Z";
+    fs::write(
+        fx.dir.join(backup_name),
+        format!("{}\n", serde_json::to_string_pretty(&altered).unwrap()),
+    )
+    .expect("write altered backup");
+
+    fx.state.control.enqueue(
+        &fx.state,
+        "Restore backup with changed port and slot budget".to_string(),
+        vec![LockScope::Global],
+        false,
+        StagedAction::RestoreBackup {
+            backup_name: backup_name.to_string(),
+        },
+    );
+    assert_eq!(fx.state.control.drain_unlocked(&fx.state).await, 1);
+
+    assert!(
+        fx.state.control.restart_pending(),
+        "reload_from_disk restart_needed diff must flip restart_pending() even when enqueued false"
+    );
+    let outcomes = fx.state.control.recent_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].ok);
+    assert!(outcomes[0].restart_needed);
+
+    let applied_events = fx.state.events.replay_since(
+        0,
+        &EventFilter::from_query(Some(CONTROL_STAGED_APPLIED), None, None, None, None),
+    );
+    assert_eq!(applied_events.len(), 1);
+    assert_eq!(applied_events[0].detail["restart_needed"], json!(true));
+
+    let raw = crate::dashboard_ws::snapshot(
+        &fx.state,
+        crate::dashboard_ws::live_payload(&fx.state, false),
+    )
+    .await;
+    let snap: Value = serde_json::from_str(&raw).expect("parse snapshot json");
+    assert_eq!(snap["control"]["restart_required"], json!(true));
 }

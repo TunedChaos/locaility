@@ -143,8 +143,6 @@ impl ControlCoordinator {
         inner.restart_required
     }
 
-    // TODO(task-3): wired into /admin/control/* immediate RestartRequired writes.
-    #[allow(dead_code)]
     pub fn mark_restart_required(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.restart_required = true;
@@ -194,13 +192,17 @@ impl ControlCoordinator {
             let outcome = apply_staged_action(state, &item.action).await;
             let finished_at = clock::utc_now_iso();
             match outcome {
-                Ok(()) => {
+                Ok(reload_restart_needed) => {
+                    let restart_needed = item.summary.restart_needed || reload_restart_needed;
+                    if restart_needed {
+                        self.mark_restart_required();
+                    }
                     let rec = AppliedRecord {
                         id: item.summary.id,
                         finished_at,
                         summary: item.summary.summary,
                         ok: true,
-                        restart_needed: item.summary.restart_needed,
+                        restart_needed,
                         error: None,
                     };
                     self.record_outcome(rec.clone());
