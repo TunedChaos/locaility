@@ -296,7 +296,7 @@ function buildParetoChart(entries) {
     lx += item.label.length * 6.8 + 34;
   }
   out.push(
-    `<text x="32" y="${H - 12}" class="footnote">Dashed line traces the non-dominated Pareto frontier. Local models pay $0 API fees (electricity and hardware amortized separately).</text>`,
+    `<text x="32" y="${H - 12}" class="footnote">Dashed line traces the non-dominated Pareto frontier. Local models pay $0 API fees (wall electricity priced at $0.16/kWh USD reference when UPS telemetry is present; hardware amortized separately).</text>`,
     '</svg>'
   );
   return out.join('\n');
@@ -570,7 +570,7 @@ export function buildEnergyEfficiencyChart(entries) {
 
   for (let k = 0; k <= 4; k++) {
     const f = k / 4;
-    const x1 = leftX + f * (panelW - 125);
+    const x1 = leftX + f * (panelW - 170);
     const x2 = rightX + f * (panelW - 135);
     out.push(
       `<line x1="${x1.toFixed(1)}" y1="${pad.top - 6}" x2="${x1.toFixed(1)}" y2="${H - pad.bottom}" stroke="${PALETTE.grid}" stroke-dasharray="2,3" />`,
@@ -589,9 +589,14 @@ export function buildEnergyEfficiencyChart(entries) {
     }
     out.push(`<text x="${leftX - 12}" y="${y + 23}" text-anchor="end" class="label">${esc(shortModelName(e))}</text>`);
 
-    const totW = ((s.wall_wh || 0) / maxWh) * (panelW - 125);
-    const actW = ((s.active_wall_wh ?? s.wall_wh ?? 0) / maxWh) * (panelW - 125);
-    const wLabel = `${(s.active_wall_wh ?? s.wall_wh ?? 0).toFixed(2)} / ${(s.wall_wh || 0).toFixed(2)} Wh`;
+    const totW = ((s.wall_wh || 0) / maxWh) * (panelW - 170);
+    const activeOrWallWh = s.active_wall_wh ?? s.wall_wh ?? 0;
+    const actW = (activeOrWallWh / maxWh) * (panelW - 170);
+    const rate = typeof s.cost_per_kwh === 'number' && s.cost_per_kwh >= 0 ? s.cost_per_kwh : 0.16;
+    const pwrUsd = typeof s.electricity_cost_usd === 'number'
+      ? s.electricity_cost_usd
+      : (activeOrWallWh / 1000) * rate;
+    const wLabel = `${activeOrWallWh.toFixed(2)} / ${(s.wall_wh || 0).toFixed(2)} Wh ($${pwrUsd.toFixed(4)})`;
     out.push(
       `<rect x="${leftX}" y="${y + 9}" width="${Math.max(2, totW).toFixed(1)}" height="18" rx="3" fill="${color}" fill-opacity="0.28" />`,
       `<rect x="${leftX}" y="${y + 9}" width="${Math.max(2, actW).toFixed(1)}" height="18" rx="3" fill="${color}" />`,
@@ -608,7 +613,7 @@ export function buildEnergyEfficiencyChart(entries) {
   });
 
   out.push(
-    `<text x="32" y="${H - 12}" class="footnote">Pre-run 1 Hz idle tare subtracts background loads sharing the UPS; active_wall_w = max(0, wall_w - idle_wall_w).</text>`,
+    `<text x="32" y="${H - 12}" class="footnote">Pre-run 1 Hz idle tare subtracts background loads sharing the UPS; active_wall_w = max(0, wall_w - idle_wall_w). Electricity cost uses configured $/kWh or the $0.16/kWh USD reference default.</text>`,
     '</svg>'
   );
   return out.join('\n');

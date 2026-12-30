@@ -255,7 +255,30 @@ pub fn sanitize_value(value: &Value, hostname: Option<&str>, extra: &[String]) -
                     continue;
                 }
                 let sk = sanitize_string(k, hostname, extra);
-                let sv = sanitize_value(v, hostname, extra);
+                let mut sv = sanitize_value(v, hostname, extra);
+                if sk == "energy" {
+                    if let Some(emap) = sv.as_object_mut() {
+                        let ref_wh = emap
+                            .get("active_wall_wh")
+                            .and_then(Value::as_f64)
+                            .or_else(|| emap.get("wall_wh").and_then(Value::as_f64));
+                        if let Some(wh) = ref_wh.filter(|w| w.is_finite() && *w >= 0.0) {
+                            let rate = crate::bench::energy_window::DEFAULT_BENCH_COST_PER_KWH;
+                            let norm_cost =
+                                ((wh / 1000.0) * rate * 1_000_000.0).round() / 1_000_000.0;
+                            emap.insert("cost_per_kwh".to_string(), json!(rate));
+                            emap.insert(
+                                "cost_per_kwh_source".to_string(),
+                                json!("default_reference_usd"),
+                            );
+                            emap.insert("electricity_cost_usd".to_string(), json!(norm_cost));
+                        } else {
+                            emap.remove("cost_per_kwh");
+                            emap.remove("cost_per_kwh_source");
+                            emap.remove("electricity_cost_usd");
+                        }
+                    }
+                }
                 out.insert(sk, sv);
             }
             Value::Object(out)
