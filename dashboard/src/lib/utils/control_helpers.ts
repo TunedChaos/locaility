@@ -1,0 +1,341 @@
+// dashboard/src/lib/utils/control_helpers.ts
+import type {
+	ConfigUpdateResponse,
+	ControlStatePayload,
+	ExecutionLock,
+	MutabilityTier
+} from '../types/control.ts';
+import { classifyConfigPath, locksForConfigPath } from './format.ts';
+
+export type DraftPatch = Record<string, unknown>;
+export type DraftSetup = Record<string, string>;
+export type DraftPrefs = Record<string, string>;
+export type ControlDrawerTab = 'diff' | 'staged' | 'backups';
+
+export interface DirtySummary {
+	dirtyPaths: string[];
+	dirtyCount: number;
+	tierCounts: {
+		hotReload: number;
+		executionLocked: number;
+		restartRequired: number;
+	};
+	activeBlockingLocks: ExecutionLock[];
+}
+
+export function getConfigValue(
+	root: Record<string, unknown> | null | undefined,
+	path: string
+): unknown {
+	if (!root || !path) return undefined;
+	let cur: unknown = root;
+	for (const seg of path.split('.')) {
+		if (cur === null || typeof cur !== 'object') return undefined;
+		cur = (cur as Record<string, unknown>)[seg];
+	}
+	return cur;
+}
+
+export function valuesEqual(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+	try {
+		return JSON.stringify(a) === JSON.stringify(b);
+	} catch {
+		return false;
+	}
+}
+
+export function effectiveConfigValue<T>(
+	serverState: ControlStatePayload | null,
+	draftPatch: DraftPatch,
+	path: string,
+	fallback: T
+): T {
+	if (Object.prototype.hasOwnProperty.call(draftPatch, path)) {
+		const draftVal = draftPatch[path];
+		return (draftVal === undefined ? fallback : draftVal) as T;
+	}
+	const serverVal = getConfigValue(serverState?.config, path);
+	if (serverVal === undefined || serverVal === null) return fallback;
+	return serverVal as T;
+}
+
+export function updateDraftPatch(
+	serverState: ControlStatePayload | null,
+	draft: DraftPatch,
+	path: string,
+	val: unknown,
+	fallback?: unknown
+): DraftPatch {
+	const next = { ...draft };
+	const base = getConfigValue(serverState?.config, path);
+	const matchesServer = base !== undefined && valuesEqual(base, val);
+	const matchesFallbackWhenUnset =
+		base === undefined && fallback !== undefined && valuesEqual(fallback, val);
+	if (val === undefined || matchesServer || matchesFallbackWhenUnset) {
+		delete next[path];
+	} else {
+		next[path] = val;
+	}
+	return next;
+}
+
+export function updateDraftSetup(
+	serverState: ControlStatePayload | null,
+	draft: DraftSetup,
+	id: string,
+	val: string
+): DraftSetup {
+	const next = { ...draft };
+	const opt = serverState?.setup_options?.find((o) => o.id === id);
+	const current = opt?.current;
+	const currentStr = current !== null && current !== undefined ? String(current) : '';
+	if (opt && (val === currentStr || (current === null && val === ''))) {
+		delete next[id];
+	} else {
+		next[id] = val;
+	}
+	return next;
+}
+
+export function updateDraftPref(
+	serverState: ControlStatePayload | null,
+	draft: DraftPrefs,
+	id: string,
+	val: string
+): DraftPrefs {
+	const next = { ...draft };
+	const pref = serverState?.preferences?.find((p) => p.id === id);
+	if (pref && pref.value === val) {
+		delete next[id];
+	} else {
+		next[id] = val;
+	}
+	return next;
+}
+
+export function buildConfigDelta(
+	draftPatch: DraftPatch,
+	draftSetup: DraftSetup,
+	draftPrefs: DraftPrefs,
+	extra: Record<string, unknown> = {}
+): Record<string, unknown> {
+	const body: Record<string, unknown> = { ...extra };
+	if (Object.keys(draftPatch).length > 0) body.patch = draftPatch;
+	if (Object.keys(draftSetup).length > 0) body.setup_set = draftSetup;
+	if (Object.keys(draftPrefs).length > 0) body.preferences_set = draftPrefs;
+	return body;
+}
+
+export function resolvePathTier(
+	serverState: ControlStatePayload | null,
+	path: string
+): MutabilityTier {
+	const fromServer = serverState?.field_tiers?.[path];
+	if (fromServer) return fromServer;
+	return classifyConfigPath(path).tier;
+}
+
+export function computeDirtySummary(
+	serverState: ControlStatePayload | null,
+	draftPatch: DraftPatch,
+	draftSetup: DraftSetup,
+	draftPrefs: DraftPrefs,
+	activeLocks: readonly ExecutionLock[] = []
+): DirtySummary {
+	const paths = new Set<string>();
+	for (const key of Object.keys(draftPatch)) {
+		paths.add(key);
+	}
+	for (const id of Object.keys(draftSetup)) {
+		const opt = serverState?.setup_options?.find((o) => o.id === id);
+		paths.add(opt?.path ?? id);
+	}
+	for (const id of Object.keys(draftPrefs)) {
+		const pref = serverState?.preferences?.find((p) => p.id === id);
+		paths.add(pref?.path ?? `preferences.${id}`);
+	}
+	const dirtyPaths = Array.from(paths);
+
+	const tierCounts = { hotReload: 0, executionLocked: 0, restartRequired: 0 };
+	const seenLocks = new Set<string>();
+	const activeBlockingLocks: ExecutionLock[] = [];
+
+	for (const path of dirtyPaths) {
+		const tier = resolvePathTier(serverState, path);
+		if (tier === 'hot_reload') tierCounts.hotReload += 1;
+		else if (tier === 'restart_required') tierCounts.restartRequired += 1;
+		else tierCounts.executionLocked += 1;
+
+		for (const lock of locksForConfigPath(path, activeLocks)) {
+			const key = `${lock.scope}:${lock.target ?? ''}`;
+			if (!seenLocks.has(key)) {
+				seenLocks.add(key);
+				activeBlockingLocks.push(lock);
+			}
+		}
+	}
+
+	return {
+		dirtyPaths,
+		dirtyCount: dirtyPaths.length,
+		tierCounts,
+		activeBlockingLocks
+	};
+}
+
+export interface ApplyOutcomeInput {
+	ok: boolean;
+	status: number;
+	code?: string;
+	message: string;
+	data?: ConfigUpdateResponse | null;
+	blockingLocks?: ExecutionLock[];
+}
+
+export type ApplyOutcome =
+	| {
+			kind: 'applied';
+			clearDrafts: true;
+			changeCount: number;
+			restartNeeded: boolean;
+			message: string;
+	  }
+	| {
+			kind: 'staged';
+			clearDrafts: true;
+			changeCount: number;
+			stagedId: string | null;
+			message: string;
+	  }
+	| {
+			kind: 'conflict';
+			clearDrafts: false;
+			conflictLocks: ExecutionLock[];
+			message: string;
+	  }
+	| {
+			kind: 'error';
+			clearDrafts: false;
+			retryable: boolean;
+			message: string;
+	  };
+
+export function reconcileApplyOutcome(res: ApplyOutcomeInput): ApplyOutcome {
+	if (res.ok && res.data) {
+		const changeCount = res.data.changes?.length ?? 0;
+		if (res.data.staged) {
+			return {
+				kind: 'staged',
+				clearDrafts: true,
+				changeCount,
+				stagedId: res.data.staged.id ?? null,
+				message: `Staged ${changeCount} change(s) to apply automatically once locks clear.`
+			};
+		}
+		const restartNeeded = Boolean(res.data.restart_needed);
+		return {
+			kind: 'applied',
+			clearDrafts: true,
+			changeCount,
+			restartNeeded,
+			message: restartNeeded
+				? `Applied ${changeCount} change(s). Gateway restart required to finish.`
+				: `Applied ${changeCount} change(s) live.`
+		};
+	}
+	if (res.status === 409 || res.code === 'execution_in_progress') {
+		return {
+			kind: 'conflict',
+			clearDrafts: false,
+			conflictLocks: res.blockingLocks ?? res.data?.blocking_locks ?? [],
+			message:
+				res.message ||
+				'Execution lock acquired before apply completed. Stage these changes to apply automatically when idle.'
+		};
+	}
+	return {
+		kind: 'error',
+		clearDrafts: false,
+		retryable: res.status >= 500,
+		message: res.message || 'Control request failed.'
+	};
+}
+
+export function isHostForbiddenError(res: { status?: number; code?: string }): boolean {
+	return res.status === 403 || res.code === 'control_host_forbidden';
+}
+
+export function parseTagList(input: string | null | undefined): string[] {
+	if (!input) return [];
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of input.split(/[,\n\r\t ]+/)) {
+		const tag = raw.trim();
+		if (!tag || seen.has(tag)) continue;
+		seen.add(tag);
+		out.push(tag);
+	}
+	return out;
+}
+
+const ENV_VAR_RE = /^[A-Z_][A-Z0-9_]*$/;
+const WEBHOOK_ENV_RE = /^LOCAILITY_WEBHOOK_[A-Z0-9_]+$/;
+
+export function validateEnvVarName(
+	name: string | null | undefined
+): { ok: boolean; error: string | null } {
+	const trimmed = (name ?? '').trim();
+	if (!trimmed) return { ok: true, error: null };
+	if (!ENV_VAR_RE.test(trimmed)) {
+		return {
+			ok: false,
+			error: 'Enter an uppercase environment variable name (A-Z, 0-9, _), never a raw secret token.'
+		};
+	}
+	return { ok: true, error: null };
+}
+
+export function validateWebhookEnvName(
+	name: string | null | undefined
+): { ok: boolean; error: string | null } {
+	const trimmed = (name ?? '').trim();
+	if (!trimmed) return { ok: true, error: null };
+	if (!trimmed.startsWith('LOCAILITY_WEBHOOK_')) {
+		return {
+			ok: false,
+			error: 'Runtime webhook secret env vars must start with LOCAILITY_WEBHOOK_.'
+		};
+	}
+	if (!WEBHOOK_ENV_RE.test(trimmed)) {
+		return {
+			ok: false,
+			error: 'Use uppercase letters, digits, and underscores after LOCAILITY_WEBHOOK_.'
+		};
+	}
+	return { ok: true, error: null };
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+	const n = Number(bytes);
+	if (!Number.isFinite(n) || n < 0) return '-';
+	if (n < 1024) return `${Math.round(n)} B`;
+	if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+	return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+export function formatBackupTimestamp(epochSec: number | null | undefined): string {
+	const n = Number(epochSec);
+	if (!Number.isFinite(n) || n <= 0) return '-';
+	return new Date(n * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+}
+
+export function formatJsonCompact(val: unknown): string {
+	if (val === undefined) return 'unset';
+	try {
+		return JSON.stringify(val);
+	} catch {
+		return String(val);
+	}
+}

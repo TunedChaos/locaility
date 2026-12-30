@@ -7,7 +7,17 @@ import type {
 	MutabilityTier
 } from '../types/control';
 import {
-	classifyConfigPath,
+	buildConfigDelta,
+	computeDirtySummary,
+	effectiveConfigValue,
+	reconcileApplyOutcome,
+	resolvePathTier,
+	updateDraftPatch,
+	updateDraftPref,
+	updateDraftSetup,
+	type ControlDrawerTab
+} from '../utils/control_helpers';
+import {
 	locksForConfigPath,
 	resolveEffectiveLocks,
 	stagedCancelPath
@@ -19,26 +29,6 @@ export interface ControlMessage {
 	text: string;
 }
 
-function getAtDottedPath(root: Record<string, unknown> | null | undefined, path: string): unknown {
-	if (!root || !path) return undefined;
-	const parts = path.split('.');
-	let cur: unknown = root;
-	for (const seg of parts) {
-		if (!cur || typeof cur !== 'object') return undefined;
-		cur = (cur as Record<string, unknown>)[seg];
-	}
-	return cur;
-}
-
-function valuesEqual(a: unknown, b: unknown): boolean {
-	if (a === b) return true;
-	try {
-		return JSON.stringify(a) === JSON.stringify(b);
-	} catch {
-		return false;
-	}
-}
-
 class ControlStore {
 	serverState = $state<ControlStatePayload | null>(null);
 	loading = $state(false);
@@ -47,68 +37,64 @@ class ControlStore {
 	draftPrefs = $state<Record<string, string>>({});
 	diffPreview = $state<ConfigUpdateResponse | null>(null);
 	blockingLocks = $state<ExecutionLock[]>([]);
+	conflictLocks = $state<ExecutionLock[]>([]);
+	conflictRestoreName = $state<string | null>(null);
+	drawerOpen = $state(false);
+	drawerTab = $state<ControlDrawerTab>('diff');
 	submitting = $state(false);
 	lastMessage = $state<ControlMessage | null>(null);
 
-	readonly dirtyPaths = $derived.by(() => {
-		const paths = new Set<string>();
-		for (const key of Object.keys(this.draftPatch)) {
-			paths.add(key);
-		}
-		for (const id of Object.keys(this.draftSetup)) {
-			const opt = this.serverState?.setup_options?.find((o) => o.id === id);
-			paths.add(opt?.path ?? id);
-		}
-		for (const id of Object.keys(this.draftPrefs)) {
-			const pref = this.serverState?.preferences?.find((p) => p.id === id);
-			paths.add(pref?.path ?? `preferences.${id}`);
-		}
-		return Array.from(paths);
-	});
-
-	readonly dirtyCount = $derived(this.dirtyPaths.length);
-
-	readonly tierCounts = $derived.by(() => {
-		let hotReload = 0;
-		let executionLocked = 0;
-		let restartRequired = 0;
-		for (const path of this.dirtyPaths) {
-			const tier = this.tierForPath(path);
-			if (tier === 'hot_reload') hotReload += 1;
-			else if (tier === 'restart_required') restartRequired += 1;
-			else executionLocked += 1;
-		}
-		return { hotReload, executionLocked, restartRequired };
-	});
-
-	readonly activeBlockingLocks = $derived.by(() => {
-		const seen = new Set<string>();
-		const out: ExecutionLock[] = [];
-		for (const path of this.dirtyPaths) {
-			for (const lock of this.locksForPath(path)) {
-				const key = `${lock.scope}:${lock.target ?? ''}`;
-				if (!seen.has(key)) {
-					seen.add(key);
-					out.push(lock);
-				}
-			}
-		}
-		return out;
-	});
-
-	tierForPath(path: string): MutabilityTier {
-		const fromServer = this.serverState?.field_tiers?.[path];
-		if (fromServer) return fromServer;
-		return classifyConfigPath(path).tier;
-	}
-
-	locksForPath(path: string): ExecutionLock[] {
-		const liveLocks = resolveEffectiveLocks(
+	private readonly effectiveLocks = $derived(
+		resolveEffectiveLocks(
 			gatewayStore.controlLoaded,
 			gatewayStore.control.locks,
 			this.serverState?.locks
-		);
-		return locksForConfigPath(path, liveLocks);
+		)
+	);
+
+	private readonly dirtySummary = $derived(
+		computeDirtySummary(
+			this.serverState,
+			this.draftPatch,
+			this.draftSetup,
+			this.draftPrefs,
+			this.effectiveLocks
+		)
+	);
+
+	readonly dirtyPaths = $derived(this.dirtySummary.dirtyPaths);
+	readonly dirtyCount = $derived(this.dirtySummary.dirtyCount);
+	readonly tierCounts = $derived(this.dirtySummary.tierCounts);
+	readonly activeBlockingLocks = $derived(this.dirtySummary.activeBlockingLocks);
+
+	tierForPath(path: string): MutabilityTier {
+		return resolvePathTier(this.serverState, path);
+	}
+
+	locksForPath(path: string): ExecutionLock[] {
+		return locksForConfigPath(path, this.effectiveLocks);
+	}
+
+	getEffective<T>(path: string, fallback: T): T {
+		return effectiveConfigValue(this.serverState, this.draftPatch, path, fallback);
+	}
+
+	isDirtyPath(path: string): boolean {
+		return this.dirtyPaths.includes(path);
+	}
+
+	openDrawer(tab: ControlDrawerTab = 'diff'): void {
+		this.drawerTab = tab;
+		this.drawerOpen = true;
+	}
+
+	closeDrawer(): void {
+		this.drawerOpen = false;
+	}
+
+	clearConflict(): void {
+		this.conflictLocks = [];
+		this.conflictRestoreName = null;
 	}
 
 	async loadState(): Promise<ApiResult<ControlStatePayload>> {
@@ -130,42 +116,22 @@ class ControlStore {
 		return res;
 	}
 
-	setPatch(path: string, val: unknown): void {
-		const next = { ...this.draftPatch };
-		const baseVal = getAtDottedPath(this.serverState?.config, path);
-		if (val === undefined || (baseVal !== undefined && valuesEqual(baseVal, val))) {
-			delete next[path];
-		} else {
-			next[path] = val;
-		}
-		this.draftPatch = next;
+	setPatch(path: string, val: unknown, fallback?: unknown): void {
+		this.draftPatch = updateDraftPatch(this.serverState, this.draftPatch, path, val, fallback);
 		this.diffPreview = null;
+		this.clearConflict();
 	}
 
 	setSetup(id: string, val: string): void {
-		const next = { ...this.draftSetup };
-		const opt = this.serverState?.setup_options?.find((o) => o.id === id);
-		const currentStr =
-			opt && opt.current !== null && opt.current !== undefined ? String(opt.current) : '';
-		if (opt && currentStr === val) {
-			delete next[id];
-		} else {
-			next[id] = val;
-		}
-		this.draftSetup = next;
+		this.draftSetup = updateDraftSetup(this.serverState, this.draftSetup, id, val);
 		this.diffPreview = null;
+		this.clearConflict();
 	}
 
 	setPref(id: string, val: string): void {
-		const next = { ...this.draftPrefs };
-		const pref = this.serverState?.preferences?.find((p) => p.id === id);
-		if (pref && pref.value === val) {
-			delete next[id];
-		} else {
-			next[id] = val;
-		}
-		this.draftPrefs = next;
+		this.draftPrefs = updateDraftPref(this.serverState, this.draftPrefs, id, val);
 		this.diffPreview = null;
+		this.clearConflict();
 	}
 
 	discardAll(): void {
@@ -174,18 +140,15 @@ class ControlStore {
 		this.draftPrefs = {};
 		this.diffPreview = null;
 		this.blockingLocks = [];
+		this.clearConflict();
 		this.lastMessage = null;
 	}
 
 	private buildDelta(extra: Record<string, unknown>): Record<string, unknown> {
-		const body: Record<string, unknown> = { ...extra };
-		if (Object.keys(this.draftPatch).length > 0) body.patch = this.draftPatch;
-		if (Object.keys(this.draftSetup).length > 0) body.setup_set = this.draftSetup;
-		if (Object.keys(this.draftPrefs).length > 0) body.preferences_set = this.draftPrefs;
-		return body;
+		return buildConfigDelta(this.draftPatch, this.draftSetup, this.draftPrefs, extra);
 	}
 
-	async previewDryRun(): Promise<ApiResult<ConfigUpdateResponse>> {
+	async previewDryRun(openDrawerOnResult = true): Promise<ApiResult<ConfigUpdateResponse>> {
 		this.submitting = true;
 		const res = await apiPost<ConfigUpdateResponse>(
 			'/admin/control/config',
@@ -195,6 +158,9 @@ class ControlStore {
 		if (res.ok) {
 			this.diffPreview = res.data;
 			this.blockingLocks = res.data.blocking_locks ?? [];
+			if (openDrawerOnResult) {
+				this.openDrawer('diff');
+			}
 		} else {
 			this.lastMessage = { kind: 'error', text: res.message };
 		}
@@ -208,44 +174,106 @@ class ControlStore {
 			this.buildDelta({ dry_run: false, mode: 'immediate' })
 		);
 		this.submitting = false;
-		if (res.ok) {
-			const count = res.data.changes?.length ?? 0;
+		const outcome = reconcileApplyOutcome(
+			res.ok
+				? { ok: true, status: res.status, message: '', data: res.data }
+				: {
+						ok: false,
+						status: res.status,
+						code: res.code,
+						message: res.message,
+						blockingLocks: res.blockingLocks
+					}
+		);
+		if (outcome.kind === 'applied' || outcome.kind === 'staged') {
 			this.discardAll();
 			this.lastMessage = {
-				kind: 'success',
-				text: res.data.restart_needed
-					? `Applied ${count} change(s). Gateway restart required to finish.`
-					: `Applied ${count} change(s) live.`
+				kind: outcome.kind === 'staged' ? 'info' : 'success',
+				text: outcome.message
 			};
 			await Promise.all([this.loadState(), gatewayStore.refreshCore()]);
+		} else if (outcome.kind === 'conflict') {
+			this.blockingLocks = outcome.conflictLocks;
+			this.conflictLocks = outcome.conflictLocks;
+			this.conflictRestoreName = null;
+			this.lastMessage = { kind: 'warning', text: outcome.message };
 		} else {
-			this.blockingLocks = res.blockingLocks ?? [];
-			this.lastMessage = {
-				kind: res.status === 409 ? 'warning' : 'error',
-				text: res.message
-			};
+			this.lastMessage = { kind: 'error', text: outcome.message };
 		}
 		return res;
 	}
 
 	async stageWhenIdle(): Promise<ApiResult<ConfigUpdateResponse>> {
+		if (this.conflictRestoreName && this.dirtyCount === 0) {
+			return this.restoreBackup(this.conflictRestoreName, 'stage_when_idle');
+		}
 		this.submitting = true;
 		const res = await apiPost<ConfigUpdateResponse>(
 			'/admin/control/config',
 			this.buildDelta({ dry_run: false, mode: 'stage_when_idle' })
 		);
 		this.submitting = false;
-		if (res.ok) {
-			const count = res.data.changes?.length ?? 0;
-			const wasStaged = Boolean(res.data.staged);
+		const outcome = reconcileApplyOutcome(
+			res.ok
+				? { ok: true, status: res.status, message: '', data: res.data }
+				: {
+						ok: false,
+						status: res.status,
+						code: res.code,
+						message: res.message,
+						blockingLocks: res.blockingLocks
+					}
+		);
+		if (outcome.kind === 'staged' || outcome.kind === 'applied') {
+			const wasStaged = outcome.kind === 'staged';
 			this.discardAll();
 			this.lastMessage = {
 				kind: 'info',
 				text: wasStaged
-					? `Staged ${count} change(s) to apply automatically once locks clear.`
-					: `Applied ${count} change(s) immediately (no active locks).`
+					? outcome.message
+					: `Applied ${outcome.changeCount} change(s) immediately (no active locks).`
 			};
 			await Promise.all([this.loadState(), gatewayStore.refreshCore()]);
+		} else {
+			this.lastMessage = { kind: 'error', text: outcome.message };
+		}
+		return res;
+	}
+
+	async keepDefaultsImmediate(): Promise<ApiResult<ConfigUpdateResponse>> {
+		this.submitting = true;
+		const res = await apiPost<ConfigUpdateResponse>('/admin/control/config', {
+			keep_defaults: true,
+			dry_run: false,
+			mode: 'immediate'
+		});
+		this.submitting = false;
+		if (res.ok) {
+			this.lastMessage = {
+				kind: 'success',
+				text: 'Saved default values for all unanswered preferences.'
+			};
+			await Promise.all([this.loadState(), gatewayStore.refreshCore()]);
+		} else {
+			this.lastMessage = { kind: 'error', text: res.message };
+		}
+		return res;
+	}
+
+	async acknowledgeAllOptionsImmediate(): Promise<ApiResult<ConfigUpdateResponse>> {
+		this.submitting = true;
+		const res = await apiPost<ConfigUpdateResponse>('/admin/control/config', {
+			ack_options: true,
+			dry_run: false,
+			mode: 'immediate'
+		});
+		this.submitting = false;
+		if (res.ok) {
+			this.lastMessage = {
+				kind: 'success',
+				text: 'Acknowledged all progressive setup options.'
+			};
+			await this.loadState();
 		} else {
 			this.lastMessage = { kind: 'error', text: res.message };
 		}
@@ -281,9 +309,11 @@ class ControlStore {
 			if (isDry) {
 				this.diffPreview = res.data;
 				this.blockingLocks = res.data.blocking_locks ?? [];
+				this.openDrawer('diff');
 			} else {
 				this.diffPreview = null;
 				this.blockingLocks = [];
+				this.clearConflict();
 				this.lastMessage = {
 					kind: res.data.staged ? 'info' : 'success',
 					text: res.data.staged
@@ -294,6 +324,10 @@ class ControlStore {
 			}
 		} else {
 			this.blockingLocks = res.blockingLocks ?? [];
+			if (res.status === 409 || res.code === 'execution_in_progress') {
+				this.conflictLocks = res.blockingLocks ?? [];
+				this.conflictRestoreName = name;
+			}
 			this.lastMessage = {
 				kind: res.status === 409 ? 'warning' : 'error',
 				text: res.message

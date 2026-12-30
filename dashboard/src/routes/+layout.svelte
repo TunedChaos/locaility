@@ -2,6 +2,8 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount, type Snippet } from 'svelte';
+	import DiffBackupDrawer from '$lib/components/control/DiffBackupDrawer.svelte';
+	import UnsavedChangesBar from '$lib/components/control/UnsavedChangesBar.svelte';
 	import AppHeader from '$lib/components/shell/AppHeader.svelte';
 	import AppNav from '$lib/components/shell/AppNav.svelte';
 	import SampleDataBanner from '$lib/components/shell/SampleDataBanner.svelte';
@@ -27,6 +29,9 @@
 			{@render children()}
 		</main>
 	</div>
+
+	<UnsavedChangesBar />
+	<DiffBackupDrawer />
 
 	<footer class="border-t border-base-300/70 px-4 py-3 text-center text-xs text-base-content/55">
 		live updates over WebSocket (/dashboard/ws), falling back to polling every 2s

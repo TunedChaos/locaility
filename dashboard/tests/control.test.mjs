@@ -1,0 +1,358 @@
+// dashboard/tests/control.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+	getConfigValue,
+	effectiveConfigValue,
+	valuesEqual,
+	updateDraftPatch,
+	updateDraftSetup,
+	updateDraftPref,
+	buildConfigDelta,
+	computeDirtySummary,
+	reconcileApplyOutcome,
+	parseTagList,
+	validateEnvVarName,
+	validateWebhookEnvName,
+	formatBytes,
+	formatJsonCompact,
+	isHostForbiddenError
+} from '../src/lib/utils/control_helpers.ts';
+
+const SAMPLE_SERVER_STATE = {
+	config: {
+		runtime: 'llama.cpp',
+		default_model: 'qwen4',
+		threads: 8,
+		gateway: {
+			host: '127.0.0.1',
+			port: 18765,
+			idle_timeout_s: 900,
+			secret_guard: 'redact',
+			allowed_hosts: ['box.lan']
+		},
+		energy: {
+			enabled: true,
+			cost_per_kwh: 0.14,
+			currency: 'USD',
+			ups: {
+				enabled: false,
+				provider: 'auto'
+			}
+		}
+	},
+	setup_options: [
+		{
+			id: 'idle_timeout_s',
+			path: 'gateway.idle_timeout_s',
+			label: 'Idle auto-unload timeout',
+			description: 'Seconds before unload',
+			kind: 'int',
+			choices: [],
+			default: '900',
+			introduced_in: '0.6.0',
+			current: 900,
+			seen: true
+		},
+		{
+			id: 'ups_enabled',
+			path: 'energy.ups.enabled',
+			label: 'UPS awareness',
+			description: 'Read UPS wattage',
+			kind: 'bool',
+			choices: ['true', 'false'],
+			default: 'false',
+			introduced_in: '0.8.1',
+			current: false,
+			seen: false
+		}
+	],
+	setup_features: {},
+	preferences: [
+		{
+			id: 'cloud_fallback',
+			path: 'preferences.cloud_fallback',
+			label: 'Cloud fallback',
+			description: 'Ask before cloud',
+			kind: 'enum',
+			choices: ['ask', 'auto', 'never'],
+			default: 'ask',
+			value: 'ask',
+			status: 'answered'
+		},
+		{
+			id: 'quiet_hours',
+			path: 'preferences.quiet_hours',
+			label: 'Quiet hours',
+			description: 'HH:MM-HH:MM',
+			kind: 'time_range',
+			choices: [],
+			default: '02:00-08:00',
+			value: '02:00-08:00',
+			status: 'pending'
+		}
+	],
+	field_tiers: {
+		'gateway.idle_timeout_s': 'hot_reload',
+		'gateway.port': 'restart_required',
+		threads: 'execution_locked',
+		'energy.ups.enabled': 'execution_locked',
+		'preferences.cloud_fallback': 'hot_reload'
+	},
+	locks: [],
+	staged: [],
+	recent: [],
+	restart_required: false,
+	backups: []
+};
+
+test('draft patch, setup, and preference updaters strip no-op edits and resolve effective values', () => {
+	assert.equal(getConfigValue(SAMPLE_SERVER_STATE.config, 'gateway.idle_timeout_s'), 900);
+	assert.equal(getConfigValue(SAMPLE_SERVER_STATE.config, 'gateway.missing.key'), undefined);
+	assert.equal(valuesEqual(['box.lan'], ['box.lan']), true);
+	assert.equal(valuesEqual(['box.lan'], ['other.lan']), false);
+
+	let patch = {};
+	patch = updateDraftPatch(SAMPLE_SERVER_STATE, patch, 'gateway.idle_timeout_s', 600);
+	assert.deepEqual(patch, { 'gateway.idle_timeout_s': 600 });
+	assert.equal(
+		effectiveConfigValue(SAMPLE_SERVER_STATE, patch, 'gateway.idle_timeout_s', 900),
+		600
+	);
+
+	// Reverting back to server value strips key from draftPatch
+	patch = updateDraftPatch(SAMPLE_SERVER_STATE, patch, 'gateway.idle_timeout_s', 900);
+	assert.deepEqual(patch, {});
+
+	// Reverting an absent server key back to fallback default also strips key
+	patch = updateDraftPatch(SAMPLE_SERVER_STATE, patch, 'gateway.max_queue', 128, 64);
+	assert.deepEqual(patch, { 'gateway.max_queue': 128 });
+	patch = updateDraftPatch(SAMPLE_SERVER_STATE, patch, 'gateway.max_queue', 64, 64);
+	assert.deepEqual(patch, {});
+
+	// Array equality check strips unchanged tag list
+	patch = updateDraftPatch(SAMPLE_SERVER_STATE, patch, 'gateway.allowed_hosts', ['box.lan']);
+	assert.deepEqual(patch, {});
+
+	// Setup option draft strips stringified match with current value
+	let setup = {};
+	setup = updateDraftSetup(SAMPLE_SERVER_STATE, setup, 'ups_enabled', 'true');
+	assert.deepEqual(setup, { ups_enabled: 'true' });
+	setup = updateDraftSetup(SAMPLE_SERVER_STATE, setup, 'ups_enabled', 'false');
+	assert.deepEqual(setup, {});
+
+	// Preference draft strips match with server value
+	let prefs = {};
+	prefs = updateDraftPref(SAMPLE_SERVER_STATE, prefs, 'cloud_fallback', 'never');
+	assert.deepEqual(prefs, { cloud_fallback: 'never' });
+	prefs = updateDraftPref(SAMPLE_SERVER_STATE, prefs, 'cloud_fallback', 'ask');
+	assert.deepEqual(prefs, {});
+
+	const body = buildConfigDelta(
+		{ 'gateway.idle_timeout_s': 450 },
+		{ ups_enabled: 'true' },
+		{ cloud_fallback: 'never' },
+		{ dry_run: false, mode: 'immediate' }
+	);
+	assert.deepEqual(body, {
+		dry_run: false,
+		mode: 'immediate',
+		patch: { 'gateway.idle_timeout_s': 450 },
+		setup_set: { ups_enabled: 'true' },
+		preferences_set: { cloud_fallback: 'never' }
+	});
+});
+
+test('computeDirtySummary aggregates tier counts and matches only relevant live execution locks', () => {
+	const activeLocks = [
+		{
+			scope: 'local_host',
+			target: null,
+			reason: 'Local host has active inference or task holds',
+			running: 1,
+			queued: 0,
+			holds: 1
+		},
+		{
+			scope: 'node',
+			target: 'worker-gpu',
+			reason: 'Node worker-gpu has 1 active request',
+			running: 1,
+			queued: 0,
+			holds: 0
+		},
+		{
+			scope: 'global',
+			target: null,
+			reason: 'Gateway has active requests, queued prompts, or task holds',
+			running: 2,
+			queued: 0,
+			holds: 1
+		}
+	];
+
+	// 1. Hot-reload edits alone never match execution locks even when local_host and global are active!
+	const hotOnly = computeDirtySummary(
+		SAMPLE_SERVER_STATE,
+		{ 'gateway.idle_timeout_s': 300, 'energy.cost_per_kwh': 0.18 },
+		{},
+		{ cloud_fallback: 'never' },
+		activeLocks
+	);
+	assert.equal(hotOnly.dirtyCount, 3);
+	assert.deepEqual(hotOnly.tierCounts, {
+		hotReload: 3,
+		executionLocked: 0,
+		restartRequired: 0
+	});
+	assert.deepEqual(hotOnly.activeBlockingLocks, []);
+
+	// 2. Mixed edits across all 3 tiers deduplicate overlapping path edits and surface exact blocking locks
+	const mixed = computeDirtySummary(
+		SAMPLE_SERVER_STATE,
+		{
+			'gateway.idle_timeout_s': 300,
+			threads: 16,
+			'gateway.port': 18900,
+			'nodes.worker-idle.weight': 2.0
+		},
+		{
+			// Overlaps gateway.idle_timeout_s -> must not double count!
+			idle_timeout_s: '300',
+			ups_enabled: 'true'
+		},
+		{ quiet_hours: '01:00-07:00' },
+		activeLocks
+	);
+	assert.equal(mixed.dirtyCount, 6);
+	assert.deepEqual(mixed.tierCounts, {
+		hotReload: 2,
+		executionLocked: 3,
+		restartRequired: 1
+	});
+	// threads & energy.ups.enabled match local_host; gateway.port matches global; worker-idle is NOT locked!
+	assert.deepEqual(
+		mixed.activeBlockingLocks.map((l) => l.scope),
+		['local_host', 'global']
+	);
+});
+
+test('reconcileApplyOutcome transitions cleanly across 200 applied, 202 staged, 409 conflict race, and 403 error', () => {
+	// 1. 200 Immediate apply (live)
+	const applied = reconcileApplyOutcome({
+		ok: true,
+		status: 200,
+		message: '',
+		data: {
+			ok: true,
+			applied: true,
+			changes: [
+				{
+					path: 'gateway.idle_timeout_s',
+					before: 900,
+					after: 450,
+					tier: 'hot_reload',
+					locked_by: []
+				}
+			],
+			restart_needed: false
+		}
+	});
+	assert.equal(applied.kind, 'applied');
+	assert.equal(applied.clearDrafts, true);
+	assert.equal(applied.restartNeeded, false);
+
+	// 2. 409 Conflict race (slot became busy between UI render and POST) preserves drafts & captures conflictLocks
+	const raceLocks = [
+		{
+			scope: 'local_host',
+			target: null,
+			reason: 'Local host has active inference or task holds',
+			running: 1,
+			queued: 0,
+			holds: 0
+		}
+	];
+	const conflict = reconcileApplyOutcome({
+		ok: false,
+		status: 409,
+		code: 'execution_in_progress',
+		message: 'Cannot apply while Local host has active inference or task holds',
+		blockingLocks: raceLocks
+	});
+	assert.equal(conflict.kind, 'conflict');
+	assert.equal(conflict.clearDrafts, false);
+	assert.deepEqual(conflict.conflictLocks, raceLocks);
+
+	// 3. User clicks 1-click "Stage & apply automatically when idle" -> 202 Accepted clears drafts & conflictLocks
+	const staged = reconcileApplyOutcome({
+		ok: true,
+		status: 202,
+		message: '',
+		data: {
+			ok: true,
+			staged: {
+				id: 'stg-101',
+				created_at: '2026-12-30T06:00:00Z',
+				kind: 'config_write',
+				summary: 'Apply 1 config change(s)',
+				scopes: [{ scope: 'local_host' }],
+				restart_needed: false
+			},
+			changes: [
+				{
+					path: 'threads',
+					before: 8,
+					after: 12,
+					tier: 'execution_locked',
+					locked_by: ['Local host has active inference or task holds']
+				}
+			]
+		}
+	});
+	assert.equal(staged.kind, 'staged');
+	assert.equal(staged.clearDrafts, true);
+	if (staged.kind === 'staged') {
+		assert.equal(staged.stagedId, 'stg-101');
+	}
+
+	// 4. 403 control_host_forbidden preserves drafts and surfaces error
+	const forbiddenRes = {
+		ok: false,
+		status: 403,
+		code: 'control_host_forbidden',
+		message: 'host system mutations require a valid admin token or a loopback client'
+	};
+	assert.equal(isHostForbiddenError(forbiddenRes), true);
+	const errOut = reconcileApplyOutcome(forbiddenRes);
+	assert.equal(errOut.kind, 'error');
+	assert.equal(errOut.clearDrafts, false);
+});
+
+test('tag list, env var validators, byte formatting, and compact JSON helpers enforce security boundaries', () => {
+	assert.deepEqual(parseTagList(' box.lan, *.hooks.example.com \n box.lan '), [
+		'box.lan',
+		'*.hooks.example.com'
+	]);
+	assert.deepEqual(parseTagList(''), []);
+
+	// General env var names (never accept raw secret values like sk-... or bearer tokens)
+	assert.equal(validateEnvVarName('LOCAILITY_ADMIN_TOKEN').ok, true);
+	assert.equal(validateEnvVarName('').ok, true);
+	assert.equal(validateEnvVarName('sk-live-12345').ok, false);
+	assert.equal(validateEnvVarName('123_INVALID').ok, false);
+
+	// Runtime webhook env var names must start with LOCAILITY_WEBHOOK_
+	assert.equal(validateWebhookEnvName('').ok, true);
+	assert.equal(validateWebhookEnvName('LOCAILITY_WEBHOOK_SLACK_SECRET').ok, true);
+	assert.equal(validateWebhookEnvName('LOCAILITY_WEBHOOK_').ok, false);
+	assert.equal(validateWebhookEnvName('SLACK_WEBHOOK_TOKEN').ok, false);
+	assert.equal(validateWebhookEnvName('LOCAILITY_WEBHOOK_lower').ok, false);
+
+	assert.equal(formatBytes(512), '512 B');
+	assert.equal(formatBytes(2048), '2.0 KiB');
+	assert.equal(formatBytes(1_572_864), '1.5 MiB');
+	assert.equal(formatJsonCompact(undefined), 'unset');
+	assert.equal(formatJsonCompact(null), 'null');
+	assert.equal(formatJsonCompact({ a: 1 }), '{"a":1}');
+});
