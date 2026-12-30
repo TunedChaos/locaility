@@ -71,6 +71,8 @@ pub struct AppState {
     pub placement_leases: Arc<crate::placement::PlacementLeaseTracker>,
     /// LLM-aware adaptive load balancer shared with the scheduler (issue #78).
     pub lb: Arc<crate::lb::LoadBalancer>,
+    /// Execution-phase lock coordinator and staged-for-idle mutation queue.
+    pub control: Arc<crate::control::ControlCoordinator>,
 }
 
 impl AppState {
@@ -116,6 +118,7 @@ impl AppState {
             queue_store: Arc::new(crate::queue_store::QueueStore::in_memory()),
             placement_leases: Arc::new(crate::placement::PlacementLeaseTracker::new()),
             lb,
+            control: crate::control::ControlCoordinator::new(),
         }
     }
 

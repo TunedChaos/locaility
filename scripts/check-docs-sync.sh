@@ -96,7 +96,7 @@ EM_DASH="$(printf '\342\200\224')"
 EN_DASH="$(printf '\342\200\223')"
 DASH_HITS="$(git grep --untracked -nI -E "${EM_DASH}|${EN_DASH}" -- \
   README.md INSTALL.md CONTRIBUTING.md gateway/README.md \
-  docs/ profiles/ rules/ scripts/ gateway/src/ gateway/tests/ tests/ \
+  docs/ profiles/ rules/ scripts/ dashboard/src/ dashboard/tests/ gateway/src/ gateway/tests/ tests/ \
   ':!scripts/scrub-check.sh' ':!scripts/check-docs-sync.sh' 2>/dev/null || true)"
 if [ -n "$DASH_HITS" ]; then
   fail "em-dash or en-dash found:"

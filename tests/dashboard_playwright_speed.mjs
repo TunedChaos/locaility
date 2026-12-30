@@ -1,24 +1,21 @@
 // tests/dashboard_playwright_speed.mjs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Playwright checks for the Speed benchmarks 2-column scrollable card and
-// "Sample data" banner (issue #85).
+// Playwright checks for the Speed benchmarks scrollable card on /dashboard/models
+// and the global "Sample data" banner (issue #85).
 
 async function assertSpeedCardContained(page, assert, label) {
   const geom = await page.evaluate(() => {
     const card = document.querySelector('[data-section-id="speed"]');
-    const modelsCard = document.querySelector('[data-section-id="models"]');
     const host = document.querySelector('#speed-bench');
     const table = document.querySelector('#speed-bench table');
     if (!card || !host || !table) return null;
     const cardRect = card.getBoundingClientRect();
-    const modelsRect = modelsCard ? modelsCard.getBoundingClientRect() : null;
     const hostRect = host.getBoundingClientRect();
     const cs = getComputedStyle(host);
     const thCs = table.querySelector('thead th') ? getComputedStyle(table.querySelector('thead th')) : null;
     return {
       vw: window.innerWidth,
       cardWidth: cardRect.width,
-      modelsWidth: modelsRect ? modelsRect.width : 0,
       cardRight: cardRect.right,
       hostRight: hostRect.right,
       hostClientWidth: host.clientWidth,
@@ -35,20 +32,17 @@ async function assertSpeedCardContained(page, assert, label) {
   assert(geom.overflowY === 'auto', label + ': expected #speed-bench overflow-y auto, got ' + geom.overflowY);
   assert(geom.stickyTh === 'sticky', label + ': expected sticky thead th, got ' + geom.stickyTh);
   assert(geom.hostRight <= geom.cardRight + 1, label + ': #speed-bench bled past card right border: ' + JSON.stringify(geom));
-  if (geom.vw >= 1101 && geom.modelsWidth > 0) {
-    assert(
-      geom.cardWidth >= geom.modelsWidth * 1.8,
-      label + ': expected 2-column width on desktop, got ' + JSON.stringify(geom),
-    );
+  if (geom.vw >= 1101) {
     assert(
       geom.hostScrollWidth <= geom.hostClientWidth + 2,
-      label + ': 8 columns should fit inside 2-column desktop card without clipping: ' + JSON.stringify(geom),
+      label + ': 8 columns should fit inside full-width desktop card without clipping: ' + JSON.stringify(geom),
     );
   }
   return geom;
 }
 
 export async function speedBenchCard(browser, sink, url, { assert, newPage, assertNoOverflow }) {
+  const base = url.replace(/\/+$/, '');
   const { context, page } = await newPage(browser, sink, { width: 1440, height: 900 });
   try {
     const measuredRows = [
@@ -72,7 +66,7 @@ export async function speedBenchCard(browser, sink, url, { assert, newPage, asse
         body: JSON.stringify({ source: 'measured', results: measuredRows }),
       }),
     );
-    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.goto(base + '/models', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#speed-bench table', { timeout: 15000 });
     const measuredText = await page.textContent('#speed-bench');
     assert(measuredText.includes('qwen4'), 'speed table missing model qwen4');
@@ -81,13 +75,13 @@ export async function speedBenchCard(browser, sink, url, { assert, newPage, asse
     assert(bannerHidden !== null, 'sample banner must stay hidden for measured results');
     await assertNoOverflow(page, 'speed_measured_1440');
     const desktopGeom = await assertSpeedCardContained(page, assert, 'speed_desktop_1440');
-    assert(desktopGeom.hostScrollHeight > desktopGeom.hostClientHeight, '12 rows with subtitles should scroll vertically inside max-height');
+    assert(desktopGeom.hostScrollHeight > desktopGeom.hostClientHeight, '12 rows should scroll vertically inside max-height');
 
-    await page.setViewportSize({ width: 480, height: 800 });
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(200);
-    await assertNoOverflow(page, 'speed_measured_480');
-    const mobileGeom = await assertSpeedCardContained(page, assert, 'speed_mobile_480');
-    assert(mobileGeom.hostScrollWidth > mobileGeom.hostClientWidth, 'narrow 480px card should scroll horizontally instead of clipping');
+    await assertNoOverflow(page, 'speed_measured_390');
+    const mobileGeom = await assertSpeedCardContained(page, assert, 'speed_mobile_390');
+    assert(mobileGeom.hostScrollWidth > mobileGeom.hostClientWidth, 'narrow 390px card should scroll horizontally instead of clipping');
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(200);
 

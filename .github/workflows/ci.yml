@@ -96,11 +96,24 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: gateway
+      - name: Frontend unit tests, typecheck, and build
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          node -v
+          npm -v
+          npm --prefix dashboard ci --no-audit --no-fund
+          node --test dashboard/tests/*.test.mjs
+          npm --prefix dashboard run check
+          npm --prefix dashboard run build
       - name: cargo fmt
         shell: bash
         run: cargo fmt --check
       - name: cargo clippy
         shell: bash
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo-deny supply-chain check
         if: runner.os == 'Linux'
@@ -112,9 +125,13 @@ jobs:
           command-arguments: advisories licenses sources
       - name: cargo build
         shell: bash
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo build --release --locked
       - name: cargo test
         shell: bash
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo test --locked
       - name: Standalone binary smoke check (no Python required)
         shell: bash

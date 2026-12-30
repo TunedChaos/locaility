@@ -39,7 +39,6 @@ pub const NODE_DOWN: &str = "node.down";
 pub const NODE_DRAINING: &str = "node.draining";
 pub const NODE_DISCOVERED: &str = "node.discovered";
 pub const GATEWAY_READY: &str = "gateway.ready";
-#[allow(dead_code)]
 pub const GATEWAY_RELOADED: &str = "gateway.reloaded";
 pub const GATEWAY_STOPPING: &str = "gateway.stopping";
 pub const DOWNLOAD_STARTED: &str = "download.started";
@@ -51,6 +50,9 @@ pub const ENERGY_UPS_ON_LINE: &str = "energy.ups_on_line";
 pub const MODEL_STAGED: &str = "model.staged";
 pub const PLACEMENT_APPLIED: &str = "placement.applied";
 pub const PLACEMENT_RELEASED: &str = "placement.released";
+pub const CONTROL_STAGED: &str = "control.staged";
+pub const CONTROL_STAGED_APPLIED: &str = "control.staged_applied";
+pub const CONTROL_STAGED_FAILED: &str = "control.staged_failed";
 
 /// Capacity of the replay ring buffer and of the broadcast channel. Both are
 /// bounded so a slow or absent consumer can never grow memory without limit.

@@ -1,0 +1,19 @@
+<!-- dashboard/src/routes/energy/+page.svelte -->
+<script lang="ts">
+	import EnergyOverview from '$lib/components/energy/EnergyOverview.svelte';
+	import UpsStatusCard from '$lib/components/energy/UpsStatusCard.svelte';
+	import UtilityRateCard from '$lib/components/energy/UtilityRateCard.svelte';
+</script>
+
+<div class="flex min-w-0 flex-col gap-4">
+	<EnergyOverview />
+
+	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+		<div class="min-w-0 xl:col-span-6">
+			<UpsStatusCard />
+		</div>
+		<div class="min-w-0 xl:col-span-6">
+			<UtilityRateCard />
+		</div>
+	</div>
+</div>
