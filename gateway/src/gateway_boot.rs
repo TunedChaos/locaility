@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 
-use crate::{admin, events, state};
+use crate::state;
+#[cfg(unix)]
+use crate::{admin, events};
 
 pub(crate) const USAGE: &str = "usage: locaility-gateway [--config PATH] [--state-dir DIR] [--host HOST] [--port PORT] [--allow-insecure-lan]
 
