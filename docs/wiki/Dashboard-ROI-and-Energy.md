@@ -58,7 +58,7 @@ GPU, CPU (RAPL or `"cpu_estimated": true`), and optional NUT/`upower` USB HID UP
 | `energy.enabled` | true | Run the energy sampler |
 | `energy.interval_s` | 10 | Seconds between samples |
 | `energy.retention_days` | 31 | Days of samples kept |
-| `energy.cost_per_kwh` | unset | Electricity price per kWh (configurable live in `/dashboard/energy`) |
+| `energy.cost_per_kwh` | unset (`0.16` setup & bench ref) | Electricity price per kWh (configurable live in `/dashboard/energy`; `locaility setup` and benchmark harnesses default to `$0.16/kWh` USD reference) |
 | `energy.currency` | USD | 3-letter ISO currency code |
 | `energy.generation` | unset | File or URL with a local generation reading |
 | `energy.surplus_threshold_w` | 0 | Net watts at or below this count as surplus |

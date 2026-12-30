@@ -23,6 +23,7 @@ import {
 import * as providersMod from './lib/bench-providers.mjs';
 import {
   probeIdleEnergyTare,
+  resolveBenchCostPerKwh,
   resolveTargetNodeForSlot,
   startTaskEnergyWindow,
   summarizeRunEnergy,
@@ -143,7 +144,7 @@ function printUsage() {
     '  --escalate-provider <p>        Cloud provider for hybrid escalation\n' +
     '  --escalate-model <m>           Cloud model for hybrid escalation\n' +
     '  --expect-slot <slot>           Require local gateway X-LOCAILITY-Slot match\n' +
-    '  --cost-per-kwh <usd>           Utility electricity rate override for wall-power cost\n' +
+    '  --cost-per-kwh <usd>           Electricity rate for wall-power cost (default: gateway config or $0.16/kWh USD ref)\n' +
     '  --label-tag <tag>              Optional chart/report label tag\n' +
     '  --out <path>                   Write JSON report to file\n'
   );
@@ -228,9 +229,8 @@ async function main() {
   const idleEnergy = cfg.provider === 'local'
     ? await probeIdleEnergyTare(cfg.gatewayUrl, energyNode, 4, 950)
     : { available: false, tare: { wall_w: null }, costPerKwh: null };
-  const effCostPerKwh = Number.isFinite(cfg.costPerKwh) && cfg.costPerKwh >= 0
-    ? cfg.costPerKwh
-    : idleEnergy.costPerKwh;
+  const resolvedKwh = resolveBenchCostPerKwh(cfg.costPerKwh, idleEnergy.costPerKwh);
+  const effCostPerKwh = resolvedKwh.rate;
   const runStart = performance.now();
 
   try {
@@ -487,7 +487,13 @@ async function main() {
   const totalWallMs = Math.round(performance.now() - runStart);
   const sum = (fn) => results.reduce((acc, r) => acc + fn(r), 0);
   const localTokensOut = sum((r) => r.local_fp_out + r.local_retry_out);
-  const runEnergySummary = summarizeRunEnergy(taskEnergies, idleEnergy.tare, localTokensOut, effCostPerKwh);
+  const runEnergySummary = summarizeRunEnergy(
+    taskEnergies,
+    idleEnergy.tare,
+    localTokensOut,
+    effCostPerKwh,
+    resolvedKwh.source,
+  );
   const report = {
     arm: cfg.arm,
     provider: cfg.provider,

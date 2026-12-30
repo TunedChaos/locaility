@@ -131,7 +131,7 @@ locaility bench speed show                                  # latest measured re
 locaility bench speed export --out speed.json --format json # fail-closed scrubbed JSON or CSV export
 ```
 
-See [`docs/bench-speed.md`](https://github.com/TunedChaos/locaility/blob/main/docs/bench-speed.md) for profile coverage, safety holds, and dashboard integration.
+See [`docs/bench-speed.md`](https://github.com/TunedChaos/locaility/blob/main/docs/bench-speed.md) for profile coverage, safety holds, and dashboard integration. When UPS wall-power telemetry is active on the serving node, `locaility bench`, `locaility bench speed`, and `scripts/bench-cloud.mjs` capture `1 Hz` auto-tared wall energy (`W`, `Wh`, `J/tok`) and price `electricity_cost_usd` using `--cost-per-kwh`, else `energy.cost_per_kwh`, else the standard **`$0.16/kWh` USD reference default** (`locaility bench speed export` and `TunedChaos/locaility-benchmarks` `leaderboard-v1.json` normalize public comparisons to `$0.16/kWh` USD so personal utility tariffs never leak).
 
 ## Measured local performance (`v0.10.8`, anonymized two-node Linux workstation)
 

@@ -13,7 +13,8 @@ import { scrubVerifierOutput } from './bench-verify.mjs';
 import { resetMergedProfileCache, resolveModelProfile } from './bench-profiles.mjs';
 import * as providersMod from './bench-providers.mjs';
 import { placeLabels } from './chart-svg.mjs';
-import { runEnergySelfTest } from './bench-energy.mjs';
+import * as benchEnergyMod from './bench-energy.mjs';
+const { runEnergySelfTest } = benchEnergyMod;
 
 const { callProvider, resolveRates } = providersMod;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -241,5 +242,37 @@ export async function runSelfTest() {
 
   // 12. 1 Hz auto-tared UPS benchmark energy window & chart rendering
   await runEnergySelfTest(globalThis.__benchHooks);
+  assert.equal(benchEnergyMod.DEFAULT_BENCH_COST_PER_KWH, 0.16, 'DEFAULT_BENCH_COST_PER_KWH must be 0.16');
+  assert.equal(typeof benchEnergyMod.resolveBenchCostPerKwh, 'function', 'resolveBenchCostPerKwh must be exported');
+  assert.deepEqual(
+    benchEnergyMod.resolveBenchCostPerKwh(NaN, null),
+    { rate: 0.16, source: 'default_reference_usd' },
+  );
+  assert.deepEqual(
+    benchEnergyMod.resolveBenchCostPerKwh(NaN, 0.22),
+    { rate: 0.22, source: 'gateway_config' },
+  );
+  assert.deepEqual(
+    benchEnergyMod.resolveBenchCostPerKwh(0.0, 0.22),
+    { rate: 0.0, source: 'cli_override' },
+  );
+  const defInteg = benchEnergyMod.integrateEnergySamples(
+    { wall_w: 150 },
+    [{ ts_ms: 1000, wall_w: 450 }, { ts_ms: 4000, wall_w: 450 }],
+    180,
+    null,
+  );
+  assert.equal(defInteg.electricity_cost_usd, 0.00004, 'null costPerKwh must default to $0.16/kWh');
+  const zeroInteg = benchEnergyMod.integrateEnergySamples(
+    { wall_w: 150 },
+    [{ ts_ms: 1000, wall_w: 450 }, { ts_ms: 4000, wall_w: 450 }],
+    180,
+    0,
+  );
+  assert.equal(zeroInteg.electricity_cost_usd, 0, 'explicit 0 costPerKwh must report $0');
+  const defRollup = benchEnergyMod.summarizeRunEnergy([defInteg], { wall_w: 150 }, 180, null);
+  assert.equal(defRollup.cost_per_kwh, 0.16);
+  assert.equal(defRollup.cost_per_kwh_source, 'default_reference_usd');
+  assert.equal(defRollup.electricity_cost_usd, 0.00004);
   process.stdout.write('bench-cloud --self-test: ALL 12 TEST GROUPS PASSED\n');
 }
