@@ -3,20 +3,14 @@
 	import FieldTierBadge from '$lib/components/control/FieldTierBadge.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
-	import type { PreferenceItem, SetupOptionItem } from '$lib/types/control';
+	import type { SetupOptionItem } from '$lib/types/control';
+	import { effectivePrefString } from '$lib/utils/control_helpers';
 
 	const preferences = $derived(controlStore.serverState?.preferences ?? []);
 	const setupOptions = $derived(controlStore.serverState?.setup_options ?? []);
 
 	const unansweredCount = $derived(preferences.filter((p) => p.status !== 'answered').length);
 	const unseenCount = $derived(setupOptions.filter((o) => !o.seen).length);
-
-	function effectivePrefValue(pref: PreferenceItem): string {
-		if (Object.prototype.hasOwnProperty.call(controlStore.draftPrefs, pref.id)) {
-			return controlStore.draftPrefs[pref.id];
-		}
-		return pref.value ?? pref.default;
-	}
 
 	function effectiveOptionValue(opt: SetupOptionItem): string {
 		if (Object.prototype.hasOwnProperty.call(controlStore.draftSetup, opt.id)) {
@@ -29,7 +23,7 @@
 	const prefRows = $derived(
 		preferences.map((pref) => ({
 			pref,
-			val: effectivePrefValue(pref)
+			val: effectivePrefString(pref, controlStore.draftPrefs)
 		}))
 	);
 

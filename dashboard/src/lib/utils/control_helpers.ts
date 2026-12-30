@@ -3,7 +3,8 @@ import type {
 	ConfigUpdateResponse,
 	ControlStatePayload,
 	ExecutionLock,
-	MutabilityTier
+	MutabilityTier,
+	PreferenceItem
 } from '../types/control.ts';
 import { classifyConfigPath, locksForConfigPath } from './format.ts';
 
@@ -99,6 +100,20 @@ export function updateDraftSetup(
 	return next;
 }
 
+export function effectivePrefString(
+	pref: PreferenceItem | null | undefined,
+	draftPrefs: DraftPrefs
+): string {
+	if (!pref) return '';
+	if (Object.prototype.hasOwnProperty.call(draftPrefs, pref.id)) {
+		return draftPrefs[pref.id];
+	}
+	if (pref.value !== null && pref.value !== undefined) {
+		return String(pref.value);
+	}
+	return pref.default ?? '';
+}
+
 export function updateDraftPref(
 	serverState: ControlStatePayload | null,
 	draft: DraftPrefs,
@@ -107,12 +122,42 @@ export function updateDraftPref(
 ): DraftPrefs {
 	const next = { ...draft };
 	const pref = serverState?.preferences?.find((p) => p.id === id);
-	if (pref && pref.value === val) {
+	const cleanVal = String(val ?? '');
+	const trimmed = cleanVal.trim();
+	const matchesAnsweredValue =
+		pref !== undefined &&
+		pref.status === 'answered' &&
+		trimmed !== '' &&
+		(String(pref.value) === cleanVal ||
+			(pref.kind === 'number' &&
+				Number.isFinite(Number(trimmed)) &&
+				Number(pref.value) === Number(trimmed)));
+
+	if (matchesAnsweredValue) {
 		delete next[id];
 	} else {
-		next[id] = val;
+		next[id] = cleanVal;
 	}
 	return next;
+}
+
+export type ConflictStageTarget =
+	| { kind: 'restore'; backupName: string }
+	| { kind: 'config' }
+	| { kind: 'none' };
+
+export function resolveConflictStageTarget(
+	conflictRestoreName: string | null | undefined,
+	dirtyCount: number
+): ConflictStageTarget {
+	const backupName = (conflictRestoreName ?? '').trim();
+	if (backupName) {
+		return { kind: 'restore', backupName };
+	}
+	if (dirtyCount > 0) {
+		return { kind: 'config' };
+	}
+	return { kind: 'none' };
 }
 
 export function buildConfigDelta(

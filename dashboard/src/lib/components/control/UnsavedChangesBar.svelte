@@ -51,7 +51,11 @@
 						</span>
 						<LockBadge locks={conflictLocks} />
 						<span class="text-base-content/80">
-							Activity started before immediate apply completed. Your draft changes are intact.
+							{#if controlStore.conflictRestoreName}
+								Restore of {controlStore.conflictRestoreName} was blocked by active locks.
+							{:else}
+								Activity started before immediate apply completed. Your draft changes are intact.
+							{/if}
 						</span>
 					</div>
 					<div class="flex flex-wrap items-center gap-1.5">
@@ -59,7 +63,7 @@
 							type="button"
 							disabled={controlStore.submitting}
 							class="btn btn-warning btn-xs font-medium"
-							onclick={() => void controlStore.stageWhenIdle()}
+							onclick={() => void controlStore.stageConflictWhenIdle()}
 						>
 							Stage &amp; apply automatically when idle
 						</button>

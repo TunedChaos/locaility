@@ -8,6 +8,8 @@ import {
 	updateDraftPatch,
 	updateDraftSetup,
 	updateDraftPref,
+	effectivePrefString,
+	resolveConflictStageTarget,
 	buildConfigDelta,
 	computeDirtySummary,
 	reconcileApplyOutcome,
@@ -90,6 +92,28 @@ const SAMPLE_SERVER_STATE = {
 			default: '02:00-08:00',
 			value: '02:00-08:00',
 			status: 'pending'
+		},
+		{
+			id: 'model_download_limit_gib',
+			path: 'preferences.model_download_limit_gib',
+			label: 'Automatic download size limit (GiB)',
+			description: 'Max auto-download GiB',
+			kind: 'number',
+			choices: [],
+			default: '0',
+			value: 0,
+			status: 'answered'
+		},
+		{
+			id: 'updates',
+			path: 'preferences.updates',
+			label: 'Updates',
+			description: 'Update cadence',
+			kind: 'enum',
+			choices: ['manual', 'notify', 'auto'],
+			default: 'notify',
+			value: 'notify',
+			status: 'defaulted'
 		}
 	],
 	field_tiers: {
@@ -355,4 +379,65 @@ test('tag list, env var validators, byte formatting, and compact JSON helpers en
 	assert.equal(formatJsonCompact(undefined), 'unset');
 	assert.equal(formatJsonCompact(null), 'null');
 	assert.equal(formatJsonCompact({ a: 1 }), '{"a":1}');
+});
+
+test('numeric preferences coerce number values on revert-to-clean and unanswered defaults stay stageable', () => {
+	const dlPref = SAMPLE_SERVER_STATE.preferences.find((p) => p.id === 'model_download_limit_gib');
+	assert.equal(effectivePrefString(dlPref, {}), '0');
+
+	// Numeric answered preference (server value is number 0): edit -> dirty, revert to '0' or '0.0' -> clean
+	let prefs = {};
+	prefs = updateDraftPref(SAMPLE_SERVER_STATE, prefs, 'model_download_limit_gib', '4.5');
+	assert.deepEqual(prefs, { model_download_limit_gib: '4.5' });
+	assert.equal(effectivePrefString(dlPref, prefs), '4.5');
+
+	prefs = updateDraftPref(SAMPLE_SERVER_STATE, prefs, 'model_download_limit_gib', '0');
+	assert.deepEqual(prefs, {});
+	prefs = updateDraftPref(SAMPLE_SERVER_STATE, prefs, 'model_download_limit_gib', '0.0');
+	assert.deepEqual(prefs, {});
+
+	// Unanswered ('pending' and 'defaulted') preferences keep explicit selection of default value in draftPrefs
+	prefs = updateDraftPref(SAMPLE_SERVER_STATE, prefs, 'quiet_hours', '02:00-08:00');
+	assert.deepEqual(prefs, { quiet_hours: '02:00-08:00' });
+
+	prefs = updateDraftPref(SAMPLE_SERVER_STATE, prefs, 'updates', 'notify');
+	assert.deepEqual(prefs, { quiet_hours: '02:00-08:00', updates: 'notify' });
+
+	// Unanswered numeric preference with server value 0 also keeps '0' when user explicitly confirms default
+	const pendingNumericState = {
+		...SAMPLE_SERVER_STATE,
+		preferences: [
+			{
+				...dlPref,
+				value: 0,
+				status: 'pending'
+			}
+		]
+	};
+	const pendingPrefs = updateDraftPref(
+		pendingNumericState,
+		{},
+		'model_download_limit_gib',
+		'0'
+	);
+	assert.deepEqual(pendingPrefs, { model_download_limit_gib: '0' });
+});
+
+test('resolveConflictStageTarget prioritizes conflicted backup restore even when draft edits exist', () => {
+	assert.deepEqual(
+		resolveConflictStageTarget('config.json.locaility-bak-20261230T000000Z', 3),
+		{
+			kind: 'restore',
+			backupName: 'config.json.locaility-bak-20261230T000000Z'
+		}
+	);
+	assert.deepEqual(
+		resolveConflictStageTarget('config.json.locaility-bak-20261230T000000Z', 0),
+		{
+			kind: 'restore',
+			backupName: 'config.json.locaility-bak-20261230T000000Z'
+		}
+	);
+	assert.deepEqual(resolveConflictStageTarget(null, 2), { kind: 'config' });
+	assert.deepEqual(resolveConflictStageTarget(null, 0), { kind: 'none' });
 });

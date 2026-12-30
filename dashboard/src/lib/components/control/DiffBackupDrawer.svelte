@@ -43,6 +43,18 @@
 		return 'border-info/40 bg-info/15 text-info';
 	}
 
+	function msgClasses(kind: 'info' | 'success' | 'warning' | 'error'): string {
+		if (kind === 'success') return 'border-success/45 bg-success/15 text-success';
+		if (kind === 'warning') return 'border-warning/50 bg-warning/15 text-warning';
+		if (kind === 'error') return 'border-error/45 bg-error/15 text-error';
+		return 'border-info/45 bg-info/15 text-info';
+	}
+
+	async function handleStageConflict(): Promise<void> {
+		const res = await controlStore.stageConflictWhenIdle();
+		if (res?.ok) controlStore.drawerTab = 'staged';
+	}
+
 	function selectTab(tab: ControlDrawerTab): void {
 		controlStore.drawerTab = tab;
 	}
@@ -131,6 +143,31 @@
 			</div>
 
 			<div class="flex-1 overflow-y-auto p-4 text-xs">
+				{#if controlStore.conflictLocks.length > 0}
+					<div role="alert" class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/50 bg-warning/15 px-3 py-2">
+						<div class="flex min-w-0 flex-wrap items-center gap-2">
+							<span class="font-semibold text-warning">409 Execution Lock Conflict:</span>
+							<LockBadge locks={controlStore.conflictLocks} />
+							<span class="text-base-content/85">
+								{controlStore.conflictRestoreName
+									? `Restore of ${controlStore.conflictRestoreName} blocked while active.`
+									: controlStore.lastMessage?.text || 'Activity started before immediate apply completed.'}
+							</span>
+						</div>
+						<div class="flex flex-wrap items-center gap-1.5">
+							<button type="button" disabled={controlStore.submitting} class="btn btn-warning btn-xs font-medium" onclick={() => void handleStageConflict()}>
+								Stage &amp; apply automatically when idle
+							</button>
+							<button type="button" class="btn btn-ghost btn-xs" onclick={() => controlStore.clearConflict()}>Dismiss</button>
+						</div>
+					</div>
+				{:else if controlStore.lastMessage}
+					<div role="status" class="mb-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 {msgClasses(controlStore.lastMessage.kind)}">
+						<span>{controlStore.lastMessage.text}</span>
+						<button type="button" class="btn btn-ghost btn-xs" onclick={() => (controlStore.lastMessage = null)}>Dismiss</button>
+					</div>
+				{/if}
+
 				{#if activeTab === 'diff'}
 					<div class="flex flex-col gap-3">
 						<div class="flex flex-wrap items-center justify-between gap-2">

@@ -63,7 +63,7 @@ export interface PreferenceItem {
 	kind: string;
 	choices?: string[] | null;
 	default: string;
-	value: string;
+	value: string | number;
 	status: string;
 }
 

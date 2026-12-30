@@ -11,6 +11,7 @@ import {
 	computeDirtySummary,
 	effectiveConfigValue,
 	reconcileApplyOutcome,
+	resolveConflictStageTarget,
 	resolvePathTier,
 	updateDraftPatch,
 	updateDraftPref,
@@ -203,10 +204,22 @@ class ControlStore {
 		return res;
 	}
 
+	async stageConflictWhenIdle(): Promise<ApiResult<ConfigUpdateResponse> | null> {
+		const target = resolveConflictStageTarget(this.conflictRestoreName, this.dirtyCount);
+		if (target.kind === 'restore') {
+			return this.restoreBackup(target.backupName, 'stage_when_idle');
+		}
+		if (target.kind === 'config') {
+			return this.stageWhenIdle();
+		}
+		return null;
+	}
+
 	async stageWhenIdle(): Promise<ApiResult<ConfigUpdateResponse>> {
-		if (this.conflictRestoreName && this.dirtyCount === 0) {
+		if (this.dirtyCount === 0 && this.conflictRestoreName) {
 			return this.restoreBackup(this.conflictRestoreName, 'stage_when_idle');
 		}
+		this.conflictRestoreName = null;
 		this.submitting = true;
 		const res = await apiPost<ConfigUpdateResponse>(
 			'/admin/control/config',
