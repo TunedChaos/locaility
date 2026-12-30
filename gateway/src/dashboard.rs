@@ -1,60 +1,35 @@
 // gateway/src/dashboard.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! GET /dashboard: a self-contained live view (zero CDN) of gateway health,
-//! slots, queue, usage ROI, and the live prompt/output grid (issue #17).
-//! The page prefers live updates over /dashboard/ws (snapshot plus per-slot
-//! {"type": "live"} pushes) and falls back to polling /health, /admin/slots,
-//! /admin/queue, /admin/usage, and /admin/live every 2 seconds. An optional
-//! admin token (stored in localStorage) is attached so the admin endpoints
-//! work when gateway.admin_token_env is configured. Every card and section
-//! has a collapse toggle whose state persists per browser in localStorage.
-
-use std::sync::OnceLock;
+//! Static SPA asset server for `GET /dashboard` and `GET /dashboard/{*path}`.
+//!
+//! Serves the embedded SvelteKit + Tailwind v4 + DaisyUI v5 bundle compiled by
+//! `gateway/build.rs` (zero CDN). Immutable hashed assets under
+//! `_app/immutable/*` receive long-lived `immutable` cache headers, missing
+//! `_app/*` or dotted asset paths return `404 Not Found` (never HTML), and
+//! extensionless client routes fall back to `200.html` with `no-store`.
 
 use axum::body::Body;
+use axum::extract::Path;
 use axum::http::{header, StatusCode};
 use axum::response::Response;
 
-const HTML_TEMPLATE: &str = include_str!("dashboard_assets/index.html");
-const STYLE_CSS: &str = include_str!("dashboard_assets/style.css");
-const CARDS_JS: &str = include_str!("dashboard_assets/cards.js");
-const LIVE_WS_JS: &str = include_str!("dashboard_assets/live_ws.js");
-const LIVE_UPCOMING_JS: &str = include_str!("dashboard_assets/live_upcoming.js");
-const CHARTS_JS: &str = include_str!("dashboard_assets/charts.js");
-const SPEED_JS: &str = include_str!("dashboard_assets/speed.js");
-const PROFILES_JS: &str = include_str!("dashboard_assets/profiles.js");
-const LAYOUT_JS: &str = include_str!("dashboard_assets/layout.js");
+include!(concat!(env!("OUT_DIR"), "/dashboard_bundle.rs"));
 
-fn rendered_page() -> &'static str {
-    static PAGE: OnceLock<String> = OnceLock::new();
-    PAGE.get_or_init(|| {
-        let mut script = String::with_capacity(
-            CARDS_JS.len()
-                + LIVE_WS_JS.len()
-                + LIVE_UPCOMING_JS.len()
-                + CHARTS_JS.len()
-                + SPEED_JS.len()
-                + PROFILES_JS.len()
-                + LAYOUT_JS.len()
-                + 14,
-        );
-        script.push_str(CARDS_JS);
-        script.push('\n');
-        script.push_str(LIVE_WS_JS);
-        script.push('\n');
-        script.push_str(LIVE_UPCOMING_JS);
-        script.push('\n');
-        script.push_str(CHARTS_JS);
-        script.push('\n');
-        script.push_str(SPEED_JS);
-        script.push('\n');
-        script.push_str(PROFILES_JS);
-        script.push('\n');
-        script.push_str(LAYOUT_JS);
-        HTML_TEMPLATE
-            .replace("/*__DASHBOARD_STYLE__*/", STYLE_CSS)
-            .replace("/*__DASHBOARD_SCRIPT__*/", &script)
-    })
+const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const CACHE_NO_STORE: &str = "no-store";
+
+fn asset_response(
+    content_type: &'static str,
+    cache_control: &'static str,
+    bytes: &'static [u8],
+) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, cache_control)
+        .header("referrer-policy", "no-referrer")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 /// GET / handler. Redirects visitors to the live dashboard.
@@ -62,15 +37,42 @@ pub async fn redirect_root() -> axum::response::Redirect {
     axum::response::Redirect::temporary("/dashboard")
 }
 
-/// GET /dashboard handler. Serves the self-contained HTML page.
+/// GET /dashboard handler. Serves the SvelteKit SPA fallback shell (`200.html`).
 pub async fn handle() -> Response {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header("referrer-policy", "no-referrer")
-        .body(Body::from(rendered_page()))
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    asset_response("text/html; charset=utf-8", CACHE_NO_STORE, FALLBACK_HTML)
+}
+
+/// GET /dashboard/{*path} handler. Serves embedded static assets or the SPA fallback.
+pub async fn handle_subpath(Path(path): Path<String>) -> Response {
+    let clean = path.trim_start_matches('/');
+    if clean.is_empty() {
+        return handle().await;
+    }
+
+    if clean.contains('\\') || clean.contains('\0') || clean.split('/').any(|seg| seg == "..") {
+        return crate::error::not_found_response(&format!("/dashboard/{clean}"));
+    }
+
+    if clean == "200.html" {
+        return handle().await;
+    }
+
+    if let Ok(idx) = ASSETS.binary_search_by_key(&clean, |(rel, _, _, _)| *rel) {
+        let (_, content_type, is_immutable, bytes) = ASSETS[idx];
+        let cache = if is_immutable {
+            CACHE_IMMUTABLE
+        } else {
+            CACHE_NO_STORE
+        };
+        return asset_response(content_type, cache, bytes);
+    }
+
+    let last_segment = clean.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    if clean.starts_with("_app/") || last_segment.contains('.') {
+        return crate::error::not_found_response(&format!("/dashboard/{clean}"));
+    }
+
+    handle().await
 }
 
 #[cfg(test)]

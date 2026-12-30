@@ -128,7 +128,7 @@ while IFS= read -r f; do
   f=$(printf '%s' "$f" | tr -d '\r')
   [ -n "$f" ] || continue
   case "$f" in
-    *.rs|*.sh|*.ps1|*.js|*.mjs|*.ts|*.css|*.html|*.rb)
+    *.rs|*.sh|*.ps1|*.js|*.mjs|*.ts|*.css|*.html|*.rb|*.svelte)
       ;;
     bin/*|scripts/*)
       base=${f##*/}

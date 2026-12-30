@@ -1,18 +1,27 @@
 // tests/dashboard_playwright_multinode.mjs
 // Issue #51: multi-node dashboard card layout, node attribution, host-scoped
 // telemetry badges, and zero-overflow checks across desktop, tablet, and narrow
-// viewports.
+// viewports across Overview, Energy, Nodes & Slots, and Live & Queue routes.
 
 function isWsNoise(msg) {
   return /dashboard\/ws|websocket|web socket|err_connection|net::err_/i.test(String(msg || ''));
 }
 
-export async function assertSingleMachineHostScopesHidden(page, assert) {
-  for (const id of ['monitor-scope', 'energy-scope', 'load-scope']) {
+export async function assertSingleMachineHostScopesHidden(page, assert, baseUrl) {
+  const base = baseUrl.replace(/\/+$/, '');
+  for (const id of ['monitor-scope', 'load-scope']) {
     assert((await page.locator('#' + id).count()) === 1, 'single-machine missing #' + id);
     const hidden = await page.locator('#' + id).evaluate((el) => el.hidden === true);
     assert(hidden, 'single-machine #' + id + ' must stay hidden');
   }
+  await page.goto(base + '/energy', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#energy-ranges', { timeout: 15000 });
+  assert((await page.locator('#energy-scope').count()) === 1, 'single-machine missing #energy-scope');
+  assert(
+    await page.locator('#energy-scope').evaluate((el) => el.hidden === true),
+    'single-machine #energy-scope must stay hidden',
+  );
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
 }
 
 function buildFixtures() {
@@ -77,7 +86,7 @@ function buildFixtures() {
     ca_verified: false,
   };
   return [
-    ['**/health', { status: 'ok', version: '0.6.57', slots: 4, queued: 1, running: 2, idle_timeout_s: 900, nodes: 2 }],
+    ['**/health', { status: 'ok', version: '0.9.5', slots: 4, queued: 1, running: 2, idle_timeout_s: 900, nodes: 2 }],
     ['**/admin/nodes', { host, nodes: [gpu, down] }],
     ['**/admin/slots', {
       slots: [
@@ -176,22 +185,70 @@ function buildFixtures() {
   ];
 }
 
+async function assertResponsiveOverflow(page, assertNoOverflow, prefix) {
+  for (const size of [{ width: 1440, height: 900 }, { width: 900, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    await page.waitForTimeout(150);
+    await assertNoOverflow(page, prefix + '-' + size.width);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(100);
+}
+
 export async function multinodeCards(browser, _sink, url, helpers) {
-  const { assert, newPage, assertNoOverflow, collapseToggle } = helpers;
+  const { assert, newPage, assertNoOverflow } = helpers;
+  const base = url.replace(/\/+$/, '');
   const sink2 = { pageerrors: [], consoleErrors: [], http5xx: [] };
   const { context, page } = await newPage(browser, sink2, { width: 1440, height: 900 });
-  await page.addInitScript(() => { window.WebSocket = undefined; });
+  await page.addInitScript(() => {
+    window.WebSocket = undefined;
+  });
   for (const [pattern, body] of buildFixtures()) {
     await page.route(pattern, (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }),
     );
   }
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#nodes .node-item.node-worker', { timeout: 20000 });
+
+  // 1. Overview (/dashboard): degraded health rollup, model performance node badges, host-scope badges.
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#ch-models table', { timeout: 20000 });
   await page.waitForSelector('#lg-load span', { timeout: 20000 });
 
-  // Nodes card: uniform stacked cards, zero tables.
+  const errVals = await page.locator('#health .v.err').allInnerTexts();
+  assert(errVals.some((t) => t.trim() === '2/3'), 'health missing degraded 2/3 stat: ' + errVals.join(','));
+  assert((await page.locator('#health').innerText()).includes('nodes online (1 host + 2 workers)'), 'health missing clarified nodes label');
+
+  const modelHeaders = await page.$$eval('#ch-models thead th', (els) => els.map((e) => e.textContent.trim().toLowerCase()));
+  assert(modelHeaders.includes('node'), 'models table missing node header: ' + modelHeaders.join(','));
+  for (const model of ['alpha', 'beta']) {
+    const row = page.locator('#ch-models tbody tr').filter({ hasText: model }).first();
+    assert((await row.locator('.live-node:not(.live-node-muted)').count()) >= 1, 'models active badge missing for ' + model);
+  }
+  const gammaModel = page.locator('#ch-models tbody tr').filter({ hasText: 'gamma' }).first();
+  assert((await gammaModel.locator('.live-node-muted').count()) >= 2, 'models muted eligible badges missing for gamma');
+
+  for (const id of ['monitor-scope', 'load-scope']) {
+    assert(await page.locator('#' + id).evaluate((el) => el.hidden === false), 'multi-node #' + id + ' should be visible');
+  }
+  const loadText = await page.locator('#lg-load').innerText();
+  for (const bit of ['RAM used GiB (local)', 'VRAM used GiB (local)', 'RAM ceiling (total - reserve) (local)']) {
+    assert(loadText.includes(bit), 'lg-load missing ' + bit + ': ' + loadText);
+  }
+  await assertResponsiveOverflow(page, assertNoOverflow, 'multinode-overview');
+
+  // 2. Energy (/dashboard/energy): fleet #energy-scope and fleet wall stats visible when remote nodes report fleet energy.
+  await page.goto(base + '/energy', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#energy-scope', { timeout: 15000 });
+  assert(await page.locator('#energy-scope').evaluate((el) => el.hidden === false), 'multi-node #energy-scope should be visible');
+  assert((await page.locator('#energy-scope').innerText()).includes('fleet (2)'), 'energy-scope missing fleet (2)');
+  const energyStatsText = await page.locator('#energy-stats').innerText();
+  assert(energyStatsText.includes('fleet wall now'), 'energy missing fleet wall now: ' + energyStatsText);
+
+  // 3. Nodes & Slots (/dashboard/nodes): stacked cards, version skew warning, EWMA pills, Live feed jump.
+  await page.goto(base + '/nodes', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#nodes .node-item.node-worker', { timeout: 20000 });
+  await page.waitForSelector('#slots table', { timeout: 20000 });
+
   assert((await page.locator('#nodes .node-list').count()) === 1, 'missing #nodes .node-list');
   assert((await page.locator('#nodes .node-item.node-host').count()) === 1, 'expected 1 host card');
   assert((await page.locator('#nodes .node-item.node-worker').count()) === 2, 'expected 2 worker cards');
@@ -215,23 +272,28 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   const downVer = downCard.locator('.node-ver').first();
   assert((await downVer.innerText()).trim() === 'v0.9.4', 'worker-backup missing v0.9.4 version pill');
   assert(await downVer.evaluate((el) => el.classList.contains('warn')), 'mismatched worker version must warn');
-  assert((await downVer.getAttribute('title') || '').includes('host v0.9.5'), 'mismatched worker title missing host version');
+  assert(((await downVer.getAttribute('title')) || '').includes('host v0.9.5'), 'mismatched worker title missing host version');
   assert(await downCard.evaluate((el) => el.classList.contains('node-down')), 'worker-backup missing .node-down');
   assert((await downCard.locator('.pill').filter({ hasText: 'disabled' }).count()) >= 1, 'worker-backup missing disabled pill');
   const errText = await downCard.locator('.node-err').first().innerText();
   assert(errText.includes('3 failure(s): connection refused'), 'worker-backup error mismatch: ' + errText);
   assert(!(await downCard.innerText()).includes('w1 p0'), 'worker-backup should hide default w1 p0');
 
-  // Slots card: node column with local vs worker badges + EWMA throughput/wait pills.
-  const slotHeaders = await page.$$eval('#slots thead th', (els) => els.map((e) => e.textContent.trim()));
+  const slotHeaders = await page.$$eval('#slots thead th', (els) => els.map((e) => e.textContent.trim().toLowerCase()));
   assert(slotHeaders.includes('node'), 'slots table missing node header: ' + slotHeaders.join(','));
   assert((await page.locator('#slots .live-node:not(.live-node-worker)').filter({ hasText: 'local' }).count()) >= 1, 'slots missing local badge');
   assert((await page.locator('#slots .live-node-worker').filter({ hasText: 'worker-gpu' }).count()) >= 1, 'slots missing worker-gpu badge');
   const slotsText = await page.locator('#slots').innerText();
   assert(slotsText.includes('142.5 tok/s'), 'slots missing EWMA tok/s pill: ' + slotsText);
   assert(slotsText.includes('wait 320ms'), 'slots missing est_wait_ms pill: ' + slotsText);
+  await assertResponsiveOverflow(page, assertNoOverflow, 'multinode-nodes');
 
-  // Queue card: LB telemetry bar, model pools, holds with node badges, models with active vs muted badges.
+  // 4. Clicking worker-gpu "Live feed" navigates to /dashboard/live filtered to worker-gpu + Queue LB/pools.
+  await gpuCard.locator('.node-live-jump[data-live-node="worker-gpu"]').click();
+  await page.waitForSelector('#live-grid .live-col[data-slot="w1"]', { timeout: 15000 });
+  const visibleSlots = await page.$$eval('#live-grid .live-col', (els) => els.map((e) => e.dataset.slot));
+  assert(visibleSlots.length === 1 && visibleSlots[0] === 'w1', 'worker-gpu live jump filter wrong: ' + visibleSlots.join(','));
+
   const lbText = await page.locator('#queue .lb-bar').first().innerText();
   for (const bit of ['LB: adaptive', 'affinity 75%', 'spills 1', 'overflows 2', 'scale-out skips 3']) {
     assert(lbText.includes(bit), 'queue lb-bar missing ' + bit + ': ' + lbText);
@@ -251,88 +313,40 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   }
   const gammaQueue = queueModelRows.filter({ hasText: 'gamma' }).first();
   assert((await gammaQueue.locator('.live-node-muted').count()) >= 2, 'queue muted eligible badges missing for gamma');
-
-  // Health card: degraded rollup 2/3 in red with clarified label.
-  const errVals = await page.locator('#health .v.err').allInnerTexts();
-  assert(errVals.some((t) => t.trim() === '2/3'), 'health missing degraded 2/3 stat: ' + errVals.join(','));
-  assert((await page.locator('#health').innerText()).includes('nodes online (1 host + 2 workers)'), 'health missing clarified nodes label');
-
-  // Models card: node column with active vs muted eligible badges.
-  const modelHeaders = await page.$$eval('#ch-models thead th', (els) => els.map((e) => e.textContent.trim()));
-  assert(modelHeaders.includes('node'), 'models table missing node header: ' + modelHeaders.join(','));
-  for (const model of ['alpha', 'beta']) {
-    const row = page.locator('#ch-models tbody tr').filter({ hasText: model }).first();
-    assert((await row.locator('.live-node:not(.live-node-muted)').count()) >= 1, 'models active badge missing for ' + model);
-  }
-  const gammaModel = page.locator('#ch-models tbody tr').filter({ hasText: 'gamma' }).first();
-  assert((await gammaModel.locator('.live-node-muted').count()) >= 2, 'models muted eligible badges missing for gamma');
-
-  // Host-scoped telemetry badges and local load legend suffixes.
-  for (const id of ['monitor-scope', 'energy-scope', 'load-scope']) {
-    assert(await page.locator('#' + id).evaluate((el) => el.hidden === false), 'multi-node #' + id + ' should be visible');
-  }
-  const loadText = await page.locator('#lg-load').innerText();
-  for (const bit of ['RAM used GiB (local)', 'VRAM used GiB (local)', 'RAM ceiling (total - reserve) (local)']) {
-    assert(loadText.includes(bit), 'lg-load missing ' + bit + ': ' + loadText);
-  }
-
-  // Zero horizontal overflow page-wide AND inside every card across 3 widths.
-  for (const size of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 480, height: 900 }]) {
-    await page.setViewportSize(size);
-    await page.waitForTimeout(200);
-    await assertNoOverflow(page, 'multinode-' + size.width);
-    const bad = await page.evaluate(() => {
-      const out = [];
-      for (const el of document.querySelectorAll('.card, #slots, #queue, #nodes, #ch-models')) {
-        if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth) {
-          out.push((el.id || el.getAttribute('data-section-id') || el.className) + ' ' + el.scrollWidth + '>' + el.clientWidth);
-        }
-      }
-      return out;
-    });
-    assert(bad.length === 0, 'card horizontal overflow at ' + size.width + ': ' + bad.join(' | '));
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.waitForTimeout(150);
-
-  // Live feed jump button from worker card expands Live and filters to worker-gpu.
-  await collapseToggle(page, 'live');
-  await page.click('.node-live-jump[data-live-node="worker-gpu"]');
-  await page.waitForSelector('[data-section-id="live"]:not(.collapsed) .live-col[data-slot="w1"]', { timeout: 10000 });
-  const visibleSlots = await page.$$eval('#live-grid .live-col', (els) => els.map((e) => e.dataset.slot));
-  assert(visibleSlots.length === 1 && visibleSlots[0] === 'w1', 'worker-gpu live jump filter wrong: ' + visibleSlots.join(','));
+  await assertResponsiveOverflow(page, assertNoOverflow, 'multinode-live');
 
   const unexpectedConsole = sink2.consoleErrors.filter((m) => !isWsNoise(m));
   assert(sink2.pageerrors.length === 0, 'multinode pageerrors: ' + sink2.pageerrors.join(' | '));
   assert(unexpectedConsole.length === 0, 'multinode console errors: ' + unexpectedConsole.join(' | '));
   assert(sink2.http5xx.length === 0, 'multinode http 5xx: ' + sink2.http5xx.join(' | '));
-  const energyStatsText = await page.locator('#energy-stats').innerText();
-  assert(energyStatsText.includes('fleet wall now'), 'energy missing fleet wall now: ' + energyStatsText);
-  assert((await page.locator('#energy-scope').innerText()).includes('fleet (2)'), 'energy-scope missing fleet (2)');
   await context.close();
 
-  // Live end-to-end utility kWh rate & UPS tare persistence against the real gateway.
+  // Live end-to-end utility kWh rate & UPS tare persistence against the real gateway (/dashboard/energy).
   const sink3 = { pageerrors: [], consoleErrors: [], http5xx: [] };
   const live = await newPage(browser, sink3, { width: 1280, height: 900 });
-  await live.page.goto(url, { waitUntil: 'domcontentloaded' });
+  await live.page.goto(base + '/energy', { waitUntil: 'domcontentloaded' });
   await live.page.waitForSelector('#energy-rate-save', { timeout: 15000 });
-  if (await live.page.locator('[data-section-id="energy"]').evaluate((el) => el.classList.contains('collapsed'))) {
-    await collapseToggle(live.page, 'energy');
-  }
   await live.page.fill('#energy-rate-input', '0.165');
   await live.page.fill('#energy-currency-input', 'USD');
   await live.page.fill('#energy-tare-input', '35');
   await live.page.click('#energy-rate-save');
   await live.page.waitForFunction(
-    () => (document.getElementById('energy-rate-msg')?.textContent || '').trim() === 'saved',
+    () => /saved/i.test((document.getElementById('energy-rate-msg')?.textContent || '').trim()),
+    null,
     { timeout: 10000 },
   );
   await live.page.reload({ waitUntil: 'domcontentloaded' });
   await live.page.waitForFunction(
-    () => (document.getElementById('energy-rate-input')?.value || '') === '0.165',
+    () => Number(document.getElementById('energy-rate-input')?.value) === 0.165,
+    null,
     { timeout: 10000 },
   );
   assert((await live.page.inputValue('#energy-tare-input')) === '35', 'persisted tare mismatch');
-  assert(sink3.pageerrors.length === 0 && sink3.http5xx.length === 0, 'live energy rate errors');
+  const unexpectedLiveConsole = sink3.consoleErrors.filter((m) => !isWsNoise(m));
+  assert(
+    sink3.pageerrors.length === 0 && unexpectedLiveConsole.length === 0 && sink3.http5xx.length === 0,
+    'live energy rate errors: ' + [...sink3.pageerrors, ...unexpectedLiveConsole, ...sink3.http5xx].join(' | '),
+  );
+  await live.page.waitForTimeout(1150);
   await live.context.close();
 }

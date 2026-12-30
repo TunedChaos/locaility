@@ -30,10 +30,18 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$BIN" ]; then
-  if [ -x "$ROOT/gateway/target/release/locaility-gateway" ]; then
-    BIN="$ROOT/gateway/target/release/locaility-gateway"
-  elif [ -x "$ROOT/gateway/target/debug/locaility-gateway" ]; then
-    BIN="$ROOT/gateway/target/debug/locaility-gateway"
+  REL_BIN="$ROOT/gateway/target/release/locaility-gateway"
+  DBG_BIN="$ROOT/gateway/target/debug/locaility-gateway"
+  if [ -x "$REL_BIN" ] && [ -x "$DBG_BIN" ]; then
+    if [ "$DBG_BIN" -nt "$REL_BIN" ]; then
+      BIN="$DBG_BIN"
+    else
+      BIN="$REL_BIN"
+    fi
+  elif [ -x "$REL_BIN" ]; then
+    BIN="$REL_BIN"
+  elif [ -x "$DBG_BIN" ]; then
+    BIN="$DBG_BIN"
   else
     echo "run-dashboard-playwright: ERROR: locaility-gateway binary not found; build gateway first or pass --bin" >&2
     exit 1
@@ -78,7 +86,7 @@ trap cleanup EXIT
 mkdir -p "$WORK/open/state" "$WORK/auth/state"
 TOKEN="ci-dashboard-test-token-0123456789"
 
-cat > "$WORK/open/config.json" <<EOF
+cat > "$WORK/open/state/config.json" <<EOF
 {
   "schema_version": 1,
   "runtime": "static",
@@ -97,7 +105,7 @@ cat > "$WORK/open/config.json" <<EOF
 }
 EOF
 
-cat > "$WORK/auth/config.json" <<EOF
+cat > "$WORK/auth/state/config.json" <<EOF
 {
   "schema_version": 1,
   "runtime": "static",
@@ -115,12 +123,12 @@ cat > "$WORK/auth/config.json" <<EOF
 EOF
 
 env -u LOCAILITY_ADMIN_TOKEN LOCAILITY_STATE="$WORK/open/state" \
-  "$BIN" --config "$WORK/open/config.json" --state-dir "$WORK/open/state" \
+  "$BIN" --config "$WORK/open/state/config.json" --state-dir "$WORK/open/state" \
   >"$WORK/open/gateway.log" 2>&1 &
 OPEN_PID=$!
 
 LOCAILITY_ADMIN_TOKEN="$TOKEN" LOCAILITY_STATE="$WORK/auth/state" \
-  "$BIN" --config "$WORK/auth/config.json" --state-dir "$WORK/auth/state" \
+  "$BIN" --config "$WORK/auth/state/config.json" --state-dir "$WORK/auth/state" \
   >"$WORK/auth/gateway.log" 2>&1 &
 AUTH_PID=$!
 

@@ -487,6 +487,24 @@ pub fn reset_defaults(state_dir: &Path, cfg: &mut Value, dry_run: bool) -> Resul
     Ok(())
 }
 
+/// Mark named preference ids as answered in `<state_dir>/setup-state.json`.
+pub fn mark_answered(state_dir: &Path, ids: &[String]) -> Result<(), String> {
+    let clean: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean.is_empty() {
+        return Ok(());
+    }
+    let mut a = load_answers(state_dir);
+    for id in clean {
+        mark(&mut a, id, true);
+    }
+    save_answers(state_dir, &a)
+}
+
 // ---------- payloads ----------
 
 pub(super) fn option_text(key: &PrefKey, choice: &str) -> String {

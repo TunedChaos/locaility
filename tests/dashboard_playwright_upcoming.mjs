@@ -114,7 +114,7 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
     });
   });
 
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.goto(url.replace(/\/+$/, '') + '/live', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#live-upcoming-toggle', { state: 'visible', timeout: 20000 });
 
   // 1. Empty state auto-collapses to compact "0 queued" bar.
