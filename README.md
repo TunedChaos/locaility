@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Local-first AI gateway, multi-node LAN GPU router, and rules engine for 22+ coding agents.</strong><br />
-  Built by <a href="https://tunedchaos.com">Tuned Chaos</a> · <a href="https://tunedchaos.com/software/locaility/">Product Page</a> · <a href="https://tunedchaos.dev/locaility-1-0-rc/">Release Notes</a>
+  Built by <a href="https://tunedchaos.com">Tuned Chaos</a> · <a href="https://tunedchaos.com/software/locaility/">Product Page</a> · <a href="https://tunedchaos.dev/locaility-pareto-profiles-4tier/">Dev Blog</a> · <a href="https://tunedchaos.dev/locaility-1-0-rc/">1.0 RC Notes</a>
 </p>
 
 [![Release](https://img.shields.io/github/v/release/TunedChaos/locaility?include_prereleases&sort=semver&label=release)](https://github.com/TunedChaos/locaility/releases)
