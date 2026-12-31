@@ -444,7 +444,37 @@ pub(crate) async fn cmd_plan_task(
         return 2;
     }
     let snaps = collect_slot_snapshots(cfg, rt, false).await;
-    let profiles: Vec<NodeProfile> = Vec::new();
+    let profiles: Vec<NodeProfile> = cfg
+        .nodes
+        .iter()
+        .map(|(name, ncfg)| {
+            let gpu_b: f64 = snaps
+                .iter()
+                .filter(|s| s.norm_node() == name && !s.device.eq_ignore_ascii_case("cpu"))
+                .map(|s| s.memory_gib)
+                .sum();
+            let cpu_b: f64 = snaps
+                .iter()
+                .filter(|s| s.norm_node() == name && s.device.eq_ignore_ascii_case("cpu"))
+                .map(|s| s.memory_gib)
+                .sum();
+            NodeProfile {
+                name: name.clone(),
+                healthy: true,
+                enabled: ncfg.enabled,
+                cpu_count: 0,
+                ram_total_gib: cpu_b,
+                gpu_budget_gib: gpu_b,
+                cpu_budget_gib: cpu_b,
+                disk_free_gib: 100.0,
+                disk_reserve_gib: 20.0,
+                installed_models: crate::admin_plan::merge_remote_inventory(
+                    cfg, name, &snaps, None,
+                ),
+                throughput: Vec::new(),
+            }
+        })
+        .collect();
     match compute_placement(cfg, &snaps, &profiles, &req) {
         Ok(plan) => {
             if json_out {

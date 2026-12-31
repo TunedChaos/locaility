@@ -44,7 +44,7 @@ impl Scheduler {
         model: &str,
         slot_name: Option<&str>,
     ) -> Result<Value, GatewayError> {
-        let _guard = self.inner.admin_lock.lock().await;
+        let guard = self.inner.admin_lock.lock().await;
         if !{
             let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
             cfg.models.contains_key(model)
@@ -143,6 +143,10 @@ impl Scheduler {
                 previous,
                 slot_name,
             ));
+            // Once SlotState::Loading is committed, drop admin_lock so distinct
+            // slots can load concurrently while wait_idle and idle_reap_due still
+            // serialize against Loading slots.
+            drop(guard);
             match handle.await {
                 Ok(()) => {}
                 Err(_) => self.mark_empty(idx),
@@ -168,6 +172,18 @@ impl Scheduler {
             st.slots[idx].entry_with_memory(eff)
         };
         Ok(entry)
+    }
+
+    /// Load multiple `(model, slot)` assignments concurrently across distinct slots.
+    pub async fn admin_load_parallel(
+        &self,
+        pairs: &[(String, String)],
+    ) -> Vec<(String, String, Result<Value, GatewayError>)> {
+        futures_util::future::join_all(pairs.iter().map(|(model, slot)| async move {
+            let res = self.admin_load(model, Some(slot.as_str())).await;
+            (model.clone(), slot.clone(), res)
+        }))
+        .await
     }
 
     /// Slot choice for an admin load: the normal placement choice first,

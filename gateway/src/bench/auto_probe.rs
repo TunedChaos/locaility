@@ -280,24 +280,73 @@ pub fn detect_pain_signals(
 
     if let Some(conn) = open_readonly(state_dir).ok().flatten() {
         let hw_fp = local_hardware_fingerprint(cfg, slots);
-        for (name, _) in &installed {
-            for (role, tier) in ROLE_TIERS {
-                let key = ScorecardKey::new("local", &hw_fp, name.as_str(), tier);
-                if let Ok(Some(card)) = get_scorecard(&conn, &key) {
-                    if card.total_runs >= 5
-                        && (card.escalation_rate() > 0.15 || card.posterior_mean() < 0.80)
-                    {
+        let fp_prefix = format!("{hw_fp}:");
+        let local_cards = crate::scorecard::store::list_for_node_fingerprint(&conn, "local", "")
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| {
+                c.is_valid()
+                    && c.total_runs >= 5
+                    && (c.key.hardware_fingerprint == hw_fp
+                        || c.key.hardware_fingerprint.starts_with(&fp_prefix))
+            })
+            .collect::<Vec<_>>();
+
+        for (role, tier) in ROLE_TIERS {
+            let mut best_native: Option<(&str, &crate::scorecard::ModelScorecard)> = None;
+            let mut emitted_escalation = false;
+
+            for (name, spec) in &installed {
+                let targets = crate::finder::prune_scorecard::target_tiers_for_model(
+                    name,
+                    Some(*spec),
+                    &spec.roles,
+                );
+                if !targets.contains(&tier) {
+                    continue;
+                }
+                let best_arm_for_model = local_cards
+                    .iter()
+                    .filter(|c| c.key.model_id == **name && c.key.task_tier == tier)
+                    .max_by(|a, b| a.posterior_mean().total_cmp(&b.posterior_mean()));
+                let Some(card) = best_arm_for_model else {
+                    continue;
+                };
+                if card.escalation_rate() > 0.15 {
+                    emitted_escalation = true;
+                    signals.push(RadarPainSignal {
+                        kind: "high_escalation".to_string(),
+                        tier: tier.as_str().to_string(),
+                        role: role.to_string(),
+                        summary: format!(
+                            "Model '{}' on {} tier has {:.0}% pass mean and {:.0}% escalation rate across {} runs.",
+                            name,
+                            tier.as_str(),
+                            card.posterior_mean() * 100.0,
+                            card.escalation_rate() * 100.0,
+                            card.total_runs
+                        ),
+                    });
+                }
+                if best_native.is_none_or(|(_, prev)| card.posterior_mean() > prev.posterior_mean())
+                {
+                    best_native = Some((name.as_str(), card));
+                }
+            }
+
+            if !emitted_escalation {
+                if let Some((best_name, best_card)) = best_native {
+                    if best_card.posterior_mean() < 0.80 {
                         signals.push(RadarPainSignal {
                             kind: "high_escalation".to_string(),
                             tier: tier.as_str().to_string(),
                             role: role.to_string(),
                             summary: format!(
-                                "Model '{}' on {} tier has {:.0}% pass mean and {:.0}% escalation rate across {} runs.",
-                                name,
+                                "Best calibrated {} model '{}' has {:.0}% pass mean (< 80% target) across {} runs.",
                                 tier.as_str(),
-                                card.posterior_mean() * 100.0,
-                                card.escalation_rate() * 100.0,
-                                card.total_runs
+                                best_name,
+                                best_card.posterior_mean() * 100.0,
+                                best_card.total_runs
                             ),
                         });
                     }
@@ -546,6 +595,117 @@ mod tests {
             .iter()
             .any(|s| s.kind == "missing_tier" && s.tier == "medium"));
         assert!(sigs.iter().any(|s| s.kind == "worker_slot_underutilized"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pain_signals_ignore_out_of_tier_benchmarks_when_tier_has_strong_incumbent() {
+        use crate::scorecard::store::{apply_task_outcome, open_readwrite};
+        use crate::scorecard::TaskOutcome;
+
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-radar-tier-scoped");
+        let mut cfg = Config {
+            runtime: "static".into(),
+            ..Config::default()
+        };
+        cfg.models.insert(
+            "tiny-0.6b".into(),
+            ModelSpec {
+                tier: Some("small".into()),
+                memory_gib: 2.65,
+                roles: vec!["triage".into()],
+                ..ModelSpec::default()
+            },
+        );
+        cfg.models.insert(
+            "writer-14b".into(),
+            ModelSpec {
+                tier: Some("medium".into()),
+                memory_gib: 11.5,
+                roles: vec!["writing".into()],
+                ..ModelSpec::default()
+            },
+        );
+        cfg.models.insert(
+            "coder-30b".into(),
+            ModelSpec {
+                tier: Some("large".into()),
+                memory_gib: 18.9,
+                roles: vec!["code".into()],
+                ..ModelSpec::default()
+            },
+        );
+        let slots = vec![SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            ..SlotSnapshot::default()
+        }];
+        let hw_fp = local_hardware_fingerprint(&cfg, &slots);
+        let conn = open_readwrite(&dir).unwrap();
+        for i in 0..10 {
+            // Native-tier passes (>= 90%), plus out-of-tier cross-benchmark failures (0 escalations).
+            for (m, t, pass) in [
+                ("tiny-0.6b", Tier::Small, true),
+                ("tiny-0.6b", Tier::Large, i < 3),
+                ("writer-14b", Tier::Medium, true),
+                ("coder-30b", Tier::Large, true),
+                ("coder-30b", Tier::Small, i < 5),
+            ] {
+                apply_task_outcome(
+                    &conn,
+                    &TaskOutcome {
+                        key: ScorecardKey::new("local", &hw_fp, m, t),
+                        local_passed: pass,
+                        cloud_reviews: 0,
+                        escalated_to_cloud: false,
+                        latency_ms: Some(500.0),
+                        tok_s: Some(120.0),
+                        measured_wh: Some(0.05),
+                        is_bootstrap_seed: true,
+                        prior_source: Some("bench_calibrate".into()),
+                    },
+                    &cfg.router,
+                )
+                .unwrap();
+            }
+        }
+        drop(conn);
+
+        let sigs = detect_pain_signals(&cfg, &slots, &dir);
+        assert!(
+            sigs.is_empty(),
+            "healthy native-tier leaders must not emit out-of-tier high_escalation noise: {sigs:?}"
+        );
+
+        // Companion positive assertion: if the Large tier's native leader drops below 80%
+        // (or escalates > 15%), high_escalation MUST fire.
+        let conn = open_readwrite(&dir).unwrap();
+        for _ in 0..20 {
+            apply_task_outcome(
+                &conn,
+                &TaskOutcome {
+                    key: ScorecardKey::new("local", &hw_fp, "coder-30b", Tier::Large),
+                    local_passed: false,
+                    cloud_reviews: 1,
+                    escalated_to_cloud: true,
+                    latency_ms: Some(900.0),
+                    tok_s: Some(90.0),
+                    measured_wh: Some(0.08),
+                    is_bootstrap_seed: false,
+                    prior_source: None,
+                },
+                &cfg.router,
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let degraded = detect_pain_signals(&cfg, &slots, &dir);
+        assert!(
+            degraded
+                .iter()
+                .any(|s| s.kind == "high_escalation" && s.tier == "large"),
+            "degraded native-tier leader must emit high_escalation: {degraded:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

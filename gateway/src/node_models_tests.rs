@@ -484,6 +484,7 @@ fn coordinator_admin_proxy_security_and_cli_mcp_end_to_end() {
                 token_env: "TEST_WORKER_TOK_59".to_string(),
                 timeout_s: 15.0,
                 tags: vec!["gpu".to_string()],
+                models: Vec::new(),
                 weight: 1.0,
                 priority: 0,
                 enabled: true,

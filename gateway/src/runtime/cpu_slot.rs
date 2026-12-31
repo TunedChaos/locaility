@@ -28,6 +28,17 @@ use super::{
 use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;
 
+/// Compute the port offset from `backend_port` for an isolated slot server.
+/// Under `llamacpp`-family runtimes, offset `0` (`backend_port`) is reserved
+/// for the shared GPU router so `idx == 0` isolated slots bind `+50`.
+pub(crate) fn isolated_slot_port_offset(idx: usize, eff_runtime: &str) -> u16 {
+    if idx == 0 && is_llamacpp_family(eff_runtime) {
+        50
+    } else {
+        idx as u16
+    }
+}
+
 impl NativeRuntime {
     /// Slot names that run on an isolated per-slot server process (`cpu`, `hybrid`,
     /// `nvme`, or per-slot runtime/binary override).
@@ -226,13 +237,7 @@ impl NativeRuntime {
         };
         let (eff_rt, eff_bin) = resolve_effective_runtime(&self.cfg, Some(slot), model);
         let key = format!("server-{slot_name}");
-        // Keep shared GPU router on `backend_port` free if a non-isolated slot 0
-        // launches a per-model engine override alongside other slots.
-        let port_offset = if idx == 0 && !crate::device::isolated_slot(slot) {
-            50
-        } else {
-            idx as u16
-        };
+        let port_offset = isolated_slot_port_offset(idx, &eff_rt);
         let port = self.cfg.backend_port + port_offset;
         let url = format!("http://{}:{port}", self.cfg.host);
         if self.proc_running(&key)
