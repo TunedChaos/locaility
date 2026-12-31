@@ -16,6 +16,7 @@ mod migrate_mcp;
 pub(crate) mod migrate_scan;
 mod migrate_sources;
 pub mod prereqs;
+pub mod recommend;
 pub mod rubric;
 pub mod wire;
 
@@ -531,9 +532,22 @@ pub fn install_step(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let answer = prompt_line("Choose a harness (or skip)", "skip");
+        let answer = prompt_line("Choose a harness (id, 'auto', '?', or skip)", "skip");
+        let answer = if answer.trim() == "?" {
+            recommend::run_guided_picker(state_dir, cfg_val)?.unwrap_or_else(|| "skip".to_string())
+        } else {
+            answer
+        };
         if answer == "skip" || answer.is_empty() {
-            println!("  skipped; run 'locaility harness select <id>' later to wire one");
+            println!("  skipped; run 'locaility harness select <id|auto>' later to wire one");
+            return Ok(());
+        }
+        if is_valid_auto_selector(&answer) {
+            cfg_val
+                .as_object_mut()
+                .unwrap()
+                .insert("harness".into(), json!({"id": answer.trim()}));
+            println!("  selected dynamic harness mode '{}'", answer.trim());
             return Ok(());
         }
         let entry = find_entry(&entries, &answer)?;
