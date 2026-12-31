@@ -490,6 +490,16 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
     await advisorDlg.getByRole('button', { name: 'Close' }).click();
     await advisorDlg.waitFor({ state: 'hidden', timeout: 10000 });
 
+    // Unwired harnesses in the isolated E2E state (0 wired) must NOT show active green Auto-Pool toggles!
+    const checkedUnwiredToggles = await page.evaluate(() => {
+      const toggles = Array.from(document.querySelectorAll('#card-ctrl-sys-harnesses input[data-testid^="auto-pool-toggle-"]'));
+      return toggles.filter((el) => el.checked).length;
+    });
+    assert(
+      checkedUnwiredToggles === 0,
+      'expected 0 checked Auto-Pool toggles when 0 harnesses are wired to isolated test gateway, got ' + checkedUnwiredToggles,
+    );
+
     // 5. Zero horizontal overflow across all 6 views at desktop, tablet, and mobile
     for (const [vpLabel, width, height] of VIEWPORTS) {
       await page.setViewportSize({ width, height });

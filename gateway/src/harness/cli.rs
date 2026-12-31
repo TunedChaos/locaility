@@ -5,7 +5,6 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::{json, Value};
 
@@ -56,25 +55,12 @@ Commands:
 select never downloads anything by itself: pass --install-prereqs and --install
 to approve runtime prerequisites and harness installation in two explicit stages.";
 
-/// Run a harness install command through the system shell. Only called after
-/// explicit consent (interactive prompt or --install-harness / --install).
+/// Run a harness install command through the system shell with user-space
+/// prerequisite directories (`~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, etc.)
+/// prepended to `PATH`. Only called after explicit user consent.
 pub(super) fn run_install_cmd(cmd: &str) -> Result<(), String> {
     println!("  running: {cmd}");
-    let out = if cfg!(windows) {
-        Command::new("cmd").args(["/C", cmd]).output()
-    } else {
-        Command::new("sh").args(["-c", cmd]).output()
-    };
-    let out = out.map_err(|e| format!("cannot run install command: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "install command failed ({}): {}",
-            out.status,
-            err.trim()
-        ));
-    }
-    Ok(())
+    prereqs::run_cmd_with_augmented_path(cmd).map_err(|e| format!("install command failed: {e}"))
 }
 
 pub(super) fn confirm(prompt: &str) -> bool {

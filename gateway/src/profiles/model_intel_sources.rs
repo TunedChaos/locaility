@@ -207,18 +207,30 @@ pub fn merge_hf_sizing_json(bundle: &mut ModelIntelBundle, val: &Value, now_epoc
         "Public Hub Metadata",
         now_epoch,
     );
-    let Some(arr) = val
+    let single_buf: [Value; 1];
+    let items: &[Value] = if let Some(arr) = val
         .get("models")
         .and_then(Value::as_array)
         .or_else(|| val.as_array())
-    else {
+    {
+        arr.as_slice()
+    } else if val.is_object()
+        && (val.get("id").is_some()
+            || val.get("modelId").is_some()
+            || val.get("hf_repo_id").is_some()
+            || val.get("canonical_id").is_some())
+    {
+        single_buf = [val.clone()];
+        &single_buf
+    } else {
         return;
     };
-    for item in arr {
+    for item in items {
         let Some(id) = item
             .get("canonical_id")
             .or_else(|| item.get("hf_repo_id"))
             .or_else(|| item.get("id"))
+            .or_else(|| item.get("modelId"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -231,13 +243,22 @@ pub fn merge_hf_sizing_json(bundle: &mut ModelIntelBundle, val: &Value, now_epoc
         if let Some(hf) = item
             .get("hf_repo_id")
             .or_else(|| item.get("id"))
+            .or_else(|| item.get("modelId"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| s.contains('/'))
         {
             entry.hf_repo_id = Some(hf.to_string());
         }
-        if let Some(pb) = parse_num(item.get("param_count_b")).filter(|v| *v > 0.0) {
+        let raw_total_params = parse_num(item.pointer("/safetensors/total"))
+            .or_else(|| parse_num(item.pointer("/gguf/total")))
+            .filter(|v| *v > 10_000_000.0)
+            .map(|v| v / 1_000_000_000.0);
+        if let Some(pb) = parse_num(item.get("param_count_b"))
+            .filter(|v| *v > 0.0)
+            .or(raw_total_params)
+            .or_else(|| crate::selector::parse_params_b_from_text(id))
+        {
             entry.param_count_b = Some(pb);
         }
         if let Some(ab) = parse_num(item.get("active_param_b")).filter(|v| *v > 0.0) {

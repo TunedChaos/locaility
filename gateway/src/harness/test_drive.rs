@@ -419,6 +419,12 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
 
         if opts.record_priors {
             if let Ok(conn) = open_readwrite(state_dir) {
+                let dev = slots
+                    .iter()
+                    .find(|s| s.norm_node() == "local")
+                    .map_or("gpu", |s| s.device.as_str());
+                let wh_opt = crate::bandit_rightsize::live_node_watts(Some(&conn), "local", dev)
+                    .map(|w| (w * (dur_ms as f64 / 3_600_000.0)).max(0.0));
                 let key = HarnessScorecardKey::new("local", &hw_fp, &model, &entry.id, target_tier);
                 let _ = record_harness_outcome(
                     &conn,
@@ -427,7 +433,7 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
                     !verify_passed,
                     Some(dur_ms as f64),
                     None,
-                    None,
+                    wh_opt,
                     parsed_cfg.router.ewma_alpha,
                 );
             }

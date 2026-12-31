@@ -275,9 +275,10 @@
 									<input
 										type="checkbox"
 										aria-label="Include {h.id} in Auto Pool"
+										title={!h.installed ? 'Install harness first' : !h.wired ? 'Click Wire first to add to Auto Pool' : 'Include in Auto Pool'}
 										data-testid="auto-pool-toggle-{h.id}"
-										disabled={busy || !h.installed}
-										checked={!h.excluded && h.installed}
+										disabled={busy || !h.installed || !h.wired}
+										checked={h.in_auto_pool}
 										onchange={() => toggleAutoPoolMember(h.id, h.excluded)}
 										class="toggle toggle-success toggle-xs"
 									/>

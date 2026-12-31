@@ -530,70 +530,106 @@ fn curl_json_feed(
     serde_json::from_slice(&out.stdout).map_err(|e| format!("invalid JSON from {url}: {e}"))
 }
 
-pub fn sync_weekly_intel_live(
-    state_dir: &Path,
-    force: bool,
-    offline: bool,
-    allow_unattested_cli: bool,
-) -> Result<WeeklySyncOutcome, String> {
-    let ts = now_epoch();
-    sync_weekly_intel_with_fetcher(state_dir, force, offline, allow_unattested_cli, ts, |sd| {
-        let raw_cfg = load_config_json(sd);
-        let parsed_cfg = Config::from_value(&raw_cfg).unwrap_or_default();
-        let trust = &parsed_cfg.router.discovery;
-        let std_cap = MAX_COMPACTED_INTEL_BYTES as u64;
+pub fn apply_feed_refresh_with_reader<F>(
+    sd: &Path,
+    ts: u64,
+    mut read_feed: F,
+) -> Result<(usize, usize), String>
+where
+    F: FnMut(
+        &str,
+        u64,
+        Option<&str>,
+        &crate::config::DiscoveryTrustConfig,
+    ) -> Result<Value, String>,
+{
+    let raw_cfg = load_config_json(sd);
+    let parsed_cfg = Config::from_value(&raw_cfg).unwrap_or_default();
+    let trust = &parsed_cfg.router.discovery;
+    let std_cap = MAX_COMPACTED_INTEL_BYTES as u64;
 
-        let mut m_bundle = load_verified_model_intel(sd).unwrap_or_default();
-        m_bundle.schema_version = 1;
-        m_bundle.fetched_at_epoch = ts;
+    let existing_m_meta = read_model_intel_meta(sd);
+    let mut m_bundle = load_verified_model_intel(sd).unwrap_or_default();
+    let mut model_feed_ok = false;
 
-        let or_url = std::env::var("LOCAILITY_OPENROUTER_API")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_OPENROUTER_API.to_string());
-        if let Ok(val) = curl_json_feed(&or_url, std_cap * 4, None, trust) {
-            merge_openrouter_json(&mut m_bundle, &val, ts);
-        }
-        if let Ok(val) = curl_json_feed(DEFAULT_VALUE_RANKINGS_URL, std_cap, None, trust) {
-            merge_llm_value_rankings_json(&mut m_bundle, &val, ts);
-        }
-        if let Ok(aa_key) = std::env::var("ARTIFICIAL_ANALYSIS_API_KEY") {
-            if !aa_key.trim().is_empty() {
-                if let Ok(val) =
-                    curl_json_feed(DEFAULT_AA_API_URL, std_cap * 2, Some(&aa_key), trust)
-                {
-                    merge_artificial_analysis_json(&mut m_bundle, &val, ts);
-                }
+    let or_url = std::env::var("LOCAILITY_OPENROUTER_API")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_OPENROUTER_API.to_string());
+    if let Ok(val) = read_feed(&or_url, std_cap * 4, None, trust) {
+        merge_openrouter_json(&mut m_bundle, &val, ts);
+        model_feed_ok = true;
+    }
+    if let Ok(val) = read_feed(DEFAULT_VALUE_RANKINGS_URL, std_cap, None, trust) {
+        merge_llm_value_rankings_json(&mut m_bundle, &val, ts);
+        model_feed_ok = true;
+    }
+    if let Ok(aa_key) = std::env::var("ARTIFICIAL_ANALYSIS_API_KEY") {
+        if !aa_key.trim().is_empty() {
+            if let Ok(val) = read_feed(DEFAULT_AA_API_URL, std_cap * 2, Some(&aa_key), trust) {
+                merge_artificial_analysis_json(&mut m_bundle, &val, ts);
+                model_feed_ok = true;
             }
         }
-        if trust.enable_ai_model_directory {
-            if let Ok(val) = curl_json_feed(
-                DEFAULT_AI_MODEL_DIR_URL,
-                MAX_RAW_DIRECTORY_BYTES,
-                None,
-                trust,
-            ) {
-                merge_ai_model_directory_compacted(&mut m_bundle, &val, 800, ts);
-            }
+    }
+    if trust.enable_ai_model_directory {
+        if let Ok(val) = read_feed(
+            DEFAULT_AI_MODEL_DIR_URL,
+            MAX_RAW_DIRECTORY_BYTES,
+            None,
+            trust,
+        ) {
+            merge_ai_model_directory_compacted(&mut m_bundle, &val, 800, ts);
+            model_feed_ok = true;
         }
-        if trust.enable_free_ai_models {
-            if let Ok(val) = curl_json_feed(DEFAULT_FREE_MODELS_URL, std_cap, None, trust) {
-                merge_free_ai_models_json(&mut m_bundle, &val, ts);
-            }
+    }
+    if trust.enable_free_ai_models {
+        if let Ok(val) = read_feed(DEFAULT_FREE_MODELS_URL, std_cap, None, trust) {
+            merge_free_ai_models_json(&mut m_bundle, &val, ts);
+            model_feed_ok = true;
         }
-        for spec in parsed_cfg.models.values().take(12) {
-            if let Some(repo) = spec
-                .source
+    }
+    let mut hf_repos: Vec<String> = parsed_cfg
+        .models
+        .values()
+        .filter_map(|s| {
+            s.source
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| s.contains('/') && !s.starts_with('/') && !s.contains("://"))
-            {
-                let hf_url = format!("https://huggingface.co/api/models/{repo}");
-                if let Ok(val) = curl_json_feed(&hf_url, std_cap, None, trust) {
-                    merge_hf_sizing_json(&mut m_bundle, &val, ts);
-                }
+                .filter(|r| r.contains('/') && !r.starts_with('/') && !r.contains("://"))
+                .map(str::to_string)
+        })
+        .take(8)
+        .collect();
+    if model_feed_ok {
+        let mut unconfigured_hf: Vec<(f64, String)> = m_bundle
+            .models
+            .values()
+            .filter(|e| e.param_count_b.is_none())
+            .filter_map(|e| {
+                let repo = e.hf_repo_id.as_ref()?;
+                let sc = e.quality_coding.or(e.quality_intelligence).unwrap_or(0.0);
+                (sc > 0.0).then_some((sc, repo.clone()))
+            })
+            .collect();
+        unconfigured_hf.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        for (_, repo) in unconfigured_hf.into_iter().take(6) {
+            if !hf_repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
+                hf_repos.push(repo);
             }
         }
+    }
+    for repo in hf_repos {
+        let hf_url = format!("https://huggingface.co/api/models/{repo}");
+        if let Ok(val) = read_feed(&hf_url, std_cap, None, trust) {
+            merge_hf_sizing_json(&mut m_bundle, &val, ts);
+            model_feed_ok = true;
+        }
+    }
+
+    let model_count = if model_feed_ok {
+        m_bundle.schema_version = 1;
+        m_bundle.fetched_at_epoch = ts;
         let max_slot_gib = parsed_cfg
             .slots
             .iter()
@@ -602,28 +638,61 @@ pub fn sync_weekly_intel_live(
             .max(16.0);
         m_bundle.top_model_challenger =
             compute_top_model_challenger(&m_bundle, &parsed_cfg, max_slot_gib);
-        let m_meta = write_verified_model_intel(sd, &m_bundle)?;
+        write_verified_model_intel(sd, &m_bundle)?.entry_count
+    } else {
+        existing_m_meta.map_or(0, |m| m.entry_count)
+    };
 
-        let installed_ids: Vec<String> = detect_all(sd)
-            .into_iter()
-            .filter(|d| d.installed)
-            .map(|d| d.id)
-            .collect();
-        let h_json = curl_json_feed(DEFAULT_HARNESS_INTEL_URL, std_cap * 2, None, trust)
-            .unwrap_or_else(|_| serde_json::json!({}));
-        let ch_json = curl_json_feed(DEFAULT_HARNESS_CHANGES_URL, std_cap, None, trust).ok();
-        let q_json = curl_json_feed(DEFAULT_HARNESS_QUEUE_URL, std_cap, None, trust).ok();
-        let h_bundle = build_harness_intel_from_upstream(
-            &h_json,
-            ch_json.as_ref(),
-            q_json.as_ref(),
-            sd,
-            &installed_ids,
-            ts,
+    let existing_h = load_verified_harness_intel(sd);
+    let mut harness_feed_ok = false;
+    let harness_count = match read_feed(DEFAULT_HARNESS_INTEL_URL, std_cap * 2, None, trust) {
+        Ok(h_json) => {
+            harness_feed_ok = true;
+            let installed_ids: Vec<String> = detect_all(sd)
+                .into_iter()
+                .filter(|d| d.installed)
+                .map(|d| d.id)
+                .collect();
+            let ch_json = read_feed(DEFAULT_HARNESS_CHANGES_URL, std_cap, None, trust).ok();
+            let q_json = read_feed(DEFAULT_HARNESS_QUEUE_URL, std_cap, None, trust).ok();
+            let mut h_bundle = build_harness_intel_from_upstream(
+                &h_json,
+                ch_json.as_ref(),
+                q_json.as_ref(),
+                sd,
+                &installed_ids,
+                ts,
+            );
+            if let Some(prev) = existing_h {
+                for g in prev.graveyard_updates {
+                    if !h_bundle.graveyard_updates.iter().any(|x| x.id == g.id) {
+                        h_bundle.graveyard_updates.push(g);
+                    }
+                }
+            }
+            write_verified_harness_intel(sd, &h_bundle)?;
+            h_bundle.remote_scores.len()
+        }
+        Err(_) => existing_h.map_or(0, |b| b.remote_scores.len()),
+    };
+
+    if !model_feed_ok && !harness_feed_ok {
+        return Err(
+            "all remote intelligence feeds unreachable; preserved cached intel".to_string(),
         );
-        write_verified_harness_intel(sd, &h_bundle)?;
+    }
+    Ok((harness_count, model_count))
+}
 
-        Ok((h_bundle.remote_scores.len(), m_meta.entry_count))
+pub fn sync_weekly_intel_live(
+    state_dir: &Path,
+    force: bool,
+    offline: bool,
+    allow_unattested_cli: bool,
+) -> Result<WeeklySyncOutcome, String> {
+    let ts = now_epoch();
+    sync_weekly_intel_with_fetcher(state_dir, force, offline, allow_unattested_cli, ts, |sd| {
+        apply_feed_refresh_with_reader(sd, ts, curl_json_feed)
     })
 }
 

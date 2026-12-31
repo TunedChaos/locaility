@@ -4,7 +4,6 @@
 //! and weekly remote intelligence handlers for `/admin/control/system`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Value};
 
@@ -15,7 +14,9 @@ use crate::harness::intel_sync::{
     load_verified_harness_intel, read_harness_intel_meta, sync_weekly_intel_live,
 };
 use crate::harness::portability::audit_project_portability;
-use crate::harness::prereqs::{check_prereqs, execute_headless_zero_sudo};
+use crate::harness::prereqs::{
+    check_prereqs, execute_headless_zero_sudo, run_cmd_with_augmented_path,
+};
 use crate::harness::recommend::{
     compare_harnesses, recommend_harness, walk_away_score, RecommendReq,
 };
@@ -326,19 +327,8 @@ fn exec_harness_install(
         execute_headless_zero_sudo(&prereq_rep, false)?;
     }
 
-    let out = if cfg!(windows) {
-        Command::new("cmd").args(["/C", install_cmd]).output()
-    } else {
-        Command::new("sh").args(["-c", install_cmd]).output()
-    }
-    .map_err(|e| format!("failed to launch install command: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "harness install command failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
+    run_cmd_with_augmented_path(install_cmd)
+        .map_err(|e| format!("harness install command failed: {e}"))?;
 
     let cfg = cli_kit::load_config_json(state_dir);
     let sync_res = wire::sync_harness_config(entry, &cfg, false)?;

@@ -274,7 +274,16 @@ pub fn lookup_model_intel<'a>(
 }
 
 fn estimate_q4_memory_gib(entry: &ModelIntelEntry) -> Option<f64> {
-    let params = entry.param_count_b.filter(|v| v.is_finite() && *v > 0.0)?;
+    let params = entry
+        .param_count_b
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or_else(|| crate::selector::parse_params_b_from_text(&entry.canonical_id))
+        .or_else(|| {
+            entry
+                .hf_repo_id
+                .as_deref()
+                .and_then(crate::selector::parse_params_b_from_text)
+        })?;
     Some(params * 0.58 + 1.5)
 }
 

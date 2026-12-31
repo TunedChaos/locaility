@@ -232,6 +232,20 @@ fn best_cloud_recommendation(
         .map(|(_, id)| id)
 }
 
+fn hash_arm_seed(base_seed: u64, model_name: &str, harness_id: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ base_seed;
+    for b in model_name
+        .as_bytes()
+        .iter()
+        .chain(b":")
+        .chain(harness_id.as_bytes())
+    {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn rank_joint_arms(
     cfg: &Config,
@@ -323,10 +337,12 @@ pub fn rank_joint_arms(
         model_supports_strong_tools(name, spec, pb, m_entry)
     });
 
-    let mut rng = match rng_seed {
-        Some(seed) => SeededRng::new(seed),
-        None => SeededRng::from_system_entropy(),
-    };
+    let mut live_rng = rng_seed.is_none().then(SeededRng::from_system_entropy);
+    let energy_cfg = crate::energy::load_config(Some(&state_dir.join("config.json")));
+    let configured_kwh_rate = energy_cfg
+        .cost_per_kwh
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(cfg.router.default_kwh_usd);
 
     let (prompt_tok, out_tok) = match target_tier {
         Tier::Small => (1024_i64, 256_i64),
@@ -447,21 +463,48 @@ pub fn rank_joint_arms(
             let alpha = (m_emp_a + h_emp_a + w_ext * p_joint_ext).max(MIN_POSTERIOR_PARAM);
             let beta = (m_emp_b + h_emp_b + w_ext * (1.0 - p_joint_ext)).max(MIN_POSTERIOR_PARAM);
             let mean_p = (alpha / (alpha + beta)).clamp(0.0, 1.0);
-            let sampled_p = if rng_seed.is_some() {
-                // Deterministic low-variance blend in seeded explain/plan calls while still using PRNG draw.
-                let draw = sample_beta(&mut rng, alpha, beta).unwrap_or(mean_p);
-                0.75 * mean_p + 0.25 * draw
-            } else {
-                sample_beta(&mut rng, alpha, beta).unwrap_or(mean_p)
+            let sampled_p = match rng_seed {
+                Some(seed) => {
+                    let mut arm_rng = SeededRng::new(hash_arm_seed(seed, m_name, &harness.id));
+                    let draw = sample_beta(&mut arm_rng, alpha, beta).unwrap_or(mean_p);
+                    0.75 * mean_p + 0.25 * draw
+                }
+                None => {
+                    let rng = live_rng.as_mut().expect("live_rng");
+                    sample_beta(rng, alpha, beta).unwrap_or(mean_p)
+                }
             };
+
+            let arm_wh = hcard_opt
+                .as_ref()
+                .map(|hc| hc.ewma_wh)
+                .filter(|w| *w > 0.0)
+                .or_else(|| (base_mcard.ewma_wh > 0.0).then_some(base_mcard.ewma_wh))
+                .or_else(|| {
+                    let est_secs = hcard_opt
+                        .as_ref()
+                        .map(|hc| hc.ewma_latency_ms / 1000.0)
+                        .filter(|s| *s > 0.0)
+                        .unwrap_or(8.0);
+                    crate::bandit_rightsize::live_node_watts(conn_opt.as_ref(), &node, &device)
+                        .map(|w| (w * (est_secs / 3600.0)).max(0.0))
+                })
+                .unwrap_or(0.0);
+            let c_kwh =
+                if arm_wh > 0.0 && configured_kwh_rate.is_finite() && configured_kwh_rate > 0.0 {
+                    (arm_wh / 1000.0) * configured_kwh_rate
+                } else {
+                    0.0
+                };
 
             let swap_penalty = if *is_warm {
                 0.0
             } else {
                 spec.memory_gib.clamp(1.0, 64.0) * 0.0004
             };
-            let expected_cost = ((1.0 - sampled_p) * c_cloud_direct.max(0.02)) + swap_penalty;
-            let mean_cost = ((1.0 - mean_p) * c_cloud_direct.max(0.02)) + swap_penalty;
+            let expected_cost =
+                ((1.0 - sampled_p) * c_cloud_direct.max(0.02)) + c_kwh + swap_penalty;
+            let mean_cost = ((1.0 - mean_p) * c_cloud_direct.max(0.02)) + c_kwh + swap_penalty;
             let cloud_bypass = cfg.router.cloud_bypass_enabled
                 && total_runs >= cfg.router.min_bypass_samples
                 && c_cloud_direct > 0.0

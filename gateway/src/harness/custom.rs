@@ -35,6 +35,15 @@ fn parse_dropin_value(val: Value, src: &Path) -> Result<Vec<HarnessEntry>, Strin
     Ok(vec![single])
 }
 
+pub fn is_valid_harness_id(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty()
+        && s.len() <= 64
+        && s == raw
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub fn load_custom_dropins(dropin_dir: &Path) -> Result<Vec<HarnessEntry>, String> {
     if !dropin_dir.is_dir() {
         return Ok(Vec::new());
@@ -55,13 +64,38 @@ pub fn load_custom_dropins(dropin_dir: &Path) -> Result<Vec<HarnessEntry>, Strin
 
     let mut out = Vec::new();
     for file in files {
-        let raw = fs::read_to_string(&file)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        let val: Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("invalid JSON in {}: {e}", file.display()))?;
-        for entry in parse_dropin_value(val, &file)? {
-            if entry.id.trim().is_empty() {
-                return Err(format!("empty harness id in {}", file.display()));
+        let Ok(raw) = fs::read_to_string(&file) else {
+            eprintln!(
+                "locaility: skipping unreadable custom harness drop-in {}",
+                file.display()
+            );
+            continue;
+        };
+        let val: Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!(
+                    "locaility: skipping malformed custom harness drop-in {}: {e}",
+                    file.display()
+                );
+                continue;
+            }
+        };
+        let parsed = match parse_dropin_value(val, &file) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("locaility: skipping invalid custom harness drop-in: {e}");
+                continue;
+            }
+        };
+        for entry in parsed {
+            if !is_valid_harness_id(&entry.id) {
+                eprintln!(
+                    "locaility: skipping custom harness with unsafe id '{}' in {}",
+                    entry.id,
+                    file.display()
+                );
+                continue;
             }
             out.push(entry);
         }
@@ -86,7 +120,8 @@ pub fn merge_harnesses(
     graveyard: &[GraveyardEntry],
 ) -> Vec<HarnessEntry> {
     for overlay in overlays {
-        if blocked_by_integrity_graveyard(&overlay, graveyard) {
+        if !is_valid_harness_id(&overlay.id) || blocked_by_integrity_graveyard(&overlay, graveyard)
+        {
             continue;
         }
         if let Some(existing) = base.iter_mut().find(|e| e.id == overlay.id) {

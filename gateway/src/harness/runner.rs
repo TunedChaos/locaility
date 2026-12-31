@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bandit_joint::rank_joint_arms;
+use crate::bandit_rightsize::live_node_watts;
 use crate::cli_kit::load_config_json;
 use crate::config::Config;
 use crate::runtime;
-use crate::scorecard::fingerprint::local_hardware_fingerprint;
+use crate::scorecard::fingerprint::{build_node_fingerprints, local_hardware_fingerprint};
 use crate::scorecard::harness_store::{record_harness_outcome, HarnessScorecardKey};
 use crate::scorecard::store::open_readwrite;
 use crate::selector::{self, BanditContext, PickRequest, SlotSnapshot};
@@ -261,7 +262,12 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
     let raw_cfg = load_config_json(state_dir);
     let mut parsed_cfg = Config::from_value(&raw_cfg).unwrap_or_default();
     parsed_cfg.source_path = Some(state_dir.join("config.json"));
-    let slots = static_slot_snapshots(&parsed_cfg);
+    let (gw_online, live_slots) = crate::hooks::probe::probe_live_slots(&parsed_cfg);
+    let slots = if gw_online && !live_slots.is_empty() {
+        live_slots
+    } else {
+        static_slot_snapshots(&parsed_cfg)
+    };
 
     let selector_str = opts
         .harness
@@ -302,6 +308,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
             opts.read_only,
         )
         .unwrap_or(AutoHarnessIntent::General);
+        let rng_seed = opts.dry_run.then_some(0x5eed_cafe);
         let ranked = rank_joint_arms(
             &parsed_cfg,
             &slots,
@@ -311,7 +318,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
             target_tier,
             Some("code"),
             opts.read_only,
-            Some(0x5eed_cafe),
+            rng_seed,
         );
         let max_attempts = if !opts.dry_run && parsed_cfg.router.auto_step_up_on_retry {
             2usize
@@ -413,7 +420,8 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
         });
     }
 
-    let hw_fp = local_hardware_fingerprint(&parsed_cfg, &slots);
+    let default_fp = local_hardware_fingerprint(&parsed_cfg, &slots);
+    let node_fps = build_node_fingerprints(&parsed_cfg, &slots, None);
     let aug_path = augmented_user_path(current_home_dir().as_deref());
     let mut attempts = Vec::new();
     let mut last_stdout = String::new();
@@ -473,7 +481,17 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
         };
 
         if let Ok(conn) = open_readwrite(state_dir) {
-            let key = HarnessScorecardKey::new(&node, &hw_fp, &model, &entry.id, target_tier);
+            let node_fp = node_fps
+                .get(&node)
+                .map(String::as_str)
+                .unwrap_or(&default_fp);
+            let dev = slots
+                .iter()
+                .find(|s| s.norm_node() == node)
+                .map_or("gpu", |s| s.device.as_str());
+            let wh_opt = live_node_watts(Some(&conn), &node, dev)
+                .map(|w| (w * (dur_ms as f64 / 3_600_000.0)).max(0.0));
+            let key = HarnessScorecardKey::new(&node, node_fp, &model, &entry.id, target_tier);
             let _ = record_harness_outcome(
                 &conn,
                 &key,
@@ -481,7 +499,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
                 code != 0,
                 Some(dur_ms as f64),
                 None,
-                None,
+                wh_opt,
                 parsed_cfg.router.ewma_alpha,
             );
         }

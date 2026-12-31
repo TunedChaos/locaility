@@ -11,7 +11,7 @@ pub(crate) mod fleet;
 pub mod guards;
 pub mod harness_match;
 pub mod install;
-mod probe;
+pub(crate) mod probe;
 mod state;
 
 use std::io::{self, IsTerminal, Read};
