@@ -13,6 +13,9 @@ use crate::control::config_diff::ConfigMutationDelta;
 use crate::control::locks::split_named_collection;
 
 const TOP_PRIV_KEYS: &[&str] = &[
+    "allow_downloads",
+    "allow_remote_host_priv",
+    "node",
     "server_bin",
     "server_args",
     "python",
@@ -59,6 +62,11 @@ const NODE_PRIV_KEYS: &[&str] = &[
 ];
 
 const HOST_PRIVILEGE_PREFIXES: &[&str] = &[
+    "allow_downloads",
+    "allow_remote_host_priv",
+    "node",
+    "node.allow_downloads",
+    "node.allow_remote_host_priv",
     "server_bin",
     "server_args",
     "python",
