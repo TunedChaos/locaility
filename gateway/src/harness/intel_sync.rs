@@ -26,7 +26,7 @@ use crate::profiles::model_intel::{
 };
 use crate::profiles::model_intel_sources::{
     merge_ai_model_directory_compacted, merge_artificial_analysis_json, merge_free_ai_models_json,
-    merge_llm_value_rankings_json, merge_openrouter_json,
+    merge_hf_sizing_json, merge_llm_value_rankings_json, merge_openrouter_json,
 };
 
 use super::{detect_all, load_catalog, GraveyardEntry};
@@ -268,20 +268,20 @@ pub fn build_harness_intel_from_upstream(
                             .map(|h| h.id.clone())
                     })
                 });
-            let flagged = item.get("flagged").and_then(Value::as_bool).unwrap_or(false)
+            let flagged = item
+                .get("flagged")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
                 || item
                     .get("archived")
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
-                || item
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| {
-                        matches!(
-                            s,
-                            "flagged" | "integrity_flagged" | "archived" | "archived_upstream"
-                        )
-                    });
+                || item.get("status").and_then(Value::as_str).is_some_and(|s| {
+                    matches!(
+                        s,
+                        "flagged" | "integrity_flagged" | "archived" | "archived_upstream"
+                    )
+                });
             if flagged {
                 if let Some(ref hid) = resolved_id {
                     let status = if item.get("archived").and_then(Value::as_bool) == Some(true) {
@@ -390,7 +390,7 @@ pub fn build_harness_intel_from_upstream(
         })
         .filter_map(|h| {
             let sc = remote_scores.get(&h.id).copied()?;
-            (sc >= best_installed_score + 5.0).then(|| (sc, h))
+            (sc >= best_installed_score + 5.0).then_some((sc, h))
         })
         .max_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(score, h)| HarnessUpgradeNotice {
@@ -537,85 +537,94 @@ pub fn sync_weekly_intel_live(
     allow_unattested_cli: bool,
 ) -> Result<WeeklySyncOutcome, String> {
     let ts = now_epoch();
-    sync_weekly_intel_with_fetcher(
-        state_dir,
-        force,
-        offline,
-        allow_unattested_cli,
-        ts,
-        |sd| {
-            let raw_cfg = load_config_json(sd);
-            let parsed_cfg = Config::from_value(&raw_cfg).unwrap_or_default();
-            let trust = &parsed_cfg.router.discovery;
-            let std_cap = MAX_COMPACTED_INTEL_BYTES as u64;
+    sync_weekly_intel_with_fetcher(state_dir, force, offline, allow_unattested_cli, ts, |sd| {
+        let raw_cfg = load_config_json(sd);
+        let parsed_cfg = Config::from_value(&raw_cfg).unwrap_or_default();
+        let trust = &parsed_cfg.router.discovery;
+        let std_cap = MAX_COMPACTED_INTEL_BYTES as u64;
 
-            let mut m_bundle = load_verified_model_intel(sd).unwrap_or_default();
-            m_bundle.schema_version = 1;
-            m_bundle.fetched_at_epoch = ts;
+        let mut m_bundle = load_verified_model_intel(sd).unwrap_or_default();
+        m_bundle.schema_version = 1;
+        m_bundle.fetched_at_epoch = ts;
 
-            let or_url = std::env::var("LOCAILITY_OPENROUTER_API")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_OPENROUTER_API.to_string());
-            if let Ok(val) = curl_json_feed(&or_url, std_cap * 4, None, trust) {
-                merge_openrouter_json(&mut m_bundle, &val, ts);
-            }
-            if let Ok(val) = curl_json_feed(DEFAULT_VALUE_RANKINGS_URL, std_cap, None, trust) {
-                merge_llm_value_rankings_json(&mut m_bundle, &val, ts);
-            }
-            if let Ok(aa_key) = std::env::var("ARTIFICIAL_ANALYSIS_API_KEY") {
-                if !aa_key.trim().is_empty() {
-                    if let Ok(val) =
-                        curl_json_feed(DEFAULT_AA_API_URL, std_cap * 2, Some(&aa_key), trust)
-                    {
-                        merge_artificial_analysis_json(&mut m_bundle, &val, ts);
-                    }
-                }
-            }
-            if trust.enable_ai_model_directory {
+        let or_url = std::env::var("LOCAILITY_OPENROUTER_API")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_OPENROUTER_API.to_string());
+        if let Ok(val) = curl_json_feed(&or_url, std_cap * 4, None, trust) {
+            merge_openrouter_json(&mut m_bundle, &val, ts);
+        }
+        if let Ok(val) = curl_json_feed(DEFAULT_VALUE_RANKINGS_URL, std_cap, None, trust) {
+            merge_llm_value_rankings_json(&mut m_bundle, &val, ts);
+        }
+        if let Ok(aa_key) = std::env::var("ARTIFICIAL_ANALYSIS_API_KEY") {
+            if !aa_key.trim().is_empty() {
                 if let Ok(val) =
-                    curl_json_feed(DEFAULT_AI_MODEL_DIR_URL, MAX_RAW_DIRECTORY_BYTES, None, trust)
+                    curl_json_feed(DEFAULT_AA_API_URL, std_cap * 2, Some(&aa_key), trust)
                 {
-                    merge_ai_model_directory_compacted(&mut m_bundle, &val, 800, ts);
+                    merge_artificial_analysis_json(&mut m_bundle, &val, ts);
                 }
             }
-            if trust.enable_free_ai_models {
-                if let Ok(val) = curl_json_feed(DEFAULT_FREE_MODELS_URL, std_cap, None, trust) {
-                    merge_free_ai_models_json(&mut m_bundle, &val, ts);
+        }
+        if trust.enable_ai_model_directory {
+            if let Ok(val) = curl_json_feed(
+                DEFAULT_AI_MODEL_DIR_URL,
+                MAX_RAW_DIRECTORY_BYTES,
+                None,
+                trust,
+            ) {
+                merge_ai_model_directory_compacted(&mut m_bundle, &val, 800, ts);
+            }
+        }
+        if trust.enable_free_ai_models {
+            if let Ok(val) = curl_json_feed(DEFAULT_FREE_MODELS_URL, std_cap, None, trust) {
+                merge_free_ai_models_json(&mut m_bundle, &val, ts);
+            }
+        }
+        for spec in parsed_cfg.models.values().take(12) {
+            if let Some(repo) = spec
+                .source
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| s.contains('/') && !s.starts_with('/') && !s.contains("://"))
+            {
+                let hf_url = format!("https://huggingface.co/api/models/{repo}");
+                if let Ok(val) = curl_json_feed(&hf_url, std_cap, None, trust) {
+                    merge_hf_sizing_json(&mut m_bundle, &val, ts);
                 }
             }
-            let max_slot_gib = parsed_cfg
-                .slots
-                .iter()
-                .map(|s| s.memory_gib)
-                .fold(0.0_f64, f64::max)
-                .max(16.0);
-            m_bundle.top_model_challenger =
-                compute_top_model_challenger(&m_bundle, &parsed_cfg, max_slot_gib);
-            let m_meta = write_verified_model_intel(sd, &m_bundle)?;
+        }
+        let max_slot_gib = parsed_cfg
+            .slots
+            .iter()
+            .map(|s| s.memory_gib)
+            .fold(0.0_f64, f64::max)
+            .max(16.0);
+        m_bundle.top_model_challenger =
+            compute_top_model_challenger(&m_bundle, &parsed_cfg, max_slot_gib);
+        let m_meta = write_verified_model_intel(sd, &m_bundle)?;
 
-            let installed_ids: Vec<String> = detect_all(sd)
-                .into_iter()
-                .filter(|d| d.installed)
-                .map(|d| d.id)
-                .collect();
-            let h_json = curl_json_feed(DEFAULT_HARNESS_INTEL_URL, std_cap * 2, None, trust)
-                .unwrap_or_else(|_| serde_json::json!({}));
-            let ch_json = curl_json_feed(DEFAULT_HARNESS_CHANGES_URL, std_cap, None, trust).ok();
-            let q_json = curl_json_feed(DEFAULT_HARNESS_QUEUE_URL, std_cap, None, trust).ok();
-            let h_bundle = build_harness_intel_from_upstream(
-                &h_json,
-                ch_json.as_ref(),
-                q_json.as_ref(),
-                sd,
-                &installed_ids,
-                ts,
-            );
-            write_verified_harness_intel(sd, &h_bundle)?;
+        let installed_ids: Vec<String> = detect_all(sd)
+            .into_iter()
+            .filter(|d| d.installed)
+            .map(|d| d.id)
+            .collect();
+        let h_json = curl_json_feed(DEFAULT_HARNESS_INTEL_URL, std_cap * 2, None, trust)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let ch_json = curl_json_feed(DEFAULT_HARNESS_CHANGES_URL, std_cap, None, trust).ok();
+        let q_json = curl_json_feed(DEFAULT_HARNESS_QUEUE_URL, std_cap, None, trust).ok();
+        let h_bundle = build_harness_intel_from_upstream(
+            &h_json,
+            ch_json.as_ref(),
+            q_json.as_ref(),
+            sd,
+            &installed_ids,
+            ts,
+        );
+        write_verified_harness_intel(sd, &h_bundle)?;
 
-            Ok((h_bundle.remote_scores.len(), m_meta.entry_count))
-        },
-    )
+        Ok((h_bundle.remote_scores.len(), m_meta.entry_count))
+    })
 }
 
 /// Spawn a detached background check when the 7-day weekly TTL has elapsed.

@@ -16,9 +16,7 @@ use crate::profiles::model_intel::{
     load_verified_model_intel, lookup_model_intel, ModelIntelBundle, ModelIntelEntry,
 };
 use crate::scorecard::fingerprint::build_node_fingerprints;
-use crate::scorecard::harness_store::{
-    get_harness_scorecard, HarnessScorecardKey,
-};
+use crate::scorecard::harness_store::{get_harness_scorecard, HarnessScorecardKey};
 use crate::scorecard::store::{get_scorecard, open_readonly};
 use crate::scorecard::{ModelScorecard, ScorecardKey, MIN_POSTERIOR_PARAM};
 use crate::selector::rank::slot_fits_model;
@@ -123,7 +121,11 @@ fn estimate_model_params_b(
 ) -> f64 {
     spec.params_b
         .filter(|&v| v > 0.0)
-        .or_else(|| intel_entry.and_then(|e| e.param_count_b).filter(|&v| v > 0.0))
+        .or_else(|| {
+            intel_entry
+                .and_then(|e| e.param_count_b)
+                .filter(|&v| v > 0.0)
+        })
         .or_else(|| spec.source.as_deref().and_then(parse_params_b_from_text))
         .or_else(|| parse_params_b_from_text(name))
         .unwrap_or_else(|| match infer_tier(name, spec) {
@@ -144,12 +146,7 @@ fn model_supports_strong_tools(
             return entry.supports_tools() && params_b >= 12.0;
         }
     }
-    let lower = format!(
-        "{} {}",
-        name,
-        spec.source.as_deref().unwrap_or("")
-    )
-    .to_ascii_lowercase();
+    let lower = format!("{} {}", name, spec.source.as_deref().unwrap_or("")).to_ascii_lowercase();
     params_b >= 14.0 || (params_b >= 7.0 && lower.contains("coder"))
 }
 
@@ -175,7 +172,10 @@ fn harness_pairing_prior_01(
         } else if !is_pipe {
             score -= 0.18;
         }
-    } else if matches!(intent, AutoHarnessIntent::Build | AutoHarnessIntent::Unattended) {
+    } else if matches!(
+        intent,
+        AutoHarnessIntent::Build | AutoHarnessIntent::Unattended
+    ) {
         if edit_fmt == "tool_call" && harness.capabilities.mcp {
             score += 0.12;
         }
@@ -215,7 +215,10 @@ fn harness_pairing_prior_01(
     score.clamp(0.15, 0.93)
 }
 
-fn best_cloud_recommendation(intel: Option<&ModelIntelBundle>, role_hint: Option<&str>) -> Option<String> {
+fn best_cloud_recommendation(
+    intel: Option<&ModelIntelBundle>,
+    role_hint: Option<&str>,
+) -> Option<String> {
     let bundle = intel?;
     bundle
         .models

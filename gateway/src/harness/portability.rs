@@ -141,10 +141,10 @@ fn bridge_satisfied(project_dir: &Path, expected: &str) -> bool {
         "CLAUDE.md" => project_dir.join("CLAUDE.md").is_file(),
         "GEMINI.md" => project_dir.join("GEMINI.md").is_file(),
         ".goosehints" => project_dir.join(".goosehints").is_file(),
-        _ if expected.starts_with(".aider.conf.yml") => fs::read_to_string(
-            project_dir.join(".aider.conf.yml"),
-        )
-        .is_ok_and(|t| t.contains("AGENTS.md")),
+        _ if expected.starts_with(".aider.conf.yml") => {
+            fs::read_to_string(project_dir.join(".aider.conf.yml"))
+                .is_ok_and(|t| t.contains("AGENTS.md"))
+        }
         _ => false,
     }
 }
@@ -270,7 +270,14 @@ pub fn audit_project_portability(
         let inst = detected.iter().any(|d| d.id == entry.id && d.installed);
         let is_core = matches!(
             entry.id.as_str(),
-            "opencode" | "cecli" | "aider" | "codex" | "claude-code" | "gemini-cli" | "goose" | "crush"
+            "opencode"
+                | "cecli"
+                | "aider"
+                | "codex"
+                | "claude-code"
+                | "gemini-cli"
+                | "goose"
+                | "crush"
         );
         if !inst && !is_core {
             continue;
@@ -359,7 +366,11 @@ fn validate_skill_names(names: &[String]) -> Result<Vec<&'static str>, String> {
 }
 
 fn fetch_remote_text(url: &str) -> Result<String, String> {
-    validate_discovery_url(url, DiscoveryRole::ExternalIntelFeed, &DiscoveryTrustConfig::default())?;
+    validate_discovery_url(
+        url,
+        DiscoveryRole::ExternalIntelFeed,
+        &DiscoveryTrustConfig::default(),
+    )?;
     let out = Command::new("curl")
         .args([
             "-fsSL",
@@ -426,7 +437,8 @@ pub fn install_external_skills_from_source(
             let md_url = format!("{RAW_SKILLS_BASE}/skills/{skill_name}/SKILL.md");
             let lic_url = format!("{RAW_SKILLS_BASE}/LICENSE");
             let md = fetch_remote_text(&md_url)?;
-            let lic = fetch_remote_text(&lic_url).unwrap_or_else(|_| FALLBACK_MIT_NOTICE.to_string());
+            let lic =
+                fetch_remote_text(&lic_url).unwrap_or_else(|_| FALLBACK_MIT_NOTICE.to_string());
             (md, lic)
         };
 

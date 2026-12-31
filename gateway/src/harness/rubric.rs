@@ -183,9 +183,6 @@ impl GraveyardEntry {
                 .github_id
                 .as_deref()
                 .is_some_and(|g| g.eq_ignore_ascii_case(&needle))
-            || self
-                .aliases
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(&needle))
+            || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(&needle))
     }
 }

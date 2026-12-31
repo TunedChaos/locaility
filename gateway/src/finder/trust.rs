@@ -396,8 +396,7 @@ fn parse_openrouter_models(val: &Value) -> Vec<OpenRouterPrior> {
                 .or_else(|| v.as_f64())
         });
         let is_free_tier = id.ends_with(":free")
-            || (raw_prompt.is_some_and(|v| v == 0.0)
-                && raw_completion.is_some_and(|v| v == 0.0));
+            || (raw_prompt.is_some_and(|v| v == 0.0) && raw_completion.is_some_and(|v| v == 0.0));
         let prompt_usd_per_1m = raw_prompt
             .filter(|v| v.is_finite() && *v > 0.0)
             .map(|per_tok| per_tok * 1_000_000.0);
@@ -599,7 +598,8 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_sentinel_and_zero_prices_are_filtered_from_paid_baselines_and_intel_allowlist_works() {
+    fn openrouter_sentinel_and_zero_prices_are_filtered_from_paid_baselines_and_intel_allowlist_works(
+    ) {
         let cfg = DiscoveryTrustConfig::default();
         assert!(validate_discovery_url(
             "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/data/harnesses.json",

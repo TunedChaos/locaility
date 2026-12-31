@@ -15,3 +15,30 @@ paid support. See COMMERCIAL-LICENSE.md; contact support@tunedchaos.com.
 
 Trademarks: "LocAIlity" and its logos are trademarks of Tuned Chaos LLC. The
 open-source licenses above grant no trademark rights. See TRADEMARK.md.
+
+Third-party intelligence, rubric research, and optional user-space integrations:
+- RyanAlberts/best-of-Agent-Harnesses (https://github.com/RyanAlberts/best-of-Agent-Harnesses):
+  - Dataset and curation metadata (`data/harnesses.json`, `data/changes.json`,
+    `data/curation-queue.json`) synced on opt-in or weekly refresh into
+    `<state_dir>/harness_intel.json` are licensed under Creative Commons
+    Attribution-ShareAlike 4.0 International (CC-BY-SA-4.0) by RyanAlberts.
+    Clean-room factual rubric classifications in `rules/harnesses.json` are
+    independently authored for LocAIlity (`Apache-2.0`).
+  - Optional external skills (`locaility harness skills install`) and the
+    optional advisor MCP server (`io.github.RyanAlberts/agent-harnesses`,
+    `uvx agent-harnesses-mcp`) are licensed under the MIT License by RyanAlberts
+    and install strictly into user space (`~/.agents/skills/`) with `LICENSE.txt`
+    preserved.
+- External model intelligence feeds cached locally in `<state_dir>/model_intel.json`:
+  - OpenRouter public catalog API (`https://openrouter.ai/api/v1/models`) for
+    capability metadata and non-zero paid cloud ROI baselines.
+  - yyh-001/llm-value-rankings (`https://github.com/yyh-001/llm-value-rankings`,
+    MIT License) for zero-key cold-start coding, reasoning, and intelligence indices.
+  - Optional Artificial Analysis API (`https://artificialanalysis.ai`, BYOK via
+    `ARTIFICIAL_ANALYSIS_API_KEY` environment variable only; never stored in config).
+  - Hugging Face Hub public model metadata (`https://huggingface.co`) for local
+    open-weight parameter, GGUF quantization, and MoE sizing metadata.
+  - Optional opt-in secondary directories: The-Best-Codes/ai-model-directory
+    (`https://github.com/The-Best-Codes/ai-model-directory`, MIT License) and
+    ClawLabsAI/free-ai-models (`https://github.com/ClawLabsAI/free-ai-models`,
+    MIT License).

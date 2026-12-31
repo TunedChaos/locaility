@@ -13,9 +13,7 @@ use crate::harness::intel_sync::{
     write_verified_harness_intel, HarnessIntelBundle, UPSTREAM_HARNESS_ATTR,
 };
 use crate::harness::{wire, GraveyardEntry};
-use crate::profiles::model_intel::{
-    write_verified_model_intel, ModelIntelBundle, ModelIntelEntry,
-};
+use crate::profiles::model_intel::{write_verified_model_intel, ModelIntelBundle, ModelIntelEntry};
 use crate::schema::{migrate_usage_db, read_db_schema_version, USAGE_DB_SCHEMA_VERSION};
 use crate::scorecard::harness_store::{
     get_harness_scorecard, record_harness_outcome, HarnessScorecardKey,
@@ -57,9 +55,17 @@ fn sqlite_v3_migrates_to_v4_adding_harness_scorecards_without_altering_model_sco
     assert!((preserved_alpha - 9.0).abs() < 1e-6);
 
     let hkey = HarnessScorecardKey::new("worker-3900x", "fp_w", "qwen3-14b", "cecli", Tier::Medium);
-    let updated =
-        record_harness_outcome(&conn, &hkey, true, false, Some(1200.0), Some(65.0), Some(0.18), 0.2)
-            .unwrap();
+    let updated = record_harness_outcome(
+        &conn,
+        &hkey,
+        true,
+        false,
+        Some(1200.0),
+        Some(65.0),
+        Some(0.18),
+        0.2,
+    )
+    .unwrap();
     assert_eq!(updated.total_runs, 1);
     assert!(updated.alpha > updated.beta);
 
@@ -193,8 +199,7 @@ fn auto_pool_includes_only_installed_wired_non_excluded_non_graveyard_harnesses(
         "claude-code".to_string(), // installed on PATH, NOT wired -> must be excluded!
         "goose".to_string(),       // installed & wired, newly graveyard-flagged -> sidelined!
     ];
-    let pool =
-        resolve_auto_harness_pool_with_detected(&dir, &cfg_json, Some(&simulated_installed));
+    let pool = resolve_auto_harness_pool_with_detected(&dir, &cfg_json, Some(&simulated_installed));
     let ids: Vec<&str> = pool.eligible.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, vec!["opencode", "cecli"]);
     assert!(pool.skipped_unwired.contains(&"claude-code".to_string()));
@@ -254,8 +259,13 @@ fn joint_router_fuses_decayed_remote_priors_with_empirical_scorecards_and_enrich
         memory_gib: 18.0,
         ..ModelSpec::default()
     };
-    let fused_cold =
-        fuse_model_external_prior(&neutral, "qwen3-coder", Some(&spec_30b), Some("code"), Some(&m_bundle));
+    let fused_cold = fuse_model_external_prior(
+        &neutral,
+        "qwen3-coder",
+        Some(&spec_30b),
+        Some("code"),
+        Some(&m_bundle),
+    );
     assert!(
         fused_cold.posterior_mean() > 0.65,
         "cold-start posterior should incorporate remote 88.0 coding rating"

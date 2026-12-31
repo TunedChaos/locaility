@@ -141,7 +141,11 @@ fn test_drive_isolates_worktrees_holds_model_constant_records_priors_and_cleans_
     assert_eq!(rep.winner.as_deref(), Some("opencode"));
     assert_eq!(rep.results.len(), 2);
 
-    let r_open = rep.results.iter().find(|r| r.harness == "opencode").unwrap();
+    let r_open = rep
+        .results
+        .iter()
+        .find(|r| r.harness == "opencode")
+        .unwrap();
     assert!(r_open.verify_passed);
     assert_eq!(r_open.model, "qwen3-coder");
     assert_eq!(r_open.files_changed, 1);
@@ -162,7 +166,10 @@ fn test_drive_isolates_worktrees_holds_model_constant_records_priors_and_cleans_
         .output()
         .unwrap();
     let wt_txt = String::from_utf8_lossy(&wt_out.stdout);
-    let wt_count = wt_txt.lines().filter(|l| l.starts_with("worktree ")).count();
+    let wt_count = wt_txt
+        .lines()
+        .filter(|l| l.starts_with("worktree "))
+        .count();
     assert_eq!(
         wt_count, 1,
         "RAII guard must remove all temporary worktrees, found:\n{wt_txt}"

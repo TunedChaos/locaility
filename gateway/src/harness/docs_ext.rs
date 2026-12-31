@@ -137,7 +137,10 @@ fn replace_marked_block(path: &Path, block_body: &str) -> Result<(String, Option
             }
         }
     };
-    Ok((action_for_text(existed, &existing, &new_text), Some(new_text)))
+    Ok((
+        action_for_text(existed, &existing, &new_text),
+        Some(new_text),
+    ))
 }
 
 fn json_nanocoder_doc(
@@ -401,7 +404,9 @@ pub(super) fn build_ext_doc(
                 "providers:\n  locaility:\n    api: openai-completions\n    baseUrl: {gw_base}\n    apiKey: locaility\n    models:\n"
             );
             for (n, c) in models {
-                body.push_str(&format!("      - id: \"{n}\"\n        contextWindow: {c}\n"));
+                body.push_str(&format!(
+                    "      - id: \"{n}\"\n        contextWindow: {c}\n"
+                ));
             }
             replace_marked_block(path, &body)
         }
@@ -419,7 +424,9 @@ pub(super) fn build_ext_doc(
                 "clients:\n  - type: openai-compatible\n    name: locaility\n    api_base: {gw_base}\n    api_key: locaility\n    models:\n"
             );
             for (n, c) in models {
-                body.push_str(&format!("      - name: \"{n}\"\n        max_input_tokens: {c}\n"));
+                body.push_str(&format!(
+                    "      - name: \"{n}\"\n        max_input_tokens: {c}\n"
+                ));
             }
             replace_marked_block(path, &body)
         }

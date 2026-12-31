@@ -22,7 +22,7 @@ use super::prereqs::{check_prereqs, ensure_prereqs_cli};
 use super::recommend::{compare_harnesses, recommend_harness, RecommendReq};
 use super::runner::{run_harness, RunHarnessOpts};
 use super::test_drive::{run_test_drive, TestDriveOpts};
-use super::{find_entry, load_harnesses, AutonomyTier, HarnessEntry};
+use super::{find_entry, AutonomyTier, HarnessEntry};
 
 pub(super) fn cmd_recommend(argv: &[String], state_dir: &Path) -> i32 {
     let mut req = RecommendReq::default();
@@ -83,10 +83,7 @@ pub(super) fn cmd_recommend(argv: &[String], state_dir: &Path) -> i32 {
     let cfg = load_config_json(state_dir);
     let rep = recommend_harness(state_dir, &cfg, &req);
     if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rep).unwrap_or_default()
-        );
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
         return 0;
     }
     println!("== Harness Recommendation ({})", rep.hardware_summary);
@@ -94,7 +91,11 @@ pub(super) fn cmd_recommend(argv: &[String], state_dir: &Path) -> i32 {
         println!(
             "  Top Pick:    {} ({}) | score {:.1} | walk-away {}/100 | {}",
             top.id,
-            if top.installed { "installed" } else { "not installed" },
+            if top.installed {
+                "installed"
+            } else {
+                "not installed"
+            },
             top.score,
             top.walk_away_score,
             top.rationale
@@ -106,7 +107,11 @@ pub(super) fn cmd_recommend(argv: &[String], state_dir: &Path) -> i32 {
         println!(
             "  Alternative: {} ({}) | score {:.1} | walk-away {}/100 | {}",
             alt.id,
-            if alt.installed { "installed" } else { "not installed" },
+            if alt.installed {
+                "installed"
+            } else {
+                "not installed"
+            },
             alt.score,
             alt.walk_away_score,
             alt.rationale
@@ -188,11 +193,7 @@ pub(super) fn cmd_compare(argv: &[String], state_dir: &Path) -> i32 {
     0
 }
 
-pub(super) fn cmd_prereqs(
-    argv: &[String],
-    entries: &[HarnessEntry],
-    _state_dir: &Path,
-) -> i32 {
+pub(super) fn cmd_prereqs(argv: &[String], entries: &[HarnessEntry], _state_dir: &Path) -> i32 {
     let mut target_id: Option<String> = None;
     let mut install_flag = false;
     let mut dry_run = false;
@@ -374,9 +375,10 @@ pub(super) fn cmd_test_drive(argv: &[String], state_dir: &Path) -> i32 {
                     return 2;
                 }
             },
-            "--mine-commits" => match take_opt_val(argv, &mut i, inline, k)
-                .and_then(|v| v.parse::<usize>().map_err(|_| "invalid --mine-commits".into()))
-            {
+            "--mine-commits" => match take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                v.parse::<usize>()
+                    .map_err(|_| "invalid --mine-commits".into())
+            }) {
                 Ok(n) => opts.mine_commits = Some(n),
                 Err(e) => {
                     eprintln!("locaility harness test-drive: {e}");
@@ -434,7 +436,7 @@ pub(super) fn cmd_test_drive(argv: &[String], state_dir: &Path) -> i32 {
                 );
                 for r in &rep.results {
                     println!(
-                        "  {:<14} pass={} exit={} time={}ms diff=+3? ({} files, +{}, -{}) walk_away={}/100",
+                        "  {:<14} pass={} exit={} time={}ms diff=({} files, +{}, -{}) walk_away={}/100",
                         r.harness,
                         r.verify_passed,
                         r.harness_exit_code,
@@ -664,7 +666,11 @@ pub(super) fn cmd_intel(argv: &[String], state_dir: &Path) -> i32 {
                         outcome.model_entries
                     );
                 }
-                if outcome.synced || offline { 0 } else { 1 }
+                if outcome.synced || offline {
+                    0
+                } else {
+                    1
+                }
             }
             Err(e) => {
                 eprintln!("locaility harness intel sync: {e}");
@@ -693,8 +699,16 @@ pub(super) fn cmd_intel(argv: &[String], state_dir: &Path) -> i32 {
             } else {
                 println!(
                     "== Remote Intelligence Status\n  harness_intel: {}\n  model_intel:   {}",
-                    if h_meta.is_some() { "cached & verified" } else { "not synced yet" },
-                    if m_meta.is_some() { "cached & verified" } else { "not synced yet" }
+                    if h_meta.is_some() {
+                        "cached & verified"
+                    } else {
+                        "not synced yet"
+                    },
+                    if m_meta.is_some() {
+                        "cached & verified"
+                    } else {
+                        "not synced yet"
+                    }
                 );
                 if let Some(b) = &h_bundle {
                     for ch in &b.recent_changes {
@@ -707,7 +721,10 @@ pub(super) fn cmd_intel(argv: &[String], state_dir: &Path) -> i32 {
                         );
                     }
                 }
-                if let Some(c) = m_bundle.as_ref().and_then(|b| b.top_model_challenger.as_ref()) {
+                if let Some(c) = m_bundle
+                    .as_ref()
+                    .and_then(|b| b.top_model_challenger.as_ref())
+                {
                     println!(
                         "  model radar:   {} ({}, score {:.1}) -> {}",
                         c.candidate_id, c.role, c.candidate_score, c.dry_run_cmd
@@ -717,7 +734,9 @@ pub(super) fn cmd_intel(argv: &[String], state_dir: &Path) -> i32 {
             0
         }
         other => {
-            eprintln!("locaility harness intel: expected sync | whats-new | status (got '{other}')");
+            eprintln!(
+                "locaility harness intel: expected sync | whats-new | status (got '{other}')"
+            );
             2
         }
     }

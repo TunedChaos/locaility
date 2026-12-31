@@ -52,7 +52,9 @@ fn cpu_and_7b_profiles_boost_edit_diff_while_24gib_unattended_hooks_select_tool_
             ..RecommendReq::default()
         },
     );
-    let gpu_pick = gpu_rep.recommendation.expect("gpu unattended recommendation");
+    let gpu_pick = gpu_rep
+        .recommendation
+        .expect("gpu unattended recommendation");
     assert!(
         matches!(
             gpu_pick.id.as_str(),
@@ -140,7 +142,9 @@ fn compare_surfaces_graveyard_warnings_for_ecc_and_roo_code_and_computes_axis_le
         .iter()
         .any(|g| g.id == "roo-code" && g.replacement_id.as_deref() == Some("kilocode")));
     assert_eq!(
-        cmp.axis_leaders.get("strongest_sandbox").map(String::as_str),
+        cmp.axis_leaders
+            .get("strongest_sandbox")
+            .map(String::as_str),
         Some("codex")
     );
     assert_eq!(
@@ -168,7 +172,10 @@ fn walk_away_score_ranks_open_agents_md_mcp_oss_harnesses_above_proprietary() {
     let s_crush = walk_away_score(crush);
     let s_claude = walk_away_score(claude);
 
-    assert!(s_open >= 90, "expected opencode walk_away_score >= 90, got {s_open}");
+    assert!(
+        s_open >= 90,
+        "expected opencode walk_away_score >= 90, got {s_open}"
+    );
     assert!(s_open > s_crush);
     assert!(s_open > s_claude);
     assert!(s_claude <= 70);

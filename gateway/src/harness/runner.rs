@@ -24,7 +24,9 @@ use crate::selector::{self, BanditContext, PickRequest, SlotSnapshot};
 
 use super::auto_select::{parse_auto_intent, resolve_auto_harness_pool, AutoHarnessIntent};
 use super::prereqs::{augmented_user_path, current_home_dir};
-use super::{detect_binary, is_valid_auto_selector, load_harnesses, wire, HarnessEntry, WireStrategy};
+use super::{
+    detect_binary, is_valid_auto_selector, load_harnesses, wire, HarnessEntry, WireStrategy,
+};
 
 #[cfg(test)]
 #[path = "runner_tests.rs"]
@@ -143,6 +145,8 @@ fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
     out
 }
 
+pub(super) type PreparedHarnessCmd = (PathBuf, Vec<String>, BTreeMap<String, String>);
+
 pub(super) fn build_argv_and_env(
     entry: &HarnessEntry,
     model: &str,
@@ -150,7 +154,7 @@ pub(super) fn build_argv_and_env(
     read_only: bool,
     cfg_json: &Value,
     task_id: Option<&str>,
-) -> Result<(PathBuf, Vec<String>, BTreeMap<String, String>), String> {
+) -> Result<PreparedHarnessCmd, String> {
     let tpl = if read_only {
         entry
             .read_only_template
@@ -197,8 +201,7 @@ pub(super) fn build_argv_and_env(
         if let Some((k, v)) = tok.split_once('=') {
             if !k.is_empty()
                 && !tok.contains("{prompt}")
-                && k.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             {
                 env_map.insert(k.to_string(), sub_non_prompt(v));
                 idx += 1;
@@ -292,9 +295,13 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
                     .to_string(),
             );
         }
-        let intent =
-            parse_auto_intent(Some(&selector_str), None, Some(&opts.prompt), opts.read_only)
-                .unwrap_or(AutoHarnessIntent::General);
+        let intent = parse_auto_intent(
+            Some(&selector_str),
+            None,
+            Some(&opts.prompt),
+            opts.read_only,
+        )
+        .unwrap_or(AutoHarnessIntent::General);
         let ranked = rank_joint_arms(
             &parsed_cfg,
             &slots,

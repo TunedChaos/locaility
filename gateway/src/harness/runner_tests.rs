@@ -57,22 +57,97 @@ fn all_sixteen_wire_strategies_are_idempotent_backup_first_dry_run_safe_and_disa
     let gw_base = wire::gateway_base_url(&cfg);
 
     let cases = [
-        ("opencode", WireStrategy::JsonOpencode, "opencode.json", Some("{\"theme\":\"dark\"}\n")),
+        (
+            "opencode",
+            WireStrategy::JsonOpencode,
+            "opencode.json",
+            Some("{\"theme\":\"dark\"}\n"),
+        ),
         ("goose", WireStrategy::JsonGoose, "goose.json", None),
-        ("crush", WireStrategy::JsonCrush, "crush.json", Some("{\"theme\":\"dark\"}\n")),
-        ("nanocoder", WireStrategy::JsonNanocoder, "nanocoder.json", Some("{\"keep\":1}\n")),
-        ("code-puppy", WireStrategy::JsonCodePuppy, "extra_models.json", Some("{\"user_m\":{}}\n")),
-        ("octofriend", WireStrategy::JsoncOctofriend, "octofriend.jsonc", Some("// user comment\n{\"keep\":true}\n")),
-        ("codex", WireStrategy::TomlCodex, "codex.toml", Some("model = \"o3\"\n")),
-        ("kimi-code", WireStrategy::TomlKimi, "kimi.toml", Some("default_editor = \"vim\"\n")),
-        ("mistral-vibe", WireStrategy::TomlVibe, "vibe.toml", Some("active_agent = \"default\"\n")),
-        ("codewhale", WireStrategy::TomlCodewhale, "codewhale.toml", Some("sandbox = true\n")),
-        ("cecli", WireStrategy::YamlAider, "cecli.yml", Some("dark-mode: true\n")),
-        ("oh-my-pi", WireStrategy::YamlPiModels, "omp-models.yml", Some("# user header\n")),
-        ("continue", WireStrategy::YamlContinue, "continue.yaml", Some("name: MyCfg\n")),
-        ("aichat", WireStrategy::YamlAichat, "aichat.yaml", Some("highlight: true\n")),
-        ("llm", WireStrategy::YamlLlm, "extra-openai-models.yaml", Some("# custom models\n")),
-        ("claude-code", WireStrategy::EnvProfile, "claude-code.env", None),
+        (
+            "crush",
+            WireStrategy::JsonCrush,
+            "crush.json",
+            Some("{\"theme\":\"dark\"}\n"),
+        ),
+        (
+            "nanocoder",
+            WireStrategy::JsonNanocoder,
+            "nanocoder.json",
+            Some("{\"keep\":1}\n"),
+        ),
+        (
+            "code-puppy",
+            WireStrategy::JsonCodePuppy,
+            "extra_models.json",
+            Some("{\"user_m\":{}}\n"),
+        ),
+        (
+            "octofriend",
+            WireStrategy::JsoncOctofriend,
+            "octofriend.jsonc",
+            Some("// user comment\n{\"keep\":true}\n"),
+        ),
+        (
+            "codex",
+            WireStrategy::TomlCodex,
+            "codex.toml",
+            Some("model = \"o3\"\n"),
+        ),
+        (
+            "kimi-code",
+            WireStrategy::TomlKimi,
+            "kimi.toml",
+            Some("default_editor = \"vim\"\n"),
+        ),
+        (
+            "mistral-vibe",
+            WireStrategy::TomlVibe,
+            "vibe.toml",
+            Some("active_agent = \"default\"\n"),
+        ),
+        (
+            "codewhale",
+            WireStrategy::TomlCodewhale,
+            "codewhale.toml",
+            Some("sandbox = true\n"),
+        ),
+        (
+            "cecli",
+            WireStrategy::YamlAider,
+            "cecli.yml",
+            Some("dark-mode: true\n"),
+        ),
+        (
+            "oh-my-pi",
+            WireStrategy::YamlPiModels,
+            "omp-models.yml",
+            Some("# user header\n"),
+        ),
+        (
+            "continue",
+            WireStrategy::YamlContinue,
+            "continue.yaml",
+            Some("name: MyCfg\n"),
+        ),
+        (
+            "aichat",
+            WireStrategy::YamlAichat,
+            "aichat.yaml",
+            Some("highlight: true\n"),
+        ),
+        (
+            "llm",
+            WireStrategy::YamlLlm,
+            "extra-openai-models.yaml",
+            Some("# custom models\n"),
+        ),
+        (
+            "claude-code",
+            WireStrategy::EnvProfile,
+            "claude-code.env",
+            None,
+        ),
     ];
 
     let fake_global_claude = dir.join("fake-global-claude-settings.json");
@@ -87,7 +162,11 @@ fn all_sixteen_wire_strategies_are_idempotent_backup_first_dry_run_safe_and_disa
 
         // 1. Dry-run writes nothing.
         let dry = wire::sync_harness_config(&entry, &cfg, true).unwrap();
-        assert!(dry.action.starts_with("would "), "[{id}] dry={}", dry.action);
+        assert!(
+            dry.action.starts_with("would "),
+            "[{id}] dry={}",
+            dry.action
+        );
         if seed.is_none() {
             assert!(!path.exists(), "[{id}] dry-run created file");
         }
@@ -102,22 +181,34 @@ fn all_sixteen_wire_strategies_are_idempotent_backup_first_dry_run_safe_and_disa
         if seed.is_some() {
             assert!(res1.backup.is_some(), "[{id}] expected backup");
         }
-        assert!(wire::is_wired(&entry, &gw_base), "[{id}] must be detected as wired");
+        assert!(
+            wire::is_wired(&entry, &gw_base),
+            "[{id}] must be detected as wired"
+        );
 
         // 3. Second sync is idempotent ("unchanged", zero new backup).
         let res2 = wire::sync_harness_config(&entry, &cfg, false).unwrap();
-        assert_eq!(res2.action, "unchanged", "[{id}] second sync must be unchanged");
+        assert_eq!(
+            res2.action, "unchanged",
+            "[{id}] second sync must be unchanged"
+        );
         assert!(res2.backup.is_none());
     }
 
     // Verify Mistral Vibe disables telemetry per zero-telemetry rule.
     let vibe_txt = std::fs::read_to_string(dir.join("vibe.toml")).unwrap();
-    assert!(vibe_txt.contains("enable_telemetry = false"), "vibe:\n{vibe_txt}");
+    assert!(
+        vibe_txt.contains("enable_telemetry = false"),
+        "vibe:\n{vibe_txt}"
+    );
     assert!(vibe_txt.contains("active_agent = \"default\""));
 
     // Verify Codex sets wire_api = "responses" and X-LOCAILITY-Agent header.
     let codex_txt = std::fs::read_to_string(dir.join("codex.toml")).unwrap();
-    assert!(codex_txt.contains("wire_api = \"responses\""), "codex:\n{codex_txt}");
+    assert!(
+        codex_txt.contains("wire_api = \"responses\""),
+        "codex:\n{codex_txt}"
+    );
     assert!(codex_txt.contains("model = \"o3\""));
 
     // Verify EnvProfile leaves global cloud settings completely untouched.
@@ -198,8 +289,12 @@ fn sync_installed_harnesses_updates_every_wired_pool_member() {
         "models": {"model-b": {"context": 65536}, "model-a": {"context": 16384}}
     });
     let results = wire::sync_installed_harnesses(&dir, &cfg2, false).unwrap();
-    assert!(results.iter().any(|r| r.id == "opencode" && r.action == "updated"));
-    assert!(results.iter().any(|r| r.id == "cecli" && r.action == "updated"));
+    assert!(results
+        .iter()
+        .any(|r| r.id == "opencode" && r.action == "updated"));
+    assert!(results
+        .iter()
+        .any(|r| r.id == "cecli" && r.action == "updated"));
     let open_v: Value = serde_json::from_str(&std::fs::read_to_string(&open_cfg).unwrap()).unwrap();
     assert_eq!(
         open_v["provider"]["locaility"]["models"]["model-b"]["context"],

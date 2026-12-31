@@ -172,7 +172,10 @@ fn mcp_advisor_wires_checks_and_removes_agent_harnesses_mcp_across_json_and_toml
     assert!(agy_txt.contains("locaility-gateway"));
 
     let codex_txt = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
-    assert!(codex_txt.contains("[mcp_servers.agent-harnesses]") || codex_txt.contains("\"agent-harnesses\""));
+    assert!(
+        codex_txt.contains("[mcp_servers.agent-harnesses]")
+            || codex_txt.contains("\"agent-harnesses\"")
+    );
     assert!(codex_txt.contains("agent-harnesses-mcp"));
     assert!(codex_txt.contains("locaility-gateway"));
 

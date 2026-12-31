@@ -10,8 +10,6 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use crate::cli_kit::{load_config_json, take_opt_val};
-use crate::kit;
-use crate::version;
 
 use super::cli_ext;
 use super::intel_sync::load_verified_harness_intel;
@@ -21,7 +19,7 @@ use super::recommend;
 use super::wire;
 use super::{
     cmd_migrate, detect_all, find_entry, find_graveyard_match, is_valid_auto_selector,
-    load_catalog, load_harness_config_block, load_harnesses, save_selection, DetectedHarness,
+    load_catalog, load_harnesses, save_auto_selection, save_selection, DetectedHarness,
     HarnessEntry, HarnessTier,
 };
 
@@ -195,12 +193,7 @@ fn cmd_list(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i32 
     let filtered: Vec<&HarnessEntry> = entries
         .iter()
         .filter(|e| tier_filter.is_none_or(|t| e.tier == t))
-        .filter(|e| {
-            !installed_only
-                || detected
-                    .iter()
-                    .any(|d| d.id == e.id && d.installed)
-        })
+        .filter(|e| !installed_only || detected.iter().any(|d| d.id == e.id && d.installed))
         .collect();
 
     if as_json {
@@ -246,50 +239,6 @@ fn cmd_list(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i32 
         println!("  {:<15} [{:?}] {}", e.id, e.tier, e.fit);
     }
     0
-}
-
-fn save_auto_mode(
-    state_dir: &Path,
-    selector_id: &str,
-    exclude_override: Option<Vec<String>>,
-    dry_run: bool,
-) -> Result<Value, String> {
-    let mut cfg = load_config_json(state_dir);
-    let existing = load_harness_config_block(&cfg);
-    let exclude = exclude_override.unwrap_or(existing.exclude);
-    let mut h_obj = json!({
-        "id": selector_id,
-        "exclude": exclude,
-        "auto_sync_installed": true,
-    });
-    if !existing.custom.is_empty() {
-        h_obj["custom"] = serde_json::to_value(&existing.custom).unwrap_or_else(|_| json!([]));
-    }
-    if dry_run {
-        println!(
-            "  would save dynamic harness '{}' to {}",
-            selector_id,
-            state_dir.join("config.json").display()
-        );
-        return Ok(cfg);
-    }
-    let obj = cfg
-        .as_object_mut()
-        .ok_or_else(|| "config.json is not an object".to_string())?;
-    obj.insert("harness".into(), h_obj);
-    let _ = crate::setup::mark_status(&mut cfg, "harness", "configured");
-    let path = state_dir.join("config.json");
-    if path.is_file() {
-        let _ = version::backup_config(state_dir);
-    }
-    kit::atomic_write(
-        &path,
-        serde_json::to_string_pretty(&cfg)
-            .unwrap_or_default()
-            .as_bytes(),
-        None,
-    )?;
-    Ok(cfg)
 }
 
 fn cmd_select(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i32 {
@@ -351,13 +300,11 @@ fn cmd_select(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i3
     };
 
     if is_valid_auto_selector(&id) {
-        let cfg = match save_auto_mode(state_dir, &id, exclude_override, dry_run) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("locaility: {e}");
-                return 2;
-            }
-        };
+        if let Err(e) = save_auto_selection(state_dir, &id, exclude_override.as_deref(), dry_run) {
+            eprintln!("locaility: {e}");
+            return 2;
+        }
+        let cfg = load_config_json(state_dir);
         match wire::sync_installed_harnesses(state_dir, &cfg, dry_run) {
             Ok(synced) => {
                 println!(
@@ -366,7 +313,12 @@ fn cmd_select(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i3
                     synced.len()
                 );
                 for r in synced {
-                    println!("           synced {:<14} {} ({})", r.id, r.action, r.path.display());
+                    println!(
+                        "           synced {:<14} {} ({})",
+                        r.id,
+                        r.action,
+                        r.path.display()
+                    );
                 }
             }
             Err(e) => eprintln!("  WARNING: multi-harness config sync failed: {e}"),
@@ -474,8 +426,7 @@ fn cmd_sync_models(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) 
     }
     let cfg = load_config_json(state_dir);
     let saved_id = cfg.pointer("/harness/id").and_then(Value::as_str);
-    if sync_all_installed
-        || (harness_arg.is_none() && saved_id.is_some_and(is_valid_auto_selector))
+    if sync_all_installed || (harness_arg.is_none() && saved_id.is_some_and(is_valid_auto_selector))
     {
         match wire::sync_installed_harnesses(state_dir, &cfg, dry_run) {
             Ok(results) => {

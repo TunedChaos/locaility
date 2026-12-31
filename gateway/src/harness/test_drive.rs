@@ -99,8 +99,12 @@ impl WorktreeGuard {
             utc_compact_stamp(),
             std::process::id()
         ));
-        fs::create_dir_all(&root_dir)
-            .map_err(|e| format!("cannot create temp worktree root {}: {e}", root_dir.display()))?;
+        fs::create_dir_all(&root_dir).map_err(|e| {
+            format!(
+                "cannot create temp worktree root {}: {e}",
+                root_dir.display()
+            )
+        })?;
         Ok(Self {
             repo_dir,
             root_dir,
@@ -179,7 +183,12 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> Result<i32, String>
 }
 
 fn resolve_prompt(repo_dir: &Path, opts: &TestDriveOpts) -> Result<String, String> {
-    if let Some(p) = opts.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(p) = opts
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return Ok(p.to_string());
     }
     if let Some(n) = opts.mine_commits.filter(|&c| c > 0) {
@@ -410,8 +419,7 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
 
         if opts.record_priors {
             if let Ok(conn) = open_readwrite(state_dir) {
-                let key =
-                    HarnessScorecardKey::new("local", &hw_fp, &model, &entry.id, target_tier);
+                let key = HarnessScorecardKey::new("local", &hw_fp, &model, &entry.id, target_tier);
                 let _ = record_harness_outcome(
                     &conn,
                     &key,

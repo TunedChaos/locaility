@@ -360,7 +360,10 @@ pub fn compute_top_model_challenger(
                 est_memory_gib: (est_gib * 10.0).round() / 10.0,
                 dry_run_cmd: format!("llm-find get {hf_repo} --capability {role}"),
             };
-            if best_notice.as_ref().is_none_or(|(best_d, _)| delta > *best_d) {
+            if best_notice
+                .as_ref()
+                .is_none_or(|(best_d, _)| delta > *best_d)
+            {
                 best_notice = Some((delta, notice));
             }
         }

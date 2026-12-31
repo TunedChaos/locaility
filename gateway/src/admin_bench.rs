@@ -386,8 +386,8 @@ pub async fn router_decide_post(
             false,
         )
         .unwrap_or(crate::harness::auto_select::AutoHarnessIntent::General);
-        let eff_tier =
-            crate::selector::Tier::parse(&exp.inferred_tier).unwrap_or(crate::selector::Tier::Medium);
+        let eff_tier = crate::selector::Tier::parse(&exp.inferred_tier)
+            .unwrap_or(crate::selector::Tier::Medium);
         let joint = crate::bandit_joint::rank_joint_arms(
             &cfg,
             &slots,

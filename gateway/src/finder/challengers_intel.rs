@@ -6,7 +6,11 @@ use std::path::Path;
 
 use crate::profiles::model_intel::load_verified_model_intel;
 
-pub fn lookup_cached_quality_score(state_dir: &Path, model_or_repo: &str, role: &str) -> Option<f64> {
+pub fn lookup_cached_quality_score(
+    state_dir: &Path,
+    model_or_repo: &str,
+    role: &str,
+) -> Option<f64> {
     let bundle = load_verified_model_intel(state_dir)?;
     let key = model_or_repo.trim().to_ascii_lowercase();
     let entry = bundle.models.values().find(|m| {

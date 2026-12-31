@@ -359,5 +359,9 @@ pub fn cmd_harness_mcp_advisor(argv: &[String]) -> i32 {
             .unwrap_or_default()
         );
     }
-    if action == "check" && !all_ok { 1 } else { 0 }
+    if action == "check" && !all_ok {
+        1
+    } else {
+        0
+    }
 }

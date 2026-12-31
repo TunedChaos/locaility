@@ -15,9 +15,9 @@ actually reads. You never hand-maintain those files.
 - Detection is optional and per platform: `rules/platforms.json` lists a
   `detect` path for each entry, and `agents-md` is always available.
 
-## Supported platforms (23 plus generic AGENTS.md)
+## Supported platforms (32 plus generic AGENTS.md)
 
-Paths come from [`rules/platforms.json`](https://github.com/TunedChaos/locaility/blob/main/rules/platforms.json).
+Paths come from [`rules/platforms.json`](https://github.com/TunedChaos/locaility/blob/main/rules/platforms.json) and link directly via `harness_id` to [`rules/harnesses.json`](https://github.com/TunedChaos/locaility/blob/main/rules/harnesses.json) (44 vetted local-capable coding harnesses across 4 tiers; see [`docs/harnesses.md`](https://github.com/TunedChaos/locaility/blob/main/docs/harnesses.md)).
 
 | Platform | Default target | Notes |
 | --- | --- | --- |
@@ -43,6 +43,15 @@ Paths come from [`rules/platforms.json`](https://github.com/TunedChaos/locaility
 | Trae | `~/.config/Trae/User/user_rules.md` | Linux path; verify on macOS and Windows |
 | Deep Agents | `~/.deepagents/AGENTS.md` | verify the global path for your version |
 | Crush | `~/.config/crush/CRUSH.md` | verify global rules support for your version |
+| cecli | `~/.cecli/AGENTS.md` | detects `~/.cecli` or `~/.cecli.conf.yml` |
+| Kimi Code CLI | `~/.kimi/AGENTS.md` | detects `~/.kimi` |
+| Mistral Vibe | `~/.vibe/AGENTS.md` | detects `~/.vibe` |
+| Oh My Pi (`omp`) | `~/.omp/agent/AGENTS.md` | detects `~/.omp` |
+| Pi Coding Agent | `~/.pi/agent/AGENTS.md` | detects `~/.pi` |
+| Plandex | `~/.plandex/AGENTS.md` | detects `~/.plandex` |
+| ForgeCode | `~/forge/AGENTS.md` | detects `~/forge` |
+| Nanocoder | `~/.config/nanocoder/AGENTS.md` | detects `~/.config/nanocoder` |
+| Code Puppy | `~/.code_puppy/AGENTS.md` | detects `~/.code_puppy` |
 | Aider | `~/.config/locaility/local-first.md` | installer writes the file and prints the `read:` line to add; it never edits `~/.aider.conf.yml` |
 | Cursor | none, global rules live in app settings | use a project install, or paste the rules into Settings > Rules |
 

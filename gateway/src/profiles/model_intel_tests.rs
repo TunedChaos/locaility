@@ -114,7 +114,11 @@ fn openrouter_value_rankings_hf_and_compacted_directory_merge_with_sha256_sideca
     assert!((qwen_entry.prompt_price_per_mtok.unwrap() - 0.3).abs() < 1e-6);
 
     // Tampering with model_intel.json must fail SHA-256 verification closed.
-    std::fs::write(dir.join(MODEL_INTEL_FILE), br#"{"schema_version":1,"models":{}}"#).unwrap();
+    std::fs::write(
+        dir.join(MODEL_INTEL_FILE),
+        br#"{"schema_version":1,"models":{}}"#,
+    )
+    .unwrap();
     assert!(
         load_verified_model_intel(&dir).is_none(),
         "tampered model_intel.json must be rejected by SHA-256 sidecar verification"

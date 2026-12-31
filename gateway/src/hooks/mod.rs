@@ -9,6 +9,7 @@ pub mod audit;
 pub mod eval;
 pub(crate) mod fleet;
 pub mod guards;
+pub mod harness_match;
 pub mod install;
 mod probe;
 mod state;

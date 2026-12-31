@@ -13,7 +13,7 @@ pub mod intel_sync;
 pub mod mcp_advisor;
 pub mod mcp_clients;
 mod migrate;
-mod migrate_apply;
+pub(crate) mod migrate_apply;
 mod migrate_assets;
 mod migrate_mcp;
 pub(crate) mod migrate_scan;
@@ -199,10 +199,7 @@ impl Default for HarnessConfigBlock {
 impl HarnessConfigBlock {
     pub fn is_auto(&self) -> bool {
         let trimmed = self.id.trim();
-        trimmed.eq_ignore_ascii_case("auto")
-            || trimmed
-                .to_ascii_lowercase()
-                .starts_with("auto:")
+        trimmed.eq_ignore_ascii_case("auto") || trimmed.to_ascii_lowercase().starts_with("auto:")
     }
 }
 
@@ -281,10 +278,6 @@ pub fn load_harnesses(state_dir: &Path) -> Result<Vec<HarnessEntry>, String> {
     Ok(load_catalog(state_dir)?.harnesses)
 }
 
-pub fn load_graveyard(state_dir: &Path) -> Result<Vec<GraveyardEntry>, String> {
-    Ok(load_catalog(state_dir)?.graveyard)
-}
-
 pub fn find_graveyard_match<'a>(
     graveyard: &'a [GraveyardEntry],
     query: &str,
@@ -328,9 +321,7 @@ pub fn save_auto_selection(
     let path = state_dir.join("config.json");
     let mut cfg = load_config_json(state_dir);
     let existing = load_harness_config_block(&cfg);
-    let next_exclude = exclude
-        .map(<[String]>::to_vec)
-        .unwrap_or(existing.exclude);
+    let next_exclude = exclude.map(<[String]>::to_vec).unwrap_or(existing.exclude);
     let obj = cfg
         .as_object_mut()
         .ok_or_else(|| "config.json is not an object".to_string())?;
@@ -439,7 +430,8 @@ fn save_selection(state_dir: &Path, entry: &HarnessEntry, dry_run: bool) -> Resu
         h_obj["exclude"] = json!(existing_block.exclude);
     }
     if !existing_block.custom.is_empty() {
-        h_obj["custom"] = serde_json::to_value(&existing_block.custom).unwrap_or_else(|_| json!([]));
+        h_obj["custom"] =
+            serde_json::to_value(&existing_block.custom).unwrap_or_else(|_| json!([]));
     }
     obj.insert("harness".into(), h_obj);
     crate::setup::mark_status(&mut cfg, "harness", "configured")
@@ -453,27 +445,6 @@ fn save_selection(state_dir: &Path, entry: &HarnessEntry, dry_run: bool) -> Resu
             .unwrap_or_default()
             .as_bytes(),
         None,
-    )
-}
-
-pub fn install_step(
-    state_dir: &Path,
-    cfg_val: &mut Value,
-    profile: &str,
-    harness_arg: Option<&str>,
-    install_missing: bool,
-    yes: bool,
-    dry_run: bool,
-) -> Result<(), String> {
-    install_step_with_prereqs(
-        state_dir,
-        cfg_val,
-        profile,
-        harness_arg,
-        install_missing,
-        false,
-        yes,
-        dry_run,
     )
 }
 
@@ -500,10 +471,10 @@ pub fn install_step_with_prereqs(
 
     let chosen: Option<&HarnessEntry> = if let Some(id) = harness_arg {
         if is_valid_auto_selector(id) {
-            cfg_val
-                .as_object_mut()
-                .unwrap()
-                .insert("harness".into(), json!({"id": id.trim(), "auto_sync_installed": true}));
+            cfg_val.as_object_mut().unwrap().insert(
+                "harness".into(),
+                json!({"id": id.trim(), "auto_sync_installed": true}),
+            );
             let _ = wire::sync_installed_harnesses(state_dir, cfg_val, dry_run);
             return Ok(());
         }

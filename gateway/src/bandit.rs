@@ -338,8 +338,7 @@ pub fn try_select_feasible_with_urgency(
         }
     };
 
-    let model_intel =
-        crate::profiles::model_intel::load_verified_model_intel(&effective_state_dir);
+    let model_intel = crate::profiles::model_intel::load_verified_model_intel(&effective_state_dir);
     if loaded_cards.is_empty() && model_intel.is_none() {
         return BanditOutcome::Fallback(RoutingSource::FallbackColdStart);
     }

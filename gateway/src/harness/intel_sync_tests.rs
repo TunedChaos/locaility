@@ -76,7 +76,11 @@ fn weekly_ttl_respects_freshness_offline_disabled_attestation_and_lockfile() {
     assert_eq!(res.model_entries, 12);
 
     // 4. Within 7-day weekly TTL (e.g. +2 days), non-forced sync skips cleanly.
-    std::fs::write(dir.join("config.json"), r#"{"preferences":{"intel_sync":"on"}}"#).unwrap();
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"preferences":{"intel_sync":"on"}}"#,
+    )
+    .unwrap();
     let res_fresh =
         sync_weekly_intel_with_fetcher(&dir, false, false, false, 1_700_000_000 + 172_800, |_| {
             panic!("fetcher must not run when caches are fresh within 7 days")
@@ -100,7 +104,10 @@ fn weekly_ttl_respects_freshness_offline_disabled_attestation_and_lockfile() {
     )
     .unwrap();
     assert!(!res_locked.synced);
-    assert_eq!(res_locked.skipped_reason.as_deref(), Some("sync_in_progress"));
+    assert_eq!(
+        res_locked.skipped_reason.as_deref(),
+        Some("sync_in_progress")
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

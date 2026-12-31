@@ -2,15 +2,12 @@
 //! Prerequisite detection, zero-sudo-first installer resolution, and two-stage
 //! user consent enforcement for CLI and headless Dashboard harness workflows.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-
-use crate::runtime;
 
 #[cfg(test)]
 #[path = "prereqs_tests.rs"]
@@ -260,7 +257,10 @@ fn linux_pkg_cmd(mgr: PkgManager, group: &str) -> (String, bool, String) {
         (_, other) => other,
     };
     let (cmd, method) = match mgr {
-        PkgManager::Pacman => (format!("sudo pacman -S --needed --noconfirm {pkg}"), "pacman"),
+        PkgManager::Pacman => (
+            format!("sudo pacman -S --needed --noconfirm {pkg}"),
+            "pacman",
+        ),
         PkgManager::Apt => (
             format!("sudo apt-get update && sudo apt-get install -y {pkg}"),
             "apt",
@@ -675,25 +675,4 @@ pub fn execute_headless_zero_sudo(
     dry_run: bool,
 ) -> Result<HeadlessPrereqOutcome, String> {
     execute_headless_zero_sudo_with_runner(report, dry_run, run_cmd_with_augmented_path)
-}
-
-pub fn missing_prereqs_for_entries(entries: &[super::HarnessEntry]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut all_prereqs = Vec::new();
-    for entry in entries {
-        for p in entry_prereqs(entry) {
-            if seen.insert(p.clone()) {
-                all_prereqs.push(p.clone());
-            }
-        }
-    }
-    if all_prereqs.is_empty() {
-        return Vec::new();
-    }
-    let _ = runtime::which("sh");
-    check_prereqs(None, &all_prereqs).missing
-}
-
-fn entry_prereqs(entry: &super::HarnessEntry) -> &[String] {
-    &entry.prereqs
 }

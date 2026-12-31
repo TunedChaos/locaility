@@ -137,7 +137,12 @@ fn infer_hardware_context(
         parsed_cfg
             .slots
             .iter()
-            .filter(|s| s.device.as_deref().unwrap_or("gpu").eq_ignore_ascii_case("gpu"))
+            .filter(|s| {
+                s.device
+                    .as_deref()
+                    .unwrap_or("gpu")
+                    .eq_ignore_ascii_case("gpu")
+            })
             .map(|s| s.memory_gib)
             .fold(0.0_f64, f64::max)
     });
@@ -390,7 +395,10 @@ pub fn compare_harnesses(
             continue;
         }
         if let Some(g) = find_graveyard_match(&all_graveyard, q) {
-            if !graveyard_warnings.iter().any(|x: &GraveyardEntry| x.id == g.id) {
+            if !graveyard_warnings
+                .iter()
+                .any(|x: &GraveyardEntry| x.id == g.id)
+            {
                 graveyard_warnings.push(g.clone());
             }
             continue;

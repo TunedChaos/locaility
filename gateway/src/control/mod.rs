@@ -13,6 +13,7 @@ pub mod remote_node_api;
 pub mod remote_node_exec;
 pub mod staged;
 pub mod system_api;
+pub mod system_harness;
 
 #[cfg(test)]
 mod api_tests;
@@ -22,6 +23,8 @@ mod remote_node_prune_tests;
 mod remote_node_tests;
 #[cfg(test)]
 mod router_mcp_tests;
+#[cfg(test)]
+mod system_harness_tests;
 #[cfg(test)]
 mod tests;
 

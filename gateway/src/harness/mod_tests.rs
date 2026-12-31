@@ -157,9 +157,10 @@ fn graveyard_flags_star_manipulated_archived_and_cloud_locked_tools() {
         assert!(
             !catalog.harnesses.iter().any(|h| {
                 h.id.eq_ignore_ascii_case(forbidden)
-                    || h.source_repo
-                        .as_deref()
-                        .is_some_and(|s| s.to_ascii_lowercase().contains(&forbidden.to_ascii_lowercase()))
+                    || h.source_repo.as_deref().is_some_and(|s| {
+                        s.to_ascii_lowercase()
+                            .contains(&forbidden.to_ascii_lowercase())
+                    })
             }),
             "graveyard entry '{forbidden}' must never appear in active harnesses"
         );

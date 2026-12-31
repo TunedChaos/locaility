@@ -79,17 +79,6 @@ pub struct HarnessScorecard {
     pub updated_at: String,
 }
 
-impl HarnessScorecard {
-    pub fn posterior_mean(&self) -> f64 {
-        let sum = self.alpha + self.beta;
-        if !sum.is_finite() || sum <= 0.0 {
-            0.5
-        } else {
-            (self.alpha / sum).clamp(0.0, 1.0)
-        }
-    }
-}
-
 pub fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(HARNESS_SCORECARDS_SCHEMA)
         .map_err(|e| format!("harness_scorecards migration failed: {e}"))
@@ -149,35 +138,6 @@ pub fn get_harness_scorecard(
     )
     .optional()
     .map_err(|e| format!("get_harness_scorecard failed: {e}"))
-}
-
-pub fn load_harness_scorecards_for_tier(
-    conn: &Connection,
-    task_tier: Tier,
-) -> Result<Vec<HarnessScorecard>, String> {
-    let has_table: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'harness_scorecards'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    if has_table == 0 {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn
-        .prepare(
-            "SELECT node_id, hardware_fingerprint, model_id, harness_id, task_tier,
-                    alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh,
-                    total_runs, escalations, last_used_at, updated_at
-             FROM harness_scorecards
-             WHERE task_tier = ?1",
-        )
-        .map_err(|e| format!("prepare load_harness_scorecards_for_tier: {e}"))?;
-    let rows = stmt
-        .query_map(params![task_tier.as_str()], row_to_card)
-        .map_err(|e| format!("query harness_scorecards: {e}"))?;
-    Ok(rows.filter_map(Result::ok).collect())
 }
 
 fn blend_ewma(prev: f64, sample: Option<f64>, w: f64) -> f64 {

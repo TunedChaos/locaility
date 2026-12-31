@@ -37,7 +37,10 @@ fn clamp_quality(raw: Option<f64>) -> Option<f64> {
         .map(|v| if v <= 1.0 { v * 100.0 } else { v }.clamp(0.0, 100.0))
 }
 
-fn upsert_entry<'a>(bundle: &'a mut ModelIntelBundle, raw_id: &str) -> Option<&'a mut ModelIntelEntry> {
+fn upsert_entry<'a>(
+    bundle: &'a mut ModelIntelBundle,
+    raw_id: &str,
+) -> Option<&'a mut ModelIntelEntry> {
     let key = canonicalize_model_key(raw_id);
     if key.is_empty() {
         return None;

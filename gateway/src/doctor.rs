@@ -38,7 +38,7 @@ pub struct Check {
 }
 
 impl Check {
-    fn new(id: &'static str, status: &'static str, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(id: &'static str, status: &'static str, detail: impl Into<String>) -> Self {
         Self {
             id,
             status,
@@ -129,6 +129,7 @@ pub fn collect(state_dir: &Path) -> Vec<Check> {
     if let Some(ups_chk) = ups_health_check(state_dir) {
         checks.push(ups_chk);
     }
+    checks.extend(crate::harness::auto_select::doctor_harness_and_intel_checks(state_dir));
     checks
 }
 

@@ -181,8 +181,13 @@ fn falls_back_to_os_package_manager_with_requires_sudo_and_orders_curl_first() {
         pkg_manager: Some(PkgManager::Pacman),
         ..apt_platform
     };
-    let pac_report =
-        plan_prereqs_with_env(Some("gptme"), &["pipx".to_string()], &pac_platform, &[], None);
+    let pac_report = plan_prereqs_with_env(
+        Some("gptme"),
+        &["pipx".to_string()],
+        &pac_platform,
+        &[],
+        None,
+    );
     assert!(pac_report.any_requires_sudo);
     assert!(pac_report.steps[0].cmd.contains("python-pipx"));
 }
@@ -273,8 +278,13 @@ fn headless_daemon_refuses_sudo_and_executes_zero_sudo_plans() {
         has_uv: false,
         has_python3: false,
     };
-    let sudo_report =
-        plan_prereqs_with_env(Some("aider"), &["git".to_string()], &sudo_platform, &[], None);
+    let sudo_report = plan_prereqs_with_env(
+        Some("aider"),
+        &["git".to_string()],
+        &sudo_platform,
+        &[],
+        None,
+    );
     let mut ran = Vec::new();
     let outcome = execute_headless_zero_sudo_with_runner(&sudo_report, false, |cmd| {
         ran.push(cmd.to_string());
