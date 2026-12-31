@@ -51,6 +51,12 @@ pub struct HardwareInfo {
     /// for payloads that predate the field; `detect`/`detect_info` stamp it.
     #[serde(default)]
     pub probed_at_ms: u64,
+    /// CPU SIMD acceleration flags and estimated system RAM bandwidth.
+    #[serde(default)]
+    pub cpu_caps: crate::hardware_storage::CpuCaps,
+    /// Storage volumes backing the default models cache and any storage pools.
+    #[serde(default)]
+    pub storage: Vec<crate::hardware_storage::StorageVolumeInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -513,6 +519,12 @@ pub fn detect(models_dir: Option<&str>) -> HardwareInfo {
     let gpus = detect_gpus(&os);
     let gpu_count = gpus.iter().filter(|g| is_accel(&g.vendor)).count();
     let (disk_free_bytes, resolved_dir) = detect_disk_free(models_dir);
+    let cpu_caps = crate::hardware_storage::probe_cpu_caps(&os, &arch, cpu_count);
+    let probe_path = models_dir
+        .map(PathBuf::from)
+        .or_else(|| resolved_dir.as_deref().map(PathBuf::from))
+        .unwrap_or_else(crate::runtime::hf_hub_dir);
+    let storage = vec![crate::hardware_storage::probe_storage_volume(&probe_path)];
     let mut info = HardwareInfo {
         os,
         arch,
@@ -527,6 +539,8 @@ pub fn detect(models_dir: Option<&str>) -> HardwareInfo {
         profile: String::new(),
         reasons: Vec::new(),
         probed_at_ms: now_ms(),
+        cpu_caps,
+        storage,
     };
     let (profile, reasons) = choose_profile(&info);
     info.profile = profile;
@@ -639,6 +653,7 @@ mod tests {
             profile: String::new(),
             reasons: Vec::new(),
             probed_at_ms: 0,
+            ..Default::default()
         };
         assert_eq!(choose_profile(&base).0, "cpu");
 

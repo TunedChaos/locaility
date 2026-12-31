@@ -115,6 +115,11 @@ pub(crate) fn finish_pick_with_telemetry(
         Some(note) => format!("{reason}{note}"),
         None => reason,
     };
+    let execution_mode = Some(
+        crate::device::resolve_arm_mode(c.spec, chosen.map_or("gpu", |s| s.device.as_str()))
+            .as_str()
+            .to_string(),
+    );
     PickResult {
         model: c.name.to_string(),
         tier: c.tier,
@@ -131,6 +136,7 @@ pub(crate) fn finish_pick_with_telemetry(
         expected_cost_usd,
         direct_cloud_cost_usd,
         cloud_bypass,
+        execution_mode,
     }
 }
 

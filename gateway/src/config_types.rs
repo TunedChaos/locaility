@@ -452,12 +452,116 @@ impl Default for DiscoveryTrustConfig {
     }
 }
 
+/// 4-tier execution placement mode for models and slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionMode {
+    #[default]
+    Auto,
+    Gpu,
+    Hybrid,
+    Cpu,
+    Nvme,
+}
+
+impl ExecutionMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" | "any" => Some(Self::Auto),
+            "gpu" | "vram" => Some(Self::Gpu),
+            "hybrid" | "gpu_ram" | "gpu-ram" | "moe" => Some(Self::Hybrid),
+            "cpu" | "ram" => Some(Self::Cpu),
+            "nvme" | "disk" | "ssd" | "drive" | "mmap" => Some(Self::Nvme),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gpu => "gpu",
+            Self::Hybrid => "hybrid",
+            Self::Cpu => "cpu",
+            Self::Nvme => "nvme",
+        }
+    }
+}
+
+/// Per-request or default urgency posture modulating latency penalty and SLA caps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestUrgency {
+    Interactive,
+    #[default]
+    Normal,
+    Background,
+}
+
+impl RequestUrgency {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "interactive" | "realtime" | "chat" | "fast" => Some(Self::Interactive),
+            "normal" | "default" | "standard" => Some(Self::Normal),
+            "background" | "batch" | "async" | "overnight" | "deep" => Some(Self::Background),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Interactive => "interactive",
+            Self::Normal => "normal",
+            Self::Background => "background",
+        }
+    }
+
+    pub fn lambda_multiplier(self) -> f64 {
+        match self {
+            Self::Interactive => 2.5,
+            Self::Normal => 1.0,
+            Self::Background => 0.05,
+        }
+    }
+}
+
+fn default_one_usize() -> usize {
+    1
+}
+
+/// Dedicated fast-storage pool configuration (`storage_pools.<name>`).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct StoragePoolConfig {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_override: Option<String>,
+    #[serde(default)]
+    pub allow_rotational: bool,
+    #[serde(default = "default_one_usize")]
+    pub max_concurrent_streams: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_read_mb_s: Option<f64>,
+}
+
+impl Default for StoragePoolConfig {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            tier_override: None,
+            allow_rotational: false,
+            max_concurrent_streams: 1,
+            min_read_mb_s: None,
+        }
+    }
+}
+
 /// Top-level `router` configuration block controlling the probabilistic bandit selector.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RouterConfig {
     pub enabled: bool,
     pub cost_profile: CostProfile,
+    pub default_urgency: RequestUrgency,
+    pub interactive_max_latency_s: f64,
     pub prior_strength: f64,
     pub max_effective_samples: f64,
     pub ewma_alpha: f64,
@@ -476,6 +580,8 @@ impl Default for RouterConfig {
         Self {
             enabled: true,
             cost_profile: CostProfile::Balanced,
+            default_urgency: RequestUrgency::Normal,
+            interactive_max_latency_s: 45.0,
             prior_strength: 5.0,
             max_effective_samples: 100.0,
             ewma_alpha: 0.20,

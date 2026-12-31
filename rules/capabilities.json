@@ -205,6 +205,18 @@
       "pip": "diffusers accelerate transformers",
       "run": "{venv}/bin/python -c \"import sys; from diffusers import pipeline; p = pipeline('image-to-image', torch_dtype='auto'); img = p(sys.stdin.read().strip(), image=sys.argv[1]).images[0]; img.save(sys.argv[2])\" {input} {output}",
       "notes": "Generic img2img; {input} is the source image, the prompt is read from stdin, {output} the result image. Choose a pipeline class (inpainting, super-resolution, restyling) that matches the repo you download."
+    },
+    "ktransformers": {
+      "python": "3.11",
+      "pip": "ktransformers",
+      "run": "{venv}/bin/python -m ktransformers.server.main --model_path {model_dir}",
+      "notes": "GPU + CPU AMX/AVX-512 hybrid MoE server for large sparse MoE models (DeepSeek-V3/R1, Qwen3-235B). Managed automatically when runtime is set to ktransformers."
+    },
+    "airllm": {
+      "python": "3.11",
+      "pip": "airllm optimum accelerate fastapi uvicorn",
+      "run": "{venv}/bin/python -m airllm_openai_server --model {model_dir}",
+      "notes": "Layer-by-layer NVMe shard streamer for running 70B to 405B dense models within minimal VRAM/RAM working sets. Require a fast non-rotational NVMe SSD storage_pool."
     }
   }
 }

@@ -106,6 +106,7 @@ pub(crate) const LOCAL_HOST_PREFIXES: &[&str] = &[
     "server_args",
     "tensor_split",
     "resources",
+    "storage_pools",
     "energy.ups",
     "pools",
     "defaults",
@@ -154,6 +155,13 @@ const MODEL_SPEC_FIELDS: &[&str] = &[
     "max_replicas",
     "replica_policy",
     "profile",
+    "execution_mode",
+    "runtime",
+    "server_bin",
+    "vram_need_gib",
+    "ram_need_gib",
+    "active_params_b",
+    "storage_pool",
 ];
 
 const NODE_SPEC_FIELDS: &[&str] = &[

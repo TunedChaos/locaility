@@ -1,26 +1,31 @@
 // gateway/src/bandit.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Pure-Rust Thompson Sampling + expected-cost probabilistic model router with
-//! strict 4-tier failover to legacy benchmark selection.
+//! Pure-Rust Thompson Sampling + expected-cost 4-tier probabilistic model router
+//! (`gpu`, `hybrid`, `cpu`, `nvme`) with physics priors, urgency SLA filtering,
+//! and strict failover to legacy benchmark selection.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
+use crate::bandit_priors::{
+    estimate_physics_prior_tok_s, estimate_tier_load_s, exceeds_urgency_sla,
+};
+pub use crate::bandit_priors::{sample_beta, RngSource, SeededRng};
 use crate::clock;
-use crate::config::{Config, CostProfile};
+use crate::config::{Config, CostProfile, ExecutionMode, ModelSpec, RequestUrgency};
 use crate::energy;
-use crate::scorecard::fingerprint::build_node_fingerprints;
-use crate::scorecard::store::{load_for_feasible, open_readonly, LoadScorecardsError};
+use crate::hardware::HardwareInfo;
+use crate::scorecard::fingerprint::{
+    build_node_fingerprints, compute_arm_fingerprint, load_for_feasible_arms,
+};
+use crate::scorecard::store::{open_readonly, LoadScorecardsError};
 use crate::scorecard::{ModelScorecard, RoutingSource, ScorecardKey};
 use crate::selector::rank::{app_note_for, finish_pick_with_telemetry, Candidate, PlacementKind};
 use crate::selector::{BanditContext, PickResult, SlotSnapshot, Tier};
 use crate::usage::price_local_savings;
 
-const GAMMA_MAX_ROUNDS: u32 = 512;
 const DEFAULT_TOK_S: f64 = 25.0;
 const DEFAULT_TTFT_S: f64 = 0.60;
 const CLOUD_REF_TOK_S: f64 = 80.0;
@@ -28,145 +33,6 @@ const CLOUD_REF_TTFT_S: f64 = 0.80;
 const EMPTY_LOAD_S_PER_GIB: f64 = 0.60;
 const SWAP_EVICT_S_PER_GIB: f64 = 0.85;
 const CLOUD_REVIEW_COST_RATIO: f64 = 0.30;
-
-static ENTROPY_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-/// Injectable pseudorandom bit source so CI and unit tests run with fixed seeds.
-pub trait RngSource {
-    fn next_u64(&mut self) -> u64;
-
-    /// Strictly open interval `(0.0, 1.0)`: never `0.0`, never `1.0`.
-    fn next_f64_open01(&mut self) -> f64 {
-        const INV_2_POW_53: f64 = 1.0 / 9_007_199_254_740_992.0;
-        let bits = (self.next_u64() >> 11) as f64;
-        (bits + 0.5) * INV_2_POW_53
-    }
-}
-
-impl<T: RngSource + ?Sized> RngSource for &mut T {
-    fn next_u64(&mut self) -> u64 {
-        (*self).next_u64()
-    }
-}
-
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    fn next(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-}
-
-/// Deterministic `Xoshiro256**` PRNG initialized via `SplitMix64`.
-#[derive(Clone, Copy, Debug)]
-pub struct SeededRng {
-    state: [u64; 4],
-}
-
-impl SeededRng {
-    pub fn new(seed: u64) -> Self {
-        let mut mixer = SplitMix64 { state: seed };
-        let mut state = [0u64; 4];
-        for word in &mut state {
-            *word = mixer.next();
-        }
-        if state.iter().all(|&w| w == 0) {
-            state[0] = 0xa076_1d64_78bd_642f;
-        }
-        Self { state }
-    }
-
-    pub fn from_system_entropy() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x517c_c1b7_2722_0a95);
-        let seq = ENTROPY_COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
-        let addr_mix = (&nanos as *const u64 as usize) as u64;
-        Self::new(nanos ^ seq ^ addr_mix.rotate_left(19))
-    }
-}
-
-impl RngSource for SeededRng {
-    fn next_u64(&mut self) -> u64 {
-        let s = &mut self.state;
-        let result = s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
-        let t = s[1] << 17;
-        s[2] ^= s[0];
-        s[3] ^= s[1];
-        s[1] ^= s[2];
-        s[0] ^= s[3];
-        s[2] ^= t;
-        s[3] = s[3].rotate_left(45);
-        result
-    }
-}
-
-/// Box-Muller standard normal draw (`mean = 0.0, std = 1.0`).
-pub fn sample_standard_normal<R: RngSource + ?Sized>(rng: &mut R) -> f64 {
-    let u1 = rng.next_f64_open01();
-    let u2 = rng.next_f64_open01();
-    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
-}
-
-fn sample_gamma_ge_1<R: RngSource + ?Sized>(rng: &mut R, shape: f64) -> f64 {
-    let d = shape - 1.0 / 3.0;
-    let c = 1.0 / (9.0 * d).sqrt();
-    for _ in 0..GAMMA_MAX_ROUNDS {
-        let x = sample_standard_normal(rng);
-        let w = 1.0 + c * x;
-        if w <= 0.0 {
-            continue;
-        }
-        let v = w * w * w;
-        let u = rng.next_f64_open01();
-        if u < 1.0 - 0.0331 * x * x * x * x {
-            return (d * v).max(0.0);
-        }
-        if u.ln() < 0.5 * x * x + d * (1.0 - v + v.ln()) {
-            return (d * v).max(0.0);
-        }
-    }
-    shape
-}
-
-/// Marsaglia-Tsang Gamma(`shape`, `scale = 1.0`) with Ahrens-Dieter boost for `0 < shape < 1`.
-pub fn sample_gamma<R: RngSource + ?Sized>(rng: &mut R, shape: f64) -> Option<f64> {
-    if !shape.is_finite() || shape <= 0.0 {
-        return None;
-    }
-    if shape < 1.0 {
-        let boosted = sample_gamma_ge_1(rng, shape + 1.0);
-        if !boosted.is_finite() {
-            return None;
-        }
-        let val = boosted * rng.next_f64_open01().powf(1.0 / shape);
-        return val.is_finite().then_some(val.max(0.0));
-    }
-    let val = sample_gamma_ge_1(rng, shape);
-    val.is_finite().then_some(val.max(0.0))
-}
-
-/// Sample `p ~ Beta(alpha, beta)` in `[0.0, 1.0]`. Returns `None` on invalid parameters.
-pub fn sample_beta<R: RngSource + ?Sized>(rng: &mut R, alpha: f64, beta: f64) -> Option<f64> {
-    if !alpha.is_finite() || !beta.is_finite() || alpha <= 0.0 || beta <= 0.0 {
-        return None;
-    }
-    let x = sample_gamma(rng, alpha)?;
-    let y = sample_gamma(rng, beta)?;
-    let sum = x + y;
-    if !sum.is_finite() || sum <= 0.0 {
-        return Some((alpha / (alpha + beta)).clamp(0.0, 1.0));
-    }
-    let p = x / sum;
-    p.is_finite().then_some(p.clamp(0.0, 1.0))
-}
 
 /// Slot placement disposition for a feasible `(model, slot)` pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,25 +119,60 @@ fn live_node_watts(conn: Option<&Connection>, node_id: &str, device: &str) -> Op
         .ok()
         .flatten()
     };
-    if let Some(valid) = w.filter(|v| v.is_finite() && *v > 0.0) {
-        return Some(valid);
-    }
-    // Clean profile/device estimate when live sensors are absent; returns None
-    // if unknown so `C_kwh` degrades cleanly to `0.0`.
     let _ = device;
-    None
+    w.filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn resolve_arm_mode_and_runtime<'a>(
+    cfg: &'a Config,
+    arm: &FeasibleArm<'_>,
+) -> (ExecutionMode, String, Option<&'a ModelSpec>) {
+    let spec = cfg.models.get(arm.model_name);
+    let slot_dev = arm.slot.map_or("gpu", |s| s.device.as_str());
+    let slot_cfg = arm
+        .slot
+        .and_then(|sn| cfg.slots.iter().find(|s| s.name == sn.name));
+    match spec {
+        Some(m) => {
+            let mode = crate::device::resolve_arm_mode(m, slot_dev);
+            let (rt, _) = crate::runtime::engines::resolve_effective_runtime(cfg, slot_cfg, m);
+            (mode, rt, Some(m))
+        }
+        None => (
+            ExecutionMode::parse(slot_dev).unwrap_or(ExecutionMode::Gpu),
+            cfg.runtime.clone(),
+            None,
+        ),
+    }
 }
 
 fn estimate_swap_and_run_s(
     arm: &FeasibleArm<'_>,
     card: &ModelScorecard,
     output_tokens: i64,
+    mode: ExecutionMode,
+    runtime: &str,
+    spec: Option<&ModelSpec>,
+    hw: Option<&HardwareInfo>,
 ) -> (f64, f64) {
+    let non_gpu_mode = !matches!(mode, ExecutionMode::Auto | ExecutionMode::Gpu)
+        || runtime != "static"
+            && matches!(
+                runtime,
+                "bitnet" | "ktransformers" | "airllm" | "ik_llamacpp"
+            );
+    let physics = if non_gpu_mode {
+        spec.map(|m| estimate_physics_prior_tok_s(mode, m, hw, runtime))
+    } else {
+        None
+    };
+
     let tok_s = if card.ewma_tok_s > 0.5 {
         card.ewma_tok_s
     } else {
         arm.history_tok_s
             .filter(|v| v.is_finite() && *v > 0.5)
+            .or_else(|| physics.map(|(t, _)| t))
             .unwrap_or(DEFAULT_TOK_S)
     };
     let ttft_s = if card.ewma_latency_ms > 0.0 && card.ewma_tok_s <= 0.5 {
@@ -280,11 +181,15 @@ fn estimate_swap_and_run_s(
         arm.history_ttft_ms
             .filter(|v| v.is_finite() && *v > 0.0)
             .map(|ms| (ms / 1000.0).min(15.0))
+            .or_else(|| physics.map(|(_, ttft)| ttft))
             .unwrap_or(DEFAULT_TTFT_S)
     };
     let t_run = ((output_tokens.max(1) as f64) / tok_s + ttft_s).max(0.05);
 
     let gib = arm.mem_gib.clamp(0.5, 256.0);
+    let read_mb_s = hw
+        .and_then(|h| h.storage.first())
+        .map_or(3000.0, |s| s.est_read_mb_s.max(100.0));
     let t_swap = match arm.placement {
         ArmPlacement::WarmIdle | ArmPlacement::NoSlots => 0.0,
         ArmPlacement::WarmBusy => {
@@ -292,8 +197,34 @@ fn estimate_swap_and_run_s(
             let cap = arm.slot.map_or(1, |s| s.max_concurrency.max(1)) as f64;
             ((inflight / cap) * t_run * 0.5).max(0.25)
         }
-        ArmPlacement::EmptyIdle => gib * EMPTY_LOAD_S_PER_GIB,
-        ArmPlacement::Swap => gib * SWAP_EVICT_S_PER_GIB,
+        ArmPlacement::EmptyIdle => {
+            if non_gpu_mode {
+                estimate_tier_load_s(
+                    mode,
+                    false,
+                    gib,
+                    spec.and_then(|m| m.vram_need_gib),
+                    spec.and_then(|m| m.ram_need_gib),
+                    read_mb_s,
+                )
+            } else {
+                gib * EMPTY_LOAD_S_PER_GIB
+            }
+        }
+        ArmPlacement::Swap => {
+            if non_gpu_mode {
+                estimate_tier_load_s(
+                    mode,
+                    true,
+                    gib,
+                    spec.and_then(|m| m.vram_need_gib),
+                    spec.and_then(|m| m.ram_need_gib),
+                    read_mb_s,
+                )
+            } else {
+                gib * SWAP_EVICT_S_PER_GIB
+            }
+        }
     };
     (t_swap, t_run)
 }
@@ -308,6 +239,7 @@ fn compute_expected_cost_usd(
     t_swap_s: f64,
     t_run_s: f64,
     profile: CostProfile,
+    urgency_mult: f64,
 ) -> f64 {
     let p = if p_success.is_finite() {
         p_success.clamp(0.0, 1.0)
@@ -319,7 +251,8 @@ fn compute_expected_cost_usd(
     } else {
         (1.0 - p).max(0.0)
     };
-    let (lambda, power_w) = profile_weights(profile);
+    let (base_lambda, power_w) = profile_weights(profile);
+    let lambda = base_lambda * urgency_mult;
     let cost = (1.0 - p) * c_cloud_full.max(0.0)
         + expected_retries * c_cloud_review.max(0.0)
         + power_w * c_kwh.max(0.0)
@@ -336,12 +269,25 @@ fn round6(v: f64) -> f64 {
 }
 
 /// Evaluate Tier 2 probabilistic expected-cost routing across Tier-1-verified `arms`.
-/// Never samples infeasible models; degrades cleanly to Tier 3 on every failure condition.
+#[cfg(test)]
 pub fn try_select_feasible(
     cfg: &Config,
     slots: &[SlotSnapshot],
     arms: &[FeasibleArm<'_>],
     target_tier: Tier,
+    bandit_ctx: &BanditContext,
+) -> BanditOutcome {
+    try_select_feasible_with_urgency(cfg, slots, arms, target_tier, None, None, bandit_ctx)
+}
+
+/// Evaluate Tier 2 probabilistic routing with optional per-request urgency and SLA ceiling.
+pub fn try_select_feasible_with_urgency(
+    cfg: &Config,
+    slots: &[SlotSnapshot],
+    arms: &[FeasibleArm<'_>],
+    target_tier: Tier,
+    urgency_override: Option<RequestUrgency>,
+    max_latency_s: Option<f64>,
     bandit_ctx: &BanditContext,
 ) -> BanditOutcome {
     if !cfg.router.enabled {
@@ -376,19 +322,28 @@ pub fn try_select_feasible(
     };
 
     let node_fps = build_node_fingerprints(cfg, slots, bandit_ctx.remote_fingerprints.as_ref());
-    let mut unique_pairs: Vec<(String, String)> = Vec::new();
+    let mut arm_triples: Vec<(String, String, String)> = Vec::new();
+    let mut arm_meta: Vec<(String, String, ExecutionMode, String, Option<&ModelSpec>)> =
+        Vec::with_capacity(arms.len());
     for arm in arms {
         let node = arm
             .slot
             .map_or("local", SlotSnapshot::norm_node)
             .to_string();
-        let pair = (node, arm.model_name.to_string());
-        if !unique_pairs.contains(&pair) {
-            unique_pairs.push(pair);
+        let base_fp = node_fps
+            .get(&node)
+            .cloned()
+            .unwrap_or_else(|| "fp_default".to_string());
+        let (mode, eff_rt, spec) = resolve_arm_mode_and_runtime(cfg, arm);
+        let arm_fp = compute_arm_fingerprint(&base_fp, mode, &eff_rt, &cfg.runtime);
+        let triple = (node.clone(), arm_fp.clone(), arm.model_name.to_string());
+        if !arm_triples.contains(&triple) {
+            arm_triples.push(triple);
         }
+        arm_meta.push((node, arm_fp, mode, eff_rt, spec));
     }
 
-    let loaded_cards = match load_for_feasible(&conn, &node_fps, target_tier, &unique_pairs) {
+    let loaded_cards = match load_for_feasible_arms(&conn, &node_fps, target_tier, &arm_triples) {
         Ok(m) => m,
         Err(LoadScorecardsError::StaleHardware) => {
             return BanditOutcome::Fallback(RoutingSource::FallbackStaleHardware);
@@ -412,6 +367,8 @@ pub fn try_select_feasible(
         None => SeededRng::from_system_entropy(),
     };
 
+    let urgency = urgency_override.unwrap_or(cfg.router.default_urgency);
+    let urgency_mult = urgency.lambda_multiplier();
     let (prompt_tok, output_tok) = tier_token_estimates(target_tier, bandit_ctx.input_tokens);
     let in_rate = if cfg.gateway.cloud_input_usd_per_1m.is_finite()
         && cfg.gateway.cloud_input_usd_per_1m >= 0.0
@@ -429,7 +386,8 @@ pub fn try_select_feasible(
     };
     let c_cloud_full = price_local_savings(prompt_tok, 0, output_tok, in_rate, out_rate).max(0.0);
     let c_cloud_review = (CLOUD_REVIEW_COST_RATIO * c_cloud_full).max(0.0);
-    let (lambda, _) = profile_weights(cfg.router.cost_profile);
+    let (base_lambda, _) = profile_weights(cfg.router.cost_profile);
+    let lambda = base_lambda * urgency_mult;
     let t_cloud_est = (output_tok.max(1) as f64) / CLOUD_REF_TOK_S + CLOUD_REF_TTFT_S;
     let c_cloud_direct = (c_cloud_full + lambda * t_cloud_est).max(0.0);
 
@@ -449,20 +407,15 @@ pub fn try_select_feasible(
             || rng.next_f64_open01() >= cfg.router.exploration_budget_ratio);
 
     let now_iso = clock::utc_now_iso();
-    // Draw one Thompson sample per unique `(node, model)` so multiple slots on
-    // the same node share one posterior draw while comparing slot swap penalties.
-    let mut sampled_probs: BTreeMap<(String, String), (f64, ModelScorecard)> = BTreeMap::new();
-    for (node, model) in &unique_pairs {
-        let fp = node_fps
-            .get(node)
-            .cloned()
-            .unwrap_or_else(|| "fp_default".to_string());
+    let mut sampled_probs: BTreeMap<(String, String, String), (f64, ModelScorecard)> =
+        BTreeMap::new();
+    for (node, arm_fp, model) in &arm_triples {
         let card = loaded_cards
-            .get(&(node.clone(), model.clone()))
+            .get(&(node.clone(), arm_fp.clone(), model.clone()))
             .cloned()
             .unwrap_or_else(|| {
                 ModelScorecard::ephemeral_neutral_prior(
-                    ScorecardKey::new(node.clone(), fp, model.clone(), target_tier),
+                    ScorecardKey::new(node.clone(), arm_fp.clone(), model.clone(), target_tier),
                     cfg.router.prior_strength,
                     &now_iso,
                 )
@@ -476,18 +429,54 @@ pub fn try_select_feasible(
                 None => return BanditOutcome::Fallback(RoutingSource::FallbackInvalidPosterior),
             }
         };
-        sampled_probs.insert((node.clone(), model.clone()), (p_draw, card));
+        sampled_probs.insert(
+            (node.clone(), arm_fp.clone(), model.clone()),
+            (p_draw, card),
+        );
     }
+
+    let local_hw =
+        if cfg.runtime != "static" || std::env::var_os("LOCAILITY_HARDWARE_JSON").is_some() {
+            crate::hardware::detect_info().ok()
+        } else {
+            None
+        };
+
+    // Evaluate SLA compliance first; only enforce SLA filtering when at least one arm passes.
+    let timings: Vec<(f64, f64, bool)> = arms
+        .iter()
+        .enumerate()
+        .map(|(idx, arm)| {
+            let (ref node, ref arm_fp, mode, ref eff_rt, spec) = arm_meta[idx];
+            let (_, card) =
+                &sampled_probs[&(node.clone(), arm_fp.clone(), arm.model_name.to_string())];
+            let hw_ref = (node == "local").then_some(local_hw.as_ref()).flatten();
+            let (t_swap, t_run) =
+                estimate_swap_and_run_s(arm, card, output_tok, mode, eff_rt, spec, hw_ref);
+            let breaches = exceeds_urgency_sla(
+                urgency,
+                cfg.router.interactive_max_latency_s,
+                max_latency_s,
+                t_swap,
+                t_run,
+            );
+            (t_swap, t_run, breaches)
+        })
+        .collect();
+    let any_passes_sla = timings.iter().any(|(_, _, breaches)| !*breaches);
 
     let mut best: Option<(f64, usize, &FeasibleArm<'_>, &ModelScorecard, f64, f64)> = None;
     for (idx, arm) in arms.iter().enumerate() {
-        let node = arm.slot.map_or("local", SlotSnapshot::norm_node);
+        let (t_swap, t_run, breaches_sla) = timings[idx];
+        if any_passes_sla && breaches_sla {
+            continue;
+        }
+        let (ref node, ref arm_fp, _, _, _) = arm_meta[idx];
         let Some((p_draw, card)) =
-            sampled_probs.get(&(node.to_string(), arm.model_name.to_string()))
+            sampled_probs.get(&(node.clone(), arm_fp.clone(), arm.model_name.to_string()))
         else {
             continue;
         };
-        let (t_swap, t_run) = estimate_swap_and_run_s(arm, card, output_tok);
         let wh = if card.ewma_wh > 0.0 {
             card.ewma_wh
         } else {
@@ -510,8 +499,8 @@ pub fn try_select_feasible(
             t_swap,
             t_run,
             cfg.router.cost_profile,
+            urgency_mult,
         );
-        // Tiny deterministic capability bonus so exact cost ties prefer explicit role matches.
         if arm.cap_score >= 2 {
             sampled_cost = (sampled_cost - 1e-7).max(0.0);
         }
@@ -525,6 +514,7 @@ pub fn try_select_feasible(
             t_swap,
             t_run,
             cfg.router.cost_profile,
+            urgency_mult,
         );
 
         let replace = match best {
@@ -537,7 +527,6 @@ pub fn try_select_feasible(
                 .is_lt(),
         };
         if replace {
-            let _ = idx;
             best = Some((sampled_cost, arm.cand_idx, arm, card, *p_draw, mean_cost));
         }
     }
@@ -546,9 +535,6 @@ pub fn try_select_feasible(
         return BanditOutcome::Fallback(RoutingSource::FallbackColdStart);
     };
 
-    // Refinement #1: Decouple cloud bypass from Thompson noise! Evaluate bypass
-    // using the chosen candidate's posterior mean cost against direct cloud utility cost
-    // (`C_cloud_full + lambda * T_cloud_est`) and only once `total_runs >= min_bypass_samples`.
     let cloud_bypass = cfg.router.cloud_bypass_enabled
         && chosen_card.total_runs >= cfg.router.min_bypass_samples
         && c_cloud_direct > 0.0
@@ -573,7 +559,7 @@ pub fn try_select_feasible(
 }
 
 /// Bridge Tier-1-filtered `Candidate` entries from `selector_score.rs` into
-/// strictly feasible `FeasibleArm`s and evaluate Tier 2 probabilistic routing.
+/// strictly feasible 4-tier `FeasibleArm`s (`gpu`, `hybrid`, `cpu`, `nvme`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_candidates<'a>(
     cfg: &Config,
@@ -585,6 +571,8 @@ pub(crate) fn evaluate_candidates<'a>(
     min_context: Option<usize>,
     app_budget: Option<f64>,
     app_note: Option<&str>,
+    urgency: Option<RequestUrgency>,
+    max_latency_s: Option<f64>,
     bandit_ctx: &BanditContext,
 ) -> Result<PickResult, RoutingSource> {
     if !cfg.router.enabled {
@@ -598,19 +586,16 @@ pub(crate) fn evaluate_candidates<'a>(
     let mut arm_slots: Vec<Option<&'a SlotSnapshot>> = Vec::new();
 
     for (cand_idx, c) in active.iter().enumerate() {
-        // Hard context feasibility check: never sample an under-context model in Tier 2.
         if let Some(req_ctx) = min_context.filter(|&n| n > 0) {
             if c.spec.context.is_some_and(|ctx| ctx < req_ctx) {
                 continue;
             }
         }
-        // Hard app-guard VRAM check when enforced.
         if let Some(bud) = app_budget {
             if !c.spec.bypasses_mem_cap(&cfg.runtime) && c.spec.memory_gib > bud {
                 continue;
             }
         }
-        // Tier alignment: prefer candidates >= target_tier unless only smaller candidates exist.
         let any_meets_tier = active.iter().any(|x| x.tier >= target_tier);
         if any_meets_tier && c.tier < target_tier {
             continue;
@@ -633,25 +618,29 @@ pub(crate) fn evaluate_candidates<'a>(
         if let Some(s) = c.warm_idle {
             push_arm(Some(s), ArmPlacement::WarmIdle);
         }
-        if target_tier == Tier::Small {
-            if let Some(s) = c.cpu_warm_idle {
-                if c.warm_idle.map(|w| w.name.as_str()) != Some(s.name.as_str()) {
-                    push_arm(Some(s), ArmPlacement::WarmIdle);
-                }
-            }
-            if let Some(s) = c.cpu_empty_idle {
-                if c.empty_idle.map(|e| e.name.as_str()) != Some(s.name.as_str()) {
-                    push_arm(Some(s), ArmPlacement::EmptyIdle);
-                }
+        // Allow non-GPU slots (`cpu`, `hybrid`, `nvme`) to compete across ALL tiers!
+        if let Some(s) = c.cpu_warm_idle {
+            if c.warm_idle.map(|w| w.name.as_str()) != Some(s.name.as_str()) {
+                push_arm(Some(s), ArmPlacement::WarmIdle);
             }
         }
         if let Some(s) = c.empty_idle {
             push_arm(Some(s), ArmPlacement::EmptyIdle);
         }
+        if let Some(s) = c.cpu_empty_idle {
+            if c.empty_idle.map(|e| e.name.as_str()) != Some(s.name.as_str()) {
+                push_arm(Some(s), ArmPlacement::EmptyIdle);
+            }
+        }
         if let Some(s) = c.warm_busy {
             push_arm(Some(s), ArmPlacement::WarmBusy);
         }
-        if c.warm_idle.is_none() && c.empty_idle.is_none() && c.warm_busy.is_none() {
+        if c.warm_idle.is_none()
+            && c.cpu_warm_idle.is_none()
+            && c.empty_idle.is_none()
+            && c.cpu_empty_idle.is_none()
+            && c.warm_busy.is_none()
+        {
             if !has_slots {
                 push_arm(None, ArmPlacement::NoSlots);
             } else if allow_swap || !any_non_swap {
@@ -662,7 +651,15 @@ pub(crate) fn evaluate_candidates<'a>(
         }
     }
 
-    match try_select_feasible(cfg, slots, &arms, target_tier, bandit_ctx) {
+    match try_select_feasible_with_urgency(
+        cfg,
+        slots,
+        &arms,
+        target_tier,
+        urgency,
+        max_latency_s,
+        bandit_ctx,
+    ) {
         BanditOutcome::Fallback(source) => Err(source),
         BanditOutcome::Selected(choice) => {
             let chosen_cand = active[choice.cand_idx];

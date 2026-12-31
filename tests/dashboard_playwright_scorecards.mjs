@@ -159,6 +159,10 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
       page: await ctx.newPage(),
     }));
     try {
+      await mockPage.addInitScript(() => {
+        // Force HTTP polling on mockPage so live /dashboard/ws never overwrites mocked /admin/nodes.
+        delete window.WebSocket;
+      });
       await mockPage.route('**/dashboard/ws*', (route) => route.abort());
       await mockPage.route('**/admin/nodes', (route) =>
         route.fulfill({
@@ -176,6 +180,15 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
       await assertNoOverflow(mockPage, 'nodes_scorecards_1440');
 
       await mockPage.goto(base + '/models', { waitUntil: 'domcontentloaded' });
+      await mockPage.waitForFunction(
+        () => (document.querySelector('[data-section-id="models-4tier-fit"]') || {}).textContent?.includes('bitnet'),
+        null,
+        { timeout: 15000 },
+      );
+      const fitPanelText = await mockPage.locator('[data-section-id="models-4tier-fit"]').innerText();
+      for (const expectedFit of ['bitnet', 'ik_llamacpp', 'ktransformers', 'airllm', 'Seed Physics Scorecards']) {
+        assert(fitPanelText.includes(expectedFit), '4-tier fit panel missing ' + expectedFit + ': ' + fitPanelText);
+      }
       await mockPage.waitForSelector('#bandit-scorecards table', { timeout: 15000 });
       const barText = await mockPage.locator('[data-testid="scorecards-router-bar"]').innerText();
       assert(barText.includes('bandit: enabled'), 'router bar missing bandit: enabled: ' + barText);
@@ -211,7 +224,15 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
     const profileSelect = page.locator('[data-testid="router-cost-profile"]');
     await profileSelect.waitFor({ state: 'visible', timeout: 15000 });
     assert((await profileSelect.inputValue()) === 'balanced', 'expected initial router.cost_profile balanced');
+    assert((await page.locator('[data-testid="router-default-urgency"]').inputValue()) === 'normal', 'expected initial router.default_urgency normal');
     assert(await page.locator('[data-testid="router-enabled-toggle"]').isChecked(), 'expected router.enabled checked');
+
+    await page.click('[data-control-tab="models"]');
+    await page.waitForSelector('[data-section-id="ctrl-models-storage-engines"]', { timeout: 15000 });
+    assert(await page.locator('[data-testid="cgroup-sandbox-toggle"]').isChecked(), 'expected resources.cgroup_sandbox checked');
+    await assertNoOverflow(page, 'control_models_storage_engines_1440');
+    await page.click('[data-control-tab="gateway"]');
+    await profileSelect.waitFor({ state: 'visible', timeout: 15000 });
 
     const routerCardText = await page.locator('#body-ctrl-gw-router').innerText();
     for (const org of ['Qwen', 'unsloth', 'bartowski']) {

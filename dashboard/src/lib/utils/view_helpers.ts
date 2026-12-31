@@ -1,6 +1,119 @@
 // dashboard/src/lib/utils/view_helpers.ts
 import type { ExecutionLock } from '../types/control';
-import type { LiveSlotEntry, NodeHardware, ProfilePricing, UpcomingEntry } from '../types/gateway';
+import type {
+	CpuCapsSummary,
+	LiveSlotEntry,
+	NodeHardware,
+	NodeStorageVolume,
+	ProfilePricing,
+	UpcomingEntry
+} from '../types/gateway';
+
+export type ExecutionTierId = 'gpu' | 'hybrid' | 'cpu' | 'nvme';
+
+export function normalizeExecutionTier(raw?: string | null): ExecutionTierId {
+	const clean = (raw ?? 'gpu').trim().toLowerCase();
+	if (clean === 'nvme' || clean === 'nvme-offload' || clean === 'nvme_offload') return 'nvme';
+	if (clean === 'hybrid' || clean === 'gpu-ram-hybrid' || clean === 'gpu_ram_hybrid') {
+		return 'hybrid';
+	}
+	if (clean === 'cpu') return 'cpu';
+	return 'gpu';
+}
+
+export function formatTierBadge(raw?: string | null): {
+	tier: ExecutionTierId;
+	label: 'GPU' | 'HYBRID' | 'CPU' | 'NVMe';
+	classes: string;
+} {
+	const tier = normalizeExecutionTier(raw);
+	switch (tier) {
+		case 'hybrid':
+			return {
+				tier,
+				label: 'HYBRID',
+				classes: 'dev-hybrid border-info/45 bg-info/15 text-info'
+			};
+		case 'cpu':
+			return {
+				tier,
+				label: 'CPU',
+				classes: 'dev-cpu border-warning/45 bg-warning/15 text-warning'
+			};
+		case 'nvme':
+			return {
+				tier,
+				label: 'NVMe',
+				classes: 'dev-nvme border-secondary/45 bg-secondary/15 text-secondary'
+			};
+		default:
+			return {
+				tier: 'gpu',
+				label: 'GPU',
+				classes: 'dev-gpu border-success/45 bg-success/15 text-success'
+			};
+	}
+}
+
+export function summarizeCpuSimd(caps?: CpuCapsSummary | null): string[] {
+	if (!caps || typeof caps !== 'object') return [];
+	const out: string[] = [];
+	if (caps.amx_int8 || caps.amx_tile) out.push('AMX');
+	if (caps.avx512_vnni) out.push('AVX-512 VNNI');
+	else if (caps.avx512_bf16) out.push('AVX-512 BF16');
+	else if (caps.avx512f) out.push('AVX-512');
+	else if (caps.avx2) out.push('AVX2');
+	if (caps.neon) {
+		if (caps.i8mm) out.push('NEON+I8MM');
+		else if (caps.dotprod) out.push('NEON+DOT');
+		else out.push('NEON');
+	}
+	if (typeof caps.numa_nodes === 'number' && caps.numa_nodes > 1) {
+		out.push(`${caps.numa_nodes} NUMA`);
+	}
+	if (typeof caps.est_ram_bw_gb_s === 'number' && caps.est_ram_bw_gb_s > 0) {
+		out.push(`~${Math.round(caps.est_ram_bw_gb_s)} GB/s RAM`);
+	}
+	return out;
+}
+
+export function summarizeStorageVolumes(
+	vols?: readonly NodeStorageVolume[] | null
+): Array<{ key: string; label: string; isSlow: boolean }> {
+	if (!Array.isArray(vols) || vols.length === 0) return [];
+	const seen = new Set<string>();
+	const out: Array<{ key: string; label: string; isSlow: boolean }> = [];
+	for (const v of vols) {
+		if (!v || typeof v !== 'object') continue;
+		const dev = (v.device || v.path || 'disk').trim();
+		if (!dev || seen.has(dev)) continue;
+		seen.add(dev);
+		const tierRaw = (v.tier || 'unknown').toLowerCase();
+		const tierLabel =
+			tierRaw === 'nvme'
+				? 'NVMe'
+				: tierRaw === 'sata_ssd'
+					? 'SATA SSD'
+					: tierRaw === 'rotational_hdd'
+						? 'HDD'
+						: tierRaw === 'network_fs'
+							? 'NetFS'
+							: 'Disk';
+		const bw =
+			typeof v.est_read_mb_s === 'number' && v.est_read_mb_s > 0
+				? ` ${Math.round(v.est_read_mb_s)} MB/s`
+				: '';
+		const isSlow = Boolean(
+			v.rotational || tierRaw === 'rotational_hdd' || tierRaw === 'network_fs'
+		);
+		out.push({
+			key: dev,
+			label: `${tierLabel} ${dev}${bw}`,
+			isSlow
+		});
+	}
+	return out;
+}
 
 function compareNodes(a: string, b: string): number {
 	if (a === b) return 0;

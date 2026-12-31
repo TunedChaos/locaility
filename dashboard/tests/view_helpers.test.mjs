@@ -24,7 +24,11 @@ import {
 	resolveUtilityRateDefaults,
 	parseBatchTaskId,
 	batchHoldCounts,
-	batchQueuedRequestIds
+	batchQueuedRequestIds,
+	normalizeExecutionTier,
+	formatTierBadge,
+	summarizeCpuSimd,
+	summarizeStorageVolumes
 } from '../src/lib/utils/view_helpers.ts';
 
 test('trimTextLines preserves trailing newline and drops oldest lines beyond maxLines', () => {
@@ -417,4 +421,53 @@ test('parseBatchTaskId, batchHoldCounts, and batchQueuedRequestIds group multi-n
 	];
 	assert.deepEqual(batchQueuedRequestIds(queued, 'batch-77'), ['req-1', 'req-3']);
 	assert.deepEqual(batchQueuedRequestIds(queued, null), []);
+});
+
+test('normalizeExecutionTier, formatTierBadge, summarizeCpuSimd, and summarizeStorageVolumes format 4-tier metadata', () => {
+	assert.equal(normalizeExecutionTier(undefined), 'gpu');
+	assert.equal(normalizeExecutionTier('gpu-ram-hybrid'), 'hybrid');
+	assert.equal(normalizeExecutionTier('CPU'), 'cpu');
+	assert.equal(normalizeExecutionTier('nvme-offload'), 'nvme');
+
+	assert.equal(formatTierBadge('hybrid').label, 'HYBRID');
+	assert.equal(formatTierBadge('nvme').label, 'NVMe');
+	assert.equal(formatTierBadge('cpu').label, 'CPU');
+	assert.equal(formatTierBadge('gpu').label, 'GPU');
+
+	assert.deepEqual(
+		summarizeCpuSimd({
+			avx2: true,
+			avx512f: true,
+			avx512_vnni: true,
+			amx_int8: true,
+			numa_nodes: 2,
+			est_ram_bw_gb_s: 84.6
+		}),
+		['AMX', 'AVX-512 VNNI', '2 NUMA', '~85 GB/s RAM']
+	);
+
+	assert.deepEqual(
+		summarizeStorageVolumes([
+			{
+				path: '/mnt/nvme',
+				device: 'nvme0n1',
+				tier: 'nvme',
+				rotational: false,
+				free_bytes: 1e11,
+				est_read_mb_s: 3480.2
+			},
+			{
+				path: '/mnt/archive',
+				device: 'sda',
+				tier: 'rotational_hdd',
+				rotational: true,
+				free_bytes: 5e11,
+				est_read_mb_s: 145
+			}
+		]),
+		[
+			{ key: 'nvme0n1', label: 'NVMe nvme0n1 3480 MB/s', isSlow: false },
+			{ key: 'sda', label: 'HDD sda 145 MB/s', isSlow: true }
+		]
+	);
 });

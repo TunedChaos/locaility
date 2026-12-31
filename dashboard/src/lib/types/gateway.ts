@@ -24,7 +24,9 @@ export interface HealthPayload {
 export interface SlotEntry {
 	name: string;
 	node?: string;
-	device?: 'gpu' | 'cpu' | string;
+	device?: 'gpu' | 'hybrid' | 'cpu' | 'nvme' | string;
+	execution_mode?: string | null;
+	runtime?: string | null;
 	model: string | null;
 	model_detail?: string | null;
 	state: 'ready' | 'loading' | 'empty' | string;
@@ -106,6 +108,30 @@ export interface QueuePayload {
 	model_details?: Record<string, string>;
 }
 
+export interface CpuCapsSummary {
+	avx2?: boolean;
+	avx512f?: boolean;
+	avx512_vnni?: boolean;
+	avx512_bf16?: boolean;
+	amx_tile?: boolean;
+	amx_int8?: boolean;
+	neon?: boolean;
+	dotprod?: boolean;
+	i8mm?: boolean;
+	physical_cores?: number;
+	numa_nodes?: number;
+	est_ram_bw_gb_s?: number;
+}
+
+export interface NodeStorageVolume {
+	path: string;
+	device: string;
+	tier: 'nvme' | 'sata_ssd' | 'rotational_hdd' | 'network_fs' | 'unknown' | string;
+	rotational: boolean;
+	free_bytes: number;
+	est_read_mb_s: number;
+}
+
 export interface NodeHardware {
 	gpu_count?: number;
 	vram_total_gib?: number;
@@ -139,6 +165,13 @@ export interface HostNodeSummary {
 	version?: string | null;
 	url?: string;
 	slots: string[];
+	gpu_slots?: number;
+	hybrid_slots?: number;
+	cpu_slots?: number;
+	nvme_slots?: number;
+	active_drive_leases?: Record<string, string>;
+	cpu_caps?: CpuCapsSummary | null;
+	storage?: NodeStorageVolume[];
 	memory_gib: number;
 	max_concurrency: number;
 	in_flight: number;
@@ -163,6 +196,12 @@ export interface WorkerNodeEntry {
 	consecutive_failures: number;
 	last_error?: string | null;
 	slots: string[];
+	gpu_slots?: number;
+	hybrid_slots?: number;
+	cpu_slots?: number;
+	nvme_slots?: number;
+	cpu_caps?: CpuCapsSummary | null;
+	storage?: NodeStorageVolume[];
 	source?: string;
 	tags?: string[];
 	weight?: number;

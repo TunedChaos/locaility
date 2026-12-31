@@ -47,6 +47,8 @@ reported as dry-run suggestions only and are never downloaded automatically.";
 pub struct CalibrateOpts {
     pub role: String,
     pub models: Vec<String>,
+    pub nodes: Vec<String>,
+    pub modes: Vec<crate::config::ExecutionMode>,
     pub max_challengers: usize,
     pub max_cases: Option<usize>,
     pub suite: Option<PathBuf>,
@@ -61,6 +63,8 @@ impl Default for CalibrateOpts {
         Self {
             role: "code".to_string(),
             models: Vec::new(),
+            nodes: Vec::new(),
+            modes: Vec::new(),
             max_challengers: 3,
             max_cases: None,
             suite: None,
@@ -129,6 +133,19 @@ pub fn parse_calibrate_args(argv: &[String]) -> Result<CalibrateOpts, String> {
                     .map(str::to_string)
                     .collect();
             }
+            "--nodes" => {
+                let raw = take_opt_val(argv, &mut i, inline, k)?;
+                opts.nodes = raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "--modes" => {
+                let raw = take_opt_val(argv, &mut i, inline, k)?;
+                opts.modes = crate::bench::calibrate_fleet::parse_modes_csv(&raw)?;
+            }
             "--max-challengers" => {
                 let s = take_opt_val(argv, &mut i, inline, k)?;
                 let n: usize = s
@@ -173,6 +190,16 @@ pub fn parse_calibrate_args(argv: &[String]) -> Result<CalibrateOpts, String> {
 }
 
 fn model_fits_any_slot(cfg: &Config, spec: &ModelSpec, fallback_budget_gib: f64) -> bool {
+    if spec.bypasses_mem_cap(&cfg.runtime)
+        || matches!(
+            spec.effective_execution_mode(),
+            crate::config::ExecutionMode::Hybrid
+                | crate::config::ExecutionMode::Cpu
+                | crate::config::ExecutionMode::Nvme
+        )
+    {
+        return true;
+    }
     let sz = spec.size_gib.unwrap_or(0.0);
     let need = if spec.memory_gib > 0.0 {
         spec.memory_gib
@@ -405,9 +432,18 @@ async fn run_calibrate(
     let suggestions = collect_uninstalled_suggestions(opts, state_dir).await;
     let tier = role_to_tier(&opts.role);
     let hw_fp = local_hardware_fingerprint(cfg, &[]);
+    let fleet_matrix = (!opts.nodes.is_empty() || !opts.modes.is_empty()).then(|| {
+        crate::bench::calibrate_fleet::build_calibration_matrix(
+            cfg,
+            state_dir,
+            &opts.nodes,
+            &selected,
+            &opts.modes,
+        )
+    });
 
     if opts.dry_run {
-        let payload = json!({
+        let mut payload = json!({
             "dry_run": true,
             "role": opts.role,
             "task_tier": tier.as_str(),
@@ -417,6 +453,9 @@ async fn run_calibrate(
             "free_disk_gib": (ms.disk_free_gib * 10.0).round() / 10.0,
             "uninstalled_suggestions": suggestions,
         });
+        if let Some(ref cells) = fleet_matrix {
+            payload["fleet_matrix"] = json!(cells);
+        }
         if opts.json_out {
             println!(
                 "{}",
@@ -430,6 +469,13 @@ async fn run_calibrate(
                 selected.len(),
                 selected.join(", ")
             );
+            if let Some(ref cells) = fleet_matrix {
+                let fitting = cells.iter().filter(|c| c.fits).count();
+                println!(
+                    "fleet matrix: {fitting}/{} fitting (node x model x mode) cells",
+                    cells.len()
+                );
+            }
         }
         return 0;
     }
