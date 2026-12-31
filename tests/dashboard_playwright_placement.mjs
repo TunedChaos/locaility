@@ -71,19 +71,109 @@ function placementFixtures() {
     ['**/admin/nodes', { host, nodes: [worker] }],
     ['**/admin/slots', {
       slots: [
-        { name: 'gpu0', node: 'local', device: 'gpu', model: 'big-coder', state: 'ready', in_flight: 1, idle_for_s: 0 },
-        { name: 'cpu0', node: 'local', device: 'cpu', model: 'small-fast', state: 'ready', in_flight: 1, idle_for_s: 0 },
-        { name: 'w-cpu0', node: 'worker-cpu', device: 'cpu', model: 'small-fast', state: 'ready', in_flight: 1, idle_for_s: 0 },
+        { name: 'gpu0', node: 'local', device: 'gpu', execution_mode: 'gpu', runtime: 'llamacpp', model: 'big-coder', state: 'ready', in_flight: 1, idle_for_s: 0 },
+        { name: 'cpu0', node: 'local', device: 'cpu', execution_mode: 'cpu', runtime: 'ik_llamacpp', model: 'small-fast', state: 'ready', in_flight: 1, idle_for_s: 0 },
+        { name: 'w-cpu0', node: 'worker-cpu', device: 'cpu', execution_mode: 'cpu', runtime: 'llamacpp', model: 'small-fast', state: 'ready', in_flight: 1, idle_for_s: 0 },
       ],
     }],
-    ['**/admin/queue', { models: {}, holds: [], task_queue: [], reserve_waiting: [] }],
+    ['**/admin/queue', {
+      models: {
+        'big-coder': {
+          waiting: 0,
+          in_flight: 1,
+          oldest_wait_ms: 0,
+          nodes: ['local'],
+          eligible_nodes: ['local'],
+          execution_modes: ['gpu'],
+          eligible_modes: ['gpu'],
+          runtime: 'llamacpp',
+        },
+        'nvme-405b': {
+          waiting: 1,
+          in_flight: 0,
+          oldest_wait_ms: 1200,
+          nodes: [],
+          eligible_nodes: ['local'],
+          execution_modes: [],
+          eligible_modes: ['nvme'],
+          runtime: 'airllm',
+        },
+      },
+      load_balancing: {
+        mode: 'adaptive',
+        default_urgency: 'normal',
+        cost_profile: 'balanced',
+        affinity_hits: 4,
+        affinity_misses: 1,
+        affinity_spills: 0,
+        pool_overflows: 0,
+        scale_out_skips: 0,
+      },
+      pools: {
+        'pool:code': {
+          strategy: 'quality_first',
+          overflow_wait_ms: 5000,
+          advertise_in_models: true,
+          members: [
+            { model: 'big-coder', healthy: true, ready: true, est_wait_ms: 0, execution_mode: 'gpu', runtime: 'llamacpp' },
+            { model: 'moe-70b', healthy: true, ready: false, est_wait_ms: 450, execution_mode: 'hybrid', runtime: 'ktransformers' },
+          ],
+        },
+      },
+      holds: [
+        {
+          task: 'hold-1',
+          slot: 'gpu0',
+          node: 'local',
+          model: 'moe-70b',
+          execution_mode: 'hybrid',
+          runtime: 'ktransformers',
+          rounds: 2,
+          steps_done: 1,
+          steps_declared: 3,
+          age_s: 12,
+        },
+      ],
+      task_queue: [
+        { task: 'queued-task-1', model: 'nvme-405b', execution_mode: 'nvme', runtime: 'airllm', wait_s: 9 },
+      ],
+      reserve_waiting: [
+        { model: 'moe-70b', execution_mode: 'hybrid', runtime: 'ktransformers', waited_s: 4, reason: 'VRAM reserve' },
+      ],
+    }],
     ['**/admin/live**', {
       enabled: true,
       max_lines: 500,
       slots: [
-        { slot: 'gpu0', model: 'big-coder', node: 'local', device: 'gpu', phase: 'generating', elapsed_ms: 800, tok_per_s: 70, prompt_preview: 'Implement parser', prompt: 'Implement parser', output: 'fn parse() {}', done: false },
-        { slot: 'cpu0', model: 'small-fast', node: 'local', device: 'cpu', phase: 'generating', elapsed_ms: 500, tok_per_s: 28, prompt_preview: 'Triage log', prompt: 'Triage log', output: 'OK', done: false },
-        { slot: 'w-cpu0', model: 'small-fast', node: 'worker-cpu', device: 'cpu', phase: 'generating', elapsed_ms: 600, tok_per_s: 24, prompt_preview: 'Worker review', prompt: 'Worker review', output: 'Looks good', done: false },
+        { slot: 'gpu0', model: 'big-coder', node: 'local', device: 'gpu', execution_mode: 'gpu', runtime: 'llamacpp', urgency: 'normal', phase: 'generating', elapsed_ms: 800, tok_per_s: 70, prompt_preview: 'Implement parser', prompt: 'Implement parser', output: 'fn parse() {}', done: false },
+        { slot: 'cpu0', model: 'small-fast', node: 'local', device: 'cpu', execution_mode: 'cpu', runtime: 'ik_llamacpp', urgency: 'interactive', phase: 'generating', elapsed_ms: 500, tok_per_s: 28, prompt_preview: 'Triage log', prompt: 'Triage log', output: 'OK', done: false },
+        { slot: 'w-cpu0', model: 'small-fast', node: 'worker-cpu', device: 'cpu', execution_mode: 'cpu', runtime: 'llamacpp', urgency: 'background', phase: 'generating', elapsed_ms: 600, tok_per_s: 24, prompt_preview: 'Worker review', prompt: 'Worker review', output: 'Looks good', done: false },
+      ],
+      upcoming: [
+        {
+          request_id: 'req-up-1',
+          position: 1,
+          model: 'moe-70b',
+          execution_mode: 'hybrid',
+          runtime: 'ktransformers',
+          urgency: 'background',
+          wait_ms: 1400,
+          agent: 'codex',
+          task: 'batch1:sub1',
+          prompt_preview: 'Analyze trace',
+          prompt: 'Analyze trace',
+        },
+      ],
+      interrupted: [
+        {
+          request_id: 'req-int-1',
+          model: 'nvme-405b',
+          execution_mode: 'nvme',
+          runtime: 'airllm',
+          urgency: 'background',
+          prompt_preview: 'Deep batch',
+          prompt: 'Deep batch',
+        },
       ],
     }],
   ];
@@ -139,11 +229,38 @@ export async function placementDeviceCards(browser, _sink, baseUrl, helpers) {
     assert(liveGpu === 1, 'expected 1 GPU pill in Live, got ' + liveGpu);
     assert(liveCpu === 2, 'expected 2 CPU pills in Live, got ' + liveCpu);
 
+    const liveText = await page.locator('#live-grid').innerText();
+    for (const expectedLive of ['ik_llamacpp', 'interactive', 'background']) {
+      assert(liveText.includes(expectedLive), 'Live stream header missing ' + expectedLive + ': ' + liveText);
+    }
+
+    const upcomingText = await page.locator('#live-upcoming').innerText();
+    for (const expectedUp of ['HYBRID', 'ktransformers', 'urgency: background', 'NVMe', 'airllm']) {
+      assert(upcomingText.includes(expectedUp), 'Upcoming/Interrupted panel missing ' + expectedUp + ': ' + upcomingText);
+    }
+
+    const queueText = await page.locator('#queue').innerText();
+    for (const expectedQ of ['LB: adaptive', 'urgency: normal', 'profile: balanced', 'HYBRID', 'ktransformers', 'NVMe', 'airllm']) {
+      assert(queueText.includes(expectedQ), 'Queue/LB/Holds card missing ' + expectedQ + ': ' + queueText);
+    }
+
     for (const [label, width, height] of [['desktop', 1440, 900], ['tablet', 900, 800], ['narrow', 390, 844]]) {
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(150);
       await assertNoOverflow(page, 'placement_live_' + label);
     }
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(base, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-section-id="overview-live"] .mode-badges', { timeout: 20000 });
+    const overviewLiveText = await page.locator('[data-section-id="overview-live"]').innerText();
+    for (const expectedOv of ['GPU', 'CPU', 'ik_llamacpp', 'interactive']) {
+      assert(overviewLiveText.includes(expectedOv), 'Overview Active Live Streams missing ' + expectedOv + ': ' + overviewLiveText);
+    }
+    await assertNoOverflow(page, 'placement_overview_1440');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    await assertNoOverflow(page, 'placement_overview_390');
 
     assert(localSink.pageerrors.length === 0, 'placement pageerrors: ' + localSink.pageerrors.join(' | '));
     assert(localSink.http5xx.length === 0, 'placement http5xx: ' + localSink.http5xx.join(' | '));
