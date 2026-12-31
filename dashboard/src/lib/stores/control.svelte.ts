@@ -9,21 +9,23 @@ import type {
 import {
 	buildConfigDelta,
 	computeDirtySummary,
+	controlApiPathsForTarget,
+	dirtyCountsByTarget,
 	effectiveConfigValue,
+	getOrInitDeviceDraftBucket,
 	latestRecentOutcomeId,
+	locksForTargetConfigPath,
 	reconcileApplyOutcome,
 	resolveConflictStageTarget,
 	resolvePathTier,
+	setDeviceDraftBucket,
 	updateDraftPatch,
 	updateDraftPref,
 	updateDraftSetup,
-	type ControlDrawerTab
+	type ControlDrawerTab,
+	type DeviceDraftBucket
 } from '../utils/control_helpers';
-import {
-	locksForConfigPath,
-	resolveEffectiveLocks,
-	stagedCancelPath
-} from '../utils/format';
+import { resolveEffectiveLocks, stagedCancelPath } from '../utils/format';
 import { gatewayStore } from './gateway.svelte';
 
 export interface ControlMessage {
@@ -31,41 +33,96 @@ export interface ControlMessage {
 	text: string;
 }
 
+export interface TargetLoadError {
+	status: number;
+	code?: string;
+	message: string;
+}
+
 class ControlStore {
-	serverState = $state<ControlStatePayload | null>(null);
+	targetNode = $state<string>('local');
+	statesByTarget = $state<Record<string, ControlStatePayload | undefined>>({});
+	errorsByTarget = $state<Record<string, TargetLoadError | null>>({});
+	draftsByTarget = $state<Record<string, DeviceDraftBucket>>({});
+
 	loading = $state(false);
-	draftPatch = $state<Record<string, unknown>>({});
-	draftSetup = $state<Record<string, string>>({});
-	draftPrefs = $state<Record<string, string>>({});
-	diffPreview = $state<ConfigUpdateResponse | null>(null);
-	blockingLocks = $state<ExecutionLock[]>([]);
-	conflictLocks = $state<ExecutionLock[]>([]);
-	conflictRestoreName = $state<string | null>(null);
 	drawerOpen = $state(false);
 	drawerTab = $state<ControlDrawerTab>('diff');
 	submitting = $state(false);
 	lastMessage = $state<ControlMessage | null>(null);
 
-	private loadSeq = 0;
+	private loadSeqByTarget: Record<string, number> = {};
 	private pendingReloadOutcomeId: string | null = null;
 
 	constructor() {
 		gatewayStore.onNewRecentOutcome((outcomeId) => {
-			if (this.serverState === null) return;
+			if (!this.statesByTarget[this.targetNode]) return;
 			if (this.loading) {
 				this.pendingReloadOutcomeId = outcomeId;
 			} else {
-				void this.loadState();
+				void this.loadState(this.targetNode);
 			}
 		});
 	}
 
-	private readonly effectiveLocks = $derived(
-		resolveEffectiveLocks(
-			gatewayStore.controlLoaded,
-			gatewayStore.control.locks,
-			this.serverState?.locks
-		)
+	readonly isRemoteTarget = $derived(this.targetNode !== 'local');
+	readonly serverState = $derived(this.statesByTarget[this.targetNode] ?? null);
+	readonly targetError = $derived(this.errorsByTarget[this.targetNode] ?? null);
+
+	private readonly currentBucket = $derived(
+		getOrInitDeviceDraftBucket(this.draftsByTarget, this.targetNode)
+	);
+
+	readonly draftPatch = $derived(this.currentBucket.draftPatch);
+	readonly draftSetup = $derived(this.currentBucket.draftSetup);
+	readonly draftPrefs = $derived(this.currentBucket.draftPrefs);
+	readonly diffPreview = $derived(this.currentBucket.diffPreview);
+	readonly blockingLocks = $derived(this.currentBucket.blockingLocks);
+	readonly conflictLocks = $derived(this.currentBucket.conflictLocks);
+	readonly conflictRestoreName = $derived(this.currentBucket.conflictRestoreName);
+
+	readonly activeLocks = $derived.by((): ExecutionLock[] => {
+		if (!this.isRemoteTarget) {
+			return [
+				...resolveEffectiveLocks(
+					gatewayStore.controlLoaded,
+					gatewayStore.control.locks,
+					this.serverState?.locks
+				)
+			];
+		}
+		const workerLocks = this.serverState?.locks ?? [];
+		const coordNodeLocks = gatewayStore.control.locks.filter(
+			(l) => l.scope === 'node' && l.target === this.targetNode
+		);
+		const seen = new Set<string>(workerLocks.map((l) => `${l.scope}:${l.target ?? ''}`));
+		const merged = [...workerLocks];
+		for (const cl of coordNodeLocks) {
+			const key = `${cl.scope}:${cl.target ?? ''}`;
+			if (!seen.has(key)) {
+				seen.add(key);
+				merged.push(cl);
+			}
+		}
+		return merged;
+	});
+
+	readonly activeStaged = $derived(
+		this.isRemoteTarget
+			? (this.serverState?.staged ?? [])
+			: gatewayStore.control.staged
+	);
+
+	readonly activeRecent = $derived(
+		this.isRemoteTarget
+			? (this.serverState?.recent ?? [])
+			: gatewayStore.control.recent
+	);
+
+	readonly activeRestartRequired = $derived(
+		this.isRemoteTarget
+			? Boolean(this.serverState?.restart_required)
+			: gatewayStore.control.restart_required
 	);
 
 	private readonly dirtySummary = $derived(
@@ -74,7 +131,8 @@ class ControlStore {
 			this.draftPatch,
 			this.draftSetup,
 			this.draftPrefs,
-			this.effectiveLocks
+			this.activeLocks,
+			this.targetNode
 		)
 	);
 
@@ -83,12 +141,45 @@ class ControlStore {
 	readonly tierCounts = $derived(this.dirtySummary.tierCounts);
 	readonly activeBlockingLocks = $derived(this.dirtySummary.activeBlockingLocks);
 
+	readonly dirtyCountsByDevice = $derived(
+		dirtyCountsByTarget(this.statesByTarget, this.draftsByTarget)
+	);
+
+	readonly otherDevicesDirtyCount = $derived.by(() => {
+		let sum = 0;
+		for (const [dev, count] of Object.entries(this.dirtyCountsByDevice)) {
+			if (dev !== this.targetNode) sum += count;
+		}
+		return sum;
+	});
+
+	dirtyCountForTarget(node: string): number {
+		return this.dirtyCountsByDevice[node] ?? 0;
+	}
+
+	private updateBucket(
+		target: string,
+		mutator: (prev: DeviceDraftBucket) => DeviceDraftBucket
+	): void {
+		const prev = getOrInitDeviceDraftBucket(this.draftsByTarget, target);
+		this.draftsByTarget = setDeviceDraftBucket(this.draftsByTarget, target, mutator(prev));
+	}
+
+	async selectTargetNode(nextNode: string): Promise<void> {
+		const norm = nextNode.trim() || 'local';
+		if (this.targetNode !== norm) {
+			this.targetNode = norm;
+			this.lastMessage = null;
+		}
+		await this.loadState(norm);
+	}
+
 	tierForPath(path: string): MutabilityTier {
 		return resolvePathTier(this.serverState, path);
 	}
 
 	locksForPath(path: string): ExecutionLock[] {
-		return locksForConfigPath(path, this.effectiveLocks);
+		return locksForTargetConfigPath(this.targetNode, path, this.activeLocks);
 	}
 
 	getEffective<T>(path: string, fallback: T): T {
@@ -108,29 +199,48 @@ class ControlStore {
 		this.drawerOpen = false;
 	}
 
-	clearConflict(): void {
-		this.conflictLocks = [];
-		this.conflictRestoreName = null;
+	clearConflict(target = this.targetNode): void {
+		this.updateBucket(target, (b) => ({
+			...b,
+			conflictLocks: [],
+			conflictRestoreName: null
+		}));
 	}
 
-	async loadState(): Promise<ApiResult<ControlStatePayload>> {
-		const seq = ++this.loadSeq;
-		this.loading = true;
-		const res = await apiGet<ControlStatePayload>('/admin/control/state');
-		if (seq === this.loadSeq) {
-			this.loading = false;
-			if (res.ok) {
-				this.serverState = res.data;
-				gatewayStore.syncControlSlice(res.data, true);
-			} else {
-				this.lastMessage = { kind: 'error', text: res.message };
+	async loadState(forNode = this.targetNode): Promise<ApiResult<ControlStatePayload>> {
+		const target = forNode.trim() || 'local';
+		const seq = (this.loadSeqByTarget[target] ?? 0) + 1;
+		this.loadSeqByTarget[target] = seq;
+		if (target === this.targetNode) {
+			this.loading = true;
+		}
+		const paths = controlApiPathsForTarget(target);
+		const res = await apiGet<ControlStatePayload>(paths.state);
+		if (seq === this.loadSeqByTarget[target]) {
+			if (target === this.targetNode) {
+				this.loading = false;
 			}
-			if (this.pendingReloadOutcomeId !== null) {
+			if (res.ok) {
+				this.statesByTarget = { ...this.statesByTarget, [target]: res.data };
+				this.errorsByTarget = { ...this.errorsByTarget, [target]: null };
+				if (target === 'local') {
+					gatewayStore.syncControlSlice(res.data, true);
+				}
+			} else {
+				this.errorsByTarget = {
+					...this.errorsByTarget,
+					[target]: { status: res.status, code: res.code, message: res.message }
+				};
+				if (target === this.targetNode && res.status !== 404) {
+					this.lastMessage = { kind: 'error', text: res.message };
+				}
+			}
+			if (target === this.targetNode && this.pendingReloadOutcomeId !== null) {
 				const targetId = this.pendingReloadOutcomeId;
 				this.pendingReloadOutcomeId = null;
 				const loadedId = res.ok ? latestRecentOutcomeId(res.data.recent) : null;
 				if (!res.ok || loadedId !== targetId) {
-					return this.loadState();
+					return this.loadState(target);
 				}
 			}
 		}
@@ -138,47 +248,76 @@ class ControlStore {
 	}
 
 	setPatch(path: string, val: unknown, fallback?: unknown): void {
-		this.draftPatch = updateDraftPatch(this.serverState, this.draftPatch, path, val, fallback);
-		this.diffPreview = null;
-		this.clearConflict();
+		const target = this.targetNode;
+		const st = this.statesByTarget[target] ?? null;
+		this.updateBucket(target, (b) => ({
+			...b,
+			draftPatch: updateDraftPatch(st, b.draftPatch, path, val, fallback),
+			diffPreview: null,
+			conflictLocks: [],
+			conflictRestoreName: null
+		}));
 	}
 
 	setSetup(id: string, val: string): void {
-		this.draftSetup = updateDraftSetup(this.serverState, this.draftSetup, id, val);
-		this.diffPreview = null;
-		this.clearConflict();
+		const target = this.targetNode;
+		const st = this.statesByTarget[target] ?? null;
+		this.updateBucket(target, (b) => ({
+			...b,
+			draftSetup: updateDraftSetup(st, b.draftSetup, id, val),
+			diffPreview: null,
+			conflictLocks: [],
+			conflictRestoreName: null
+		}));
 	}
 
 	setPref(id: string, val: string): void {
-		this.draftPrefs = updateDraftPref(this.serverState, this.draftPrefs, id, val);
-		this.diffPreview = null;
-		this.clearConflict();
+		const target = this.targetNode;
+		const st = this.statesByTarget[target] ?? null;
+		this.updateBucket(target, (b) => ({
+			...b,
+			draftPrefs: updateDraftPref(st, b.draftPrefs, id, val),
+			diffPreview: null,
+			conflictLocks: [],
+			conflictRestoreName: null
+		}));
 	}
 
-	discardAll(): void {
-		this.draftPatch = {};
-		this.draftSetup = {};
-		this.draftPrefs = {};
-		this.diffPreview = null;
-		this.blockingLocks = [];
-		this.clearConflict();
-		this.lastMessage = null;
+	discardAll(target = this.targetNode): void {
+		this.updateBucket(target, () => ({
+			draftPatch: {},
+			draftSetup: {},
+			draftPrefs: {},
+			diffPreview: null,
+			blockingLocks: [],
+			conflictLocks: [],
+			conflictRestoreName: null
+		}));
+		if (target === this.targetNode) {
+			this.lastMessage = null;
+		}
 	}
 
-	private buildDelta(extra: Record<string, unknown>): Record<string, unknown> {
-		return buildConfigDelta(this.draftPatch, this.draftSetup, this.draftPrefs, extra);
+	private buildDeltaFor(target: string, extra: Record<string, unknown>): Record<string, unknown> {
+		const bucket = getOrInitDeviceDraftBucket(this.draftsByTarget, target);
+		return buildConfigDelta(bucket.draftPatch, bucket.draftSetup, bucket.draftPrefs, extra);
 	}
 
 	async previewDryRun(openDrawerOnResult = true): Promise<ApiResult<ConfigUpdateResponse>> {
+		const target = this.targetNode;
+		const paths = controlApiPathsForTarget(target);
 		this.submitting = true;
 		const res = await apiPost<ConfigUpdateResponse>(
-			'/admin/control/config',
-			this.buildDelta({ dry_run: true })
+			paths.config,
+			this.buildDeltaFor(target, { dry_run: true })
 		);
 		this.submitting = false;
 		if (res.ok) {
-			this.diffPreview = res.data;
-			this.blockingLocks = res.data.blocking_locks ?? [];
+			this.updateBucket(target, (b) => ({
+				...b,
+				diffPreview: res.data,
+				blockingLocks: res.data.blocking_locks ?? []
+			}));
 			if (openDrawerOnResult) {
 				this.openDrawer('diff');
 			}
@@ -189,10 +328,12 @@ class ControlStore {
 	}
 
 	async applyImmediate(): Promise<ApiResult<ConfigUpdateResponse>> {
+		const target = this.targetNode;
+		const paths = controlApiPathsForTarget(target);
 		this.submitting = true;
 		const res = await apiPost<ConfigUpdateResponse>(
-			'/admin/control/config',
-			this.buildDelta({ dry_run: false, mode: 'immediate' })
+			paths.config,
+			this.buildDeltaFor(target, { dry_run: false, mode: 'immediate' })
 		);
 		this.submitting = false;
 		const outcome = reconcileApplyOutcome(
@@ -207,16 +348,19 @@ class ControlStore {
 					}
 		);
 		if (outcome.kind === 'applied' || outcome.kind === 'staged') {
-			this.discardAll();
+			this.discardAll(target);
 			this.lastMessage = {
 				kind: outcome.kind === 'staged' ? 'info' : 'success',
 				text: outcome.message
 			};
-			await Promise.all([this.loadState(), gatewayStore.refreshCore()]);
+			await Promise.all([this.loadState(target), gatewayStore.refreshCore()]);
 		} else if (outcome.kind === 'conflict') {
-			this.blockingLocks = outcome.conflictLocks;
-			this.conflictLocks = outcome.conflictLocks;
-			this.conflictRestoreName = null;
+			this.updateBucket(target, (b) => ({
+				...b,
+				blockingLocks: outcome.conflictLocks,
+				conflictLocks: outcome.conflictLocks,
+				conflictRestoreName: null
+			}));
 			this.lastMessage = { kind: 'warning', text: outcome.message };
 		} else {
 			this.lastMessage = { kind: 'error', text: outcome.message };
@@ -236,14 +380,17 @@ class ControlStore {
 	}
 
 	async stageWhenIdle(): Promise<ApiResult<ConfigUpdateResponse>> {
-		if (this.dirtyCount === 0 && this.conflictRestoreName) {
-			return this.restoreBackup(this.conflictRestoreName, 'stage_when_idle');
+		const target = this.targetNode;
+		const bucket = getOrInitDeviceDraftBucket(this.draftsByTarget, target);
+		if (this.dirtyCount === 0 && bucket.conflictRestoreName) {
+			return this.restoreBackup(bucket.conflictRestoreName, 'stage_when_idle');
 		}
-		this.conflictRestoreName = null;
+		this.updateBucket(target, (b) => ({ ...b, conflictRestoreName: null }));
+		const paths = controlApiPathsForTarget(target);
 		this.submitting = true;
 		const res = await apiPost<ConfigUpdateResponse>(
-			'/admin/control/config',
-			this.buildDelta({ dry_run: false, mode: 'stage_when_idle' })
+			paths.config,
+			this.buildDeltaFor(target, { dry_run: false, mode: 'stage_when_idle' })
 		);
 		this.submitting = false;
 		const outcome = reconcileApplyOutcome(
@@ -259,14 +406,14 @@ class ControlStore {
 		);
 		if (outcome.kind === 'staged' || outcome.kind === 'applied') {
 			const wasStaged = outcome.kind === 'staged';
-			this.discardAll();
+			this.discardAll(target);
 			this.lastMessage = {
 				kind: 'info',
 				text: wasStaged
 					? outcome.message
 					: `Applied ${outcome.changeCount} change(s) immediately (no active locks).`
 			};
-			await Promise.all([this.loadState(), gatewayStore.refreshCore()]);
+			await Promise.all([this.loadState(target), gatewayStore.refreshCore()]);
 		} else {
 			this.lastMessage = { kind: 'error', text: outcome.message };
 		}
@@ -286,7 +433,7 @@ class ControlStore {
 				kind: 'success',
 				text: 'Saved default values for all unanswered preferences.'
 			};
-			await Promise.all([this.loadState(), gatewayStore.refreshCore()]);
+			await Promise.all([this.loadState('local'), gatewayStore.refreshCore()]);
 		} else {
 			this.lastMessage = { kind: 'error', text: res.message };
 		}
@@ -306,7 +453,7 @@ class ControlStore {
 				kind: 'success',
 				text: 'Acknowledged all progressive setup options.'
 			};
-			await this.loadState();
+			await this.loadState('local');
 		} else {
 			this.lastMessage = { kind: 'error', text: res.message };
 		}
@@ -314,12 +461,16 @@ class ControlStore {
 	}
 
 	async cancelStaged(id: string): Promise<ApiResult<{ cancelled: boolean; id: string }>> {
+		const target = this.targetNode;
 		this.submitting = true;
 		const res = await apiPost<{ cancelled: boolean; id: string }>(stagedCancelPath(id), {});
 		this.submitting = false;
 		if (res.ok) {
 			this.lastMessage = { kind: 'info', text: `Cancelled staged item ${id}.` };
-			await this.loadState();
+			await Promise.all([
+				this.loadState(target),
+				target !== 'local' ? this.loadState('local') : Promise.resolve()
+			]);
 		} else {
 			this.lastMessage = { kind: 'error', text: res.message };
 		}
@@ -330,9 +481,11 @@ class ControlStore {
 		name: string,
 		mode: 'immediate' | 'stage_when_idle' | 'dry_run' = 'immediate'
 	): Promise<ApiResult<ConfigUpdateResponse>> {
+		const target = this.targetNode;
+		const paths = controlApiPathsForTarget(target);
 		this.submitting = true;
 		const isDry = mode === 'dry_run';
-		const res = await apiPost<ConfigUpdateResponse>('/admin/control/backups/restore', {
+		const res = await apiPost<ConfigUpdateResponse>(paths.restore, {
 			name,
 			dry_run: isDry,
 			mode: isDry ? 'immediate' : mode
@@ -340,27 +493,71 @@ class ControlStore {
 		this.submitting = false;
 		if (res.ok) {
 			if (isDry) {
-				this.diffPreview = res.data;
-				this.blockingLocks = res.data.blocking_locks ?? [];
+				this.updateBucket(target, (b) => ({
+					...b,
+					diffPreview: res.data,
+					blockingLocks: res.data.blocking_locks ?? []
+				}));
 				this.openDrawer('diff');
 			} else {
-				this.diffPreview = null;
-				this.blockingLocks = [];
-				this.clearConflict();
+				this.updateBucket(target, (b) => ({
+					...b,
+					diffPreview: null,
+					blockingLocks: [],
+					conflictLocks: [],
+					conflictRestoreName: null
+				}));
 				this.lastMessage = {
 					kind: res.data.staged ? 'info' : 'success',
 					text: res.data.staged
-						? `Staged restore of ${name} for idle window.`
-						: `Restored backup ${name}.`
+						? `Staged restore of ${name} on ${target} for idle window.`
+						: `Restored backup ${name} on ${target}.`
 				};
-				await Promise.all([this.loadState(), gatewayStore.refreshCore()]);
+				await Promise.all([this.loadState(target), gatewayStore.refreshCore()]);
 			}
 		} else {
-			this.blockingLocks = res.blockingLocks ?? [];
-			if (res.status === 409 || res.code === 'execution_in_progress') {
-				this.conflictLocks = res.blockingLocks ?? [];
-				this.conflictRestoreName = name;
-			}
+			const blocks = res.blockingLocks ?? [];
+			this.updateBucket(target, (b) => ({
+				...b,
+				blockingLocks: blocks,
+				conflictLocks:
+					res.status === 409 || res.code === 'execution_in_progress'
+						? blocks
+						: b.conflictLocks,
+				conflictRestoreName:
+					res.status === 409 || res.code === 'execution_in_progress'
+						? name
+						: b.conflictRestoreName
+			}));
+			this.lastMessage = {
+				kind: res.status === 409 ? 'warning' : 'error',
+				text: res.message
+			};
+		}
+		return res;
+	}
+
+	async restartRemoteService(
+		mode: 'immediate' | 'stage_when_idle' = 'immediate'
+	): Promise<ApiResult<Record<string, unknown>> | null> {
+		const target = this.targetNode;
+		const paths = controlApiPathsForTarget(target);
+		if (!paths.serviceRestart) return null;
+		this.submitting = true;
+		const res = await apiPost<Record<string, unknown>>(paths.serviceRestart, {
+			dry_run: false,
+			mode
+		});
+		this.submitting = false;
+		if (res.ok) {
+			this.lastMessage = {
+				kind: res.data.staged ? 'info' : 'success',
+				text: res.data.staged
+					? `Staged SSH service restart for ${target} when idle.`
+					: `Restarted locaility-node service on ${target} via SSH.`
+			};
+			await Promise.all([this.loadState(target), gatewayStore.refreshCore()]);
+		} else {
 			this.lastMessage = {
 				kind: res.status === 409 ? 'warning' : 'error',
 				text: res.message

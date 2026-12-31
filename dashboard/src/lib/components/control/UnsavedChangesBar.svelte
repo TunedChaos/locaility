@@ -13,14 +13,19 @@
 	let measuredHeight = $state(0);
 
 	const dirtyCount = $derived(controlStore.dirtyCount);
+	const otherDirtyCount = $derived(controlStore.otherDevicesDirtyCount);
 	const tiers = $derived(controlStore.tierCounts);
-	const stagedCount = $derived(gatewayStore.control.staged.length);
+	const stagedCount = $derived(controlStore.activeStaged.length);
 	const conflictLocks = $derived(controlStore.conflictLocks);
 	const liveBlockingLocks = $derived(controlStore.activeBlockingLocks);
-	const restartRequired = $derived(gatewayStore.control.restart_required);
+	const restartRequired = $derived(controlStore.activeRestartRequired);
 
 	const visible = $derived(
-		dirtyCount > 0 || stagedCount > 0 || conflictLocks.length > 0 || restartRequired
+		dirtyCount > 0 ||
+			otherDirtyCount > 0 ||
+			stagedCount > 0 ||
+			conflictLocks.length > 0 ||
+			restartRequired
 	);
 
 	$effect(() => {
@@ -93,6 +98,21 @@
 
 			<div class="flex flex-wrap items-center justify-between gap-2.5 text-xs">
 				<div class="flex flex-wrap items-center gap-1.5">
+					{#if gatewayStore.hasRemoteNodes || controlStore.isRemoteTarget}
+						<span
+							data-testid="unsaved-target-badge"
+							class="badge badge-sm font-mono {controlStore.isRemoteTarget
+								? 'border-secondary/45 bg-secondary/15 font-semibold text-secondary'
+								: 'border-info/40 bg-info/15 text-info'}"
+						>
+							Target: {controlStore.targetNode}
+						</span>
+					{/if}
+					{#if otherDirtyCount > 0}
+						<span class="badge badge-warning badge-sm font-mono tabular-nums">
+							+{otherDirtyCount} unsaved on other device(s)
+						</span>
+					{/if}
 					{#if dirtyCount > 0}
 						<span class="font-semibold text-base-content">
 							{dirtyCount} unsaved {dirtyCount === 1 ? 'edit' : 'edits'}:
@@ -129,9 +149,11 @@
 					{#if restartRequired}
 						<span
 							class="badge badge-sm border-error/45 bg-error/15 font-mono font-semibold text-error"
-							title="A previously applied change requires restarting the gateway service to take full effect"
+							title="A previously applied change requires restarting the target service to take full effect"
 						>
-							Gateway restart required
+							{controlStore.isRemoteTarget
+								? `${controlStore.targetNode} restart required`
+								: 'Gateway restart required'}
 						</span>
 					{/if}
 				</div>

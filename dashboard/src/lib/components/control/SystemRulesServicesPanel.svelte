@@ -12,8 +12,12 @@
 	} from '$lib/components/control/ServicesDoctorSection.svelte';
 	import WebhooksControlCard from '$lib/components/control/WebhooksControlCard.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
-	import { isHostForbiddenError } from '$lib/utils/control_helpers';
+	import {
+		controlApiPathsForTarget,
+		isHostForbiddenError
+	} from '$lib/utils/control_helpers';
 
 	interface SystemSnapshot {
 		rules?: {
@@ -46,7 +50,11 @@
 	let selectedHarness = $state('');
 	let actionResult = $state<{ title: string; isError: boolean; payload: unknown } | null>(null);
 
-	const globalLocks = $derived(gatewayStore.control.locks.filter((l) => l.scope === 'global'));
+	const globalLocks = $derived(
+		controlStore.isRemoteTarget
+			? controlStore.activeLocks
+			: gatewayStore.control.locks.filter((l) => l.scope === 'global')
+	);
 	const platformRows = $derived.by(() => {
 		const stale = new Set(snapshot?.rules?.drift?.stale ?? []);
 		return (snapshot?.rules?.platforms ?? []).map((p) => ({
@@ -55,14 +63,16 @@
 		}));
 	});
 
-	async function loadSystem(): Promise<void> {
+	async function loadSystem(forNode = controlStore.targetNode): Promise<void> {
+		const sysPath = controlApiPathsForTarget(forNode).system;
 		loading = true;
-		const res = await apiGet<SystemSnapshot>('/admin/control/system');
+		const res = await apiGet<SystemSnapshot>(sysPath);
 		loading = false;
+		if (forNode !== controlStore.targetNode) return;
 		if (res.ok) {
 			hostForbidden = false;
 			snapshot = res.data;
-			if (!selectedHarness) {
+			if (!selectedHarness && !controlStore.isRemoteTarget) {
 				selectedHarness =
 					res.data.harnesses?.active ??
 					res.data.harnesses?.detected?.find((h) => h.installed)?.id ??
@@ -96,13 +106,29 @@
 		}
 	}
 
+	let lastLoadedNode = '';
+	$effect(() => {
+		const target = controlStore.targetNode;
+		if (target !== lastLoadedNode) {
+			lastLoadedNode = target;
+			snapshot = null;
+			actionResult = null;
+			void loadSystem(target);
+		}
+	});
+
 	onMount(() => {
-		void loadSystem();
+		if (!lastLoadedNode) {
+			lastLoadedNode = controlStore.targetNode;
+			void loadSystem(lastLoadedNode);
+		}
 	});
 </script>
 
 <div class="flex min-w-0 flex-col gap-4 text-xs">
-	<WebhooksControlCard />
+	{#if !controlStore.isRemoteTarget}
+		<WebhooksControlCard />
+	{/if}
 
 	{#if hostForbidden}
 		<div role="alert" class="rounded-xl border border-warning/50 bg-warning/15 p-4 text-xs text-warning">
@@ -133,12 +159,16 @@
 			doctorChecks={snapshot?.doctor?.checks ?? []}
 			{globalLocks}
 			{loading}
-			{busy}
+			busy={busy || controlStore.submitting}
+			remoteWorkerName={controlStore.isRemoteTarget ? controlStore.targetNode : null}
+			hasSshTarget={Boolean(controlStore.serverState?.node_meta?.has_ssh_target)}
 			onRunAction={(title, body) => void runSystemAction(title, body)}
-			onRerunDoctor={() => void loadSystem()}
+			onRerunDoctor={() => void loadSystem(controlStore.targetNode)}
+			onRestartRemoteWorker={(mode) => void controlStore.restartRemoteService(mode)}
 		/>
 
-		<HooksMcpControlCard
+		{#if !controlStore.isRemoteTarget}
+			<HooksMcpControlCard
 			hooks={snapshot?.hooks ?? []}
 			mcpClients={snapshot?.mcp_clients ?? []}
 			audit={snapshot?.hooks_mcp_audit ?? null}
@@ -211,5 +241,6 @@
 				</div>
 			</div>
 		</CollapsibleCard>
+		{/if}
 	{/if}
 </div>
