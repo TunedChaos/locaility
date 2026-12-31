@@ -1,0 +1,117 @@
+// dashboard/tests/navigation.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+	PRIMARY_ROUTES,
+	CONTROL_TABS,
+	PAGE_SECTIONS,
+	CONTROL_TAB_SECTIONS,
+	resolveControlTabFromUrl,
+	countDirtyByControlTab,
+	expandChainForSection,
+	searchJumpTargets,
+	applyManyCollapsed,
+	areAllIdsCollapsed
+} from '../src/lib/utils/nav_catalog.ts';
+
+test('PRIMARY_ROUTES and CONTROL_TABS expose all 6 primary routes and 6 control domains with shortLabels', () => {
+	assert.equal(PRIMARY_ROUTES.length, 6);
+	assert.deepEqual(
+		PRIMARY_ROUTES.map((r) => r.key),
+		['overview', 'live', 'nodes', 'models', 'energy', 'control']
+	);
+	for (const r of PRIMARY_ROUTES) {
+		assert.ok(r.shortLabel.length > 0 && r.shortLabel.length <= r.label.length);
+	}
+
+	assert.equal(CONTROL_TABS.length, 6);
+	assert.deepEqual(
+		CONTROL_TABS.map((t) => t.id),
+		['preferences', 'gateway', 'nodes', 'models', 'energy', 'system']
+	);
+	for (const t of CONTROL_TABS) {
+		assert.ok(t.shortLabel.length > 0 && t.shortLabel.length <= t.label.length);
+	}
+});
+
+test('resolveControlTabFromUrl parses valid ?tab=, infers tab from #ctrl-* hash, and rejects malformed inputs safely', () => {
+	assert.deepEqual(resolveControlTabFromUrl('?tab=gateway'), {
+		tab: 'gateway',
+		sectionId: null
+	});
+	assert.deepEqual(resolveControlTabFromUrl('?tab=bogus', '#ctrl-energy-ups-policy'), {
+		tab: 'energy',
+		sectionId: 'ctrl-energy-ups-policy'
+	});
+	assert.deepEqual(resolveControlTabFromUrl('', 'ctrl-sys-hooks-mcp'), {
+		tab: 'system',
+		sectionId: 'ctrl-sys-hooks-mcp'
+	});
+	assert.deepEqual(resolveControlTabFromUrl('?tab=unknown', '#evil"selector<script>'), {
+		tab: 'preferences',
+		sectionId: null
+	});
+});
+
+test('countDirtyByControlTab tallies draft config paths, setup options, and preferences into owning Control tabs', () => {
+	const counts = countDirtyByControlTab(
+		[
+			'router.ewma_alpha',
+			'gateway.idle_timeout_s',
+			'nodes.worker1.url',
+			'models_cleanup.prune_unused',
+			'energy.cost_per_kwh',
+			'webhooks'
+		],
+		{ router_cost_profile: 'quality' },
+		{ cloud_fallback: 'never' }
+	);
+	assert.deepEqual(counts, {
+		preferences: 2,
+		gateway: 2,
+		nodes: 1,
+		models: 1,
+		energy: 1,
+		system: 1
+	});
+});
+
+test('expandChainForSection includes ancestor container IDs for nested cards and validates known IDs', () => {
+	assert.deepEqual(expandChainForSection('savings'), ['history', 'savings']);
+	assert.deepEqual(expandChainForSection('routing-sources'), ['history', 'routing-sources']);
+	assert.deepEqual(expandChainForSection('ctrl-gw-router'), ['ctrl-gw-router']);
+	assert.deepEqual(expandChainForSection('nonexistent-id'), []);
+});
+
+test('searchJumpTargets finds pages, Control tabs, cards, and deep setting keywords', () => {
+	const all = searchJumpTargets('');
+	assert.ok(all.length >= 12, 'empty query should return top-level pages and control tabs');
+
+	const ewmaHits = searchJumpTargets('ewma');
+	assert.ok(ewmaHits.length > 0);
+	assert.equal(ewmaHits[0].sectionId, 'ctrl-gw-router');
+	assert.equal(ewmaHits[0].controlTab, 'gateway');
+
+	const upsHits = searchJumpTargets('ups');
+	assert.ok(upsHits.some((h) => h.route === '/energy'));
+	assert.ok(upsHits.some((h) => h.sectionId === 'ctrl-energy-ups-policy'));
+
+	const mcpHits = searchJumpTargets('windsurf');
+	assert.ok(mcpHits.some((h) => h.sectionId === 'ctrl-sys-rules-hooks' || h.sectionId === 'ctrl-sys-hooks-mcp'));
+});
+
+test('applyManyCollapsed and areAllIdsCollapsed batch-toggle section collapse maps cleanly', () => {
+	const ids = PAGE_SECTIONS.models.map((s) => s.id);
+	assert.equal(areAllIdsCollapsed({}, ids), false);
+
+	const collapsedMap = applyManyCollapsed({ unrelated: false }, ids, true);
+	assert.equal(areAllIdsCollapsed(collapsedMap, ids), true);
+	assert.equal(collapsedMap.unrelated, false);
+
+	const expandedMap = applyManyCollapsed(collapsedMap, ids, false);
+	assert.equal(areAllIdsCollapsed(expandedMap, ids), false);
+
+	for (const tab of Object.keys(CONTROL_TAB_SECTIONS)) {
+		assert.ok(CONTROL_TAB_SECTIONS[tab].length >= 2, `control tab ${tab} should list its cards`);
+	}
+});

@@ -1,4 +1,6 @@
 // dashboard/src/lib/stores/collapse.svelte.ts
+import { applyManyCollapsed, areAllIdsCollapsed } from '$lib/utils/nav_catalog';
+
 export const COLLAPSE_STORAGE_KEY = 'locaility.dashboard.collapsed';
 
 function readInitialMap(): Record<string, boolean> {
@@ -41,6 +43,16 @@ class CollapseStore {
 			[id]: collapsed
 		};
 		this.persist();
+	}
+
+	setManyCollapsed(ids: readonly string[], collapsed: boolean): void {
+		if (ids.length === 0) return;
+		this.collapsedMap = applyManyCollapsed(this.collapsedMap, ids, collapsed);
+		this.persist();
+	}
+
+	areAllCollapsed(ids: readonly string[], defaultOpen = true): boolean {
+		return areAllIdsCollapsed(this.collapsedMap, ids, defaultOpen);
 	}
 
 	resetAll(): void {
