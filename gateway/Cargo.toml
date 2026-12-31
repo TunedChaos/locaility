@@ -26,6 +26,9 @@ serde_json = "1"
 toml = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 opt-level = "s"
 lto = true

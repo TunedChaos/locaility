@@ -130,6 +130,7 @@ mod scheduler;
 mod schema;
 mod scorecard;
 mod secrets;
+mod secrets_store;
 mod selector;
 mod service;
 mod setup;

@@ -33,6 +33,7 @@ const LOCAILITY_CMDS: &[&str] = &[
     "release-notes",
     "review-packet",
     "rules",
+    "secret",
     "service",
     "setup",
     "update",
@@ -194,6 +195,9 @@ _locaility_complete() {{
         harness)
             COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate" -- "$cur") )
             ;;
+        secret)
+            COMPREPLY=( $(compgen -W "list set delete backends --stdin --json" -- "$cur") )
+            ;;
         monitor)
             COMPREPLY=( $(compgen -W "around events status" -- "$cur") )
             ;;
@@ -315,6 +319,10 @@ _locaility_dispatch() {{
                     cmds=(list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate)
                     _describe 'harness action' cmds
                     ;;
+                secret)
+                    cmds=(list set delete backends --stdin --json)
+                    _describe 'secret action' cmds
+                    ;;
                 monitor)
                     cmds=(around events status)
                     _describe 'monitor action' cmds
@@ -409,6 +417,9 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate'\n",
     );
     out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from secret' -a 'list set delete backends'\n",
+    );
+    out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from monitor' -a 'around events status'\n",
     );
     out.push_str(
@@ -478,6 +489,8 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
         @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--require-attestation', '--no-pr')
     }} elseif ($tokens[1].Value -eq 'harness') {{
         @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'mcp', 'migrate', '--json', '--dry-run')
+    }} elseif ($tokens[1].Value -eq 'secret') {{
+        @('list', 'set', 'delete', 'backends', '--stdin', '--json')
     }} else {{
         @('--help', '--json', '--dry-run')
     }}

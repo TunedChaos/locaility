@@ -329,7 +329,11 @@ fn curl_json_feed(
         cmd.arg("--proto").arg("=https").arg("--tlsv1.2");
     }
     if let Some(tok) = bearer_token.filter(|s| !s.trim().is_empty()) {
-        cmd.arg("-H").arg(format!("x-api-key: {}", tok.trim()));
+        if url.contains("huggingface.co") {
+            cmd.arg("-H").arg(format!("Authorization: Bearer {}", tok.trim()));
+        } else {
+            cmd.arg("-H").arg(format!("x-api-key: {}", tok.trim()));
+        }
     }
     cmd.arg(url);
     let out = cmd
@@ -378,7 +382,7 @@ where
         merge_llm_value_rankings_json(&mut m_bundle, &val, ts);
         model_feed_ok = true;
     }
-    if let Ok(aa_key) = std::env::var("ARTIFICIAL_ANALYSIS_API_KEY") {
+    if let Some(aa_key) = crate::secrets_store::resolve_env_or_secret(sd, "ARTIFICIAL_ANALYSIS_API_KEY") {
         if !aa_key.trim().is_empty() {
             if let Ok(val) = read_feed(DEFAULT_AA_API_URL, std_cap * 2, Some(&aa_key), trust) {
                 merge_artificial_analysis_json(&mut m_bundle, &val, ts);
@@ -433,9 +437,10 @@ where
             }
         }
     }
+    let hf_token = crate::secrets_store::resolve_env_or_secret(sd, "HF_TOKEN");
     for repo in hf_repos {
         let hf_url = format!("https://huggingface.co/api/models/{repo}");
-        if let Ok(val) = read_feed(&hf_url, std_cap, None, trust) {
+        if let Ok(val) = read_feed(&hf_url, std_cap, hf_token.as_deref(), trust) {
             merge_hf_sizing_json(&mut m_bundle, &val, ts);
             model_feed_ok = true;
         }
