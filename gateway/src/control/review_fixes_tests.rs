@@ -112,7 +112,13 @@ fn review_fix_1_offline_weekly_sync_preserves_cached_graveyard_and_does_not_stam
 async fn review_fix_2_stage2_install_uses_augmented_user_path_for_user_space_binaries() {
     let fx = start_fixture(
         "revfix-2-stage2-path",
-        Some(json!({"gateway": {"host": "127.0.0.1", "port": 29892}})),
+        Some(json!({
+            "gateway": {
+                "host": "127.0.0.1",
+                "port": 29892,
+                "admin_token_env": "LOCAILITY_TEST_REVFIX2_UNSET_TOKEN"
+            }
+        })),
         None,
     )
     .await;
@@ -490,7 +496,11 @@ async fn review_fix_7_router_decide_honors_pinned_harness_in_config() {
     let fx = start_fixture(
         "revfix-7-pinned-decide",
         Some(json!({
-            "gateway": {"host": "127.0.0.1", "port": 29894},
+            "gateway": {
+                "host": "127.0.0.1",
+                "port": 29894,
+                "admin_token_env": "LOCAILITY_TEST_REVFIX7_UNSET_TOKEN"
+            },
             "harness": {"id": "cecli"}
         })),
         None,

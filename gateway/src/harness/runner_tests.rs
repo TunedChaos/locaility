@@ -507,6 +507,7 @@ fn runner_executes_cross_harness_failover_on_nonzero_exit_and_records_harness_sc
         &RunHarnessOpts {
             harness: Some("auto:build".to_string()),
             model: None,
+            rng_seed: Some(42),
             prompt: "implement multi-file feature".to_string(),
             ..RunHarnessOpts::default()
         },

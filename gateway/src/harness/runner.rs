@@ -41,6 +41,7 @@ pub struct RunHarnessOpts {
     pub cwd: Option<PathBuf>,
     pub task_id: Option<String>,
     pub dry_run: bool,
+    pub rng_seed: Option<u64>,
     pub prompt: String,
 }
 
@@ -308,7 +309,9 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
             opts.read_only,
         )
         .unwrap_or(AutoHarnessIntent::General);
-        let rng_seed = opts.dry_run.then_some(0x5eed_cafe);
+        let rng_seed = opts
+            .rng_seed
+            .or_else(|| opts.dry_run.then_some(0x5eed_cafe));
         let ranked = rank_joint_arms(
             &parsed_cfg,
             &slots,

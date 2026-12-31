@@ -279,7 +279,11 @@ async fn admin_system_api_supports_auto_mode_exclude_recommend_compare_audit_and
     let fx = start_fixture(
         "harness-system-api",
         Some(json!({
-            "gateway": {"host": "127.0.0.1", "port": 29879},
+            "gateway": {
+                "host": "127.0.0.1",
+                "port": 29879,
+                "admin_token_env": "LOCAILITY_TEST_SYS_HARNESS_UNSET_TOKEN"
+            },
             "harness": {"id": "auto", "exclude": []}
         })),
         None,
