@@ -286,6 +286,10 @@ fn joint_router_fuses_decayed_remote_priors_with_empirical_scorecards_and_enrich
     assert!(fused_hot.posterior_mean() < 0.20);
 
     // 3. Set up two wired harnesses (`opencode` tool-loop + `cecli` edit-diff) and local GPU + remote worker CPU slots.
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::write(bin_dir.join("mock-open-joint"), b"#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(bin_dir.join("mock-cecli-joint"), b"#!/bin/sh\nexit 0\n").unwrap();
     let opencode_cfg = dir.join("opencode.json");
     let cecli_cfg = dir.join("cecli.yml");
     std::fs::write(
@@ -297,7 +301,8 @@ fn joint_router_fuses_decayed_remote_priors_with_empirical_scorecards_and_enrich
                     "tier": "recommended",
                     "footprint": "test",
                     "fit": "test",
-                    "binaries": ["opencode"],
+                    "binaries": ["mock-open-joint"],
+                    "extra_dirs": [bin_dir.to_str().unwrap()],
                     "config_path": opencode_cfg.to_str().unwrap(),
                     "wire_strategy": "json_opencode",
                     "run_template": "opencode run --agent build --model locaility/{model} {prompt}",
@@ -310,7 +315,8 @@ fn joint_router_fuses_decayed_remote_priors_with_empirical_scorecards_and_enrich
                     "tier": "recommended",
                     "footprint": "test",
                     "fit": "test",
-                    "binaries": ["cecli"],
+                    "binaries": ["mock-cecli-joint"],
+                    "extra_dirs": [bin_dir.to_str().unwrap()],
                     "config_path": cecli_cfg.to_str().unwrap(),
                     "wire_strategy": "yaml_aider",
                     "run_template": "cecli --model openai/{model} --yes --message {prompt}",

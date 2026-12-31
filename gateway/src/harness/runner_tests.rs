@@ -4,8 +4,11 @@
 
 use super::*;
 use crate::harness::{wire, HarnessEntry, WireStrategy};
+#[cfg(unix)]
 use crate::scorecard::harness_store::{get_harness_scorecard, HarnessScorecardKey};
+#[cfg(unix)]
 use crate::scorecard::store::open_readwrite;
+#[cfg(unix)]
 use crate::selector::Tier;
 use serde_json::{json, Value};
 

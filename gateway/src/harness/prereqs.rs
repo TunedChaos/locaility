@@ -125,10 +125,25 @@ pub fn current_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn system_extra_path_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(unix)]
+    for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin"] {
+        dirs.push(PathBuf::from(sys));
+    }
+    dirs
+}
+
 pub fn current_path_dirs() -> Vec<PathBuf> {
-    std::env::var_os("PATH")
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|v| std::env::split_paths(&v).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for sys in system_extra_path_dirs() {
+        if !dirs.contains(&sys) {
+            dirs.push(sys);
+        }
+    }
+    dirs
 }
 
 pub fn user_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -148,10 +163,6 @@ pub fn user_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
         ] {
             dirs.push(home.join(rel));
         }
-    }
-    #[cfg(unix)]
-    for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin"] {
-        dirs.push(PathBuf::from(sys));
     }
     dirs
 }

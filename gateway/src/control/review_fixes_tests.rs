@@ -15,6 +15,7 @@ use crate::harness::intel_sync::{
     apply_feed_refresh_with_reader, load_verified_harness_intel, read_harness_intel_meta,
     write_verified_harness_intel, HarnessIntelBundle, UPSTREAM_HARNESS_ATTR,
 };
+#[cfg(unix)]
 use crate::harness::runner::{run_harness, RunHarnessOpts};
 use crate::harness::{load_harnesses, wire, GraveyardEntry, HarnessEntry};
 use crate::profiles::model_intel::{
@@ -23,9 +24,9 @@ use crate::profiles::model_intel::{
 };
 use crate::profiles::model_intel_sources::{merge_hf_sizing_json, merge_llm_value_rankings_json};
 use crate::scorecard::fingerprint::build_node_fingerprints;
-use crate::scorecard::harness_store::{
-    get_harness_scorecard, record_harness_outcome, HarnessScorecardKey,
-};
+#[cfg(unix)]
+use crate::scorecard::harness_store::get_harness_scorecard;
+use crate::scorecard::harness_store::{record_harness_outcome, HarnessScorecardKey};
 use crate::scorecard::store::open_readwrite;
 use crate::selector::{SlotSnapshot, Tier};
 

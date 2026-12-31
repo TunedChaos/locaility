@@ -4,10 +4,15 @@
 //! feedback into `harness_scorecards`, and RAII `Drop` cleanup.
 
 use super::*;
+#[cfg(unix)]
 use crate::harness::wire;
+#[cfg(unix)]
 use crate::scorecard::harness_store::{get_harness_scorecard, HarnessScorecardKey};
+#[cfg(unix)]
 use crate::scorecard::store::open_readwrite;
+#[cfg(unix)]
 use crate::selector::Tier;
+#[cfg(unix)]
 use serde_json::json;
 use std::process::Command;
 

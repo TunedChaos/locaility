@@ -48,6 +48,12 @@ fn detects_binaries_across_user_space_dirs() {
         Some(home.join("go/bin/go"))
     );
     assert_eq!(detect_prereq_in("docker", &empty_path, Some(&home)), None);
+    assert!(
+        user_search_dirs(Some(&home))
+            .iter()
+            .all(|d| d.starts_with(&home)),
+        "user_search_dirs must remain strictly scoped to home_dir"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }
