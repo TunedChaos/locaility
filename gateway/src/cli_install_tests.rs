@@ -103,10 +103,16 @@ fn reconfigure_rebuilds_local_slots_while_keeping_remote_slots() {
     });
     fs::write(&cfg_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
 
-    let argv: Vec<String> = ["--yes", "--reconfigure", "--no-rules", "--no-link"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let argv: Vec<String> = [
+        "--yes",
+        "--reconfigure",
+        "--no-rules",
+        "--no-link",
+        "--offline",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let code = cmd_install_with_info(&argv, &dir, true, Some(sample_hw(24, "llamacpp-single")));
     assert_eq!(code, 0);
 
@@ -267,5 +273,134 @@ fn worker_role_dry_run_records_nothing_and_skips_rules() {
     assert_eq!(code, 0);
     assert!(!dir.join("config.json").exists());
     assert!(!dir.join(".config/locaility/node.env").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn install_with_resources_light_sizes_slots_to_light_reserve_without_drift() {
+    let dir = temp_state("light-install");
+    let cfg_path = dir.join("config.json");
+    let argv: Vec<String> = [
+        "--yes",
+        "--resources",
+        "light",
+        "--no-rules",
+        "--no-link",
+        "--offline",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let hw = sample_hw(8, "llamacpp-single");
+    let code = cmd_install_with_info(&argv, &dir, false, Some(hw.clone()));
+    assert_eq!(code, 0);
+
+    let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert_eq!(after["resources"]["preset"], "light");
+    let slots = after["slots"].as_array().expect("slots array");
+    assert!((slots[0]["memory_gib"].as_f64().unwrap() - 4.0).abs() < 1e-9);
+
+    let report = check_fleet_hardware_drift(&after, &hw);
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected drift after light install: {:?}",
+        report.warnings
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reconfigure_uses_saved_state_dir_resources_preset() {
+    let dir = temp_state("light-reconfigure");
+    let cfg_path = dir.join("config.json");
+    let initial = json!({
+        "runtime": "llamacpp",
+        "profile": "llamacpp-single",
+        "resources": {"preset": "light"},
+        "slots": [
+            {"name": "slot1", "role": "general", "memory_gib": 6.0, "device": "gpu"}
+        ],
+        "models": {}
+    });
+    fs::write(&cfg_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+
+    let argv: Vec<String> = [
+        "--yes",
+        "--reconfigure",
+        "--no-rules",
+        "--no-link",
+        "--offline",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let hw = sample_hw(8, "llamacpp-single");
+    let code = cmd_install_with_info(&argv, &dir, true, Some(hw.clone()));
+    assert_eq!(code, 0);
+
+    let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    let slots = after["slots"].as_array().expect("slots array");
+    assert!((slots[0]["memory_gib"].as_f64().unwrap() - 4.0).abs() < 1e-9);
+
+    let report = check_fleet_hardware_drift(&after, &hw);
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected drift after light reconfigure: {:?}",
+        report.warnings
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn update_with_resources_flag_realigns_local_slots_and_preserves_remote_slots() {
+    let dir = temp_state("update-resources-flag");
+    let cfg_path = dir.join("config.json");
+    let initial = json!({
+        "runtime": "llamacpp",
+        "profile": "llamacpp-single",
+        "layout": {"id": "1", "name": "1 large model", "context": 32768, "examples": []},
+        "slots": [
+            {"name": "slot1", "role": "general", "memory_gib": 6.0, "max_concurrency": 1},
+            {"name": "worker-slot", "node": "worker-a", "role": "general", "memory_gib": 14.0, "max_concurrency": 1}
+        ],
+        "models": {}
+    });
+    fs::write(&cfg_path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+
+    let argv: Vec<String> = [
+        "--yes",
+        "--resources",
+        "light",
+        "--no-rules",
+        "--no-link",
+        "--offline",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let hw = sample_hw(8, "llamacpp-single");
+    let code = cmd_install_with_info(&argv, &dir, true, Some(hw.clone()));
+    assert_eq!(code, 0);
+
+    let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert_eq!(after["resources"]["preset"], "light");
+    let slots = after["slots"].as_array().expect("slots array");
+    assert_eq!(slots.len(), 2);
+    assert!((slots[0]["memory_gib"].as_f64().unwrap() - 4.0).abs() < 1e-9);
+    assert_eq!(slots[1]["name"], "worker-slot");
+    assert_eq!(slots[1]["node"], "worker-a");
+    assert!((slots[1]["memory_gib"].as_f64().unwrap() - 14.0).abs() < 1e-9);
+
+    let mut local_only = after.clone();
+    local_only["slots"] = json!([slots[0].clone()]);
+    let report = check_fleet_hardware_drift(&local_only, &hw);
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected drift after `update --resources light`: {:?}",
+        report.warnings
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
