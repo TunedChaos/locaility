@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 
 use crate::admin;
 use crate::control::locks::{compute_locks, matching_locks, LockScope};
-use crate::control::staged::{apply_staged_action, backup_and_write_config, StagedAction};
+use crate::control::staged::{
+    apply_staged_action, backup_and_write_config, StagedAction, StagedApplyOutcome,
+};
 use crate::control::{
     config_and_state_dir_for, execution_locked_response, host_forbidden_response,
     is_host_privilege_allowed, parse_apply_mode, parse_json_object, resolve_dry_run,
@@ -58,7 +60,7 @@ fn compute_prune_report(
     let cc = parse_models_cleanup_config(cfg);
     let win = window_days.unwrap_or(cc.window_days);
     let now_s = crate::monitor::now_epoch();
-    let usage = query_model_usage(&state_dir.join("locaility.db"), win, now_s);
+    let usage = query_model_usage(state_dir, win, now_s);
     plan_prune(cfg, &usage, Some(win), min_requests)
 }
 
@@ -402,8 +404,13 @@ async fn handle_remove_or_prune(
     )
     .await
     {
-        Ok(restart_needed) => {
-            if restart_needed {
+        Ok(outcome) => {
+            if matches!(
+                outcome,
+                StagedApplyOutcome::Applied {
+                    restart_needed: true
+                }
+            ) {
                 state.control.mark_restart_required();
             }
             state.events.emit(

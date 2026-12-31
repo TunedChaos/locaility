@@ -110,7 +110,60 @@
 		</div>
 	{/if}
 
-	<NodesDiscoveryCard />
+	{#if !controlStore.isRemoteTarget}
+		<NodesDiscoveryCard />
+	{:else}
+		<CollapsibleCard
+			id="ctrl-worker-connection"
+			title="Worker Node Connection &amp; Transport ({controlStore.targetNode})"
+			countBadge={controlStore.serverState?.node_meta?.enabled === false ? 'drained' : 'active'}
+		>
+			{#snippet headerActions()}
+				<button
+					type="button"
+					class="btn btn-outline btn-xs"
+					onclick={() => {
+						void controlStore.selectTargetNode('local');
+						void goto(`${resolve('/control')}?tab=nodes`, { replace: true, reset: false });
+					}}
+				>
+					Manage Discovery on local
+				</button>
+			{/snippet}
+
+			<div class="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+				<div class="min-w-0 rounded-lg border border-base-300 bg-base-100 p-2.5">
+					<div class="text-[11px] text-base-content/60">Endpoint URL</div>
+					<div class="font-mono font-medium [overflow-wrap:anywhere]">
+						{controlStore.serverState?.node_meta?.url ?? '-'}
+					</div>
+				</div>
+				<div class="min-w-0 rounded-lg border border-base-300 bg-base-100 p-2.5">
+					<div class="text-[11px] text-base-content/60">BatchMode SSH Target</div>
+					<div class="font-mono font-medium [overflow-wrap:anywhere]">
+						{controlStore.serverState?.node_meta?.ssh_target || 'not configured'}
+						{#if controlStore.serverState?.node_meta?.service_scope}
+							<span class="text-base-content/60">
+								({controlStore.serverState?.node_meta?.service_scope})
+							</span>
+						{/if}
+					</div>
+				</div>
+				<div class="min-w-0 rounded-lg border border-base-300 bg-base-100 p-2.5">
+					<div class="text-[11px] text-base-content/60">Dispatch Weight &amp; Priority</div>
+					<div class="font-mono font-medium tabular-nums">
+						weight {controlStore.serverState?.node_meta?.weight ?? 1} / priority {controlStore.serverState?.node_meta?.priority ?? 0}
+					</div>
+				</div>
+				<div class="min-w-0 rounded-lg border border-base-300 bg-base-100 p-2.5">
+					<div class="text-[11px] text-base-content/60">Worker Tags</div>
+					<div class="font-mono font-medium [overflow-wrap:anywhere]">
+						{(controlStore.serverState?.node_meta?.tags ?? []).join(', ') || 'none'}
+					</div>
+				</div>
+			</div>
+		</CollapsibleCard>
+	{/if}
 
 	<CollapsibleCard
 		id="ctrl-nodes-fleet"

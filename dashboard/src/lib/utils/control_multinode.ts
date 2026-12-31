@@ -76,7 +76,11 @@ export function locksForTargetConfigPath(
 	const seen = new Set<string>(base.map((l) => `${l.scope}:${l.target ?? ''}`));
 	const out = [...base];
 	for (const lock of activeLocks) {
-		if (lock.scope === 'node' && lock.target === targetNode) {
+		const matchesRemote =
+			(lock.scope === 'node' && lock.target === targetNode) ||
+			lock.scope === 'local_host' ||
+			lock.scope === 'global';
+		if (matchesRemote) {
 			const key = `${lock.scope}:${lock.target ?? ''}`;
 			if (!seen.has(key)) {
 				seen.add(key);
@@ -85,6 +89,22 @@ export function locksForTargetConfigPath(
 		}
 	}
 	return out;
+}
+
+export function filterControlItemsForTarget<T extends { target_node?: string | null }>(
+	items: readonly T[] | null | undefined,
+	targetNode: string
+): T[] {
+	if (!Array.isArray(items) || items.length === 0) return [];
+	const want = targetNode.trim() || 'local';
+	return items.filter((item) => {
+		const itemTarget = (item.target_node ?? '').trim() || 'local';
+		return itemTarget === want;
+	});
+}
+
+export function isNodesLoadedForTargetResolution(host: unknown): boolean {
+	return host !== null && host !== undefined;
 }
 
 export function dirtyCountForDeviceBucket(
@@ -109,10 +129,14 @@ export function dirtyCountForDeviceBucket(
 
 export function dirtyCountsByTarget(
 	statesByTarget: Record<string, ControlStatePayload | undefined>,
-	buckets: Record<string, DeviceDraftBucket>
+	buckets: Record<string, DeviceDraftBucket>,
+	activeTargets?: readonly string[]
 ): Record<string, number> {
+	const allowed =
+		Array.isArray(activeTargets) && activeTargets.length > 0 ? new Set(activeTargets) : null;
 	const out: Record<string, number> = {};
 	for (const [target, bucket] of Object.entries(buckets)) {
+		if (allowed && !allowed.has(target)) continue;
 		const count = dirtyCountForDeviceBucket(statesByTarget[target] ?? null, bucket);
 		if (count > 0) {
 			out[target] = count;

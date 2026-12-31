@@ -87,6 +87,7 @@ mod monitor;
 mod node;
 mod node_auth;
 mod node_control;
+mod node_control_ops;
 #[cfg(test)]
 mod node_control_tests;
 mod node_discovery;

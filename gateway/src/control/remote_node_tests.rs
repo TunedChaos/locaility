@@ -31,14 +31,14 @@ use crate::usage::UsageDb;
 
 static RN_SEQ: AtomicU64 = AtomicU64::new(1);
 
-struct RemoteClusterFixture {
-    root_dir: PathBuf,
-    coord_dir: PathBuf,
-    worker_dir: PathBuf,
+pub(super) struct RemoteClusterFixture {
+    pub(super) root_dir: PathBuf,
+    pub(super) coord_dir: PathBuf,
+    pub(super) worker_dir: PathBuf,
     token_env: String,
-    coord_state: AppState,
-    worker_state: NodeState,
-    coord_url: String,
+    pub(super) coord_state: AppState,
+    pub(super) worker_state: NodeState,
+    pub(super) coord_url: String,
     coord_task: JoinHandle<()>,
     worker_task: JoinHandle<()>,
     legacy_task: JoinHandle<()>,
@@ -54,7 +54,7 @@ impl Drop for RemoteClusterFixture {
     }
 }
 
-async fn start_cluster(
+pub(super) async fn start_cluster(
     tag: &str,
     peer_override: Option<SocketAddr>,
     worker_host_priv: bool,
@@ -230,13 +230,13 @@ async fn start_cluster(
     }
 }
 
-async fn get_json(base_url: &str, path: &str) -> (u16, Value) {
+pub(super) async fn get_json(base_url: &str, path: &str) -> (u16, Value) {
     http_client::http_json("GET", &format!("{base_url}{path}"), &[], None, 10.0)
         .await
         .expect("GET request")
 }
 
-async fn post_json(base_url: &str, path: &str, body: &Value) -> (u16, Value) {
+pub(super) async fn post_json(base_url: &str, path: &str, body: &Value) -> (u16, Value) {
     http_client::http_json("POST", &format!("{base_url}{path}"), &[], Some(body), 10.0)
         .await
         .expect("POST request")

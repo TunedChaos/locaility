@@ -293,3 +293,158 @@ async fn worker_control_applies_hot_reload_blocks_rce_unless_opted_in_and_restor
     handle2.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn worker_idle_warm_slot_stays_unlocked_while_busy_slot_gates_slots_with_global_lock() {
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = unique_temp_dir("node-ctrl-warm-vs-busy");
+    let busy_flag = Arc::new(AtomicBool::new(false));
+    let busy_for_slots = Arc::clone(&busy_flag);
+
+    let mock_llama = Router::new()
+        .route(
+            "/models",
+            get(|| async {
+                Json(json!({
+                    "data": [{ "id": "alpha", "status": { "value": "loaded" } }]
+                }))
+            }),
+        )
+        .route(
+            "/slots",
+            get(move || {
+                let is_busy = busy_for_slots.load(Ordering::Relaxed);
+                async move {
+                    Json(json!([{
+                        "id": 0,
+                        "is_processing": is_busy,
+                        "state": usize::from(is_busy)
+                    }]))
+                }
+            }),
+        );
+    let llama_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llama_port = llama_listener.local_addr().unwrap().port();
+    let llama_handle = tokio::spawn(async move {
+        let _ = axum::serve(llama_listener, mock_llama).await;
+    });
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "runtime": "llamacpp",
+            "host": "127.0.0.1",
+            "backend_port": llama_port,
+            "threads": 6,
+            "slots": [
+                {"name": "gpu0", "role": "general", "memory_gib": 16.0, "max_concurrency": 1}
+            ],
+            "models": {
+                "alpha": {"memory_gib": 8.0, "source": format!("{home}/models/alpha.gguf")}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("server.json"),
+        serde_json::to_string(&json!({
+            "pid": std::process::id(),
+            "port": llama_port,
+            "started": 1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("slots.json"), "{\"gpu0\":\"alpha\"}\n").unwrap();
+
+    let state = test_state_with_control_opts(
+        Arc::new(EventBus::new()),
+        Some("worker-secret-tok"),
+        Some("worker-3900x"),
+        dir.clone(),
+        false,
+        false,
+        true,
+    );
+    let (base, handle) = spawn_test_worker(state).await;
+
+    // 1. Idle warm model in VRAM (is_processing=false) must NOT report active execution locks.
+    let st_url = format!("{base}/control/state");
+    let hdrs = signed_headers("worker-secret-tok", "GET", &st_url, &[]);
+    let (st_code, st_body) =
+        http_client::http_json_ca("GET", &st_url, &hdrs, Vec::new(), 5.0, None)
+            .await
+            .unwrap();
+    assert_eq!(st_code, 200);
+    assert_eq!(
+        st_body["locks"].as_array().map(Vec::len),
+        Some(0),
+        "idle warm model must not lock worker config: {}",
+        st_body["locks"]
+    );
+
+    // Updating threads while warm model is idle succeeds immediately (200), and scrubs $HOME in diff preview.
+    let cfg_url = format!("{base}/control/config");
+    let dry_body = serde_json::to_vec(&json!({
+        "dry_run": true,
+        "patch": { "models.alpha.context": 16384 }
+    }))
+    .unwrap();
+    let dhdrs = signed_headers("worker-secret-tok", "POST", &cfg_url, &dry_body);
+    let (d_code, d_resp) = http_client::http_json_ca("POST", &cfg_url, &dhdrs, dry_body, 5.0, None)
+        .await
+        .unwrap();
+    assert_eq!(d_code, 200);
+    if home.len() > 2 {
+        assert!(
+            !d_resp.to_string().contains(&home),
+            "worker config diff response leaked $HOME: {d_resp}"
+        );
+    }
+
+    // 2. Flip slot to actively processing -> global + local_host + slot + model locks appear and gate slots!
+    busy_flag.store(true, Ordering::Relaxed);
+    let hdrs2 = signed_headers("worker-secret-tok", "GET", &st_url, &[]);
+    let (_, busy_state) = http_client::http_json_ca("GET", &st_url, &hdrs2, Vec::new(), 5.0, None)
+        .await
+        .unwrap();
+    let scopes: Vec<&str> = busy_state["locks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l.get("scope").and_then(serde_json::Value::as_str))
+        .collect();
+    assert!(
+        scopes.contains(&"global") && scopes.contains(&"local_host"),
+        "busy worker must emit global and local_host locks, got {scopes:?}"
+    );
+
+    let slots_patch = serde_json::to_vec(&json!({
+        "dry_run": false,
+        "patch": {
+            "slots": [
+                {"name": "gpu0", "role": "general", "memory_gib": 20.0, "max_concurrency": 2}
+            ]
+        }
+    }))
+    .unwrap();
+    let shdrs = signed_headers("worker-secret-tok", "POST", &cfg_url, &slots_patch);
+    let (s_code, s_resp) =
+        http_client::http_json_ca("POST", &cfg_url, &shdrs, slots_patch, 5.0, None)
+            .await
+            .unwrap();
+    assert_eq!(
+        s_code, 409,
+        "slots (RestartRequired) edit must be blocked with 409 when worker is busy: {s_resp}"
+    );
+
+    handle.abort();
+    llama_handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

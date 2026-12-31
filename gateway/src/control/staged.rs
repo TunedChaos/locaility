@@ -22,6 +22,12 @@ use crate::state::AppState;
 
 pub(crate) const BACKUP_PREFIX: &str = "config.json.locaility-bak-";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedApplyOutcome {
+    Applied { restart_needed: bool },
+    DeferredLocked,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StagedAction {
@@ -50,6 +56,10 @@ pub enum StagedAction {
     RemoteNodeServiceRestart {
         node: String,
     },
+    RemoteNodeModels {
+        node: String,
+        body: serde_json::Value,
+    },
 }
 
 impl StagedAction {
@@ -62,6 +72,7 @@ impl StagedAction {
             Self::RemoteNodeConfig { .. } => "remote_node_config",
             Self::RemoteNodeRestoreBackup { .. } => "remote_node_restore_backup",
             Self::RemoteNodeServiceRestart { .. } => "remote_node_service_restart",
+            Self::RemoteNodeModels { .. } => "remote_node_models",
         }
     }
 
@@ -69,7 +80,8 @@ impl StagedAction {
         match self {
             Self::RemoteNodeConfig { node, .. }
             | Self::RemoteNodeRestoreBackup { node, .. }
-            | Self::RemoteNodeServiceRestart { node } => Some(node.as_str()),
+            | Self::RemoteNodeServiceRestart { node }
+            | Self::RemoteNodeModels { node, .. } => Some(node.as_str()),
             _ => None,
         }
     }
@@ -254,7 +266,7 @@ fn execute_node_mutation_sync(
     }
 }
 
-fn remove_models_from_value(
+pub(crate) fn remove_models_from_value(
     cfg_val: &mut Value,
     targets: &BTreeSet<String>,
 ) -> Result<usize, String> {
@@ -289,32 +301,41 @@ async fn reload_and_check_restart(state: &AppState) -> Result<bool, String> {
     Ok(diff.get("restart_needed").and_then(Value::as_bool) == Some(true))
 }
 
-pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Result<bool, String> {
+pub async fn apply_staged_action(
+    state: &AppState,
+    action: &StagedAction,
+) -> Result<StagedApplyOutcome, String> {
     match action {
         StagedAction::RemoteNodeConfig { node, delta } => {
-            crate::control::remote_node_exec::execute_remote_staged_config(state, node, delta)
-                .await?;
-            return Ok(false);
+            return crate::control::remote_node_exec::execute_remote_staged_config(
+                state, node, delta,
+            )
+            .await;
         }
         StagedAction::RemoteNodeRestoreBackup { node, backup_name } => {
-            crate::control::remote_node_exec::execute_remote_staged_restore(
+            return crate::control::remote_node_exec::execute_remote_staged_restore(
                 state,
                 node,
                 backup_name,
             )
-            .await?;
-            return Ok(false);
+            .await;
         }
         StagedAction::RemoteNodeServiceRestart { node } => {
-            crate::control::remote_node_exec::execute_remote_staged_restart(state, node).await?;
-            return Ok(false);
+            return crate::control::remote_node_exec::execute_remote_staged_restart(state, node)
+                .await;
+        }
+        StagedAction::RemoteNodeModels { node, body } => {
+            return crate::control::remote_node_exec::execute_remote_staged_models(
+                state, node, body,
+            )
+            .await;
         }
         _ => {}
     }
 
     let (cfg_path, state_dir) = resolve_config_and_state_dir(state)?;
 
-    match action {
+    let restart_needed = match action {
         StagedAction::ConfigWrite { delta } => {
             let raw = fs::read_to_string(&cfg_path)
                 .map_err(|e| format!("cannot read {}: {e}", cfg_path.display()))?;
@@ -373,6 +394,8 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
         }
         StagedAction::RemoteNodeConfig { .. }
         | StagedAction::RemoteNodeRestoreBackup { .. }
-        | StagedAction::RemoteNodeServiceRestart { .. } => unreachable!(),
-    }
+        | StagedAction::RemoteNodeServiceRestart { .. }
+        | StagedAction::RemoteNodeModels { .. } => unreachable!(),
+    }?;
+    Ok(StagedApplyOutcome::Applied { restart_needed })
 }

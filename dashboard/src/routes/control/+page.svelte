@@ -20,6 +20,7 @@
 		adaptTabForTargetSwitch,
 		buildControlUrlSearch,
 		isCoordinatorOnlyTab,
+		isNodesLoadedForTargetResolution,
 		resolveTargetNodeFromUrl
 	} from '$lib/utils/control_helpers';
 	import {
@@ -40,11 +41,7 @@
 	let lastHandledTargetKey = '';
 	let initialMountLoaded = false;
 
-	const nodesLoaded = $derived(
-		gatewayStore.health !== null ||
-			gatewayStore.connectionState === 'ws_live' ||
-			gatewayStore.connectionState === 'polling'
-	);
+	const nodesLoaded = $derived(isNodesLoadedForTargetResolution(gatewayStore.host));
 	const knownWorkerNames = $derived(gatewayStore.nodes.map((n) => n.name));
 
 	const unseenOptionsCount = $derived(
@@ -68,6 +65,20 @@
 		if (controlStore.isRemoteTarget) {
 			if (isCoordinatorOnlyTab(activeTab) || controlStore.targetError?.status === 404) {
 				return [];
+			}
+			if (activeTab === 'nodes') {
+				const connEntry: SectionEntry = {
+					id: 'ctrl-worker-connection',
+					label: 'Worker Node Connection & Transport',
+					shortLabel: 'Connection',
+					route: '/control',
+					controlTab: 'nodes',
+					keywords: ['connection', 'url', 'ssh_target', 'weight']
+				};
+				return [
+					connEntry,
+					...CONTROL_TAB_SECTIONS.nodes.filter((s) => s.id === 'ctrl-nodes-fleet')
+				];
 			}
 			if (activeTab === 'models') {
 				const workerSlotsEntry: SectionEntry = {
@@ -121,7 +132,9 @@
 		const targetRes = resolveTargetNodeFromUrl(search, workers, ready);
 
 		if (targetRes.unknownRequested !== null) {
+			const staleNode = targetRes.unknownRequested;
 			untrack(() => {
+				controlStore.discardAll(staleNode);
 				void controlStore.selectTargetNode('local');
 				void goto(`${resolve('/control')}${buildControlUrlSearch(activeTab, 'local')}`, {
 					replace: true,

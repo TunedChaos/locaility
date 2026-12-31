@@ -12,7 +12,9 @@ import {
 	controlApiPathsForTarget,
 	dirtyCountsByTarget,
 	effectiveConfigValue,
+	filterControlItemsForTarget,
 	getOrInitDeviceDraftBucket,
+	isNodesLoadedForTargetResolution,
 	latestRecentOutcomeId,
 	locksForTargetConfigPath,
 	reconcileApplyOutcome,
@@ -107,17 +109,31 @@ class ControlStore {
 		return merged;
 	});
 
-	readonly activeStaged = $derived(
-		this.isRemoteTarget
-			? (this.serverState?.staged ?? [])
-			: gatewayStore.control.staged
-	);
+	readonly activeStaged = $derived.by(() => {
+		if (gatewayStore.controlLoaded) {
+			const wsFiltered = filterControlItemsForTarget(
+				gatewayStore.control.staged,
+				this.targetNode
+			);
+			if (wsFiltered.length > 0 || !this.isRemoteTarget) {
+				return wsFiltered;
+			}
+		}
+		return filterControlItemsForTarget(this.serverState?.staged, this.targetNode);
+	});
 
-	readonly activeRecent = $derived(
-		this.isRemoteTarget
-			? (this.serverState?.recent ?? [])
-			: gatewayStore.control.recent
-	);
+	readonly activeRecent = $derived.by(() => {
+		if (gatewayStore.controlLoaded) {
+			const wsFiltered = filterControlItemsForTarget(
+				gatewayStore.control.recent,
+				this.targetNode
+			);
+			if (wsFiltered.length > 0 || !this.isRemoteTarget) {
+				return wsFiltered;
+			}
+		}
+		return filterControlItemsForTarget(this.serverState?.recent, this.targetNode);
+	});
 
 	readonly activeRestartRequired = $derived(
 		this.isRemoteTarget
@@ -142,7 +158,13 @@ class ControlStore {
 	readonly activeBlockingLocks = $derived(this.dirtySummary.activeBlockingLocks);
 
 	readonly dirtyCountsByDevice = $derived(
-		dirtyCountsByTarget(this.statesByTarget, this.draftsByTarget)
+		dirtyCountsByTarget(
+			this.statesByTarget,
+			this.draftsByTarget,
+			isNodesLoadedForTargetResolution(gatewayStore.host)
+				? ['local', ...gatewayStore.nodes.map((n) => n.name)]
+				: undefined
+		)
 	);
 
 	readonly otherDevicesDirtyCount = $derived.by(() => {
