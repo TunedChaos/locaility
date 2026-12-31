@@ -5,8 +5,8 @@
 use super::*;
 use crate::config::{Config, ModelSpec};
 use crate::profiles::model_intel_sources::{
-    merge_ai_model_directory_compacted, merge_hf_sizing_json, merge_llm_value_rankings_json,
-    merge_openrouter_json,
+    merge_ai_model_directory_compacted, merge_free_ai_models_json, merge_hf_sizing_json,
+    merge_llm_value_rankings_json, merge_openrouter_json,
 };
 use crate::profiles::{resolve_pricing, ModelPricing, ModelProfileSpec};
 use serde_json::{json, Value};
@@ -230,6 +230,16 @@ fn computes_top_model_challenger_notice_for_hardware_fitting_open_weight_upgrade
             ..ModelIntelEntry::default()
         },
     );
+    bundle.models.insert(
+        "poison-14b".to_string(),
+        ModelIntelEntry {
+            canonical_id: "poison-14b".to_string(),
+            hf_repo_id: Some("untrusted-actor/Poison-14B-GGUF".to_string()),
+            quality_coding: Some(99.0),
+            param_count_b: Some(14.0),
+            ..ModelIntelEntry::default()
+        },
+    );
 
     let mut cfg = Config::default();
     cfg.models.insert(
@@ -252,4 +262,87 @@ fn computes_top_model_challenger_notice_for_hardware_fitting_open_weight_upgrade
     );
     assert!(notice.dry_run_cmd.contains("llm-find get"));
     assert!(!notice.dry_run_cmd.contains("--download"));
+}
+
+#[test]
+fn parses_live_upstream_value_rankings_provider_map_directory_and_free_models_fields() {
+    let mut bundle = ModelIntelBundle {
+        schema_version: 1,
+        fetched_at_epoch: 1_780_000_000,
+        ..ModelIntelBundle::default()
+    };
+
+    // Real yyh-001/llm-value-rankings entry uses intelligence_score, speed, and ttft (seconds).
+    merge_llm_value_rankings_json(
+        &mut bundle,
+        &json!({
+            "models": [
+                {
+                    "id": "anthropic/claude-opus-5.6",
+                    "context_length": 1000000,
+                    "pricing": {"prompt": 4.0, "completion": 20.0},
+                    "intelligence_score": 65,
+                    "speed": 93.5,
+                    "ttft": 1.824,
+                    "value_score": 100.0
+                }
+            ]
+        }),
+        1_780_000_000,
+    );
+
+    // Real The-Best-Codes/ai-model-directory root object is keyed by provider ID.
+    merge_ai_model_directory_compacted(
+        &mut bundle,
+        &json!({
+            "openai": {
+                "id": "openai",
+                "models": {
+                    "chat-latest": {
+                        "id": "chat-latest",
+                        "features": {"tool_call": true, "structured_output": true},
+                        "pricing": {"input": 5.0, "output": 30.0},
+                        "limit": {"context": 400000}
+                    }
+                }
+            }
+        }),
+        100,
+        1_780_000_000,
+    );
+
+    // Real ClawLabsAI/free-ai-models entry carries context_window, supports_tools, quality, and hf.paramsB.
+    merge_free_ai_models_json(
+        &mut bundle,
+        &json!({
+            "models": [
+                {
+                    "id": "google/gemma-4-31b-it:free",
+                    "context_window": 262144,
+                    "supports_tools": true,
+                    "quality": 75.7,
+                    "hf": {"paramsB": 31.3}
+                }
+            ]
+        }),
+        1_780_000_000,
+    );
+
+    let opus = lookup_model_intel(&bundle, "anthropic/claude-opus-5.6", None, None).unwrap();
+    assert_eq!(opus.quality_intelligence, Some(65.0));
+    assert_eq!(opus.median_tps, Some(93.5));
+    assert!((opus.ttft_ms.unwrap() - 1824.0).abs() < 1e-3);
+    assert_eq!(opus.prompt_price_per_mtok, Some(4.0));
+
+    let oai = lookup_model_intel(&bundle, "openai/chat-latest", None, None).unwrap();
+    assert_eq!(oai.context_length, Some(400_000));
+    assert_eq!(oai.prompt_price_per_mtok, Some(5.0));
+    assert!(oai.supports_tools());
+
+    let gemma = lookup_model_intel(&bundle, "google/gemma-4-31b-it:free", None, None).unwrap();
+    assert!(gemma.is_free_tier);
+    assert!(gemma.supports_tools());
+    assert_eq!(gemma.context_length, Some(262_144));
+    assert_eq!(gemma.quality_intelligence, Some(75.7));
+    assert_eq!(gemma.param_count_b, Some(31.3));
 }
