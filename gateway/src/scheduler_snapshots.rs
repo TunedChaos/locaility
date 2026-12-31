@@ -36,12 +36,8 @@ impl Scheduler {
     /// The JSON entries for every configured slot, enriched with live EWMA
     /// load-balancing telemetry when warmed (issue #78).
     pub fn snapshot_slots(&self) -> Vec<Value> {
-        let reserves = self
-            .inner
-            .cfg
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .reserves();
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let reserves = cfg.reserves();
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.slots
             .iter()
@@ -53,6 +49,16 @@ impl Scheduler {
                     s,
                 );
                 let mut val = s.entry_with_memory(eff);
+                let (exec_mode, runtime) = crate::mode_display::slot_mode_and_runtime(
+                    &cfg,
+                    &s.name,
+                    &s.device,
+                    s.model.as_deref(),
+                );
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("execution_mode".to_string(), json!(exec_mode));
+                    obj.insert("runtime".to_string(), json!(runtime));
+                }
                 if let Some(model) = s.model.as_deref() {
                     let ready_n = st
                         .slots
@@ -134,16 +140,16 @@ impl Scheduler {
             // it); "eligible_nodes" lists the nodes that could serve it (any
             // slot that fits the model). Both are sorted and unique, with an
             // empty slot node normalized to "local".
-            let nodes: BTreeSet<String> = st
+            let spec = cfg.models.get(model);
+            let serving_slots: Vec<&super::Slot> = st
                 .slots
                 .iter()
                 .filter(|s| {
                     s.model.as_deref() == Some(model.as_str())
                         && matches!(s.state, SlotState::Ready | SlotState::Loading)
                 })
-                .map(node_label)
                 .collect();
-            let eligible_nodes: BTreeSet<String> = st
+            let fitting_slots: Vec<&super::Slot> = st
                 .slots
                 .iter()
                 .filter(|s| {
@@ -155,8 +161,23 @@ impl Scheduler {
                         model,
                     )
                 })
-                .map(node_label)
                 .collect();
+            let nodes: BTreeSet<String> = serving_slots.iter().copied().map(node_label).collect();
+            let eligible_nodes: BTreeSet<String> =
+                fitting_slots.iter().copied().map(node_label).collect();
+            let mode_for_slot = |s: &super::Slot| -> String {
+                match spec {
+                    Some(sp) => crate::device::resolve_arm_mode(sp, &s.device)
+                        .as_str()
+                        .to_string(),
+                    None => s.device.clone(),
+                }
+            };
+            let execution_modes: BTreeSet<String> =
+                serving_slots.iter().copied().map(mode_for_slot).collect();
+            let eligible_modes: BTreeSet<String> =
+                fitting_slots.iter().copied().map(mode_for_slot).collect();
+            let (_, runtime) = crate::mode_display::model_mode_and_runtime(&cfg, model, None);
             models.insert(
                 model.clone(),
                 json!({
@@ -165,18 +186,104 @@ impl Scheduler {
                     "oldest_wait_ms": oldest_wait_ms,
                     "nodes": nodes,
                     "eligible_nodes": eligible_nodes,
+                    "execution_modes": execution_modes,
+                    "eligible_modes": eligible_modes,
+                    "runtime": runtime,
                 }),
             );
         }
-        let pools_summary = crate::pools::runtime_summary(&cfg.pools, |members| {
+        let mut pools_summary = crate::pools::runtime_summary(&cfg.pools, |members| {
             Self::pool_candidates_locked(&cfg, &self.inner.node_caps, &self.inner.lb, &st, members)
         });
+        if let Some(pool_map) = pools_summary.as_object_mut() {
+            for pool_val in pool_map.values_mut() {
+                let Some(members) = pool_val.get_mut("members").and_then(Value::as_array_mut)
+                else {
+                    continue;
+                };
+                for mem_val in members.iter_mut() {
+                    let Some(m_name) = mem_val
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                    else {
+                        continue;
+                    };
+                    let active_or_fit_dev = st
+                        .slots
+                        .iter()
+                        .find(|s| {
+                            s.model.as_deref() == Some(m_name.as_str())
+                                && matches!(s.state, SlotState::Ready | SlotState::Loading)
+                        })
+                        .or_else(|| {
+                            st.slots.iter().find(|s| {
+                                crate::hardware_caps::fits_model_live(
+                                    &cfg,
+                                    &self.inner.node_caps,
+                                    &st,
+                                    s,
+                                    &m_name,
+                                )
+                            })
+                        })
+                        .map(|s| s.device.as_str());
+                    let (exec_mode, rt) = crate::mode_display::model_mode_and_runtime(
+                        &cfg,
+                        &m_name,
+                        active_or_fit_dev,
+                    );
+                    if let Some(obj) = mem_val.as_object_mut() {
+                        obj.insert("execution_mode".to_string(), json!(exec_mode));
+                        obj.insert("runtime".to_string(), json!(rt));
+                    }
+                }
+            }
+        }
         // Reserve waiters are process-wide (the CLI load paths share the
         // gate), so the list comes from the gate, not the scheduler state.
+        let mut reserve_waiting = crate::reserve_gate::waiting();
+        for item in &mut reserve_waiting {
+            let model_opt = item
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let lane_opt = item
+                .get("device")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if let Some(m_name) = model_opt {
+                let (exec_mode, rt) = crate::mode_display::model_mode_and_runtime(
+                    &cfg,
+                    &m_name,
+                    lane_opt.as_deref(),
+                );
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("execution_mode".to_string(), json!(exec_mode));
+                    obj.insert("runtime".to_string(), json!(rt));
+                }
+            }
+        }
+        let mut lb_summary = self.inner.lb.admin_summary();
+        if let Some(lb_obj) = lb_summary.as_object_mut() {
+            lb_obj.insert(
+                "default_urgency".to_string(),
+                json!(cfg.router.default_urgency.as_str()),
+            );
+            lb_obj.insert(
+                "cost_profile".to_string(),
+                json!(cfg.router.cost_profile.as_str()),
+            );
+            lb_obj.insert("router_enabled".to_string(), json!(cfg.router.enabled));
+            lb_obj.insert(
+                "interactive_max_latency_s".to_string(),
+                json!(cfg.router.interactive_max_latency_s),
+            );
+        }
         json!({
             "models": models,
-            "reserve_waiting": crate::reserve_gate::waiting(),
-            "load_balancing": self.inner.lb.admin_summary(),
+            "reserve_waiting": reserve_waiting,
+            "load_balancing": lb_summary,
             "pools": pools_summary,
         })
     }

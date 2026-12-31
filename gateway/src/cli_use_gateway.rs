@@ -412,3 +412,221 @@ pub fn load_view_config(path: &std::path::Path, read_only: bool) -> Result<Confi
         Config::load(path)
     }
 }
+
+/// Render `llm-use status` against the live gateway (slots, queue, LB, pools, and holds).
+pub async fn print_gateway_status(cfg: &Config) {
+    println!("gateway: {}/v1  (point agents here)", gateway_url(cfg));
+    let hdrs = admin_headers(cfg);
+    if let Ok((_, hv)) =
+        http_client::get_json(&format!("{}/health", gateway_url(cfg)), &hdrs, 10.0).await
+    {
+        if let Some(t) = hv.get("idle_timeout_s").and_then(Value::as_u64) {
+            println!(
+                "idle auto-unload: {}",
+                if t == 0 {
+                    "disabled".to_string()
+                } else {
+                    format!("{t}s")
+                }
+            );
+        }
+    }
+    if let Ok((_, slots_v)) =
+        http_client::get_json(&format!("{}/admin/slots", gateway_url(cfg)), &hdrs, 10.0).await
+    {
+        if let Some(arr) = slots_v.get("slots").and_then(Value::as_array) {
+            for s in arr {
+                let mode_tag = crate::mode_display::format_cli_mode_tag(
+                    s.get("execution_mode")
+                        .and_then(Value::as_str)
+                        .or_else(|| s.get("device").and_then(Value::as_str)),
+                    s.get("runtime").and_then(Value::as_str),
+                );
+                let mode_part = if mode_tag.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {mode_tag}")
+                };
+                let idle = s
+                    .get("idle_for_s")
+                    .and_then(Value::as_u64)
+                    .map(|i| format!("  idle={i}s"))
+                    .unwrap_or_default();
+                let tps = s
+                    .get("ewma_tok_s")
+                    .and_then(Value::as_f64)
+                    .map(|v| format!("  tok/s={v:.1}"))
+                    .unwrap_or_default();
+                let wait = s
+                    .get("est_wait_ms")
+                    .and_then(Value::as_u64)
+                    .filter(|&w| w > 0)
+                    .map(|w| format!("  wait={w}ms"))
+                    .unwrap_or_default();
+                println!(
+                    "  {}  role={}{}  budget={}G  cap={}  {}  {}  in_flight={}{}{}{}",
+                    s.get("name").and_then(Value::as_str).unwrap_or("-"),
+                    s.get("role").and_then(Value::as_str).unwrap_or("-"),
+                    mode_part,
+                    s.get("memory_gib")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    s.get("max_concurrency")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    s.get("state").and_then(Value::as_str).unwrap_or("-"),
+                    s.get("model").and_then(Value::as_str).unwrap_or("-"),
+                    s.get("in_flight").and_then(Value::as_u64).unwrap_or(0),
+                    idle,
+                    tps,
+                    wait,
+                );
+            }
+        }
+    }
+    let mut waiting = Vec::new();
+    let mut lb_line: Option<String> = None;
+    let mut pool_lines: Vec<String> = Vec::new();
+    let mut hold_lines: Vec<String> = Vec::new();
+    if let Ok((_, qv)) =
+        http_client::get_json(&format!("{}/admin/queue", gateway_url(cfg)), &hdrs, 10.0).await
+    {
+        if let Some(map) = qv.get("models").and_then(Value::as_object) {
+            for (k, v) in map {
+                let w = v.get("waiting").and_then(Value::as_u64).unwrap_or(0);
+                if w > 0 {
+                    let first_mode = v
+                        .get("execution_modes")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            v.get("eligible_modes")
+                                .and_then(Value::as_array)
+                                .and_then(|a| a.first())
+                                .and_then(Value::as_str)
+                        });
+                    let mtag = crate::mode_display::format_cli_mode_tag(
+                        first_mode,
+                        v.get("runtime").and_then(Value::as_str),
+                    );
+                    waiting.push(format!("{k}{mtag}={w}"));
+                }
+            }
+        }
+        if let Some(lb) = qv.get("load_balancing").and_then(Value::as_object) {
+            let mode = lb.get("mode").and_then(Value::as_str).unwrap_or("adaptive");
+            let hits = lb.get("affinity_hits").and_then(Value::as_u64).unwrap_or(0);
+            let misses = lb
+                .get("affinity_misses")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let spills = lb
+                .get("affinity_spills")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let overflows = lb
+                .get("pool_overflows")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let skips = lb
+                .get("scale_out_skips")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let mut parts = vec![format!("mode={mode}")];
+            if let Some(urg) = lb.get("default_urgency").and_then(Value::as_str) {
+                parts.push(format!("urgency={urg}"));
+            }
+            if let Some(prof) = lb.get("cost_profile").and_then(Value::as_str) {
+                parts.push(format!("profile={prof}"));
+            }
+            if hits + misses + spills > 0 {
+                parts.push(format!("affinity={hits}/{}", hits + misses + spills));
+            }
+            if spills > 0 {
+                parts.push(format!("spills={spills}"));
+            }
+            if overflows > 0 {
+                parts.push(format!("overflows={overflows}"));
+            }
+            if skips > 0 {
+                parts.push(format!("scale_out_skips={skips}"));
+            }
+            lb_line = Some(parts.join("  "));
+        }
+        if let Some(pools) = qv.get("pools").and_then(Value::as_object) {
+            for (pname, pv) in pools {
+                let strat = pv
+                    .get("strategy")
+                    .and_then(Value::as_str)
+                    .unwrap_or("quality_first");
+                let members: Vec<String> = pv
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| {
+                                let mn = m.get("model")?.as_str()?;
+                                let st = if m.get("ready").and_then(Value::as_bool) == Some(true) {
+                                    "ready"
+                                } else if m.get("healthy").and_then(Value::as_bool) == Some(true) {
+                                    "idle"
+                                } else {
+                                    "down"
+                                };
+                                let mtag = crate::mode_display::format_cli_mode_tag(
+                                    m.get("execution_mode").and_then(Value::as_str),
+                                    m.get("runtime").and_then(Value::as_str),
+                                );
+                                Some(format!("{mn}{mtag}({st})"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                pool_lines.push(format!(
+                    "  {pname}  strategy={strat}  members={}",
+                    members.join(", ")
+                ));
+            }
+        }
+        if let Some(holds) = qv.get("holds").and_then(Value::as_array) {
+            for h in holds {
+                let task = h.get("task").and_then(Value::as_str).unwrap_or("?");
+                let slot = h.get("slot").and_then(Value::as_str).unwrap_or("-");
+                let node = h.get("node").and_then(Value::as_str).unwrap_or("local");
+                let model = h.get("model").and_then(Value::as_str).unwrap_or("-");
+                let mtag = crate::mode_display::format_cli_mode_tag(
+                    h.get("execution_mode").and_then(Value::as_str),
+                    h.get("runtime").and_then(Value::as_str),
+                );
+                let rounds = h.get("rounds").and_then(Value::as_u64).unwrap_or(0);
+                hold_lines.push(format!(
+                    "  {task}  slot={slot}@{node}  model={model}{mtag}  rounds={rounds}"
+                ));
+            }
+        }
+    }
+    println!(
+        "queue: {}",
+        if waiting.is_empty() {
+            "empty".to_string()
+        } else {
+            waiting.join(", ")
+        }
+    );
+    if let Some(line) = lb_line {
+        println!("load balancing: {line}");
+    }
+    if !pool_lines.is_empty() {
+        println!("pools:");
+        for line in pool_lines {
+            println!("{line}");
+        }
+    }
+    if !hold_lines.is_empty() {
+        println!("task holds:");
+        for line in hold_lines {
+            println!("{line}");
+        }
+    }
+}

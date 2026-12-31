@@ -50,8 +50,14 @@ pub struct StartMeta<'a> {
     pub round: i64,
     /// Node that owns the slot; empty falls back to "local".
     pub node: &'a str,
-    /// Execution device of the slot ("gpu" or "cpu"); empty falls back to "gpu".
+    /// Execution device of the slot ("gpu", "hybrid", "cpu", "nvme"); empty falls back to "gpu".
     pub device: &'a str,
+    /// Effective 4-tier execution mode ("gpu", "hybrid", "cpu", "nvme"); empty falls back to `device`.
+    pub execution_mode: &'a str,
+    /// Effective runtime engine (for example "llamacpp", "ktransformers", "airllm"); empty omits.
+    pub runtime: &'a str,
+    /// Request urgency ("interactive", "normal", "background"); empty omits.
+    pub urgency: &'a str,
     pub prompt: &'a str,
 }
 
@@ -71,6 +77,12 @@ pub struct LiveSlot {
     pub node: String,
     /// Execution device of the slot ("gpu" or "cpu"; issue #48).
     pub device: String,
+    /// Effective 4-tier execution mode ("gpu", "hybrid", "cpu", "nvme").
+    pub execution_mode: String,
+    /// Effective runtime engine when known.
+    pub runtime: Option<String>,
+    /// Per-request or router default urgency when known.
+    pub urgency: Option<String>,
     /// When the tracked request started, as a UTC ISO timestamp.
     pub started_at: String,
     /// Wall-clock start of the tracked request, for elapsed and rate math.
@@ -101,6 +113,18 @@ impl LiveSlot {
         let (latest, full) = prompt_parts(meta.prompt);
         let prompt_full = truncate_bounded(&full, HARD_MAX_BYTES, Keep::Tail);
         let prompt_preview = preview_trim(&latest);
+        let dev = if meta.device.is_empty() {
+            "gpu".to_string()
+        } else {
+            meta.device.to_ascii_lowercase()
+        };
+        let exec_mode = if meta.execution_mode.trim().is_empty() {
+            dev.clone()
+        } else {
+            meta.execution_mode.trim().to_ascii_lowercase()
+        };
+        let runtime = (!meta.runtime.trim().is_empty()).then(|| meta.runtime.trim().to_string());
+        let urgency = (!meta.urgency.trim().is_empty()).then(|| meta.urgency.trim().to_string());
         Self {
             request_id,
             slot: slot.to_string(),
@@ -114,11 +138,10 @@ impl LiveSlot {
             } else {
                 meta.node.to_string()
             },
-            device: if meta.device.is_empty() {
-                "gpu".to_string()
-            } else {
-                meta.device.to_ascii_lowercase()
-            },
+            device: dev,
+            execution_mode: exec_mode,
+            runtime,
+            urgency,
             started_at: clock::utc_now_iso(),
             started: Instant::now(),
             elapsed_ms: 0,
@@ -153,7 +176,7 @@ impl LiveSlot {
     /// Takes &mut self because it refreshes elapsed/rate before serializing.
     pub fn snapshot_json(&mut self) -> Value {
         self.refresh();
-        json!({
+        let mut out = json!({
             "slot": self.slot,
             "model": self.model,
             "task": self.task,
@@ -162,6 +185,7 @@ impl LiveSlot {
             "round": self.round,
             "node": self.node,
             "device": self.device,
+            "execution_mode": self.execution_mode,
             "started_at": self.started_at,
             "elapsed_ms": self.elapsed_ms,
             "tokens": self.tokens,
@@ -178,7 +202,16 @@ impl LiveSlot {
             } else {
                 "generating"
             },
-        })
+        });
+        if let Some(obj) = out.as_object_mut() {
+            if let Some(rt) = &self.runtime {
+                obj.insert("runtime".to_string(), json!(rt));
+            }
+            if let Some(urg) = &self.urgency {
+                obj.insert("urgency".to_string(), json!(urg));
+            }
+        }
+        out
     }
 }
 

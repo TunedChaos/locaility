@@ -82,9 +82,9 @@ pub async fn get_models(
         .into_response();
     }
 
-    let details = {
+    let (details, cfg_typed) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-        crate::model_display::model_display_map(&cfg)
+        (crate::model_display::model_display_map(&cfg), cfg.clone())
     };
     let sched = state.scheduler.clone();
     let win_opt = q.window_days;
@@ -105,6 +105,16 @@ pub async fn get_models(
             .map(|(name, spec)| {
                 let caps: Vec<String> = model_caps(&spec).into_iter().collect();
                 let (loaded, slot) = sched.model_location(&name);
+                let slot_dev = slot.as_deref().map(|s| sched.slot_device(s));
+                let (exec_mode, runtime) = match slot.as_deref() {
+                    Some(sn) => crate::mode_display::slot_mode_and_runtime(
+                        &cfg_typed,
+                        sn,
+                        slot_dev.as_deref().unwrap_or(""),
+                        Some(&name),
+                    ),
+                    None => crate::mode_display::model_mode_and_runtime(&cfg_typed, &name, None),
+                };
                 let mut row = json!({
                     "name": name,
                     "source": spec.get("source"),
@@ -113,6 +123,8 @@ pub async fn get_models(
                     "capabilities": caps,
                     "loaded": loaded,
                     "slot": slot,
+                    "execution_mode": exec_mode,
+                    "runtime": runtime,
                 });
                 if let Some(detail) = details.get(&name) {
                     row["model_detail"] = json!(detail);

@@ -118,6 +118,7 @@ pub async fn proxy(
         &record,
         task_req.as_ref(),
         &body_json,
+        &headers,
     );
 
     let (mut dispatch, _guard, inference_started) = match acquire_dispatch_for_request(
@@ -214,8 +215,9 @@ pub async fn proxy(
                 return err_resp;
             }
         };
-    let live_req_id = live_prompt
-        .map(|prompt_text| start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text));
+    let live_req_id = live_prompt.map(|prompt_text| {
+        start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text, &headers)
+    });
     in_flight.set_live_req_id(live_req_id);
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
