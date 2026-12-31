@@ -618,3 +618,66 @@ fn contribute_helpers_and_cli_enforce_privacy_and_skip_covered_models() {
     bad["family"] = json!("my-secret-workstation");
     assert!(validate_family_submission(&bad, Some("my-secret-workstation"), &[]).is_err());
 }
+
+#[test]
+fn remote_profile_licensing_and_harness_hints_enforce_fail_closed_invariants() {
+    // Valid local licensing + harness_hints passes.
+    let mut loc = json!({
+        "family": "acme-local-7b",
+        "kind": "local",
+        "thinking_model": false,
+        "policy": "fill_missing",
+        "defaults": {"max_tokens": 4096, "temperature": 0.2},
+        "licensing": {
+            "license_id": "apache-2.0",
+            "commercial_use": "allowed",
+            "redistribution": "with_notice",
+            "attribution_required": true
+        },
+        "harness_hints": {
+            "preferred_edit_format": "edit_diff",
+            "recommended_harnesses": ["cecli", "aider"],
+            "avoid_harnesses": ["claude-code"],
+            "open_source_harnesses_only": true
+        }
+    });
+    let spec = validate_remote_entry("acme-local-7b*", &loc).expect("valid local licensing");
+    assert_eq!(
+        spec.licensing.as_ref().map(|l| l.license_id.as_str()),
+        Some("apache-2.0")
+    );
+    assert_eq!(
+        spec.harness_hints
+            .as_ref()
+            .and_then(|h| h.open_source_harnesses_only),
+        Some(true)
+    );
+
+    // Reject proprietary-api on local profile.
+    loc["licensing"]["license_id"] = json!("proprietary-api");
+    loc["licensing"]["commercial_use"] = json!("proprietary_api");
+    loc["licensing"]["redistribution"] = json!("prohibited");
+    assert!(validate_remote_entry("acme-local-7b*", &loc).is_err());
+
+    // Reject non-commercial license claiming commercial_use="allowed".
+    loc["licensing"] = json!({
+        "license_id": "cc-by-nc-4.0",
+        "commercial_use": "allowed",
+        "redistribution": "restricted",
+        "attribution_required": true
+    });
+    assert!(validate_remote_entry("acme-local-7b*", &loc).is_err());
+
+    // Reject embedded URL or overlapping harness slugs.
+    loc["licensing"] = json!({
+        "license_id": "apache-2.0",
+        "commercial_use": "allowed",
+        "redistribution": "with_notice",
+        "attribution_required": true
+    });
+    loc["harness_hints"] = json!({
+        "recommended_harnesses": ["opencode"],
+        "avoid_harnesses": ["opencode"]
+    });
+    assert!(validate_remote_entry("acme-local-7b*", &loc).is_err());
+}

@@ -138,6 +138,10 @@ fn parse_get_request(
             .get("allow_unverified_org")
             .and_then(Value::as_bool)
             .unwrap_or(confirmed),
+        accept_license: payload
+            .get("accept_license")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 

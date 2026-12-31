@@ -54,6 +54,8 @@ pub struct GetRequest {
     pub revision: Option<String>,
     /// Explicit confirmation (`--allow-unverified-org`) for non-allowlisted HF namespaces.
     pub allow_unverified_org: bool,
+    /// Explicit acknowledgement (`--accept-license`) for restricted/community/non-commercial upstream model terms.
+    pub accept_license: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +98,8 @@ pub struct GetOutcome {
     pub pinned_revision: Option<String>,
     pub unverified_namespace: bool,
     pub provenance_warning: Option<String>,
+    pub resolved_license: Option<crate::licensing::ResolvedModelLicense>,
+    pub harness_hints: Option<crate::licensing::ModelHarnessHints>,
 }
 
 impl GetOutcome {
@@ -149,6 +153,12 @@ impl GetOutcome {
         }
         if let Some(ref warn) = self.provenance_warning {
             val["provenance_warning"] = json!(warn);
+        }
+        if let Some(ref lic) = self.resolved_license {
+            val["licensing"] = json!(lic);
+        }
+        if let Some(ref hints) = self.harness_hints {
+            val["harness_hints"] = json!(hints);
         }
         val
     }
@@ -245,6 +255,33 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
     }
     let pinned_revision = resolve_pinned_revision(req.revision.as_deref(), &detail)
         .map_err(|e| FindError::new(e, 2))?;
+
+    let hf_card_lic = detail
+        .pointer("/cardData/license")
+        .and_then(Value::as_str)
+        .or_else(|| detail.get("license").and_then(Value::as_str));
+    let hf_tags: Vec<String> = detail
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let prof_cat = crate::profiles::Catalog::load(Some(state_dir));
+    let matched_prof_spec = prof_cat
+        .lookup(&name, None, Some(&req.repo))
+        .map(|(_, s, _)| s);
+    let resolved_license = crate::licensing::intersect_model_licenses(
+        &req.repo,
+        matched_prof_spec.and_then(|s| s.licensing.as_ref()),
+        hf_card_lic,
+        &hf_tags,
+        false,
+    );
+    let harness_hints = matched_prof_spec.and_then(|s| s.harness_hints.clone());
 
     // guard 2: the name must not collide with a configured model or tool
     if name_taken(&name, &cfg) {
@@ -437,6 +474,8 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         pinned_revision: pinned_revision.clone(),
         unverified_namespace,
         provenance_warning: provenance_warning.clone(),
+        resolved_license: Some(resolved_license.clone()),
+        harness_hints: harness_hints.clone(),
     };
 
     if req.schedule && base.blocked.iter().all(|b| b.code == 4 || b.code == 7) {
@@ -445,6 +484,17 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
                 provenance_warning.unwrap_or_else(|| "unverified namespace".to_string()),
                 8,
             ));
+        }
+        if let Err(err) = crate::licensing::ensure_model_consent(
+            state_dir,
+            &req.repo,
+            cap,
+            &resolved_license,
+            req.accept_license,
+            crate::licensing::ConsentMethod::CliFlag,
+            false,
+        ) {
+            return Err(FindError::new(err.message, 8));
         }
         let plan = json!({
             "repo": req.repo, "capability": cap, "kind": kind, "name": name, "quant": quant,
@@ -489,6 +539,17 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
     if let Err(msg) = crate::setup::enforce::check_download(state_dir, size_gib, req.yes) {
         return Err(FindError::new(msg, 8));
     }
+    if let Err(err) = crate::licensing::ensure_model_consent(
+        state_dir,
+        &req.repo,
+        cap,
+        &resolved_license,
+        req.accept_license,
+        crate::licensing::ConsentMethod::CliFlag,
+        false,
+    ) {
+        return Err(FindError::new(err.message, 8));
+    }
 
     let _lock = acquire_download_lock(state_dir)?;
     let expected: Vec<(String, u64)> = files
@@ -522,6 +583,20 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             &expected_sha256,
             trust_cfg.inspect_gguf_templates,
         )?;
+        let hub_repo_dir = runtime::hf_hub_dir().join(repo_slug(&req.repo));
+        for (rel, sha) in &verified_digests {
+            let weight_file = hub_repo_dir.join(rel);
+            if weight_file.is_file() {
+                let sc = crate::licensing::WeightLicenseSidecar::new(
+                    &name,
+                    Some(req.repo.clone()),
+                    pinned_revision.clone(),
+                    Some(sha.clone()),
+                    resolved_license.clone(),
+                );
+                let _ = crate::licensing::write_weight_sidecar(&weight_file, &sc);
+            }
+        }
         register_gguf(
             &mut cfg,
             &RegisterGgufArgs {
@@ -539,6 +614,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
                 pinned_revision: pinned_revision.as_deref(),
                 sha256_digests: &verified_digests,
                 hf_detail: Some(&detail),
+                license_id: Some(resolved_license.license_id.as_str()),
             },
         )?;
         out.registered = true;

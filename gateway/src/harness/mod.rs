@@ -11,6 +11,7 @@ mod docs;
 mod docs_ext;
 mod intel_parse;
 pub mod intel_sync;
+pub mod licensing;
 pub mod mcp_advisor;
 pub mod mcp_clients;
 mod migrate;
@@ -31,6 +32,7 @@ pub mod test_drive;
 pub mod upgrade_advisor;
 pub mod wire;
 
+pub use licensing::HarnessLicensing;
 pub use rubric::*;
 
 #[cfg(test)]
@@ -112,6 +114,8 @@ pub struct HarnessEntry {
     pub source_repo: Option<String>,
     #[serde(default)]
     pub rubric: HarnessRubric,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licensing: Option<HarnessLicensing>,
     #[serde(default)]
     pub pairing_hints: PairingHints,
     #[serde(default)]

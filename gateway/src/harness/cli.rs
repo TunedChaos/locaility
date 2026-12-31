@@ -210,6 +210,7 @@ fn cmd_list(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i32 
                 "capabilities": e.capabilities,
                 "pairing_hints": e.pairing_hints,
                 "rubric": e.rubric,
+                "licensing": e.licensing,
             }));
         }
         println!(
@@ -234,6 +235,7 @@ fn cmd_select(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i3
     let mut guided = false;
     let mut install_flag = false;
     let mut install_prereqs_flag = false;
+    let mut accept_license_flag = false;
     let mut dry_run = false;
     let mut exclude_override: Option<Vec<String>> = None;
     let mut i = 1;
@@ -245,6 +247,7 @@ fn cmd_select(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i3
             "--guided" => guided = true,
             "--install" | "--install-harness" => install_flag = true,
             "--install-prereqs" => install_prereqs_flag = true,
+            "--accept-license" => accept_license_flag = true,
             "--dry-run" => dry_run = true,
             "--exclude" => match take_opt_val(argv, &mut i, inline, k) {
                 Ok(v) => {
@@ -338,6 +341,27 @@ fn cmd_select(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i3
             return 2;
         }
     };
+    if let Some(ref lic) = entry.licensing {
+        println!(
+            "license:   {} ({}, user-fetched subprocess; not bundled by Tuned Chaos LLC)",
+            lic.spdx_id, lic.copyright_owner
+        );
+        if let Some(ref tos) = lic.tos_notice {
+            println!("notice:    {tos}");
+        }
+    }
+    if !dry_run {
+        if let Err(err) = crate::licensing::ensure_harness_consent(
+            state_dir,
+            entry,
+            accept_license_flag,
+            crate::licensing::ConsentMethod::CliFlag,
+            true,
+        ) {
+            eprintln!("locaility: {}\n  run: {}", err.message, err.cli_hint);
+            return 2;
+        }
+    }
     let detected = detect_all(state_dir);
     let installed = detected.iter().any(|d| d.id == entry.id && d.installed);
     if !installed {

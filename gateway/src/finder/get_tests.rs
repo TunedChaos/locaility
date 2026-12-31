@@ -369,3 +369,69 @@ fn verify_files_and_hygiene_checks_sha256_and_quarantines_poisoned_gguf_template
 
     let _ = std::fs::remove_dir_all(&hub);
 }
+
+#[test]
+fn quantized_llama_gguf_surfaces_built_with_llama_and_requires_accept_license_on_download() {
+    let _lock = lock_env();
+    let fx = unique_temp_dir("locaility-get-test-lic-fx");
+    write_hf_fixtures(&fx);
+    std::fs::write(
+        fx.join("model_bartowski_Llama-3.3-8B-Instruct-GGUF.json"),
+        json!({
+            "id": "bartowski/Llama-3.3-8B-Instruct-GGUF",
+            "sha": "abcdef0123456789abcdef0123456789abcdef01",
+            "gated": false,
+            "cardData": {"license": "mit"},
+            "tags": ["license:mit", "base_model:meta-llama/Llama-3.3-8B-Instruct"],
+            "downloads": 500,
+            "siblings": [{"rfilename": "Llama-3.3-8B-Q4_K_M.gguf", "size": 104857600}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _fixtures = EnvGuard::set("LOCAILITY_HF_FIXTURES", &fx);
+    let hw = write_hardware_json(&fx, 500u64 * 1024 * 1024 * 1024);
+    let _hardware = EnvGuard::set("LOCAILITY_HARDWARE_JSON", &hw);
+    let dir = state_dir(
+        "locaility-get-test-lic",
+        json!({"disk_margin_gib": 0.0, "large_download_gib": 1000.0}),
+    );
+
+    // Dry-run resolves effective upstream Llama 3.3 license despite wrapper "mit" tag.
+    let dry_out = rt()
+        .block_on(execute_get(
+            &GetRequest {
+                repo: "bartowski/Llama-3.3-8B-Instruct-GGUF".to_string(),
+                capability: "code".to_string(),
+                max_gb: Some(1000.0),
+                ..Default::default()
+            },
+            &dir,
+        ))
+        .unwrap();
+    let lic = dry_out.resolved_license.as_ref().expect("resolved license");
+    assert_eq!(lic.license_id, "llama3.3");
+    assert_eq!(lic.required_ui_badge.as_deref(), Some("Built with Llama"));
+    assert!(lic.requires_explicit_consent);
+
+    // Download without --accept-license blocks cleanly with exit code 8.
+    let dl_err = rt()
+        .block_on(execute_get(
+            &GetRequest {
+                repo: "bartowski/Llama-3.3-8B-Instruct-GGUF".to_string(),
+                capability: "code".to_string(),
+                max_gb: Some(1000.0),
+                download: true,
+                yes: true,
+                accept_license: false,
+                ..Default::default()
+            },
+            &dir,
+        ))
+        .unwrap_err();
+    assert_eq!(dl_err.code, 8);
+    assert!(dl_err.msg.contains("--accept-license"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&fx);
+}

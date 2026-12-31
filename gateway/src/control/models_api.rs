@@ -192,6 +192,10 @@ fn build_get_request(req: &Value, download: bool, schedule: bool) -> Result<GetR
             .get("allow_unverified_org")
             .and_then(Value::as_bool)
             .unwrap_or(download || schedule),
+        accept_license: req
+            .get("accept_license")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 

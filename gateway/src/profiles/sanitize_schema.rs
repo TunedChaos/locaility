@@ -15,6 +15,7 @@ use super::sanitize::{
     validate_glob_pattern, ALLOWED_AVOID_TASKS, ALLOWED_BRACKETS, ALLOWED_EFFORTS,
     ALLOWED_POSTURES, ALLOWED_PROVIDERS, ALLOWED_QUIRKS, ALLOWED_TASKS,
 };
+use super::sanitize_licensing::{parse_harness_hints, parse_model_licensing, validate_evidence};
 use super::{
     ExecutionHints, ModelPricing, ModelProfileSpec, ParamBounds, ParamValues, ProfilePolicy,
 };
@@ -34,6 +35,8 @@ const REMOTE_ENTRY_KEYS: &[&str] = &[
     "avoid_tasks",
     "execution_hints",
     "hardware_brackets",
+    "licensing",
+    "harness_hints",
     "evidence",
 ];
 
@@ -55,6 +58,8 @@ const SUBMISSION_TOP_KEYS: &[&str] = &[
     "avoid_tasks",
     "execution_hints",
     "hardware_brackets",
+    "licensing",
+    "harness_hints",
     "variants",
     "evidence",
 ];
@@ -77,16 +82,6 @@ const BOUNDS_KEYS: &[&str] = &[
     "temperature_max",
     "top_p_min",
     "top_p_max",
-];
-
-const EVIDENCE_KEYS: &[&str] = &[
-    "suite_version",
-    "routine_passed",
-    "routine_total",
-    "hard_passed",
-    "hard_total",
-    "truncated_at_4k",
-    "measured_date",
 ];
 
 fn parse_u32_range(v: &Value, lo: u32, hi: u32, field: &str) -> Result<u32, String> {
@@ -467,62 +462,6 @@ fn validate_hardware_brackets(val: &Value, where_path: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn validate_evidence(val: &Value, where_path: &str) -> Result<(), String> {
-    let obj = val
-        .as_object()
-        .ok_or_else(|| format!("{where_path}: expected object"))?;
-    check_allowed_keys(obj, EVIDENCE_KEYS, where_path)?;
-    let suite = obj
-        .get("suite_version")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{where_path}.suite_version: string required"))?;
-    validate_family_slug(suite).map_err(|_| format!("{where_path}.suite_version: invalid slug"))?;
-    let date = obj
-        .get("measured_date")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{where_path}.measured_date: YYYY-MM-DD required"))?;
-    let b = date.as_bytes();
-    let date_ok = b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
-    if !date_ok {
-        return Err(format!("{where_path}.measured_date: YYYY-MM-DD required"));
-    }
-    let mut vals = [None; 4];
-    for (idx, k) in [
-        "routine_passed",
-        "routine_total",
-        "hard_passed",
-        "hard_total",
-    ]
-    .iter()
-    .enumerate()
-    {
-        if let Some(v) = obj.get(*k) {
-            vals[idx] = Some(parse_u32_range(v, 0, 500, &format!("{where_path}.{k}"))?);
-        }
-    }
-    if let (Some(p), Some(t)) = (vals[0], vals[1]) {
-        if p > t {
-            return Err(format!("{where_path}: routine_passed > routine_total"));
-        }
-    }
-    if let (Some(p), Some(t)) = (vals[2], vals[3]) {
-        if p > t {
-            return Err(format!("{where_path}: hard_passed > hard_total"));
-        }
-    }
-    if let Some(v) = obj.get("truncated_at_4k") {
-        if !v.is_boolean() {
-            return Err(format!("{where_path}.truncated_at_4k: boolean required"));
-        }
-    }
-    Ok(())
-}
-
 /// Validate a single compiled entry from `profiles-v1.json` (or cache) and
 /// materialize a safe `ModelProfileSpec` with deterministically rendered notes.
 pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileSpec, String> {
@@ -661,6 +600,21 @@ pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileS
     if let Some(v) = obj.get("evidence") {
         validate_evidence(v, &format!("{pattern}.evidence"))?;
     }
+    let licensing = match obj.get("licensing") {
+        Some(v) => Some(parse_model_licensing(
+            v,
+            is_cloud,
+            &format!("{pattern}.licensing"),
+        )?),
+        None => None,
+    };
+    let harness_hints = match obj.get("harness_hints") {
+        Some(v) => Some(parse_harness_hints(
+            v,
+            &format!("{pattern}.harness_hints"),
+        )?),
+        None => None,
+    };
 
     let notes = render_quirk_notes(thinking_model, bounds.as_ref(), &quirks, &avoid_tasks);
     Ok(ModelProfileSpec {
@@ -677,6 +631,8 @@ pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileS
         pricing,
         avoid_tasks,
         execution_hints,
+        licensing,
+        harness_hints,
         notes,
     })
 }

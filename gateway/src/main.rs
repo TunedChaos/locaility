@@ -88,6 +88,7 @@ mod http_client;
 mod http_security;
 mod kit;
 mod lb;
+mod licensing;
 mod live;
 mod mcp;
 mod mem_diet;

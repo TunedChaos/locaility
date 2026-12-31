@@ -473,6 +473,7 @@ pub struct RegisterGgufArgs<'a> {
     pub pinned_revision: Option<&'a str>,
     pub sha256_digests: &'a std::collections::BTreeMap<String, String>,
     pub hf_detail: Option<&'a Value>,
+    pub license_id: Option<&'a str>,
 }
 
 pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(), FindError> {
@@ -560,6 +561,9 @@ pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(),
     }
     if !args.sha256_digests.is_empty() {
         entry["sha256_digests"] = json!(args.sha256_digests);
+    }
+    if let Some(lid) = args.license_id.filter(|s| !s.is_empty()) {
+        entry["license_id"] = json!(lid);
     }
     let spec: ModelSpec = serde_json::from_value(entry.clone()).unwrap_or_default();
     entry["tier"] = json!(selector::infer_tier(args.name, &spec).as_str());
