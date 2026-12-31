@@ -6,8 +6,10 @@
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
+	import PageSectionsBar from '$lib/components/shell/PageSectionsBar.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { cleanVersion, effectiveQueuedCount, fmtFixed, fmtNum, fmtUsd } from '$lib/utils/format';
+	import { PAGE_SECTIONS } from '$lib/utils/nav_catalog';
 
 	const health = $derived(gatewayStore.health);
 	const usage = $derived(gatewayStore.usage);
@@ -55,6 +57,8 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-4">
+	<PageSectionsBar sections={PAGE_SECTIONS.overview} />
+
 	<!-- 1. Top KPI Bento Row: Health & Usage ROI -->
 	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
 		<CollapsibleCard id="health" title="Health" class="xl:col-span-4">

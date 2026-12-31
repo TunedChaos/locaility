@@ -1,12 +1,15 @@
 <!-- dashboard/src/routes/live/+page.svelte -->
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import LiveNodeFilterBar from '$lib/components/live/LiveNodeFilterBar.svelte';
 	import LiveSlotColumn from '$lib/components/live/LiveSlotColumn.svelte';
 	import QueueAndHoldsCard from '$lib/components/live/QueueAndHoldsCard.svelte';
 	import UpcomingQueuePanel from '$lib/components/live/UpcomingQueuePanel.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
+	import PageSectionsBar from '$lib/components/shell/PageSectionsBar.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import { PAGE_SECTIONS } from '$lib/utils/nav_catalog';
 	import { groupLiveSlotsByNode } from '$lib/utils/view_helpers';
 
 	const live = $derived(gatewayStore.live);
@@ -22,6 +25,8 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-4">
+	<PageSectionsBar sections={PAGE_SECTIONS.live} />
+
 	<CollapsibleCard
 		id="live"
 		title="Live Streams"
@@ -29,6 +34,14 @@
 			? `${gatewayStore.activeLiveCount} active`
 			: null}
 	>
+		{#snippet headerActions()}
+			<a
+				href="{resolve('/control')}?tab=gateway#ctrl-gw-tunables"
+				class="btn btn-ghost btn-xs text-xs text-info no-underline"
+			>
+				Queue &amp; Loop Settings
+			</a>
+		{/snippet}
 		<LiveNodeFilterBar />
 
 		<div id="live-grid" class="min-w-0">

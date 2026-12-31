@@ -1,12 +1,15 @@
 <!-- dashboard/src/routes/nodes/+page.svelte -->
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { apiPost } from '$lib/api/client';
 	import NodeCard from '$lib/components/nodes/NodeCard.svelte';
 	import NodeWizardModal from '$lib/components/nodes/NodeWizardModal.svelte';
 	import SlotsTable from '$lib/components/nodes/SlotsTable.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import PageSectionsBar from '$lib/components/shell/PageSectionsBar.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { WorkerNodeEntry } from '$lib/types/gateway';
+	import { PAGE_SECTIONS } from '$lib/utils/nav_catalog';
 
 	interface DiscoverResponse {
 		discovery?: {
@@ -61,12 +64,21 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-4">
+	<PageSectionsBar sections={PAGE_SECTIONS.nodes} />
+
 	<CollapsibleCard
 		id="nodes"
 		title="Fleet Topology & Worker Nodes"
 		countBadge={`${gatewayStore.healthyNodesCount}/${gatewayStore.totalNodesCount} online`}
 	>
 		{#snippet headerActions()}
+			<a
+				href="{resolve('/control')}?tab=nodes#ctrl-nodes-discovery"
+				class="btn btn-ghost btn-xs text-xs text-info no-underline"
+			>
+				Discovery &amp; SSH Settings
+			</a>
+
 			<span
 				id="nodes-discover-msg"
 				class="text-xs {discoverErr ? 'err text-error' : 'text-base-content/65'}"
