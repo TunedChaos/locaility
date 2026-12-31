@@ -665,3 +665,29 @@ impl Default for RouterConfig {
         }
     }
 }
+
+/// Top-level `storage` configuration block controlling multi-tier telemetry
+/// downsampling, history retention, and automatic SQLite incremental compaction.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// Keep raw 5-10s telemetry samples for this many hours before 5-minute rollup.
+    pub raw_retention_hours: u32,
+    /// Keep 5-minute telemetry rollups for this many days before 1-hour rollup.
+    pub rollup_5m_days: u32,
+    /// Hard retention window in days for 1-hour rollups and usage/effort history rows.
+    pub retention_days: u32,
+    /// Run periodic `PRAGMA incremental_vacuum` + WAL checkpoint + allocator heap trim.
+    pub auto_compact: bool,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            raw_retention_hours: 6,
+            rollup_5m_days: 7,
+            retention_days: 30,
+            auto_compact: true,
+        }
+    }
+}

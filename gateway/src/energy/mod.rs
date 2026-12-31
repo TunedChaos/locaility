@@ -248,7 +248,9 @@ pub mod ups_setup;
 
 pub use report::{build_payload, cmd_energy, power_cost_for_window};
 #[cfg(test)]
-use report::{local_day_start, range_start, scheduling_hint, summarize};
+pub(crate) use report::summarize;
+#[cfg(test)]
+use report::{local_day_start, range_start, scheduling_hint};
 #[cfg(test)]
 use sensors::{
     cpu_budget_w, estimate_cpu_watts, gpu_power_w, parse_generation_value, rapl_delta,

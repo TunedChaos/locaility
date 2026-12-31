@@ -47,6 +47,7 @@ mod controller;
 mod cpu_slot_tests;
 mod dashboard;
 mod dashboard_ws;
+mod db_maint;
 mod db_pragmas;
 mod device;
 mod doctor;
@@ -593,6 +594,7 @@ async fn run_gateway(args_vec: Vec<String>) {
     history::spawn_sampler(app_state.clone());
     monitor::spawn_sampler(app_state.clone());
     energy::spawn_sampler(app_state.clone());
+    db_maint::spawn_maintenance_loop(app_state.clone());
     let control_worker = app_state.control.spawn_idle_worker(app_state.clone());
     // Event bus fan-out (issue #34): webhook dispatcher, optional NDJSON unix
     // socket, and the worker-mode pusher when coordinator_event_url is set.
