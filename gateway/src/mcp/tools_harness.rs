@@ -36,6 +36,7 @@ pub fn definitions() -> Value {
                         "enum": [
                             "list",
                             "recommend",
+                            "dismiss_recommendation",
                             "secret_names",
                             "install_start",
                             "install_status",
@@ -90,6 +91,10 @@ pub fn definitions() -> Value {
                     "open_source_only": {
                         "type": "boolean",
                         "description": "Restrict action=recommend to permissive/copyleft open-source harnesses."
+                    },
+                    "reset": {
+                        "type": "boolean",
+                        "description": "Clear dismissed harness recommendations when action=dismiss_recommendation."
                     }
                 }
             }
@@ -100,7 +105,7 @@ pub fn definitions() -> Value {
 pub fn is_mutating_call(args: &Value) -> bool {
     matches!(
         args.get("action").and_then(Value::as_str).unwrap_or("list"),
-        "install_start" | "install_input" | "install_cancel"
+        "install_start" | "install_input" | "install_cancel" | "dismiss_recommendation"
     )
 }
 
@@ -173,6 +178,16 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
             "backends": detect_backends(&sd),
             "secrets": list_secret_names(&sd),
         })),
+        "dismiss_recommendation" => {
+            let hid = args_owned.get("harness").and_then(Value::as_str);
+            let reset = args_owned
+                .get("reset")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let list =
+                crate::harness::upgrade_advisor::dismiss_harness_recommendation(&sd, hid, reset)?;
+            Ok(json!({"ok": true, "dismissed_recommendations": list}))
+        }
         "install_start" => {
             let hid = args_owned
                 .get("harness")

@@ -27,6 +27,7 @@ pub mod recommend;
 pub mod rubric;
 pub mod runner;
 pub mod test_drive;
+pub mod upgrade_advisor;
 pub mod wire;
 
 pub use rubric::*;
@@ -181,6 +182,8 @@ pub struct HarnessConfigBlock {
     pub config_path: Option<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_recommendations: Vec<String>,
     #[serde(default = "default_true")]
     pub auto_sync_installed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -193,6 +196,7 @@ impl Default for HarnessConfigBlock {
             id: default_auto_id(),
             config_path: None,
             exclude: Vec::new(),
+            dismissed_recommendations: Vec::new(),
             auto_sync_installed: true,
             custom: Vec::new(),
         }
@@ -333,6 +337,9 @@ pub fn save_auto_selection(
         "auto_sync_installed": existing.auto_sync_installed,
         "exclude": next_exclude,
     });
+    if !existing.dismissed_recommendations.is_empty() {
+        h_obj["dismissed_recommendations"] = json!(existing.dismissed_recommendations);
+    }
     if !existing.custom.is_empty() {
         h_obj["custom"] = serde_json::to_value(&existing.custom).unwrap_or_else(|_| json!([]));
     }
@@ -431,6 +438,9 @@ fn save_selection(state_dir: &Path, entry: &HarnessEntry, dry_run: bool) -> Resu
     });
     if !existing_block.exclude.is_empty() {
         h_obj["exclude"] = json!(existing_block.exclude);
+    }
+    if !existing_block.dismissed_recommendations.is_empty() {
+        h_obj["dismissed_recommendations"] = json!(existing_block.dismissed_recommendations);
     }
     if !existing_block.custom.is_empty() {
         h_obj["custom"] =

@@ -230,9 +230,14 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
                 .as_deref()
                 .map(|h| format!(", harness={h}"))
                 .unwrap_or_default();
+            let upgrade_suf = pick
+                .recommended_harness_install
+                .as_ref()
+                .map(|p| format!(" {}", crate::harness::upgrade_advisor::format_agent_upgrade_prompt(p)))
+                .unwrap_or_default();
             let hint = format!(
-                "LocAIlity routing hint: tier={} pick={}{} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
-                pick_tier_s, pick.model, h_suf, node_s, slot_s, pick.busy, pick.parallel_ready, gateway_online, fleet_suffix
+                "LocAIlity routing hint: tier={} pick={}{} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}{}",
+                pick_tier_s, pick.model, h_suf, node_s, slot_s, pick.busy, pick.parallel_ready, gateway_online, fleet_suffix, upgrade_suf
             );
             let mut resp = json!({
                 "event": HookEvent::PreInvocation.as_str(),
@@ -240,22 +245,7 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
                 "continue": true,
                 "tier": tier_s,
                 "gateway_online": gateway_online,
-                "pick": {
-                    "model": pick.model,
-                    "tier": pick_tier_s,
-                    "node": pick.node,
-                    "slot": pick.slot,
-                    "loaded_slot": pick.loaded_slot,
-                    "would_swap": pick.would_swap,
-                    "in_flight": pick.in_flight,
-                    "max_concurrency": pick.max_concurrency,
-                    "busy": pick.busy,
-                    "parallel_ready": pick.parallel_ready,
-                    "reason": pick.reason,
-                    "harness": pick.harness,
-                    "harness_mode": pick.harness_mode,
-                    "harness_cmd_hint": pick.harness_cmd_hint,
-                },
+                "pick": serde_json::to_value(&pick).unwrap_or(Value::Null),
                 "additionalContext": hint,
             });
             if let (Some(f), Some(obj)) = (fleet, resp.as_object_mut()) {

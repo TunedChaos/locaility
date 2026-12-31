@@ -270,8 +270,13 @@ fn routing_hint(prompt: &str, state_dir: &Path) -> String {
                 .as_deref()
                 .map(|h| format!(", harness={h}"))
                 .unwrap_or_default();
+            let upgrade_suf = pick
+                .recommended_harness_install
+                .as_ref()
+                .map(|p| format!(" {}", crate::harness::upgrade_advisor::format_agent_upgrade_prompt(p)))
+                .unwrap_or_default();
             format!(
-                "LocAIlity routing hint: tier={} pick={}{} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
+                "LocAIlity routing hint: tier={} pick={}{} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}{}",
                 pick.tier.as_str(),
                 pick.model,
                 h_suf,
@@ -280,7 +285,8 @@ fn routing_hint(prompt: &str, state_dir: &Path) -> String {
                 pick.busy,
                 pick.parallel_ready,
                 gateway_online,
-                fleet_suffix
+                fleet_suffix,
+                upgrade_suf
             )
         }
         Err(reason) => format!(

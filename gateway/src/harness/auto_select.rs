@@ -15,6 +15,7 @@ use crate::selector::{PickResult, SlotSnapshot};
 use crate::strategy::StrategyPlan;
 
 use super::intel_sync::load_verified_harness_intel;
+use super::upgrade_advisor::evaluate_uninstalled_upgrade;
 use super::{
     detect_all, is_valid_auto_selector, load_catalog, load_harness_config_block, wire, HarnessEntry,
 };
@@ -229,6 +230,17 @@ pub fn attach_harness_to_pick(
         let intent = parse_auto_intent(Some(&sel), task_hint, prompt_hint, read_only)
             .unwrap_or(AutoHarnessIntent::General);
         let pool = resolve_auto_harness_pool(state_dir, &raw_cfg);
+        pick.recommended_harness_install = evaluate_uninstalled_upgrade(
+            state_dir,
+            &raw_cfg,
+            cfg,
+            slots,
+            &pool.eligible,
+            Some(&pick.model),
+            intent,
+            pick.tier,
+            task_hint.or(prompt_hint),
+        );
         if pool.eligible.is_empty() {
             return;
         }
@@ -268,6 +280,18 @@ pub fn attach_harness_to_pick(
             pick.harness = Some(entry.id.clone());
             pick.harness_mode = Some("pinned".to_string());
             pick.harness_cmd_hint = Some(format_harness_cmd_hint(entry, &pick.model, read_only));
+            let intent = infer_intent(task_hint, prompt_hint, read_only);
+            pick.recommended_harness_install = evaluate_uninstalled_upgrade(
+                state_dir,
+                &raw_cfg,
+                cfg,
+                slots,
+                std::slice::from_ref(entry),
+                Some(&pick.model),
+                intent,
+                pick.tier,
+                task_hint.or(prompt_hint),
+            );
         }
     }
 }
@@ -285,6 +309,19 @@ pub fn enrich_plan_steps(
     let raw_cfg = load_config_json(state_dir);
     if is_valid_auto_selector(&sel) {
         let pool = resolve_auto_harness_pool(state_dir, &raw_cfg);
+        let primary_model = plan.steps.first().map(|s| s.model.as_str());
+        let primary_intent = infer_intent(Some(&plan.inferred_task), None, false);
+        plan.recommended_harness_install = evaluate_uninstalled_upgrade(
+            state_dir,
+            &raw_cfg,
+            cfg,
+            slots,
+            &pool.eligible,
+            primary_model,
+            primary_intent,
+            plan.inferred_tier,
+            Some(&plan.inferred_task),
+        );
         if pool.eligible.is_empty() {
             return;
         }

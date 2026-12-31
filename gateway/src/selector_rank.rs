@@ -149,6 +149,7 @@ pub(crate) fn finish_pick_with_telemetry(
         harness_cmd_hint: None,
         recommended_cloud_model: None,
         fallback_reason: None,
+        recommended_harness_install: None,
     }
 }
 

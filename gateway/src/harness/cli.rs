@@ -46,6 +46,7 @@ Commands:
                                              manage optional external MIT skills in ~/.agents/skills
   intel <sync|whats-new|status> [--offline] [--json]
                                              manage weekly remote harness & model intelligence caches
+  dismiss <ID|--list|--reset> [--json]       suppress or reset uninstalled harness upgrade prompts
   mcp <check|install|remove> [--advisor] [options]
                                              wire/verify locaility or advisor MCP across clients
   migrate [--to ID] [--from PLATFORM] [--only CAT] [--copy-skills]
@@ -109,6 +110,7 @@ pub fn cmd_harness(argv: &[String], state_dir: &Path) -> i32 {
         "audit" => return cli_ext::cmd_audit(argv, state_dir),
         "skills" => return cli_ext::cmd_skills(argv),
         "intel" => return cli_ext::cmd_intel(argv, state_dir),
+        "dismiss" => return super::upgrade_advisor::cmd_dismiss(argv, state_dir),
         _ => {}
     }
     let entries = match load_harnesses(state_dir) {
