@@ -5,6 +5,7 @@ import {
 	DEFAULT_TRUSTED_HF_ORGS,
 	posteriorMeanPct,
 	posteriorCredibleBandPct,
+	priorSourceLabel,
 	scorecardSourceBadge,
 	escalationTone,
 	filterScorecardRows,
@@ -115,6 +116,28 @@ test('scorecardSourceBadge follows empirical/seeded/warming/weak-prior precedenc
 		label: 'calibrated',
 		tone: 'info'
 	});
+	// Community leaderboard priors get distinct info badges when total_runs === 0 && !is_seeded.
+	assert.deepEqual(
+		scorecardSourceBadge({
+			total_runs: 0,
+			is_seeded: false,
+			prior_source: 'community_leaderboard_matched'
+		}),
+		{ label: 'community (hw)', tone: 'info' }
+	);
+	assert.deepEqual(
+		scorecardSourceBadge({
+			total_runs: 0,
+			is_seeded: false,
+			prior_source: 'community_leaderboard_cross_bracket'
+		}),
+		{ label: 'community', tone: 'info' }
+	);
+	assert.equal(
+		priorSourceLabel('community_leaderboard_matched'),
+		'community benchmark (matched GPU bracket)'
+	);
+	assert.equal(priorSourceLabel(''), 'neutral prior');
 });
 
 test('escalationTone maps rates to tones with neutral for no runs', () => {

@@ -71,6 +71,7 @@ mod hardware_caps_tests;
 mod hardware_live;
 mod harness;
 mod history;
+mod history_routing;
 mod hooks;
 mod http_client;
 mod http_security;

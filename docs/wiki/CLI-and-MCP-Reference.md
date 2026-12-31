@@ -39,6 +39,7 @@ locaility setup              # guided setup (--pending-options, --set ID=VALUE, 
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
 locaility bench calibrate    # bootstrap empirical bandit scorecards (baseline + 1..3 installed challengers)
+locaility bench sync-priors  # sync SHA256-verified community benchmark priors from TunedChaos/locaility-benchmarks
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
 locaility harness            # local agent harness catalog and client MCP wiring (list|select|sync-models|mcp|migrate)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)

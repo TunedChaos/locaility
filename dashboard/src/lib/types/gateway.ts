@@ -316,6 +316,24 @@ export interface HistoryEffort {
 	avg_wall_ms?: number | null;
 }
 
+export interface HistoryRoutingTotals {
+	auto_routed: number;
+	bandit_primary: number;
+	bandit_cloud_bypass: number;
+	fallback: number;
+	pinned: number;
+	bandit_share_pct: number;
+}
+
+export interface HistoryRoutingSlice {
+	bandit_primary: number[];
+	bandit_cloud_bypass: number[];
+	fallback: number[];
+	pinned: number[];
+	totals: HistoryRoutingTotals;
+	by_source: Record<string, number>;
+}
+
 export interface HistoryPayload {
 	range: string;
 	enough: boolean;
@@ -324,6 +342,7 @@ export interface HistoryPayload {
 		local_requests: number[];
 		cloud_requests: number[];
 	};
+	routing?: HistoryRoutingSlice;
 	models?: HistoryModelPerf[];
 	resources?: {
 		ram_used_gib: Array<number | null>;

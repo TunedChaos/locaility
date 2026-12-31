@@ -503,6 +503,9 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
             "local_tokens": local_tok,
             "cloud_tokens": skip_tok,
         },
+        "routing": crate::history_routing::query_routing_history(
+            conn, &start_iso, start, end, bucket, n_buckets,
+        ),
         "models": models,
         "effort": effort,
         "queue": {

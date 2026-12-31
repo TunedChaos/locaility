@@ -600,6 +600,11 @@ pub(super) fn seed_installed_weak_priors(
         return;
     }
     parsed_cfg.source_path = Some(state_dir.join("config.json"));
+    let _ = crate::scorecard::community_priors::seed_priors_from_cached_bundle(
+        state_dir,
+        &parsed_cfg,
+        false,
+    );
     let Ok(conn) = crate::scorecard::store::open_readwrite(state_dir) else {
         return;
     };
