@@ -609,10 +609,7 @@ pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileS
         None => None,
     };
     let harness_hints = match obj.get("harness_hints") {
-        Some(v) => Some(parse_harness_hints(
-            v,
-            &format!("{pattern}.harness_hints"),
-        )?),
+        Some(v) => Some(parse_harness_hints(v, &format!("{pattern}.harness_hints"))?),
         None => None,
     };
 

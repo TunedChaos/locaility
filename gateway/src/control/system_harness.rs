@@ -369,6 +369,17 @@ fn exec_harness_install(
         entry.id
     );
 
+    let req_consent = crate::licensing::consent::harness_requires_explicit_consent(entry);
+    let consent_ok = !req_consent
+        || entry.licensing.as_ref().is_some_and(|l| {
+            crate::licensing::has_consent(
+                state_dir,
+                crate::licensing::ConsentSubjectKind::Harness,
+                &entry.id,
+                &l.spdx_id,
+            )
+        });
+
     if prereq_rep.any_requires_sudo || cmd_needs_sudo {
         return Ok((
             json!({
@@ -379,6 +390,9 @@ fn exec_harness_install(
                 "prereq_steps": prereq_rep.steps,
                 "install_cmd": install_cmd,
                 "cli_fallback_cmd": fallback_cmd,
+                "licensing": entry.licensing,
+                "requires_explicit_consent": req_consent,
+                "consent_recorded": consent_ok,
             }),
             false,
         ));
@@ -394,10 +408,26 @@ fn exec_harness_install(
                 "missing_prereqs": prereq_rep.missing,
                 "prereq_steps": prereq_rep.steps,
                 "install_cmd": install_cmd,
+                "licensing": entry.licensing,
+                "requires_explicit_consent": req_consent,
+                "consent_recorded": consent_ok,
             }),
             false,
         ));
     }
+
+    let accept_lic = req
+        .get("accept_license")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    crate::licensing::ensure_harness_consent(
+        state_dir,
+        entry,
+        accept_lic,
+        crate::licensing::ConsentMethod::ApiConfirmation,
+        false,
+    )
+    .map_err(|e| e.message)?;
 
     let allow_prereqs = req
         .get("install_prereqs")

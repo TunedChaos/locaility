@@ -23,6 +23,13 @@
 		walk_away_score: number;
 		third_party_score?: number | null;
 		edit_format: string;
+		requires_explicit_consent?: boolean;
+		consent_recorded?: boolean;
+		licensing?: {
+			spdx_id: string;
+			copyright_owner: string;
+			tos_notice?: string | null;
+		} | null;
 	}
 
 	export interface GraveyardRow {
@@ -305,7 +312,19 @@
 							{#each installedRows as h (h.id)}
 								<tr>
 									<td class="min-w-0">
-										<div class="font-semibold [overflow-wrap:anywhere]">{h.name}</div>
+										<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+											<span class="font-semibold [overflow-wrap:anywhere]">{h.name}</span>
+											{#if h.licensing?.spdx_id}
+												<span
+													class="badge badge-xs border font-mono [overflow-wrap:anywhere] {h.requires_explicit_consent
+														? 'border-warning/45 bg-warning/15 text-warning'
+														: 'border-base-300 bg-base-200 text-base-content/70'}"
+													title={h.licensing.tos_notice || h.licensing.copyright_owner}
+												>
+													{h.licensing.spdx_id}
+												</span>
+											{/if}
+										</div>
 										<div class="font-mono text-[11px] text-base-content/60 [overflow-wrap:anywhere]">
 											{h.id} ({h.edit_format}, {h.walk_away_score}/100)
 										</div>
@@ -417,7 +436,19 @@
 							{#each availableFiltered as h (h.id)}
 								<tr>
 									<td class="min-w-0">
-										<div class="font-semibold [overflow-wrap:anywhere]">{h.name}</div>
+										<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+											<span class="font-semibold [overflow-wrap:anywhere]">{h.name}</span>
+											{#if h.licensing?.spdx_id}
+												<span
+													class="badge badge-xs border font-mono [overflow-wrap:anywhere] {h.requires_explicit_consent
+														? 'border-warning/45 bg-warning/15 text-warning'
+														: 'border-base-300 bg-base-200 text-base-content/70'}"
+													title={h.licensing.tos_notice || h.licensing.copyright_owner}
+												>
+													{h.licensing.spdx_id}
+												</span>
+											{/if}
+										</div>
 										<div class="flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-base-content/60">
 											<span class="[overflow-wrap:anywhere]">{h.id}</span>
 											<span>({h.edit_format})</span>

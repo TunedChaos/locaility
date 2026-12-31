@@ -6,6 +6,7 @@
 
 mod admin;
 mod admin_bench;
+mod admin_licenses;
 mod admin_node_models;
 mod admin_plan;
 mod admin_queue;
@@ -243,6 +244,7 @@ pub fn router(state: state::AppState) -> Router {
             post(admin_plan::admin_plan_release),
         )
         .route("/admin/resources", get(admin::resources))
+        .route("/admin/licenses", get(admin_licenses::get_licenses))
         .route("/admin/live", get(admin::live))
         .route("/admin/queue", get(admin::queue))
         .route(

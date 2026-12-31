@@ -21,7 +21,9 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility plan [--json] [--profile P] [--context N]
   locaility install [options]                    detect, plan, write config, build Rust, write rules
   locaility update [options]                     update an existing install, keeping saved choices
-  locaility version [--json] | --version         repository and installed versions
+  locaility version [--json] [--licenses]        repository and installed versions
+  locaility credits [--json|--disclaimer|--third-party]
+                                                attributions, active model/harness licenses, and disclaimers
   locaility update-check [--json] [--force]      daily update check
   locaility rules list | check | audit | install | remove
   locaility hook <event>                         native agent lifecycle hook handler (stdin -> stdout JSON)
@@ -416,6 +418,13 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     }
     match argv[0].as_str() {
         "--version" | "version" => {
+            if argv.iter().any(|a| a == "--licenses") {
+                let mut fwd = Vec::new();
+                if argv.iter().any(|a| a == "--json") {
+                    fwd.push("--json".to_string());
+                }
+                return crate::admin_licenses::cmd_credits(&fwd, &state_dir);
+            }
             if argv.iter().any(|a| a == "--json") {
                 let kit_ver = version::kit_version(&state_dir);
                 println!(
@@ -431,6 +440,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
             }
             0
         }
+        "credits" => crate::admin_licenses::cmd_credits(&argv[1..], &state_dir),
         "update-check" => {
             let force = argv.iter().any(|a| a == "--force");
             let as_json = argv.iter().any(|a| a == "--json");

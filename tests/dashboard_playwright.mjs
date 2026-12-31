@@ -587,6 +587,38 @@ async function adminTokenAuth(browser, _sink, opts) {
   await context.close();
 }
 
+async function licensesModalAndOverflowSuite(browser, sink, base, helpers) {
+  for (const vp of [{ width: 1440, height: 900 }, { width: 375, height: 812 }]) {
+    const { context, page } = await helpers.newPage(browser, sink, vp.width, vp.height);
+    await page.goto(base, { waitUntil: 'domcontentloaded' });
+    await waitGatewayConnected(page);
+    await page.waitForSelector('[data-testid="open-licenses-modal"]', { state: 'visible', timeout: 15000 });
+    await helpers.assertNoOverflow(page, `footer_closed_${vp.width}`);
+    await page.click('[data-testid="open-licenses-modal"]');
+    await page.waitForSelector('[data-testid="licenses-modal"]', { state: 'visible', timeout: 15000 });
+    await helpers.assertNoOverflow(page, `licenses_overview_${vp.width}`);
+    await helpers.clickButtonByText(page, 'Datasets & Feeds');
+    await page.waitForFunction(
+      () => document.body.innerText.includes('RyanAlberts/best-of-Agent-Harnesses'),
+      null,
+      { timeout: 10000 }
+    );
+    await helpers.assertNoOverflow(page, `licenses_datasets_${vp.width}`);
+    await helpers.clickButtonByText(page, 'Models & Harnesses');
+    await helpers.assertNoOverflow(page, `licenses_models_${vp.width}`);
+    await helpers.clickButtonByText(page, 'Compiled Notices');
+    await page.waitForFunction(
+      () => document.body.innerText.includes('SQLite'),
+      null,
+      { timeout: 10000 }
+    );
+    await helpers.assertNoOverflow(page, `licenses_compiled_${vp.width}`);
+    await page.click('[data-testid="licenses-modal-close"]');
+    await page.waitForSelector('[data-testid="licenses-modal"]', { state: 'hidden', timeout: 10000 });
+    await context.close();
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.url) {
@@ -622,6 +654,7 @@ async function main() {
     ['bandit_scorecards_and_router_controls', () => scorecardsSuite(browser, sink, args.url, helpers)],
     ['responsive_navigation_and_quick_jump', () => responsiveNavigationSuite(browser, sink, args.url, helpers)],
     ['multinode_remote_worker_control_panel', () => remoteControlSuite(browser, sink, args.url, helpers)],
+    ['licenses_modal_and_zero_overflow', () => licensesModalAndOverflowSuite(browser, sink, args.url, helpers)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);
   for (const [name, fn] of steps) await runSuite(name, browser, sink, fn);

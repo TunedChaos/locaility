@@ -175,7 +175,10 @@ fn register_staged_model_config(args: &StagedModelConfigArgs<'_>) -> Result<(), 
         *entry = json!({});
     }
     let m = entry.as_object_mut().unwrap();
-    m.insert("path".to_string(), json!(args.staged_path.display().to_string()));
+    m.insert(
+        "path".to_string(),
+        json!(args.staged_path.display().to_string()),
+    );
     m.insert(
         "source".to_string(),
         json!(args.staged_path.display().to_string()),

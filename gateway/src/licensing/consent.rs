@@ -134,7 +134,10 @@ pub fn record_consent(
     };
     let text = serde_json::to_string_pretty(&file)
         .map_err(|e| format!("serialize license consents: {e}"))?;
-    kit::atomic_write_private(&state_dir.join(CONSENTS_FILE), format!("{text}\n").as_bytes())?;
+    kit::atomic_write_private(
+        &state_dir.join(CONSENTS_FILE),
+        format!("{text}\n").as_bytes(),
+    )?;
     Ok(rec)
 }
 

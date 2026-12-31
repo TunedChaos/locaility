@@ -277,9 +277,9 @@ pub fn parse_harness_hints(val: &Value, where_path: &str) -> Result<ModelHarness
         }
     }
     if let Some(v) = obj.get("open_source_harnesses_only") {
-        let b = v.as_bool().ok_or_else(|| {
-            format!("{where_path}.open_source_harnesses_only: boolean required")
-        })?;
+        let b = v
+            .as_bool()
+            .ok_or_else(|| format!("{where_path}.open_source_harnesses_only: boolean required"))?;
         out.open_source_harnesses_only = Some(b);
     }
     Ok(out)

@@ -40,9 +40,7 @@ pub const ALLOWED_LICENSE_IDS: &[&str] = &[
     "custom-review",
 ];
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CommercialUsePosture {
     #[default]
@@ -76,9 +74,7 @@ impl CommercialUsePosture {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RedistributionPosture {
     #[default]
@@ -482,9 +478,11 @@ pub fn normalize_hf_license_token(raw: &str) -> Option<&'static str> {
         "nvidia-open-model" | "nvidia" => Some("nvidia-open-model"),
         "msr" | "microsoft-research" => Some("msr"),
         "falcon" | "falcon-tii" | "falcon-llm-license" => Some("falcon-tii"),
-        "openrail" | "openrail++" | "creativeml-openrail-m" | "bigscience-openrail-m" | "rail-m" => {
-            Some("rail-m")
-        }
+        "openrail"
+        | "openrail++"
+        | "creativeml-openrail-m"
+        | "bigscience-openrail-m"
+        | "rail-m" => Some("rail-m"),
         "rail-nc" => Some("rail-nc"),
         "other" | "custom" | "unknown" | "proprietary" => Some("custom-review"),
         _ => None,
@@ -495,7 +493,10 @@ pub fn normalize_hf_license_token(raw: &str) -> Option<&'static str> {
 /// `base_model:*` tag reveals a well-known restricted upstream model lineage.
 pub fn infer_family_license_from_text(text: &str) -> Option<&'static str> {
     let low = text.to_ascii_lowercase();
-    if low.contains("c4ai-command-r") || low.contains("cohereforai/aya") || low.contains("command-a") {
+    if low.contains("c4ai-command-r")
+        || low.contains("cohereforai/aya")
+        || low.contains("command-a")
+    {
         return Some("cc-by-nc-4.0");
     }
     if low.contains("mistral-large") || low.contains("codestral-22b") {
@@ -516,7 +517,11 @@ pub fn infer_family_license_from_text(text: &str) -> Option<&'static str> {
     if low.contains("llama-3") || low.contains("llama3") {
         return Some("llama3");
     }
-    if low.contains("gemma-2") || low.contains("gemma-3") || low.contains("gemma-4") || low.contains("google/gemma") {
+    if low.contains("gemma-2")
+        || low.contains("gemma-3")
+        || low.contains("gemma-4")
+        || low.contains("google/gemma")
+    {
         return Some("gemma");
     }
     if low.contains("qwen2.5-72b") || low.contains("qwen-72b") {

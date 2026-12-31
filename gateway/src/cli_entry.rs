@@ -29,7 +29,7 @@ pub(crate) fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static s
         Some(
             "detect" | "plan" | "rules" | "hook" | "hooks" | "install" | "update" | "version"
             | "--version" | "update-check" | "service" | "harness" | "doctor" | "setup" | "bench"
-            | "review-packet" | "monitor" | "energy" | "completions" | "configure"
+            | "review-packet" | "monitor" | "energy" | "completions" | "configure" | "credits"
             | "release-notes" | "profile",
         ) => ("kit", false),
         Some("node") => ("node", true),

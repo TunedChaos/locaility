@@ -102,6 +102,7 @@ pub async fn get_models(
             });
         }
 
+        let prof_cat = crate::profiles::Catalog::load(Some(&state_dir));
         let models: Vec<Value> = normalized_models_map(&cfg)
             .into_iter()
             .map(|(name, spec)| {
@@ -117,6 +118,10 @@ pub async fn get_models(
                     ),
                     None => crate::mode_display::model_mode_and_runtime(&cfg_typed, &name, None),
                 };
+                let (resolved_lic, sidecar_present, harness_hints) =
+                    crate::admin_licenses::resolve_configured_model_licensing(
+                        &prof_cat, &name, &spec,
+                    );
                 let mut row = json!({
                     "name": name,
                     "source": spec.get("source"),
@@ -127,6 +132,9 @@ pub async fn get_models(
                     "slot": slot,
                     "execution_mode": exec_mode,
                     "runtime": runtime,
+                    "licensing": resolved_lic,
+                    "sidecar_present": sidecar_present,
+                    "harness_hints": harness_hints,
                 });
                 if let Some(detail) = details.get(&name) {
                     row["model_detail"] = json!(detail);

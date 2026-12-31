@@ -214,10 +214,7 @@ fn render_get_outcome(out: &get::GetOutcome) -> Result<i32, FindError> {
     }
     if let Some(ref hints) = out.harness_hints {
         if !hints.recommended_harnesses.is_empty() {
-            println!(
-                "harnesses:   {}",
-                hints.recommended_harnesses.join(", ")
-            );
+            println!("harnesses:   {}", hints.recommended_harnesses.join(", "));
         }
     }
     if let Some(warn) = &out.provenance_warning {

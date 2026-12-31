@@ -173,10 +173,13 @@ pub(crate) async fn models_info(
     let gate_busy = state.download_gate.try_lock().is_err();
     let download_running = st.download_running || gate_busy;
 
+    let prof_cat = crate::profiles::Catalog::load(Some(&state.state_dir));
     let models: Vec<Value> = normalized_models_map(&cfg)
         .into_iter()
         .map(|(name, m)| {
             let caps: Vec<String> = model_caps(&m).into_iter().collect();
+            let (resolved_lic, sidecar_present, harness_hints) =
+                crate::admin_licenses::resolve_configured_model_licensing(&prof_cat, &name, &m);
             json!({
                 "name": name,
                 "installed": is_model_downloaded(&m),
@@ -186,6 +189,9 @@ pub(crate) async fn models_info(
                 "size_gib": m.get("size_gib"),
                 "capabilities": caps,
                 "added_by": m.get("added_by"),
+                "licensing": resolved_lic,
+                "sidecar_present": sidecar_present,
+                "harness_hints": harness_hints,
             })
         })
         .collect();

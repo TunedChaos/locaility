@@ -124,7 +124,13 @@ fn permissive_apache_and_mit_are_zero_friction_while_restricted_gates_cleanly() 
     .unwrap();
 
     // LAN staging gates restricted models on same_entity_cluster and blocks prohibited models.
-    let nc = intersect_model_licenses("CohereForAI/aya-23-8B", None, Some("cc-by-nc-4.0"), &[], false);
+    let nc = intersect_model_licenses(
+        "CohereForAI/aya-23-8B",
+        None,
+        Some("cc-by-nc-4.0"),
+        &[],
+        false,
+    );
     let stage_err =
         ensure_lan_staging_consent(&dir, "aya-8b", &nc, false, ConsentMethod::ApiConfirmation)
             .unwrap_err();

@@ -79,8 +79,7 @@ pub fn read_weight_sidecar(weight_path: &Path) -> Option<WeightLicenseSidecar> {
     serde_json::from_str::<WeightLicenseSidecar>(&raw).ok()
 }
 
-const B64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn b64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -150,10 +149,8 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
         } else {
             b64_val(bytes[i + 3]).ok_or("invalid base64 character")?
         };
-        let n = (u32::from(c0) << 18)
-            | (u32::from(c1) << 12)
-            | (u32::from(c2) << 6)
-            | u32::from(c3);
+        let n =
+            (u32::from(c0) << 18) | (u32::from(c1) << 12) | (u32::from(c2) << 6) | u32::from(c3);
         out.push(((n >> 16) & 0xff) as u8);
         if !pad2 {
             out.push(((n >> 8) & 0xff) as u8);
