@@ -156,3 +156,40 @@ test('3-tier responsive shell keeps theme-picker unique, pins medium AppNav belo
 	assert.match(nav, /--app-header-h/);
 	assert.match(layout, /--sticky-top-offset/);
 });
+
+test('PageSectionsBar, QuickJumpModal, BackToTopButton, and cross-page Configure deep-links are wired across views', () => {
+	for (const rel of [
+		'lib/components/shell/PageSectionsBar.svelte',
+		'lib/components/shell/QuickJumpModal.svelte',
+		'lib/components/shell/BackToTopButton.svelte'
+	]) {
+		assert.equal(fs.existsSync(path.join(SRC_ROOT, rel)), true, `${rel} must exist`);
+	}
+
+	const sectionsBar = readSrc('lib/components/shell/PageSectionsBar.svelte');
+	const quickJump = readSrc('lib/components/shell/QuickJumpModal.svelte');
+	const backTop = readSrc('lib/components/shell/BackToTopButton.svelte');
+	const card = readSrc('lib/components/shell/CollapsibleCard.svelte');
+	const layout = readSrc('routes/+layout.svelte');
+
+	assert.match(sectionsBar, /data-testid="page-sections-bar"/);
+	assert.match(sectionsBar, /data-testid="sections-collapse-all"/);
+	assert.match(quickJump, /data-testid="quick-jump-modal"/);
+	assert.match(quickJump, /data-testid="quick-jump-input"/);
+	assert.match(backTop, /data-testid="back-to-top"/);
+	assert.match(card, /\bscroll-mt-sticky\b/);
+	assert.match(layout, /QuickJumpModal/);
+	assert.match(layout, /BackToTopButton/);
+
+	const upsCard = readSrc('lib/components/energy/UpsStatusCard.svelte');
+	const scorecards = readSrc('lib/components/models/ScorecardsTable.svelte');
+	const inventory = readSrc('lib/components/models/ModelsInventory.svelte');
+	const nodesPage = readSrc('routes/nodes/+page.svelte');
+	const livePage = readSrc('routes/live/+page.svelte');
+
+	assert.match(upsCard, /\?tab=energy#ctrl-energy-ups-policy/);
+	assert.match(scorecards, /\?tab=gateway#ctrl-gw-router/);
+	assert.match(inventory, /\?tab=models#ctrl-models-cleanup/);
+	assert.match(nodesPage, /\?tab=nodes#ctrl-nodes-discovery/);
+	assert.match(livePage, /\?tab=gateway#ctrl-gw-tunables/);
+});

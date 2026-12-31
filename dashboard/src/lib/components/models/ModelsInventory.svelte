@@ -1,6 +1,7 @@
 <!-- dashboard/src/lib/components/models/ModelsInventory.svelte -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { apiGet, apiPost } from '$lib/api/client';
 	import ModelFinderPanel from '$lib/components/models/ModelFinderPanel.svelte';
 	import ModelPrunePanel, {
@@ -163,6 +164,12 @@
 	countBadge={displayedModels.length > 0 ? `${displayedModels.length} models` : null}
 >
 	{#snippet headerActions()}
+		<a
+			href="{resolve('/control')}?tab=models#ctrl-models-cleanup"
+			class="btn btn-ghost btn-xs text-xs text-info no-underline"
+		>
+			Cleanup Policy
+		</a>
 		{#if selectableNodes.length > 1}
 			<select
 				aria-label="Inspect node models"

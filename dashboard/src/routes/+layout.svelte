@@ -2,14 +2,19 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount, type Snippet } from 'svelte';
+	import { page } from '$app/state';
 	import DiffBackupDrawer from '$lib/components/control/DiffBackupDrawer.svelte';
 	import UnsavedChangesBar from '$lib/components/control/UnsavedChangesBar.svelte';
 	import AppHeader from '$lib/components/shell/AppHeader.svelte';
 	import AppNav from '$lib/components/shell/AppNav.svelte';
+	import BackToTopButton from '$lib/components/shell/BackToTopButton.svelte';
 	import MobileNavDrawer from '$lib/components/shell/MobileNavDrawer.svelte';
+	import QuickJumpModal from '$lib/components/shell/QuickJumpModal.svelte';
 	import SampleDataBanner from '$lib/components/shell/SampleDataBanner.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
+	import { isKnownSectionId } from '$lib/utils/nav_catalog';
+	import { focusAndScrollSection } from '$lib/utils/section_jump';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -27,6 +32,20 @@
 		themeStore.init();
 		const stop = gatewayStore.start();
 		return stop;
+	});
+
+	$effect(() => {
+		const rawHash = page.url.hash;
+		const pathname = page.url.pathname;
+		if (!rawHash || pathname.endsWith('/control')) return;
+		const clean = rawHash.startsWith('#card-')
+			? rawHash.slice(6)
+			: rawHash.startsWith('#')
+				? rawHash.slice(1)
+				: rawHash;
+		if (isKnownSectionId(clean)) {
+			void focusAndScrollSection(clean);
+		}
 	});
 
 	function handleGlobalKeydown(e: KeyboardEvent): void {
@@ -63,6 +82,8 @@
 		onClose={() => (mobileNavOpen = false)}
 		onOpenQuickJump={() => (quickJumpOpen = true)}
 	/>
+	<QuickJumpModal open={quickJumpOpen} onClose={() => (quickJumpOpen = false)} />
+	<BackToTopButton />
 
 	<UnsavedChangesBar />
 	<DiffBackupDrawer />
