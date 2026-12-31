@@ -61,6 +61,7 @@ fn seed_empirical_runs(
 
 #[test]
 fn gpu_slot1_beats_alphabetically_earlier_local_nvme_and_binds_winning_slot() {
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("bandit-4tier-gpu-vs-nvme");
     let cfg_val = json!({
         "runtime": "llamacpp",
@@ -200,6 +201,7 @@ fn gpu_slot1_beats_alphabetically_earlier_local_nvme_and_binds_winning_slot() {
 
 #[test]
 fn noisy_thompson_draw_does_not_false_cloud_bypass_when_local_incumbent_beats_cloud() {
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("bandit-no-false-bypass");
     let cfg_val = json!({
         "runtime": "llamacpp",
@@ -315,5 +317,137 @@ fn noisy_thompson_draw_does_not_false_cloud_bypass_when_local_incumbent_beats_cl
         );
         assert_eq!(res.routing_source, Some(RoutingSource::BanditPrimary));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cold_nvme_overflow_slot_does_not_hijack_empty_gpu_slot1_but_activates_when_resident_busy() {
+    let _env = crate::kit::test_env::lock_env();
+    let dir = unique_temp_dir("bandit-nvme-overflow-only");
+    let cfg_val = json!({
+        "runtime": "llamacpp",
+        "router": {
+            "enabled": true,
+            "cost_profile": "balanced",
+            "min_bypass_samples": 5
+        },
+        "gateway": {
+            "cloud_input_usd_per_1m": 1.0,
+            "cloud_output_usd_per_1m": 5.0
+        },
+        "slots": [
+            {"name": "slot1", "node": "local", "device": "gpu", "memory_gib": 20.4},
+            {"name": "local-nvme", "node": "local", "device": "nvme", "execution_mode": "nvme", "memory_gib": 20.4}
+        ],
+        "models": {
+            "qwen4": {
+                "source": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS",
+                "allow_disk_offload": true,
+                "tier": "large",
+                "size_gib": 29.84,
+                "memory_gib": 32.5,
+                "capabilities": ["code"]
+            },
+            "qwen3-coder": {
+                "source": "unsloth/Qwen3-Coder-30B-A3B-GGUF:Q4_K_M",
+                "tier": "large",
+                "size_gib": 16.45,
+                "memory_gib": 18.95,
+                "capabilities": ["code"]
+            }
+        }
+    });
+    let mut cfg = Config::from_value(&cfg_val).unwrap();
+    cfg.source_path = Some(dir.join("config.json"));
+
+    let empty_slots = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            node: "local".into(),
+            device: "gpu".into(),
+            memory_gib: 20.4,
+            node_healthy: true,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "local-nvme".into(),
+            node: "local".into(),
+            device: "nvme".into(),
+            memory_gib: 20.4,
+            node_healthy: true,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+    ];
+    let base_fp = local_hardware_fingerprint(&cfg, &empty_slots);
+    let conn = open_readwrite(&dir).unwrap();
+
+    // Exact live reproduction: qwen4 GPU has 96% pass @ 138.6 tok/s (but 32.5G -> 19.5s cold swap),
+    // while qwen3-coder has a fast 147.6 tok/s `:nvme` row (0.9s mmap cold swap estimate!).
+    seed_empirical_runs(
+        &conn,
+        &cfg.router,
+        ScorecardKey::new("local", &base_fp, "qwen4", Tier::Large),
+        48,
+        1,
+        138.6,
+    );
+    seed_empirical_runs(
+        &conn,
+        &cfg.router,
+        ScorecardKey::new(
+            "local",
+            format!("{base_fp}:nvme"),
+            "qwen3-coder",
+            Tier::Large,
+        ),
+        12,
+        2,
+        147.6,
+    );
+    seed_empirical_runs(
+        &conn,
+        &cfg.router,
+        ScorecardKey::new("local", &base_fp, "qwen3-coder", Tier::Large),
+        12,
+        2,
+        18.8,
+    );
+    drop(conn);
+
+    let req = PickRequest {
+        task: Some("code".into()),
+        ..PickRequest::default()
+    };
+    let bctx = BanditContext {
+        state_dir: Some(dir.clone()),
+        input_tokens: None,
+        rng_seed: Some(42),
+        remote_fingerprints: None,
+    };
+
+    // 1. When GPU `slot1` is empty, cold NVMe overflow `local-nvme` must NOT hijack `code`!
+    let res = select_model_with_bandit(&cfg, &empty_slots, &|_| true, &req, &bctx).unwrap();
+    assert_eq!(
+        res.slot.as_deref(),
+        Some("slot1"),
+        "empty GPU slot1 must win over cold NVMe overflow slot, got {:?} ({})",
+        res.slot,
+        res.reason
+    );
+
+    // 2. When GPU `slot1` is busy with another model (`in_flight == 1`), `local-nvme` activates as overflow!
+    let mut busy_gpu_slots = empty_slots.clone();
+    busy_gpu_slots[0].model = Some("other-busy".into());
+    busy_gpu_slots[0].ready = true;
+    busy_gpu_slots[0].in_flight = 1;
+    let overflow_res =
+        select_model_with_bandit(&cfg, &busy_gpu_slots, &|_| true, &req, &bctx).unwrap();
+    assert_eq!(
+        overflow_res.slot.as_deref(),
+        Some("local-nvme"),
+        "when GPU slot1 is busy, empty local-nvme overflow slot should serve concurrent load"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -315,7 +315,7 @@ impl NativeRuntime {
         if mode == ExecutionMode::Nvme || model.allow_disk_offload {
             argv = thrash_guard::wrap_nvme_argv_live(argv, &self.state_dir);
         }
-        let env_extra = if mode == ExecutionMode::Cpu {
+        let env_extra = if matches!(mode, ExecutionMode::Cpu | ExecutionMode::Nvme) {
             llamacpp_cpu_env()
         } else {
             slot_gpu_env(&self.cfg, idx, slot)
