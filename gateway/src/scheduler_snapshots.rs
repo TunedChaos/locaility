@@ -253,11 +253,8 @@ impl Scheduler {
                 .and_then(Value::as_str)
                 .map(str::to_string);
             if let Some(m_name) = model_opt {
-                let (exec_mode, rt) = crate::mode_display::model_mode_and_runtime(
-                    &cfg,
-                    &m_name,
-                    lane_opt.as_deref(),
-                );
+                let (exec_mode, rt) =
+                    crate::mode_display::model_mode_and_runtime(&cfg, &m_name, lane_opt.as_deref());
                 if let Some(obj) = item.as_object_mut() {
                     obj.insert("execution_mode".to_string(), json!(exec_mode));
                     obj.insert("runtime".to_string(), json!(rt));

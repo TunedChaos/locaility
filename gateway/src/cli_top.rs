@@ -487,9 +487,21 @@ mod tests {
             usage: None,
         };
         let text = render_top(&snap);
-        assert!(text.contains("[hybrid/ktransformers]"), "missing slot/queue mode tag: {text}");
-        assert!(text.contains("urgency=background"), "missing lb urgency: {text}");
-        assert!(text.contains("profile=fastest"), "missing lb cost_profile: {text}");
-        assert!(text.contains("hold task-42"), "missing task hold line: {text}");
+        assert!(
+            text.contains("[hybrid/ktransformers]"),
+            "missing slot/queue mode tag: {text}"
+        );
+        assert!(
+            text.contains("urgency=background"),
+            "missing lb urgency: {text}"
+        );
+        assert!(
+            text.contains("profile=fastest"),
+            "missing lb cost_profile: {text}"
+        );
+        assert!(
+            text.contains("hold task-42"),
+            "missing task hold line: {text}"
+        );
     }
 }

@@ -161,9 +161,12 @@ pub(crate) fn enrich_queued_prompt_entries(
             .as_deref()
             .and_then(|name| cfg.slots.iter().find(|s| s.name == name))
         {
-            Some(cs) => {
-                slot_mode_and_runtime(cfg, &cs.name, effective_device(cs, hw_profile), Some(&model))
-            }
+            Some(cs) => slot_mode_and_runtime(
+                cfg,
+                &cs.name,
+                effective_device(cs, hw_profile),
+                Some(&model),
+            ),
             None => model_mode_and_runtime(cfg, &model, None),
         };
         if let Some(obj) = entry.as_object_mut() {
@@ -205,12 +208,17 @@ pub(crate) fn enqueue_queued_prompt(
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         extract_request_urgency(headers, &cfg)
     };
-    state.queue_store.record_request_urgency(request_id, &urgency);
+    state
+        .queue_store
+        .record_request_urgency(request_id, &urgency);
     let rec = crate::queue_store::QueuedPromptRecord::new(
         request_id.to_string(),
         model.to_string(),
         endpoint.to_string(),
-        record.agent.clone().unwrap_or_else(|| "unknown".to_string()),
+        record
+            .agent
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string()),
         record.task_id.clone(),
         step,
         steps_declared,
@@ -241,8 +249,7 @@ pub(crate) fn start_live_tracking(
     let device = state.scheduler.slot_device(&dispatch.slot_name);
     let (exec_mode, runtime, urgency) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-        let (m, r) =
-            slot_mode_and_runtime(&cfg, &dispatch.slot_name, &device, Some(model));
+        let (m, r) = slot_mode_and_runtime(&cfg, &dispatch.slot_name, &device, Some(model));
         (m, r, extract_request_urgency(headers, &cfg))
     };
     state.live.start_request(
@@ -338,7 +345,10 @@ mod tests {
             HeaderValue::from_static("interactive"),
         );
         assert_eq!(extract_request_urgency(&headers, &cfg), "interactive");
-        assert_eq!(extract_request_urgency(&HeaderMap::new(), &cfg), "background");
+        assert_eq!(
+            extract_request_urgency(&HeaderMap::new(), &cfg),
+            "background"
+        );
 
         assert_eq!(format_cli_mode_tag(Some("gpu"), Some("llamacpp")), "[gpu]");
         assert_eq!(
