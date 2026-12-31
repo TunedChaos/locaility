@@ -78,6 +78,7 @@ impl TuiTab {
         }
     }
 
+    #[cfg(any(unix, test))]
     fn next(self) -> Self {
         match self {
             Self::Slots => Self::Models,
@@ -110,6 +111,7 @@ pub struct TuiData {
     pub secret_names: Vec<(String, String)>,
 }
 
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyInput {
     Char(char),
@@ -120,6 +122,7 @@ pub enum KeyInput {
     Esc,
 }
 
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiAction {
     None,
@@ -149,6 +152,7 @@ impl Default for TuiState {
     }
 }
 
+#[cfg(any(unix, test))]
 impl TuiState {
     fn list_len(&self, data: &TuiData) -> usize {
         match self.tab {
@@ -574,7 +578,7 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
             ..TuiState::default()
         };
         print!("{}", render::render_frame(&st, &data, 80));
-        return 0;
+        0
     }
 
     #[cfg(unix)]

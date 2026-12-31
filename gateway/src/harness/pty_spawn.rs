@@ -37,12 +37,54 @@ pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, Stri
 
     let mut master_raw: libc::c_int = -1;
     let mut slave_raw: libc::c_int = -1;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    let mut ws = libc::winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    let ws_ptr: *mut libc::winsize = &raw mut ws;
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
     let ws = libc::winsize {
         ws_row: 24,
         ws_col: 80,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    let ws_ptr: *const libc::winsize = &raw const ws;
+
     // SAFETY: openpty allocates a fresh master/slave pseudo-terminal pair.
     if unsafe {
         libc::openpty(
@@ -50,7 +92,7 @@ pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, Stri
             &mut slave_raw,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &ws,
+            ws_ptr,
         )
     } != 0
     {

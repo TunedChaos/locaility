@@ -152,6 +152,14 @@ fn keyboard_state_machine_switches_tabs_moves_cursor_toggles_auto_and_quits() {
         TuiAction::WireSelectedHarness("opencode".to_string())
     );
 
+    assert_eq!(st.handle_key(KeyInput::Down, &data), TuiAction::None);
+    assert_eq!(st.cursor, 1);
+    assert_eq!(
+        st.handle_key(KeyInput::Enter, &data),
+        TuiAction::InstallSelectedHarness("aider".to_string())
+    );
+    assert_eq!(st.handle_key(KeyInput::Up, &data), TuiAction::None);
+    assert_eq!(st.cursor, 0);
     assert_eq!(st.handle_key(KeyInput::Char('j'), &data), TuiAction::None);
     assert_eq!(st.cursor, 1);
     assert_eq!(
@@ -162,6 +170,7 @@ fn keyboard_state_machine_switches_tabs_moves_cursor_toggles_auto_and_quits() {
         st.handle_key(KeyInput::Char('a'), &data),
         TuiAction::SetAutoHarness
     );
+    assert_eq!(st.handle_key(KeyInput::Esc, &data), TuiAction::Quit);
     assert_eq!(st.handle_key(KeyInput::Char('q'), &data), TuiAction::Quit);
 
     let _ = fs::remove_dir_all(&dir);
