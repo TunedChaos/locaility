@@ -253,7 +253,7 @@ class ControlStore {
 					...this.errorsByTarget,
 					[target]: { status: res.status, code: res.code, message: res.message }
 				};
-				if (target === this.targetNode && res.status !== 404) {
+				if (target === 'local' && this.targetNode === 'local') {
 					this.lastMessage = { kind: 'error', text: res.message };
 				}
 			}

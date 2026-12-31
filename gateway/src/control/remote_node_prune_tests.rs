@@ -169,4 +169,22 @@ async fn remote_and_local_model_prune_reads_usage_db_and_prunes_unused_models() 
             .and_then(Value::as_str),
         Some("unused-beta")
     );
+
+    // System-scoped worker unit forwards ?scope=system from coordinator NodeSshMeta to worker /control/system
+    let coord_cfg_path = fx.coord_dir.join("config.json");
+    let mut coord_cfg: Value =
+        serde_json::from_str(&fs::read_to_string(&coord_cfg_path).unwrap()).unwrap();
+    coord_cfg["nodes"]["w1"]["service_scope"] = json!("system");
+    fs::write(
+        &coord_cfg_path,
+        format!("{}\n", serde_json::to_string_pretty(&coord_cfg).unwrap()),
+    )
+    .unwrap();
+    let (sys_code, sys_body) = get_json(&fx.coord_url, "/admin/nodes/w1/control/system").await;
+    assert_eq!(sys_code, 200, "worker system failed: {sys_body}");
+    assert_eq!(
+        sys_body.pointer("/services/scope").and_then(Value::as_str),
+        Some("system"),
+        "worker /control/system must honor coordinator service_scope: {sys_body}"
+    );
 }

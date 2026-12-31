@@ -221,3 +221,9 @@ export function buildControlUrlSearch(tab: ControlTabId, targetNode: string): st
 	params.set('tab', tab);
 	return `?${params.toString()}`;
 }
+
+export function resolveLegacyWorkerUpdateMode(
+	activeLocks: readonly ExecutionLock[]
+): 'immediate' | 'stage_when_idle' {
+	return activeLocks.length > 0 ? 'stage_when_idle' : 'immediate';
+}

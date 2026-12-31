@@ -21,8 +21,10 @@
 		buildControlUrlSearch,
 		isCoordinatorOnlyTab,
 		isNodesLoadedForTargetResolution,
+		resolveLegacyWorkerUpdateMode,
 		resolveTargetNodeFromUrl
 	} from '$lib/utils/control_helpers';
+	import { cleanVersion } from '$lib/utils/format';
 	import {
 		CONTROL_TABS,
 		CONTROL_TAB_SECTIONS,
@@ -43,6 +45,12 @@
 
 	const nodesLoaded = $derived(isNodesLoadedForTargetResolution(gatewayStore.host));
 	const knownWorkerNames = $derived(gatewayStore.nodes.map((n) => n.name));
+	const targetWorkerVersion = $derived.by((): string => {
+		if (!controlStore.isRemoteTarget) return 'local';
+		const raw = gatewayStore.nodes.find((n) => n.name === controlStore.targetNode)?.version;
+		return raw ? `v${cleanVersion(raw)}` : 'legacy';
+	});
+	const legacyUpdateMode = $derived(resolveLegacyWorkerUpdateMode(controlStore.activeLocks));
 
 	const unseenOptionsCount = $derived(
 		controlStore.isRemoteTarget
@@ -211,12 +219,13 @@
 	async function updateLegacyWorkerViaSsh(): Promise<void> {
 		const target = controlStore.targetNode;
 		if (!target || target === 'local' || updatingLegacyWorker) return;
+		const mode = resolveLegacyWorkerUpdateMode(controlStore.activeLocks);
 		updatingLegacyWorker = true;
 		const res = await apiPost<{ staged?: { id: string } }>('/admin/control/nodes', {
 			action: 'update',
 			name: target,
 			dry_run: false,
-			mode: 'immediate'
+			mode
 		});
 		updatingLegacyWorker = false;
 		if (res.ok) {
@@ -481,6 +490,12 @@
 						<span class="badge badge-sm border-warning/45 bg-warning/15 font-mono text-warning">
 							Upgrade Required
 						</span>
+						<span
+							data-testid="control-worker-upgrade-version"
+							class="badge badge-outline badge-sm font-mono text-base-content/75"
+						>
+							{targetWorkerVersion}
+						</span>
 						<h3 class="text-sm font-semibold text-base-content">
 							Worker {controlStore.targetNode} does not expose signed /control/* endpoints yet
 						</h3>
@@ -495,7 +510,9 @@
 						>
 							{updatingLegacyWorker
 								? 'Updating Worker...'
-								: `Update ${controlStore.targetNode} via SSH`}
+								: legacyUpdateMode === 'stage_when_idle'
+									? `Stage ${controlStore.targetNode} Update for Idle`
+									: `Update ${controlStore.targetNode} via SSH`}
 						</button>
 						<button
 							type="button"
