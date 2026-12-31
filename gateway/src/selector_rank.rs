@@ -27,11 +27,18 @@ pub(crate) struct Candidate<'a> {
 }
 
 pub(crate) fn device_rank(device: &str, target_tier: Tier) -> u8 {
-    match (target_tier, device.eq_ignore_ascii_case("cpu")) {
-        (Tier::Small, true) => 0,
-        (Tier::Small, false) => 1,
-        (_, false) => 0,
-        (_, true) => 1,
+    let norm = device.trim().to_ascii_lowercase();
+    match (target_tier, norm.as_str()) {
+        (Tier::Small, "cpu") => 0,
+        (Tier::Small, "gpu") => 1,
+        (Tier::Small, "hybrid") => 2,
+        (Tier::Small, "nvme" | "disk") => 3,
+        (_, "gpu") => 0,
+        (_, "hybrid") => 1,
+        (_, "cpu") => 2,
+        (_, "nvme" | "disk") => 3,
+        (Tier::Small, _) => 1,
+        (_, _) => 0,
     }
 }
 

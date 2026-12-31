@@ -25,6 +25,8 @@ pub struct SubtaskSpec {
     pub preferred_device: Option<String>,
     #[serde(default)]
     pub preferred_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_slot: Option<String>,
     #[serde(default)]
     pub allow_tier_downgrade: bool,
 }
@@ -41,6 +43,7 @@ impl Default for SubtaskSpec {
             parallelizable: true,
             preferred_device: None,
             preferred_node: None,
+            preferred_slot: None,
             allow_tier_downgrade: false,
         }
     }

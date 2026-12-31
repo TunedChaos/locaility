@@ -20,9 +20,12 @@ use crate::scorecard::fingerprint::{
 };
 use crate::scorecard::store::{open_readonly, LoadScorecardsError};
 use crate::scorecard::{ModelScorecard, RoutingSource, ScorecardKey};
-use crate::selector::rank::{app_note_for, finish_pick_with_telemetry, Candidate, PlacementKind};
-use crate::selector::{BanditContext, PickResult, SlotSnapshot, Tier};
+use crate::selector::{BanditContext, SlotSnapshot, Tier};
 use crate::usage::price_local_savings;
+
+#[path = "bandit_candidates.rs"]
+mod candidates;
+pub(crate) use candidates::evaluate_candidates;
 
 const DEFAULT_TOK_S: f64 = 25.0;
 const DEFAULT_TTFT_S: f64 = 0.60;
@@ -57,6 +60,7 @@ pub struct FeasibleArm<'a> {
 /// Selected arm + probabilistic telemetry returned when Tier 2 succeeds.
 #[derive(Debug, Clone)]
 pub struct BanditChoice {
+    pub arm_idx: usize,
     pub cand_idx: usize,
     pub placement: ArmPlacement,
     pub routing_source: RoutingSource,
@@ -467,7 +471,30 @@ pub fn try_select_feasible_with_urgency(
         .enumerate()
         .any(|(i, (_, _, breaches))| qualifies[i] && !*breaches);
 
-    let mut best: Option<(f64, usize, &FeasibleArm<'_>, &ModelScorecard, f64, f64)> = None;
+    type ArmPick<'b> = (
+        f64,
+        usize,
+        usize,
+        &'b FeasibleArm<'b>,
+        &'b ModelScorecard,
+        f64,
+        f64,
+    );
+    let arm_tie_cmp = |a: &FeasibleArm<'_>, b: &FeasibleArm<'_>| {
+        let dev_a = a.slot.map_or("gpu", |s| s.device.as_str());
+        let dev_b = b.slot.map_or("gpu", |s| s.device.as_str());
+        b.cap_score
+            .cmp(&a.cap_score)
+            .then_with(|| {
+                crate::selector::rank::device_rank(dev_a, target_tier)
+                    .cmp(&crate::selector::rank::device_rank(dev_b, target_tier))
+            })
+            .then_with(|| a.mem_gib.total_cmp(&b.mem_gib))
+            .then_with(|| a.model_name.cmp(b.model_name))
+    };
+
+    let mut best: Option<ArmPick<'_>> = None;
+    let mut best_local_viable: Option<ArmPick<'_>> = None;
     for (idx, arm) in arms.iter().enumerate() {
         let (t_swap, t_run, breaches_sla) = timings[idx];
         if !qualifies[idx] || (any_passes_sla && breaches_sla) {
@@ -529,26 +556,73 @@ pub fn try_select_feasible_with_urgency(
 
         let replace = match best {
             None => true,
-            Some((best_cost, _, best_arm, _, _, _)) => sampled_cost
+            Some((best_cost, _, _, best_arm, _, _, _)) => sampled_cost
                 .total_cmp(&best_cost)
-                .then_with(|| best_arm.cap_score.cmp(&arm.cap_score))
-                .then_with(|| arm.mem_gib.total_cmp(&best_arm.mem_gib))
-                .then_with(|| arm.model_name.cmp(best_arm.model_name))
+                .then_with(|| arm_tie_cmp(arm, best_arm))
                 .is_lt(),
         };
         if replace {
-            best = Some((sampled_cost, arm.cand_idx, arm, card, *p_draw, mean_cost));
+            best = Some((
+                sampled_cost,
+                idx,
+                arm.cand_idx,
+                arm,
+                card,
+                *p_draw,
+                mean_cost,
+            ));
+        }
+
+        let arm_would_bypass = cfg.router.cloud_bypass_enabled
+            && card.total_runs >= cfg.router.min_bypass_samples
+            && c_cloud_direct > 0.0
+            && mean_cost > c_cloud_direct;
+        if !arm_would_bypass {
+            let replace_viable = match best_local_viable {
+                None => true,
+                Some((best_mcost, _, _, best_arm, _, _, _)) => mean_cost
+                    .total_cmp(&best_mcost)
+                    .then_with(|| arm_tie_cmp(arm, best_arm))
+                    .is_lt(),
+            };
+            if replace_viable {
+                best_local_viable =
+                    Some((mean_cost, idx, arm.cand_idx, arm, card, *p_draw, mean_cost));
+            }
         }
     }
 
-    let Some((_, cand_idx, chosen_arm, chosen_card, sampled_p, mean_cost)) = best else {
+    let Some((
+        _,
+        mut arm_idx,
+        mut cand_idx,
+        mut chosen_arm,
+        mut chosen_card,
+        mut sampled_p,
+        mut mean_cost,
+    )) = best
+    else {
         return BanditOutcome::Fallback(RoutingSource::FallbackColdStart);
     };
 
-    let cloud_bypass = cfg.router.cloud_bypass_enabled
+    let mut cloud_bypass = cfg.router.cloud_bypass_enabled
         && chosen_card.total_runs >= cfg.router.min_bypass_samples
         && c_cloud_direct > 0.0
         && mean_cost > c_cloud_direct;
+
+    // Never escalate to cloud solely because an exploratory high-variance Thompson
+    // draw beat a proven local incumbent whose posterior-mean expected cost beats cloud.
+    if cloud_bypass {
+        if let Some((_, v_aidx, v_cidx, v_arm, v_card, v_p, v_mcost)) = best_local_viable {
+            arm_idx = v_aidx;
+            cand_idx = v_cidx;
+            chosen_arm = v_arm;
+            chosen_card = v_card;
+            sampled_p = v_p;
+            mean_cost = v_mcost;
+            cloud_bypass = false;
+        }
+    }
 
     let routing_source = if cloud_bypass {
         RoutingSource::BanditCloudBypass
@@ -557,6 +631,7 @@ pub fn try_select_feasible_with_urgency(
     };
 
     BanditOutcome::Selected(BanditChoice {
+        arm_idx,
         cand_idx,
         placement: chosen_arm.placement,
         routing_source,
@@ -568,170 +643,10 @@ pub fn try_select_feasible_with_urgency(
     })
 }
 
-/// Bridge Tier-1-filtered `Candidate` entries from `selector_score.rs` into
-/// strictly feasible 4-tier `FeasibleArm`s (`gpu`, `hybrid`, `cpu`, `nvme`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate_candidates<'a>(
-    cfg: &Config,
-    slots: &'a [SlotSnapshot],
-    active: &[&'a Candidate<'a>],
-    has_slots: bool,
-    target_tier: Tier,
-    req: &crate::selector::PickRequest,
-    app_budget: Option<f64>,
-    app_note: Option<&str>,
-    bandit_ctx: &BanditContext,
-) -> Result<PickResult, RoutingSource> {
-    if !cfg.router.enabled {
-        return Err(RoutingSource::FallbackDisabled);
-    }
-
-    let any_non_swap = active
-        .iter()
-        .any(|c| c.warm_idle.is_some() || c.empty_idle.is_some() || c.warm_busy.is_some());
-    let mut arms: Vec<FeasibleArm<'a>> = Vec::new();
-    let mut arm_slots: Vec<Option<&'a SlotSnapshot>> = Vec::new();
-
-    for (cand_idx, c) in active.iter().enumerate() {
-        if let Some(req_ctx) = req.min_context.filter(|&n| n > 0) {
-            if c.spec.context.is_some_and(|ctx| ctx < req_ctx) {
-                continue;
-            }
-        }
-        if let Some(bud) = app_budget {
-            if !c.spec.bypasses_mem_cap(&cfg.runtime) && c.spec.memory_gib > bud {
-                continue;
-            }
-        }
-        let any_meets_tier = active.iter().any(|x| x.tier >= target_tier);
-        if (!cfg.router.allow_verified_downtier || req.disable_downtier)
-            && any_meets_tier
-            && c.tier < target_tier
-        {
-            continue;
-        }
-
-        let mut push_arm = |slot: Option<&'a SlotSnapshot>, placement: ArmPlacement| {
-            let mem_gib =
-                crate::bandit_rightsize::estimate_arm_memory_gib(c.name, c.spec, c.tier, slot);
-            arms.push(FeasibleArm {
-                cand_idx,
-                model_name: c.name,
-                cap_score: c.cap_score,
-                history_tok_s: c.history_tok_s,
-                history_ttft_ms: c.history_ttft_ms,
-                mem_gib,
-                slot,
-                placement,
-            });
-            arm_slots.push(slot);
-        };
-
-        if let Some(s) = c.warm_idle {
-            push_arm(Some(s), ArmPlacement::WarmIdle);
-        }
-        // Allow non-GPU slots (`cpu`, `hybrid`, `nvme`) to compete across ALL tiers!
-        if let Some(s) = c.cpu_warm_idle {
-            if c.warm_idle.map(|w| w.name.as_str()) != Some(s.name.as_str()) {
-                push_arm(Some(s), ArmPlacement::WarmIdle);
-            }
-        }
-        if let Some(s) = c.empty_idle {
-            push_arm(Some(s), ArmPlacement::EmptyIdle);
-        }
-        if let Some(s) = c.cpu_empty_idle {
-            if c.empty_idle.map(|e| e.name.as_str()) != Some(s.name.as_str()) {
-                push_arm(Some(s), ArmPlacement::EmptyIdle);
-            }
-        }
-        if let Some(s) = c.warm_busy {
-            push_arm(Some(s), ArmPlacement::WarmBusy);
-        }
-        if c.warm_idle.is_none()
-            && c.cpu_warm_idle.is_none()
-            && c.empty_idle.is_none()
-            && c.cpu_empty_idle.is_none()
-            && c.warm_busy.is_none()
-        {
-            if !has_slots {
-                push_arm(None, ArmPlacement::NoSlots);
-            } else if req.allow_swap || !any_non_swap {
-                if let Some(s) = c.swap_slot {
-                    push_arm(Some(s), ArmPlacement::Swap);
-                }
-            }
-        }
-    }
-
-    match try_select_feasible_with_urgency(
-        cfg,
-        slots,
-        &arms,
-        target_tier,
-        req.urgency,
-        req.max_latency_s,
-        req.task.as_deref(),
-        req.optimize,
-        req.disable_downtier,
-        bandit_ctx,
-    ) {
-        BanditOutcome::Fallback(source) => Err(source),
-        BanditOutcome::Selected(choice) => {
-            let chosen_cand = active[choice.cand_idx];
-            let chosen_arm_pos = arms
-                .iter()
-                .position(|a| a.cand_idx == choice.cand_idx && a.placement == choice.placement)
-                .unwrap_or(0);
-            let chosen_slot = arm_slots.get(chosen_arm_pos).copied().flatten();
-            let p_kind = match choice.placement {
-                ArmPlacement::WarmIdle | ArmPlacement::WarmBusy => PlacementKind::Warm,
-                ArmPlacement::EmptyIdle => PlacementKind::Empty,
-                ArmPlacement::Swap => PlacementKind::Swap,
-                ArmPlacement::NoSlots => PlacementKind::NoSlots,
-            };
-            let reason = if choice.cloud_bypass {
-                format!(
-                    "bandit_cloud_bypass: local expected cost ${:.4} exceeds direct cloud ${:.4} (mean pass {:.0}%)",
-                    choice.expected_cost_usd,
-                    choice.direct_cloud_cost_usd,
-                    choice.mean_p_success * 100.0
-                )
-            } else {
-                let where_s = match chosen_slot {
-                    Some(s) => format!(" in {} on {}", s.name, s.norm_node()),
-                    None => String::new(),
-                };
-                format!(
-                    "bandit_primary: lowest expected cost ${:.4}{} (sampled pass {:.0}%, mean {:.0}%, profile={})",
-                    choice.expected_cost_usd,
-                    where_s,
-                    choice.sampled_p_success * 100.0,
-                    choice.mean_p_success * 100.0,
-                    crate::optimization::resolve_optimization_policy(
-                        cfg,
-                        req.task.as_deref(),
-                        req.optimize,
-                        crate::energy::ups::latest_ups_snapshot().on_battery_active
-                    )
-                    .profile
-                    .as_str()
-                )
-            };
-            Ok(finish_pick_with_telemetry(
-                chosen_cand,
-                chosen_slot,
-                p_kind,
-                reason,
-                app_note_for(chosen_cand.mem_key, app_budget, app_note),
-                Some(choice.routing_source),
-                Some(choice.expected_cost_usd),
-                Some(choice.direct_cloud_cost_usd),
-                Some(choice.cloud_bypass),
-            ))
-        }
-    }
-}
-
 #[cfg(test)]
 #[path = "bandit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bandit_4tier_tests.rs"]
+mod four_tier_tests;
