@@ -259,12 +259,9 @@ pub fn select_model_with_bandit(
         &bandit_active,
         has_slots,
         target_tier,
-        req.allow_swap,
-        req.min_context,
+        req,
         app_budget,
         app_note.as_deref(),
-        req.urgency,
-        req.max_latency_s,
         bandit_ctx,
     ) {
         Ok(picked) => return Ok(picked),

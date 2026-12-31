@@ -25,6 +25,7 @@
 	}
 
 	interface DecideResult {
+		effective_profile?: string;
 		inferred_task: string;
 		inferred_tier: string;
 		input_tokens: number;
@@ -96,6 +97,7 @@
 	let prompt = $state('');
 	let task = $state('');
 	let urgency = $state('normal');
+	let optimize = $state('');
 	let allowSwap = $state(true);
 	let decide = $state<DecideResult | null>(null);
 	let decideBusy = $state(false);
@@ -131,6 +133,7 @@
 			prompt,
 			task: task.trim() || undefined,
 			urgency,
+			optimize: optimize || undefined,
 			allow_swap: allowSwap
 		});
 		decideBusy = false;
@@ -211,6 +214,21 @@
 						<option value="background">background</option>
 					</select>
 				</label>
+				<label class="flex w-36 min-w-0 flex-col gap-1">
+					<span class="text-[11px] text-base-content/60">Optimize</span>
+					<select
+						data-testid="decide-optimize-select"
+						class="select select-bordered select-xs font-mono text-xs"
+						bind:value={optimize}
+					>
+						<option value="">auto (config)</option>
+						<option value="balanced">balanced</option>
+						<option value="accuracy">accuracy</option>
+						<option value="speed">speed</option>
+						<option value="cost">cost</option>
+						<option value="eco">eco</option>
+					</select>
+				</label>
 				<label class="flex cursor-pointer items-center gap-1.5 pb-1">
 					<input type="checkbox" class="toggle toggle-xs" bind:checked={allowSwap} />
 					<span class="text-[11px] text-base-content/75">allow swap</span>
@@ -234,6 +252,14 @@
 
 			{#if decide}
 				<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+					{#if decide.effective_profile}
+						<span
+							data-testid="decide-profile-badge"
+							class="badge badge-sm whitespace-normal [overflow-wrap:anywhere] badge-primary badge-outline font-mono"
+						>
+							profile={decide.effective_profile}
+						</span>
+					{/if}
 					<span class="badge badge-sm whitespace-normal [overflow-wrap:anywhere] badge-outline font-mono">
 						tier={decide.inferred_tier}
 					</span>
@@ -270,7 +296,7 @@
 						</thead>
 						<tbody>
 							{#each decide.arms as arm (`${arm.node}:${arm.model}`)}
-								<tr class:opacity-55={!arm.qualifies}>
+								<tr class={!arm.qualifies ? 'opacity-55' : ''}>
 									<td class="font-mono [overflow-wrap:anywhere]">
 										{arm.model}
 										{#if arm.selected}

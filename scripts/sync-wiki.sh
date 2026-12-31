@@ -357,7 +357,7 @@ validate_headings() {
     rel="${f#"$SRC_DIR"/}"
     page="${rel%.md}"
     case "$page" in Home|_*) continue ;; esac
-    first="$(sed -e 's/\r$//' "$f" | awk 'NF { print; exit }')"
+    first="$(awk '{ sub(/\r$/, ""); if (NF) { print; exit } }' "$f")"
     case "$first" in
       '# '*) err "$rel: redundant leading H1 heading (GitHub Wiki renders the page title above the body): $first" ;;
     esac

@@ -349,6 +349,42 @@ fn default_node_failure_threshold() -> u32 {
     2
 }
 
+/// Unified routing and inference parameter optimization profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OptimizationProfile {
+    Accuracy,
+    Speed,
+    Cost,
+    Balanced,
+    Eco,
+}
+
+impl OptimizationProfile {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "accuracy" | "quality" | "prioritize_accuracy" | "quality_first" | "max" => {
+                Some(Self::Accuracy)
+            }
+            "speed" | "fast" | "fastest" | "prioritize_speed" | "low_latency" => Some(Self::Speed),
+            "cost" | "cheapest" | "budget" | "prioritize_cost" | "low_cost" => Some(Self::Cost),
+            "balanced" | "default" | "standard" => Some(Self::Balanced),
+            "eco" | "green" | "battery" | "efficiency" | "prioritize_efficiency" => Some(Self::Eco),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accuracy => "accuracy",
+            Self::Speed => "speed",
+            Self::Cost => "cost",
+            Self::Balanced => "balanced",
+            Self::Eco => "eco",
+        }
+    }
+}
+
 /// Cost vs latency optimization profile for the expected-cost bandit router.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -575,6 +611,16 @@ pub struct RouterConfig {
     pub allow_verified_downtier: bool,
     pub max_downtier_quality_drop: f64,
     pub prefer_minimal_sufficient: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization_profile: Option<OptimizationProfile>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub role_profiles: std::collections::BTreeMap<String, OptimizationProfile>,
+    pub auto_eco_on_battery: bool,
+    pub auto_step_up_on_retry: bool,
+    pub auto_probe_idle: bool,
+    pub auto_probe_min_idle_s: u64,
+    pub auto_probe_cooldown_s: u64,
+    pub auto_probe_quiet_cooldown_s: u64,
     pub discovery: DiscoveryTrustConfig,
 }
 
@@ -598,6 +644,14 @@ impl Default for RouterConfig {
             allow_verified_downtier: true,
             max_downtier_quality_drop: 0.02,
             prefer_minimal_sufficient: true,
+            optimization_profile: None,
+            role_profiles: std::collections::BTreeMap::new(),
+            auto_eco_on_battery: true,
+            auto_step_up_on_retry: true,
+            auto_probe_idle: true,
+            auto_probe_min_idle_s: 180,
+            auto_probe_cooldown_s: 900,
+            auto_probe_quiet_cooldown_s: 120,
             discovery: DiscoveryTrustConfig::default(),
         }
     }

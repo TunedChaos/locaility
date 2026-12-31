@@ -107,6 +107,10 @@ pub struct PickRequest {
     pub urgency: Option<crate::config::RequestUrgency>,
     /// Optional explicit SLA latency ceiling in seconds.
     pub max_latency_s: Option<f64>,
+    /// Optional unified optimization profile ('accuracy', 'speed', 'cost', 'balanced', 'eco').
+    pub optimize: Option<crate::config::OptimizationProfile>,
+    /// Suppress lower-tier down-tiering on this pick (used by retry step-up).
+    pub disable_downtier: bool,
 }
 
 #[derive(Clone, Debug, Default)]

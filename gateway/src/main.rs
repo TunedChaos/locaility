@@ -100,6 +100,7 @@ mod node_models;
 mod node_staging;
 mod node_transport;
 mod node_view;
+mod optimization;
 mod placement;
 mod planner;
 mod pools;
@@ -129,6 +130,7 @@ mod staging;
 mod state;
 mod strategy;
 mod strategy_history;
+mod strategy_hybrid;
 mod task_holds;
 mod usage;
 mod version;
@@ -255,6 +257,11 @@ pub fn router(state: state::AppState) -> Router {
         .route(
             "/admin/router/decide",
             post(admin_bench::router_decide_post),
+        )
+        .route("/admin/router/radar", get(admin_bench::router_radar_get))
+        .route(
+            "/admin/router/radar/probe",
+            post(admin_bench::router_radar_probe_post),
         )
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))

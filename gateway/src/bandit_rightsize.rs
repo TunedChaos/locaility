@@ -190,6 +190,36 @@ pub fn check_tier_qualification(
     Ok(())
 }
 
+/// Query latest live or sampled wattage for `node_id` from `locaility.db`.
+pub fn live_node_watts(
+    conn: Option<&rusqlite::Connection>,
+    node_id: &str,
+    device: &str,
+) -> Option<f64> {
+    let conn = conn?;
+    let w: Option<f64> = if node_id == "local" {
+        conn.query_row(
+            "SELECT COALESCE(wall_w, total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
+             FROM energy_samples ORDER BY ts DESC LIMIT 1",
+            [],
+            |r| r.get::<_, Option<f64>>(0),
+        )
+        .ok()
+        .flatten()
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(wall_w, total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
+             FROM node_energy_samples WHERE node = ?1 ORDER BY ts DESC LIMIT 1",
+            rusqlite::params![node_id],
+            |r| r.get::<_, Option<f64>>(0),
+        )
+        .ok()
+        .flatten()
+    };
+    let _ = device;
+    w.filter(|v| v.is_finite() && *v > 0.0)
+}
+
 /// Small slot/compute conservation cost added to `sampled_cost` among quality-qualified arms
 /// so minimal-sufficient models win ties without evicting warm VRAM unnecessarily.
 pub fn minimal_sufficient_footprint_usd(
@@ -287,6 +317,7 @@ pub struct ArmDecisionRow {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DecisionExplanation {
+    pub effective_profile: String,
     pub inferred_task: String,
     pub inferred_tier: String,
     pub input_tokens: usize,
@@ -313,6 +344,7 @@ pub fn explain_decision(
     task_hint: Option<&str>,
     tier_override: Option<Tier>,
     urgency: Option<RequestUrgency>,
+    optimize: Option<crate::config::OptimizationProfile>,
     allow_swap: bool,
 ) -> DecisionExplanation {
     let analysis = analyze_prompt(prompt, None, task_hint, None, None, None);
@@ -336,6 +368,7 @@ pub fn explain_decision(
         require_downloaded: false,
         min_context: (analysis.input_tokens > 32).then_some(analysis.min_context_tokens),
         urgency,
+        optimize,
         ..PickRequest::default()
     };
     let bctx = BanditContext {
@@ -384,7 +417,15 @@ pub fn explain_decision(
             }
         }
     }
-    let q_floor = quality_floor_for_incumbent(best_inc_mean, &cfg.router);
+    let policy = crate::optimization::resolve_optimization_policy(
+        cfg,
+        Some(&eff_task),
+        optimize,
+        crate::energy::ups::latest_ups_snapshot().on_battery_active,
+    );
+    let mut eff_router = cfg.router.clone();
+    eff_router.max_downtier_quality_drop = policy.max_downtier_drop;
+    let q_floor = quality_floor_for_incumbent(best_inc_mean, &eff_router);
     let selected_name = pick_res.as_ref().map(|p| p.model.as_str());
 
     let mut arms: Vec<ArmDecisionRow> = Vec::new();
@@ -412,7 +453,7 @@ pub fn explain_decision(
         let (qualifies, qualify_note) = if !any_meets_tier {
             (true, "highest_available_tier".to_string())
         } else {
-            match check_tier_qualification(m_tier, target_tier, card, best_inc_mean, &cfg.router) {
+            match check_tier_qualification(m_tier, target_tier, card, best_inc_mean, &eff_router) {
                 Ok(()) if m_tier < target_tier => (true, "verified_downtier".to_string()),
                 Ok(()) => (true, "meets_target_tier".to_string()),
                 Err(code) => (false, code.to_string()),
@@ -463,6 +504,7 @@ pub fn explain_decision(
     });
 
     DecisionExplanation {
+        effective_profile: policy.profile.as_str().to_string(),
         inferred_task: eff_task,
         inferred_tier: target_tier.as_str().to_string(),
         input_tokens: analysis.input_tokens,

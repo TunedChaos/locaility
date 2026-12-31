@@ -286,12 +286,39 @@ pub fn apply_for_state(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let state_dir = state.config_path.as_deref().and_then(|p| p.parent());
+    let opt_hdr = crate::optimization::parse_optimize_header(headers);
+    let ups_ob = crate::energy::ups::latest_ups_snapshot().on_battery_active;
+    let eff_posture = directives.posture.or_else(|| {
+        let role_configured = task.as_deref().is_some_and(|t| {
+            cfg.router
+                .role_profiles
+                .contains_key(&t.to_ascii_lowercase())
+                || (t == "coding" && cfg.router.role_profiles.contains_key("code"))
+        });
+        if opt_hdr.is_some()
+            || cfg.router.optimization_profile.is_some()
+            || role_configured
+            || (ups_ob && cfg.router.auto_eco_on_battery)
+        {
+            Some(
+                crate::optimization::resolve_optimization_policy(
+                    &cfg,
+                    task.as_deref(),
+                    opt_hdr,
+                    ups_ob,
+                )
+                .posture,
+            )
+        } else {
+            None
+        }
+    });
     let resolved = resolve_for_config(
         &cfg,
         state_dir,
         model,
         task.as_deref(),
-        directives.posture,
+        eff_posture,
         directives.policy,
     );
     apply_to_chat_body(body, &resolved)
