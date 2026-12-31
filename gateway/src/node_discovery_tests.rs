@@ -17,6 +17,7 @@ fn node(url: &str) -> NodeConfig {
         ca_cert: None,
         signing_key_env: None,
         tags: Vec::new(),
+        models: Vec::new(),
         weight: 1.0,
         priority: 0,
         enabled: true,

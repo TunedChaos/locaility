@@ -7,17 +7,20 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::config::Config;
+use crate::config::{Config, ModelSpec};
 use crate::scorecard::fingerprint::local_hardware_fingerprint;
 use crate::scorecard::store::{list_for_node_fingerprint, open_readonly};
 use crate::scorecard::ModelScorecard;
-use crate::selector::Tier;
+use crate::selector::{infer_tier, Tier};
 
 pub const MIN_LEADER_POSTERIOR: f64 = 0.50;
 pub const MAX_LEADER_ESCALATION: f64 = 0.50;
 pub const FAIL_POSTERIOR_THRESHOLD: f64 = 0.40;
 pub const DOMINATION_PASS_MARGIN: f64 = 0.10;
 pub const MIN_DOMINATION_RUNS: u64 = 5;
+pub const PARETO_MIN_POSTERIOR: f64 = 0.70;
+pub const PARETO_SPEED_RATIO: f64 = 1.20;
+pub const PARETO_MEM_FOOTPRINT_RATIO: f64 = 0.75;
 
 /// Empirical scorecard evaluation for one configured model during `llm-find prune`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -79,11 +82,71 @@ fn peer_covers_roles(peer_roles: &[String], target_roles: &[String]) -> bool {
         .all(|r| peer_roles.iter().any(|p| p.eq_ignore_ascii_case(r)))
 }
 
+fn model_footprint_gib(spec: Option<&ModelSpec>) -> f64 {
+    let Some(s) = spec else {
+        return 0.0;
+    };
+    if s.memory_gib.is_finite() && s.memory_gib > 0.0 {
+        return s.memory_gib;
+    }
+    if let Some(sz) = s.size_gib.filter(|v| v.is_finite() && *v > 0.0) {
+        return sz;
+    }
+    crate::runtime::probe_cached_model_size_gib(s).unwrap_or(0.0)
+}
+
+fn role_to_target_tier(role: &str) -> Option<Tier> {
+    match role.trim().to_ascii_lowercase().as_str() {
+        "triage" | "small" | "fast" => Some(Tier::Small),
+        "writing" | "medium" | "prose" | "general" | "summarize" => Some(Tier::Medium),
+        "code" | "coding" | "reasoning" | "critique" | "large" | "vision" => Some(Tier::Large),
+        _ => None,
+    }
+}
+
+/// Resolve the set of native task tiers a model is expected to serve.
+/// When explicit `roles` or `spec.tier` are present they bound evaluation so
+/// out-of-tier cross-benchmarks (such as a `small` triage model tested on `large`
+/// code prompts) do not falsely trigger domination or radar alerts.
+pub fn target_tiers_for_model(
+    name: &str,
+    spec: Option<&ModelSpec>,
+    fallback_roles: &[String],
+) -> BTreeSet<Tier> {
+    let mut tiers = BTreeSet::new();
+    if let Some(explicit) = spec.and_then(|s| s.tier.as_deref()).and_then(Tier::parse) {
+        tiers.insert(explicit);
+    }
+    let primary_roles: &[String] = match spec {
+        Some(s) if !s.roles.is_empty() => &s.roles,
+        Some(s) if s.tier.is_none() && !s.capabilities.is_empty() => &s.capabilities,
+        _ if spec.and_then(|s| s.tier.as_ref()).is_none() => fallback_roles,
+        _ => &[],
+    };
+    for r in primary_roles {
+        if let Some(t) = role_to_target_tier(r) {
+            tiers.insert(t);
+        }
+    }
+    if tiers.is_empty() {
+        let foot = model_footprint_gib(spec);
+        if foot >= 15.0 {
+            tiers.insert(Tier::Large);
+        } else if let Some(s) = spec {
+            tiers.insert(infer_tier(name, s));
+        } else {
+            tiers.extend([Tier::Small, Tier::Medium, Tier::Large]);
+        }
+    }
+    tiers
+}
+
 fn check_domination(
     card: &ModelScorecard,
     leader: Option<&ModelScorecard>,
     tier_cards: &[&ModelScorecard],
     roles_by_model: &BTreeMap<String, Vec<String>>,
+    cfg: Option<&Config>,
 ) -> Option<String> {
     if leader.is_some_and(|l| l.key.model_id == card.key.model_id) {
         return None;
@@ -113,9 +176,14 @@ fn check_domination(
         .get(&card.key.model_id)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let my_mem = model_footprint_gib(cfg.and_then(|c| c.models.get(&card.key.model_id)));
 
     for peer in tier_cards {
         if peer.key.model_id == card.key.model_id || !mature_for_domination(peer) {
+            continue;
+        }
+        // Compare within the same node/arm unless only one node is represented.
+        if peer.key.node_id != card.key.node_id {
             continue;
         }
         if peer.posterior_mean() < mean + DOMINATION_PASS_MARGIN {
@@ -127,6 +195,20 @@ fn check_domination(
         // Do not call a low-energy helper dominated by a high-wattage model.
         if card.ewma_wh > 0.0 && peer.ewma_wh > card.ewma_wh * 1.15 {
             continue;
+        }
+        // Pareto guard: preserve competent (>= 70%) specialists that are >= 1.20x
+        // faster in throughput or <= 0.75x the memory footprint of the peer.
+        if mean >= PARETO_MIN_POSTERIOR {
+            if card.ewma_tok_s > 0.0
+                && peer.ewma_tok_s > 0.0
+                && card.ewma_tok_s >= peer.ewma_tok_s * PARETO_SPEED_RATIO
+            {
+                continue;
+            }
+            let peer_mem = model_footprint_gib(cfg.and_then(|c| c.models.get(&peer.key.model_id)));
+            if my_mem > 0.0 && peer_mem > 0.0 && my_mem <= peer_mem * PARETO_MEM_FOOTPRINT_RATIO {
+                continue;
+            }
         }
         let peer_roles = roles_by_model
             .get(&peer.key.model_id)
@@ -147,17 +229,31 @@ fn check_domination(
     None
 }
 
-/// Evaluate configured `models` (`(name, roles)`) against local empirical `scorecards`.
+/// Evaluate configured `models` (`(name, roles)`) against empirical `scorecards`.
+#[cfg(test)]
 pub fn evaluate_prune_scorecards(
+    models: &[(String, Vec<String>)],
+    scorecards: &[ModelScorecard],
+) -> BTreeMap<String, ModelPruneEval> {
+    evaluate_prune_scorecards_with_specs(None, models, scorecards)
+}
+
+/// Evaluate configured `models` against local and remote empirical `scorecards`
+/// using optional `Config` model specs for native-tier and Pareto footprint awareness.
+pub fn evaluate_prune_scorecards_with_specs(
+    cfg: Option<&Config>,
     models: &[(String, Vec<String>)],
     scorecards: &[ModelScorecard],
 ) -> BTreeMap<String, ModelPruneEval> {
     let mut out: BTreeMap<String, ModelPruneEval> = BTreeMap::new();
     let mut roles_by_model: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut targets_by_model: BTreeMap<String, BTreeSet<Tier>> = BTreeMap::new();
     let mut configured: BTreeSet<&str> = BTreeSet::new();
     for (name, roles) in models {
         out.insert(name.clone(), ModelPruneEval::default());
         roles_by_model.insert(name.clone(), roles.clone());
+        let spec = cfg.and_then(|c| c.models.get(name));
+        targets_by_model.insert(name.clone(), target_tiers_for_model(name, spec, roles));
         configured.insert(name.as_str());
     }
 
@@ -169,20 +265,53 @@ pub fn evaluate_prune_scorecards(
         return out;
     }
 
-    let mut by_tier: BTreeMap<Tier, Vec<&ModelScorecard>> = BTreeMap::new();
+    // Protect #1 empirical leader per `(node_id, arm_fingerprint, task_tier)` when
+    // the tier belongs to that model's native target tiers (or when no spec is given).
+    let mut by_arm_tier: BTreeMap<(&str, &str, Tier), Vec<&ModelScorecard>> = BTreeMap::new();
     for card in &active_cards {
-        by_tier.entry(card.key.task_tier).or_default().push(*card);
+        by_arm_tier
+            .entry((
+                card.key.node_id.as_str(),
+                card.key.hardware_fingerprint.as_str(),
+                card.key.task_tier,
+            ))
+            .or_default()
+            .push(*card);
     }
 
-    let mut leaders: BTreeMap<Tier, &ModelScorecard> = BTreeMap::new();
-    for (tier, tier_cards) in &by_tier {
-        if let Some(leader) = pick_tier_leader(tier_cards) {
-            leaders.insert(*tier, leader);
+    let mut arm_leaders: BTreeMap<(&str, &str, Tier), &ModelScorecard> = BTreeMap::new();
+    for (group_key @ (node, _, tier), arm_cards) in &by_arm_tier {
+        let native_cards: Vec<&ModelScorecard> = arm_cards
+            .iter()
+            .copied()
+            .filter(|c| {
+                cfg.is_none()
+                    || targets_by_model
+                        .get(&c.key.model_id)
+                        .is_some_and(|ts| ts.contains(tier))
+            })
+            .collect();
+        let pool = if native_cards.is_empty() {
+            if cfg.is_some() {
+                continue;
+            }
+            arm_cards.as_slice()
+        } else {
+            native_cards.as_slice()
+        };
+        if let Some(leader) = pick_tier_leader(pool) {
+            arm_leaders.insert(*group_key, leader);
             if let Some(entry) = out.get_mut(&leader.key.model_id) {
                 if entry.top_tier_kept.is_none() {
+                    let node_suffix = if *node == "local" {
+                        String::new()
+                    } else {
+                        format!(" on {node}")
+                    };
                     entry.top_tier_kept = Some(format!(
-                        "top empirical performer for {} tier ({})",
+                        "top empirical performer for {} tier{} ({})",
                         tier.as_str(),
+                        node_suffix,
                         fmt_metrics(leader)
                     ));
                 }
@@ -190,10 +319,16 @@ pub fn evaluate_prune_scorecards(
         }
     }
 
-    // Aggregate per-model empirical metrics across tiers where the model ran.
     let mut sums: BTreeMap<&str, (f64, f64, f64, usize)> = BTreeMap::new();
     for card in &active_cards {
         if !card.is_seeded && card.total_runs == 0 {
+            continue;
+        }
+        if cfg.is_some()
+            && !targets_by_model
+                .get(&card.key.model_id)
+                .is_some_and(|ts| ts.contains(&card.key.task_tier))
+        {
             continue;
         }
         let acc = sums
@@ -216,23 +351,56 @@ pub fn evaluate_prune_scorecards(
         }
     }
 
-    for (tier, tier_cards) in &by_tier {
-        let leader = leaders.get(tier).copied();
-        for card in tier_cards {
-            // Do not mark a model dominated if it is the protected #1 leader on another tier.
-            if out
-                .get(&card.key.model_id)
-                .is_some_and(|e| e.top_tier_kept.is_some())
-            {
-                continue;
-            }
-            if let Some(reason) = check_domination(card, leader, tier_cards, &roles_by_model) {
-                if let Some(entry) = out.get_mut(&card.key.model_id) {
-                    entry.dominated = true;
-                    if entry.dominated_reason.is_none() {
-                        entry.dominated_reason = Some(reason);
+    // Evaluate domination only on each model's native target tiers; a model is
+    // marked dominated only when every mature target-tier scorecard is dominated.
+    for (name, _) in models {
+        if out.get(name).is_some_and(|e| e.top_tier_kept.is_some()) {
+            continue;
+        }
+        let Some(targets) = targets_by_model.get(name) else {
+            continue;
+        };
+        let model_target_cards: Vec<&ModelScorecard> = active_cards
+            .iter()
+            .copied()
+            .filter(|c| {
+                c.key.model_id == *name
+                    && targets.contains(&c.key.task_tier)
+                    && mature_for_domination(c)
+            })
+            .collect();
+        if model_target_cards.is_empty() {
+            continue;
+        }
+        let mut first_reason: Option<String> = None;
+        let mut all_dominated = true;
+        for card in model_target_cards {
+            let group_key = (
+                card.key.node_id.as_str(),
+                card.key.hardware_fingerprint.as_str(),
+                card.key.task_tier,
+            );
+            let arm_cards = by_arm_tier
+                .get(&group_key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let leader = arm_leaders.get(&group_key).copied();
+            match check_domination(card, leader, arm_cards, &roles_by_model, cfg) {
+                Some(reason) => {
+                    if first_reason.is_none() {
+                        first_reason = Some(reason);
                     }
                 }
+                None => {
+                    all_dominated = false;
+                    break;
+                }
+            }
+        }
+        if all_dominated {
+            if let (Some(entry), Some(reason)) = (out.get_mut(name), first_reason) {
+                entry.dominated = true;
+                entry.dominated_reason = Some(reason);
             }
         }
     }
@@ -240,249 +408,50 @@ pub fn evaluate_prune_scorecards(
     out
 }
 
-/// Best-effort loader for local `model_scorecards` matching the current hardware fingerprint.
+/// Load empirical `model_scorecards` across all active local and remote node arms
+/// (including `:cpu`, `:nvme`, and `:hybrid` mode-stamped fingerprints).
 pub fn load_local_scorecards_for_prune(state_dir: &Path, cfg_val: &Value) -> Vec<ModelScorecard> {
     let Ok(Some(conn)) = open_readonly(state_dir) else {
         return Vec::new();
     };
     let mut parsed = Config::from_value(cfg_val).unwrap_or_default();
     parsed.source_path = Some(state_dir.join("config.json"));
-    let fp = local_hardware_fingerprint(&parsed, &[]);
-    let cards = list_for_node_fingerprint(&conn, "local", &fp).unwrap_or_default();
-    if !cards.is_empty() {
-        return cards;
+    let local_fp = local_hardware_fingerprint(&parsed, &[]);
+    let local_prefix = format!("{local_fp}:");
+    let mut all_cards = Vec::new();
+    if let Ok(local_rows) = list_for_node_fingerprint(&conn, "local", "") {
+        for c in local_rows {
+            if c.key.hardware_fingerprint == local_fp
+                || c.key.hardware_fingerprint.starts_with(&local_prefix)
+            {
+                all_cards.push(c);
+            }
+        }
     }
-    list_for_node_fingerprint(&conn, "local", "").unwrap_or_default()
+    if all_cards.is_empty() {
+        all_cards.extend(list_for_node_fingerprint(&conn, "local", "").unwrap_or_default());
+    }
+    let mut remote_nodes: BTreeSet<String> = parsed
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.enabled)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for s in &parsed.slots {
+        if let Some(n) = s.node.as_deref().map(str::trim) {
+            if !n.is_empty() && n != "local" {
+                remote_nodes.insert(n.to_string());
+            }
+        }
+    }
+    for rnode in remote_nodes {
+        if let Ok(remote_rows) = list_for_node_fingerprint(&conn, &rnode, "") {
+            all_cards.extend(remote_rows);
+        }
+    }
+    all_cards
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::finder::prune::{cmd_prune, plan_prune_with_scorecards};
-    use crate::kit::test_env::unique_temp_dir;
-    use crate::scorecard::store::{apply_task_outcome, open_readwrite};
-    use crate::scorecard::{ScorecardKey, TaskOutcome};
-    use serde_json::json;
-    use std::fs;
-
-    fn card(
-        model: &str,
-        tier: Tier,
-        alpha: f64,
-        beta: f64,
-        runs: u64,
-        escalations: u64,
-        wh: f64,
-    ) -> ModelScorecard {
-        ModelScorecard {
-            key: ScorecardKey::new("local", "fp_t", model, tier),
-            alpha,
-            beta,
-            ewma_latency_ms: 800.0,
-            ewma_tok_s: 95.0,
-            ewma_wh: wh,
-            ewma_cloud_reviews: 0.0,
-            total_runs: runs,
-            escalations,
-            is_seeded: true,
-            prior_source: "empirical".into(),
-            last_used_at: Some("2026-12-30T00:00:00Z".into()),
-            updated_at: "2026-12-30T00:00:00Z".into(),
-        }
-    }
-
-    #[test]
-    fn scorecard_prune_protects_tier_leader_and_sole_provider_and_ranks_dominated_first() {
-        let cfg = json!({
-            "default_model": "default-coder",
-            "models_cleanup": {
-                "prune_unused": true,
-                "window_days": 30,
-                "min_requests": 1,
-                "keep_models": []
-            },
-            "models": {
-                "default-coder": {"size_gib": 14.0, "capabilities": ["code", "reasoning"]},
-                "tier-leader-idle": {"size_gib": 16.0, "capabilities": ["code", "reasoning"]},
-                "high-esc-challenger": {"size_gib": 9.0, "capabilities": ["code"]},
-                "dominated-challenger": {"size_gib": 11.0, "capabilities": ["code"]},
-                "sole-vision-flaky": {"size_gib": 7.0, "capabilities": ["vision"]},
-                "idle-unscored": {"size_gib": 22.0, "capabilities": ["code"]}
-            }
-        });
-        let mut usage = BTreeMap::new();
-        // Even with recent requests, dominated / high-escalation challengers should surface.
-        usage.insert(
-            "high-esc-challenger".to_string(),
-            (6, Some("2026-12-29T00:00:00Z".into())),
-        );
-        usage.insert(
-            "dominated-challenger".to_string(),
-            (4, Some("2026-12-29T00:00:00Z".into())),
-        );
-
-        let cards = vec![
-            card("tier-leader-idle", Tier::Large, 14.0, 2.0, 10, 0, 0.28),
-            card("high-esc-challenger", Tier::Large, 3.0, 7.0, 8, 5, 0.35),
-            card("dominated-challenger", Tier::Large, 5.0, 5.0, 6, 1, 0.32),
-            card("sole-vision-flaky", Tier::Medium, 2.0, 8.0, 8, 6, 0.20),
-        ];
-
-        let report = plan_prune_with_scorecards(&cfg, &usage, &cards, None, None);
-        let kept_names: Vec<&str> = report.kept.iter().map(|k| k.name.as_str()).collect();
-        assert!(kept_names.contains(&"default-coder"));
-        assert!(kept_names.contains(&"tier-leader-idle"));
-        assert!(kept_names.contains(&"sole-vision-flaky"));
-
-        let leader_entry = report
-            .kept
-            .iter()
-            .find(|k| k.name == "tier-leader-idle")
-            .unwrap();
-        assert!(leader_entry
-            .reason
-            .contains("top empirical performer for large tier"));
-
-        // Dominated models sort before merely idle models, ordered by escalation rate.
-        let cand_names: Vec<&str> = report.candidates.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(
-            cand_names,
-            vec![
-                "high-esc-challenger",
-                "dominated-challenger",
-                "idle-unscored"
-            ]
-        );
-        assert!(report.candidates[0].dominated);
-        assert!(report.candidates[0]
-            .reason
-            .contains("high cloud escalation"));
-        assert!(report.candidates[0].reason.contains("Wh"));
-        assert!(report.candidates[1].dominated);
-        assert!(report.candidates[1]
-            .reason
-            .contains("dominated by tier-leader-idle"));
-        assert!(!report.candidates[2].dominated);
-    }
-
-    #[test]
-    fn low_wattage_helper_is_not_dominated_by_higher_wattage_peer() {
-        let models = vec![
-            ("helper".to_string(), vec!["code".to_string()]),
-            ("power-peer".to_string(), vec!["code".to_string()]),
-        ];
-        // helper: posterior 0.70, 0.05 Wh; peer: posterior 0.90 (>= 0.70 + 0.10 margin),
-        // equal escalation, but 0.30 Wh > 0.05 * 1.15 so the wattage guard must apply.
-        let cards = vec![
-            card("helper", Tier::Large, 7.0, 3.0, 10, 0, 0.05),
-            card("power-peer", Tier::Large, 9.0, 1.0, 10, 0, 0.30),
-        ];
-        let out = evaluate_prune_scorecards(&models, &cards);
-        let helper = &out["helper"];
-        assert!(!helper.dominated);
-        assert!(helper.dominated_reason.is_none());
-        // The high-wattage peer is the tier leader and is never dominated itself.
-        assert!(out["power-peer"].top_tier_kept.is_some());
-        assert!(!out["power-peer"].dominated);
-    }
-
-    #[test]
-    fn small_tier_leader_is_never_marked_dominated_on_large_tier() {
-        let models = vec![
-            ("small-leader".to_string(), vec!["code".to_string()]),
-            ("large-peer".to_string(), vec!["code".to_string()]),
-        ];
-        // small-leader is the #1 leader on Tier::Small (posterior 0.90) but has a
-        // weaker Tier::Large card (posterior 0.45) that large-peer would otherwise
-        // dominate (0.90 >= 0.45 + 0.10 margin, equal escalation, equal wattage).
-        let cards = vec![
-            card("small-leader", Tier::Small, 9.0, 1.0, 10, 0, 0.20),
-            card("small-leader", Tier::Large, 4.5, 5.5, 10, 0, 0.20),
-            card("large-peer", Tier::Large, 9.0, 1.0, 10, 0, 0.20),
-        ];
-        let out = evaluate_prune_scorecards(&models, &cards);
-        let entry = &out["small-leader"];
-        assert!(entry
-            .top_tier_kept
-            .as_deref()
-            .is_some_and(|r| r.contains("small tier")));
-        assert!(!entry.dominated);
-        assert!(entry.dominated_reason.is_none());
-    }
-
-    #[test]
-    fn cmd_prune_reads_sqlite_scorecards_and_enforces_yes_consent() {
-        let _env = crate::kit::test_env::lock_env();
-        let dir = unique_temp_dir("locaility-prune-scorecard-cli");
-        let cfg_val = json!({
-            "runtime": "static",
-            "default_model": "default-coder",
-            "models_cleanup": {"prune_unused": true, "window_days": 30, "min_requests": 1},
-            "models": {
-                "default-coder": {"size_gib": 12.0, "capabilities": ["code"]},
-                "leader-coder": {"size_gib": 14.0, "capabilities": ["code"]},
-                "bad-challenger": {"size_gib": 9.0, "capabilities": ["code"]}
-            }
-        });
-        fs::write(
-            dir.join("config.json"),
-            serde_json::to_string_pretty(&cfg_val).unwrap(),
-        )
-        .unwrap();
-        let mut parsed = Config::from_value(&cfg_val).unwrap();
-        parsed.source_path = Some(dir.join("config.json"));
-        let fp = local_hardware_fingerprint(&parsed, &[]);
-        let conn = open_readwrite(&dir).unwrap();
-        for _ in 0..6 {
-            apply_task_outcome(
-                &conn,
-                &TaskOutcome {
-                    key: ScorecardKey::new("local", &fp, "leader-coder", Tier::Large),
-                    local_passed: true,
-                    cloud_reviews: 0,
-                    escalated_to_cloud: false,
-                    latency_ms: Some(450.0),
-                    tok_s: Some(110.0),
-                    measured_wh: Some(0.22),
-                    is_bootstrap_seed: false,
-                    prior_source: None,
-                },
-                &parsed.router,
-            )
-            .unwrap();
-            apply_task_outcome(
-                &conn,
-                &TaskOutcome {
-                    key: ScorecardKey::new("local", &fp, "bad-challenger", Tier::Large),
-                    local_passed: false,
-                    cloud_reviews: 1,
-                    escalated_to_cloud: true,
-                    latency_ms: Some(900.0),
-                    tok_s: Some(55.0),
-                    measured_wh: Some(0.41),
-                    is_bootstrap_seed: false,
-                    prior_source: None,
-                },
-                &parsed.router,
-            )
-            .unwrap();
-        }
-        drop(conn);
-
-        // Consent check: --apply without --yes refuses to mutate config.json.
-        assert_eq!(cmd_prune(&["--apply".into()], &dir).unwrap(), 2);
-
-        // Explicit --apply --yes removes only bad-challenger and preserves leader-coder.
-        assert_eq!(
-            cmd_prune(&["--apply".into(), "--yes".into()], &dir).unwrap(),
-            0
-        );
-        let after: Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
-        let models = after["models"].as_object().unwrap();
-        assert!(models.contains_key("default-coder"));
-        assert!(models.contains_key("leader-coder"));
-        assert!(!models.contains_key("bad-challenger"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "prune_scorecard_tests.rs"]
+mod tests;

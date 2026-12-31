@@ -74,6 +74,127 @@ pub fn is_downloaded(model: &ModelSpec) -> bool {
         .is_dir()
 }
 
+fn collect_snapshot_gguf_files(dir: &Path, out: &mut Vec<(String, u64)>, prefix: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if ft.is_dir() {
+            if !name.eq_ignore_ascii_case("mtp") {
+                collect_snapshot_gguf_files(&path, out, &rel);
+            }
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_file() {
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".gguf")
+                && !lower.contains("mmproj")
+                && !lower.starts_with("mtp-")
+                && !lower.starts_with("dflash-")
+            {
+                out.push((rel, meta.len()));
+            }
+        }
+    }
+}
+
+fn is_safe_revision_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && !s.contains('/')
+        && !s.contains('\\')
+        && !s.contains('\0')
+}
+
+/// Probe the on-disk GGUF weight size in GiB for a local file or Hugging Face
+/// hub cached `org/repo[:quant]` model without double-counting multiple snapshot
+/// revisions or auxiliary `mmproj`/`mtp-` files.
+pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
+    let src = model.source.as_deref()?.trim();
+    if src.is_empty() {
+        return None;
+    }
+    let direct = expand_home(src);
+    if direct.is_file() {
+        let len = std::fs::metadata(&direct).ok()?.len();
+        return (len > 0).then(|| len as f64 / 1024.0_f64.powi(3));
+    }
+    let (repo, quant_opt) = match src.split_once(':') {
+        Some((r, q)) => (r.trim(), Some(q.trim()).filter(|s| !s.is_empty())),
+        None => (src, None),
+    };
+    if !repo.contains('/') {
+        return None;
+    }
+    let repo_dir = hf_hub_dir().join(format!("models--{}", repo.replace('/', "--")));
+    let snaps_dir = repo_dir.join("snapshots");
+    if !snaps_dir.is_dir() {
+        return None;
+    }
+    let pinned = model
+        .raw
+        .get("pinned_revision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| is_safe_revision_segment(s))
+        .map(|rev| snaps_dir.join(rev))
+        .filter(|p| p.is_dir());
+    let ref_main = std::fs::read_to_string(repo_dir.join("refs").join("main"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_safe_revision_segment(s))
+        .map(|rev| snaps_dir.join(rev))
+        .filter(|p| p.is_dir());
+    let snap_dir = pinned.or(ref_main).or_else(|| {
+        std::fs::read_dir(&snaps_dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .max_by(|a, b| {
+                let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
+                let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
+                ma.cmp(&mb).then_with(|| a.cmp(b))
+            })
+    })?;
+
+    let mut files = Vec::new();
+    collect_snapshot_gguf_files(&snap_dir, &mut files, "");
+    if files.is_empty() {
+        return None;
+    }
+    let total_bytes: u64 = if let Some(q) = quant_opt {
+        let q_low = q.to_ascii_lowercase();
+        let matched: u64 = files
+            .iter()
+            .filter(|(rel, _)| rel.to_ascii_lowercase().contains(&q_low))
+            .map(|(_, len)| *len)
+            .sum();
+        if matched > 0 {
+            matched
+        } else {
+            files.iter().map(|(_, len)| *len).sum()
+        }
+    } else {
+        files.iter().map(|(_, len)| *len).sum()
+    };
+    (total_bytes > 0).then(|| total_bytes as f64 / 1024.0_f64.powi(3))
+}
+
 fn fmt_ini_value(val: &Value) -> String {
     match val {
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),

@@ -31,7 +31,75 @@ fn round_1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-fn build_node_profiles(
+fn spec_inventory_entry(cfg: &Config, model: &str) -> ModelInventoryEntry {
+    let spec = cfg.models.get(model);
+    let probed = spec.and_then(crate::runtime::probe_cached_model_size_gib);
+    let size = spec
+        .and_then(|sp| sp.size_gib)
+        .filter(|&v| v > 0.0)
+        .or(probed)
+        .unwrap_or_else(|| {
+            spec.map(|sp| sp.memory_gib)
+                .filter(|&v| v > 0.0)
+                .unwrap_or(4.0)
+        });
+    let mem = spec
+        .map(|sp| sp.memory_gib)
+        .filter(|&v| v > 0.0)
+        .unwrap_or(size);
+    ModelInventoryEntry {
+        name: model.to_string(),
+        installed: true,
+        size_gib: size,
+        memory_gib: mem,
+        checksum_sha256: None,
+    }
+}
+
+/// Merge live worker `/models` inventory with `nodes.<name>.models` config
+/// declarations and any currently warm models on that node's slots.
+pub(crate) fn merge_remote_inventory(
+    cfg: &Config,
+    node_name: &str,
+    slots: &[SlotSnapshot],
+    live: Option<Vec<ModelInventoryEntry>>,
+) -> Vec<ModelInventoryEntry> {
+    let mut by_name: BTreeMap<String, ModelInventoryEntry> = BTreeMap::new();
+    if let Some(entries) = live {
+        for mut e in entries {
+            if e.size_gib <= 0.0 || e.memory_gib <= 0.0 {
+                let fb = spec_inventory_entry(cfg, &e.name);
+                if e.size_gib <= 0.0 {
+                    e.size_gib = fb.size_gib;
+                }
+                if e.memory_gib <= 0.0 {
+                    e.memory_gib = fb.memory_gib;
+                }
+            }
+            by_name.insert(e.name.clone(), e);
+        }
+    }
+    if let Some(node_cfg) = cfg.nodes.get(node_name) {
+        for m in &node_cfg.models {
+            let trimmed = m.trim();
+            if !trimmed.is_empty() && !by_name.contains_key(trimmed) {
+                by_name.insert(trimmed.to_string(), spec_inventory_entry(cfg, trimmed));
+            }
+        }
+    }
+    for m in slots
+        .iter()
+        .filter(|s| s.norm_node() == node_name)
+        .filter_map(|s| s.model.as_deref())
+    {
+        if !by_name.contains_key(m) {
+            by_name.insert(m.to_string(), spec_inventory_entry(cfg, m));
+        }
+    }
+    by_name.into_values().collect()
+}
+
+async fn build_node_profiles(
     state: &AppState,
     cfg: &Config,
     slots: &[SlotSnapshot],
@@ -73,15 +141,37 @@ fn build_node_profiles(
     let local_inventory: Vec<ModelInventoryEntry> = cfg
         .models
         .iter()
-        .map(|(name, spec)| ModelInventoryEntry {
-            name: name.clone(),
-            installed: (cfg.runtime == "static" && spec.source.is_none())
-                || crate::runtime::is_downloaded(spec),
-            size_gib: spec.size_gib.unwrap_or(spec.memory_gib),
-            memory_gib: spec.memory_gib,
-            checksum_sha256: None,
+        .map(|(name, spec)| {
+            let mut entry = spec_inventory_entry(cfg, name);
+            entry.installed = (cfg.runtime == "static" && spec.source.is_none())
+                || crate::runtime::is_downloaded(spec);
+            entry
         })
         .collect();
+
+    let probe_futs: Vec<_> = names
+        .iter()
+        .filter(|n| n.as_str() != "local")
+        .filter_map(|n| {
+            let node_cfg = cfg.nodes.get(n)?.clone();
+            if !node_cfg.enabled || health_map.get(n).copied() == Some(false) {
+                return None;
+            }
+            let node_name = n.clone();
+            Some(async move {
+                let inv = crate::admin_node_models::fetch_worker_installed_inventory(
+                    &node_name, &node_cfg, 2.0,
+                )
+                .await;
+                (node_name, inv)
+            })
+        })
+        .collect();
+    let mut live_remote: BTreeMap<String, Option<Vec<ModelInventoryEntry>>> =
+        futures_util::future::join_all(probe_futs)
+            .await
+            .into_iter()
+            .collect();
 
     let mut profiles = Vec::new();
     for name in names {
@@ -129,25 +219,8 @@ fn build_node_profiles(
         let installed_models = if name == "local" {
             local_inventory.clone()
         } else {
-            // Include models already loaded on healthy slots of this remote worker
-            // so warm remote models are recognized as locally present without a probe round-trip.
-            slots
-                .iter()
-                .filter(|s| s.norm_node() == name)
-                .filter_map(|s| s.model.as_ref())
-                .map(|m| {
-                    let spec = cfg.models.get(m);
-                    let mem = spec.map(|sp| sp.memory_gib).unwrap_or(4.0);
-                    let size = spec.and_then(|sp| sp.size_gib).unwrap_or(mem);
-                    ModelInventoryEntry {
-                        name: m.clone(),
-                        installed: true,
-                        size_gib: size,
-                        memory_gib: mem,
-                        checksum_sha256: None,
-                    }
-                })
-                .collect()
+            let live = live_remote.remove(&name).flatten();
+            merge_remote_inventory(cfg, &name, slots, live)
         };
         profiles.push(NodeProfile {
             name: name.clone(),
@@ -266,7 +339,7 @@ pub(crate) async fn admin_plan(
     let profiles: Vec<NodeProfile> = match raw_val.get("node_profiles") {
         Some(v) if !v.is_null() => match serde_json::from_value::<Vec<NodeProfile>>(v.clone()) {
             Ok(list) if !list.is_empty() => list,
-            Ok(_) => build_node_profiles(&state, &cfg, &slots, &throughput),
+            Ok(_) => build_node_profiles(&state, &cfg, &slots, &throughput).await,
             Err(e) => {
                 return json_response(
                     StatusCode::BAD_REQUEST,
@@ -274,7 +347,7 @@ pub(crate) async fn admin_plan(
                 );
             }
         },
-        _ => build_node_profiles(&state, &cfg, &slots, &throughput),
+        _ => build_node_profiles(&state, &cfg, &slots, &throughput).await,
     };
 
     let mut plan = match compute_placement(&cfg, &slots, &profiles, &req) {
@@ -301,6 +374,7 @@ pub(crate) async fn admin_plan(
 
     if req.apply {
         let mut touched: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut load_jobs = Vec::new();
         for a in &plan.assignments {
             let sub_tid = a
                 .task_id
@@ -349,7 +423,6 @@ pub(crate) async fn admin_plan(
                 }));
                 continue;
             };
-            // Never interrupt active in-flight requests.
             if cur.in_flight > 0 {
                 skipped_slots.push(json!({
                     "slot": a.slot,
@@ -358,8 +431,18 @@ pub(crate) async fn admin_plan(
                 }));
                 continue;
             }
-            let prev_model = cur.model.clone();
-            match state.scheduler.admin_load(&a.model, Some(&a.slot)).await {
+            load_jobs.push((a.clone(), sub_tid, cur.model.clone()));
+        }
+
+        // Spin up all assigned local and remote slots concurrently in parallel.
+        let pairs: Vec<(String, String)> = load_jobs
+            .iter()
+            .map(|(a, _, _)| (a.model.clone(), a.slot.clone()))
+            .collect();
+        let load_outcomes = state.scheduler.admin_load_parallel(&pairs).await;
+
+        for ((a, sub_tid, prev_model), (_, _, res)) in load_jobs.into_iter().zip(load_outcomes) {
+            match res {
                 Ok(_) => {
                     let lease = state.placement_leases.record(
                         &task_id,
@@ -461,3 +544,7 @@ pub(crate) async fn admin_plan_release(
         }),
     )
 }
+
+#[cfg(test)]
+#[path = "admin_plan_tests.rs"]
+mod tests;

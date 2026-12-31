@@ -358,3 +358,64 @@ fn load_already_loaded_llamacpp_model_skips_reserve_gate() {
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn probe_cached_model_size_sums_single_snapshot_quant_shards_without_double_counting() {
+    let _env = crate::kit::test_env::lock_env();
+    let dir = crate::kit::test_env::unique_temp_dir("hf-shard-probe");
+    let repo_root = dir.join("models--unsloth--Qwen4-35B-A3B-GGUF");
+    let snap_old = repo_root.join("snapshots/oldrev/UD-IQ4_XS");
+    let snap_new = repo_root.join("snapshots/newrev/UD-IQ4_XS");
+    std::fs::create_dir_all(&snap_old).unwrap();
+    std::fs::create_dir_all(&snap_new).unwrap();
+    std::fs::create_dir_all(repo_root.join("refs")).unwrap();
+    std::fs::write(repo_root.join("refs/main"), "newrev\n").unwrap();
+    std::fs::write(
+        snap_old.join("Qwen4-UD-IQ4_XS-00001-of-00002.gguf"),
+        vec![0u8; 4 * 1024 * 1024],
+    )
+    .unwrap();
+    std::fs::write(
+        snap_new.join("Qwen4-UD-IQ4_XS-00001-of-00002.gguf"),
+        vec![0u8; 4 * 1024 * 1024],
+    )
+    .unwrap();
+    std::fs::write(
+        snap_new.join("Qwen4-UD-IQ4_XS-00002-of-00002.gguf"),
+        vec![0u8; 2 * 1024 * 1024],
+    )
+    .unwrap();
+    std::fs::write(
+        snap_new.join("Qwen4-mmproj-BF16.gguf"),
+        vec![0u8; 1024 * 1024],
+    )
+    .unwrap();
+
+    std::env::set_var("HF_HUB_CACHE", &dir);
+    let spec = crate::config::ModelSpec {
+        source: Some("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS".into()),
+        raw: serde_json::json!({ "pinned_revision": "newrev" }),
+        ..Default::default()
+    };
+    let gib = super::probe_cached_model_size_gib(&spec).expect("probed size");
+    let expected = (6.0 * 1024.0 * 1024.0) / 1024.0_f64.powi(3);
+    assert!(
+        (gib - expected).abs() < 1e-5,
+        "got {gib}, expected {expected}"
+    );
+
+    // Path traversal `..` in pinned_revision must be rejected rather than walking all snapshots.
+    let traversal_spec = crate::config::ModelSpec {
+        source: Some("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS".into()),
+        raw: serde_json::json!({ "pinned_revision": ".." }),
+        ..Default::default()
+    };
+    let trav_gib =
+        super::probe_cached_model_size_gib(&traversal_spec).expect("fallback single snap");
+    std::env::remove_var("HF_HUB_CACHE");
+    assert!(
+        (trav_gib - expected).abs() < 1e-5,
+        "pinned_revision '..' must not double-count snapshots: got {trav_gib}, expected {expected}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

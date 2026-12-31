@@ -19,6 +19,7 @@ fn node_cfg(weight: f64, priority: i32, enabled: bool, tags: &[&str]) -> NodeCon
         ca_cert: None,
         signing_key_env: None,
         tags: tags.iter().map(|t| t.to_string()).collect(),
+        models: Vec::new(),
         weight,
         priority,
         enabled,

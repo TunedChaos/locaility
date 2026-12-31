@@ -194,15 +194,45 @@ pub(crate) async fn load_slot(
             json!({"error": {"message": "load requires 'model' and 'slot'", "code": "invalid_request"}}),
         );
     };
-    let mut guard = state.rt.lock().await;
-    if apply_load_slot_spec(&mut guard.cfg, slot, &payload) {
-        let _ = guard.unload_slot(None, slot).await;
+    let incoming_isolated = payload
+        .get("slot_spec")
+        .filter(|v| v.is_object())
+        .and_then(|v| serde_json::from_value::<SlotConfig>(v.clone()).ok())
+        .map(|s| crate::device::isolated_slot(&s));
+    let initial_lock_key = match incoming_isolated {
+        Some(true) => format!("slot:{slot}"),
+        Some(false) => "__shared_gpu_router__".to_string(),
+        None => {
+            let guard = state.rt.lock().await;
+            NodeState::lock_key_for_slot(&guard.cfg, slot)
+        }
+    };
+    let mut _slot_guard = state.slot_lock(&initial_lock_key).lock_owned().await;
+    let (rt_snap, switched, slot_is_cpu, final_lock_key) = {
+        let mut guard = state.rt.lock().await;
+        let switched = apply_load_slot_spec(&mut guard.cfg, slot, &payload);
+        apply_load_model_spec(&mut guard.cfg, &state.state_dir, model, &payload);
+        let is_cpu = runtime::slots_or_default(&guard.cfg)
+            .iter()
+            .find(|s| s.name == slot)
+            .is_some_and(crate::device::explicit_cpu);
+        let final_key = NodeState::lock_key_for_slot(&guard.cfg, slot);
+        let _ = state.slot_lock(&final_key);
+        let snap = runtime::NativeRuntime::new(guard.cfg.clone(), guard.state_dir.clone());
+        (snap, switched, is_cpu, final_key)
+    };
+    if final_lock_key != initial_lock_key {
+        drop(_slot_guard);
+        _slot_guard = state.slot_lock(&final_lock_key).lock_owned().await;
     }
-    apply_load_model_spec(&mut guard.cfg, &state.state_dir, model, &payload);
-    let slot_is_cpu = runtime::slots_or_default(&guard.cfg)
-        .iter()
-        .find(|s| s.name == slot)
-        .is_some_and(crate::device::explicit_cpu);
+    if switched {
+        let _shared_guard = if final_lock_key != "__shared_gpu_router__" {
+            Some(state.slot_lock("__shared_gpu_router__").lock_owned().await)
+        } else {
+            None
+        };
+        let _ = rt_snap.unload_slot(None, slot).await;
+    }
     if !slot_is_cpu {
         if let Some(reason) = crate::node_energy::load_block_reason(&state) {
             return json_reply(
@@ -211,7 +241,7 @@ pub(crate) async fn load_slot(
             );
         }
     }
-    match guard.load_slot(model, slot, false).await {
+    match rt_snap.load_slot(model, slot, false).await {
         Ok(target) => {
             let url = rewrite_advertise_url(&target.url, state.advertise_host.as_deref());
             let api_model = target.api_model.unwrap_or_else(|| model.to_string());
@@ -278,8 +308,16 @@ pub(crate) async fn unload_slot(
         .get("slot")
         .and_then(Value::as_str)
         .unwrap_or("slot1");
-    let guard = state.rt.lock().await;
-    match guard.unload_slot(model, slot).await {
+    let lock_key = {
+        let guard = state.rt.lock().await;
+        NodeState::lock_key_for_slot(&guard.cfg, slot)
+    };
+    let _slot_guard = state.slot_lock(&lock_key).lock_owned().await;
+    let rt_snap = {
+        let guard = state.rt.lock().await;
+        runtime::NativeRuntime::new(guard.cfg.clone(), guard.state_dir.clone())
+    };
+    match rt_snap.unload_slot(model, slot).await {
         Ok(()) => reply(&state, StatusCode::OK, json!({"ok": true})),
         Err(e) => json_reply(
             StatusCode::BAD_GATEWAY,
@@ -319,6 +357,10 @@ pub(crate) async fn down_all(
     .await
     {
         return resp;
+    }
+    let mut _slot_guards = Vec::new();
+    for lk in state.all_slot_locks_sorted() {
+        _slot_guards.push(lk.lock_owned().await);
     }
     let guard = state.rt.lock().await;
     guard.down();
@@ -452,5 +494,64 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn per_slot_locks_allow_simultaneous_distinct_slots_and_keep_rt_unblocked() {
+        let events = std::sync::Arc::new(crate::events::EventBus::new());
+        let state = crate::node::test_state(events, None, Some("w1"));
+        let cfg = Config {
+            slots: vec![
+                SlotConfig {
+                    name: "worker-gpu-a".into(),
+                    device: Some("gpu".into()),
+                    ..SlotConfig::default()
+                },
+                SlotConfig {
+                    name: "worker-gpu-b".into(),
+                    device: Some("gpu".into()),
+                    ..SlotConfig::default()
+                },
+                SlotConfig {
+                    name: "worker-cpu".into(),
+                    device: Some("cpu".into()),
+                    execution_mode: Some(ExecutionMode::Cpu),
+                    ..SlotConfig::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let key_cpu = crate::node::NodeState::lock_key_for_slot(&cfg, "worker-cpu");
+        let key_gpu_a = crate::node::NodeState::lock_key_for_slot(&cfg, "worker-gpu-a");
+        let key_gpu_b = crate::node::NodeState::lock_key_for_slot(&cfg, "worker-gpu-b");
+        assert_eq!(
+            key_gpu_a, key_gpu_b,
+            "shared GPU router slots must share lock key"
+        );
+        assert_ne!(
+            key_cpu, key_gpu_a,
+            "isolated CPU slot must not share GPU router lock"
+        );
+        assert_eq!(
+            crate::runtime::isolated_slot_port_offset(0, "llamacpp"),
+            50,
+            "idx 0 isolated llamacpp slot must never bind backend_port + 0"
+        );
+
+        let g_cpu = state.slot_lock(&key_cpu).lock_owned().await;
+        assert!(
+            state.slot_lock(&key_gpu_a).try_lock_owned().is_ok(),
+            "distinct GPU slot must not block while worker-cpu is loading"
+        );
+        assert!(
+            state.rt.try_lock().is_ok(),
+            "node runtime config lock must stay free for /health while a slot loads"
+        );
+        assert!(
+            state.slot_lock(&key_cpu).try_lock_owned().is_err(),
+            "same slot worker-cpu must serialize concurrent loads"
+        );
+        assert_eq!(state.all_slot_locks_sorted().len(), 2);
+        drop(g_cpu);
     }
 }
