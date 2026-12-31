@@ -387,14 +387,30 @@ pub fn explain_decision(
         .iter()
         .any(|(n, m)| infer_tier(n, m) >= target_tier);
 
+    let pick_explain_slot = |m_name: &str, spec: &ModelSpec| -> Option<&SlotSnapshot> {
+        slots
+            .iter()
+            .filter(|s| s.node_healthy && crate::selector::rank::slot_fits_model(cfg, s, spec))
+            .min_by(|a, b| {
+                let key = |s: &SlotSnapshot| {
+                    (
+                        s.model.as_deref() != Some(m_name),
+                        s.model.is_some(),
+                        s.is_busy(),
+                    )
+                };
+                key(a)
+                    .cmp(&key(b))
+                    .then_with(|| crate::selector::rank::slot_order(a, b, target_tier))
+            })
+    };
+
     let mut best_inc_mean = 0.0_f64;
     let mut stored_by_model: std::collections::BTreeMap<(String, String), ModelScorecard> =
         std::collections::BTreeMap::new();
     if let Some(ref c) = conn {
         for (m_name, spec) in &cfg.models {
-            let slot_opt = slots
-                .iter()
-                .find(|s| crate::selector::rank::slot_fits_model(cfg, s, spec));
+            let slot_opt = pick_explain_slot(m_name, spec);
             let node = slot_opt
                 .map_or("local", SlotSnapshot::norm_node)
                 .to_string();
@@ -430,16 +446,7 @@ pub fn explain_decision(
 
     let mut arms: Vec<ArmDecisionRow> = Vec::new();
     for (m_name, spec) in &cfg.models {
-        let slot_opt = slots
-            .iter()
-            .filter(|s| s.node_healthy && crate::selector::rank::slot_fits_model(cfg, s, spec))
-            .min_by_key(|s| {
-                (
-                    s.model.as_deref() != Some(m_name.as_str()),
-                    s.model.is_some(),
-                    s.is_busy(),
-                )
-            });
+        let slot_opt = pick_explain_slot(m_name, spec);
         if !slots.is_empty() && slot_opt.is_none() {
             continue;
         }
