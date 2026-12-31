@@ -145,7 +145,7 @@ pub(crate) fn ups_health_check(state_dir: &Path) -> Option<Check> {
                 "ups_health",
                 "warn",
                 format!(
-                    "{} USB UPS detected ({}:{}) but energy.ups.enabled is false; run: locaility energy ups",
+                    "{} USB UPS detected ({}:{}) but energy.ups.enabled is false; run: locaility energy ups setup --apply",
                     detected[0].vendor_label, detected[0].vendor_id, detected[0].product_id
                 ),
             ));
@@ -167,7 +167,7 @@ pub(crate) fn ups_health_check(state_dir: &Path) -> Option<Check> {
             "ups_health",
             "warn",
             format!(
-                "UPS {} via {} reports no wall watts; configure loopback NUT via: locaility energy ups",
+                "UPS {} via {} reports no wall watts; configure loopback NUT via: locaility energy ups setup --apply",
                 r.state.as_str(),
                 r.provider
             ),

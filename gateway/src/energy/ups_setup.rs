@@ -13,11 +13,14 @@ use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
 
 use super::config_api::{apply_patch_to_state, EnergyConfigPatch};
+use super::ups::{UpsConfig, UpsPowerState, UpsReading};
 use crate::cli_kit::take_opt_val;
 
 const KNOWN_UPS_VENDORS: &[(&str, &str)] = &[
@@ -162,6 +165,127 @@ fn nut_installed() -> bool {
     Command::new("upsc").arg("-V").output().is_ok()
 }
 
+pub fn nut_group_exists() -> bool {
+    if Command::new("getent")
+        .args(["group", "nut"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return true;
+    }
+    fs::read_to_string("/etc/group")
+        .map(|g| g.lines().any(|line| line.starts_with("nut:")))
+        .unwrap_or(false)
+}
+
+/// Ownership and mode commands for `/etc/nut/{nut.conf,ups.conf,upsd.conf}`.
+/// NUT daemons (`upsd`, `usbhid-ups`) drop privileges to `nut:nut` before
+/// reading config files, so `0640` requires `chgrp nut` first.
+pub fn nut_permission_commands(has_nut_group: bool) -> Vec<Vec<&'static str>> {
+    if has_nut_group {
+        vec![
+            vec![
+                "chgrp",
+                "nut",
+                "/etc/nut/nut.conf",
+                "/etc/nut/ups.conf",
+                "/etc/nut/upsd.conf",
+            ],
+            vec![
+                "chmod",
+                "0640",
+                "/etc/nut/nut.conf",
+                "/etc/nut/ups.conf",
+                "/etc/nut/upsd.conf",
+            ],
+        ]
+    } else {
+        vec![vec![
+            "chmod",
+            "0644",
+            "/etc/nut/nut.conf",
+            "/etc/nut/ups.conf",
+            "/etc/nut/upsd.conf",
+        ]]
+    }
+}
+
+/// Systemd activation sequence for NUT 2.8.x: enables units, adds
+/// `multi-user.target` boot persistence (since `nut-server.service` declares
+/// `WantedBy=nut.target`), and restarts enumerator + driver target + server
+/// without pulling in unconfigured `nut-monitor.service`.
+pub fn nut_systemd_commands() -> Vec<Vec<&'static str>> {
+    vec![
+        vec![
+            "systemctl",
+            "enable",
+            "--now",
+            "nut-driver-enumerator.service",
+            "nut-driver.target",
+            "nut-server.service",
+        ],
+        vec![
+            "systemctl",
+            "add-wants",
+            "multi-user.target",
+            "nut-driver-enumerator.service",
+            "nut-driver.target",
+            "nut-server.service",
+        ],
+        vec![
+            "systemctl",
+            "restart",
+            "nut-driver-enumerator.service",
+            "nut-driver.target",
+            "nut-server.service",
+        ],
+    ]
+}
+
+/// Bounded wait for `usbhid-ups` + `upsd` to finish their initial ~2-3s USB HID
+/// handshake (`upsc` returns `WAIT` until the first HID report completes).
+pub fn wait_for_nut_ready_with<F>(
+    timeout: Duration,
+    poll_interval: Duration,
+    mut poll_fn: F,
+) -> bool
+where
+    F: FnMut() -> Option<UpsReading>,
+{
+    let start = Instant::now();
+    loop {
+        if let Some(r) = poll_fn() {
+            if r.wall_w.is_some() || r.state != UpsPowerState::Unknown {
+                return true;
+            }
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            return false;
+        }
+        thread::sleep((timeout - elapsed).min(poll_interval));
+    }
+}
+
+/// Actionable follow-up line printed after `locaility energy ups` (`detect`).
+pub fn detect_next_step_hint(state_dir: &Path) -> String {
+    let cfg_file = state_dir.join("config.json");
+    if cfg_file.is_file() {
+        let ecfg = super::load_config(Some(&cfg_file));
+        if ecfg.ups.enabled && ecfg.ups.provider == "nut" {
+            let tgt = ecfg
+                .ups
+                .target
+                .unwrap_or_else(|| "ups@127.0.0.1".to_string());
+            return format!("Loopback NUT target enabled: {tgt}");
+        }
+    }
+    "Next: locaility energy ups setup --nominal-watts <WATTS> --apply  (omit --apply for dry-run preview)"
+        .to_string()
+}
+
 pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
     if argv
         .iter()
@@ -260,12 +384,14 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
     let detected = detect_local_usb_ups();
     if sub == "detect" {
         let nut_ok = nut_installed();
+        let next_step = detect_next_step_hint(state_dir);
         if json_out {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
                     "detected": detected,
                     "nut_installed": nut_ok,
+                    "next_step": next_step,
                 }))
                 .unwrap_or_default()
             );
@@ -278,6 +404,7 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
                     d.vendor_label, d.vendor_id, d.product_id, d.product_name
                 );
             }
+            println!("{next_step}");
         }
         return 0;
     }
@@ -308,7 +435,10 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
                     },
                     "commands": [
                         "sudo pacman -S --needed nut  # or: sudo apt install nut",
-                        "sudo systemctl enable --now nut-driver-enumerator.service nut-server.service",
+                        "sudo chgrp nut /etc/nut/nut.conf /etc/nut/ups.conf /etc/nut/upsd.conf && sudo chmod 0640 /etc/nut/nut.conf /etc/nut/ups.conf /etc/nut/upsd.conf",
+                        "sudo systemctl enable --now nut-driver-enumerator.service nut-driver.target nut-server.service",
+                        "sudo systemctl add-wants multi-user.target nut-driver-enumerator.service nut-driver.target nut-server.service",
+                        "sudo systemctl restart nut-driver-enumerator.service nut-driver.target nut-server.service",
                         format!("upsc {target}")
                     ],
                 }))
@@ -330,8 +460,15 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
             );
             println!("\nSystem setup commands:");
             println!("  sudo pacman -S --needed nut   # Debian/Ubuntu: sudo apt install nut");
+            println!("  sudo chgrp nut /etc/nut/nut.conf /etc/nut/ups.conf /etc/nut/upsd.conf && sudo chmod 0640 /etc/nut/nut.conf /etc/nut/ups.conf /etc/nut/upsd.conf");
             println!(
-                "  sudo systemctl enable --now nut-driver-enumerator.service nut-server.service"
+                "  sudo systemctl enable --now nut-driver-enumerator.service nut-driver.target nut-server.service"
+            );
+            println!(
+                "  sudo systemctl add-wants multi-user.target nut-driver-enumerator.service nut-driver.target nut-server.service"
+            );
+            println!(
+                "  sudo systemctl restart nut-driver-enumerator.service nut-driver.target nut-server.service"
             );
             println!("  upsc {target}");
         }
@@ -417,32 +554,29 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
             return 1;
         }
     }
-    if !Command::new("sudo")
-        .args([
-            "chmod",
-            "0640",
-            "/etc/nut/nut.conf",
-            "/etc/nut/ups.conf",
-            "/etc/nut/upsd.conf",
-        ])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        eprintln!("locaility energy ups: warning: chmod 0640 on /etc/nut/*.conf failed");
+    for perm_cmd in nut_permission_commands(nut_group_exists()) {
+        if !Command::new("sudo")
+            .args(&perm_cmd)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            eprintln!(
+                "locaility energy ups: warning: '{}' on /etc/nut/*.conf returned non-zero",
+                perm_cmd.join(" ")
+            );
+        }
     }
-    if !Command::new("sudo")
-        .args([
-            "systemctl",
-            "enable",
-            "--now",
-            "nut-driver-enumerator.service",
-            "nut-server.service",
-        ])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+    let sys_cmds = nut_systemd_commands();
+    let mut last_systemd_ok = true;
+    for sys_cmd in &sys_cmds {
+        last_systemd_ok = Command::new("sudo")
+            .args(sys_cmd)
+            .status()
+            .is_ok_and(|s| s.success());
+    }
+    if !last_systemd_ok {
         eprintln!(
-            "locaility energy ups: warning: systemctl enable --now nut-driver-enumerator nut-server returned non-zero; verify NUT service units manually"
+            "locaility energy ups: warning: systemctl activation of NUT units returned non-zero; verify NUT service units manually"
         );
     }
 
@@ -458,6 +592,24 @@ pub fn cmd_energy_ups(argv: &[String], state_dir: &Path) -> i32 {
         eprintln!("locaility energy ups: {e}");
         return 1;
     }
-    println!("Enabled loopback NUT target '{target}' in config.json.");
+
+    let probe_cfg = UpsConfig {
+        enabled: true,
+        provider: "nut".to_string(),
+        target: Some(target.clone()),
+        nominal_watts,
+        tare_w,
+        ..Default::default()
+    };
+    let ready = wait_for_nut_ready_with(Duration::from_secs(6), Duration::from_millis(250), || {
+        super::read_ups(&probe_cfg)
+    });
+    if ready {
+        println!("Enabled loopback NUT target '{target}' in config.json (NUT handshake ready).");
+    } else {
+        println!(
+            "Enabled loopback NUT target '{target}' in config.json (driver still initializing; re-check with: locaility doctor)."
+        );
+    }
     0
 }
