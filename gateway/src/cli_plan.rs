@@ -89,6 +89,22 @@ pub(crate) async fn cmd_pick(
             return 2;
         }
     };
+    let optimize = match take_opt(&mut argv, "--optimize") {
+        Ok(Some(raw)) => match crate::config::OptimizationProfile::parse(&raw) {
+            Some(p) => Some(p),
+            None => {
+                eprintln!(
+                    "llm-use: invalid --optimize '{raw}' (use accuracy, speed, cost, balanced, or eco)"
+                );
+                return 2;
+            }
+        },
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("llm-use: {e}");
+            return 2;
+        }
+    };
     let max_latency_s = match take_opt(&mut argv, "--max-latency-s") {
         Ok(Some(raw)) => match raw.parse::<f64>() {
             Ok(v) if v.is_finite() && v > 0.0 => Some(v),
@@ -126,6 +142,7 @@ pub(crate) async fn cmd_pick(
             task.as_deref(),
             tier_opt,
             urgency,
+            optimize,
             allow_swap,
         );
         if json_out {
@@ -176,6 +193,7 @@ pub(crate) async fn cmd_pick(
             history: (!history.is_empty()).then_some(history),
             urgency,
             max_latency_s,
+            optimize,
         };
         return match select_plan(cfg, &snaps, &runtime::is_downloaded, &req) {
             Ok(plan) => {
@@ -223,6 +241,8 @@ pub(crate) async fn cmd_pick(
         history: (!history.is_empty()).then_some(history),
         urgency,
         max_latency_s,
+        optimize,
+        disable_downtier: false,
     };
     let bctx = selector::BanditContext {
         state_dir: Some(state_dir.to_path_buf()),

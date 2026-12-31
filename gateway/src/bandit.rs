@@ -7,14 +7,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rusqlite::Connection;
-
 use crate::bandit_priors::{
     estimate_physics_prior_tok_s, estimate_tier_load_s, exceeds_urgency_sla,
 };
 pub use crate::bandit_priors::{sample_beta, RngSource, SeededRng};
 use crate::clock;
-use crate::config::{Config, CostProfile, ExecutionMode, ModelSpec, RequestUrgency};
+use crate::config::{Config, ExecutionMode, ModelSpec, OptimizationProfile, RequestUrgency};
 use crate::energy;
 use crate::hardware::HardwareInfo;
 use crate::scorecard::fingerprint::{
@@ -88,39 +86,6 @@ fn tier_token_estimates(tier: Tier, explicit_input: Option<usize>) -> (i64, i64)
         .map(|n| n as i64)
         .unwrap_or(def_in);
     (in_tok, def_out)
-}
-
-fn profile_weights(profile: CostProfile) -> (f64, f64) {
-    match profile {
-        CostProfile::Cheapest => (0.00015, 1.25),
-        CostProfile::Balanced => (0.00080, 1.00),
-        CostProfile::Fastest => (0.00350, 0.50),
-    }
-}
-
-fn live_node_watts(conn: Option<&Connection>, node_id: &str, device: &str) -> Option<f64> {
-    let conn = conn?;
-    let w: Option<f64> = if node_id == "local" {
-        conn.query_row(
-            "SELECT COALESCE(wall_w, total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
-             FROM energy_samples ORDER BY ts DESC LIMIT 1",
-            [],
-            |r| r.get::<_, Option<f64>>(0),
-        )
-        .ok()
-        .flatten()
-    } else {
-        conn.query_row(
-            "SELECT COALESCE(wall_w, total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
-             FROM node_energy_samples WHERE node = ?1 ORDER BY ts DESC LIMIT 1",
-            rusqlite::params![node_id],
-            |r| r.get::<_, Option<f64>>(0),
-        )
-        .ok()
-        .flatten()
-    };
-    let _ = device;
-    w.filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn resolve_arm_mode_and_runtime<'a>(
@@ -238,7 +203,8 @@ fn compute_expected_cost_usd(
     c_kwh: f64,
     t_swap_s: f64,
     t_run_s: f64,
-    profile: CostProfile,
+    base_lambda: f64,
+    power_w: f64,
     urgency_mult: f64,
 ) -> f64 {
     let p = if p_success.is_finite() {
@@ -251,7 +217,6 @@ fn compute_expected_cost_usd(
     } else {
         (1.0 - p).max(0.0)
     };
-    let (base_lambda, power_w) = profile_weights(profile);
     let lambda = base_lambda * urgency_mult;
     let cost = (1.0 - p) * c_cloud_full.max(0.0)
         + expected_retries * c_cloud_review.max(0.0)
@@ -277,10 +242,22 @@ pub fn try_select_feasible(
     target_tier: Tier,
     bandit_ctx: &BanditContext,
 ) -> BanditOutcome {
-    try_select_feasible_with_urgency(cfg, slots, arms, target_tier, None, None, bandit_ctx)
+    try_select_feasible_with_urgency(
+        cfg,
+        slots,
+        arms,
+        target_tier,
+        None,
+        None,
+        None,
+        None,
+        false,
+        bandit_ctx,
+    )
 }
 
-/// Evaluate Tier 2 probabilistic routing with optional per-request urgency and SLA ceiling.
+/// Evaluate Tier 2 probabilistic routing with optional per-request urgency, optimization profile, and SLA ceiling.
+#[allow(clippy::too_many_arguments)]
 pub fn try_select_feasible_with_urgency(
     cfg: &Config,
     slots: &[SlotSnapshot],
@@ -288,6 +265,9 @@ pub fn try_select_feasible_with_urgency(
     target_tier: Tier,
     urgency_override: Option<RequestUrgency>,
     max_latency_s: Option<f64>,
+    role_hint: Option<&str>,
+    optimize_override: Option<OptimizationProfile>,
+    disable_downtier: bool,
     bandit_ctx: &BanditContext,
 ) -> BanditOutcome {
     if !cfg.router.enabled {
@@ -384,10 +364,12 @@ pub fn try_select_feasible_with_urgency(
     } else {
         15.0
     };
+    let ups_ob = crate::energy::ups::latest_ups_snapshot().on_battery_active;
+    let policy =
+        crate::optimization::resolve_optimization_policy(cfg, role_hint, optimize_override, ups_ob);
     let c_cloud_full = price_local_savings(prompt_tok, 0, output_tok, in_rate, out_rate).max(0.0);
     let c_cloud_review = (CLOUD_REVIEW_COST_RATIO * c_cloud_full).max(0.0);
-    let (base_lambda, _) = profile_weights(cfg.router.cost_profile);
-    let lambda = base_lambda * urgency_mult;
+    let lambda = policy.lambda_usd_per_s * urgency_mult;
     let t_cloud_est = (output_tok.max(1) as f64) / CLOUD_REF_TOK_S + CLOUD_REF_TTFT_S;
     let c_cloud_direct = (c_cloud_full + lambda * t_cloud_est).max(0.0);
 
@@ -401,10 +383,11 @@ pub fn try_select_feasible_with_urgency(
     let has_mature_candidate = loaded_cards
         .values()
         .any(|c| c.is_seeded || c.effective_samples() >= cfg.router.min_mature_samples);
-    let restrict_exploration = target_tier > max_explore_tier
-        && has_mature_candidate
-        && (cfg.router.exploration_budget_ratio <= 0.0
-            || rng.next_f64_open01() >= cfg.router.exploration_budget_ratio);
+    let restrict_exploration = policy.suppress_exploration
+        || (target_tier > max_explore_tier
+            && has_mature_candidate
+            && (cfg.router.exploration_budget_ratio <= 0.0
+                || rng.next_f64_open01() >= cfg.router.exploration_budget_ratio));
 
     let now_iso = clock::utc_now_iso();
     let mut sampled_probs: BTreeMap<(String, String, String), (f64, ModelScorecard)> =
@@ -421,8 +404,8 @@ pub fn try_select_feasible_with_urgency(
                 )
             });
         let is_mature = card.is_seeded || card.effective_samples() >= cfg.router.min_mature_samples;
-        let p_draw = if restrict_exploration && !is_mature {
-            (card.posterior_mean() - card.posterior_std()).clamp(0.05, 0.95)
+        let p_draw = if policy.rank_by_lcb || (restrict_exploration && !is_mature) {
+            card.posterior_lcb().clamp(0.05, 0.99)
         } else {
             match sample_beta(&mut rng, card.alpha, card.beta) {
                 Some(p) => p,
@@ -442,15 +425,21 @@ pub fn try_select_feasible_with_urgency(
             None
         };
 
+    let mut eff_router = cfg.router.clone();
+    eff_router.max_downtier_quality_drop = policy.max_downtier_drop;
+    if disable_downtier {
+        eff_router.allow_verified_downtier = false;
+    }
     let (qualifies, active_gibs, q_floor) = crate::bandit_rightsize::evaluate_arm_qualifications(
         arms,
         &arm_meta,
         &loaded_cards,
         target_tier,
-        &cfg.router,
+        &eff_router,
     );
 
     // Evaluate SLA compliance first; only enforce SLA filtering when at least one arm passes.
+    let eff_sla = cfg.router.interactive_max_latency_s * policy.interactive_sla_scale;
     let timings: Vec<(f64, f64, bool)> = arms
         .iter()
         .enumerate()
@@ -461,13 +450,7 @@ pub fn try_select_feasible_with_urgency(
             let hw_ref = (node == "local").then_some(local_hw.as_ref()).flatten();
             let (t_swap, t_run) =
                 estimate_swap_and_run_s(arm, card, output_tok, mode, eff_rt, spec, hw_ref);
-            let breaches = exceeds_urgency_sla(
-                urgency,
-                cfg.router.interactive_max_latency_s,
-                max_latency_s,
-                t_swap,
-                t_run,
-            );
+            let breaches = exceeds_urgency_sla(urgency, eff_sla, max_latency_s, t_swap, t_run);
             (t_swap, t_run, breaches)
         })
         .collect();
@@ -492,7 +475,7 @@ pub fn try_select_feasible_with_urgency(
             card.ewma_wh
         } else {
             let dev = arm.slot.map_or("gpu", |s| s.device.as_str());
-            live_node_watts(Some(&conn), node, dev)
+            crate::bandit_rightsize::live_node_watts(Some(&conn), node, dev)
                 .map(|w| (w * (t_run / 3600.0)).max(0.0))
                 .unwrap_or(0.0)
         };
@@ -509,7 +492,8 @@ pub fn try_select_feasible_with_urgency(
             c_kwh,
             t_swap,
             t_run,
-            cfg.router.cost_profile,
+            policy.lambda_usd_per_s,
+            policy.power_weight,
             urgency_mult,
         );
         if arm.cap_score >= 2 {
@@ -519,7 +503,7 @@ pub fn try_select_feasible_with_urgency(
             active_gibs[idx],
             arm.mem_gib,
             card.posterior_mean() >= q_floor,
-            &cfg.router,
+            &eff_router,
         );
 
         let mean_cost = compute_expected_cost_usd(
@@ -530,7 +514,8 @@ pub fn try_select_feasible_with_urgency(
             c_kwh,
             t_swap,
             t_run,
-            cfg.router.cost_profile,
+            policy.lambda_usd_per_s,
+            policy.power_weight,
             urgency_mult,
         );
 
@@ -584,12 +569,9 @@ pub(crate) fn evaluate_candidates<'a>(
     active: &[&'a Candidate<'a>],
     has_slots: bool,
     target_tier: Tier,
-    allow_swap: bool,
-    min_context: Option<usize>,
+    req: &crate::selector::PickRequest,
     app_budget: Option<f64>,
     app_note: Option<&str>,
-    urgency: Option<RequestUrgency>,
-    max_latency_s: Option<f64>,
     bandit_ctx: &BanditContext,
 ) -> Result<PickResult, RoutingSource> {
     if !cfg.router.enabled {
@@ -603,7 +585,7 @@ pub(crate) fn evaluate_candidates<'a>(
     let mut arm_slots: Vec<Option<&'a SlotSnapshot>> = Vec::new();
 
     for (cand_idx, c) in active.iter().enumerate() {
-        if let Some(req_ctx) = min_context.filter(|&n| n > 0) {
+        if let Some(req_ctx) = req.min_context.filter(|&n| n > 0) {
             if c.spec.context.is_some_and(|ctx| ctx < req_ctx) {
                 continue;
             }
@@ -614,7 +596,10 @@ pub(crate) fn evaluate_candidates<'a>(
             }
         }
         let any_meets_tier = active.iter().any(|x| x.tier >= target_tier);
-        if !cfg.router.allow_verified_downtier && any_meets_tier && c.tier < target_tier {
+        if (!cfg.router.allow_verified_downtier || req.disable_downtier)
+            && any_meets_tier
+            && c.tier < target_tier
+        {
             continue;
         }
 
@@ -662,7 +647,7 @@ pub(crate) fn evaluate_candidates<'a>(
         {
             if !has_slots {
                 push_arm(None, ArmPlacement::NoSlots);
-            } else if allow_swap || !any_non_swap {
+            } else if req.allow_swap || !any_non_swap {
                 if let Some(s) = c.swap_slot {
                     push_arm(Some(s), ArmPlacement::Swap);
                 }
@@ -675,8 +660,11 @@ pub(crate) fn evaluate_candidates<'a>(
         slots,
         &arms,
         target_tier,
-        urgency,
-        max_latency_s,
+        req.urgency,
+        req.max_latency_s,
+        req.task.as_deref(),
+        req.optimize,
+        req.disable_downtier,
         bandit_ctx,
     ) {
         BanditOutcome::Fallback(source) => Err(source),
@@ -711,7 +699,14 @@ pub(crate) fn evaluate_candidates<'a>(
                     where_s,
                     choice.sampled_p_success * 100.0,
                     choice.mean_p_success * 100.0,
-                    cfg.router.cost_profile.as_str()
+                    crate::optimization::resolve_optimization_policy(
+                        cfg,
+                        req.task.as_deref(),
+                        req.optimize,
+                        crate::energy::ups::latest_ups_snapshot().on_battery_active
+                    )
+                    .profile
+                    .as_str()
                 )
             };
             Ok(finish_pick_with_telemetry(

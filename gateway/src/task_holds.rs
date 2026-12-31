@@ -254,13 +254,24 @@ impl TaskHolds {
         )
     }
 
-    /// Return the first bound slot name currently held by `task`, if any.
-    pub(crate) fn slot_for_task_sync(&self, task: &str) -> Option<String> {
+    /// Return a read-only snapshot (`slot_name`, `model`, `steps_done`, `rounds`) of `task`'s hold.
+    pub(crate) fn held_snapshot_sync(
+        &self,
+        task: &str,
+    ) -> Option<crate::strategy_hybrid::HeldTaskSnapshot> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
-            "SELECT slot_name FROM task_holds WHERE task_id = ?1 ORDER BY created_at LIMIT 1",
+            "SELECT slot_name, model, steps_done, rounds
+             FROM task_holds WHERE task_id = ?1 ORDER BY created_at LIMIT 1",
             params![task],
-            |row| row.get(0),
+            |r| {
+                Ok(crate::strategy_hybrid::HeldTaskSnapshot {
+                    slot_name: r.get(0)?,
+                    model: r.get(1)?,
+                    steps_done: r.get(2)?,
+                    rounds: r.get(3)?,
+                })
+            },
         )
         .ok()
     }

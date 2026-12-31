@@ -231,20 +231,47 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
     const profileSelect = page.locator('[data-testid="router-cost-profile"]');
     await profileSelect.waitFor({ state: 'visible', timeout: 15000 });
     assert((await profileSelect.inputValue()) === 'balanced', 'expected initial router.cost_profile balanced');
+    assert((await page.locator('[data-testid="router-optimization-profile"]').inputValue()) === 'balanced', 'expected initial router.optimization_profile balanced');
     assert((await page.locator('[data-testid="router-default-urgency"]').inputValue()) === 'normal', 'expected initial router.default_urgency normal');
     assert(await page.locator('[data-testid="router-enabled-toggle"]').isChecked(), 'expected router.enabled checked');
     assert(await page.locator('[data-testid="router-allow-downtier-toggle"]').isChecked(), 'expected router.allow_verified_downtier checked');
     assert(await page.locator('[data-testid="router-prefer-minimal-toggle"]').isChecked(), 'expected router.prefer_minimal_sufficient checked');
+    assert(await page.locator('[data-testid="router-auto-eco-toggle"]').isChecked(), 'expected router.auto_eco_on_battery checked');
+    assert(await page.locator('[data-testid="router-step-up-toggle"]').isChecked(), 'expected router.auto_step_up_on_retry checked');
+    assert(await page.locator('[data-testid="router-auto-probe-toggle"]').isChecked(), 'expected router.auto_probe_idle checked');
 
-    // Verify Phase 3 ChallengerLadderCard on live /models (decision tester + repo challengers + dry-run ladder + collapsed w-full).
+    // Verify Phase 4 ChallengerRadarBanner + Phase 3 ChallengerLadderCard on live /models.
     await page.goto(base + '/models', { waitUntil: 'domcontentloaded' });
+    const radarBanner = page.locator('[data-testid="challenger-radar-banner"]');
+    await radarBanner.waitFor({ state: 'visible', timeout: 15000 });
+    await waitUntil(
+      async () => (await page.locator('[data-testid="radar-profile-badge"]').innerText()).includes('profile=balanced'),
+      15000,
+      'ChallengerRadarBanner effective_profile loaded',
+    );
+    const covText = await page.locator('[data-testid="radar-coverage-badge"]').innerText();
+    assert(covText.includes('calibrated='), 'expected radar coverage badge text, got: ' + covText);
+
     const ladderCard = page.locator('[data-testid="challenger-ladder-card"]');
     await ladderCard.waitFor({ state: 'visible', timeout: 15000 });
     await page.fill('[data-testid="decide-prompt-input"]', 'Extract fields from ```json\n{"ok":true}\n```');
+    await page.selectOption('[data-testid="decide-optimize-select"]', 'accuracy');
     await page.click('[data-testid="router-decide-btn"]');
     await page.waitForSelector('[data-testid="decide-arms-table"]', { timeout: 15000 });
-    const decideText = await ladderCard.innerText();
+    let decideText = await ladderCard.innerText();
     assert(decideText.includes('tier=small'), 'expected short fenced json prompt to classify as tier=small, got: ' + decideText);
+    assert(decideText.includes('profile=accuracy'), 'expected optimize=accuracy reflected in decide output, got: ' + decideText);
+
+    await page.selectOption('[data-testid="decide-optimize-select"]', 'speed');
+    await page.click('[data-testid="router-decide-btn"]');
+    await waitUntil(
+      async () => (await ladderCard.innerText()).includes('profile=speed'),
+      10000,
+      'optimize=speed reflected in decide output',
+    );
+    decideText = await ladderCard.innerText();
+    assert(decideText.includes('profile=speed'), 'expected profile=speed badge, got: ' + decideText);
+
     await page.click('[data-testid="query-challengers-btn"]');
     await waitUntil(
       async () => (await page.locator('[data-testid="challengers-results"]').innerText()).includes('llm-find get'),
@@ -252,6 +279,10 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
       'efficiency challengers dry-run commands rendered',
     );
     await assertNoOverflow(page, 'models_challenger_ladder_1440');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    await assertNoOverflow(page, 'models_radar_ladder_390');
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     await page.goto(base + '/control', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-control-tab="gateway"]', { timeout: 20000 });

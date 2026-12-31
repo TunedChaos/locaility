@@ -268,6 +268,7 @@ fn fetch_risk_summary(state_dir: &Path, diff: &str) -> String {
         slot: None,
         strict_pin: false,
         allow_swap: false,
+        optimize: None,
         down: false,
     };
     match rt.block_on(ask_single(state_dir, params)) {

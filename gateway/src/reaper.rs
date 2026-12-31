@@ -70,6 +70,52 @@ pub fn spawn_with_leases(
                 );
                 let _ = crate::admin_plan::release_one_lease(&scheduler, &lease).await;
             }
+            // Cooperative idle micro-calibration (with accelerated quiet-hours cadence).
+            let cfg_snap = cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+            if cfg_snap.runtime != "static" && cfg_snap.router.auto_probe_idle {
+                let (queued, running) = scheduler.queued_and_running();
+                let holds_n = task_holds.list_holds().await.map_or(0, |v| v.len());
+                let state_dir = cfg_snap
+                    .source_path
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_else(crate::resources::state_dir);
+                let min_idle_s = scheduler
+                    .snapshot_slots()
+                    .iter()
+                    .filter_map(|s| s.get("idle_for_s").and_then(serde_json::Value::as_u64))
+                    .min()
+                    .unwrap_or(u64::MAX);
+                let ups_ob = crate::energy::ups::latest_ups_snapshot().on_battery_active;
+                let quiet_hours = crate::bench::auto_probe::is_quiet_hours_now(&state_dir);
+                let (last_probe_s, _) = crate::bench::auto_probe::last_probe_state();
+                let now_s = crate::bench::auto_probe::now_epoch_s();
+                if let Ok(budget) = crate::bench::auto_probe::check_idle_probe_eligibility(
+                    &cfg_snap,
+                    running,
+                    queued,
+                    holds_n,
+                    min_idle_s,
+                    ups_ob,
+                    quiet_hours,
+                    now_s,
+                    last_probe_s,
+                    false,
+                ) {
+                    if crate::app_guard::assess_from_state(&state_dir).extra_vram_gib <= 0.0 {
+                        let snaps = scheduler.slot_snapshots();
+                        let _ = crate::bench::auto_probe::run_one_micro_probe(
+                            &state_dir,
+                            &cfg_snap,
+                            &snaps,
+                            budget,
+                            quiet_hours,
+                        )
+                        .await;
+                    }
+                }
+            }
             if idle_timeout_s == 0 {
                 continue;
             }

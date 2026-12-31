@@ -40,6 +40,7 @@ pub fn definitions() -> Value {
                     },
                     "allow_swap": { "type": "boolean" },
                     "allow_chain": { "type": "boolean" },
+                    "optimize": { "type": "string", "enum": ["accuracy", "speed", "cost", "balanced", "eco"], "description": "Optional unified optimization profile override" },
                     "allow_lan_stage": { "type": "boolean" },
                     "apply": { "type": "boolean", "description": "Apply safe non-disruptive loads on idle/empty slots (placement mode)" },
                     "release": { "type": "boolean", "description": "Release temporary placement leases for task_id" },
@@ -153,6 +154,10 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
                 .get("max_latency_s")
                 .and_then(Value::as_f64)
                 .filter(|&v| v.is_finite() && v > 0.0),
+            optimize: args
+                .get("optimize")
+                .and_then(Value::as_str)
+                .and_then(crate::config::OptimizationProfile::parse),
         };
         return match select_plan(&cfg, &snaps, &runtime::is_downloaded, &req) {
             Ok(plan) => {

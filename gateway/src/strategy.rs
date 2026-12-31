@@ -100,6 +100,7 @@ pub struct PlanRequest {
     pub history: Option<BTreeMap<String, ModelPerfStats>>,
     pub urgency: Option<crate::config::RequestUrgency>,
     pub max_latency_s: Option<f64>,
+    pub optimize: Option<crate::config::OptimizationProfile>,
 }
 
 fn slot_device_for(slots: &[SlotSnapshot], slot_name: Option<&str>) -> Option<String> {
@@ -206,6 +207,8 @@ pub fn select_plan(
                     history: (!history.is_empty()).then(|| history.clone()),
                     urgency: req.urgency,
                     max_latency_s: req.max_latency_s,
+                    optimize: req.optimize,
+                    disable_downtier: false,
                 };
                 if let Ok(pick) =
                     selector::select_model(cfg, &single_slot, is_downloaded, &pick_req)
@@ -276,6 +279,8 @@ pub fn select_plan(
         history: (!history.is_empty()).then(|| history.clone()),
         urgency: req.urgency,
         max_latency_s: req.max_latency_s,
+        optimize: req.optimize,
+        disable_downtier: false,
     };
     let primary_bctx = BanditContext {
         state_dir: cfg
@@ -296,7 +301,15 @@ pub fn select_plan(
     // 2. Chained multi-model pass (`draft -> critique -> revise`) for complex
     //    tasks when allowed and a distinct capable critic model is available
     //    without thrashing a busy single slot.
-    if req.allow_chain && (analysis.is_complex() || effective_tier == Tier::Large) {
+    let eff_allow_chain = req.allow_chain
+        || crate::optimization::resolve_optimization_policy(
+            cfg,
+            Some(&effective_task),
+            req.optimize,
+            crate::energy::ups::latest_ups_snapshot().on_battery_active,
+        )
+        .allow_auto_chain;
+    if eff_allow_chain && (analysis.is_complex() || effective_tier == Tier::Large) {
         let critic_candidates: Vec<(&String, &ModelSpec)> = cfg
             .models
             .iter()
@@ -534,20 +547,12 @@ pub(crate) fn resolve_auto_target_for_request(
             .filter(|m| !m.is_empty());
 
         let effective_task = explicit_task.or_else(|| Some(analysis.inferred_task.clone()));
-        let effective_tier = explicit_tier.or(Some(analysis.inferred_tier));
-        let min_tier = effective_tier.unwrap_or(Tier::Medium);
+        let mut effective_tier = explicit_tier.or(Some(analysis.inferred_tier));
+        let mut min_tier = effective_tier.unwrap_or(Tier::Medium);
         let min_context =
             (analysis.input_tokens > OVERHEAD_TOKENS).then_some(analysis.min_context_tokens);
         let (target_node, mut target_slot, strict_pin) = crate::lb::extract_target_pin(headers);
-        if target_node.is_none() && target_slot.is_none() {
-            if let Some(ref tr) = task_req {
-                target_slot = state
-                    .scheduler
-                    .held_slot_for_task(&tr.id)
-                    .or_else(|| state.task_holds.slot_for_task_sync(&tr.id));
-            }
-        }
-        let allow_downgrade = headers
+        let mut allow_downgrade = headers
             .get("X-LOCAILITY-Allow-Tier-Downgrade")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
@@ -555,6 +560,13 @@ pub(crate) fn resolve_auto_target_for_request(
             .get("X-LOCAILITY-Urgency")
             .and_then(|v| v.to_str().ok())
             .and_then(crate::config::RequestUrgency::parse);
+        let optimize = crate::optimization::parse_optimize_header(headers);
+        let explicit_retry = headers
+            .get("X-LOCAILITY-Retry")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| {
+                matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
         let max_latency_s = headers
             .get("X-LOCAILITY-Max-Latency-Ms")
             .and_then(|v| v.to_str().ok())
@@ -565,6 +577,42 @@ pub(crate) fn resolve_auto_target_for_request(
         let (pick, bypass_action) = {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
             let slots = state.scheduler.slot_snapshots();
+            let mut disable_downtier = false;
+            if target_node.is_none() && target_slot.is_none() {
+                let held_snap = task_req.as_ref().and_then(|tr| {
+                    state.task_holds.held_snapshot_sync(&tr.id).or_else(|| {
+                        let sname = state.scheduler.held_slot_for_task(&tr.id)?;
+                        let mdl = slots
+                            .iter()
+                            .find(|s| s.name == sname)
+                            .and_then(|s| s.model.clone())
+                            .unwrap_or_default();
+                        Some(crate::strategy_hybrid::HeldTaskSnapshot {
+                            slot_name: sname,
+                            model: mdl,
+                            steps_done: 0,
+                            rounds: 0,
+                        })
+                    })
+                });
+                let hybrid = crate::strategy_hybrid::evaluate_hybrid_task_prompt(
+                    &cfg,
+                    &slots,
+                    held_snap.as_ref(),
+                    min_tier,
+                    step,
+                    explicit_retry,
+                );
+                target_slot = hybrid.target_slot_override;
+                min_tier = hybrid.min_tier_floor;
+                if hybrid.disable_downtier {
+                    effective_tier = Some(min_tier);
+                    disable_downtier = true;
+                }
+                if hybrid.reason == "task_anchor_warm" && !hybrid.disable_downtier {
+                    allow_downgrade = true;
+                }
+            }
             let req = PickRequest {
                 task: effective_task,
                 tier: effective_tier,
@@ -575,6 +623,8 @@ pub(crate) fn resolve_auto_target_for_request(
                 history,
                 urgency,
                 max_latency_s,
+                optimize,
+                disable_downtier,
             };
             let bctx = BanditContext {
                 state_dir: Some(state.usage.state_dir.clone()),

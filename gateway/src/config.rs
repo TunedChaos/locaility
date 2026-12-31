@@ -19,8 +19,8 @@ use crate::config_normalize::{normalize_models, normalize_router_config, serde_v
 mod types;
 pub use types::{
     BenchConfig, BenchSpeedConfig, CostProfile, DiscoveryConfig, DiscoveryTrustConfig,
-    ExecutionMode, GatewayConfig, NodeConfig, ProxyCloudBypassAction, RequestUrgency, RouterConfig,
-    StoragePoolConfig, WebhookConfig,
+    ExecutionMode, GatewayConfig, NodeConfig, OptimizationProfile, ProxyCloudBypassAction,
+    RequestUrgency, RouterConfig, StoragePoolConfig, WebhookConfig,
 };
 
 fn default_replica_policy() -> String {

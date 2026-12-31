@@ -345,6 +345,10 @@ pub async fn router_decide_post(
         .get("urgency")
         .and_then(Value::as_str)
         .and_then(crate::config::RequestUrgency::parse);
+    let optimize = body
+        .get("optimize")
+        .and_then(Value::as_str)
+        .and_then(crate::config::OptimizationProfile::parse);
     let allow_swap = body
         .get("allow_swap")
         .and_then(Value::as_bool)
@@ -365,6 +369,7 @@ pub async fn router_decide_post(
             task.as_deref(),
             tier,
             urgency,
+            optimize,
             allow_swap,
         );
         serde_json::to_value(exp).unwrap_or_default()
@@ -372,6 +377,72 @@ pub async fn router_decide_post(
     .await
     .unwrap_or_else(|_| json!({ "arms": [] }));
     json_response(StatusCode::OK, &payload)
+}
+
+/// `GET /admin/router/radar`: active optimization profile, calibration coverage, pain signals, and Pareto recommendations.
+pub async fn router_radar_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let slots = state.scheduler.slot_snapshots();
+    let state_dir = state.usage.state_dir.clone();
+    let rep = crate::bench::auto_probe::build_radar_report(&cfg, &slots, &state_dir).await;
+    json_response(
+        StatusCode::OK,
+        &serde_json::to_value(rep).unwrap_or_default(),
+    )
+}
+
+/// `POST /admin/router/radar/probe`: run one cooperative micro-calibration probe on the next uncalibrated arm.
+pub async fn router_radar_probe_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let (queued, running) = state.scheduler.queued_and_running();
+    if queued > 0 || running > 0 {
+        return GatewayError::invalid_request(
+            "traffic is currently active; wait for slots to become idle before probing".to_string(),
+        )
+        .into_response();
+    }
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let slots = state.scheduler.slot_snapshots();
+    let state_dir = state.usage.state_dir.clone();
+    let qh = crate::bench::auto_probe::is_quiet_hours_now(&state_dir);
+    let probed = if cfg.runtime == "static" {
+        None
+    } else {
+        crate::bench::auto_probe::run_one_micro_probe(
+            &state_dir,
+            &cfg,
+            &slots,
+            if qh { 2 } else { 1 },
+            qh,
+        )
+        .await
+        .ok()
+        .flatten()
+    };
+    let radar = crate::bench::auto_probe::build_radar_report(&cfg, &slots, &state_dir).await;
+    json_response(
+        StatusCode::OK,
+        &json!({
+            "probed": probed,
+            "radar": radar,
+        }),
+    )
 }
 
 #[cfg(test)]

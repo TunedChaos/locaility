@@ -105,6 +105,19 @@ fn apply_generic_posture_fallback(out: &mut ResolvedProfile, posture: ProfilePos
     let label = format!("posture:{}", posture.as_str());
     match posture {
         ProfilePosture::Balanced => {}
+        ProfilePosture::Fast => {
+            if out.thinking_model {
+                out.params.reasoning_effort = Some("low".to_string());
+                out.sources
+                    .insert("reasoning_effort".to_string(), label.clone());
+            }
+            if let Some(rounds) = out.params.max_rounds {
+                if rounds > 2 {
+                    out.params.max_rounds = Some(2);
+                    out.sources.insert("max_rounds".to_string(), label);
+                }
+            }
+        }
         ProfilePosture::Eco => {
             if (out.thinking_model && out.params.reasoning_effort.is_none())
                 || out.params.reasoning_effort.as_deref() == Some("medium")

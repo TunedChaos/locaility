@@ -50,6 +50,7 @@ pub(super) fn definitions() -> Value {
                     "min_context": {"type": "integer", "description": "Optional minimum context window required (tokens)."},
                     "plan": {"type": "boolean", "description": "Return a full multi-step StrategyPlan (single_small, single_large, chain, or parallel)."},
                     "allow_chain": {"type": "boolean", "description": "Allow multi-model draft->critique->revise chain plans when swap cost is justified."},
+                    "optimize": {"type": "string", "enum": ["accuracy", "speed", "cost", "balanced", "eco"], "description": "Optional optimization profile override (accuracy, speed, cost, balanced, eco)."},
                     "subtasks": {"type": "array", "items": {"type": "string"}, "description": "Optional independent subtask hints for parallel fan-out planning."}
                 }
             }
@@ -97,6 +98,7 @@ pub(super) fn definitions() -> Value {
                     "tag": {"type": "string"},
                     "task": {"type": "string"},
                     "tier": {"type": "string", "enum": ["small", "medium", "large"]},
+                    "optimize": {"type": "string", "enum": ["accuracy", "speed", "cost", "balanced", "eco"], "description": "Optional optimization profile override (accuracy, speed, cost, balanced, eco)."},
                     "agent": {"type": "string", "description": "Calling-agent name for usage tagging; defaults to locaility-mcp."},
                     "allow_swap": {"type": "boolean"},
                     "down": {"type": "boolean", "description": "Unload models and stop backends after answering."}
@@ -344,6 +346,10 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         .get("max_latency_s")
         .and_then(Value::as_f64)
         .filter(|&v| v.is_finite() && v > 0.0);
+    let optimize = args
+        .get("optimize")
+        .and_then(Value::as_str)
+        .and_then(crate::config::OptimizationProfile::parse);
     if want_plan || allow_chain || !subtasks.is_empty() {
         let plan_req = PlanRequest {
             task,
@@ -357,6 +363,7 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
             history: Some(history),
             urgency,
             max_latency_s,
+            optimize,
             ..PlanRequest::default()
         };
         return match strategy::select_plan(&cfg, &snaps, &runtime::is_downloaded, &plan_req) {
@@ -385,6 +392,8 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         history: Some(history),
         urgency,
         max_latency_s,
+        optimize,
+        disable_downtier: false,
     };
     match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
         Ok(pick) => {
@@ -619,6 +628,10 @@ pub(super) async fn call(
                     .get("allow_swap")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                optimize: args
+                    .get("optimize")
+                    .and_then(Value::as_str)
+                    .and_then(crate::config::OptimizationProfile::parse),
                 down: args.get("down").and_then(Value::as_bool).unwrap_or(false),
             };
             match ask_single(state_dir, params).await {

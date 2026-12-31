@@ -117,6 +117,7 @@ pub(crate) struct AskOpts {
     pub(crate) task: Option<String>,
     pub(crate) tier: Option<Tier>,
     pub(crate) urgency: Option<crate::config::RequestUrgency>,
+    pub(crate) optimize: Option<crate::config::OptimizationProfile>,
     pub(crate) agent: Option<String>,
     pub(crate) node: Option<String>,
     pub(crate) slot: Option<String>,
@@ -148,6 +149,7 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         task: None,
         tier: None,
         urgency: None,
+        optimize: None,
         agent: None,
         node: None,
         slot: None,
@@ -227,6 +229,17 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
                     Some(crate::config::RequestUrgency::parse(raw).ok_or_else(|| {
                         format!("bad --urgency '{raw}' (use interactive, normal, or background)")
                     })?);
+            }
+            "--optimize" => {
+                i += 1;
+                let raw = argv.get(i).ok_or("--optimize needs a value")?;
+                opts.optimize = Some(crate::config::OptimizationProfile::parse(raw).ok_or_else(
+                    || {
+                        format!(
+                            "bad --optimize '{raw}' (use accuracy, speed, cost, balanced, or eco)"
+                        )
+                    },
+                )?);
             }
             "--allow-swap" => opts.allow_swap = true,
             "--plan" => opts.plan = true,
