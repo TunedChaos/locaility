@@ -1,5 +1,7 @@
 <!-- dashboard/src/lib/components/control/NodesControlPanel.svelte -->
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { apiPost } from '$lib/api/client';
 	import NodesDiscoveryCard from '$lib/components/control/NodesDiscoveryCard.svelte';
 	import NodeWizardModal from '$lib/components/nodes/NodeWizardModal.svelte';
@@ -252,6 +254,17 @@
 								</td>
 								<td class="text-right">
 									<div class="inline-flex flex-wrap justify-end gap-1">
+										<button
+											type="button"
+											data-testid="fleet-configure-node-{row.w.name}"
+											class="btn btn-outline btn-primary btn-xs"
+											onclick={() =>
+												void goto(
+													`${resolve('/control')}?node=${encodeURIComponent(row.w.name)}&tab=models`
+												)}
+										>
+											Configure Node
+										</button>
 										<button type="button" disabled={nodeBusy} class="btn btn-ghost btn-xs" onclick={() => toggleDrain(row.w, true, false)}>
 											Dry-Run {row.w.enabled === false ? 'Enable' : 'Drain'}
 										</button>

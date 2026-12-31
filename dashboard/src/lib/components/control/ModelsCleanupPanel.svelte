@@ -3,12 +3,14 @@
 	import { apiPost } from '$lib/api/client';
 	import FieldTierBadge from '$lib/components/control/FieldTierBadge.svelte';
 	import StorageEnginesControlPanel from '$lib/components/control/StorageEnginesControlPanel.svelte';
+	import WorkerSlotsHardwareCard from '$lib/components/control/WorkerSlotsHardwareCard.svelte';
 	import ModelPrunePanel, {
 		type PruneReport
 	} from '$lib/components/models/ModelPrunePanel.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import { controlApiPathsForTarget } from '$lib/utils/control_helpers';
 
 	let syncBusy = $state(false);
 	let syncMsg = $state<{ text: string; isError: boolean } | null>(null);
@@ -85,10 +87,11 @@
 	}
 
 	async function runPruneDryRun(): Promise<void> {
+		const modelsPath = controlApiPathsForTarget(controlStore.targetNode).models;
 		pruneOpen = true;
 		pruneLoading = true;
 		pruneMsg = null;
-		const res = await apiPost<{ report?: PruneReport }>('/admin/control/models', {
+		const res = await apiPost<{ report?: PruneReport }>(modelsPath, {
 			action: 'prune',
 			dry_run: true,
 			window_days: Number(windowDays) || 30,
@@ -101,9 +104,11 @@
 
 	async function applyPrune(mode: 'immediate' | 'stage_when_idle'): Promise<void> {
 		if (pruneBusy) return;
+		const target = controlStore.targetNode;
+		const modelsPath = controlApiPathsForTarget(target).models;
 		pruneBusy = true;
 		pruneMsg = null;
-		const res = await apiPost<{ removed?: string[]; staged?: { id: string } }>('/admin/control/models', {
+		const res = await apiPost<{ removed?: string[]; staged?: { id: string } }>(modelsPath, {
 			action: 'prune',
 			dry_run: false,
 			mode,
@@ -122,7 +127,7 @@
 				isError: false
 			};
 			await Promise.all([
-				controlStore.loadState(),
+				controlStore.loadState(target),
 				gatewayStore.refreshCore(),
 				gatewayStore.fetchProfiles(true),
 				runPruneDryRun()
@@ -134,7 +139,13 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-4 text-xs">
-	<CollapsibleCard id="ctrl-models-runtime" title="Local Runtime &amp; Process Defaults">
+	{#if controlStore.isRemoteTarget}
+		<WorkerSlotsHardwareCard />
+	{/if}
+	<CollapsibleCard
+		id="ctrl-models-runtime"
+		title={controlStore.isRemoteTarget ? `Worker Runtime & Process Defaults (${controlStore.targetNode})` : 'Local Runtime & Process Defaults'}
+	>
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
 				<span class="flex flex-wrap items-center justify-between gap-1">
@@ -245,10 +256,12 @@
 						</button>
 					{/each}
 				</div>
-				<button type="button" disabled={syncBusy} class="btn btn-outline btn-xs" onclick={() => void runProfileSync(true)}>Dry-Run Sync</button>
-				<button type="button" disabled={syncBusy} class="btn btn-primary btn-xs" onclick={() => void runProfileSync(false)}>
-					{syncBusy ? 'Syncing...' : 'Sync Remote Profile Registry'}
-				</button>
+				{#if !controlStore.isRemoteTarget}
+					<button type="button" disabled={syncBusy} class="btn btn-outline btn-xs" onclick={() => void runProfileSync(true)}>Dry-Run Sync</button>
+					<button type="button" disabled={syncBusy} class="btn btn-primary btn-xs" onclick={() => void runProfileSync(false)}>
+						{syncBusy ? 'Syncing...' : 'Sync Remote Profile Registry'}
+					</button>
+				{/if}
 			</div>
 		</div>
 		{#if syncMsg}

@@ -24,6 +24,7 @@ export interface StagedItemSummary {
 	summary: string;
 	scopes: LockScope[];
 	restart_needed: boolean;
+	target_node?: string | null;
 }
 
 export interface AppliedRecord {
@@ -33,6 +34,7 @@ export interface AppliedRecord {
 	ok: boolean;
 	restart_needed: boolean;
 	error: string | null;
+	target_node?: string | null;
 }
 
 export interface ControlWsSlice {
@@ -80,10 +82,24 @@ export interface BackupEntry {
 	modified_ts: number;
 }
 
+export interface RemoteNodeMeta {
+	name: string;
+	url: string;
+	enabled: boolean;
+	has_ssh_target: boolean;
+	ssh_target?: string | null;
+	ssh_port?: number | null;
+	service_scope?: string;
+	tags?: string[];
+	weight?: number;
+	priority?: number;
+	allow_plaintext?: boolean;
+}
+
 export interface ControlStatePayload {
 	config: Record<string, unknown>;
 	setup_options: SetupOptionItem[];
-	setup_features: Record<string, unknown>;
+	setup_features?: Record<string, unknown>;
 	preferences: PreferenceItem[];
 	field_tiers: Record<string, MutabilityTier>;
 	locks: ExecutionLock[];
@@ -91,6 +107,10 @@ export interface ControlStatePayload {
 	recent: AppliedRecord[];
 	restart_required: boolean;
 	backups: BackupEntry[];
+	node?: string;
+	node_meta?: RemoteNodeMeta;
+	allow_downloads?: boolean;
+	allow_remote_host_priv?: boolean;
 }
 
 export interface ConfigChangePreview {

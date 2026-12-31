@@ -24,7 +24,17 @@ import {
 	formatBytes,
 	formatJsonCompact,
 	isHostForbiddenError,
-	latestRecentOutcomeId
+	latestRecentOutcomeId,
+	emptyDeviceDraftBucket,
+	getOrInitDeviceDraftBucket,
+	setDeviceDraftBucket,
+	dirtyCountsByTarget,
+	locksForTargetConfigPath,
+	controlApiPathsForTarget,
+	resolveTargetNodeFromUrl,
+	isCoordinatorOnlyTab,
+	adaptTabForTargetSwitch,
+	buildControlUrlSearch
 } from '../src/lib/utils/control_helpers.ts';
 
 const SAMPLE_SERVER_STATE = {
@@ -519,4 +529,143 @@ test('uniquePrefChoices and normalizePrefChoice collapse duplicate labels and bo
 	assert.deepEqual(draft, { require_attestation: 'off' });
 	draft = updateDraftPref(stateWithLegacy, draft, 'require_attestation', 'on');
 	assert.deepEqual(draft, {});
+});
+
+test('per-device draft buckets isolate local and remote worker edits and tally dirty counts per device', () => {
+	const workerState = {
+		...SAMPLE_SERVER_STATE,
+		config: {
+			runtime: 'llama.cpp',
+			threads: 6,
+			energy: { cost_per_kwh: 0.16, ups: { enabled: true } }
+		},
+		setup_options: [],
+		preferences: []
+	};
+	const statesByTarget = {
+		local: SAMPLE_SERVER_STATE,
+		'worker-3900x': workerState
+	};
+
+	let buckets = {};
+	const localBucket = getOrInitDeviceDraftBucket(buckets, 'local');
+	assert.deepEqual(localBucket, emptyDeviceDraftBucket());
+
+	// Edit local idle_timeout_s + cloud_fallback preference
+	buckets = setDeviceDraftBucket(buckets, 'local', {
+		...localBucket,
+		draftPatch: updateDraftPatch(SAMPLE_SERVER_STATE, localBucket.draftPatch, 'gateway.idle_timeout_s', 450),
+		draftPrefs: updateDraftPref(SAMPLE_SERVER_STATE, localBucket.draftPrefs, 'cloud_fallback', 'never')
+	});
+
+	// Switch to worker-3900x and edit threads + energy.cost_per_kwh
+	const workerBucket = getOrInitDeviceDraftBucket(buckets, 'worker-3900x');
+	buckets = setDeviceDraftBucket(buckets, 'worker-3900x', {
+		...workerBucket,
+		draftPatch: updateDraftPatch(
+			workerState,
+			updateDraftPatch(workerState, workerBucket.draftPatch, 'threads', 12),
+			'energy.cost_per_kwh',
+			0.25
+		)
+	});
+
+	// Verify zero cross-contamination between local and worker-3900x draft buckets
+	assert.deepEqual(buckets.local.draftPatch, { 'gateway.idle_timeout_s': 450 });
+	assert.deepEqual(buckets.local.draftPrefs, { cloud_fallback: 'never' });
+	assert.deepEqual(buckets['worker-3900x'].draftPatch, {
+		threads: 12,
+		'energy.cost_per_kwh': 0.25
+	});
+
+	const counts = dirtyCountsByTarget(statesByTarget, buckets);
+	assert.deepEqual(counts, {
+		local: 2,
+		'worker-3900x': 2
+	});
+
+	// Coordinator node lock on worker-3900x blocks execution_locked worker paths (threads) but not hot_reload (energy.cost_per_kwh)
+	const coordWorkerLock = [
+		{
+			scope: 'node',
+			target: 'worker-3900x',
+			reason: 'Node worker-3900x has 1 active task hold',
+			running: 0,
+			queued: 0,
+			holds: 1
+		}
+	];
+	assert.equal(
+		locksForTargetConfigPath('worker-3900x', 'threads', coordWorkerLock).length,
+		1
+	);
+	assert.equal(
+		locksForTargetConfigPath('worker-3900x', 'energy.cost_per_kwh', coordWorkerLock).length,
+		0
+	);
+	assert.equal(locksForTargetConfigPath('local', 'threads', coordWorkerLock).length, 0);
+});
+
+test('URL target resolution, API path routing, and adaptive worker tab helpers handle deep-links and unknown nodes', () => {
+	const knownWorkers = ['worker-3900x', 'worker.lan'];
+
+	// Absent or local ?node= resolves to local
+	assert.deepEqual(resolveTargetNodeFromUrl('?tab=energy', knownWorkers, true), {
+		targetNode: 'local',
+		unknownRequested: null
+	});
+	assert.deepEqual(resolveTargetNodeFromUrl('?node=local&tab=gateway', knownWorkers, true), {
+		targetNode: 'local',
+		unknownRequested: null
+	});
+
+	// Known remote worker resolves directly
+	assert.deepEqual(resolveTargetNodeFromUrl('?node=worker-3900x&tab=models', knownWorkers, true), {
+		targetNode: 'worker-3900x',
+		unknownRequested: null
+	});
+
+	// Cold load before nodesLoaded preserves requested worker temporarily without false fallback
+	assert.deepEqual(resolveTargetNodeFromUrl('?node=worker-3900x&tab=models', [], false), {
+		targetNode: 'worker-3900x',
+		unknownRequested: null
+	});
+
+	// Unknown or deleted node once nodesLoaded falls back cleanly to local
+	assert.deepEqual(resolveTargetNodeFromUrl('?node=deleted-node&tab=models', knownWorkers, true), {
+		targetNode: 'local',
+		unknownRequested: 'deleted-node'
+	});
+
+	// API routing paths encode worker names safely
+	const localPaths = controlApiPathsForTarget('local');
+	assert.equal(localPaths.state, '/admin/control/state');
+	assert.equal(localPaths.serviceRestart, null);
+
+	const remotePaths = controlApiPathsForTarget('worker.lan');
+	assert.equal(remotePaths.state, '/admin/nodes/worker.lan/control/state');
+	assert.equal(remotePaths.config, '/admin/nodes/worker.lan/control/config');
+	assert.equal(remotePaths.restore, '/admin/nodes/worker.lan/control/backups/restore');
+	assert.equal(remotePaths.models, '/admin/nodes/worker.lan/control/models');
+	assert.equal(remotePaths.system, '/admin/nodes/worker.lan/control/system');
+	assert.equal(remotePaths.serviceRestart, '/admin/nodes/worker.lan/control/service/restart');
+
+	// Coordinator-only tab classification and auto-switch when changing target from local -> worker
+	assert.equal(isCoordinatorOnlyTab('preferences'), true);
+	assert.equal(isCoordinatorOnlyTab('gateway'), true);
+	assert.equal(isCoordinatorOnlyTab('models'), false);
+	assert.equal(isCoordinatorOnlyTab('energy'), false);
+	assert.equal(isCoordinatorOnlyTab('system'), false);
+	assert.equal(isCoordinatorOnlyTab('nodes'), false);
+
+	assert.equal(adaptTabForTargetSwitch('preferences', 'local', 'worker-3900x', false), 'models');
+	assert.equal(adaptTabForTargetSwitch('gateway', 'local', 'worker-3900x', false), 'models');
+	assert.equal(adaptTabForTargetSwitch('energy', 'local', 'worker-3900x', false), 'energy');
+	assert.equal(adaptTabForTargetSwitch('gateway', 'local', 'worker-3900x', true), 'gateway');
+
+	assert.equal(buildControlUrlSearch('models', 'local'), '?tab=models');
+	assert.equal(
+		buildControlUrlSearch('energy', 'worker-3900x'),
+		'?node=worker-3900x&tab=energy'
+	);
 });

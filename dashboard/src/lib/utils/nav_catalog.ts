@@ -94,6 +94,7 @@ export const CONTROL_TABS: readonly ControlTabDef[] = [
 			'model_profiles',
 			'profiles',
 			'profile_posture',
+			'slots',
 			'storage_pools',
 			'default_model',
 			'threads',
