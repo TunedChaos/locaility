@@ -38,6 +38,12 @@ class CollapseStore {
 	}
 
 	setCollapsed(id: string, collapsed: boolean): void {
+		if (
+			Object.prototype.hasOwnProperty.call(this.collapsedMap, id) &&
+			this.collapsedMap[id] === collapsed
+		) {
+			return;
+		}
 		this.collapsedMap = {
 			...this.collapsedMap,
 			[id]: collapsed
@@ -47,6 +53,12 @@ class CollapseStore {
 
 	setManyCollapsed(ids: readonly string[], collapsed: boolean): void {
 		if (ids.length === 0) return;
+		const hasChange = ids.some(
+			(id) =>
+				!Object.prototype.hasOwnProperty.call(this.collapsedMap, id) ||
+				this.collapsedMap[id] !== collapsed
+		);
+		if (!hasChange) return;
 		this.collapsedMap = applyManyCollapsed(this.collapsedMap, ids, collapsed);
 		this.persist();
 	}

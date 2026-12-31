@@ -109,7 +109,7 @@ body {
 }
 
 .scroll-mt-sticky {
-	scroll-margin-top: calc(var(--sticky-top-offset, 3.25rem) + var(--ctrl-bar-h, 0px) + 0.75rem);
+	scroll-margin-top: 0;
 }
 
 .card-jump-highlight {

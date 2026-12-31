@@ -207,3 +207,83 @@ test('Control Panel domain navigation is sticky, responsive across mobile/tablet
 	assert.match(ctrlPage, /countDirtyByControlTab/);
 	assert.match(ctrlPage, /PageSectionsBar/);
 });
+
+test('countDirtyByControlTab maps all top-level and cross-namespace Control Panel field paths to their actual UI tab', () => {
+	const counts = countDirtyByControlTab(
+		[
+			'default_model',
+			'threads',
+			'nice',
+			'load_timeout',
+			'busy_timeout',
+			'no_gpu_pinning',
+			'profile_posture',
+			'model_profiles.qwen4.temperature',
+			'gateway.node_health_interval_s',
+			'gateway.node_health_timeout_s',
+			'gateway.node_failure_threshold',
+			'rules.max_send_backs',
+			'resources.preset',
+			'dashboard.live_max_lines'
+		],
+		{},
+		{}
+	);
+	assert.deepEqual(counts, {
+		preferences: 0,
+		gateway: 3,
+		nodes: 3,
+		models: 8,
+		energy: 0,
+		system: 0
+	});
+});
+
+test('stacked modal Escape isolation, viewport resize body-unlock, dynamic UnsavedChangesBar clearance, root scroll-padding sync, and ARIA tablist/combobox contracts', () => {
+	const quickJump = readSrc('lib/components/shell/QuickJumpModal.svelte');
+	const mobileDrawer = readSrc('lib/components/shell/MobileNavDrawer.svelte');
+	const layout = readSrc('routes/+layout.svelte');
+	const backTop = readSrc('lib/components/shell/BackToTopButton.svelte');
+	const unsavedBar = readSrc('lib/components/control/UnsavedChangesBar.svelte');
+	const ctrlPage = readSrc('routes/control/+page.svelte');
+	const appCss = readSrc('app.css');
+
+	// C1: stopImmediatePropagation, z-index ordering above DiffBackupDrawer, and modifier guards
+	assert.match(quickJump, /stopImmediatePropagation\(\)/);
+	assert.match(quickJump, /z-\[60\]/);
+	assert.match(mobileDrawer, /stopImmediatePropagation\(\)/);
+	assert.match(mobileDrawer, /z-\[55\]/);
+	assert.match(layout, /!e\.shiftKey\s*&&\s*!e\.altKey/);
+	assert.match(layout, /e\.repeat/);
+	const diffIdx = layout.indexOf('<DiffBackupDrawer');
+	const qjIdx = layout.indexOf('<QuickJumpModal');
+	assert.ok(diffIdx > 0 && qjIdx > diffIdx, 'QuickJumpModal must mount after DiffBackupDrawer in +layout.svelte');
+
+	// C2: crossing >= 40rem (sm) closes mobileNavOpen so body overflow never stays locked
+	assert.match(layout, /matchMedia\(['"]\(min-width:\s*40rem\)['"]\)/);
+
+	// I1: dynamic --unsaved-bar-h height clearance between UnsavedChangesBar and BackToTopButton
+	assert.match(unsavedBar, /offsetHeight/);
+	assert.match(backTop, /--unsaved-bar-h/);
+
+	// I3: root documentElement CSS var sync without double scroll-padding + scroll-margin addition
+	assert.match(layout, /document\.documentElement\.style/);
+	assert.match(layout, /setProperty\(['"]--sticky-top-offset['"]/);
+	assert.match(ctrlPage, /document\.documentElement\.style\.setProperty\(['"]--ctrl-bar-h['"]/);
+	assert.doesNotMatch(
+		appCss,
+		/\.scroll-mt-sticky\s*\{\s*scroll-margin-top:\s*calc\(/,
+		'scroll-mt-sticky must not duplicate html scroll-padding-top offset'
+	);
+
+	// I4 + M1 + hash effect loop prevention: ARIA combobox/listbox, ARIA tablist/tabpanel + ArrowLeft/ArrowRight, unconditional URL tab sync, and untrack on hash jump
+	assert.match(quickJump, /role="combobox"/);
+	assert.match(quickJump, /aria-activedescendant=/);
+	assert.match(quickJump, /<li role="none">/);
+	assert.match(ctrlPage, /role="tabpanel"/);
+	assert.match(ctrlPage, /aria-controls="control-tabpanel"/);
+	assert.match(ctrlPage, /ArrowRight/);
+	assert.doesNotMatch(ctrlPage, /if \(search\.includes\('tab='\)/);
+	assert.match(layout, /untrack\(/);
+	assert.match(ctrlPage, /untrack\(/);
+});
