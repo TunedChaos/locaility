@@ -566,6 +566,13 @@ pub(crate) async fn stage_model(State(state): State<NodeState>, req: Request<Bod
         );
     }
 
+    if let Ok(mut disk_cfg) = crate::config::Config::load(&state.state_dir.join("config.json")) {
+        if let Some(staged_spec) = disk_cfg.models.remove(&model_name) {
+            let mut guard = state.rt.lock().await;
+            guard.cfg.models.insert(model_name.clone(), staged_spec);
+        }
+    }
+
     state.events.emit_fields(
         MODEL_STAGED,
         EventFields::new()
