@@ -107,6 +107,7 @@ fn review_fix_1_offline_weekly_sync_preserves_cached_graveyard_and_does_not_stam
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn review_fix_2_stage2_install_uses_augmented_user_path_for_user_space_binaries() {
     let fx = start_fixture(
         "revfix-2-stage2-path",
@@ -222,6 +223,7 @@ fn review_fix_3_merge_hf_sizing_parses_single_object_safetensors_and_enables_top
 }
 
 #[test]
+#[cfg(unix)]
 fn review_fix_4_runner_records_remote_worker_scorecard_with_matching_per_node_fingerprint() {
     let dir = std::env::temp_dir().join("locaility-revfix-4-remote-fp");
     let _ = fs::remove_dir_all(&dir);

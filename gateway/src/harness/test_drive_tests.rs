@@ -11,6 +11,7 @@ use crate::selector::Tier;
 use serde_json::json;
 use std::process::Command;
 
+#[cfg(unix)]
 fn touch_script(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, body.as_bytes()).unwrap();
@@ -49,6 +50,7 @@ fn init_temp_git_repo(repo_dir: &Path) {
 }
 
 #[test]
+#[cfg(unix)]
 fn test_drive_isolates_worktrees_holds_model_constant_records_priors_and_cleans_up_worktrees() {
     let base = std::env::temp_dir().join("locaility-test-drive-e2e");
     let _ = std::fs::remove_dir_all(&base);

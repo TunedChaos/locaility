@@ -305,6 +305,7 @@ fn sync_installed_harnesses_updates_every_wired_pool_member() {
 }
 
 #[test]
+#[cfg(unix)]
 fn runner_prevents_shell_injection_in_prompt_and_supports_stdin_prompt() {
     let dir = std::env::temp_dir().join("locaility-runner-injection");
     let _ = std::fs::remove_dir_all(&dir);
@@ -427,6 +428,7 @@ fn runner_prevents_shell_injection_in_prompt_and_supports_stdin_prompt() {
 }
 
 #[test]
+#[cfg(unix)]
 fn runner_executes_cross_harness_failover_on_nonzero_exit_and_records_harness_scorecards() {
     let dir = std::env::temp_dir().join("locaility-runner-failover");
     let _ = std::fs::remove_dir_all(&dir);
