@@ -14,6 +14,7 @@ mod migrate_assets;
 mod migrate_mcp;
 pub(crate) mod migrate_scan;
 mod migrate_sources;
+pub mod prereqs;
 pub mod wire;
 
 pub use cli::cmd_harness;
