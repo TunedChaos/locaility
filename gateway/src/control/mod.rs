@@ -9,11 +9,15 @@ pub mod host_priv;
 pub mod locks;
 pub mod models_api;
 pub mod nodes_api;
+pub mod remote_node_api;
+pub mod remote_node_exec;
 pub mod staged;
 pub mod system_api;
 
 #[cfg(test)]
 mod api_tests;
+#[cfg(test)]
+mod remote_node_tests;
 #[cfg(test)]
 mod router_mcp_tests;
 #[cfg(test)]
@@ -287,6 +291,7 @@ impl ControlCoordinator {
                 summary,
                 scopes,
                 restart_needed,
+                target_node: action.target_node().map(str::to_string),
             };
             inner.pending.push_back(StagedItem {
                 summary: item_summary.clone(),
@@ -412,11 +417,13 @@ impl ControlCoordinator {
             };
             processed += 1;
             let outcome = apply_staged_action(state, &item.action).await;
+            let affects_local = item.action.affects_local_coordinator();
+            let target_node = item.summary.target_node.clone();
             let finished_at = clock::utc_now_iso();
             match outcome {
                 Ok(reload_restart_needed) => {
                     let restart_needed = item.summary.restart_needed || reload_restart_needed;
-                    if restart_needed {
+                    if restart_needed && affects_local {
                         self.mark_restart_required();
                     }
                     let rec = AppliedRecord {
@@ -426,6 +433,7 @@ impl ControlCoordinator {
                         ok: true,
                         restart_needed,
                         error: None,
+                        target_node,
                     };
                     self.record_outcome(rec.clone());
                     state.events.emit(
@@ -445,6 +453,7 @@ impl ControlCoordinator {
                         ok: false,
                         restart_needed: item.summary.restart_needed,
                         error: Some(err),
+                        target_node,
                     };
                     self.record_outcome(rec.clone());
                     state.events.emit(
