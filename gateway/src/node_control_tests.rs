@@ -89,6 +89,17 @@ fn parses_allow_remote_host_priv_flag_and_blocks_self_unlock_in_host_priv() {
     let old_cfg = json!({"runtime": "llamacpp"});
     let next_cfg = json!({"runtime": "llamacpp", "node": {"allow_remote_host_priv": true}});
     assert!(configs_differ_on_host_privilege(&old_cfg, &next_cfg));
+
+    let fallback_svc = crate::node_control_ops::normalize_worker_services_result(
+        "system",
+        Err("system scope is only supported on Linux".to_string()),
+    );
+    assert_eq!(fallback_svc["scope"], "system");
+    assert_eq!(fallback_svc["units"], json!([]));
+    assert_eq!(
+        fallback_svc["error"],
+        "system scope is only supported on Linux"
+    );
 }
 
 #[tokio::test]
@@ -332,7 +343,14 @@ async fn worker_idle_warm_slot_stays_unlocked_while_busy_slot_gates_slots_with_g
         let _ = axum::serve(llama_listener, mock_llama).await;
     });
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    let model_src = if home.len() > 2 {
+        format!("{home}/models/alpha.gguf")
+    } else {
+        "models/alpha.gguf".to_string()
+    };
     std::fs::write(
         dir.join("config.json"),
         serde_json::to_string_pretty(&json!({
@@ -345,7 +363,7 @@ async fn worker_idle_warm_slot_stays_unlocked_while_busy_slot_gates_slots_with_g
                 {"name": "gpu0", "role": "general", "memory_gib": 16.0, "max_concurrency": 1}
             ],
             "models": {
-                "alpha": {"memory_gib": 8.0, "source": format!("{home}/models/alpha.gguf")}
+                "alpha": {"memory_gib": 8.0, "source": model_src}
             }
         }))
         .unwrap(),
@@ -389,24 +407,28 @@ async fn worker_idle_warm_slot_stays_unlocked_while_busy_slot_gates_slots_with_g
         st_body["locks"]
     );
 
-    // Updating threads while warm model is idle succeeds immediately (200), and scrubs $HOME in diff preview.
+    if home.len() > 2 {
+        let state_serialized = st_body.to_string();
+        assert!(
+            !state_serialized.contains(&home) && state_serialized.contains("~/models/alpha.gguf"),
+            "worker /control/state failed to scrub home prefix: {st_body}"
+        );
+    }
+
+    // Updating model metadata while warm model is idle succeeds immediately (200).
     let cfg_url = format!("{base}/control/config");
     let dry_body = serde_json::to_vec(&json!({
         "dry_run": true,
-        "patch": { "models.alpha.context": 16384 }
+        "patch": {
+            "models.alpha.context": 16384
+        }
     }))
     .unwrap();
     let dhdrs = signed_headers("worker-secret-tok", "POST", &cfg_url, &dry_body);
     let (d_code, d_resp) = http_client::http_json_ca("POST", &cfg_url, &dhdrs, dry_body, 5.0, None)
         .await
         .unwrap();
-    assert_eq!(d_code, 200);
-    if home.len() > 2 {
-        assert!(
-            !d_resp.to_string().contains(&home),
-            "worker config diff response leaked $HOME: {d_resp}"
-        );
-    }
+    assert_eq!(d_code, 200, "idle warm model diff failed: {d_resp}");
 
     // 2. Flip slot to actively processing -> global + local_host + slot + model locks appear and gate slots!
     busy_flag.store(true, Ordering::Relaxed);

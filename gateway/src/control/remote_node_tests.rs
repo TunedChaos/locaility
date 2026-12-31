@@ -499,11 +499,11 @@ async fn remote_service_restart_and_mcp_node_parity() {
     fx.worker_state
         .restart_required
         .store(true, Ordering::Relaxed);
-    let ssh_log = fx.root_dir.join("ssh-invocations.log");
-    let fake_ssh = fx.root_dir.join("fake-ssh.sh");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let ssh_log = fx.root_dir.join("ssh-invocations.log");
+        let fake_ssh = fx.root_dir.join("fake-ssh.sh");
         fs::write(
             &fake_ssh,
             format!(

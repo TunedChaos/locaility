@@ -283,6 +283,10 @@ pub(crate) async fn control_post_models(
     }
 }
 
+pub(crate) fn normalize_worker_services_result(scope: &str, res: Result<Value, String>) -> Value {
+    res.unwrap_or_else(|e| json!({ "scope": scope, "units": [], "error": e }))
+}
+
 pub(crate) async fn control_get_system(
     State(state): State<NodeState>,
     req: Request<Body>,
@@ -301,20 +305,22 @@ pub(crate) async fn control_get_system(
     };
     let state_dir = state.state_dir.clone();
     let payload = tokio::task::spawn_blocking(move || {
-        let services = execute_service_json(
-            &ServiceJsonReq {
-                action: "status",
-                target: "node",
-                scope,
-                port: None,
-                advertise_host: None,
-                allow_downloads: false,
-                enable_linger: false,
-                dry_run: true,
-            },
-            &state_dir,
-        )
-        .unwrap_or_else(|e| json!({ "error": e }));
+        let services = normalize_worker_services_result(
+            scope,
+            execute_service_json(
+                &ServiceJsonReq {
+                    action: "status",
+                    target: "node",
+                    scope,
+                    port: None,
+                    advertise_host: None,
+                    allow_downloads: false,
+                    enable_linger: false,
+                    dry_run: true,
+                },
+                &state_dir,
+            ),
+        );
         let checks = crate::doctor::collect(&state_dir);
         let doctor = json!({
             "status": crate::doctor::overall(&checks),
