@@ -287,16 +287,25 @@ pub(crate) async fn control_get_system(
     State(state): State<NodeState>,
     req: Request<Body>,
 ) -> Response {
-    if let Err(resp) = auth_and_read(&state, req, "/control/system", false).await {
-        return resp;
-    }
+    let (query, _) = match auth_and_read(&state, req, "/control/system", false).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let scope = if query
+        .as_deref()
+        .is_some_and(|q| q.split('&').any(|kv| kv == "scope=system"))
+    {
+        "system"
+    } else {
+        "user"
+    };
     let state_dir = state.state_dir.clone();
     let payload = tokio::task::spawn_blocking(move || {
         let services = execute_service_json(
             &ServiceJsonReq {
                 action: "status",
                 target: "node",
-                scope: "user",
+                scope,
                 port: None,
                 advertise_host: None,
                 allow_downloads: false,

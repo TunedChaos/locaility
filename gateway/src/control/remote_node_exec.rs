@@ -609,9 +609,14 @@ pub async fn get_system(
         Err((code, err)) => return json_response(code, &err),
     };
     let ssh = read_node_ssh_meta(&state, &name);
+    let scope = if ssh.service_scope == "system" {
+        "system"
+    } else {
+        "user"
+    };
+    let worker_path = format!("/control/system?scope={scope}");
     let timeout = node.timeout_s.clamp(5.0, 25.0);
-    match forward_signed_node_control(&name, &node, "GET", "/control/system", Vec::new(), timeout)
-        .await
+    match forward_signed_node_control(&name, &node, "GET", &worker_path, Vec::new(), timeout).await
     {
         Ok((st, body)) => {
             let code = StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY);
