@@ -30,6 +30,7 @@ mod cli_plan;
 mod cli_review;
 mod cli_rules;
 mod cli_run;
+mod cli_run_unload;
 mod cli_self_update;
 mod cli_top;
 mod cli_usage;
@@ -134,6 +135,7 @@ mod strategy_history;
 mod strategy_hybrid;
 mod task_holds;
 mod usage;
+mod verify_receipt;
 mod version;
 
 use std::net::SocketAddr;

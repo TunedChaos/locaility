@@ -17,9 +17,10 @@ use crate::runtime;
 pub const AGY_HOOK_GROUP: &str = "locaility-enforce";
 pub const AGY_PRE_TOOL_MATCHER: &str =
     "run_command|write_file|edit_file|read_file|call_mcp_tool|mcp_.*|locaility_.*";
-pub const AGY_POST_TOOL_MATCHER: &str = "run_command|call_mcp_tool|mcp_.*|locaility_.*";
+pub const AGY_POST_TOOL_MATCHER: &str =
+    "run_command|write_file|edit_file|call_mcp_tool|mcp_.*|locaility_.*";
 
-const HOOKS_USAGE: &str = "usage: locaility hooks <install|check|remove> [--platform claude|antigravity|cursor|gemini|generic] [--project DIR] [--all] [--out PATH] [--dry-run] [--json]
+const HOOKS_USAGE: &str = "usage: locaility hooks <install|check|remove> [--platform claude|antigravity|cursor|gemini|generic|git] [--project DIR] [--all] [--out PATH] [--dry-run] [--json]
 
 Actions:
   install   wire native 'locaility hook <event>' entries (backs up existing files)
@@ -191,7 +192,7 @@ fn platform_event_entries(platform: HookPlatform) -> Vec<(&'static str, Value)> 
             (
                 "PostToolUse",
                 json!({
-                    "matcher": "Bash|mcp__.*",
+                    "matcher": "Bash|Write|Edit|MultiEdit|mcp__.*",
                     "hooks": [{"type": "command", "command": "locaility hook post-tool-use --format claude"}]
                 }),
             ),
@@ -253,7 +254,7 @@ fn platform_event_entries(platform: HookPlatform) -> Vec<(&'static str, Value)> 
             (
                 "AfterTool",
                 json!({
-                    "matcher": "run_shell_command|mcp_.*|locaility_.*",
+                    "matcher": "write_file|replace|run_shell_command|mcp_.*|locaility_.*",
                     "hooks": [{
                         "name": "locaility-after-tool",
                         "type": "command",
@@ -531,7 +532,7 @@ pub fn run_platform_action(
     }
 }
 
-pub fn cmd_hooks(argv: &[String], _state_dir: &Path) -> i32 {
+pub fn cmd_hooks(argv: &[String], state_dir: &Path) -> i32 {
     if argv.is_empty() || matches!(argv[0].as_str(), "-h" | "--help" | "help") {
         println!("{HOOKS_USAGE}");
         return 0;
@@ -542,6 +543,7 @@ pub fn cmd_hooks(argv: &[String], _state_dir: &Path) -> i32 {
         return 2;
     }
     let mut plats: Vec<HookPlatform> = Vec::new();
+    let mut want_git = false;
     let mut all = false;
     let mut dry_run = false;
     let mut as_json = false;
@@ -555,11 +557,12 @@ pub fn cmd_hooks(argv: &[String], _state_dir: &Path) -> i32 {
             .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
         match k {
             "--platform" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) if v.trim().eq_ignore_ascii_case("git") => want_git = true,
                 Ok(v) => match HookPlatform::parse(&v) {
                     Some(p) => plats.push(p),
                     None => {
                         eprintln!(
-                            "locaility hooks: unknown platform '{v}' (expected claude|antigravity|cursor|gemini|generic)"
+                            "locaility hooks: unknown platform '{v}' (expected claude|antigravity|cursor|gemini|generic|git)"
                         );
                         return 2;
                     }
@@ -594,10 +597,10 @@ pub fn cmd_hooks(argv: &[String], _state_dir: &Path) -> i32 {
         i += 1;
     }
 
-    if out_path.is_some() && plats.is_empty() {
+    if out_path.is_some() && plats.is_empty() && !want_git {
         plats.push(HookPlatform::Generic);
     }
-    let selected: Vec<HookPlatform> = if !plats.is_empty() {
+    let selected: Vec<HookPlatform> = if !plats.is_empty() || want_git {
         plats
     } else if all {
         HookPlatform::all().to_vec()
@@ -612,7 +615,20 @@ pub fn cmd_hooks(argv: &[String], _state_dir: &Path) -> i32 {
     let mut results = Vec::new();
     let mut all_ok = true;
     let mut any_changed = false;
-    for p in selected {
+    if want_git
+        && !super::git_hook::append_git_cli_result(
+            project.as_deref(),
+            out_path.as_deref(),
+            state_dir,
+            action,
+            dry_run,
+            as_json,
+            &mut results,
+        )
+    {
+        all_ok = false;
+    }
+    for p in selected.iter().copied() {
         let target = if let Some(ref o) = out_path {
             o.clone()
         } else {
@@ -658,7 +674,8 @@ pub fn cmd_hooks(argv: &[String], _state_dir: &Path) -> i32 {
         }
     }
 
-    let audit_rep = if action == "check" && out_path.is_none() {
+    let audit_rep = if action == "check" && out_path.is_none() && !(want_git && selected.is_empty())
+    {
         let home = runtime::expand_home("~");
         let cur_cli =
             runtime::which("cursor-agent").is_some() || runtime::which("cursor").is_some();

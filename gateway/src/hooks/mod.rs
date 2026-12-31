@@ -8,11 +8,14 @@ pub mod antigravity;
 pub mod audit;
 pub mod eval;
 pub(crate) mod fleet;
+pub mod git_hook;
 pub mod guards;
 pub mod harness_match;
 pub mod install;
 pub(crate) mod probe;
+pub mod shell_split;
 mod state;
+pub mod verify_gate;
 
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -50,6 +53,9 @@ pub fn cmd_hook(argv: &[String], default_state_dir: &Path) -> i32 {
     {
         println!("{HOOK_USAGE}");
         return 0;
+    }
+    if let Some(code) = git_hook::try_run_hook_helper(argv, default_state_dir) {
+        return code;
     }
     let mut state_dir = default_state_dir.to_path_buf();
     let mut opts = HookOpts::default();

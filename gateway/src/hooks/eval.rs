@@ -308,6 +308,9 @@ pub(crate) struct ExtraSessionFlags {
     pub pick_consulted: bool,
     pub cloud_bypass: bool,
     pub local_exec_attempts: u32,
+    pub dirty_code_files: usize,
+    pub dirty_code_lines: usize,
+    pub reminded_major_change: bool,
 }
 
 /// Single source of truth for `PreToolUse` / `BeforeTool` enforcement and
@@ -402,6 +405,23 @@ pub(crate) fn decide_pre_tool_outcome(
         };
     }
 
+    if let Some(out) = super::verify_gate::check_pre_tool_push_or_pr_gate(
+        tool,
+        input,
+        payload,
+        state_dir,
+        policy.enforcement == EnforcementLevel::Warn,
+    ) {
+        if let PreToolOutcome::Warn {
+            ref rule,
+            ref reason,
+        } = out
+        {
+            eprintln!("locaility hook [warn:{rule}]: {reason}");
+        }
+        return out;
+    }
+
     // 2. Optional auto-approve for safe LocAIlity MCP / CLI calls.
     if policy.auto_approve {
         if let Some(spec) = guards::safe_locaility_auto_approve(tool, input, payload) {
@@ -468,6 +488,11 @@ pub(crate) fn decide_pre_tool_outcome(
     }
 
     let Some((rule, reason)) = candidate else {
+        if let Some(remind) = super::verify_gate::eval_pre_tool_major_change_reminder(
+            tool, input, payload, state_dir, &sid, extra,
+        ) {
+            return remind;
+        }
         return PreToolOutcome::Allow;
     };
 
@@ -590,6 +615,18 @@ pub(crate) fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
         changed = true;
     } else if tool == "locaility_unload" {
         entry.active_model = None;
+        changed = true;
+    }
+
+    if super::verify_gate::update_post_tool_verify_state(
+        tool,
+        input,
+        payload,
+        None,
+        &mut entry.dirty_code_files,
+        &mut entry.dirty_code_lines,
+        &mut entry.reminded_major_change,
+    ) {
         changed = true;
     }
 

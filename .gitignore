@@ -4,3 +4,4 @@ scripts/scrub-extra.txt
 dashboard/node_modules/
 dashboard/.svelte-kit/
 dashboard/build/
+.worktrees/

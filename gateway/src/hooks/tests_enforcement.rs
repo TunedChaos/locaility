@@ -82,6 +82,7 @@ fn enforce_blocks_unwrapped_heavy_commands_and_unconsulted_delegatable_edits_acr
     let _lock = lock_env();
     let _no_bypass = EnvGuard::remove("LOCAILITY_BYPASS_HOOKS");
     let _no_enf = EnvGuard::remove("LOCAILITY_HOOK_ENFORCEMENT");
+    let _no_in_run = EnvGuard::remove("LOCAILITY_IN_RUN");
     let dir = unique_temp_dir("locaility-enforce-matrix");
     let opts = online_opts();
 
@@ -230,6 +231,7 @@ fn all_mandatory_escape_hatches_prevent_deadlocks() {
     let _lock = lock_env();
     let _no_bypass = EnvGuard::remove("LOCAILITY_BYPASS_HOOKS");
     let _no_enf = EnvGuard::remove("LOCAILITY_HOOK_ENFORCEMENT");
+    let _no_in_run = EnvGuard::remove("LOCAILITY_IN_RUN");
 
     let big_edit = |sid: &str| {
         json!({
@@ -373,4 +375,143 @@ fn all_mandatory_escape_hatches_prevent_deadlocks() {
         assert_eq!(out, json!({"decision": "allow"}));
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn pre_tool_blocks_unwrapped_preflight_bash_false_positive_and_unverified_push_across_formats() {
+    let _lock = lock_env();
+    let _no_bypass = EnvGuard::remove("LOCAILITY_BYPASS_HOOKS");
+    let _no_enf = EnvGuard::remove("LOCAILITY_HOOK_ENFORCEMENT");
+    let _no_in_run = EnvGuard::remove("LOCAILITY_IN_RUN");
+    let state = unique_temp_dir("locaility-verify-formats-state");
+    let repo = unique_temp_dir("locaility-verify-formats-repo");
+
+    let run_q = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    };
+    run_q(&["init", "-b", "main"]);
+    run_q(&["config", "user.email", "t@example.invalid"]);
+    run_q(&["config", "user.name", "Test"]);
+    std::fs::create_dir_all(repo.join("scripts")).unwrap();
+    std::fs::write(repo.join("scripts/check-no-python.sh"), "#!/bin/sh\n").unwrap();
+    std::fs::write(repo.join("scripts/release-preflight.sh"), "#!/bin/sh\n").unwrap();
+    std::fs::write(repo.join("lib.rs"), "pub fn a() {}\n").unwrap();
+    run_q(&["add", "."]);
+    run_q(&["commit", "-m", "chore: init"]);
+
+    let opts = online_opts();
+
+    // 1. Bash script mentioning "zero Python" in comments is NOT falsely blocked as Python shebang.
+    let bash_write = eval_fmt(
+        HookFormat::Antigravity,
+        &state,
+        &json!({
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": repo.join("scripts/helper.sh").display().to_string(),
+                    "Content": "#!/usr/bin/env bash\n# zero Python allowed\necho ok\n"
+                }
+            }
+        }),
+        &opts,
+    );
+    assert_eq!(bash_write, json!({"decision": "allow"}));
+
+    // Real Python shebang is still denied.
+    let py_write = eval_fmt(
+        HookFormat::Antigravity,
+        &state,
+        &json!({
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": repo.join("scripts/bad.sh").display().to_string(),
+                    "Content": "#!/usr/bin/env python3\nprint('bad')\n"
+                }
+            }
+        }),
+        &opts,
+    );
+    assert_eq!(py_write["decision"], "deny");
+
+    // 2. Unwrapped release-preflight.sh and node --test are redirected to llm-use run.
+    for raw_cmd in [
+        "./scripts/release-preflight.sh --base origin/main",
+        "node --test dashboard/tests/*.test.mjs",
+    ] {
+        let out = eval_fmt(
+            HookFormat::Antigravity,
+            &state,
+            &json!({"toolCall": {"name": "run_command", "args": {"CommandLine": raw_cmd}}}),
+            &opts,
+        );
+        assert_eq!(
+            out["decision"], "deny",
+            "expected unwrapped block on {raw_cmd}"
+        );
+        assert!(out["reason"].as_str().unwrap_or("").contains("llm-use run"));
+    }
+
+    // 3. Modify code in repo: git push is blocked across Antigravity, Claude, Cursor, and Gemini even offline!
+    std::fs::write(repo.join("lib.rs"), "pub fn b() {}\n").unwrap();
+    let offline_opts = HookOpts {
+        gateway_online_override: Some(false),
+        ..HookOpts::default()
+    };
+    let push_cmd = format!("git -C {} push -u origin main", repo.display());
+    let ag = eval_fmt(
+        HookFormat::Antigravity,
+        &state,
+        &json!({"toolCall": {"name": "run_command", "args": {"CommandLine": push_cmd}}}),
+        &offline_opts,
+    );
+    assert_eq!(ag["decision"], "deny");
+    let claude = eval_fmt(
+        HookFormat::Claude,
+        &state,
+        &json!({"tool_name": "Bash", "tool_input": {"command": push_cmd}}),
+        &offline_opts,
+    );
+    assert_eq!(
+        claude["hookSpecificOutput"]["permissionDecision"],
+        json!("deny")
+    );
+    let cursor = eval_fmt(
+        HookFormat::Cursor,
+        &state,
+        &json!({"hook_event_name": "beforeShellExecution", "command": push_cmd}),
+        &offline_opts,
+    );
+    assert_eq!(cursor["permission"], "deny");
+
+    // Record passing FullPreflight receipt and commit verified tree -> push allowed across formats!
+    crate::verify_receipt::record_run_receipt(
+        &state,
+        &repo,
+        &[
+            "./scripts/release-preflight.sh".into(),
+            "--base".into(),
+            "origin/main".into(),
+        ],
+        0,
+    );
+    run_q(&["add", "."]);
+    run_q(&["commit", "-m", "feat: b"]);
+    let ag_ok = eval_fmt(
+        HookFormat::Antigravity,
+        &state,
+        &json!({"toolCall": {"name": "run_command", "args": {"CommandLine": push_cmd}}}),
+        &offline_opts,
+    );
+    assert_eq!(ag_ok, json!({"decision": "allow"}));
+
+    let _ = std::fs::remove_dir_all(&repo);
+    let _ = std::fs::remove_dir_all(&state);
 }

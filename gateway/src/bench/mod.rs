@@ -21,7 +21,7 @@ pub mod speed_export;
 mod speed_parse;
 mod speed_raw;
 mod speed_render;
-mod speed_safety;
+pub(crate) mod speed_safety;
 mod speed_served;
 pub mod speed_store;
 pub mod store;

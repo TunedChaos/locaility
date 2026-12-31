@@ -15,10 +15,8 @@ use std::os::windows::process::CommandExt as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::cli_use::gateway_is_up;
-use crate::config::Config;
 use crate::http_client;
-use crate::runtime::{self, NativeRuntime};
+use crate::runtime;
 
 const RUN_USAGE: &str = "llm-use run: run a resource-intensive command with models unloaded and logs captured.
 
@@ -63,6 +61,7 @@ pub struct RunOpts {
     /// stays in --json output and the --on-done stdin payload.
     pub notify_include_tail: bool,
     pub on_done: Option<String>,
+    pub cwd: Option<PathBuf>,
     pub cmd: Vec<String>,
 }
 
@@ -101,6 +100,7 @@ pub fn parse_run_args(argv: &[String], state_dir: &Path) -> Result<Option<RunOpt
         notify_token_env: default_token_env(),
         notify_include_tail: false,
         on_done: None,
+        cwd: None,
         cmd: Vec::new(),
     };
     let mut i = 0;
@@ -168,32 +168,13 @@ pub fn parse_run_args(argv: &[String], state_dir: &Path) -> Result<Option<RunOpt
     Ok(Some(opts))
 }
 
-async fn unload_for_build(state_dir: &Path) -> bool {
-    let Ok(cfg) = Config::load(&state_dir.join("config.json")) else {
-        return false;
-    };
-    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
-    if gateway_is_up(&cfg).await {
-        // Cooperative: never unload or stop a backend another agent is using.
-        let agent = std::env::var("LOCAILITY_AGENT").ok();
-        if !crate::cli_use::gw::cooperative_down(&cfg, &rt, None, agent.as_deref()).await {
-            eprintln!("llm-use: kept models loaded for other users; running anyway");
-            return false;
-        }
-    } else {
-        rt.down();
-    }
-    eprintln!("llm-use: unloaded models for task");
-    true
-}
-
 pub async fn execute_run(
     opts: &RunOpts,
     state_dir: &Path,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
 ) -> Result<RunResult, (i32, String)> {
     let unloaded = if !opts.keep_loaded {
-        unload_for_build(state_dir).await
+        crate::cli_run_unload::drain_and_unload_local_for_run(state_dir).await
     } else {
         false
     };
@@ -216,7 +197,11 @@ pub async fn execute_run(
         c.args(rest);
         c
     };
-    cmd.stdin(Stdio::null())
+    if let Some(ref dir) = opts.cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.env("LOCAILITY_IN_RUN", "1")
+        .stdin(Stdio::null())
         .stdout(Stdio::from(log_out))
         .stderr(Stdio::from(log_err));
 
@@ -245,6 +230,9 @@ pub async fn execute_run(
 
     let duration_ms = t0.elapsed().as_millis() as u64;
     let exit_code = status.code().unwrap_or(1);
+    if let Some(eff_cwd) = opts.cwd.clone().or_else(|| std::env::current_dir().ok()) {
+        crate::verify_receipt::record_run_receipt(state_dir, &eff_cwd, &opts.cmd, exit_code);
+    }
     let text = fs::read_to_string(&opts.log_path).unwrap_or_default();
     let lines_vec: Vec<&str> = text.lines().collect();
     let tail_start = lines_vec.len().saturating_sub(opts.tail);
@@ -330,7 +318,11 @@ pub async fn fire_callbacks(opts: &RunOpts, res: &RunResult) {
 }
 
 pub async fn cmd_run(argv: &[String], state_dir: &Path) -> i32 {
-    let opts = match parse_run_args(argv, state_dir) {
+    cmd_run_in_dir(argv, state_dir, None).await
+}
+
+pub async fn cmd_run_in_dir(argv: &[String], state_dir: &Path, cwd: Option<PathBuf>) -> i32 {
+    let mut opts = match parse_run_args(argv, state_dir) {
         Ok(Some(o)) => o,
         Ok(None) => {
             println!("{RUN_USAGE}");
@@ -341,6 +333,9 @@ pub async fn cmd_run(argv: &[String], state_dir: &Path) -> i32 {
             return 2;
         }
     };
+    if opts.cwd.is_none() {
+        opts.cwd = cwd;
+    }
     let res = match execute_run(&opts, state_dir, None).await {
         Ok(r) => r,
         Err((code, msg)) => {
@@ -456,9 +451,17 @@ mod tests {
             .build()
             .unwrap();
         #[cfg(unix)]
-        let ok_cmd = ["sh", "-c", "echo out_line; echo err_line >&2"];
+        let ok_cmd = [
+            "sh",
+            "-c",
+            "echo out_line:$LOCAILITY_IN_RUN; echo err_line >&2",
+        ];
         #[cfg(windows)]
-        let ok_cmd = ["cmd", "/C", "echo out_line & echo err_line 1>&2"];
+        let ok_cmd = [
+            "cmd",
+            "/C",
+            "echo out_line:%LOCAILITY_IN_RUN% & echo err_line 1>&2",
+        ];
         #[cfg(unix)]
         let hook_cmd = format!("cat > \"{}\"", marker.display());
         #[cfg(windows)]
@@ -479,7 +482,7 @@ mod tests {
         let code = rt.block_on(cmd_run(&args, &dir));
         assert_eq!(code, 0);
         let saved = fs::read_to_string(&log_path).unwrap();
-        assert!(saved.contains("out_line"));
+        assert!(saved.contains("out_line:1"));
         assert!(saved.contains("err_line"));
         let hook_json: Value = serde_json::from_str(&fs::read_to_string(&marker).unwrap()).unwrap();
         assert_eq!(hook_json["exit_code"], 0);
