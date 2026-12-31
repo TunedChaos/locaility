@@ -47,6 +47,7 @@ pub(crate) fn evaluate_candidates<'a>(
         }
     };
 
+    let any_meets_tier = active.iter().any(|x| x.tier >= target_tier);
     let any_non_swap = active
         .iter()
         .any(|c| c.warm_idle.is_some() || c.empty_idle.is_some() || c.warm_busy.is_some());
@@ -64,7 +65,6 @@ pub(crate) fn evaluate_candidates<'a>(
                 continue;
             }
         }
-        let any_meets_tier = active.iter().any(|x| x.tier >= target_tier);
         if (!cfg.router.allow_verified_downtier || req.disable_downtier)
             && any_meets_tier
             && c.tier < target_tier
@@ -117,8 +117,21 @@ pub(crate) fn evaluate_candidates<'a>(
                 .push(*s);
         }
 
+        let is_nvme_dev = |dev: &str| matches!(dev, "nvme" | "disk");
+        let has_own_idle_resident = c.spec.execution_mode != crate::config::ExecutionMode::Nvme
+            && !c.spec.device.eq_ignore_ascii_case("nvme")
+            && !c.spec.device.eq_ignore_ascii_case("disk")
+            && by_tier.iter().any(|((_, dev), group)| {
+                !is_nvme_dev(dev)
+                    && group.iter().any(|s| {
+                        !s.is_busy()
+                            && ((s.ready && s.model.as_deref() == Some(c.name))
+                                || (can_place_empty && s.model.is_none()))
+                    })
+            });
+
         let mut pushed_any = false;
-        for group in by_tier.values() {
+        for ((_, dev), group) in &by_tier {
             if let Some(warm_idle) = group
                 .iter()
                 .copied()
@@ -129,7 +142,7 @@ pub(crate) fn evaluate_candidates<'a>(
                 pushed_any = true;
                 continue;
             }
-            if can_place_empty {
+            if can_place_empty && (!is_nvme_dev(dev) || !has_own_idle_resident) {
                 if let Some(empty_idle) = group
                     .iter()
                     .copied()
