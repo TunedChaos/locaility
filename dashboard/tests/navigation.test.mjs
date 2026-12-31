@@ -1,6 +1,9 @@
 // dashboard/tests/navigation.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
 	PRIMARY_ROUTES,
 	CONTROL_TABS,
@@ -114,4 +117,42 @@ test('applyManyCollapsed and areAllIdsCollapsed batch-toggle section collapse ma
 	for (const tab of Object.keys(CONTROL_TAB_SECTIONS)) {
 		assert.ok(CONTROL_TAB_SECTIONS[tab].length >= 2, `control tab ${tab} should list its cards`);
 	}
+});
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SRC_ROOT = path.resolve(__dirname, '../src');
+function readSrc(relPath) {
+	return fs.readFileSync(path.join(SRC_ROOT, relPath), 'utf8');
+}
+
+test('3-tier responsive shell keeps theme-picker unique, pins medium AppNav below AppHeader, and provides MobileNavDrawer', () => {
+	assert.equal(
+		fs.existsSync(path.join(SRC_ROOT, 'lib/components/shell/NavIcon.svelte')),
+		true,
+		'NavIcon.svelte must exist'
+	);
+	assert.equal(
+		fs.existsSync(path.join(SRC_ROOT, 'lib/components/shell/MobileNavDrawer.svelte')),
+		true,
+		'MobileNavDrawer.svelte must exist'
+	);
+
+	const header = readSrc('lib/components/shell/AppHeader.svelte');
+	const drawer = readSrc('lib/components/shell/MobileNavDrawer.svelte');
+	const nav = readSrc('lib/components/shell/AppNav.svelte');
+	const layout = readSrc('routes/+layout.svelte');
+
+	assert.match(header, /data-testid="mobile-nav-toggle"/);
+	assert.match(header, /data-testid="quick-jump-trigger"/);
+	assert.match(header, /data-testid="theme-picker"/);
+	assert.doesNotMatch(
+		drawer,
+		/data-testid="theme-picker"/,
+		'MobileNavDrawer must use mobile-theme-picker to avoid strict-mode collision'
+	);
+	assert.match(drawer, /data-testid="mobile-theme-picker"/);
+	assert.match(nav, /aria-label="Dashboard sections"/);
+	assert.match(nav, /hidden sm:block/);
+	assert.match(nav, /--app-header-h/);
+	assert.match(layout, /--sticky-top-offset/);
 });
