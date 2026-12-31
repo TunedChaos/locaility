@@ -249,7 +249,11 @@ pub fn infer_tier(name: &str, spec: &ModelSpec) -> Tier {
             Tier::Large
         };
     }
-    if let Some(sz) = spec.size_gib.filter(|&v| v > 0.0) {
+    if let Some(sz) = spec
+        .size_gib
+        .filter(|&v| v > 0.0)
+        .or_else(|| crate::runtime::probe_cached_model_size_gib(spec).filter(|&v| v > 0.0))
+    {
         return if sz <= 7.5 {
             Tier::Small
         } else if sz <= 14.0 {
