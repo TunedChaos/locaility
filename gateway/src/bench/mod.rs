@@ -8,6 +8,7 @@
 //! challenger is written into config.json and the gateway is reloaded.
 
 pub mod calibrate;
+pub mod calibrate_fleet;
 pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
@@ -49,7 +50,8 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
 
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench -- speed CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
-  locaility bench calibrate [--role ROLE] [--models M1,M2] [--max-challengers 1..3] [--now] [--dry-run] [--json]
+  locaility bench calibrate [--role ROLE] [--models M1,M2] [--nodes all|N1,N2] [--modes gpu,hybrid,cpu,nvme]
+                            [--max-challengers 1..3] [--now] [--dry-run] [--json]
   locaility bench sync-priors [--file PATH] [--force] [--dry-run] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]

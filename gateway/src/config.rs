@@ -19,7 +19,8 @@ use crate::config_normalize::{normalize_models, normalize_router_config, serde_v
 mod types;
 pub use types::{
     BenchConfig, BenchSpeedConfig, CostProfile, DiscoveryConfig, DiscoveryTrustConfig,
-    GatewayConfig, NodeConfig, ProxyCloudBypassAction, RouterConfig, WebhookConfig,
+    ExecutionMode, GatewayConfig, NodeConfig, ProxyCloudBypassAction, RequestUrgency, RouterConfig,
+    StoragePoolConfig, WebhookConfig,
 };
 
 fn default_replica_policy() -> String {
@@ -74,6 +75,8 @@ pub struct Config {
     pub bench: BenchConfig,
     /// Probabilistic bandit + expected-cost router configuration.
     pub router: RouterConfig,
+    /// Named fast-NVMe / storage pools for drive-streamed or isolated models.
+    pub storage_pools: BTreeMap<String, StoragePoolConfig>,
     /// Path the config was read from, kept for /admin/reload.
     pub source_path: Option<std::path::PathBuf>,
 }
@@ -114,6 +117,7 @@ impl Default for Config {
             profile_posture: None,
             bench: BenchConfig::default(),
             router: RouterConfig::default(),
+            storage_pools: BTreeMap::new(),
             source_path: None,
         }
     }
@@ -145,10 +149,27 @@ pub struct SlotConfig {
     pub distributed_executor_backend: Option<String>,
     #[serde(default)]
     pub distributed: Option<Value>,
-    /// Device this slot serves on: "gpu" (default) or "cpu". A "cpu"
-    /// device slot runs an isolated CPU-only llama-server process.
+    /// Device this slot serves on: "gpu" (default), "hybrid", "cpu", or "nvme".
     #[serde(default)]
     pub device: Option<String>,
+    /// Explicit 4-tier execution mode override for this slot.
+    #[serde(default)]
+    pub execution_mode: Option<ExecutionMode>,
+    /// Optional per-slot runtime override ("llamacpp", "ik_llamacpp", "bitnet", "ktransformers", "airllm", "vllm", "sglang", "mlx").
+    #[serde(default)]
+    pub runtime: Option<String>,
+    /// Optional per-slot server binary override (for example ik_llama-server or bitnet-server).
+    #[serde(default)]
+    pub server_bin: Option<String>,
+    /// Optional explicit VRAM budget slice for hybrid slots (GiB).
+    #[serde(default)]
+    pub vram_budget_gib: Option<f64>,
+    /// Optional explicit system RAM budget slice for hybrid or NVMe working-set slots (GiB).
+    #[serde(default)]
+    pub ram_budget_gib: Option<f64>,
+    /// Optional named `storage_pools` entry bound to this slot.
+    #[serde(default)]
+    pub storage_pool: Option<String>,
     /// Keep the model loaded in this slot even when idle (never reaped).
     #[serde(default)]
     pub keep_warm: bool,
@@ -172,6 +193,12 @@ impl Default for SlotConfig {
             distributed_executor_backend: None,
             distributed: None,
             device: None,
+            execution_mode: None,
+            runtime: None,
+            server_bin: None,
+            vram_budget_gib: None,
+            ram_budget_gib: None,
+            storage_pool: None,
             keep_warm: false,
             idle_timeout_s: None,
         }
@@ -235,10 +262,30 @@ pub struct ModelSpec {
     #[serde(default)]
     pub params_b: Option<f64>,
     #[serde(default)]
+    pub active_params_b: Option<f64>,
+    #[serde(default)]
     pub pick: Option<String>,
-    /// Target device for this model: 'any' (default), 'cpu', or 'gpu'.
+    /// Target device for this model: 'any' (default), 'gpu', 'hybrid', 'cpu', or 'nvme'.
     #[serde(default = "default_model_device")]
     pub device: String,
+    /// Explicit 4-tier execution mode ('auto' default, 'gpu', 'hybrid', 'cpu', 'nvme').
+    #[serde(default)]
+    pub execution_mode: ExecutionMode,
+    /// Optional per-model runtime override ('llamacpp', 'ik_llamacpp', 'bitnet', 'ktransformers', 'airllm', 'vllm').
+    #[serde(default)]
+    pub runtime: Option<String>,
+    /// Optional per-model server binary path override.
+    #[serde(default)]
+    pub server_bin: Option<String>,
+    /// Split VRAM requirement (GiB) for hybrid GPU+RAM or GPU-assisted NVMe modes.
+    #[serde(default)]
+    pub vram_need_gib: Option<f64>,
+    /// Split system RAM requirement or active working-set (GiB) for hybrid, CPU, or NVMe modes.
+    #[serde(default)]
+    pub ram_need_gib: Option<f64>,
+    /// Optional named `storage_pools` entry for NVMe or isolated model files.
+    #[serde(default)]
+    pub storage_pool: Option<String>,
     #[serde(default)]
     pub tensor_parallel_size: Option<usize>,
     #[serde(default)]
@@ -290,8 +337,15 @@ impl Default for ModelSpec {
             capabilities: Vec::new(),
             tier: None,
             params_b: None,
+            active_params_b: None,
             pick: None,
             device: default_model_device(),
+            execution_mode: ExecutionMode::Auto,
+            runtime: None,
+            server_bin: None,
+            vram_need_gib: None,
+            ram_need_gib: None,
+            storage_pool: None,
             tensor_parallel_size: None,
             pipeline_parallel_size: None,
             distributed_executor_backend: None,
@@ -319,12 +373,35 @@ impl ModelSpec {
         self.external_url().is_some()
     }
 
+    /// Effective 4-tier execution mode combining explicit `execution_mode`,
+    /// legacy `allow_disk_offload`, and `device`.
+    pub fn effective_execution_mode(&self) -> ExecutionMode {
+        match self.execution_mode {
+            ExecutionMode::Auto => {
+                if self.allow_disk_offload || self.device.eq_ignore_ascii_case("nvme") {
+                    ExecutionMode::Nvme
+                } else if self.device.eq_ignore_ascii_case("hybrid") {
+                    ExecutionMode::Hybrid
+                } else if self.device.eq_ignore_ascii_case("cpu") {
+                    ExecutionMode::Cpu
+                } else if self.device.eq_ignore_ascii_case("gpu") {
+                    ExecutionMode::Gpu
+                } else {
+                    ExecutionMode::Auto
+                }
+            }
+            explicit => explicit,
+        }
+    }
+
     /// True when strict slot RAM/VRAM capacity gates are bypassed for this
-    /// model (either explicitly opted into disk-backed `mmap` streaming via
-    /// `allow_disk_offload`, or routed to an external OpenAI server via `url`
-    /// under a non-`static` native runtime).
+    /// model (opted into NVMe/disk streaming via `allow_disk_offload` or
+    /// `execution_mode = "nvme"`, or routed to an external OpenAI server via
+    /// `url` under a non-`static` native runtime).
     pub fn bypasses_mem_cap(&self, runtime: &str) -> bool {
-        self.allow_disk_offload || (runtime != "static" && self.has_external_url())
+        self.allow_disk_offload
+            || self.effective_execution_mode() == ExecutionMode::Nvme
+            || (runtime != "static" && self.has_external_url())
     }
 }
 
@@ -398,6 +475,8 @@ struct RawConfig {
     bench: Option<BenchConfig>,
     #[serde(default)]
     router: Option<Value>,
+    #[serde(default)]
+    storage_pools: BTreeMap<String, StoragePoolConfig>,
 }
 
 fn default_runtime() -> String {
@@ -488,6 +567,7 @@ impl Config {
             }),
             bench: raw.bench.unwrap_or_default(),
             router,
+            storage_pools: raw.storage_pools,
             source_path,
         })
     }

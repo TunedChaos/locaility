@@ -18,6 +18,8 @@ Related: [[CLI and MCP Reference|CLI-and-MCP-Reference]], [[Hardware Profiles an
 llm-find status                         # memory budget, slots, disk, quiet hours, download lock
 llm-find installed                      # configured models and tools, downloaded or not
 llm-find caps                           # capability catalog and what covers each capability
+llm-find fit [MODEL_OR_REPO]            # 4-tier (gpu, hybrid, cpu, nvme) fleet fit matrix, MoE splits, and curated catalog
+locaility bench calibrate --nodes all --modes gpu,hybrid,cpu,nvme # multi-node x 4-tier calibration matrix & physics priors
 ```
 
 `caps` is the fastest way to see a coverage gap before you go looking for a repo.

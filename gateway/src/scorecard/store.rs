@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS model_scorecards (
   prior_source         TEXT    NOT NULL DEFAULT 'none',
   last_used_at         TEXT,
   updated_at           TEXT    NOT NULL,
+  execution_mode       TEXT    NOT NULL DEFAULT 'gpu',
   PRIMARY KEY (node_id, hardware_fingerprint, model_id, task_tier)
 );
 CREATE INDEX IF NOT EXISTS idx_scorecards_node_tier
@@ -66,6 +67,7 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         ("is_seeded", "INTEGER NOT NULL DEFAULT 0"),
         ("prior_source", "TEXT NOT NULL DEFAULT 'none'"),
         ("last_used_at", "TEXT"),
+        ("execution_mode", "TEXT NOT NULL DEFAULT 'gpu'"),
     ] {
         if !has_column(conn, "model_scorecards", col) {
             conn.execute(
@@ -128,7 +130,7 @@ pub fn open_readonly(state_dir: &Path) -> Result<Option<Connection>, String> {
     Ok(Some(conn))
 }
 
-fn table_exists(conn: &Connection) -> Result<bool, String> {
+pub(super) fn table_exists(conn: &Connection) -> Result<bool, String> {
     let n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'model_scorecards'",
@@ -139,7 +141,7 @@ fn table_exists(conn: &Connection) -> Result<bool, String> {
     Ok(n > 0)
 }
 
-fn row_to_scorecard(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelScorecard> {
+pub(super) fn row_to_scorecard(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelScorecard> {
     let node_id: String = row.get(0)?;
     let hardware_fingerprint: String = row.get(1)?;
     let model_id: String = row.get(2)?;
@@ -178,6 +180,7 @@ pub enum LoadScorecardsError {
 
 /// Load scorecards matching `(node_id, current_fingerprint, model_id, tier)` for
 /// feasible `(node, model)` pairs. Detects corrupt parameters and stale hardware fingerprints.
+#[cfg(test)]
 pub fn load_for_feasible(
     conn: &Connection,
     node_fingerprints: &BTreeMap<String, String>,

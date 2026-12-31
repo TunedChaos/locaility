@@ -514,6 +514,7 @@ mod tests {
             profile: "llamacpp-single".into(),
             reasons: Vec::new(),
             probed_at_ms: 0,
+            ..Default::default()
         }
     }
 

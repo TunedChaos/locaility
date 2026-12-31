@@ -124,17 +124,24 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
     };
     let (host_slots, host_mem, host_conc, host_inflight, host_models) =
         slot_rollup(&slots, "local");
-    let host_gpu_slots = slots
-        .iter()
-        .filter(|s| {
-            s["node"].as_str().unwrap_or("local") == "local"
-                && !s["device"]
-                    .as_str()
-                    .unwrap_or("gpu")
-                    .eq_ignore_ascii_case("cpu")
-        })
-        .count();
-    let host_cpu_slots = host_slots.len().saturating_sub(host_gpu_slots);
+    let count_dev = |want: &str| {
+        slots
+            .iter()
+            .filter(|s| {
+                s["node"].as_str().unwrap_or("local") == "local"
+                    && s["device"]
+                        .as_str()
+                        .unwrap_or("gpu")
+                        .eq_ignore_ascii_case(want)
+            })
+            .count()
+    };
+    let host_cpu_slots = count_dev("cpu");
+    let host_hybrid_slots = count_dev("hybrid");
+    let host_nvme_slots = count_dev("nvme");
+    let host_gpu_slots = host_slots
+        .len()
+        .saturating_sub(host_cpu_slots + host_hybrid_slots + host_nvme_slots);
     let host_weight = nodes.get("local").map_or(1.0, |n| n.weight);
     let host_load_ratio =
         (crate::lb::node_util(host_inflight, host_conc, host_weight) * 1000.0).round() / 1000.0;
@@ -146,7 +153,10 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         "url": format!("http://{host_shown}:{port}"),
         "slots": host_slots,
         "gpu_slots": host_gpu_slots,
+        "hybrid_slots": host_hybrid_slots,
         "cpu_slots": host_cpu_slots,
+        "nvme_slots": host_nvme_slots,
+        "active_drive_leases": crate::reserve_gate::active_drive_leases(),
         "memory_gib": host_mem,
         "max_concurrency": host_conc,
         "in_flight": host_inflight,
@@ -155,6 +165,9 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         "admin_auth": admin_auth,
         "discovery_mode": discovery_mode,
     });
+    let (cached_caps, cached_storage) = crate::hardware_storage::cached_local_caps_and_storage();
+    host_entry["cpu_caps"] = json!(cached_caps);
+    host_entry["storage"] = json!(cached_storage);
     let local_cfg_slots: Vec<&crate::config::SlotConfig> = cfg_slots
         .iter()
         .filter(|s| s.node.as_deref().unwrap_or("local") == "local")
@@ -228,19 +241,28 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
             }
         }
         let (node_slot_names, mem, conc, inflight, models) = slot_rollup(&slots, &name);
-        let node_gpu_slots = slots
-            .iter()
-            .filter(|s| {
-                s["node"].as_str().unwrap_or("local") == name
-                    && !s["device"]
-                        .as_str()
-                        .unwrap_or("gpu")
-                        .eq_ignore_ascii_case("cpu")
-            })
-            .count();
-        let node_cpu_slots = node_slot_names.len().saturating_sub(node_gpu_slots);
+        let count_worker_dev = |want: &str| {
+            slots
+                .iter()
+                .filter(|s| {
+                    s["node"].as_str().unwrap_or("local") == name
+                        && s["device"]
+                            .as_str()
+                            .unwrap_or("gpu")
+                            .eq_ignore_ascii_case(want)
+                })
+                .count()
+        };
+        let node_cpu_slots = count_worker_dev("cpu");
+        let node_hybrid_slots = count_worker_dev("hybrid");
+        let node_nvme_slots = count_worker_dev("nvme");
+        let node_gpu_slots = node_slot_names
+            .len()
+            .saturating_sub(node_cpu_slots + node_hybrid_slots + node_nvme_slots);
         entry["gpu_slots"] = json!(node_gpu_slots);
+        entry["hybrid_slots"] = json!(node_hybrid_slots);
         entry["cpu_slots"] = json!(node_cpu_slots);
+        entry["nvme_slots"] = json!(node_nvme_slots);
         entry["memory_gib"] = json!(mem);
         entry["max_concurrency"] = json!(conc);
         entry["in_flight"] = json!(inflight);

@@ -42,6 +42,7 @@ fn verified_gpu_cap(vram_gib: u64, ram_gib: u64) -> NodeCapability {
         profile: "llamacpp-single".into(),
         reasons: Vec::new(),
         probed_at_ms: 1_730_000_000_000,
+        ..Default::default()
     })
 }
 
@@ -60,6 +61,7 @@ fn slot_cfg(name: &str, node: Option<&str>, mem_gib: f64) -> SlotConfig {
         idle_timeout_s: None,
         distributed: None,
         distributed_executor_backend: None,
+        ..Default::default()
     }
 }
 

@@ -83,6 +83,36 @@ struct ParsedHeader {
     tensor_count: u64,
     kv_count: u64,
     templates: BTreeMap<String, String>,
+    arch: GgufArchMeta,
+}
+
+/// Architecture and MoE expert geometry extracted in O(1) streaming memory from a GGUF header.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GgufArchMeta {
+    pub arch: Option<String>,
+    pub block_count: Option<u32>,
+    pub expert_count: Option<u32>,
+    pub expert_used_count: Option<u32>,
+    pub embedding_length: Option<u32>,
+}
+
+impl GgufArchMeta {
+    pub fn is_moe(&self) -> bool {
+        self.expert_count.unwrap_or(0) > 1
+    }
+
+    pub fn active_ratio(&self) -> f64 {
+        if !self.is_moe() {
+            return 1.0;
+        }
+        let total = self.expert_count.unwrap_or(1).max(1) as f64;
+        let used = self
+            .expert_used_count
+            .unwrap_or(2)
+            .clamp(1, self.expert_count.unwrap_or(1)) as f64;
+        // Shared attention + norms (~18% of weights) are active every token alongside routed experts.
+        (0.18 + 0.82 * (used / total)).clamp(0.05, 1.0)
+    }
 }
 
 struct HeaderReader<R> {
@@ -162,11 +192,17 @@ impl<R: Read> HeaderReader<R> {
                 self.read_u16()?;
             }
             4..=6 => {
-                self.read_u32()?;
+                let raw = self.read_u32()?;
+                if ty == 4 || ty == 5 {
+                    record_arch_u32(key, raw, &mut out.arch);
+                }
             }
             8 => {
                 let len = self.read_u64()?;
-                if is_chat_template_key(key) {
+                if key == "general.architecture" && len <= 128 {
+                    let s = self.read_utf8(len)?;
+                    out.arch.arch = Some(s);
+                } else if is_chat_template_key(key) {
                     if len > MAX_CAPTURED_STRING_BYTES {
                         return Err(ParseError::StringTooLong(len));
                     }
@@ -195,7 +231,10 @@ impl<R: Read> HeaderReader<R> {
                 }
             }
             10..=12 => {
-                self.read_u64()?;
+                let raw = self.read_u64()?;
+                if (ty == 10 || ty == 11) && raw <= u64::from(u32::MAX) {
+                    record_arch_u32(key, raw as u32, &mut out.arch);
+                }
             }
             other => return Err(ParseError::UnknownType(other)),
         }
@@ -217,6 +256,7 @@ impl<R: Read> HeaderReader<R> {
             tensor_count,
             kv_count,
             templates: BTreeMap::new(),
+            arch: GgufArchMeta::default(),
         };
         for _ in 0..kv_count {
             let key = self.read_key()?;
@@ -224,6 +264,18 @@ impl<R: Read> HeaderReader<R> {
             self.read_value(&key, ty, &mut out, 0)?;
         }
         Ok(out)
+    }
+}
+
+fn record_arch_u32(key: &str, val: u32, arch: &mut GgufArchMeta) {
+    if key.ends_with(".block_count") {
+        arch.block_count = Some(val);
+    } else if key.ends_with(".expert_count") {
+        arch.expert_count = Some(val);
+    } else if key.ends_with(".expert_used_count") {
+        arch.expert_used_count = Some(val);
+    } else if key.ends_with(".embedding_length") {
+        arch.embedding_length = Some(val);
     }
 }
 
@@ -358,6 +410,17 @@ pub fn scan_gguf_file(path: &Path, inspect_templates: bool) -> Result<GgufScanOu
 
 /// Encode a minimal valid GGUF v3 header with `0` tensors and string KV entries.
 /// Used by unit tests to exercise real GGUF v3 header verification.
+/// Stream only the GGUF header metadata table (`O(1)` memory) to extract MoE and layer geometry.
+pub fn extract_gguf_arch_meta(path: &Path) -> Option<GgufArchMeta> {
+    let file = File::open(path).ok()?;
+    let mut reader = HeaderReader::new(BufReader::with_capacity(64 * 1024, file));
+    let magic = reader.read_bytes::<4>().ok()?;
+    if &magic != b"GGUF" {
+        return None;
+    }
+    reader.parse_after_magic().ok().map(|h| h.arch)
+}
+
 #[cfg(test)]
 pub fn build_minimal_gguf_v3(kv_strings: &[(&str, &str)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);

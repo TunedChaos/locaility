@@ -176,11 +176,15 @@ pub(super) fn observed_or_estimated_tok_s(
             return tp.tok_per_s;
         }
     }
-    match (device.eq_ignore_ascii_case("cpu"), heavy) {
-        (false, true) => 45.0,
-        (false, false) => 80.0,
-        (true, true) => 8.0,
-        (true, false) => 22.0,
+    match (device.to_ascii_lowercase().as_str(), heavy) {
+        ("nvme" | "disk", true) => 1.8,
+        ("nvme" | "disk", false) => 4.5,
+        ("hybrid", true) => 18.0,
+        ("hybrid", false) => 36.0,
+        ("cpu", true) => 8.0,
+        ("cpu", false) => 22.0,
+        (_, true) => 45.0,
+        (_, false) => 80.0,
     }
 }
 
@@ -224,10 +228,20 @@ fn candidate_models(cfg: &Config, sub: &SubtaskSpec) -> Result<(Vec<String>, boo
         return Err("no models configured in config.json".to_string());
     }
     let min_ctx = sub.min_context.unwrap_or(0);
+    let wants_nvme = sub
+        .preferred_device
+        .as_deref()
+        .is_some_and(|d| d.eq_ignore_ascii_case("nvme") || d.eq_ignore_ascii_case("disk"))
+        || sub.role.eq_ignore_ascii_case("background")
+        || sub.role.eq_ignore_ascii_case("deep");
     let resident: Vec<String> = cfg
         .models
         .iter()
-        .filter(|(_, m)| !m.allow_disk_offload)
+        .filter(|(_, m)| {
+            wants_nvme
+                || (!m.allow_disk_offload
+                    && m.effective_execution_mode() != crate::config::ExecutionMode::Nvme)
+        })
         .map(|(k, _)| k.clone())
         .collect();
     let pool = if resident.is_empty() {

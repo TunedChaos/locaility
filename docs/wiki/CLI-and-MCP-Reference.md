@@ -38,7 +38,7 @@ locaility doctor             # install health check
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
-locaility bench calibrate    # bootstrap empirical bandit scorecards (baseline + 1..3 installed challengers)
+locaility bench calibrate [--nodes all|N1,N2 --modes gpu,hybrid,cpu,nvme --seed-priors] # bootstrap 4-tier fleet scorecards
 locaility bench sync-priors  # sync SHA256-verified community benchmark priors from TunedChaos/locaility-benchmarks
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
 locaility harness            # local agent harness catalog and client MCP wiring (list|select|sync-models|mcp|migrate)
@@ -81,7 +81,7 @@ llm-use gateway stop             # gateway only
 
 ```sh
 llm-ask my-model "Summarize this file" -f notes.md   # answer only, no preamble
-llm-ask auto --task TASK [--node NODE] [--slot SLOT] [--strict-pin] [--plan --allow-chain] "draft the changelog"
+llm-ask auto --task TASK [--urgency interactive|normal|background] [--node NODE] [--slot SLOT] [--strict-pin] [--plan --allow-chain] "draft the changelog"
 llm-ask batch --subtask "code=coding:Implement parser" --subtask "docs=triage:Check README"   # concurrent multi-node fan-out
 llm-ask chain ...                # sequential chained passes or concurrent topological DAG (id + depends_on)
 llm-ask skip                     # record a deliberate cloud call (agent, tag, reason)
@@ -100,6 +100,7 @@ llm-find installed     # registered models with capabilities and memory fit
 llm-find caps          # capabilities the kit knows how to resolve
 llm-find need CODE [--node NAME] # map a workload to capabilities and fitting candidates (local or remote worker)
 llm-find challengers [--role R]  # external challengers (HF, Ollama, benchmarks) vs incumbents and local bench history
+llm-find fit [MODEL_OR_REPO] [--weight-gib X] [--moe E:K] [--json] # 4-tier (gpu, hybrid, cpu, nvme) fleet fit matrix & curated catalog
 llm-find get ORG/REPO --capability vision [--node NAME]         # dry run: what would be downloaded and registered
 llm-find get ORG/REPO --capability vision --download --now      # fetch now (after explicit user approval)
 llm-find get ORG/REPO --capability vision --download --schedule # wait for quiet hours
@@ -164,13 +165,13 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `POST /admin/nodes/{name}/stage` | Authenticated + HMAC-signed LAN model staging with streaming SHA-256 verification (never internet downloads). |
 | `POST /admin/load`, `POST /admin/unload`, `POST /admin/reload` | Slot control and config reload. |
 | `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `POST /admin/nodes/{name}/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
-| `GET /admin/bench/speed` | Latest stored `speed_benchmarks` rows per `(model, mode)` with `source` (`measured` or `empty`). |
+| `GET /admin/bench/speed`, `GET/POST /admin/bench/calibrate`, `GET/POST /admin/find/fit` | Latest stored `speed_benchmarks` rows, multi-node x 4-tier (`gpu`, `hybrid`, `cpu`, `nvme`) calibration matrix and physics prior seeding, and dry-run 4-tier fleet fit evaluation + curated non-GPU catalog. |
 | `GET /admin/usage`, `POST /admin/usage/skip`, `POST /admin/usage/cloud` | Usage report (transparent ROI breakdown: first-pass vs retry churn vs escalations), skip records, and cloud spend records. |
 | `GET /admin/webhooks`, `POST /admin/webhooks`, `DELETE /admin/webhooks/{id}` | List, register, and remove runtime event webhooks (subject to `gateway.webhook_allowed_hosts`). |
 | `POST /admin/tasks/{id}/hold`, `POST /admin/tasks/{id}/release`, `POST /admin/tasks/{id}/heartbeat`, `POST /admin/tasks/release-all` | Task hold control (explicit idle-slot hold, release, heartbeat, release-all). |
 | `GET /admin/control/state`, `POST /admin/control/config`, `POST /admin/control/staged/{id}/cancel`, `POST /admin/control/backups/restore` | Dashboard control-plane state, dry-run leaf diff & `409 execution_in_progress` / `stage_when_idle` config updates, staged mutation cancel, and backup restore. |
 | `POST /admin/control/nodes`, `GET /admin/control/models`, `POST /admin/control/models`, `GET /admin/control/system`, `POST /admin/control/system` | Secret-free node & SSH lifecycle, model inventory/finder/confirmed downloads/lock-guarded prune, and host-privileged (`403 control_host_forbidden`) rules, 5-platform lifecycle hooks, 7-platform MCP client configs, harnesses, services, and doctor checks. |
 
-Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Session` (explicit KV-prefix affinity key), `X-LOCAILITY-Profile` (`off` or `<posture>[:<policy>]`), `X-LOCAILITY-Task-Kind`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Profile` (applied pattern, posture, policy, and injected fields), `X-LOCAILITY-Route` (`single-slot`, `weighted`, `adaptive`, `affinity`, or `pool-overflow`), optional `X-LOCAILITY-Pool` and `X-LOCAILITY-Resolved-Model`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. `llm-use list`, `llm-use status`, and `llm-use top` also display configured virtual pools, slot EWMA `tok/s` and predicted wait times, and load-balancing counters. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
+Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Session` (explicit KV-prefix affinity key), `X-LOCAILITY-Urgency` (`interactive`, `normal`, or `background`), `X-LOCAILITY-Max-Latency-Ms`, `X-LOCAILITY-Profile` (`off` or `<posture>[:<policy>]`), `X-LOCAILITY-Task-Kind`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Profile` (applied pattern, posture, policy, and injected fields), `X-LOCAILITY-Route` (`single-slot`, `weighted`, `adaptive`, `affinity`, or `pool-overflow`), optional `X-LOCAILITY-Pool` and `X-LOCAILITY-Resolved-Model`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. `llm-use list`, `llm-use status`, and `llm-use top` also display configured virtual pools, slot EWMA `tok/s` and predicted wait times, and load-balancing counters. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
 
 Full contract, status codes, queue and swap rules, and SQLite schema: [docs/gateway-spec.md](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md), [docs/interface-contract.json](https://github.com/TunedChaos/locaility/blob/main/docs/interface-contract.json), and [docs/migrations.md](https://github.com/TunedChaos/locaility/blob/main/docs/migrations.md). Live content, charts, and ROI: [docs/dashboard.md](https://github.com/TunedChaos/locaility/blob/main/docs/dashboard.md) and [[Dashboard, ROI, and Energy|Dashboard-ROI-and-Energy]]. Node health and failover: [[Multi-Node and Distributed|Multi-Node-and-Distributed]].

@@ -15,6 +15,7 @@ mod app_guard;
 mod app_guard_tests;
 mod app_identity;
 mod bandit;
+mod bandit_priors;
 mod bench;
 mod cli_ask;
 mod cli_completions;
@@ -69,6 +70,7 @@ mod hardware_caps_sched_tests;
 #[path = "hardware_caps_tests.rs"]
 mod hardware_caps_tests;
 mod hardware_live;
+mod hardware_storage;
 mod harness;
 mod history;
 mod history_routing;
@@ -207,6 +209,14 @@ pub fn router(state: state::AppState) -> Router {
             post(admin_queue::queue_dismiss),
         )
         .route("/admin/bench/speed", get(admin_bench::speed))
+        .route(
+            "/admin/bench/calibrate",
+            get(admin_bench::calibrate_get).post(admin_bench::calibrate_post),
+        )
+        .route(
+            "/admin/find/fit",
+            get(admin_bench::find_fit_get).post(admin_bench::find_fit_post),
+        )
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
         .route("/admin/monitor", get(monitor::handle))

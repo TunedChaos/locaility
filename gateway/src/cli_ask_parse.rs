@@ -116,6 +116,7 @@ pub(crate) struct AskOpts {
     pub(crate) tag: Option<String>,
     pub(crate) task: Option<String>,
     pub(crate) tier: Option<Tier>,
+    pub(crate) urgency: Option<crate::config::RequestUrgency>,
     pub(crate) agent: Option<String>,
     pub(crate) node: Option<String>,
     pub(crate) slot: Option<String>,
@@ -146,6 +147,7 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         tag: None,
         task: None,
         tier: None,
+        urgency: None,
         agent: None,
         node: None,
         slot: None,
@@ -216,6 +218,14 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
                 opts.tier =
                     Some(Tier::parse(raw).ok_or_else(|| {
                         format!("bad --tier '{raw}' (use small, medium, or large)")
+                    })?);
+            }
+            "--urgency" => {
+                i += 1;
+                let raw = argv.get(i).ok_or("--urgency needs a value")?;
+                opts.urgency =
+                    Some(crate::config::RequestUrgency::parse(raw).ok_or_else(|| {
+                        format!("bad --urgency '{raw}' (use interactive, normal, or background)")
                     })?);
             }
             "--allow-swap" => opts.allow_swap = true,

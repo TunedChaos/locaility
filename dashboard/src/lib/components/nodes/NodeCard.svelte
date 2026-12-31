@@ -11,7 +11,13 @@
 		shortFingerprint,
 		type TierScorecardSummary
 	} from '$lib/utils/scorecard_helpers';
-	import { dedupeSlots, formatHardwareSummary, locksForNode } from '$lib/utils/view_helpers';
+	import {
+		dedupeSlots,
+		formatHardwareSummary,
+		locksForNode,
+		summarizeCpuSimd,
+		summarizeStorageVolumes
+	} from '$lib/utils/view_helpers';
 
 	let {
 		kind,
@@ -45,6 +51,27 @@
 	const slots = $derived(dedupeSlots(kind === 'host' ? host?.slots : worker?.slots));
 	const models = $derived(kind === 'host' ? (host?.models ?? []) : (worker?.models ?? []));
 	const hw = $derived(formatHardwareSummary(kind === 'host' ? host?.hardware : worker?.hardware));
+	const simdChips = $derived(
+		summarizeCpuSimd(kind === 'host' ? host?.cpu_caps : worker?.cpu_caps)
+	);
+	const storageChips = $derived(
+		summarizeStorageVolumes(kind === 'host' ? host?.storage : worker?.storage)
+	);
+	const driveLeases = $derived(
+		kind === 'host' ? Object.entries(host?.active_drive_leases ?? {}) : []
+	);
+	const tierSlotSummary = $derived.by(() => {
+		const src = kind === 'host' ? host : worker;
+		if (!src) return '';
+		const parts: string[] = [];
+		if ((src.gpu_slots ?? 0) > 0) parts.push(`${src.gpu_slots} GPU`);
+		if ((src.hybrid_slots ?? 0) > 0) parts.push(`${src.hybrid_slots} Hybrid`);
+		if ((src.cpu_slots ?? 0) > 0) parts.push(`${src.cpu_slots} CPU`);
+		if ((src.nvme_slots ?? 0) > 0) parts.push(`${src.nvme_slots} NVMe`);
+		return parts.length > 1 || (src.hybrid_slots ?? 0) > 0 || (src.nvme_slots ?? 0) > 0
+			? parts.join(' + ')
+			: '';
+	});
 	const memGib = $derived(kind === 'host' ? (host?.memory_gib ?? 0) : (worker?.memory_gib ?? 0));
 	const inFlight = $derived(kind === 'host' ? (host?.in_flight ?? 0) : (worker?.in_flight ?? 0));
 	const maxConcurrency = $derived(
@@ -281,7 +308,9 @@
 	<div class="node-metrics flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
 		<span class="node-metric font-mono text-xs tabular-nums">{memGib} GiB, {inFlight}/{maxConcurrency} active</span>
 		{#if slots.length > 0}
-			<span class="node-metric text-base-content/65">slots: {slots.join(', ')}</span>
+			<span class="node-metric min-w-0 [overflow-wrap:anywhere] text-base-content/65">
+				slots: {slots.join(', ')}{tierSlotSummary ? ` (${tierSlotSummary})` : ''}
+			</span>
 		{/if}
 		{#if hw.text}
 			<span class="node-metric inline-flex flex-wrap items-center gap-1.5 text-base-content/65">
@@ -359,6 +388,32 @@
 				{shortFp}
 			</span>
 		{/if}
+		{#each simdChips as chip (chip)}
+			<span
+				data-testid="node-simd-chip"
+				class="pill badge badge-sm whitespace-normal [overflow-wrap:anywhere] border-info/35 bg-info/10 font-mono text-[11px] text-info"
+			>
+				{chip}
+			</span>
+		{/each}
+		{#each storageChips as vol (vol.key)}
+			<span
+				data-testid="node-storage-chip"
+				class="pill badge badge-sm whitespace-normal [overflow-wrap:anywhere] font-mono text-[11px] {vol.isSlow
+					? 'border-warning/45 bg-warning/15 text-warning'
+					: 'border-secondary/40 bg-secondary/12 text-secondary'}"
+			>
+				{vol.label}
+			</span>
+		{/each}
+		{#each driveLeases as [driveId, holder] (driveId)}
+			<span
+				data-testid="node-drive-lease"
+				class="pill badge badge-sm whitespace-normal [overflow-wrap:anywhere] border-warning/50 bg-warning/15 font-mono text-[11px] font-semibold text-warning"
+			>
+				IO lane {driveId}: {holder}
+			</span>
+		{/each}
 		{#each topTierSummaries as sc (sc.task_tier)}
 			<span
 				data-testid="node-tier-scorecard"

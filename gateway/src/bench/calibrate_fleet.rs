@@ -1,0 +1,389 @@
+// gateway/src/bench/calibrate_fleet.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Multi-node x 4-tier (`gpu`, `hybrid`, `cpu`, `nvme`) fleet calibration
+//! matrix builder and `locaility-benchmarks` community export formatter.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::config::{Config, ExecutionMode};
+use crate::finder::actions::{load_state_config, machine_state};
+use crate::finder::fit_tiers::plan_four_tier_fits;
+use crate::finder::gguf_header::GgufArchMeta;
+use crate::hardware::{self, GIB};
+use crate::hardware_storage::{CpuCaps, StorageTier};
+use crate::runtime;
+use crate::scorecard::fingerprint::{compute_arm_fingerprint, local_hardware_fingerprint};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FleetCalibrateCell {
+    pub node: String,
+    pub model: String,
+    pub mode: String,
+    pub runtime: String,
+    pub arm_fingerprint: String,
+    pub fits: bool,
+    pub installed: bool,
+    pub vram_need_gib: f64,
+    pub ram_need_gib: f64,
+    pub est_tok_s: f64,
+    pub community_metadata: Value,
+    pub skip_reason: Option<String>,
+}
+
+pub fn parse_modes_csv(raw: &str) -> Result<Vec<ExecutionMode>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mode = ExecutionMode::parse(part)
+            .filter(|m| *m != ExecutionMode::Auto)
+            .ok_or_else(|| {
+                format!("invalid calibration mode '{part}' (use gpu, hybrid, cpu, or nvme)")
+            })?;
+        if !out.contains(&mode) {
+            out.push(mode);
+        }
+    }
+    if out.is_empty() {
+        return Err("--modes requires at least one mode (gpu,hybrid,cpu,nvme)".to_string());
+    }
+    Ok(out)
+}
+
+pub fn build_calibration_matrix(
+    cfg: &Config,
+    state_dir: &Path,
+    requested_nodes: &[String],
+    requested_models: &[String],
+    requested_modes: &[ExecutionMode],
+) -> Vec<FleetCalibrateCell> {
+    let raw_cfg = load_state_config(state_dir);
+    let ms = machine_state(&raw_cfg, state_dir, None);
+    let hw = hardware::detect_info().unwrap_or_default();
+    let reserves = cfg.reserves();
+    let ram_tot = (hw.ram_total_bytes as f64 / (GIB as f64)).max(8.0);
+    let local_ram = (ram_tot - reserves.ram.gib(ram_tot)).max(2.0);
+    let vram_tot: f64 = hw
+        .gpus
+        .iter()
+        .map(|g| g.vram_total_mib as f64 / 1024.0)
+        .sum();
+    let local_vram = if vram_tot > 0.0 {
+        (vram_tot - reserves.vram.gib(vram_tot)).max(0.0)
+    } else {
+        cfg.slots
+            .iter()
+            .filter(|s| {
+                s.node.as_deref().unwrap_or("local") == "local" && !crate::device::explicit_cpu(s)
+            })
+            .map(|s| s.memory_gib)
+            .fold(0.0_f64, f64::max)
+    };
+    let vol = hw.storage.first().cloned().unwrap_or_default();
+    let local_base_fp = local_hardware_fingerprint(cfg, &[]);
+
+    let nodes: Vec<String> = if requested_nodes.is_empty()
+        || requested_nodes
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case("all"))
+    {
+        let mut all = vec!["local".to_string()];
+        for k in cfg.nodes.keys() {
+            all.push(k.clone());
+        }
+        all
+    } else {
+        requested_nodes.to_vec()
+    };
+
+    let models: Vec<String> = if requested_models.is_empty() {
+        cfg.models.keys().cloned().collect()
+    } else {
+        requested_models.to_vec()
+    };
+
+    let modes: Vec<ExecutionMode> = if requested_modes.is_empty() {
+        vec![
+            ExecutionMode::Gpu,
+            ExecutionMode::Hybrid,
+            ExecutionMode::Cpu,
+            ExecutionMode::Nvme,
+        ]
+    } else {
+        requested_modes.to_vec()
+    };
+
+    let mut out = Vec::new();
+    for node in &nodes {
+        let is_local = node == "local";
+        if !is_local && !cfg.nodes.contains_key(node) {
+            for m in &models {
+                for mode in &modes {
+                    out.push(FleetCalibrateCell {
+                        node: node.clone(),
+                        model: m.clone(),
+                        mode: mode.as_str().to_string(),
+                        runtime: cfg.runtime.clone(),
+                        arm_fingerprint: "fp_unknown".to_string(),
+                        fits: false,
+                        installed: false,
+                        vram_need_gib: 0.0,
+                        ram_need_gib: 0.0,
+                        est_tok_s: 0.0,
+                        community_metadata: community_tier_metadata(
+                            *mode,
+                            &cfg.runtime,
+                            0.0,
+                            StorageTier::Unknown,
+                            0.0,
+                        ),
+                        skip_reason: Some(format!("node '{node}' is not configured")),
+                    });
+                }
+            }
+            continue;
+        }
+        let (n_vram, n_ram, n_disk, n_tier, n_mb, n_caps, base_fp) = if is_local {
+            (
+                local_vram,
+                local_ram,
+                ms.usable_disk_gib.max(20.0),
+                vol.tier,
+                vol.est_read_mb_s.max(350.0),
+                hw.cpu_caps.clone(),
+                local_base_fp.clone(),
+            )
+        } else {
+            let rv: f64 = cfg
+                .slots
+                .iter()
+                .filter(|s| {
+                    s.node.as_deref() == Some(node.as_str()) && !crate::device::explicit_cpu(s)
+                })
+                .map(|s| s.memory_gib)
+                .sum();
+            let rr: f64 = cfg
+                .slots
+                .iter()
+                .filter(|s| {
+                    s.node.as_deref() == Some(node.as_str()) && crate::device::explicit_cpu(s)
+                })
+                .map(|s| s.memory_gib)
+                .sum::<f64>()
+                .max(16.0);
+            (
+                rv,
+                rr,
+                ms.usable_disk_gib.max(100.0),
+                StorageTier::Nvme,
+                3000.0,
+                CpuCaps {
+                    avx2: true,
+                    physical_cores: 8,
+                    numa_nodes: 1,
+                    est_ram_bw_gb_s: 44.0,
+                    ..CpuCaps::default()
+                },
+                format!("fp_remote_{node}"),
+            )
+        };
+
+        for mname in &models {
+            let Some(spec) = cfg.models.get(mname) else {
+                for mode in &modes {
+                    out.push(FleetCalibrateCell {
+                        node: node.clone(),
+                        model: mname.clone(),
+                        mode: mode.as_str().to_string(),
+                        runtime: cfg.runtime.clone(),
+                        arm_fingerprint: base_fp.clone(),
+                        fits: false,
+                        installed: false,
+                        vram_need_gib: 0.0,
+                        ram_need_gib: 0.0,
+                        est_tok_s: 0.0,
+                        community_metadata: community_tier_metadata(
+                            *mode,
+                            &cfg.runtime,
+                            n_vram,
+                            n_tier,
+                            n_mb,
+                        ),
+                        skip_reason: Some(format!("model '{mname}' not in config.json")),
+                    });
+                }
+                continue;
+            };
+            let installed =
+                cfg.runtime == "static" || spec.url.is_some() || runtime::is_downloaded(spec);
+            let w_gib = spec.size_gib.unwrap_or(if spec.memory_gib > 0.0 {
+                spec.memory_gib * 0.88
+            } else {
+                4.0
+            });
+            let mut arch = GgufArchMeta::default();
+            if let (Some(a), Some(tot)) = (spec.active_params_b, spec.params_b) {
+                if a > 0.0 && a < tot {
+                    arch.expert_count = Some(64);
+                    arch.expert_used_count = Some(((a / tot) * 64.0).round().max(1.0) as u32);
+                }
+            }
+            let tier_plans = plan_four_tier_fits(
+                w_gib,
+                1.2,
+                spec.params_b,
+                false,
+                &arch,
+                n_vram,
+                n_ram,
+                n_disk,
+                n_tier,
+                n_mb,
+                &n_caps,
+                is_local.then_some(&hw),
+            );
+            for mode in &modes {
+                let opt = tier_plans.iter().find(|p| p.mode == mode.as_str()).cloned();
+                let (eff_rt, _) =
+                    crate::runtime::engines::resolve_effective_runtime(cfg, None, spec);
+                let chosen_rt = if spec.runtime.is_some() {
+                    eff_rt
+                } else {
+                    opt.as_ref()
+                        .map(|o| o.recommended_runtime.clone())
+                        .unwrap_or(eff_rt)
+                };
+                let arm_fp = compute_arm_fingerprint(&base_fp, *mode, &chosen_rt, &cfg.runtime);
+                let comm_meta = community_tier_metadata(*mode, &chosen_rt, n_vram, n_tier, n_mb);
+                match opt {
+                    Some(o) if o.fits => out.push(FleetCalibrateCell {
+                        node: node.clone(),
+                        model: mname.clone(),
+                        mode: mode.as_str().to_string(),
+                        runtime: chosen_rt,
+                        arm_fingerprint: arm_fp,
+                        fits: true,
+                        installed,
+                        vram_need_gib: o.vram_need_gib,
+                        ram_need_gib: o.ram_need_gib,
+                        est_tok_s: o.est_tok_s,
+                        community_metadata: comm_meta,
+                        skip_reason: (!installed).then(|| {
+                            "weights not downloaded yet (confirm download first)".to_string()
+                        }),
+                    }),
+                    Some(o) => out.push(FleetCalibrateCell {
+                        node: node.clone(),
+                        model: mname.clone(),
+                        mode: mode.as_str().to_string(),
+                        runtime: chosen_rt,
+                        arm_fingerprint: arm_fp,
+                        fits: false,
+                        installed,
+                        vram_need_gib: o.vram_need_gib,
+                        ram_need_gib: o.ram_need_gib,
+                        est_tok_s: 0.0,
+                        community_metadata: comm_meta,
+                        skip_reason: Some(o.rationale),
+                    }),
+                    None => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Hardware bracket token matching `locaility-benchmarks` `benchmark-run.v1.schema.json`.
+pub fn benchmark_bracket_for_mode(mode: ExecutionMode, vram_gib: f64) -> &'static str {
+    match mode {
+        ExecutionMode::Hybrid => "gpu-ram-hybrid",
+        ExecutionMode::Nvme => "nvme-offload",
+        ExecutionMode::Cpu => "cpu-only",
+        ExecutionMode::Auto | ExecutionMode::Gpu => {
+            if vram_gib >= 40.0 {
+                "gpu-48g+"
+            } else if vram_gib >= 20.0 {
+                "gpu-24g"
+            } else if vram_gib >= 14.0 {
+                "gpu-16g"
+            } else if vram_gib >= 10.0 {
+                "gpu-12g"
+            } else if vram_gib >= 6.0 {
+                "gpu-8g"
+            } else {
+                "cpu-only"
+            }
+        }
+    }
+}
+
+/// Build numbers-only metadata fields matching `locaility-benchmarks` v1 for export.
+pub fn community_tier_metadata(
+    mode: ExecutionMode,
+    runtime: &str,
+    vram_gib: f64,
+    storage_tier: StorageTier,
+    storage_read_mb_s: f64,
+) -> Value {
+    json!({
+        "hardware_bracket": benchmark_bracket_for_mode(mode, vram_gib),
+        "runtime": runtime,
+        "execution_mode": mode.as_str(),
+        "storage_tier": storage_tier.bench_token(),
+        "storage_read_mb_s": (storage_read_mb_s * 10.0).round() / 10.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_multi_node_four_tier_matrix_and_isolates_arm_fingerprints() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-cal-fleet");
+        let cfg = Config::from_value(&json!({
+            "runtime": "static",
+            "nodes": {
+                "worker-1": {"url": "https://worker1.example.test:18765"}
+            },
+            "slots": [
+                {"name": "gpu0", "node": "local", "memory_gib": 16.0, "device": "gpu"},
+                {"name": "w-gpu", "node": "worker-1", "memory_gib": 8.0, "device": "gpu"}
+            ],
+            "models": {
+                "moe-30b": {
+                    "source": "unsloth/Qwen3-30B-A3B-GGUF:Q4_K_M",
+                    "memory_gib": 18.0,
+                    "size_gib": 16.0,
+                    "params_b": 30.0,
+                    "active_params_b": 3.0
+                }
+            }
+        }))
+        .unwrap();
+        let modes = parse_modes_csv("gpu,hybrid,cpu,nvme").unwrap();
+        let cells = build_calibration_matrix(&cfg, &dir, &["all".into()], &[], &modes);
+        assert_eq!(cells.len(), 8, "2 nodes x 1 model x 4 modes = 8 cells");
+        let local_fps: std::collections::BTreeSet<_> = cells
+            .iter()
+            .filter(|c| c.node == "local")
+            .map(|c| c.arm_fingerprint.clone())
+            .collect();
+        assert_eq!(
+            local_fps.len(),
+            4,
+            "each execution mode must get a distinct arm fingerprint"
+        );
+        assert_eq!(
+            benchmark_bracket_for_mode(ExecutionMode::Hybrid, 16.0),
+            "gpu-ram-hybrid"
+        );
+        assert_eq!(
+            benchmark_bracket_for_mode(ExecutionMode::Nvme, 16.0),
+            "nvme-offload"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

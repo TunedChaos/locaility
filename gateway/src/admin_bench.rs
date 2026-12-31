@@ -5,11 +5,14 @@
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 use serde_json::{json, Value};
 
+use crate::bench::calibrate_fleet::{build_calibration_matrix, parse_modes_csv};
 use crate::bench::speed_store::{latest_by_model, open as open_speed_store, SpeedBenchRow};
-use crate::error::{json_response, unauthorized_response};
+use crate::error::{json_response, unauthorized_response, GatewayError};
+use crate::finder::fit_tiers::build_fleet_fit_report;
 use crate::state::AppState;
 
 /// `GET /admin/bench/speed`: returns `{"source": "measured" | "empty", "results": [...]}`.
@@ -40,6 +43,168 @@ pub fn build_speed_payload(state_dir: &std::path::Path) -> Value {
         "source": "measured",
         "results": results,
     })
+}
+
+/// `GET /admin/find/fit`: return 4-tier fleet fit report for configured or curated models.
+pub async fn find_fit_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let state_dir = state.usage.state_dir.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        build_fleet_fit_report(&cfg, &state_dir, None, None, None)
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "matrix": [], "curated_catalog": [] }));
+    json_response(StatusCode::OK, &payload)
+}
+
+/// `POST /admin/find/fit`: evaluate 4-tier fit for a specific target repo/model, weight, or MoE geometry.
+pub async fn find_fit_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let target = body
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let weight_gib = body
+        .get("weight_gib")
+        .and_then(Value::as_f64)
+        .filter(|x| x.is_finite() && *x > 0.0);
+    let moe = match (
+        body.get("expert_count").and_then(Value::as_u64),
+        body.get("expert_used_count").and_then(Value::as_u64),
+    ) {
+        (Some(e), Some(u)) if e >= 2 && u >= 1 => Some((e as u32, (u as u32).min(e as u32))),
+        _ => None,
+    };
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let state_dir = state.usage.state_dir.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        build_fleet_fit_report(&cfg, &state_dir, target.as_deref(), weight_gib, moe)
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "matrix": [], "curated_catalog": [] }));
+    json_response(StatusCode::OK, &payload)
+}
+
+/// `GET /admin/bench/calibrate`: preview the multi-node x 4-tier calibration matrix.
+pub async fn calibrate_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let state_dir = state.usage.state_dir.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        let cells = build_calibration_matrix(&cfg, &state_dir, &["all".into()], &[], &[]);
+        json!({ "dry_run": true, "cells": cells })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "dry_run": true, "cells": [] }));
+    json_response(StatusCode::OK, &payload)
+}
+
+/// `POST /admin/bench/calibrate`: preview or seed physics/empirical calibration cells across nodes & modes.
+pub async fn calibrate_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let nodes: Vec<String> = body
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["all".to_string()]);
+    let models: Vec<String> = body
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let modes = match body.get("modes").and_then(Value::as_str) {
+        Some(csv) if !csv.trim().is_empty() => match parse_modes_csv(csv) {
+            Ok(m) => m,
+            Err(e) => return GatewayError::invalid_request(e).into_response(),
+        },
+        _ => Vec::new(),
+    };
+    let seed_priors = body
+        .get("seed_priors")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let state_dir = state.usage.state_dir.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        let cells = build_calibration_matrix(&cfg, &state_dir, &nodes, &models, &modes);
+        let mut seeded_count = 0usize;
+        if seed_priors {
+            if let Ok(conn) = crate::scorecard::store::open_readwrite(&state_dir) {
+                let now = crate::clock::utc_now_iso();
+                for c in cells.iter().filter(|c| c.fits && c.installed) {
+                    let key = crate::scorecard::ScorecardKey::new(
+                        &c.node,
+                        &c.arm_fingerprint,
+                        &c.model,
+                        crate::selector::Tier::Large,
+                    );
+                    let mut card = crate::scorecard::ModelScorecard::ephemeral_neutral_prior(
+                        key,
+                        cfg.router.prior_strength,
+                        &now,
+                    );
+                    card.ewma_tok_s = c.est_tok_s;
+                    card.is_seeded = true;
+                    card.prior_source = format!("physics_{}", c.mode);
+                    if crate::scorecard::store::seed_prior_if_absent(&conn, &card).unwrap_or(false)
+                    {
+                        seeded_count += 1;
+                    }
+                }
+            }
+        }
+        json!({
+            "dry_run": !seed_priors,
+            "seeded_priors": seeded_count,
+            "cells": cells,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "dry_run": true, "seeded_priors": 0, "cells": [] }));
+    json_response(StatusCode::OK, &payload)
 }
 
 #[cfg(test)]

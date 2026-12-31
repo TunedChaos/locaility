@@ -8,6 +8,12 @@
 
 	const routerEnabled = $derived(Boolean(controlStore.getEffective('router.enabled', true)));
 	const costProfile = $derived(controlStore.getEffective<string>('router.cost_profile', 'balanced'));
+	const defaultUrgency = $derived(
+		controlStore.getEffective<string>('router.default_urgency', 'normal')
+	);
+	const interactiveMaxLatencyS = $derived(
+		controlStore.getEffective<number>('router.interactive_max_latency_s', 45.0)
+	);
 	const cloudBypassEnabled = $derived(Boolean(controlStore.getEffective('router.cloud_bypass_enabled', true)));
 	const proxyBypassAction = $derived(controlStore.getEffective<string>('router.proxy_cloud_bypass_action', 'headers_only'));
 	const explorationMaxTier = $derived(controlStore.getEffective<string>('router.exploration_max_tier', 'medium'));
@@ -61,6 +67,41 @@
 					<option value="balanced">balanced (cost + latency)</option>
 					<option value="fastest">fastest (minimize latency)</option>
 				</select>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Default 4-Tier Urgency</span>
+					<FieldTierBadge path="router.default_urgency" />
+				</span>
+				<select
+					data-testid="router-default-urgency"
+					value={defaultUrgency}
+					onchange={(e) =>
+						controlStore.setPatch('router.default_urgency', e.currentTarget.value, 'normal')}
+					class="select select-bordered select-xs font-mono text-xs"
+				>
+					<option value="interactive">interactive (2.5x latency weight + SLA cap)</option>
+					<option value="normal">normal (1.0x balanced latency weight)</option>
+					<option value="background">background (0.05x latency weight, unlocks NVMe/CPU)</option>
+				</select>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Interactive SLA Cap (s)</span>
+					<FieldTierBadge path="router.interactive_max_latency_s" />
+				</span>
+				<input
+					type="number"
+					data-testid="router-interactive-sla"
+					min="1"
+					step="1"
+					value={interactiveMaxLatencyS}
+					oninput={(e) =>
+						setNumeric('router.interactive_max_latency_s', e.currentTarget.value, 45.0, false)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
 			</label>
 
 			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">

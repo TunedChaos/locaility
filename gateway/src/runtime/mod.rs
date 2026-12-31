@@ -7,9 +7,11 @@
 mod adopt;
 pub(crate) mod builders;
 mod cpu_slot;
+pub(crate) mod engines;
 mod proc;
 #[cfg(test)]
 mod tests;
+pub(crate) mod thrash_guard;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -27,9 +29,9 @@ use crate::config::Config;
 use crate::http_client;
 
 pub use builders::{
-    expand_home, hf_hub_dir, is_downloaded, llamacpp_argv, llamacpp_cpu_argv, llamacpp_cpu_env,
-    llamacpp_gpu_env, mlx_argv, render_models_ini, render_slot_models_ini, sglang_argv,
-    slot_gpu_env, slots_or_default, vllm_argv,
+    expand_home, hf_hub_dir, is_downloaded, llamacpp_argv, llamacpp_cpu_env, llamacpp_gpu_env,
+    mlx_argv, render_models_ini, render_slot_models_ini, sglang_argv, slot_gpu_env,
+    slots_or_default, vllm_argv,
 };
 
 #[derive(Debug, Clone)]
@@ -426,16 +428,10 @@ impl NativeRuntime {
         if self.cfg.runtime == "llamacpp" {
             self.stop_untracked_router();
             self.stop_proc("server");
-            // Issue #27: also stop every dedicated CPU slot server.
-            for s in slots_or_default(&self.cfg) {
-                if crate::device::explicit_cpu(&s) {
-                    self.stop_proc(&format!("server-{}", s.name));
-                }
-            }
-        } else {
-            for s in slots_or_default(&self.cfg) {
-                self.stop_proc(&format!("server-{}", s.name));
-            }
+        }
+        for s in slots_or_default(&self.cfg) {
+            self.stop_proc(&format!("server-{}", s.name));
+            crate::reserve_gate::release_drive_slot(&s.name);
         }
         let _ = fs::write(self.state_dir.join("slots.json"), "{}\n");
     }
@@ -488,29 +484,48 @@ impl NativeRuntime {
             .into_iter()
             .enumerate()
             .find(|(_, s)| s.name == slot_name);
-        let cpu = found
-            .as_ref()
-            .is_some_and(|(_, s)| crate::device::explicit_cpu(s));
-        let gate_device = found
-            .as_ref()
-            .map(|(_, s)| crate::device::effective_device(s, &crate::hardware::cached_profile()))
+        let slot_ref = found.as_ref().map(|(_, s)| s);
+        let hw_prof = crate::hardware::cached_profile();
+        let slot_dev = slot_ref
+            .map(|s| crate::device::effective_device(s, &hw_prof))
             .unwrap_or("gpu");
-        let need = if model.allow_disk_offload {
+        let arm_mode = crate::device::resolve_arm_mode(model, slot_dev);
+        let (eff_rt, eff_bin) = engines::resolve_effective_runtime(&self.cfg, slot_ref, model);
+        let use_isolated = slot_ref.is_some_and(crate::device::isolated_slot)
+            || matches!(
+                arm_mode,
+                crate::config::ExecutionMode::Cpu | crate::config::ExecutionMode::Hybrid
+            )
+            || (arm_mode == crate::config::ExecutionMode::Nvme
+                && slot_ref
+                    .is_some_and(|s| s.execution_mode.is_some() || s.storage_pool.is_some()))
+            || model.runtime.is_some()
+            || model.server_bin.is_some()
+            || eff_bin != self.cfg.server_bin;
+
+        let is_nvme = arm_mode == crate::config::ExecutionMode::Nvme || model.allow_disk_offload;
+        let (drive_id, max_drive_streams) = if is_nvme {
             eprintln!(
-                "locaility-gateway: loading '{model_name}' with allow_disk_offload=true (mmap disk streaming; NVMe SSD recommended)"
+                "locaility-gateway: loading '{model_name}' in nvme streaming mode (NVMe SSD recommended)"
             );
-            None
+            let (did, cap) =
+                thrash_guard::validate_and_resolve_nvme_lane(&self.cfg, slot_ref, model)
+                    .map_err(LoadError::HardwareCapacity)?;
+            (Some(did), cap)
         } else {
-            effective_load_memory_gib(model_name, model)
+            (None, 1)
         };
-        // If the llamacpp GPU router already has this model loaded, return
-        // immediately without queuing on the resource reserve (it allocates
-        // zero additional VRAM/RAM, and checking the reserve here would
-        // self-deadlock whenever the loaded model itself occupies most of VRAM).
-        // On a single-GPU-slot host, also unload any other lingering model in
-        // the router before checking reserves so an orphaned backend model
-        // cannot starve the next model load.
-        if self.cfg.runtime == "llamacpp" && !cpu {
+        let split_need = engines::build_split_resource_need(
+            model_name,
+            model,
+            slot_ref,
+            slot_dev,
+            arm_mode,
+            drive_id,
+            max_drive_streams,
+        );
+
+        if eff_rt == "llamacpp" && !use_isolated {
             let st = self.llamacpp_statuses().await;
             if st.get(model_name).map(String::as_str) == Some("loaded") {
                 return Ok(RuntimeTarget {
@@ -521,12 +536,12 @@ impl NativeRuntime {
             self.unload_stale_llamacpp_gpu_models(model_name, slot_name, &st)
                 .await;
         }
-        crate::reserve_gate::acquire_for(
+        crate::reserve_gate::acquire_for_need(
             &self.state_dir,
             model_name,
-            need,
+            slot_name,
+            &split_need,
             self.cfg.gateway.queue_timeout_s,
-            gate_device,
         )
         .await?;
 
@@ -543,14 +558,16 @@ impl NativeRuntime {
                 return Err(LoadError::Other(msg));
             }
         }
+        if use_isolated || (self.cfg.runtime == "llamacpp" && eff_rt != "llamacpp") {
+            let (idx, slot) = found
+                .clone()
+                .unwrap_or_else(|| (0, crate::config::SlotConfig::default()));
+            return self
+                .load_isolated_slot(model_name, slot_name, idx, &slot, arm_mode)
+                .await
+                .map_err(LoadError::Other);
+        }
         if self.cfg.runtime == "llamacpp" {
-            if cpu {
-                let idx = found.as_ref().map_or(0, |(i, _)| *i);
-                return self
-                    .load_cpu_slot(model_name, slot_name, idx)
-                    .await
-                    .map_err(LoadError::Other);
-            }
             self.up_llamacpp().await.map_err(LoadError::Other)?;
             let st = self.llamacpp_statuses().await;
             if st.get(model_name).map(String::as_str) == Some("loaded") {
@@ -583,6 +600,12 @@ impl NativeRuntime {
         let Some((idx, slot)) = found else {
             return Err(LoadError::Other(format!("unknown slot '{slot_name}'")));
         };
+        if !matches!(eff_rt.as_str(), "vllm" | "sglang" | "mlx") {
+            return self
+                .load_isolated_slot(model_name, slot_name, idx, &slot, arm_mode)
+                .await
+                .map_err(LoadError::Other);
+        }
         let key = format!("server-{slot_name}");
         if self.proc_running(&key)
             && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(model_name)
@@ -630,6 +653,7 @@ impl NativeRuntime {
         model_name: Option<&str>,
         slot_name: &str,
     ) -> Result<(), String> {
+        crate::reserve_gate::release_drive_slot(slot_name);
         if self.cfg.runtime != "llamacpp" {
             let key = format!("server-{slot_name}");
             let held = self
@@ -645,22 +669,19 @@ impl NativeRuntime {
         let Some(name) = model_name else {
             return Ok(());
         };
-        // Issue #27: dedicated CPU slot servers are stopped directly; they
-        // need no HTTP unload round-trip and are never touched through the
-        // shared GPU router.
-        if let Some(s) = slots_or_default(&self.cfg)
+        let key = format!("server-{slot_name}");
+        let is_isolated = slots_or_default(&self.cfg)
             .into_iter()
             .find(|s| s.name == slot_name)
-        {
-            if crate::device::explicit_cpu(&s) {
-                let key = format!("server-{slot_name}");
-                if self.proc_running(&key)
-                    && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(name)
-                {
-                    self.stop_proc(&key);
-                }
-                return Ok(());
+            .is_some_and(|s| crate::device::isolated_slot(&s))
+            || self.proc_running(&key);
+        if is_isolated {
+            if self.proc_running(&key)
+                && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(name)
+            {
+                self.stop_proc(&key);
             }
+            return Ok(());
         }
         let st = self.llamacpp_statuses().await;
         if !matches!(

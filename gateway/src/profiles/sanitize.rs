@@ -51,10 +51,12 @@ pub const ALLOWED_BRACKETS: &[&str] = &[
     "gpu-16g",
     "gpu-12g",
     "gpu-8g",
+    "gpu-ram-hybrid",
     "unified-64g+",
     "unified-32g",
     "unified-16g",
     "cpu-only",
+    "nvme-offload",
 ];
 
 pub const ALLOWED_QUIRKS: &[(&str, &str)] = &[
@@ -97,6 +99,22 @@ pub const ALLOWED_QUIRKS: &[(&str, &str)] = &[
     (
         "high_cost_flagship",
         "Flagship pricing tier; best reserved for escalations or hard tasks.",
+    ),
+    (
+        "moe_cpu_expert_friendly",
+        "Sparse MoE architecture well-suited for GPU+CPU RAM expert offload.",
+    ),
+    (
+        "cpu_simd_friendly",
+        "Efficient on CPU SIMD backends (AVX-512, AMX, VNNI, or ARM NEON).",
+    ),
+    (
+        "ternary_1bit_cpu",
+        "1.58-bit ternary weights optimized for pure CPU RAM execution.",
+    ),
+    (
+        "nvme_layer_streamable",
+        "Supports NVMe SSD weight streaming for background or deep tasks.",
     ),
 ];
 

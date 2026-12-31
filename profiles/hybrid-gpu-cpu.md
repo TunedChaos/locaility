@@ -73,7 +73,14 @@ The slots below are what `locaility install --layout 1-hybrid` writes (sizes dep
 }
 ```
 
-Set a model's `device` to `"cpu"` or `"gpu"` to force it onto one device class, or pin it with `"pin": "device:cpu"` or `"pin": "device:gpu"`. The default `"any"` fits either slot.
+Set a model's `device` (or `execution_mode`) to `"gpu"`, `"hybrid"`, `"cpu"`, or `"nvme"` to target any of LocAIlity's 4 simultaneous execution tiers, or pin it with `"pin": "device:cpu"`, `"device:hybrid"`, `"device:nvme"`, or `"device:gpu"`. The default `"any"` fits compatible slots automatically:
+
+- **Tier 1 (`gpu`):** Full VRAM-resident (`llamacpp`, `vllm`, `sglang`, `mlx`).
+- **Tier 2 (`hybrid`):** Split VRAM + system RAM (`n-gpu-layers`, sparse MoE CPU expert offload via `n-cpu-moe` + `override-tensor = .ffn_.*_exps.=CPU`, `ik_llamacpp`, or `ktransformers`), accounting `vram_need_gib` and `ram_need_gib` independently.
+- **Tier 3 (`cpu`):** Pure RAM-resident CPU-bound (`llamacpp` isolated CPU slot, `ik_llamacpp`, or `bitnet` 1.58-bit ternary).
+- **Tier 4 (`nvme`):** Fast-SSD streamed (`llama.cpp` `mmap` or `airllm` shard streaming) backed by `storage_pools`, per-drive I/O serialization (`1` active stream per disk), rotational-HDD refusal, Linux cgroups v2 `MemoryHigh`/`MemorySwapMax=0`, and swap-spike eviction.
+
+Run `llm-find fit [MODEL_OR_REPO]` to compare all 4 tiers across your local and worker nodes before downloading.
 
 ## Tuning
 

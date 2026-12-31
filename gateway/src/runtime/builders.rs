@@ -161,11 +161,12 @@ fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
 }
 
 /// Slots that stay on the shared llamacpp router: every slot except those
-/// explicitly pinned to the CPU (issue #27), which get dedicated processes.
+/// isolated onto dedicated per-slot processes (`cpu`, `hybrid`, `nvme`, or
+/// per-slot `runtime`/`server_bin` overrides).
 pub(crate) fn router_slot_count(cfg: &Config) -> usize {
     slots_or_default(cfg)
         .iter()
-        .filter(|s| !crate::device::explicit_cpu(s))
+        .filter(|s| !crate::device::isolated_slot(s))
         .count()
         .max(1)
 }
@@ -262,6 +263,7 @@ pub fn llamacpp_argv(cfg: &Config, ini_path: &Path) -> Vec<String> {
 /// argv for the dedicated CPU llama-server of a `device: "cpu"` slot
 /// (issue #27): one model, no GPU layers, explicit port. `--threads` is
 /// appended by the caller from the resource reserves.
+#[cfg(test)]
 pub fn llamacpp_cpu_argv(cfg: &Config, ini_path: &Path, port: u16) -> Vec<String> {
     let bin = cfg.server_bin.as_deref().unwrap_or("llama-server");
     let mut argv = vec![
