@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 
 use super::tools::{tool_err, tool_ok};
 use crate::cli_kit;
+use crate::harness::mcp_clients::{run_mcp_client_action, McpClientPlatform};
 use crate::hooks::install::{run_platform_action, HookPlatform};
+use crate::runtime;
 
 pub fn definitions() -> Value {
     json!([
@@ -31,6 +33,10 @@ pub fn definitions() -> Value {
                             "hooks_check",
                             "hooks_install",
                             "hooks_remove",
+                            "hooks_audit",
+                            "mcp_check",
+                            "mcp_install",
+                            "mcp_remove",
                             "harness_list",
                             "harness_select",
                             "harness_sync_models"
@@ -39,7 +45,7 @@ pub fn definitions() -> Value {
                     },
                     "platform": {
                         "type": "string",
-                        "description": "Optional platform id (rules actions) or hook platform: claude, antigravity, cursor, generic."
+                        "description": "Optional platform id (rules/mcp actions) or hook platform: claude, antigravity, cursor, gemini, generic."
                     },
                     "project": {
                         "type": "string",
@@ -48,6 +54,10 @@ pub fn definitions() -> Value {
                     "harness": {
                         "type": "string",
                         "description": "Harness id (required for harness_select and harness_sync_models)."
+                    },
+                    "acp": {
+                        "type": "boolean",
+                        "description": "Optional ACP-safe MCP entry flag for mcp_install or mcp_check (default false)."
                     },
                     "apply": {
                         "type": "boolean",
@@ -89,15 +99,20 @@ fn call_rules(args: &Value, state_dir: &Path) -> Value {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let acp = args.get("acp").and_then(Value::as_bool).unwrap_or(false);
     match action {
         "rules_list" => rules_list(state_dir),
         "rules_check" => rules_check(state_dir),
         "rules_audit" => rules_audit(state_dir),
         "rules_install" => rules_mutate(state_dir, platform, project.as_deref(), apply, false),
         "rules_remove" => rules_mutate(state_dir, platform, project.as_deref(), apply, true),
-        "hooks_check" => hooks_action(platform, "check", apply),
-        "hooks_install" => hooks_action(platform, "install", apply),
-        "hooks_remove" => hooks_action(platform, "remove", apply),
+        "hooks_check" => hooks_action(platform, project.as_deref(), "check", apply),
+        "hooks_install" => hooks_action(platform, project.as_deref(), "install", apply),
+        "hooks_remove" => hooks_action(platform, project.as_deref(), "remove", apply),
+        "hooks_audit" => hooks_mcp_audit(project.as_deref()),
+        "mcp_check" => mcp_action(platform, project.as_deref(), "check", acp, apply),
+        "mcp_install" => mcp_action(platform, project.as_deref(), "install", acp, apply),
+        "mcp_remove" => mcp_action(platform, project.as_deref(), "remove", acp, apply),
         "harness_list" => harness_list(state_dir),
         "harness_select" => harness_action(state_dir, args, apply, true),
         "harness_sync_models" => harness_action(state_dir, args, apply, false),
@@ -212,14 +227,14 @@ fn rules_mutate(
     )
 }
 
-fn hooks_action(platform: Option<&str>, act: &str, apply: bool) -> Value {
+fn hooks_action(platform: Option<&str>, project: Option<&Path>, act: &str, apply: bool) -> Value {
     let selected: Vec<HookPlatform> = match platform {
         Some(raw) => match HookPlatform::parse(raw) {
             Some(p) => vec![p],
             None => {
                 return tool_err(format!(
-                    "unknown hook platform '{raw}' (expected claude|antigravity|cursor|generic)"
-                ))
+                "unknown hook platform '{raw}' (expected claude|antigravity|cursor|gemini|generic)"
+            ))
             }
         },
         None => HookPlatform::all()
@@ -232,7 +247,7 @@ fn hooks_action(platform: Option<&str>, act: &str, apply: bool) -> Value {
     let mut results = Vec::new();
     let mut ok = true;
     for p in selected {
-        let target = p.default_target();
+        let target = p.target_for(project);
         match run_platform_action(p, &target, act, dry_run) {
             Ok(res) => results.push(res),
             Err(e) => {
@@ -243,6 +258,63 @@ fn hooks_action(platform: Option<&str>, act: &str, apply: bool) -> Value {
                     "status": "error",
                     "error": e,
                 }));
+            }
+        }
+    }
+    tool_ok(
+        serde_json::to_string(&json!({
+            "ok": ok,
+            "action": act,
+            "dry_run": dry_run,
+            "results": results,
+        }))
+        .unwrap_or_default(),
+    )
+}
+
+fn hooks_mcp_audit(project: Option<&Path>) -> Value {
+    let home = runtime::expand_home("~");
+    let cursor_cli = runtime::which("cursor-agent").is_some() || runtime::which("cursor").is_some();
+    let rep = crate::hooks::audit::audit_hooks_and_mcp(&home, project, cursor_cli);
+    match serde_json::to_value(&rep) {
+        Ok(v) => tool_ok(v.to_string()),
+        Err(e) => tool_err(format!("hooks audit serialization failed: {e}")),
+    }
+}
+
+fn mcp_action(
+    platform: Option<&str>,
+    project: Option<&Path>,
+    act: &str,
+    acp: bool,
+    apply: bool,
+) -> Value {
+    let home = runtime::expand_home("~");
+    let selected: Vec<McpClientPlatform> = match platform {
+        Some(raw) => match McpClientPlatform::parse(raw) {
+            Some(p) => vec![p],
+            None => return tool_err(format!("unknown MCP client platform '{raw}'")),
+        },
+        None => McpClientPlatform::all()
+            .iter()
+            .copied()
+            .filter(|p| project.is_some() || p.is_detected(&home))
+            .collect(),
+    };
+    let dry_run = act == "check" || !apply;
+    let mut results = Vec::new();
+    let mut ok = true;
+    for p in selected {
+        match run_mcp_client_action(p, &home, project, act, acp, dry_run) {
+            Ok(res) => {
+                if act == "check" && res["status"].as_str() != Some("ok") {
+                    ok = false;
+                }
+                results.push(res);
+            }
+            Err(e) => {
+                ok = false;
+                results.push(json!({"platform": p.id(), "status": "error", "error": e}));
             }
         }
     }

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::cli_kit::load_config_json;
 
+use super::mcp_clients;
 use super::wire;
 use super::{
     cmd_migrate, detect_all, find_entry, load_harnesses, save_selection, DetectedHarness,
@@ -22,6 +23,7 @@ Commands:
   list [--json]                              show the harness catalog and detection
   select <id> [--install] [--dry-run]        save a harness and wire it to the gateway
   sync-models [--harness ID] [--dry-run]     refresh the model list in the harness config
+  mcp <check|install|remove> [options]       wire/verify locaility MCP visibility across clients
   migrate [--to ID] [--from PLATFORM] [--only CAT] [--copy-skills]
           [--dry-run] [--yes] [--json]       migrate rules/skills/MCP/agents into a harness
   help | -h | --help                        show this help
@@ -86,6 +88,9 @@ pub fn cmd_harness(argv: &[String], state_dir: &Path) -> i32 {
     if matches!(sub, "-h" | "--help" | "help") {
         println!("{USAGE}");
         return 0;
+    }
+    if sub == "mcp" {
+        return mcp_clients::cmd_harness_mcp(&argv[1..]);
     }
     let entries = match load_harnesses(state_dir) {
         Ok(e) => e,

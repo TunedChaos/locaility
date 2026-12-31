@@ -17,6 +17,51 @@ use crate::runtime;
 use crate::selector::SlotSnapshot;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Fast synchronous `/health` probe used by pre-tool delegation gates so an
+/// offline or stopped local gateway fails open without locking out edits.
+pub(crate) fn probe_gateway_reachable(cfg: &Config) -> bool {
+    let base = gateway_url(cfg);
+    let Some(rest) = base.strip_prefix("http://") else {
+        return false;
+    };
+    let Some(host_port) = rest.split('/').next() else {
+        return false;
+    };
+    let normalized = if let Some(port) = host_port.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{port}")
+    } else if let Some(port) = host_port.strip_prefix("[::]:") {
+        format!("[::1]:{port}")
+    } else {
+        host_port.to_string()
+    };
+    let Ok(mut addrs) = normalized.to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, HEALTH_TIMEOUT) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(HEALTH_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(HEALTH_TIMEOUT));
+    let req = format!("GET /health HTTP/1.0\r\nHost: {normalized}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 128];
+    let Ok(n) = stream.read(&mut buf) else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .is_some_and(|code| (200..300).contains(&code))
+}
 
 pub(crate) fn probe_live_slots(cfg: &Config) -> (bool, Vec<SlotSnapshot>) {
     let base = gateway_url(cfg);

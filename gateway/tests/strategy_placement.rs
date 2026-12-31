@@ -265,8 +265,10 @@ async fn admin_plan_multi_node_staging_approval_and_override_warnings() {
 async fn authenticated_lan_staging_happy_path_tamper_and_unauth() {
     let model_tmp = TempDir::new("stage-src");
     let model_file = model_tmp.path.join("demo-tiny.gguf");
-    let payload = b"GGUF-FAKE-WEIGHTS-FOR-AUTHENTICATED-LAN-STAGING-TEST-0123456789";
-    fs::write(&model_file, payload).expect("write fake gguf");
+    // Minimal valid GGUF v3 header: magic "GGUF", version=3 (u32 LE), tensor_count=0 (u64), kv_count=0 (u64).
+    let payload: &[u8] =
+        b"GGUF\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    fs::write(&model_file, payload).expect("write valid minimal gguf v3");
 
     let node_token = "node-stage-bearer-secret-999";
     let node_sign = "node-stage-hmac-signing-key-999";
@@ -432,4 +434,60 @@ async fn authenticated_lan_staging_happy_path_tamper_and_unauth() {
         !bad_dir.join("tampered.gguf").exists() && !bad_dir.join("tampered.gguf.part").exists(),
         "tampered upload must delete .part and leave no committed file"
     );
+
+    // 5. Malformed GGUF header (starts with b"GGUF" + invalid version) must be hard-rejected with 422.
+    let malformed_gguf = b"GGUF-FAKE-BROKEN-HEADER";
+    let malformed_sha = "572888c91ea684ecde1865dc3466436b1a67328c6f2077239e64a32ff902ca8b";
+    let bad_hdr = http_req(
+        node_no_sign.port,
+        "POST",
+        "/models/stage?model=broken&filename=broken.gguf",
+        &[
+            ("Authorization", &format!("Bearer {node_token}")),
+            ("Content-Type", "application/octet-stream"),
+            ("X-Locaility-Sha256", malformed_sha),
+        ],
+        malformed_gguf,
+    )
+    .await;
+    assert_eq!(bad_hdr.status, 422, "got: {}", bad_hdr.text());
+    assert_eq!(bad_hdr.json()["error"]["code"], "malformed_gguf_header");
+    assert!(!bad_dir.join("broken.gguf").exists() && !bad_dir.join("broken.gguf.part").exists());
+
+    // 6. Disallowed pickle artifact extension (.pkl) is rejected with 400 before touching disk.
+    let pkl_resp = http_req(
+        node_no_sign.port,
+        "POST",
+        "/models/stage?model=evil&filename=evil.pkl",
+        &[
+            ("Authorization", &format!("Bearer {node_token}")),
+            ("Content-Type", "application/octet-stream"),
+            ("X-Locaility-Sha256", malformed_sha),
+        ],
+        malformed_gguf,
+    )
+    .await;
+    assert_eq!(pkl_resp.status, 400, "got: {}", pkl_resp.text());
+    assert_eq!(
+        pkl_resp.json()["error"]["code"],
+        "disallowed_artifact_format"
+    );
+
+    // 7. Non-GGUF synthetic test payload (magic != b"GGUF") is flagged gguf_header_unverified: true.
+    let synth_bytes = b"SYNTHETIC-FAKE-WEIGHTS-0123456789";
+    let synth_sha = "843b072aabdedc07c9931b4422cebee295ba65cbb918a2d02819056c5499872f";
+    let synth_resp = http_req(
+        node_no_sign.port,
+        "POST",
+        "/models/stage?model=synth&filename=synth.gguf",
+        &[
+            ("Authorization", &format!("Bearer {node_token}")),
+            ("Content-Type", "application/octet-stream"),
+            ("X-Locaility-Sha256", synth_sha),
+        ],
+        synth_bytes,
+    )
+    .await;
+    assert_eq!(synth_resp.status, 200, "got: {}", synth_resp.text());
+    assert_eq!(synth_resp.json()["gguf_header_unverified"], true);
 }

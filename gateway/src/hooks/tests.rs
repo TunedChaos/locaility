@@ -72,10 +72,39 @@ fn pre_invocation_fails_open_when_gateway_stopped_and_picks_from_config() {
     assert_eq!(res["decision"], "allow");
     assert_eq!(res["gateway_online"], false);
     assert_eq!(res["pick"]["model"], "small-fast");
-    assert!(res["additionalContext"]
-        .as_str()
-        .unwrap_or("")
-        .contains("pick=small-fast"));
+    let ctx = res["additionalContext"].as_str().unwrap_or("");
+    assert!(ctx.contains("pick=small-fast"));
+    // Single-slot config emits zero Fleet parallel capacity noise.
+    assert!(!ctx.contains("Fleet parallel capacity"));
+    assert!(res.get("fleet").is_none());
+
+    // Multi-node config appends compact per-node fleet parallel capacity summary.
+    std::fs::write(
+        dir.join("config.json"),
+        json!({
+            "slots": [
+                {"name": "slot1", "node": "local", "role": "general", "memory_gib": 24.0},
+                {"name": "slot2", "node": "worker-a", "role": "small", "memory_gib": 8.0}
+            ],
+            "models": {
+                "small-fast": {"source": "org/small:Q4_K_M", "memory_gib": 6.0, "tier": "small", "roles": ["triage"]},
+                "coder-32b": {"source": "org/coder:Q4_K_M", "memory_gib": 20.0, "tier": "large", "roles": ["code"]}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let multi = evaluate_hook(
+        HookEvent::PreInvocation,
+        &json!({"prompt": "implement parser and triage logs"}),
+        &dir,
+        &HookOpts::default(),
+    );
+    let mctx = multi["additionalContext"].as_str().unwrap_or("");
+    assert!(mctx.contains("Fleet parallel capacity: 2/2 slots idle across 2 node(s)"));
+    assert!(mctx.contains("local/slot1:large"));
+    assert!(mctx.contains("worker-a/slot2:small"));
+    assert_eq!(multi["fleet"]["distinct_nodes"], 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -85,6 +114,10 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
     let _lock = lock_env();
     let _no_dl = EnvGuard::remove("LOCAILITY_DOWNLOAD_APPROVED");
     let dir = unique_temp_dir("locaility-hook-pre-tool");
+    let online_opts = HookOpts {
+        gateway_online_override: Some(true),
+        ..HookOpts::default()
+    };
 
     // 1. Direct model-server launch is blocked, while searching for its name is allowed.
     let srv_block = evaluate_hook(
@@ -174,12 +207,7 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
         "tool_name": "write_file",
         "tool_input": {"Path": "/repo/src/lib.rs", "Content": big_code}
     });
-    let edit_block = evaluate_hook(
-        HookEvent::PreToolUse,
-        &edit_payload,
-        &dir,
-        &HookOpts::default(),
-    );
+    let edit_block = evaluate_hook(HookEvent::PreToolUse, &edit_payload, &dir, &online_opts);
     assert_eq!(edit_block["decision"], "block");
     assert_eq!(edit_block["rule"], "large_direct_edit");
 
@@ -211,12 +239,7 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
     assert_eq!(post["session_state"]["active_model"], "qwen4");
 
     // Now the same large code edit is allowed!
-    let edit_after = evaluate_hook(
-        HookEvent::PreToolUse,
-        &edit_payload,
-        &dir,
-        &HookOpts::default(),
-    );
+    let edit_after = evaluate_hook(HookEvent::PreToolUse, &edit_payload, &dir, &online_opts);
     assert_eq!(edit_after["decision"], "allow");
 
     // llm-ask skip also unlocks large direct edits in a fresh session.
@@ -238,7 +261,7 @@ fn pre_tool_use_enforces_guardrails_and_post_tool_use_tracks_local_pass() {
             "tool_input": {"Path": "/repo/src/lib.rs", "Content": big_code}
         }),
         &dir,
-        &HookOpts::default(),
+        &online_opts,
     );
     assert_eq!(edit_s2["decision"], "allow");
 

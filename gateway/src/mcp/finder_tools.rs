@@ -51,7 +51,9 @@ pub(super) fn definitions() -> Value {
                     "pip": {"type": "string", "description": "Tool recipe: pip packages (default from the capability recipe)."},
                     "python": {"type": "string", "description": "Tool recipe: Python version (default python3; the recipe value when uv is available)."},
                     "run": {"type": "string", "description": "Tool recipe: run command recorded in the config entry."},
-                    "include": {"type": "array", "items": {"type": "string"}, "description": "Tool recipe: exact repo files to download (default: weight files)."}
+                    "include": {"type": "array", "items": {"type": "string"}, "description": "Tool recipe: exact repo files to download (default: weight files)."},
+                    "revision": {"type": "string", "description": "Optional pinned git commit SHA or tag on Hugging Face (recommended when router.discovery.require_pinned_revision is enabled)."},
+                    "allow_unverified_org": {"type": "boolean", "description": "Explicitly allow downloading from a Hugging Face namespace outside router.discovery.trusted_hf_orgs after user approval (default false)."}
                 },
                 "required": ["repo", "capability"],
                 "additionalProperties": false
@@ -220,6 +222,14 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .unwrap_or("python3")
             .to_string(),
         run: args.get("run").and_then(Value::as_str).map(str::to_string),
+        revision: args
+            .get("revision")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        allow_unverified_org: args
+            .get("allow_unverified_org")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
     let node = args
         .get("node")
@@ -286,6 +296,7 @@ async fn call_challengers(args: &Value, state_dir: &Path) -> Value {
             .map(str::to_string),
         limit: args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize,
         max_gb: args.get("max_gb").and_then(Value::as_f64),
+        seed_priors: true,
     };
     match discover_challengers(&opts, state_dir).await {
         Ok(report) => tool_ok(serde_json::to_string(&report).unwrap_or_default()),

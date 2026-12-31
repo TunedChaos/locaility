@@ -205,6 +205,7 @@ fn soft_stickiness_hits_spills_and_invalidates() {
     let hint = RoutingHint {
         prefix_hash: Some(0xdead_beef),
         prefix_tokens_est: 450, // 1500 ms saving budget
+        ..RoutingHint::default()
     };
 
     // Turn 1: miss, binds to s1.
@@ -248,6 +249,7 @@ fn task_hold_takes_precedence_over_prefix_affinity() {
     let hint = RoutingHint {
         prefix_hash: Some(12345),
         prefix_tokens_est: 500,
+        ..RoutingHint::default()
     };
     let free_init = vec![cand(0, "s1", 0, 2, 1.0, 0), cand(1, "s2", 0, 2, 1.0, 0)];
     let (idx, _) = lb
@@ -273,6 +275,7 @@ fn single_slot_hits_fast_path() {
     let hint = RoutingHint {
         prefix_hash: Some(99),
         prefix_tokens_est: 200,
+        ..RoutingHint::default()
     };
     let (idx, route) = lb
         .select_ready_slot("m", &free, &ready, 0, Some(&hint))

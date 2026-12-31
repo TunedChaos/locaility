@@ -256,6 +256,13 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
                 p.id
             );
         }
+        if p.format == "agy-md" {
+            assert!(
+                installed_text.starts_with("---\ntrigger: always_on\ndescription:"),
+                "[{}] expected Antigravity snake_case trigger: always_on front matter",
+                p.id
+            );
+        }
         if p.id == "aider" {
             assert!(
                 stdout.contains("~/.aider.conf.yml"),
@@ -349,6 +356,11 @@ fn every_supported_platform_install_backup_dry_run_idempotent_and_uninstall() {
         let user_header = if p.format == "mdc" {
             format!(
                 "---\ndescription: Custom {} rules\nalwaysApply: true\n---\n\n# Personal Header ({})\nKeep my custom rules.\n",
+                p.id, p.id
+            )
+        } else if p.format == "agy-md" {
+            format!(
+                "---\ntrigger: always_on\ndescription: Custom {} rules\n---\n\n# Personal Header ({})\nKeep my custom rules.\n",
                 p.id, p.id
             )
         } else {

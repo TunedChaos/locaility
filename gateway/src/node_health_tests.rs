@@ -441,3 +441,129 @@ async fn probe_once_extracts_optional_version_from_worker_health() {
     assert_eq!(ver2, None);
     srv2.abort();
 }
+
+#[test]
+fn parse_health_report_roundtrips_legacy_and_scorecard_payloads_and_sanitizes_bad_entries() {
+    let legacy = parse_health_report(&json!({"status": "ok", "slots": 1}));
+    assert_eq!(legacy, NodeHealthReport::default());
+
+    let modern_json = json!({
+        "status": "ok",
+        "version": "0.11.10",
+        "hardware_fingerprint": "fp_worker_rtx4090",
+        "scorecard_summaries": [
+            {
+                "task_tier": "large",
+                "model_id": "worker-fast",
+                "alpha": 14.0,
+                "beta": 2.0,
+                "mean_p_success": 0.875,
+                "ewma_latency_ms": 420.0,
+                "ewma_tok_s": 135.0,
+                "ewma_wh": 0.21,
+                "total_runs": 11,
+                "is_seeded": true
+            },
+            {
+                "task_tier": "medium",
+                "model_id": "bad\ncontrol",
+                "alpha": 5.0,
+                "beta": 2.0,
+                "mean_p_success": 0.71,
+                "ewma_latency_ms": 100.0,
+                "ewma_tok_s": 80.0,
+                "ewma_wh": 0.1,
+                "total_runs": 3,
+                "is_seeded": true
+            },
+            {
+                "task_tier": "small",
+                "model_id": "bad-alpha",
+                "alpha": 0.0,
+                "beta": 2.0,
+                "mean_p_success": 0.0,
+                "ewma_latency_ms": 100.0,
+                "ewma_tok_s": 80.0,
+                "ewma_wh": -1.0,
+                "total_runs": 3,
+                "is_seeded": false
+            }
+        ]
+    });
+    let report = parse_health_report(&modern_json);
+    assert_eq!(report.version.as_deref(), Some("0.11.10"));
+    assert_eq!(
+        report.hardware_fingerprint.as_deref(),
+        Some("fp_worker_rtx4090")
+    );
+    assert_eq!(report.scorecard_summaries.len(), 1);
+    assert_eq!(report.scorecard_summaries[0].model_id, "worker-fast");
+
+    // Round-trip serde preserves additive fields and omits empty ones on default.
+    let minimal_val = serde_json::to_value(NodeHealthReport::default()).unwrap();
+    assert_eq!(minimal_val, json!({}));
+
+    let health = NodeHealth::new();
+    health.ensure_node("worker-a", "http://192.0.2.11:8080");
+    health.record_probe_report("worker-a", &report);
+    assert_eq!(
+        health
+            .remote_fingerprints()
+            .get("worker-a")
+            .map(String::as_str),
+        Some("fp_worker_rtx4090")
+    );
+    let (fp, summaries) = health.scorecards_for("worker-a");
+    assert_eq!(fp.as_deref(), Some("fp_worker_rtx4090"));
+    assert_eq!(summaries.len(), 1);
+
+    // Down nodes are excluded from remote_fingerprints() so bandit ignores dead workers.
+    health.mark_node_down_now("worker-a", "unreachable");
+    assert!(!health.remote_fingerprints().contains_key("worker-a"));
+
+    // Invalid fingerprint strings are rejected cleanly.
+    let bad_fp = parse_health_report(&json!({"hardware_fingerprint": "bad space!"}));
+    assert!(bad_fp.hardware_fingerprint.is_none());
+}
+
+#[tokio::test]
+async fn probe_once_report_reads_scorecard_summaries_from_worker_health() {
+    use axum::{routing::get, Json, Router};
+
+    let app = Router::new().route(
+        "/health",
+        get(|| async {
+            Json(json!({
+                "status": "ok",
+                "version": "0.11.10",
+                "node_id": "w1",
+                "hardware_fingerprint": "fp_w1_a100",
+                "scorecard_summaries": [{
+                    "task_tier": "large",
+                    "model_id": "qwen-coder",
+                    "alpha": 10.5,
+                    "beta": 2.5,
+                    "mean_p_success": 0.807,
+                    "ewma_latency_ms": 380.0,
+                    "ewma_tok_s": 145.0,
+                    "ewma_wh": 0.19,
+                    "total_runs": 8,
+                    "is_seeded": true
+                }]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut node = node_cfg(&format!("http://{addr}"));
+    node.node_id = Some("w1".to_string());
+    let report = probe_once_report("w1", &node, 3.0).await.unwrap();
+    assert_eq!(report.version.as_deref(), Some("0.11.10"));
+    assert_eq!(report.hardware_fingerprint.as_deref(), Some("fp_w1_a100"));
+    assert_eq!(report.scorecard_summaries.len(), 1);
+    assert_eq!(report.scorecard_summaries[0].model_id, "qwen-coder");
+    srv.abort();
+}

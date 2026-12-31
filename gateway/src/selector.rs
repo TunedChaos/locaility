@@ -105,6 +105,14 @@ pub struct PickRequest {
         Option<std::collections::BTreeMap<String, crate::strategy_history::ModelPerfStats>>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct BanditContext {
+    pub state_dir: Option<std::path::PathBuf>,
+    pub input_tokens: Option<usize>,
+    pub rng_seed: Option<u64>,
+    pub remote_fingerprints: Option<std::collections::BTreeMap<String, String>>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PickResult {
     pub model: String,
@@ -124,6 +132,18 @@ pub struct PickResult {
     pub busy: bool,
     /// True when an idle compatible slot (warm or empty) is ready immediately without waiting or evicting (issue #58).
     pub parallel_ready: bool,
+    /// Probabilistic router or failover tier that made this decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_source: Option<crate::scorecard::RoutingSource>,
+    /// Expected net USD cost of the chosen local candidate when Tier 2 bandit ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_cost_usd: Option<f64>,
+    /// Direct cloud execution reference USD cost for the task tier when Tier 2 bandit ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_cloud_cost_usd: Option<f64>,
+    /// True when confidence-gated cloud bypass recommends routing directly to cloud.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_bypass: Option<bool>,
 }
 
 /// Parse `"auto"` or `"auto:<task-or-tier>"`. Returns `None` for explicit model names.
@@ -289,7 +309,7 @@ pub fn task_target_tier(task: &str) -> (Tier, Vec<String>) {
     }
 }
 
-fn capability_score(spec: &ModelSpec, keywords: &[String]) -> u8 {
+pub(crate) fn capability_score(spec: &ModelSpec, keywords: &[String]) -> u8 {
     if keywords.is_empty() {
         return 1;
     }
@@ -313,9 +333,11 @@ fn capability_score(spec: &ModelSpec, keywords: &[String]) -> u8 {
     0
 }
 
+#[path = "selector_rank.rs"]
+pub(crate) mod rank;
 #[path = "selector_score.rs"]
-mod score;
-pub use score::select_model;
+pub(crate) mod score;
+pub use score::{select_model, select_model_with_bandit};
 
 #[cfg(test)]
 #[path = "selector_tests.rs"]

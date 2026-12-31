@@ -429,3 +429,115 @@ async fn hardware_drift_adds_env_hint_on_401_when_gateway_offline() {
     worker_task.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn hooks_and_mcp_audit_catches_retired_matchers_missing_eager_always_load_and_cursor_hooks() {
+    let _lock = crate::kit::test_env::lock_env();
+    let home = crate::kit::test_env::unique_temp_dir("locaility-doctor-hooks-home");
+    let proj = crate::kit::test_env::unique_temp_dir("locaility-doctor-hooks-proj");
+    let state = crate::kit::test_env::unique_temp_dir("locaility-doctor-hooks-state");
+    let _h = crate::kit::test_env::EnvGuard::set("HOME", &home);
+
+    // Seed broken Antigravity hooks (retired tool view_file, PreInvocation bloat, no mcp_.*),
+    // Antigravity MCP missing eager:true, Claude MCP missing alwaysLoad:true, and Cursor dir without hooks.json.
+    let agy_cfg = home.join(".gemini").join("config");
+    std::fs::create_dir_all(&agy_cfg).unwrap();
+    std::fs::write(
+        agy_cfg.join("hooks.json"),
+        json!({
+            "locaility-enforce": {
+                "PreInvocation": [{"command": "locaility hook pre-invocation"}],
+                "PreToolUse": [{"matcher": "view_file|write_to_file", "hooks": [{"command": "locaility hook pre-tool-use"}]}]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        agy_cfg.join("mcp_config.json"),
+        json!({"mcpServers": {"locaility": {"command": "locaility-gateway", "args": ["mcp"]}}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        json!({"mcpServers": {"locaility": {"command": "locaility-gateway", "args": ["mcp"]}}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(proj.join(".cursor")).unwrap();
+    std::fs::write(state.join("config.json"), "{}").unwrap();
+
+    let rep = crate::hooks::audit::audit_hooks_and_mcp(&home, Some(&proj), true);
+    assert!(!rep.ok);
+    let codes: Vec<&str> = rep.findings.iter().map(|f| f.code.as_str()).collect();
+    assert!(
+        codes.contains(&"agy_retired_tool_matcher"),
+        "codes: {codes:?}"
+    );
+    assert!(
+        codes.contains(&"agy_pre_invocation_bloat"),
+        "codes: {codes:?}"
+    );
+    assert!(
+        codes.contains(&"agy_missing_mcp_matcher"),
+        "codes: {codes:?}"
+    );
+    assert!(codes.contains(&"agy_mcp_missing_eager"), "codes: {codes:?}");
+    assert!(
+        codes.contains(&"claude_mcp_missing_always_load"),
+        "codes: {codes:?}"
+    );
+    assert!(
+        codes.contains(&"cursor_missing_project_hooks"),
+        "codes: {codes:?}"
+    );
+
+    let doc_warn = crate::hooks::audit::doctor_check(&state).expect("hooks_and_mcp check");
+    assert_eq!(doc_warn.id, "hooks_and_mcp");
+    assert_eq!(doc_warn.status, "warn");
+
+    // Repair all issues via the native installers and confirm clean audit + doctor ok.
+    let _ = crate::hooks::install::run_platform_action(
+        crate::hooks::install::HookPlatform::Antigravity,
+        &agy_cfg.join("hooks.json"),
+        "install",
+        false,
+    )
+    .unwrap();
+    let _ = crate::hooks::install::run_platform_action(
+        crate::hooks::install::HookPlatform::Cursor,
+        &proj.join(".cursor/hooks.json"),
+        "install",
+        false,
+    )
+    .unwrap();
+    let _ = crate::harness::mcp_clients::run_mcp_client_action(
+        crate::harness::mcp_clients::McpClientPlatform::Antigravity,
+        &home,
+        None,
+        "install",
+        false,
+        false,
+    )
+    .unwrap();
+    let _ = crate::harness::mcp_clients::run_mcp_client_action(
+        crate::harness::mcp_clients::McpClientPlatform::Claude,
+        &home,
+        None,
+        "install",
+        false,
+        false,
+    )
+    .unwrap();
+
+    let clean = crate::hooks::audit::audit_hooks_and_mcp(&home, Some(&proj), true);
+    assert!(clean.ok, "remaining findings: {:?}", clean.findings);
+    let doc_ok = crate::hooks::audit::doctor_check(&state).expect("hooks_and_mcp check");
+    assert_eq!(doc_ok.status, "ok", "{}", doc_ok.detail);
+
+    std::fs::remove_dir_all(&home).ok();
+    std::fs::remove_dir_all(&proj).ok();
+    std::fs::remove_dir_all(&state).ok();
+}

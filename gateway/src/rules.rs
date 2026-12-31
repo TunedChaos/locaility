@@ -13,6 +13,8 @@ pub const BEGIN: &str = "<!-- BEGIN locaility rules (managed block: edit rules/l
 pub const END: &str = "<!-- END locaility rules -->";
 pub const MDC_FRONT_MATTER: &str =
     "---\ndescription: Local-first AI rules\nalwaysApply: true\n---\n\n";
+pub const AGY_FRONT_MATTER: &str =
+    "---\ntrigger: always_on\ndescription: Local-first AI delegation and heavy-job execution rules (LocAIlity)\n---\n\n";
 
 pub const DEFAULT_LEVEL: &str = "iterate";
 pub const DEFAULT_MAX_ROUNDS: usize = 5;
@@ -152,10 +154,10 @@ fn stop_after_end(text: &str, end: usize) -> usize {
 pub fn apply_block(existing: Option<&str>, rules_text: &str, fmt: &str) -> Result<String, String> {
     let block = render_block(rules_text);
     let Some(cur) = existing.filter(|s| !s.trim().is_empty()) else {
-        return Ok(if fmt == "mdc" {
-            format!("{MDC_FRONT_MATTER}{block}")
-        } else {
-            block
+        return Ok(match fmt {
+            "mdc" => format!("{MDC_FRONT_MATTER}{block}"),
+            "agy-md" => format!("{AGY_FRONT_MATTER}{block}"),
+            _ => block,
         });
     };
     match find_block(cur)? {
@@ -170,7 +172,7 @@ pub fn apply_block(existing: Option<&str>, rules_text: &str, fmt: &str) -> Resul
 
 fn only_front_matter(text: &str) -> bool {
     let s = text.trim();
-    if s.is_empty() || s == MDC_FRONT_MATTER.trim() {
+    if s.is_empty() || s == MDC_FRONT_MATTER.trim() || s == AGY_FRONT_MATTER.trim() {
         return true;
     }
     if let Some(rest) = s.strip_prefix("---") {
@@ -374,9 +376,17 @@ mod tests {
     }
 
     #[test]
-    fn mdc_front_matter_is_preserved_and_cleaned() {
+    fn mdc_and_agy_front_matter_are_preserved_and_cleaned() {
         let content = apply_block(None, "Rules", "mdc").unwrap();
         assert!(content.starts_with(MDC_FRONT_MATTER));
         assert_eq!(remove_block(Some(&content)).unwrap(), "");
+
+        let agy = apply_block(None, "Rules", "agy-md").unwrap();
+        assert!(agy.starts_with(AGY_FRONT_MATTER));
+        assert!(agy.contains("trigger: always_on"));
+        assert_eq!(remove_block(Some(&agy)).unwrap(), "");
+
+        let plain = apply_block(None, "Rules", "md").unwrap();
+        assert!(!plain.starts_with("---"));
     }
 }

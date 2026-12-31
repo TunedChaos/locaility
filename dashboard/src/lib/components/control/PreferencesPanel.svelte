@@ -4,7 +4,13 @@
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import type { SetupOptionItem } from '$lib/types/control';
-	import { effectivePrefString } from '$lib/utils/control_helpers';
+	import {
+		effectivePrefString,
+		prefChoiceLabel,
+		prefChoiceSummary,
+		prefStatusExplanation,
+		uniquePrefChoices
+	} from '$lib/utils/control_helpers';
 
 	const preferences = $derived(controlStore.serverState?.preferences ?? []);
 	const setupOptions = $derived(controlStore.serverState?.setup_options ?? []);
@@ -21,10 +27,15 @@
 	}
 
 	const prefRows = $derived(
-		preferences.map((pref) => ({
-			pref,
-			val: effectivePrefString(pref, controlStore.draftPrefs)
-		}))
+		preferences.map((pref) => {
+			const val = effectivePrefString(pref, controlStore.draftPrefs);
+			return {
+				pref,
+				val,
+				choices: uniquePrefChoices(pref),
+				selectedSummary: prefChoiceSummary(pref, val)
+			};
+		})
 	);
 
 	const optionRows = $derived(
@@ -55,6 +66,7 @@
 			{/if}
 			<button
 				type="button"
+				title="Accept the current suggested defaults for all settings you have not chosen yet. You can change any of them later."
 				disabled={controlStore.submitting || unansweredCount === 0}
 				class="btn btn-outline btn-xs"
 				onclick={() => void controlStore.keepDefaultsImmediate()}
@@ -68,6 +80,20 @@
 				{controlStore.loading ? 'Loading preferences...' : 'No preferences reported by gateway.'}
 			</p>
 		{:else}
+			<div class="mb-3 rounded-lg border border-base-300 bg-base-200/55 p-3 text-xs leading-relaxed text-base-content/80">
+				<p class="font-semibold text-base-content">Plain-English guide: AI agents vs project folders</p>
+				<p class="mt-1">
+					<span class="font-medium text-base-content">Individual AI agents and bots</span> controls AI systems
+					that spin up separate named assistants, bots, scheduled automations, or orchestrated agents with
+					their own memory or persona (such as Grok Bot, OpenClaw, Letta, Hermes Agent, or Google Antigravity
+					Orchestrator).
+					<span class="font-medium text-base-content">Project and folder workspaces</span> controls coding
+					tools working inside code folders on this computer (such as Claude Code, Codex, Cursor, opencode,
+					Grok Build, or Antigravity inside a repository). Tools that do both follow the folder setting inside
+					a project and the individual-agent setting for standalone or scheduled runs.
+				</p>
+			</div>
+
 			<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
 				{#each prefRows as row (row.pref.id)}
 					<div class="flex flex-col justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-3 text-xs">
@@ -75,7 +101,10 @@
 							<div class="flex flex-wrap items-center justify-between gap-1.5">
 								<span class="font-semibold text-base-content">{row.pref.label}</span>
 								<div class="flex flex-wrap items-center gap-1">
-									<span class="badge badge-xs border font-mono {prefStatusClass(row.pref.status)}">
+									<span
+										title={prefStatusExplanation(row.pref.status)}
+										class="badge badge-xs border font-mono {prefStatusClass(row.pref.status)}"
+									>
 										{row.pref.status}
 									</span>
 									<FieldTierBadge path={row.pref.path} />
@@ -84,58 +113,68 @@
 							<p class="text-[11px] leading-relaxed text-base-content/65">{row.pref.description}</p>
 						</div>
 
-						<div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-							<span class="font-mono text-[11px] text-base-content/55">
-								{row.pref.id} (default: {row.pref.default})
-							</span>
+						<div class="flex flex-col gap-1.5 pt-1">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="font-mono text-[11px] text-base-content/55">
+									{row.pref.id} (default: {prefChoiceLabel(row.pref, row.pref.default)})
+								</span>
 
-							{#if row.pref.kind === 'enum' && row.pref.choices && row.pref.choices.length > 0}
-								{#if row.pref.choices.length <= 3}
-									<div class="inline-flex overflow-hidden rounded-md border border-base-300 bg-base-200">
-										{#each row.pref.choices as choice (choice)}
-											<button
-												type="button"
-												aria-pressed={row.val === choice}
-												class="px-2.5 py-1 font-mono text-xs {row.val === choice
-													? 'bg-primary font-medium text-primary-content'
-													: 'text-base-content/75 hover:bg-base-300/60'}"
-												onclick={() => controlStore.setPref(row.pref.id, choice)}
-											>
-												{choice}
-											</button>
-										{/each}
-									</div>
-								{:else}
-									<select
+								{#if row.pref.kind === 'enum' && row.choices.length > 0}
+									{#if row.choices.length <= 3}
+										<div class="inline-flex overflow-hidden rounded-md border border-base-300 bg-base-200">
+											{#each row.choices as choice (choice)}
+												<button
+													type="button"
+													title={prefChoiceSummary(row.pref, choice) || choice}
+													aria-pressed={row.val === choice}
+													class="px-2.5 py-1 text-xs {row.val === choice
+														? 'bg-primary font-medium text-primary-content'
+														: 'text-base-content/75 hover:bg-base-300/60'}"
+													onclick={() => controlStore.setPref(row.pref.id, choice)}
+												>
+													{prefChoiceLabel(row.pref, choice)}
+												</button>
+											{/each}
+										</div>
+									{:else}
+										<select
+											aria-label={row.pref.label}
+											value={row.val}
+											onchange={(e) => controlStore.setPref(row.pref.id, e.currentTarget.value)}
+											class="select select-bordered select-xs text-xs"
+										>
+											{#each row.choices as choice (choice)}
+												<option value={choice}>{prefChoiceLabel(row.pref, choice)}</option>
+											{/each}
+										</select>
+									{/if}
+								{:else if row.pref.kind === 'number'}
+									<input
+										type="number"
+										min="0"
+										step="0.5"
 										aria-label={row.pref.label}
 										value={row.val}
-										onchange={(e) => controlStore.setPref(row.pref.id, e.currentTarget.value)}
-										class="select select-bordered select-xs font-mono text-xs"
-									>
-										{#each row.pref.choices as choice (choice)}
-											<option value={choice}>{choice}</option>
-										{/each}
-									</select>
+										oninput={(e) => controlStore.setPref(row.pref.id, e.currentTarget.value.trim())}
+										class="input input-bordered input-xs w-28 font-mono text-xs tabular-nums"
+									/>
+								{:else}
+									<input
+										type="text"
+										aria-label={row.pref.label}
+										placeholder={row.pref.default || '02:00-08:00'}
+										value={row.val}
+										oninput={(e) => controlStore.setPref(row.pref.id, e.currentTarget.value.trim())}
+										class="input input-bordered input-xs w-36 font-mono text-xs tabular-nums"
+									/>
 								{/if}
-							{:else if row.pref.kind === 'number'}
-								<input
-									type="number"
-									min="0"
-									step="0.5"
-									aria-label={row.pref.label}
-									value={row.val}
-									oninput={(e) => controlStore.setPref(row.pref.id, e.currentTarget.value.trim())}
-									class="input input-bordered input-xs w-28 font-mono text-xs tabular-nums"
-								/>
-							{:else}
-								<input
-									type="text"
-									aria-label={row.pref.label}
-									placeholder={row.pref.default || '02:00-08:00'}
-									value={row.val}
-									oninput={(e) => controlStore.setPref(row.pref.id, e.currentTarget.value.trim())}
-									class="input input-bordered input-xs w-36 font-mono text-xs tabular-nums"
-								/>
+							</div>
+
+							{#if row.selectedSummary}
+								<p class="rounded bg-base-200/70 px-2 py-1 text-[11px] leading-snug text-base-content/75">
+									<span class="font-medium text-base-content">What this means:</span>
+									{row.selectedSummary}.
+								</p>
 							{/if}
 						</div>
 					</div>

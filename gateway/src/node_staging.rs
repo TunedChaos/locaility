@@ -356,6 +356,13 @@ pub(crate) async fn stage_model(State(state): State<NodeState>, req: Request<Bod
             json!({"error": {"message": "invalid staging filename", "code": "invalid_filename"}}),
         );
     }
+    if let Err(reason) = crate::finder::trust::validate_weight_filename(&filename) {
+        return reply(
+            &state,
+            StatusCode::BAD_REQUEST,
+            json!({"error": {"message": reason, "code": "disallowed_artifact_format"}}),
+        );
+    }
     let memory_gib = params.get("memory_gib").and_then(|s| s.parse::<f64>().ok());
     let context = params.get("context").and_then(|s| s.parse::<usize>().ok());
 
@@ -464,6 +471,76 @@ pub(crate) async fn stage_model(State(state): State<NodeState>, req: Request<Bod
         );
     }
 
+    let mut gguf_header_unverified = false;
+    if filename.to_ascii_lowercase().ends_with(".gguf") {
+        let cfg_val = load_state_config(&state.state_dir);
+        let parsed_cfg = crate::config::Config::from_value(&cfg_val).unwrap_or_default();
+        let trust_cfg = &parsed_cfg.router.discovery;
+        match crate::finder::gguf_header::scan_gguf_file(
+            &part_path,
+            trust_cfg.inspect_gguf_templates,
+        ) {
+            Ok(crate::finder::gguf_header::GgufScanOutcome::Clean { .. }) => {}
+            Ok(crate::finder::gguf_header::GgufScanOutcome::NonGgufMagic) => {
+                if trust_cfg.strict_stage_gguf_header {
+                    let _ = std::fs::remove_file(&part_path);
+                    return reply(
+                        &state,
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        json!({
+                            "error": {
+                                "message": "staged .gguf file is missing GGUF magic header",
+                                "code": "malformed_gguf_header",
+                            }
+                        }),
+                    );
+                }
+                gguf_header_unverified = true;
+            }
+            Ok(crate::finder::gguf_header::GgufScanOutcome::MalformedGgufHeader(reason)) => {
+                let _ = std::fs::remove_file(&part_path);
+                return reply(
+                    &state,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({
+                        "error": {
+                            "message": format!("malformed GGUF header: {reason}"),
+                            "code": "malformed_gguf_header",
+                        }
+                    }),
+                );
+            }
+            Ok(crate::finder::gguf_header::GgufScanOutcome::SuspiciousChatTemplate {
+                findings,
+            }) => {
+                let _ = std::fs::remove_file(&part_path);
+                return reply(
+                    &state,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({
+                        "error": {
+                            "message": format!("suspicious GGUF chat_template rejected: {}", findings.join("; ")),
+                            "code": "suspicious_chat_template",
+                        }
+                    }),
+                );
+            }
+            Err(reason) => {
+                let _ = std::fs::remove_file(&part_path);
+                return reply(
+                    &state,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({
+                        "error": {
+                            "message": reason,
+                            "code": "malformed_gguf_header",
+                        }
+                    }),
+                );
+            }
+        }
+    }
+
     if let Err(e) = std::fs::rename(&part_path, &final_path) {
         let _ = std::fs::remove_file(&part_path);
         return reply(
@@ -501,16 +578,16 @@ pub(crate) async fn stage_model(State(state): State<NodeState>, req: Request<Bod
         }),
     );
 
-    reply(
-        &state,
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "model": model_name,
-            "filename": filename,
-            "path": final_path.display().to_string(),
-            "size_bytes": written,
-            "sha256": actual_sha,
-        }),
-    )
+    let mut resp_body = json!({
+        "ok": true,
+        "model": model_name,
+        "filename": filename,
+        "path": final_path.display().to_string(),
+        "size_bytes": written,
+        "sha256": actual_sha,
+    });
+    if gguf_header_unverified {
+        resp_body["gguf_header_unverified"] = json!(true);
+    }
+    reply(&state, StatusCode::OK, resp_body)
 }

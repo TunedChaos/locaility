@@ -52,6 +52,14 @@ pub struct PruneCandidate {
     pub sole_provider: bool,
     pub removable: bool,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empirical_pass_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_wh: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dominated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,25 +159,40 @@ pub fn query_model_usage(
     let Ok(conn) = Connection::open(&db_path) else {
         return BTreeMap::new();
     };
-    let has_table: bool = conn
+    let has_usage: bool = conn
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='requests'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='usage'",
             [],
             |r| r.get::<_, i64>(0),
         )
         .unwrap_or(0)
         > 0;
-    if !has_table {
+    let has_requests: bool = !has_usage
+        && conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='requests'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            > 0;
+    if !has_usage && !has_requests {
         return BTreeMap::new();
     }
     let cutoff_s = now_epoch_s.saturating_sub((window_days as i64).saturating_mul(86_400));
     let cutoff_iso = iso_utc_from_epoch(cutoff_s);
-    let Ok(mut stmt) = conn.prepare(
+    let sql = if has_usage {
+        "SELECT model, COUNT(*) AS uses, MAX(ts) AS last_ts \
+         FROM usage \
+         WHERE ts >= ?1 AND model IS NOT NULL AND kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' \
+         GROUP BY model"
+    } else {
         "SELECT model, COUNT(*) AS uses, MAX(ts) AS last_ts \
          FROM requests \
          WHERE ts >= ?1 AND model IS NOT NULL AND kind = 'local' \
-         GROUP BY model",
-    ) else {
+         GROUP BY model"
+    };
+    let Ok(mut stmt) = conn.prepare(sql) else {
         return BTreeMap::new();
     };
     let mut out = BTreeMap::new();
@@ -221,6 +244,19 @@ pub fn plan_prune(
     window_override: Option<u64>,
     min_req_override: Option<u64>,
 ) -> PruneReport {
+    plan_prune_with_scorecards(cfg, usage, &[], window_override, min_req_override)
+}
+
+/// Scorecard-aware prune planner: protects top empirical performers per active
+/// task tier and surfaces dominated or high-escalation challengers first while
+/// strictly preserving all keep/consent rules.
+pub fn plan_prune_with_scorecards(
+    cfg: &Value,
+    usage: &BTreeMap<String, (u64, Option<String>)>,
+    scorecards: &[crate::scorecard::ModelScorecard],
+    window_override: Option<u64>,
+    min_req_override: Option<u64>,
+) -> PruneReport {
     let cc = parse_models_cleanup_config(cfg);
     let window_days = window_override.unwrap_or(cc.window_days);
     let min_requests = min_req_override.unwrap_or(cc.min_requests);
@@ -235,7 +271,14 @@ pub fn plan_prune(
     let keep_set: BTreeSet<&str> = cc.keep_models.iter().map(String::as_str).collect();
     let models = normalized_models_map(cfg);
     let owners = capability_owners(&models);
-    let no_history = usage.is_empty();
+    let model_roles_list: Vec<(String, Vec<String>)> = models
+        .iter()
+        .map(|(n, m)| (n.clone(), model_tags(m)))
+        .collect();
+    let sc_evals =
+        crate::finder::prune_scorecard::evaluate_prune_scorecards(&model_roles_list, scorecards);
+    let has_any_sc = scorecards.iter().any(|c| c.is_seeded || c.total_runs > 0);
+    let no_history = usage.is_empty() && !has_any_sc;
 
     let mut kept = Vec::new();
     let mut candidates = Vec::new();
@@ -258,6 +301,7 @@ pub fn plan_prune(
             })
             .collect();
         let sole_provider = !sole_caps.is_empty();
+        let ev = sc_evals.get(name).cloned().unwrap_or_default();
 
         let keep_reason = if no_history {
             Some("no local request history recorded yet; preserving all models".to_string())
@@ -265,12 +309,16 @@ pub fn plan_prune(
             Some("configured default_model".to_string())
         } else if keep_set.contains(name.as_str()) {
             Some("protected in models_cleanup.keep_models".to_string())
+        } else if sole_provider {
+            Some(format!("sole provider for {}", sole_caps.join(", ")))
+        } else if let Some(ref leader_note) = ev.top_tier_kept {
+            Some(leader_note.clone())
+        } else if ev.dominated {
+            None
         } else if requests >= min_requests {
             Some(format!(
                 "active ({requests} request(s) in last {window_days}d)"
             ))
-        } else if sole_provider {
-            Some(format!("sole provider for {}", sole_caps.join(", ")))
         } else {
             None
         };
@@ -285,8 +333,15 @@ pub fn plan_prune(
                 sole_provider,
                 removable: false,
                 reason,
+                empirical_pass_rate: ev.empirical_pass_rate,
+                escalation_rate: ev.escalation_rate,
+                avg_wh: ev.avg_wh,
+                dominated: false,
             });
         } else {
+            let reason = ev.dominated_reason.unwrap_or_else(|| {
+                format!("low usage ({requests} < {min_requests} request(s) in last {window_days}d)")
+            });
             candidates.push(PruneCandidate {
                 name: name.clone(),
                 size_gib,
@@ -295,17 +350,25 @@ pub fn plan_prune(
                 roles,
                 sole_provider: false,
                 removable: true,
-                reason: format!(
-                    "low usage ({requests} < {min_requests} request(s) in last {window_days}d)"
-                ),
+                reason,
+                empirical_pass_rate: ev.empirical_pass_rate,
+                escalation_rate: ev.escalation_rate,
+                avg_wh: ev.avg_wh,
+                dominated: ev.dominated,
             });
         }
     }
 
-    // Order candidates by lowest usage first, then largest footprint, then name.
+    // Surface dominated / high-escalation challengers first, then lowest usage, then largest footprint.
     candidates.sort_by(|a, b| {
-        a.requests
-            .cmp(&b.requests)
+        b.dominated
+            .cmp(&a.dominated)
+            .then_with(|| {
+                b.escalation_rate
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.escalation_rate.unwrap_or(0.0))
+            })
+            .then_with(|| a.requests.cmp(&b.requests))
             .then_with(|| b.size_gib.total_cmp(&a.size_gib))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -419,7 +482,10 @@ pub fn cmd_prune(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
     let cc = parse_models_cleanup_config(&cfg);
     let window = window_override.unwrap_or(cc.window_days);
     let usage = query_model_usage(state_dir, window, now_epoch());
-    let report = plan_prune(&cfg, &usage, window_override, min_req_override);
+    let scorecards =
+        crate::finder::prune_scorecard::load_local_scorecards_for_prune(state_dir, &cfg);
+    let report =
+        plan_prune_with_scorecards(&cfg, &usage, &scorecards, window_override, min_req_override);
 
     if !apply {
         if as_json {

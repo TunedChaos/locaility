@@ -26,7 +26,7 @@ fn read_json(path: PathBuf) -> Value {
 #[test]
 fn defaults_are_safe() {
     let want = [
-        ("scope_grokbot", "ask-new"),
+        ("scope_agents", "ask-new"),
         ("scope_projects", "ask-new"),
         ("cloud_fallback", "ask"),
         ("model_downloads", "ask"),
@@ -43,10 +43,19 @@ fn defaults_are_safe() {
     for (id, def) in want {
         assert_eq!(find_key(id).expect(id).default, def, "{id}");
     }
+    // Legacy alias resolves to canonical scope_agents.
+    assert_eq!(find_key("scope_grokbot").unwrap().id, "scope_agents");
 }
 
 #[test]
 fn validation_rejects_bad_values() {
+    let sa = find_key("scope_agents").unwrap();
+    assert!(validate(sa, " invalid ").is_err());
+    assert_eq!(validate(sa, "all").unwrap(), json!("all"));
+    assert_eq!(validate(sa, "this-agent").unwrap(), json!("this-agent"));
+    assert_eq!(validate(sa, "THIS-BOT").unwrap(), json!("this-agent"));
+    assert_eq!(validate(sa, "ask-new").unwrap(), json!("ask-new"));
+
     let cf = find_key("cloud_fallback").unwrap();
     assert!(validate(cf, "sometimes").is_err());
     assert_eq!(validate(cf, "NEVER").unwrap(), json!("never"));
@@ -121,6 +130,46 @@ fn set_marks_answered_and_clears_defaulted() {
 }
 
 #[test]
+fn legacy_scope_grokbot_migrates_without_reprompting() {
+    let dir = temp_state("legacy-grokbot");
+    let mut all_answered: Vec<&str> = PREF_KEYS
+        .iter()
+        .map(|k| {
+            if k.id == "scope_agents" {
+                "scope_grokbot"
+            } else {
+                k.id
+            }
+        })
+        .collect();
+    all_answered.sort_unstable();
+    fs::write(
+        dir.join(STATE_FILE),
+        json!({"version": 1, "preferences": {"answered": all_answered, "defaulted": []}})
+            .to_string(),
+    )
+    .unwrap();
+
+    let mut cfg = json!({"preferences": {"scope_grokbot": "this-bot"}});
+    let sa = find_key("scope_agents").unwrap();
+    assert_eq!(effective_value(&cfg, sa), json!("this-agent"));
+    let a = load_answers(&dir);
+    assert_eq!(key_status(&a, "scope_agents"), "answered");
+    assert_eq!(key_status(&a, "scope_grokbot"), "answered");
+    assert!(pending_keys(&dir, None).is_empty());
+
+    let p = prompt_payload(&dir, &cfg, Some("agents"));
+    assert_eq!(p["action_required"], json!(false));
+
+    // Writing via legacy alias normalizes key and value and strips stale scope_grokbot.
+    let v = set_pref(&dir, &mut cfg, "scope_grokbot", "this-bot", false).unwrap();
+    assert_eq!(v, json!("this-agent"));
+    assert_eq!(cfg["preferences"]["scope_agents"], json!("this-agent"));
+    assert!(cfg["preferences"].get("scope_grokbot").is_none());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn keep_defaults_marks_answered_without_changing_values() {
     let dir = temp_state("keep");
     let mut cfg = json!({});
@@ -144,20 +193,40 @@ fn keep_defaults_respects_platform() {
 }
 
 #[test]
-fn platform_filters_scope_keys() {
+fn platform_filters_agents_hybrid_and_projects_scopes() {
     let dir = temp_state("plat");
-    let grok: Vec<&str> = pending_keys(&dir, Some("grokbot"))
-        .iter()
-        .map(|k| k.id)
-        .collect();
-    assert!(grok.contains(&"scope_grokbot"));
-    assert!(!grok.contains(&"scope_projects"));
-    let other: Vec<&str> = pending_keys(&dir, Some("codex"))
-        .iter()
-        .map(|k| k.id)
-        .collect();
-    assert!(!other.contains(&"scope_grokbot"));
-    assert!(other.contains(&"scope_projects"));
+    for agent_plat in ["agents", "grokbot", "openclaw", "letta", "hermes"] {
+        let keys: Vec<&str> = pending_keys(&dir, Some(agent_plat))
+            .iter()
+            .map(|k| k.id)
+            .collect();
+        assert!(keys.contains(&"scope_agents"), "{agent_plat}");
+        assert!(!keys.contains(&"scope_projects"), "{agent_plat}");
+    }
+    for hybrid_plat in [
+        "hybrid",
+        "antigravity",
+        "agy",
+        "orchestrator",
+        "factory",
+        "goose",
+        "unknown-future-agent",
+    ] {
+        let keys: Vec<&str> = pending_keys(&dir, Some(hybrid_plat))
+            .iter()
+            .map(|k| k.id)
+            .collect();
+        assert!(keys.contains(&"scope_agents"), "{hybrid_plat}");
+        assert!(keys.contains(&"scope_projects"), "{hybrid_plat}");
+    }
+    for proj_plat in ["codex", "claude", "gemini", "grok", "cursor", "opencode"] {
+        let keys: Vec<&str> = pending_keys(&dir, Some(proj_plat))
+            .iter()
+            .map(|k| k.id)
+            .collect();
+        assert!(!keys.contains(&"scope_agents"), "{proj_plat}");
+        assert!(keys.contains(&"scope_projects"), "{proj_plat}");
+    }
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -193,23 +262,32 @@ fn dry_run_writes_nothing() {
 }
 
 #[test]
-fn prompt_payload_lists_keep_defaults_first() {
+fn prompt_payload_lists_keep_defaults_first_and_preserves_legacy_mirror() {
     let dir = temp_state("payload");
     let cfg = json!({});
     let p = prompt_payload(&dir, &cfg, Some("grokbot"));
     assert_eq!(p["schema"], json!(PAYLOAD_SCHEMA));
     assert_eq!(p["action_required"], json!(true));
     assert_eq!(p["keys"][0]["options"][0]["choice"], json!("keep-defaults"));
+    assert_eq!(p["agent_question"]["id"], json!("scope_agents"));
     assert_eq!(
         p["grokbot_question"]["options"][0]["text"],
         json!("Have all Grok Bots utilize LocAIlity from now on")
     );
     assert!(p.get("project_question").is_none());
+
+    let oc = prompt_payload(&dir, &cfg, Some("openclaw"));
+    assert_eq!(oc["agent_question"]["id"], json!("scope_agents"));
+    assert!(oc.get("grokbot_question").is_none());
+    assert!(oc.get("project_question").is_none());
+
+    let agy = prompt_payload(&dir, &cfg, Some("antigravity"));
+    assert_eq!(agy["agent_question"]["id"], json!("scope_agents"));
+    assert_eq!(agy["project_question"]["id"], json!("scope_projects"));
+
     let o = prompt_payload(&dir, &cfg, Some("codex"));
-    assert_eq!(
-        o["project_question"]["question"],
-        json!("Where should this agent tool use LocAIlity?")
-    );
+    assert!(o.get("agent_question").is_none());
+    assert_eq!(o["project_question"]["question"], json!(PROJECT_QUESTION));
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -231,5 +309,82 @@ fn newly_added_key_is_prompted_after_others_were_answered() {
     fs::write(dir.join(STATE_FILE), st.to_string()).unwrap();
     let pending: Vec<&str> = pending_keys(&dir, None).iter().map(|k| k.id).collect();
     assert_eq!(pending, vec!["usage_log"]);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn every_preference_key_has_unique_choices_and_unique_short_labels() {
+    use std::collections::BTreeSet;
+
+    for key in PREF_KEYS.iter().chain(OPTIONAL_PREF_KEYS.iter()) {
+        let mut seen_choices = BTreeSet::new();
+        let mut seen_labels = BTreeSet::new();
+        for choice in key.choices {
+            assert!(
+                seen_choices.insert(*choice),
+                "preference '{}' declares duplicate choice '{choice}'",
+                key.id
+            );
+            let label = choice_short_label(key.id, choice)
+                .trim()
+                .to_ascii_lowercase();
+            assert!(
+                seen_labels.insert(label.clone()),
+                "preference '{}' renders duplicate short label '{}' for choice '{choice}'",
+                key.id,
+                choice_short_label(key.id, choice)
+            );
+        }
+    }
+}
+
+#[test]
+fn require_attestation_exposes_canonical_choices_and_normalizes_aliases() {
+    let dir = temp_state("attest-canon");
+    let key = find_key("require_attestation").expect("require_attestation key");
+    assert_eq!(key.choices, &["off", "on"]);
+
+    for truthy in ["on", "ON", "true", "TRUE", "1", "yes", "enabled", " true "] {
+        assert_eq!(validate(key, truthy).unwrap(), json!("on"), "raw={truthy}");
+    }
+    for falsy in [
+        "off", "OFF", "false", "FALSE", "0", "no", "disabled", " false ",
+    ] {
+        assert_eq!(validate(key, falsy).unwrap(), json!("off"), "raw={falsy}");
+    }
+    assert_eq!(validate(key, "").unwrap(), json!("off"));
+    assert!(validate(key, "maybe").is_err());
+
+    for (stored, want) in [
+        (json!("on"), json!("on")),
+        (json!("true"), json!("on")),
+        (json!("TRUE"), json!("on")),
+        (json!(true), json!("on")),
+        (json!(1), json!("on")),
+        (json!("off"), json!("off")),
+        (json!("false"), json!("off")),
+        (json!(false), json!("off")),
+        (json!(0), json!("off")),
+    ] {
+        let cfg = json!({"preferences": {"require_attestation": stored}});
+        assert_eq!(effective_value(&cfg, key), want);
+    }
+
+    let mut cfg = json!({});
+    let written = set_pref(&dir, &mut cfg, "require_attestation", "true", false).unwrap();
+    assert_eq!(written, json!("on"));
+    assert_eq!(cfg["preferences"]["require_attestation"], json!("on"));
+
+    let built = crate::control::config_diff::build_preferences(
+        &dir,
+        &json!({"preferences": {"require_attestation": true}}),
+    );
+    let item = built
+        .iter()
+        .find(|p| p["id"] == "require_attestation")
+        .expect("require_attestation in build_preferences");
+    assert_eq!(item["choices"], json!(["off", "on"]));
+    assert_eq!(item["value"], json!("on"));
+    assert_eq!(item["choice_options"].as_array().unwrap().len(), 2);
     fs::remove_dir_all(&dir).ok();
 }

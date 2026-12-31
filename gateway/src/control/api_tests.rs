@@ -25,11 +25,11 @@ use crate::usage::UsageDb;
 
 static API_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
-struct ApiFixture {
-    dir: PathBuf,
-    config_path: PathBuf,
-    state: AppState,
-    base_url: String,
+pub(super) struct ApiFixture {
+    pub(super) dir: PathBuf,
+    pub(super) config_path: PathBuf,
+    pub(super) state: AppState,
+    pub(super) base_url: String,
     server: JoinHandle<()>,
 }
 
@@ -40,7 +40,7 @@ impl Drop for ApiFixture {
     }
 }
 
-async fn start_fixture(
+pub(super) async fn start_fixture(
     tag: &str,
     extra_cfg: Option<Value>,
     peer_override: Option<SocketAddr>,
@@ -124,19 +124,19 @@ async fn start_fixture(
     }
 }
 
-async fn get_json(base_url: &str, path: &str) -> (u16, Value) {
+pub(super) async fn get_json(base_url: &str, path: &str) -> (u16, Value) {
     http_client::http_json("GET", &format!("{base_url}{path}"), &[], None, 10.0)
         .await
         .expect("GET request")
 }
 
-async fn post_json(base_url: &str, path: &str, body: &Value) -> (u16, Value) {
+pub(super) async fn post_json(base_url: &str, path: &str, body: &Value) -> (u16, Value) {
     http_client::http_json("POST", &format!("{base_url}{path}"), &[], Some(body), 10.0)
         .await
         .expect("POST request")
 }
 
-async fn hold_slot1(state: &AppState, task_id: &str, model: &str) {
+pub(super) async fn hold_slot1(state: &AppState, task_id: &str, model: &str) {
     state
         .scheduler
         .claim_idle_slots(task_id, Some(&["slot1".to_string()]), true)
@@ -154,7 +154,7 @@ async fn hold_slot1(state: &AppState, task_id: &str, model: &str) {
         .expect("bind task hold");
 }
 
-async fn release_slot1(state: &AppState, task_id: &str) {
+pub(super) async fn release_slot1(state: &AppState, task_id: &str) {
     state
         .task_holds
         .release(task_id)

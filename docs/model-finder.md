@@ -50,7 +50,7 @@ Fitting candidates are always listed before ones that do not fit. Popularity is 
 
 ## Guards
 
-Exit codes: 3 repo missing or gated, 4 another download running (one download at a time, under a lock in the state directory), 5 not enough disk (size plus `finder.disk_margin_gib`, default 30; when a `resources` section exists and this key is not set, the larger of 30 and the disk reserve, see resources.md), 6 estimate fits no slot, 7 large download outside quiet hours, 8 name taken, 9 verification failed. Downloads run through the `hf` CLI with `nice` and `ionice` where available, and every file is size-checked in the Hugging Face cache before anything is registered.
+Exit codes: 3 repo missing or gated, 4 another download running (one download at a time, under a lock in the state directory), 5 not enough disk (size plus `finder.disk_margin_gib`, default 30; when a `resources` section exists and this key is not set, the larger of 30 and the disk reserve, see resources.md), 6 estimate fits no slot, 7 large download outside quiet hours, 8 name taken or unverified namespace confirmation required (`--allow-unverified-org --yes`), 9 post-download SHA-256 or streaming GGUF `chat_template` header verification failed. Downloads only accept `.gguf` and `.safetensors` weights (pickle/PyTorch `.pkl`, `.pt`, `.bin`, `.ckpt` formats are blocked), pin commit revisions (`--revision <40-hex-sha>` or HF commit `sha`) and `lfs.oid` SHA-256 digests, and inspect GGUF v2/v3 `tokenizer.chat_template` headers in O(1) memory before anything is registered. Downloads run through the `hf` CLI with `nice` and `ionice` where available.
 
 ## Quiet hours and scheduling
 

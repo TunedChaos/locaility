@@ -147,7 +147,15 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
             history: (!history.is_empty()).then_some(history),
         };
         return match select_plan(&cfg, &snaps, &runtime::is_downloaded, &req) {
-            Ok(plan) => tool_ok(serde_json::to_string(&plan).unwrap_or_default()),
+            Ok(plan) => {
+                let val = serde_json::to_value(&plan).unwrap_or_default();
+                let bypass = val
+                    .get("cloud_bypass")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+                tool_ok(val.to_string())
+            }
             Err(e) => tool_err(e),
         };
     }
@@ -156,7 +164,14 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
     if gw {
         let url = format!("{}/admin/plan", gateway_url(&cfg));
         return match http_client::post_json(&url, &admin_headers(&cfg), args, 60.0).await {
-            Ok((200..=299, resp)) => tool_ok(resp.to_string()),
+            Ok((200..=299, resp)) => {
+                let bypass = resp
+                    .get("cloud_bypass")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+                tool_ok(resp.to_string())
+            }
             Ok((s, resp)) => tool_err(format!("HTTP {s}: {resp}")),
             Err(e) => tool_err(e),
         };
@@ -171,7 +186,10 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
     }
     let snaps = collect_slot_snapshots(&cfg, &rt, false).await;
     match compute_placement(&cfg, &snaps, &[], &req) {
-        Ok(plan) => tool_ok(serde_json::to_string(&plan).unwrap_or_default()),
+        Ok(plan) => {
+            crate::hooks::eval::record_pick_consultation(state_dir, false);
+            tool_ok(serde_json::to_string(&plan).unwrap_or_default())
+        }
         Err(e) => tool_err(e),
     }
 }

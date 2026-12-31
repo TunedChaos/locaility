@@ -34,6 +34,7 @@
       "profile_posture",
       "python",
       "resources",
+      "router",
       "rpc_workers",
       "runtime",
       "schema_version",
@@ -123,6 +124,24 @@
           "cpu_estimated",
           "wall_w",
           "wall_wh"
+        ],
+        "model_scorecards": [
+          "node_id",
+          "hardware_fingerprint",
+          "model_id",
+          "task_tier",
+          "alpha",
+          "beta",
+          "ewma_latency_ms",
+          "ewma_tok_s",
+          "ewma_wh",
+          "ewma_cloud_reviews",
+          "total_runs",
+          "escalations",
+          "is_seeded",
+          "prior_source",
+          "last_used_at",
+          "updated_at"
         ],
         "monitor_events": [
           "id",
@@ -380,6 +399,7 @@
       "wait"
     ],
     "llm_ask_commands": [
+      "batch",
       "chain",
       "cloud",
       "skip",

@@ -105,6 +105,7 @@ function buildFixtures() {
       holds: [
         { task: 'task-build-01', slot: 'slot1', node: 'local', model: 'alpha', rounds: 2, steps_done: 1, steps_declared: 3, age_s: 18 },
         { task: 'task-review-02', slot: 'w1', node: 'worker-gpu', model: 'beta', rounds: 1, steps_done: 1, steps_declared: null, age_s: 9 },
+        { task: 'batch-42:docs-check', slot: 'slot2', node: 'local', model: 'alpha', rounds: 1, steps_done: 0, steps_declared: 1, age_s: 4 },
       ],
       task_queue: [],
       reserve_waiting: [],
@@ -155,8 +156,8 @@ function buildFixtures() {
       enabled: true,
       max_lines: 500,
       slots: [
-        { slot: 'slot1', model: 'alpha', node: 'local', phase: 'generating', elapsed_ms: 900, tok_per_s: 140, prompt_preview: 'Local prompt', prompt: 'Local prompt', output: 'Local output', done: false },
-        { slot: 'w1', model: 'beta', node: 'worker-gpu', phase: 'generating', elapsed_ms: 1200, tok_per_s: 95, prompt_preview: 'Worker prompt', prompt: 'Worker prompt', output: 'Worker output', done: false },
+        { slot: 'slot1', model: 'alpha', node: 'local', task: 'batch-42:core-impl', phase: 'generating', elapsed_ms: 900, tok_per_s: 140, prompt_preview: 'Local prompt', prompt: 'Local prompt', output: 'Local output', done: false },
+        { slot: 'w1', model: 'beta', node: 'worker-gpu', task: 'batch-42:worker-sub', phase: 'generating', elapsed_ms: 1200, tok_per_s: 95, prompt_preview: 'Worker prompt', prompt: 'Worker prompt', output: 'Worker output', done: false },
       ],
     }],
     ['**/admin/usage**', {
@@ -293,6 +294,10 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   await page.waitForSelector('#live-grid .live-col[data-slot="w1"]', { timeout: 15000 });
   const visibleSlots = await page.$$eval('#live-grid .live-col', (els) => els.map((e) => e.dataset.slot));
   assert(visibleSlots.length === 1 && visibleSlots[0] === 'w1', 'worker-gpu live jump filter wrong: ' + visibleSlots.join(','));
+  assert(
+    (await page.locator('#live-grid .live-col[data-slot="w1"] .live-batch').innerText()).includes('batch batch-42'),
+    'worker-gpu live column missing batch badge',
+  );
 
   const lbText = await page.locator('#queue .lb-bar').first().innerText();
   for (const bit of ['LB: adaptive', 'affinity 75%', 'spills 1', 'overflows 2', 'scale-out skips 3']) {
@@ -304,8 +309,11 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   }
   const hold1 = page.locator('#queue tr').filter({ hasText: 'task-build-01' }).first();
   const hold2 = page.locator('#queue tr').filter({ hasText: 'task-review-02' }).first();
+  const holdBatch = page.locator('#queue tr').filter({ hasText: 'docs-check' }).first();
   assert((await hold1.locator('.live-node:not(.live-node-worker)').filter({ hasText: 'local' }).count()) >= 1, 'hold1 missing local badge');
   assert((await hold2.locator('.live-node-worker').filter({ hasText: 'worker-gpu' }).count()) >= 1, 'hold2 missing worker-gpu badge');
+  assert((await holdBatch.innerText()).includes('batch batch-42'), 'batch hold row missing batch badge');
+  assert((await holdBatch.locator('button').filter({ hasText: 'Release batch' }).count()) === 1, 'batch hold row missing Release batch action');
   const queueModelRows = page.locator('#queue table').last().locator('tbody tr');
   for (const model of ['alpha', 'beta']) {
     const row = queueModelRows.filter({ hasText: model }).first();

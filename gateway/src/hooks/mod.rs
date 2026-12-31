@@ -3,11 +3,15 @@
 //! Native Rust agent lifecycle hook subcommands (`locaility hook <event>`) and
 //! hook adapter installer (`locaility hooks install|check|remove`, issue #63).
 
+pub mod adapters;
 pub mod antigravity;
+pub mod audit;
 pub mod eval;
+pub(crate) mod fleet;
 pub mod guards;
 pub mod install;
 mod probe;
+mod state;
 
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -15,26 +19,27 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::cli_kit::take_opt_val;
-use eval::{evaluate_hook, HookEvent, HookOpts};
+use adapters::HookFormat;
+use eval::{evaluate_hook_formatted, HookEvent, HookOpts};
 
-const HOOK_USAGE: &str = "usage: locaility hook [<event>] [--state-dir DIR] [--max-direct-lines N] [--format default|antigravity]
+const HOOK_USAGE: &str = "usage: locaility hook [<event>] [--state-dir DIR] [--max-direct-lines N] [--format default|antigravity|claude|cursor|gemini]
 
 Events:
   session-start   daily update check (at most once per day, never auto-updates)
   pre-invocation  deterministic task tier classification and local model pick hint
-  pre-tool-use    enforce guardrails (direct server launch, CI polling, downloads, large direct edits)
-  post-tool-use   track per-session local-pass usage and active model state
+  pre-tool-use    enforce guardrails and local-first delegation policy
+  post-tool-use   track per-session routing consultation, local-pass usage, and model state
   stop            remind to run llm-use down when idle local models remain loaded
 
 Formats:
   default         structured JSON with event/decision/continue fields
-  antigravity     strict Antigravity protojson (injectSteps/decision/terminationBehavior);
-                  auto-selected when --format antigravity is passed or the stdin payload
-                  carries hookEventName alongside conversationId, artifactDirectoryPath, or toolCall
+  antigravity     strict Antigravity protojson (injectSteps/decision/terminationBehavior)
+  claude          Claude Code hookSpecificOutput (permissionDecision/permissionDecisionReason)
+  cursor          Cursor permission JSON (permission/user_message/agent_message)
+  gemini          Gemini CLI strict JSON-only stdout (decision/reason/systemMessage)
 
-The event may also be omitted when the stdin payload identifies it (Antigravity).
-Reads JSON payload from stdin (optional) and emits structured JSON on stdout.
-Always fails open when the gateway is stopped.";
+Reads JSON payload from stdin (optional) and emits strictly one JSON object on stdout
+(all diagnostics go to stderr). Always fails open when the gateway is stopped.";
 
 pub fn cmd_hook(argv: &[String], default_state_dir: &Path) -> i32 {
     if (argv.is_empty() && io::stdin().is_terminal())
@@ -47,7 +52,7 @@ pub fn cmd_hook(argv: &[String], default_state_dir: &Path) -> i32 {
     }
     let mut state_dir = default_state_dir.to_path_buf();
     let mut opts = HookOpts::default();
-    let mut format: Option<String> = None;
+    let mut format: Option<HookFormat> = None;
     let mut event_arg: Option<String> = None;
     let mut i = 0;
     while i < argv.len() {
@@ -77,14 +82,15 @@ pub fn cmd_hook(argv: &[String], default_state_dir: &Path) -> i32 {
                 }
             },
             "--format" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => {
-                    if !v.eq_ignore_ascii_case("default") && !v.eq_ignore_ascii_case("antigravity")
-                    {
-                        eprintln!("locaility hook: --format must be default|antigravity");
+                Ok(v) => match HookFormat::parse(&v) {
+                    Some(fmt) => format = Some(fmt),
+                    None => {
+                        eprintln!(
+                            "locaility hook: --format must be default|antigravity|claude|cursor|gemini"
+                        );
                         return 2;
                     }
-                    format = Some(v);
-                }
+                },
                 Err(e) => {
                     eprintln!("locaility hook: {e}");
                     return 2;
@@ -103,23 +109,31 @@ pub fn cmd_hook(argv: &[String], default_state_dir: &Path) -> i32 {
     }
 
     let payload = read_stdin_json();
-    let out = if resolve_use_antigravity(format.as_deref(), &payload) {
+    let resolved_fmt = resolve_hook_format(format, &payload);
+    let out = if resolved_fmt == HookFormat::Antigravity {
         let event = event_arg.as_deref().and_then(HookEvent::parse);
         antigravity::evaluate_antigravity(event, &payload, &state_dir, &opts)
     } else {
-        let Some(event_name) = event_arg.as_deref() else {
-            eprintln!(
-                "locaility hook: missing event (expected session-start|pre-invocation|pre-tool-use|post-tool-use|stop)"
-            );
+        let event = event_arg.as_deref().and_then(HookEvent::parse).or_else(|| {
+            payload
+                .get("hook_event_name")
+                .or_else(|| payload.get("hookEventName"))
+                .and_then(Value::as_str)
+                .and_then(HookEvent::parse)
+        });
+        let Some(event) = event else {
+            if let Some(raw) = event_arg.as_deref() {
+                eprintln!(
+                    "locaility hook: unknown event '{raw}' (expected session-start|pre-invocation|pre-tool-use|post-tool-use|stop)"
+                );
+            } else {
+                eprintln!(
+                    "locaility hook: missing event (expected session-start|pre-invocation|pre-tool-use|post-tool-use|stop)"
+                );
+            }
             return 2;
         };
-        let Some(event) = HookEvent::parse(event_name) else {
-            eprintln!(
-                "locaility hook: unknown event '{event_name}' (expected session-start|pre-invocation|pre-tool-use|post-tool-use|stop)"
-            );
-            return 2;
-        };
-        evaluate_hook(event, &payload, &state_dir, &opts)
+        evaluate_hook_formatted(resolved_fmt, event, &payload, &state_dir, &opts)
     };
     println!(
         "{}",
@@ -128,20 +142,22 @@ pub fn cmd_hook(argv: &[String], default_state_dir: &Path) -> i32 {
     0
 }
 
-/// Pick the Antigravity evaluator when `--format antigravity` is explicit, or
-/// when the stdin payload looks like an Antigravity hook event.
-fn resolve_use_antigravity(format: Option<&str>, payload: &Value) -> bool {
-    if let Some(f) = format {
-        return f.eq_ignore_ascii_case("antigravity");
+fn resolve_hook_format(explicit: Option<HookFormat>, payload: &Value) -> HookFormat {
+    if let Some(fmt) = explicit {
+        return fmt;
     }
-    let has_event_name = payload
+    let has_ag_event = payload
         .get("hookEventName")
         .and_then(Value::as_str)
         .is_some();
-    has_event_name
+    if has_ag_event
         && (payload.get("conversationId").is_some()
             || payload.get("artifactDirectoryPath").is_some()
             || payload.get("toolCall").is_some())
+    {
+        return HookFormat::Antigravity;
+    }
+    HookFormat::Default
 }
 
 pub fn cmd_hooks(argv: &[String], state_dir: &Path) -> i32 {
@@ -164,3 +180,6 @@ fn read_stdin_json() -> Value {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests_enforcement.rs"]
+mod tests_enforcement;

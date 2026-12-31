@@ -146,7 +146,11 @@ pub(crate) async fn cmd_pick(
         min_context: min_ctx,
         history: (!history.is_empty()).then_some(history),
     };
-    match selector::select_model(cfg, &snaps, &runtime::is_downloaded, &req) {
+    let bctx = selector::BanditContext {
+        state_dir: Some(state_dir.to_path_buf()),
+        ..selector::BanditContext::default()
+    };
+    match selector::select_model_with_bandit(cfg, &snaps, &runtime::is_downloaded, &req, &bctx) {
         Ok(pick) => {
             if json_out {
                 println!("{}", serde_json::to_string(&pick).unwrap_or_default());
@@ -201,6 +205,7 @@ pub(crate) async fn cmd_plan_task(
 ) -> i32 {
     let allow_swap = argv.iter().any(|a| a == "--allow-swap");
     let allow_lan_stage = argv.iter().any(|a| a == "--allow-lan-stage");
+    let allow_tier_downgrade = argv.iter().any(|a| a == "--allow-tier-downgrade");
     let apply = argv.iter().any(|a| a == "--apply");
     let json_out = argv.iter().any(|a| a == "--json");
 
@@ -278,6 +283,7 @@ pub(crate) async fn cmd_plan_task(
         subtasks,
         allow_swap,
         allow_lan_stage,
+        allow_tier_downgrade,
         apply,
         ttl_s,
         overrides: None,

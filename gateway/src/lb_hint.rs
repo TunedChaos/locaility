@@ -16,11 +16,50 @@ use super::{fallback_load_ms, CompletionSample, LoadBalancer, LoadBalancingConfi
 pub(super) const SESSION_MIN_PREFIX_TOKENS: u32 = 256;
 
 /// Privacy-safe routing hint derived from a request before dispatch.
-/// Stores only a 64-bit hash and token estimate; never retains raw prompt text.
+/// Stores only a 64-bit hash, token estimate, and optional node/slot target pin;
+/// never retains raw prompt text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoutingHint {
     pub prefix_hash: Option<u64>,
     pub prefix_tokens_est: u32,
+    pub target_node: Option<String>,
+    pub target_slot: Option<String>,
+    pub strict_pin: bool,
+}
+
+impl RoutingHint {
+    pub fn has_target(&self) -> bool {
+        self.target_node.is_some() || self.target_slot.is_some()
+    }
+
+    /// Return a copy with node/slot target pinning cleared for non-strict failover retries.
+    pub fn without_target(&self) -> Self {
+        Self {
+            prefix_hash: self.prefix_hash,
+            prefix_tokens_est: self.prefix_tokens_est,
+            target_node: None,
+            target_slot: None,
+            strict_pin: false,
+        }
+    }
+}
+
+fn clean_header_token(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(name)?.to_str().ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(raw.chars().take(128).collect())
+}
+
+/// Extract optional request-level `X-LOCAILITY-Node`, `X-LOCAILITY-Slot`, and
+/// `X-LOCAILITY-Pin-Mode` (`strict` vs `preferred`, default `preferred`).
+pub fn extract_target_pin(headers: &HeaderMap) -> (Option<String>, Option<String>, bool) {
+    let target_node = clean_header_token(headers, "X-LOCAILITY-Node");
+    let target_slot = clean_header_token(headers, "X-LOCAILITY-Slot");
+    let strict_pin = clean_header_token(headers, "X-LOCAILITY-Pin-Mode")
+        .is_some_and(|m| m.eq_ignore_ascii_case("strict"));
+    (target_node, target_slot, strict_pin)
 }
 
 /// 64-bit FNV-1a hash over raw bytes.
@@ -85,8 +124,14 @@ pub fn extract_routing_hint(
     body_json: &Value,
     cfg: &LoadBalancingConfig,
 ) -> RoutingHint {
+    let (target_node, target_slot, strict_pin) = extract_target_pin(headers);
     if !cfg.prefix_affinity || cfg.prefix_bytes == 0 {
-        return RoutingHint::default();
+        return RoutingHint {
+            target_node,
+            target_slot,
+            strict_pin,
+            ..RoutingHint::default()
+        };
     }
     let cap = cfg.prefix_bytes;
     let mut prefix = String::with_capacity(cap.min(2048));
@@ -175,18 +220,29 @@ pub fn extract_routing_hint(
         return RoutingHint {
             prefix_hash: Some(hash),
             prefix_tokens_est: prompt_tokens.max(SESSION_MIN_PREFIX_TOKENS),
+            target_node,
+            target_slot,
+            strict_pin,
         };
     }
 
     let trimmed = prefix.trim();
     if trimmed.is_empty() {
-        return RoutingHint::default();
+        return RoutingHint {
+            target_node,
+            target_slot,
+            strict_pin,
+            ..RoutingHint::default()
+        };
     }
     let hash = fnv1a_64(trimmed.as_bytes());
     drop(prefix);
     RoutingHint {
         prefix_hash: Some(hash),
         prefix_tokens_est: prompt_tokens.max(1),
+        target_node,
+        target_slot,
+        strict_pin,
     }
 }
 

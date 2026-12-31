@@ -195,9 +195,16 @@ pub(super) fn split_sources(raw: &str) -> Result<Vec<String>, FindError> {
                     out.push("leaderboard".to_string());
                 }
             }
+            "openrouter" => {
+                if !out.contains(&"openrouter".to_string()) {
+                    out.push("openrouter".to_string());
+                }
+            }
             other => {
                 return Err(FindError::new(
-                    format!("unknown --source '{other}' (expected all, hf, ollama, leaderboard)"),
+                    format!(
+                        "unknown --source '{other}' (expected all, hf, ollama, leaderboard, openrouter)"
+                    ),
                     2,
                 ));
             }
@@ -462,11 +469,20 @@ pub(super) async fn collect_hf_entries(
     .map_err(|e| format!("hf discovery task failed: {e}"))?
 }
 
-pub(super) async fn collect_ollama_entries(roles: &[String]) -> Result<Vec<RawEntry>, String> {
+pub(super) async fn collect_ollama_entries(
+    cfg_val: &Value,
+    roles: &[String],
+) -> Result<Vec<RawEntry>, String> {
     let api = std::env::var("LOCAILITY_OLLAMA_API")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_OLLAMA_API.to_string());
+    let parsed_cfg = Config::from_value(cfg_val).unwrap_or_default();
+    crate::finder::trust::validate_discovery_url(
+        &api,
+        crate::finder::trust::DiscoveryRole::LocalArtifactAndCatalog,
+        &parsed_cfg.router.discovery,
+    )?;
     // Never transmit local admin headers to external endpoints.
     let (status, val) = http_client::get_json(&api, &[], OLLAMA_TIMEOUT_SECS).await?;
     if !(200..300).contains(&status) {
@@ -517,4 +533,114 @@ pub(super) async fn collect_ollama_entries(roles: &[String]) -> Result<Vec<RawEn
         }
     }
     Ok(out)
+}
+
+/// Collect OpenRouter metadata entries strictly for cloud baseline comparison and weak priors.
+pub(super) async fn collect_openrouter_entries(
+    cfg_val: &Value,
+    roles: &[String],
+) -> Result<Vec<RawEntry>, String> {
+    let parsed_cfg = Config::from_value(cfg_val).unwrap_or_default();
+    let priors =
+        crate::finder::trust::collect_openrouter_priors(&parsed_cfg.router.discovery).await?;
+    let mut out = Vec::new();
+    for p in priors {
+        let lower = p.id.to_ascii_lowercase();
+        let matched_role = roles.iter().find(|r| match r.as_str() {
+            "code" => lower.contains("code") || lower.contains("qwen") || lower.contains("claude"),
+            "reasoning" => {
+                lower.contains("r1") || lower.contains("reason") || lower.contains("think")
+            }
+            "triage" => lower.contains("mini") || lower.contains("flash") || lower.contains("8b"),
+            "writing" => {
+                lower.contains("mistral") || lower.contains("llama") || lower.contains("gemma")
+            }
+            other => lower.contains(other),
+        });
+        let Some(role) = matched_role else {
+            continue;
+        };
+        out.push(RawEntry {
+            id: Some(p.id.clone()),
+            name: Some(derive_name(&p.id)),
+            role: Some(role.clone()),
+            roles: Some(vec![role.clone()]),
+            source: Some("openrouter".to_string()),
+            hf_repo: None,
+            quant: None,
+            params_b: None,
+            download_gib: None,
+            est_memory_gib: None,
+            external_score: Some(p.weak_prior_score),
+            benchmark_label: Some(format!(
+                "OpenRouter metadata (ctx={}, tools={})",
+                p.context_length, p.supports_tools
+            )),
+            summary: Some(
+                "Cloud metadata/weak-prior signal only (never a local weight source)".to_string(),
+            ),
+        });
+    }
+    Ok(out)
+}
+
+/// Seed weak priors (`alpha + beta = router.prior_strength`, `is_seeded = false`) into
+/// `model_scorecards` for configured local models matching external discovery metadata.
+pub(super) fn seed_installed_weak_priors(
+    state_dir: &Path,
+    cfg_val: &Value,
+    models: &[(String, Value)],
+    pool: &[RawEntry],
+) {
+    if models.is_empty() || pool.is_empty() {
+        return;
+    }
+    let mut parsed_cfg = Config::from_value(cfg_val).unwrap_or_default();
+    if !parsed_cfg.router.enabled {
+        return;
+    }
+    parsed_cfg.source_path = Some(state_dir.join("config.json"));
+    let Ok(conn) = crate::scorecard::store::open_readwrite(state_dir) else {
+        return;
+    };
+    let hw_fp = crate::scorecard::fingerprint::local_hardware_fingerprint(&parsed_cfg, &[]);
+    let now_iso = crate::clock::utc_now_iso();
+    for (name, m) in models {
+        let src = m.get("source").and_then(Value::as_str).unwrap_or("");
+        let Some(score_100) = super::match_external_score(name, src, pool) else {
+            continue;
+        };
+        let spec: crate::config::ModelSpec = serde_json::from_value(m.clone()).unwrap_or_default();
+        let tier = crate::selector::infer_tier(name, &spec);
+        let card = crate::scorecard::ModelScorecard::weak_prior_from_score(
+            crate::scorecard::ScorecardKey::new("local", &hw_fp, name, tier),
+            (score_100 / 100.0).clamp(0.10, 0.90),
+            parsed_cfg.router.prior_strength,
+            "challengers_weak_prior",
+            &now_iso,
+        );
+        let _ = crate::scorecard::store::seed_prior_if_absent(&conn, &card);
+    }
+}
+
+pub(super) fn compare_candidates(
+    a: &super::ChallengerCandidate,
+    b: &super::ChallengerCandidate,
+) -> std::cmp::Ordering {
+    let tier1_a = a.source == "ollama";
+    let tier1_b = b.source == "ollama";
+    let close_score = (a.external_score - b.external_score).abs() <= 1.0;
+    (b.fits_memory && b.fits_disk)
+        .cmp(&(a.fits_memory && a.fits_disk))
+        .then_with(|| b.fits_memory.cmp(&a.fits_memory))
+        .then_with(|| b.beats_incumbent_claim.cmp(&a.beats_incumbent_claim))
+        .then_with(|| {
+            if close_score && tier1_a != tier1_b {
+                tier1_b.cmp(&tier1_a)
+            } else {
+                b.external_score.total_cmp(&a.external_score)
+            }
+        })
+        .then_with(|| tier1_b.cmp(&tier1_a))
+        .then_with(|| a.name.cmp(&b.name))
 }

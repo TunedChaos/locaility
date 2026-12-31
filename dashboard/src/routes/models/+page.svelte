@@ -2,11 +2,13 @@
 <script lang="ts">
 	import ModelsInventory from '$lib/components/models/ModelsInventory.svelte';
 	import ProfilesEditor from '$lib/components/models/ProfilesEditor.svelte';
+	import ScorecardsTable from '$lib/components/models/ScorecardsTable.svelte';
 	import SpeedBenchTable from '$lib/components/models/SpeedBenchTable.svelte';
 </script>
 
 <div class="flex min-w-0 flex-col gap-4">
 	<ModelsInventory />
+	<ScorecardsTable />
 	<ProfilesEditor />
 	<SpeedBenchTable />
 </div>

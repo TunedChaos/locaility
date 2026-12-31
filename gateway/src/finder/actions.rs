@@ -317,7 +317,15 @@ pub fn tool_files(siblings: &[Value], includes: &[String]) -> Vec<String> {
 }
 
 pub fn hf_cmd_argv(repo: &str, files: &[String]) -> Vec<String> {
+    hf_cmd_argv_rev(repo, files, None)
+}
+
+pub fn hf_cmd_argv_rev(repo: &str, files: &[String], revision: Option<&str>) -> Vec<String> {
     let mut out = vec!["hf".into(), "download".into(), repo.into()];
+    if let Some(rev) = revision.filter(|s| !s.is_empty()) {
+        out.push("--revision".into());
+        out.push(rev.to_string());
+    }
     for f in files {
         out.push("--include".into());
         out.push(f.clone());
@@ -326,9 +334,17 @@ pub fn hf_cmd_argv(repo: &str, files: &[String]) -> Vec<String> {
 }
 
 pub fn hf_cmd_display(repo: &str, files: &[String]) -> String {
+    hf_cmd_display_rev(repo, files, None)
+}
+
+pub fn hf_cmd_display_rev(repo: &str, files: &[String], revision: Option<&str>) -> String {
+    let rev_flag = revision
+        .filter(|s| !s.is_empty())
+        .map(|r| format!("--revision {r} "))
+        .unwrap_or_default();
     let inc: Vec<String> = files.iter().map(|f| format!("--include \"{f}\"")).collect();
     format!(
-        "env HF_HUB_DISABLE_TELEMETRY=1 HF_XET_NUM_CONCURRENT_RANGE_GETS=4 nice -n 19 ionice -c3 hf download {repo} {}",
+        "env HF_HUB_DISABLE_TELEMETRY=1 HF_XET_NUM_CONCURRENT_RANGE_GETS=4 nice -n 19 ionice -c3 hf download {repo} {rev_flag}{}",
         inc.join(" ")
     )
 }
@@ -356,7 +372,14 @@ pub fn run_download_cmd(argv: &[String], extra_env: &[(&str, &str)], display: Op
     cmd.status().map(|s| s.code().unwrap_or(1)).unwrap_or(127)
 }
 
-pub fn verify_files(slug: &str, expected: &[(String, u64)]) -> Result<(), FindError> {
+pub fn verify_files_and_hygiene(
+    slug: &str,
+    expected: &[(String, u64)],
+    expected_sha256: &std::collections::BTreeMap<String, String>,
+    inspect_gguf_templates: bool,
+) -> Result<std::collections::BTreeMap<String, String>, FindError> {
+    use crate::finder::gguf_header::{scan_gguf_file, GgufScanOutcome};
+
     let snaps_dir = runtime::hf_hub_dir().join(slug).join("snapshots");
     let snaps: Vec<_> = fs::read_dir(&snaps_dir)
         .ok()
@@ -367,19 +390,72 @@ pub fn verify_files(slug: &str, expected: &[(String, u64)]) -> Result<(), FindEr
                 .collect()
         })
         .unwrap_or_default();
+    let mut verified_digests = std::collections::BTreeMap::new();
     for (rel, expected_sz) in expected {
-        let ok = snaps.iter().any(|snap| {
+        let matched_path = snaps.iter().find_map(|snap| {
             let p = snap.join(rel);
-            fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() == *expected_sz)
+            fs::metadata(&p)
+                .ok()
+                .filter(|m| m.is_file() && (*expected_sz == 0 || m.len() == *expected_sz))
+                .map(|_| p)
         });
-        if !ok {
+        let Some(file_path) = matched_path else {
             return Err(FindError::new(
                 format!("verification failed: {rel} is missing or has the wrong size in the hub cache; nothing registered"),
                 9,
             ));
+        };
+        let (actual_sha, _) = crate::node_staging::sha256_file(&file_path)
+            .map_err(|e| FindError::new(format!("digest check failed for {rel}: {e}"), 9))?;
+        if let Some(want_sha) = expected_sha256.get(rel) {
+            if !actual_sha.eq_ignore_ascii_case(want_sha) {
+                let _ = fs::remove_file(&file_path);
+                return Err(FindError::new(
+                    format!(
+                        "SHA-256 verification failed for {rel}: expected {want_sha}, got {actual_sha}; nothing registered"
+                    ),
+                    9,
+                ));
+            }
         }
+        if rel.to_ascii_lowercase().ends_with(".gguf") {
+            let outcome = scan_gguf_file(&file_path, inspect_gguf_templates)
+                .map_err(|e| FindError::new(e, 9))?;
+            match outcome {
+                GgufScanOutcome::Clean { .. } => {}
+                GgufScanOutcome::NonGgufMagic => {
+                    let _ = fs::remove_file(&file_path);
+                    return Err(FindError::new(
+                        format!(
+                            "GGUF header verification failed for {rel}: missing GGUF magic; nothing registered"
+                        ),
+                        9,
+                    ));
+                }
+                GgufScanOutcome::MalformedGgufHeader(reason) => {
+                    let _ = fs::remove_file(&file_path);
+                    return Err(FindError::new(
+                        format!(
+                            "GGUF header verification failed for {rel}: {reason}; nothing registered"
+                        ),
+                        9,
+                    ));
+                }
+                GgufScanOutcome::SuspiciousChatTemplate { findings } => {
+                    let _ = fs::remove_file(&file_path);
+                    return Err(FindError::new(
+                        format!(
+                            "GGUF chat_template security check failed for {rel} ({}); nothing registered",
+                            findings.join("; ")
+                        ),
+                        9,
+                    ));
+                }
+            }
+        }
+        verified_digests.insert(rel.clone(), actual_sha);
     }
-    Ok(())
+    Ok(verified_digests)
 }
 
 pub struct RegisterGgufArgs<'a> {
@@ -394,6 +470,8 @@ pub struct RegisterGgufArgs<'a> {
     pub est: Option<&'a MemEstimate>,
     pub slot: Option<&'a str>,
     pub params_b: Option<f64>,
+    pub pinned_revision: Option<&'a str>,
+    pub sha256_digests: &'a std::collections::BTreeMap<String, String>,
 }
 
 pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(), FindError> {
@@ -416,6 +494,12 @@ pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(),
     });
     if let Some(pb) = args.params_b.filter(|&v| v > 0.0) {
         entry["params_b"] = json!((pb * 100.0).round() / 100.0);
+    }
+    if let Some(rev) = args.pinned_revision.filter(|s| !s.is_empty()) {
+        entry["pinned_revision"] = json!(rev);
+    }
+    if !args.sha256_digests.is_empty() {
+        entry["sha256_digests"] = json!(args.sha256_digests);
     }
     let spec: ModelSpec = serde_json::from_value(entry.clone()).unwrap_or_default();
     entry["tier"] = json!(selector::infer_tier(args.name, &spec).as_str());

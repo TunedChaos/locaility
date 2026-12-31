@@ -81,7 +81,7 @@
 				<tbody>
 					{#each report.candidates as c (c.name)}
 						<tr>
-							<td class="font-mono">{c.name}</td>
+							<td class="font-mono [overflow-wrap:anywhere]">{c.name}</td>
 							<td class="text-right font-mono tabular-nums">{c.size_gib.toFixed(1)} GiB</td>
 							<td class="text-right font-mono tabular-nums">{c.requests}</td>
 							<td>
@@ -93,7 +93,7 @@
 									{c.removable ? 'removable' : 'protected'}
 								</span>
 							</td>
-							<td class="text-base-content/70">{c.reason}</td>
+							<td class="text-base-content/70 [overflow-wrap:anywhere]">{c.reason}</td>
 						</tr>
 					{/each}
 				</tbody>

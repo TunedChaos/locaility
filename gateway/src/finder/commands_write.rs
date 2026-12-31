@@ -40,6 +40,8 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
     let mut pip_arg: Option<String> = None;
     let mut python_arg = "python3".to_string();
     let mut run_arg: Option<String> = None;
+    let mut revision_arg: Option<String> = None;
+    let mut allow_unverified_org = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -98,6 +100,11 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
                 run_arg =
                     Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?)
             }
+            "--revision" => {
+                revision_arg =
+                    Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?)
+            }
+            "--allow-unverified-org" => allow_unverified_org = true,
             _ if k.starts_with('-') => {
                 return Err(FindError::new(format!("unknown option {k}"), 2))
             }
@@ -128,6 +135,8 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         pip: pip_arg,
         python: python_arg,
         run: run_arg,
+        revision: revision_arg,
+        allow_unverified_org,
     };
 
     if node_arg.is_some() && download {
@@ -184,6 +193,12 @@ fn render_get_outcome(out: &get::GetOutcome) -> Result<i32, FindError> {
     println!("name:        {}", out.name);
     if let Some(q) = &out.quant {
         println!("quant:       {q}");
+    }
+    if let Some(rev) = &out.pinned_revision {
+        println!("revision:    {rev}");
+    }
+    if let Some(warn) = &out.provenance_warning {
+        println!("WARNING:     {warn}");
     }
     for b in &out.blocked {
         println!("BLOCKED ({}): {}", b.code, b.message);

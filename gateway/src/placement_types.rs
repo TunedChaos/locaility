@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::strategy_history::ObservedThroughput;
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SubtaskSpec {
     pub id: String,
     pub role: String,
@@ -25,6 +25,25 @@ pub struct SubtaskSpec {
     pub preferred_device: Option<String>,
     #[serde(default)]
     pub preferred_node: Option<String>,
+    #[serde(default)]
+    pub allow_tier_downgrade: bool,
+}
+
+impl Default for SubtaskSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            role: String::new(),
+            task: None,
+            tier: None,
+            model: None,
+            min_context: None,
+            parallelizable: true,
+            preferred_device: None,
+            preferred_node: None,
+            allow_tier_downgrade: false,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -37,6 +56,8 @@ pub struct PlacementOverrides {
     pub prefer_split: Option<bool>,
     pub allow_swap: Option<bool>,
     pub allow_lan_stage: Option<bool>,
+    #[serde(default)]
+    pub allow_tier_downgrade: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -49,6 +70,8 @@ pub struct PlacementRequest {
     pub allow_swap: bool,
     #[serde(default)]
     pub allow_lan_stage: bool,
+    #[serde(default)]
+    pub allow_tier_downgrade: bool,
     #[serde(default)]
     pub apply: bool,
     pub ttl_s: Option<u64>,
@@ -97,7 +120,11 @@ pub enum PlacementAction {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SubtaskAssignment {
     pub subtask_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     pub role: String,
+    #[serde(default)]
+    pub min_tier: String,
     pub model: String,
     pub node: String,
     pub device: String,
@@ -106,6 +133,8 @@ pub struct SubtaskAssignment {
     pub estimated_swap_s: f64,
     pub estimated_transfer_s: f64,
     pub estimated_tok_s: f64,
+    #[serde(default)]
+    pub estimated_total_s: f64,
     pub memory_gib: f64,
     pub reason: String,
 }

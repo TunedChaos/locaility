@@ -95,6 +95,8 @@ const HOT_RELOAD_PREFIXES = [
 	'webhooks',
 	'bench',
 	'discovery',
+	'router',
+	'gateway.router',
 	'gateway.load_balancing',
 	'gateway.allowed_hosts',
 	'gateway.webhook_allowed_hosts'

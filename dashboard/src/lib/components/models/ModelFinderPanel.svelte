@@ -56,6 +56,8 @@
 	let planRepo = $state('');
 	let planCapability = $state('code');
 	let planQuant = $state('');
+	let planRevision = $state('');
+	let allowUnverifiedOrg = $state(false);
 	let planBusy = $state(false);
 	let activePlan = $state<DownloadPlan | null>(null);
 	let downloadBusy = $state(false);
@@ -124,13 +126,22 @@
 		downloadMsg = null;
 		planBusy = true;
 
+		const revision = planRevision.trim() || undefined;
+		const allow_unverified_org = allowUnverifiedOrg || undefined;
 		const isRemote = targetNode !== 'local';
 		const endpoint = isRemote
 			? `/admin/nodes/${encodeURIComponent(targetNode)}/download/plan`
 			: '/admin/control/models';
 		const body: Record<string, unknown> = isRemote
-			? { repo, capability, quant: quant || undefined }
-			: { action: 'download_plan', repo, capability, quant: quant || undefined };
+			? { repo, capability, quant: quant || undefined, revision, allow_unverified_org }
+			: {
+					action: 'download_plan',
+					repo,
+					capability,
+					quant: quant || undefined,
+					revision,
+					allow_unverified_org
+				};
 
 		const res = await apiPost<DownloadPlan>(endpoint, body);
 		planBusy = false;
@@ -161,11 +172,15 @@
 		const endpoint = isRemote
 			? `/admin/nodes/${encodeURIComponent(node)}/download`
 			: '/admin/control/models';
+		const revision = planRevision.trim() || undefined;
+		const allow_unverified_org = allowUnverifiedOrg || undefined;
 		const body: Record<string, unknown> = isRemote
 			? {
 					repo: activePlan.repo,
 					capability: activePlan.capability,
 					quant: activePlan.quant || undefined,
+					revision,
+					allow_unverified_org,
 					confirmed: true
 				}
 			: {
@@ -173,6 +188,8 @@
 					repo: activePlan.repo,
 					capability: activePlan.capability,
 					quant: activePlan.quant || undefined,
+					revision,
+					allow_unverified_org,
 					confirmed: true
 				};
 
@@ -248,7 +265,7 @@
 	</div>
 
 	{#if searchError}
-		<div class="mt-2 rounded-md border border-error/45 bg-error/15 px-2.5 py-1.5 text-error">{searchError}</div>
+		<div class="mt-2 min-w-0 rounded-md border border-error/45 bg-error/15 px-2.5 py-1.5 text-error [overflow-wrap:anywhere]">{searchError}</div>
 	{/if}
 
 	{#if searchMode === 'need' && needResult?.candidates}
@@ -270,7 +287,7 @@
 							<tbody>
 								{#each rows as c (`${cap}-${c.id}-${c.quant ?? ''}`)}
 									<tr>
-										<td class="font-mono text-xs">{c.id}</td>
+										<td class="font-mono text-xs [overflow-wrap:anywhere]">{c.id}</td>
 										<td class="font-mono text-xs">{c.quant || '-'}</td>
 										<td class="text-right font-mono tabular-nums">{(c.size_gib ?? 0).toFixed(1)} GiB</td>
 										<td class="text-right font-mono tabular-nums">{c.est_gib != null ? `${c.est_gib.toFixed(1)} GiB` : '-'}</td>
@@ -308,7 +325,7 @@
 							<tbody>
 								{#each roleGroup.items as ch (ch.id)}
 									<tr>
-										<td class="font-mono text-xs">{ch.hf_repo || ch.id}</td>
+										<td class="font-mono text-xs [overflow-wrap:anywhere]">{ch.hf_repo || ch.id}</td>
 										<td class="text-xs">{ch.benchmark_label}: {ch.external_score.toFixed(1)}</td>
 										<td class="text-right font-mono tabular-nums">{ch.download_gib.toFixed(1)} GiB</td>
 										<td class="text-right font-mono tabular-nums">{ch.est_memory_gib.toFixed(1)} GiB</td>
@@ -331,18 +348,26 @@
 		</div>
 	{/if}
 
-	<div class="mt-3 flex flex-wrap items-end gap-2 border-t border-base-300/70 pt-2.5">
-		<label class="flex min-w-[180px] flex-1 flex-col gap-1">
+	<div class="mt-3 flex min-w-0 flex-wrap items-end gap-2 border-t border-base-300/70 pt-2.5">
+		<label class="flex min-w-[170px] flex-1 flex-col gap-1">
 			<span class="text-[11px] text-base-content/60">Direct Hugging Face Repo</span>
-			<input type="text" bind:value={planRepo} placeholder="org/model-GGUF" class="input input-bordered input-xs font-mono text-xs" />
-		</label>
-		<label class="flex min-w-[110px] flex-col gap-1">
-			<span class="text-[11px] text-base-content/60">Capability</span>
-			<input type="text" bind:value={planCapability} placeholder="code" class="input input-bordered input-xs font-mono text-xs" />
+			<input type="text" bind:value={planRepo} placeholder="org/model-GGUF" class="input input-bordered input-xs min-w-0 font-mono text-xs" />
 		</label>
 		<label class="flex min-w-[100px] flex-col gap-1">
+			<span class="text-[11px] text-base-content/60">Capability</span>
+			<input type="text" bind:value={planCapability} placeholder="code" class="input input-bordered input-xs min-w-0 font-mono text-xs" />
+		</label>
+		<label class="flex min-w-[95px] flex-col gap-1">
 			<span class="text-[11px] text-base-content/60">Quant (opt)</span>
-			<input type="text" bind:value={planQuant} placeholder="Q4_K_M" class="input input-bordered input-xs font-mono text-xs" />
+			<input type="text" bind:value={planQuant} placeholder="Q4_K_M" class="input input-bordered input-xs min-w-0 font-mono text-xs" />
+		</label>
+		<label class="flex min-w-[130px] flex-col gap-1">
+			<span class="text-[11px] text-base-content/60">Pinned Revision (opt)</span>
+			<input type="text" bind:value={planRevision} placeholder="commit SHA / tag" class="input input-bordered input-xs min-w-0 font-mono text-xs" />
+		</label>
+		<label class="inline-flex items-center gap-1.5 pb-1 text-[11px] text-base-content/75">
+			<input type="checkbox" bind:checked={allowUnverifiedOrg} class="checkbox checkbox-xs" />
+			<span>Allow unverified org</span>
 		</label>
 		<button type="button" disabled={planBusy || !planRepo.trim()} class="btn btn-outline btn-info btn-xs" onclick={() => runDryRunFitCheck()}>
 			{planBusy ? 'Checking...' : 'Dry-Run Fit Check'}
@@ -360,7 +385,7 @@
 	{/if}
 
 	{#if downloadMsg}
-		<div class="mt-2 rounded-md border px-2.5 py-1.5 {downloadMsg.isError ? 'border-error/45 bg-error/15 text-error' : 'border-success/40 bg-success/10 text-success'}">
+		<div class="mt-2 min-w-0 rounded-md border px-2.5 py-1.5 [overflow-wrap:anywhere] {downloadMsg.isError ? 'border-error/45 bg-error/15 text-error' : 'border-success/40 bg-success/10 text-success'}">
 			{downloadMsg.text}
 		</div>
 	{/if}

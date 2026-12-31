@@ -35,17 +35,19 @@ pub fn definitions() -> Value {
                             "profile_set",
                             "profile_unset",
                             "profile_sync",
+                            "router_show",
+                            "router_set",
                             "reload"
                         ],
                         "description": "Operation to perform (default: show)."
                     },
                     "key": {
                         "type": "string",
-                        "description": "Option id for setup_set, feature id for setup_mark, preference id for configure_set, or model pattern for profile_set/profile_unset."
+                        "description": "Option id for setup_set, feature id for setup_mark, preference id for configure_set, model pattern for profile_set/profile_unset, or router field key for router_set (e.g. cost_profile, enabled, proxy_cloud_bypass_action, exploration_max_tier, discovery.inspect_gguf_templates)."
                     },
                     "value": {
                         "type": "string",
-                        "description": "Value string for setup_set or configure_set, or JSON profile object string for profile_set."
+                        "description": "Value string for setup_set, configure_set, or router_set, or JSON profile object string for profile_set."
                     },
                     "status": {
                         "type": "string",
@@ -54,7 +56,7 @@ pub fn definitions() -> Value {
                     },
                     "platform": {
                         "type": "string",
-                        "description": "Optional agent platform filter (e.g. grokbot) for preferences."
+                        "description": "Optional agent platform or topology filter for preferences (e.g. agents, grokbot, openclaw, letta, hermes for persistent individual-agent scope; hybrid, antigravity, factory, goose for dual agent+project scope; or codex, claude, gemini, grok for project scope)."
                     },
                     "force": {
                         "type": "boolean",
@@ -318,6 +320,36 @@ fn call_config(args: &Value, state_dir: &Path) -> Value {
                 Err(e) => tool_err(e),
             }
         }
+        "router_show" => {
+            let eff = effective_router_from_cfg(&cfg);
+            ok_json(json!({
+                "router": eff,
+                "raw_router": cfg.get("router").cloned().unwrap_or(Value::Null),
+            }))
+        }
+        "router_set" => {
+            let Some(raw_key) = str_arg(args, "key") else {
+                return tool_err("action='router_set' requires a non-empty 'key'".to_string());
+            };
+            let raw_val = args.get("value").and_then(Value::as_str).unwrap_or("");
+            match apply_router_key_setting(&mut cfg, raw_key, raw_val) {
+                Ok((norm_key, written)) => {
+                    if apply {
+                        if let Err(e) = save_cfg(state_dir, &cfg) {
+                            return tool_err(e);
+                        }
+                    }
+                    ok_json(json!({
+                        "dry_run": !apply,
+                        "action": "router_set",
+                        "key": norm_key,
+                        "applied_value": written,
+                        "router": effective_router_from_cfg(&cfg),
+                    }))
+                }
+                Err(e) => tool_err(e),
+            }
+        }
         "reload" => {
             if !apply {
                 return ok_json(json!({"dry_run": true, "action": "reload"}));
@@ -367,4 +399,148 @@ fn call_service(args: &Value, state_dir: &Path) -> Value {
         Ok(v) => ok_json(v),
         Err(e) => tool_err(e),
     }
+}
+
+fn effective_router_from_cfg(cfg: &Value) -> crate::config::RouterConfig {
+    crate::config_normalize::normalize_router_config(
+        cfg.get("router"),
+        cfg.pointer("/gateway/router"),
+    )
+}
+
+fn parse_router_bool(key: &str, raw: &str) -> Result<Value, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(json!(true)),
+        "false" | "0" | "no" | "off" => Ok(json!(false)),
+        other => Err(format!(
+            "router key '{key}' expects boolean (true or false), got '{other}'"
+        )),
+    }
+}
+
+fn parse_router_f64(key: &str, raw: &str, min: f64, max: f64) -> Result<Value, String> {
+    let n: f64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| format!("router key '{key}' expects a number, got '{raw}'"))?;
+    if !n.is_finite() || n < min || n > max {
+        return Err(format!(
+            "router key '{key}' must be in {min}..={max}, got '{raw}'"
+        ));
+    }
+    Ok(json!(n))
+}
+
+fn parse_router_str_list(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(json!([]));
+    }
+    if trimmed.starts_with('[') {
+        let arr: Vec<String> =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON string array: {e}"))?;
+        let cleaned: Vec<String> = arr
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        return Ok(json!(cleaned));
+    }
+    let items: Vec<String> = trimmed
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok(json!(items))
+}
+
+fn apply_router_key_setting(
+    cfg: &mut Value,
+    raw_key: &str,
+    raw_val: &str,
+) -> Result<(String, Value), String> {
+    let short = raw_key
+        .trim()
+        .strip_prefix("router.")
+        .unwrap_or_else(|| raw_key.trim());
+    let parsed = match short {
+        "enabled"
+        | "cloud_bypass_enabled"
+        | "discovery.require_pinned_revision"
+        | "discovery.inspect_gguf_templates"
+        | "discovery.strict_stage_gguf_header" => parse_router_bool(short, raw_val)?,
+        "cost_profile" => {
+            let Some(cp) = crate::config::CostProfile::parse(raw_val) else {
+                return Err(format!(
+                    "router key 'cost_profile' expects cheapest, balanced, or fastest; got '{raw_val}'"
+                ));
+            };
+            serde_json::to_value(cp).unwrap_or_else(|_| json!("balanced"))
+        }
+        "proxy_cloud_bypass_action" => {
+            let Some(act) = crate::config::ProxyCloudBypassAction::parse(raw_val) else {
+                return Err(format!(
+                    "router key 'proxy_cloud_bypass_action' expects headers_only or reject; got '{raw_val}'"
+                ));
+            };
+            serde_json::to_value(act).unwrap_or_else(|_| json!("headers_only"))
+        }
+        "exploration_max_tier" => {
+            let Some(tier) = crate::selector::Tier::parse(raw_val) else {
+                return Err(format!(
+                    "router key 'exploration_max_tier' expects small, medium, or large; got '{raw_val}'"
+                ));
+            };
+            json!(tier.as_str())
+        }
+        "prior_strength" => parse_router_f64(short, raw_val, 1.0, 50.0)?,
+        "max_effective_samples" => parse_router_f64(short, raw_val, 10.0, 10_000.0)?,
+        "ewma_alpha" => parse_router_f64(short, raw_val, 0.01, 1.0)?,
+        "min_mature_samples" => parse_router_f64(short, raw_val, 5.0, 100.0)?,
+        "exploration_budget_ratio" => parse_router_f64(short, raw_val, 0.0, 0.50)?,
+        "default_kwh_usd" => parse_router_f64(short, raw_val, 0.0, 5.0)?,
+        "min_bypass_samples" => {
+            let n: u64 = raw_val
+                .trim()
+                .parse()
+                .map_err(|_| format!("router key '{short}' expects an integer, got '{raw_val}'"))?;
+            if !(1..=1_000).contains(&n) {
+                return Err(format!(
+                    "router key '{short}' must be in 1..=1000, got '{n}'"
+                ));
+            }
+            json!(n)
+        }
+        "discovery.trusted_hf_orgs" | "discovery.allowed_mirror_hosts" => {
+            parse_router_str_list(raw_val)?
+        }
+        other => {
+            return Err(format!(
+                "unknown router key '{other}' (expected enabled, cost_profile, prior_strength, max_effective_samples, ewma_alpha, min_mature_samples, min_bypass_samples, cloud_bypass_enabled, proxy_cloud_bypass_action, exploration_max_tier, exploration_budget_ratio, default_kwh_usd, discovery.require_pinned_revision, discovery.inspect_gguf_templates, discovery.strict_stage_gguf_header, discovery.trusted_hf_orgs, discovery.allowed_mirror_hosts)"
+            ))
+        }
+    };
+    let full_key = format!("router.{short}");
+    let root = cfg
+        .as_object_mut()
+        .ok_or_else(|| "config.json root must be an object".to_string())?;
+    let router_obj = root
+        .entry("router".to_string())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "'router' section in config.json is not an object".to_string())?;
+    if let Some(disc_field) = short.strip_prefix("discovery.") {
+        let disc_obj = router_obj
+            .entry("discovery".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                "'router.discovery' section in config.json is not an object".to_string()
+            })?;
+        disc_obj.insert(disc_field.to_string(), parsed.clone());
+    } else {
+        router_obj.insert(short.to_string(), parsed.clone());
+    }
+    Ok((full_key, parsed))
 }

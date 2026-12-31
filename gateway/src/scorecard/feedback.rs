@@ -1,0 +1,222 @@
+// gateway/src/scorecard/feedback.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Passive online outcome feedback hooks connecting `usage`, `cloud_usage`,
+//! and `energy_samples` to node-local empirical `model_scorecards`.
+
+use std::path::Path;
+
+use rusqlite::{params, Connection};
+
+use super::fingerprint::{compute_hardware_fingerprint, local_hardware_fingerprint};
+use super::store::{apply_task_outcome, record_retroactive_cloud_feedback, record_retry_telemetry};
+use super::{ScorecardKey, TaskOutcome};
+use crate::config::Config;
+use crate::selector::{self, SlotSnapshot, Tier};
+use crate::usage::{CloudUsageRecord, UsageRecord};
+
+fn record_petition_or_retry(
+    conn: &Connection,
+    key: &ScorecardKey,
+    latency_ms: Option<f64>,
+    tok_s: Option<f64>,
+    wh: Option<f64>,
+    cfg: &Config,
+) {
+    let _ = record_retry_telemetry(conn, key, latency_ms, tok_s, wh, &cfg.router);
+}
+
+fn load_cfg_best_effort(state_dir: &Path) -> Config {
+    let path = state_dir.join("config.json");
+    Config::load(&path).unwrap_or_default()
+}
+
+fn resolve_slot_node_and_fingerprint(cfg: &Config, slot_name: Option<&str>) -> (String, String) {
+    let node_id = slot_name
+        .and_then(|sn| cfg.slots.iter().find(|s| s.name == sn))
+        .and_then(|s| s.node.as_deref())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or("local")
+        .to_string();
+
+    if node_id == "local" {
+        return ("local".to_string(), local_hardware_fingerprint(cfg, &[]));
+    }
+    let remote_slots: Vec<SlotSnapshot> = cfg
+        .slots
+        .iter()
+        .filter(|s| s.node.as_deref() == Some(node_id.as_str()))
+        .map(|s| SlotSnapshot {
+            name: s.name.clone(),
+            memory_gib: s.memory_gib,
+            device: s.device.clone().unwrap_or_else(|| "gpu".to_string()),
+            node: node_id.clone(),
+            ..SlotSnapshot::default()
+        })
+        .collect();
+    let refs: Vec<&SlotSnapshot> = remote_slots.iter().collect();
+    let fp = compute_hardware_fingerprint(&cfg.runtime, None, &refs);
+    (node_id, fp)
+}
+
+fn infer_record_tier(cfg: &Config, model: &str, tag: Option<&str>) -> Tier {
+    if let Some(raw_tag) = tag.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(t) = Tier::parse(raw_tag) {
+            return t;
+        }
+        // Ignore internal routing tags like "m1-bandit-core" unless they match known task words.
+        let (task_tier, kws) = selector::task_target_tier(raw_tag);
+        if kws.len() > 1 {
+            return task_tier;
+        }
+    }
+    match cfg.models.get(model) {
+        Some(spec) => selector::infer_tier(model, spec),
+        None => Tier::Medium,
+    }
+}
+
+/// Estimate Wh consumed during a request of `latency_ms` on `node_id` from the
+/// latest `energy_samples` (local) or `node_energy_samples` (remote worker).
+/// Returns `None` when sensors or tables are absent so callers fall back cleanly.
+pub fn estimate_measured_wh(
+    conn: &Connection,
+    node_id: &str,
+    latency_ms: Option<i64>,
+) -> Option<f64> {
+    let ms = latency_ms.filter(|&v| v > 0)? as f64;
+    let hours = ms / 3_600_000.0;
+    let watts: Option<f64> = if node_id == "local" {
+        conn.query_row(
+            "SELECT COALESCE(wall_w, total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
+             FROM energy_samples ORDER BY ts DESC LIMIT 1",
+            [],
+            |r| r.get::<_, Option<f64>>(0),
+        )
+        .ok()
+        .flatten()
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(wall_w, total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
+             FROM node_energy_samples WHERE node = ?1 ORDER BY ts DESC LIMIT 1",
+            params![node_id],
+            |r| r.get::<_, Option<f64>>(0),
+        )
+        .ok()
+        .flatten()
+    };
+    watts
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .map(|w| (w * hours).max(0.0))
+}
+
+/// Passive hook invoked whenever a `UsageRecord` finishes in `usage.rs`.
+/// Never panics or fails the request log path.
+pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &UsageRecord) {
+    if record.kind == "skip" {
+        return;
+    }
+    if record.endpoint.as_deref() == Some("/v1/embeddings") {
+        return;
+    }
+    if record.agent.as_deref() == Some("locaility-bench") {
+        return;
+    }
+    let Some(model_id) = record.model.as_deref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    // Queue cancellations or client disconnects are user/client actions, not model failures.
+    if matches!(
+        record.outcome.as_deref(),
+        Some("cancelled" | "disconnected" | "queue_full")
+    ) {
+        return;
+    }
+
+    let cfg = load_cfg_best_effort(state_dir);
+    let (node_id, fp) = resolve_slot_node_and_fingerprint(&cfg, record.slot.as_deref());
+    let tier = infer_record_tier(&cfg, model_id, record.tag.as_deref());
+    let key = ScorecardKey::new(node_id.clone(), fp, model_id, tier);
+
+    let latency_ms = record.latency_ms.filter(|&v| v > 0).map(|v| v as f64);
+    let tok_s = match (record.completion_tokens, record.latency_ms) {
+        (Some(tok), Some(ms)) if tok > 0 && ms > 0 => Some((tok as f64 * 1000.0) / (ms as f64)),
+        _ => None,
+    };
+    let measured_wh = estimate_measured_wh(conn, &node_id, record.latency_ms);
+    let ok = record.outcome.as_deref().is_none_or(|o| o == "ok");
+
+    if !ok {
+        let outcome = TaskOutcome {
+            key,
+            local_passed: false,
+            cloud_reviews: 0,
+            escalated_to_cloud: false,
+            latency_ms,
+            tok_s,
+            measured_wh,
+            is_bootstrap_seed: false,
+            prior_source: None,
+        };
+        let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+        return;
+    }
+
+    let rounds = record.rounds.unwrap_or(1);
+    let is_retry = record.is_retry.unwrap_or(i64::from(rounds > 1)) != 0 || rounds > 1;
+    if is_retry {
+        record_petition_or_retry(conn, &key, latency_ms, tok_s, measured_wh, &cfg);
+        return;
+    }
+
+    let outcome = TaskOutcome {
+        key,
+        local_passed: true,
+        cloud_reviews: 0,
+        escalated_to_cloud: false,
+        latency_ms,
+        tok_s,
+        measured_wh,
+        is_bootstrap_seed: false,
+        prior_source: None,
+    };
+    let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+}
+
+/// Passive hook invoked whenever a `CloudUsageRecord` is logged in `usage.rs`.
+/// Attributes cloud review loops and escalations back to the local model that
+/// most recently served `record.task_id`.
+pub fn on_cloud_usage_recorded(
+    conn: &Connection,
+    state_dir: &Path,
+    record: &CloudUsageRecord,
+    is_escalation: bool,
+) {
+    let Some(task_id) = record
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let prev: Option<(String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT model, slot, tag FROM usage
+             WHERE task_id = ?1 AND kind = 'local' AND model IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            params![task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let Some((model_id, slot, tag)) = prev else {
+        return;
+    };
+    if model_id.is_empty() {
+        return;
+    }
+    let cfg = load_cfg_best_effort(state_dir);
+    let (node_id, fp) = resolve_slot_node_and_fingerprint(&cfg, slot.as_deref());
+    let tier = infer_record_tier(&cfg, &model_id, tag.as_deref().or(record.tag.as_deref()));
+    let key = ScorecardKey::new(node_id, fp, model_id, tier);
+    let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);
+}

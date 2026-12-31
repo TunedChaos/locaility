@@ -264,6 +264,9 @@ fn fetch_risk_summary(state_dir: &Path, diff: &str) -> String {
         task: None,
         tier: None,
         agent: Some("review-packet".to_string()),
+        node: None,
+        slot: None,
+        strict_pin: false,
         allow_swap: false,
         down: false,
     };

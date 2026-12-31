@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::clock;
@@ -23,8 +24,56 @@ use crate::http_client::http_json_ca;
 use crate::node_auth::verify_worker_identity;
 use crate::node_transport::{coordinator_headers, validate_node_transport_url};
 use crate::scheduler::{epoch_now, node_label, slot_by_name, Scheduler, SlotState};
+use crate::scorecard::TierScorecardSummary;
 
 const MAX_VERSION_LEN: usize = 64;
+const MAX_SCORECARD_SUMMARIES: usize = 16;
+
+/// Additive worker `/health` payload fields parsed by the coordinator.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeHealthReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scorecard_summaries: Vec<TierScorecardSummary>,
+}
+
+fn sanitize_fingerprint(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() || raw.len() > MAX_VERSION_LEN {
+        return None;
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    Some(raw.to_string())
+}
+
+fn sanitize_summaries(raw: Vec<TierScorecardSummary>) -> Vec<TierScorecardSummary> {
+    raw.into_iter()
+        .filter(|s| {
+            !s.model_id.trim().is_empty()
+                && s.model_id.len() <= 128
+                && !s.model_id.chars().any(char::is_control)
+                && s.alpha.is_finite()
+                && s.beta.is_finite()
+                && s.alpha > 0.0
+                && s.beta > 0.0
+                && s.ewma_latency_ms.is_finite()
+                && s.ewma_latency_ms >= 0.0
+                && s.ewma_tok_s.is_finite()
+                && s.ewma_tok_s >= 0.0
+                && s.ewma_wh.is_finite()
+                && s.ewma_wh >= 0.0
+        })
+        .take(MAX_SCORECARD_SUMMARIES)
+        .collect()
+}
 
 /// Normalize a worker-reported version string: trim whitespace, reject empty
 /// strings, control characters, and overly long values so untrusted responses
@@ -48,6 +97,8 @@ struct NodeEntry {
     name: String,
     url: String,
     version: Option<String>,
+    hardware_fingerprint: Option<String>,
+    scorecard_summaries: Vec<TierScorecardSummary>,
     down: bool,
     consecutive_failures: u32,
     last_ok_at: Option<String>,
@@ -161,6 +212,46 @@ impl NodeHealth {
         self.record_ok_inner(name, Some(sanitize_version(version)))
     }
 
+    /// Record a full `/health` report including optional hardware fingerprint
+    /// and empirical per-tier scorecard summaries.
+    pub fn record_probe_report(&self, name: &str, report: &NodeHealthReport) -> bool {
+        let was_down =
+            self.record_ok_inner(name, Some(sanitize_version(report.version.as_deref())));
+        let mut nodes = self.lock();
+        if let Some(entry) = nodes.get_mut(name) {
+            entry.hardware_fingerprint =
+                sanitize_fingerprint(report.hardware_fingerprint.as_deref());
+            entry.scorecard_summaries = sanitize_summaries(report.scorecard_summaries.clone());
+        }
+        was_down
+    }
+
+    /// Return verified `node_id -> hardware_fingerprint` map for healthy remote nodes.
+    pub fn remote_fingerprints(&self) -> BTreeMap<String, String> {
+        let nodes = self.lock();
+        let mut out = BTreeMap::new();
+        for (name, entry) in nodes.iter() {
+            if !entry.down {
+                if let Some(ref fp) = entry.hardware_fingerprint {
+                    out.insert(name.clone(), fp.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Return `(hardware_fingerprint, scorecard_summaries)` cached for `name`.
+    pub fn scorecards_for(&self, name: &str) -> (Option<String>, Vec<TierScorecardSummary>) {
+        let nodes = self.lock();
+        match nodes.get(name) {
+            Some(e) => (
+                e.hardware_fingerprint.clone(),
+                e.scorecard_summaries.clone(),
+            ),
+            None => (None, Vec::new()),
+        }
+    }
+
     /// Record a worker readiness event (`node.ready`/`node.up`). Updates the
     /// recorded version only when a valid version string is supplied so legacy
     /// events never clear a probed version.
@@ -246,17 +337,30 @@ impl NodeHealth {
     }
 }
 
-/// One health probe: GET `<node url>/health` with the same transport rules
-/// as every other coordinator request (issue #5 URL validation, bearer +
-/// HMAC signing via `coordinator_headers`, private-CA bundle, and the
-/// worker identity echo from issue #4). Returns Ok(version) when the node
-/// answered 200 with a matching identity (version is None for legacy workers
-/// that omit `"version"`); Err with the reason otherwise.
-pub async fn probe_once(
+/// Parse a worker `/health` JSON object into a sanitized [`NodeHealthReport`].
+/// Backward-compatible with legacy workers omitting `version`, `hardware_fingerprint`,
+/// or `scorecard_summaries`.
+pub fn parse_health_report(body: &Value) -> NodeHealthReport {
+    let version = sanitize_version(body.get("version").and_then(Value::as_str));
+    let hardware_fingerprint =
+        sanitize_fingerprint(body.get("hardware_fingerprint").and_then(Value::as_str));
+    let raw_summaries: Vec<TierScorecardSummary> = body
+        .get("scorecard_summaries")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    NodeHealthReport {
+        version,
+        hardware_fingerprint,
+        scorecard_summaries: sanitize_summaries(raw_summaries),
+    }
+}
+
+/// Probe `GET <node url>/health` and return the full additive [`NodeHealthReport`].
+pub async fn probe_once_report(
     name: &str,
     node: &NodeConfig,
     timeout_s: f64,
-) -> Result<Option<String>, String> {
+) -> Result<NodeHealthReport, String> {
     validate_node_transport_url(&node.url, node.allow_plaintext)?;
     let url = format!("{}/health", node.url.trim_end_matches('/'));
     let hdrs = coordinator_headers(
@@ -280,19 +384,38 @@ pub async fn probe_once(
     }
     let body_id = body.get("node_id").and_then(Value::as_str);
     verify_worker_identity(node.node_id.as_deref(), None, body_id, name)?;
-    Ok(sanitize_version(
-        body.get("version").and_then(Value::as_str),
-    ))
+    Ok(parse_health_report(&body))
 }
 
-/// Spawn the background health loop and return its join handle; the caller
-/// aborts it on shutdown. The config is re-read every cycle so /admin/reload
-/// changes (interval, threshold, node list) take effect without a restart.
-/// Remote nodes only: the implicit "local" node is never probed.
+/// One health probe returning `Ok(version)` when the node answered 200 with a matching identity.
+pub async fn probe_once(
+    name: &str,
+    node: &NodeConfig,
+    timeout_s: f64,
+) -> Result<Option<String>, String> {
+    probe_once_report(name, node, timeout_s)
+        .await
+        .map(|r| r.version)
+}
+
+/// Spawn the background health loop without scorecard DB persistence (used by unit tests).
+#[allow(dead_code)]
 pub fn spawn(
     cfg: Arc<RwLock<Config>>,
     scheduler: Scheduler,
     health: Arc<NodeHealth>,
+) -> tokio::task::JoinHandle<()> {
+    spawn_with_usage(cfg, scheduler, health, None)
+}
+
+/// Spawn the background health loop and sync worker empirical scorecards into
+/// the coordinator's `UsageDb` (`model_scorecards`) while keeping the coordinator
+/// authoritative on cloud escalations.
+pub fn spawn_with_usage(
+    cfg: Arc<RwLock<Config>>,
+    scheduler: Scheduler,
+    health: Arc<NodeHealth>,
+    usage: Option<Arc<crate::usage::UsageDb>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -315,9 +438,6 @@ pub fn spawn(
                         .collect();
                     (cfg.clone(), nodes)
                 };
-                // Issue #60: refresh local live capabilities on non-static
-                // runtimes so GPU hot-plug/reset or RAM changes take effect
-                // without restarting the gateway.
                 if cfg_snap.runtime != "static" {
                     if let Ok(info) = crate::hardware::detect_info() {
                         let cap = crate::hardware_caps::capability_from_info(info);
@@ -334,15 +454,30 @@ pub fn spawn(
                     health.ensure_node(name, &node.url);
                 }
                 for (name, node) in &nodes {
-                    match probe_once(name, node, timeout_s).await {
-                        Ok(version) => {
-                            if health.record_probe_ok_with_version(name, version.as_deref()) {
+                    match probe_once_report(name, node, timeout_s).await {
+                        Ok(report) => {
+                            if health.record_probe_report(name, &report) {
                                 scheduler.mark_node_up(name);
                                 eprintln!("locaility-gateway: node '{name}' recovered (healthy)");
                             }
-                            // Issue #60: refresh remote live /hardware on every
-                            // healthy check; a verified probe clears any prior
-                            // capacity block for this node.
+                            if let (Some(usage_db), Some(fp)) =
+                                (usage.as_ref(), report.hardware_fingerprint.clone())
+                            {
+                                if !report.scorecard_summaries.is_empty() {
+                                    let conn_arc = usage_db.conn_handle();
+                                    let node_name = name.clone();
+                                    let summaries = report.scorecard_summaries.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        let conn =
+                                            conn_arc.lock().unwrap_or_else(|e| e.into_inner());
+                                        let _ =
+                                            crate::scorecard::store::merge_remote_worker_summaries(
+                                                &conn, &node_name, &fp, &summaries,
+                                            );
+                                    })
+                                    .await;
+                                }
+                            }
                             match crate::hardware_caps::probe_remote_hardware(name, node, timeout_s)
                                 .await
                             {

@@ -14,6 +14,7 @@ mod app_guard;
 #[cfg(test)]
 mod app_guard_tests;
 mod app_identity;
+mod bandit;
 mod bench;
 mod cli_ask;
 mod cli_completions;
@@ -110,6 +111,7 @@ mod sched_admin;
 mod sched_nodes;
 mod scheduler;
 mod schema;
+mod scorecard;
 mod secrets;
 mod selector;
 mod service;
@@ -503,10 +505,11 @@ async fn run_gateway(args_vec: Vec<String>) {
     );
     // Node health monitor (issue #2): probes remote nodes and drives the
     // scheduler's down-node failover. Aborted with the reaper on shutdown.
-    let node_health_task = node_health::spawn(
+    let node_health_task = node_health::spawn_with_usage(
         cfg.clone(),
         scheduler.clone(),
         app_state.node_health.clone(),
+        Some(app_state.usage.clone()),
     );
     // Optional background discovery refresh (issue #1): re-merge the source
     // on an interval when discovery.refresh_s > 0. Aborted on shutdown.

@@ -100,18 +100,84 @@ export function updateDraftSetup(
 	return next;
 }
 
+const PREF_ON_ALIASES = new Set(['on', 'true', '1', 'yes', 'y', 'enabled']);
+const PREF_OFF_ALIASES = new Set(['off', 'false', '0', 'no', 'n', 'disabled']);
+
+export function prefChoiceLabel(
+	pref: PreferenceItem | null | undefined,
+	choice: string
+): string {
+	const match = pref?.choice_options?.find((opt) => opt.value === choice);
+	return match?.label?.trim() ? match.label : choice;
+}
+
+export function prefChoiceSummary(
+	pref: PreferenceItem | null | undefined,
+	choice: string
+): string {
+	const match = pref?.choice_options?.find((opt) => opt.value === choice);
+	return match?.summary?.trim() ? match.summary : '';
+}
+
+export function uniquePrefChoices(pref: PreferenceItem | null | undefined): string[] {
+	const seenChoice = new Set<string>();
+	const seenLabel = new Set<string>();
+	const out: string[] = [];
+	for (const raw of pref?.choices ?? []) {
+		const choice = String(raw ?? '').trim();
+		if (!choice || seenChoice.has(choice)) continue;
+		const labelKey = prefChoiceLabel(pref, choice).trim().toLowerCase();
+		if (labelKey && seenLabel.has(labelKey)) continue;
+		seenChoice.add(choice);
+		if (labelKey) seenLabel.add(labelKey);
+		out.push(choice);
+	}
+	return out;
+}
+
+export function normalizePrefChoice(
+	pref: PreferenceItem | null | undefined,
+	choice: string | null | undefined
+): string {
+	const rawStr = String(choice ?? '');
+	if (!pref || pref.kind !== 'enum') return rawStr;
+	const lower = rawStr.trim().toLowerCase();
+	if (!lower) return '';
+	const canonical = uniquePrefChoices(pref);
+	const exact = canonical.find((c) => c.toLowerCase() === lower);
+	if (exact) return exact;
+	if (canonical.includes('on') && PREF_ON_ALIASES.has(lower)) return 'on';
+	if (canonical.includes('off') && PREF_OFF_ALIASES.has(lower)) return 'off';
+	const rawLabel = prefChoiceLabel(pref, lower).trim().toLowerCase();
+	if (rawLabel && rawLabel !== lower) {
+		const byLabel = canonical.find(
+			(c) => prefChoiceLabel(pref, c).trim().toLowerCase() === rawLabel
+		);
+		if (byLabel) return byLabel;
+	}
+	return rawStr.trim();
+}
+
 export function effectivePrefString(
 	pref: PreferenceItem | null | undefined,
 	draftPrefs: DraftPrefs
 ): string {
 	if (!pref) return '';
 	if (Object.prototype.hasOwnProperty.call(draftPrefs, pref.id)) {
-		return draftPrefs[pref.id];
+		return normalizePrefChoice(pref, draftPrefs[pref.id]);
 	}
 	if (pref.value !== null && pref.value !== undefined) {
-		return String(pref.value);
+		return normalizePrefChoice(pref, String(pref.value));
 	}
-	return pref.default ?? '';
+	return normalizePrefChoice(pref, pref.default ?? '');
+}
+
+export function prefStatusExplanation(status: string): string {
+	if (status === 'answered') return 'You chose this setting yourself.';
+	if (status === 'defaulted') {
+		return 'LocAIlity applied a safe default automatically; you can change or confirm it anytime.';
+	}
+	return 'You have not chosen this setting yet.';
 }
 
 export function updateDraftPref(
@@ -124,11 +190,12 @@ export function updateDraftPref(
 	const pref = serverState?.preferences?.find((p) => p.id === id);
 	const cleanVal = String(val ?? '');
 	const trimmed = cleanVal.trim();
+	const normalizedClean = normalizePrefChoice(pref, cleanVal);
 	const matchesAnsweredValue =
 		pref !== undefined &&
 		pref.status === 'answered' &&
 		trimmed !== '' &&
-		(String(pref.value) === cleanVal ||
+		(normalizePrefChoice(pref, String(pref.value)) === normalizedClean ||
 			(pref.kind === 'number' &&
 				Number.isFinite(Number(trimmed)) &&
 				Number(pref.value) === Number(trimmed)));
@@ -136,7 +203,7 @@ export function updateDraftPref(
 	if (matchesAnsweredValue) {
 		delete next[id];
 	} else {
-		next[id] = cleanVal;
+		next[id] = normalizedClean;
 	}
 	return next;
 }

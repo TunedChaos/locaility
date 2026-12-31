@@ -117,6 +117,9 @@ pub(crate) struct AskOpts {
     pub(crate) task: Option<String>,
     pub(crate) tier: Option<Tier>,
     pub(crate) agent: Option<String>,
+    pub(crate) node: Option<String>,
+    pub(crate) slot: Option<String>,
+    pub(crate) strict_pin: bool,
     pub(crate) allow_swap: bool,
     pub(crate) plan: bool,
     pub(crate) allow_chain: bool,
@@ -144,6 +147,9 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         task: None,
         tier: None,
         agent: None,
+        node: None,
+        slot: None,
+        strict_pin: false,
         allow_swap: false,
         plan: false,
         allow_chain: false,
@@ -195,6 +201,15 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
                 i += 1;
                 opts.agent = Some(argv.get(i).ok_or("--agent needs a value")?.clone());
             }
+            "--node" => {
+                i += 1;
+                opts.node = Some(argv.get(i).ok_or("--node needs a value")?.clone());
+            }
+            "--slot" => {
+                i += 1;
+                opts.slot = Some(argv.get(i).ok_or("--slot needs a value")?.clone());
+            }
+            "--strict-pin" => opts.strict_pin = true,
             "--tier" => {
                 i += 1;
                 let raw = argv.get(i).ok_or("--tier needs a value")?;

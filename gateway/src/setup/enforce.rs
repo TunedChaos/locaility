@@ -9,6 +9,131 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// Hook delegation enforcement posture (`off`, `warn`, or `enforce`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnforcementLevel {
+    Off,
+    Warn,
+    #[default]
+    Enforce,
+}
+
+impl EnforcementLevel {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "0" | "disabled" => Some(Self::Off),
+            "warn" | "warning" | "advisory" => Some(Self::Warn),
+            "enforce" | "strict" | "block" | "on" | "true" | "1" => Some(Self::Enforce),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Warn => "warn",
+            Self::Enforce => "enforce",
+        }
+    }
+}
+
+/// Resolved hook enforcement configuration from env vars + `config.json`.
+#[derive(Debug, Clone)]
+pub struct HooksPolicyConfig {
+    pub enforcement: EnforcementLevel,
+    pub auto_approve: bool,
+    pub max_direct_edit_lines: usize,
+    pub max_rounds: u32,
+    pub allowlist_paths: Vec<String>,
+}
+
+pub fn bypass_hooks_env_active() -> bool {
+    std::env::var("LOCAILITY_BYPASS_HOOKS")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+pub fn resolve_hooks_policy(
+    raw_cfg: &Value,
+    override_max_lines: Option<usize>,
+) -> HooksPolicyConfig {
+    let enforcement = if bypass_hooks_env_active() {
+        EnforcementLevel::Off
+    } else if let Some(lvl) = std::env::var("LOCAILITY_HOOK_ENFORCEMENT")
+        .ok()
+        .and_then(|v| EnforcementLevel::parse(&v))
+    {
+        lvl
+    } else if let Some(lvl) = raw_cfg
+        .pointer("/hooks/enforcement")
+        .and_then(Value::as_str)
+        .and_then(EnforcementLevel::parse)
+    {
+        lvl
+    } else if raw_cfg.pointer("/hooks/enabled").and_then(Value::as_bool) == Some(false) {
+        EnforcementLevel::Off
+    } else if let Some(lvl) = raw_cfg
+        .pointer("/preferences/hook_enforcement")
+        .and_then(Value::as_str)
+        .and_then(EnforcementLevel::parse)
+    {
+        lvl
+    } else {
+        EnforcementLevel::Enforce
+    };
+
+    let auto_approve = std::env::var("LOCAILITY_HOOK_AUTO_APPROVE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        || raw_cfg
+            .pointer("/hooks/auto_approve")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+    let max_direct_edit_lines = override_max_lines
+        .or_else(|| {
+            raw_cfg
+                .pointer("/hooks/max_direct_edit_lines")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+        })
+        .unwrap_or(25);
+
+    let max_rounds = std::env::var("LOCAILITY_MAX_EXEC_ATTEMPTS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .or_else(|| {
+            raw_cfg
+                .pointer("/rules/max_rounds")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32)
+                .filter(|&n| n >= 1)
+        })
+        .unwrap_or(5);
+
+    let allowlist_paths = raw_cfg
+        .pointer("/hooks/allowlist_paths")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    HooksPolicyConfig {
+        enforcement,
+        auto_approve,
+        max_direct_edit_lines,
+        max_rounds,
+        allowlist_paths,
+    }
+}
+
 fn read_json(path: PathBuf) -> Value {
     std::fs::read_to_string(path)
         .ok()
@@ -22,9 +147,15 @@ fn default_of(id: &str) -> &'static str {
         .unwrap_or("")
 }
 
-/// String value of a preference, or its default.
+/// String value of a preference, or its default (resolving legacy aliases such
+/// as `scope_grokbot` -> `scope_agents` and `this-bot` -> `this-agent`).
 pub fn pref_str(state_dir: &Path, id: &str) -> String {
     let cfg = read_json(state_dir.join("config.json"));
+    if let Some(key) = super::preferences::find_key(id) {
+        if let Some(s) = super::preferences::effective_value(&cfg, key).as_str() {
+            return s.to_string();
+        }
+    }
     cfg.get("preferences")
         .and_then(|p| p.get(id))
         .and_then(Value::as_str)
@@ -42,9 +173,10 @@ pub fn pref_f64(state_dir: &Path, id: &str) -> f64 {
 
 /// True when the user explicitly answered this preference.
 pub fn answered(state_dir: &Path, id: &str) -> bool {
+    let cid = super::preferences::canonical_key_id(id);
     super::preferences::load_answers(state_dir)
         .answered
-        .contains(id)
+        .contains(cid)
 }
 
 fn config_has_nodes(state_dir: &Path) -> bool {
@@ -172,20 +304,24 @@ pub fn rules_preferences_section(state_dir: &Path) -> String {
         "auto" => "you may fall back to a cloud model when local models fail; record it with llm-ask cloud",
         _ => "ask the user before falling back to a cloud model",
     };
-    let bots = match pref_str(state_dir, "scope_grokbot").as_str() {
-        "all" => "all of the user's Grok Bots use LocAIlity",
-        "this-bot" => {
-            "only the bot that installed LocAIlity uses it unless the user asks another bot"
+    let agents = match pref_str(state_dir, "scope_agents").as_str() {
+        "all" => {
+            "all standalone, persistent, scheduled, or orchestrated individual agents and bots use LocAIlity"
         }
-        _ => "each new bot asks the user on its first run whether it should use LocAIlity",
+        "this-agent" | "this-bot" => {
+            "only the individual agent or bot that configured LocAIlity uses it unless the user enables another one"
+        }
+        _ => {
+            "each new standalone, persistent, scheduled, or orchestrated agent or bot asks the user on its first run whether to use LocAIlity"
+        }
     };
     let projects = match pref_str(state_dir, "scope_projects").as_str() {
-        "global" => "LocAIlity rules apply in every project",
+        "global" => "LocAIlity rules apply in every project or repository workspace",
         "project" => "LocAIlity rules apply only in projects where they are installed",
-        _ => "ask the user when first working in a project that has no LocAIlity rule",
+        _ => "ask the user when first working in a project or repository workspace that has no LocAIlity rule",
     };
     format!(
-        "\n## Saved preferences\n\nThese come from the saved LocAIlity preferences (change them with locaility configure).\n\n- Cloud fallback: {cloud}.\n- Grok Bot scope: {bots}.\n- Project scope: {projects}.\n"
+        "\n## Saved preferences\n\nThese come from the saved LocAIlity preferences (change them with locaility configure).\n\n- Cloud fallback: {cloud}.\n- Individual agent / bot scope (persistent, scheduled, or orchestrated agents and bots with their own identity or memory, such as Grok Bot, OpenClaw, Letta, Hermes Agent, or Antigravity Orchestrator / automations; short-lived helper subagents inside a task inherit the active session scope): {agents}.\n- Project scope (coding tools and hybrid orchestrators working inside a project folder or repository): {projects}.\n"
     )
 }
 
@@ -313,16 +449,42 @@ mod tests {
             s.contains("ask the user before falling back to a cloud model"),
             "{s}"
         );
-        assert!(s.contains("each new bot asks"), "{s}");
+        assert!(
+            s.contains(
+                "each new standalone, persistent, scheduled, or orchestrated agent or bot asks"
+            ),
+            "{s}"
+        );
+        // Legacy scope_grokbot / this-bot config values still render accurately.
         std::fs::write(
             d.join("config.json"),
-            r#"{"preferences":{"cloud_fallback":"never","scope_grokbot":"all","scope_projects":"global"}}"#,
+            r#"{"preferences":{"cloud_fallback":"never","scope_grokbot":"this-bot","scope_projects":"global"}}"#,
+        )
+        .unwrap();
+        let legacy = rules_preferences_section(&d);
+        assert!(
+            legacy.contains("never fall back to a cloud model"),
+            "{legacy}"
+        );
+        assert!(
+            legacy.contains("only the individual agent or bot that configured LocAIlity"),
+            "{legacy}"
+        );
+        assert!(legacy.contains("every project"), "{legacy}");
+
+        // Canonical scope_agents takes precedence over stale scope_grokbot.
+        std::fs::write(
+            d.join("config.json"),
+            r#"{"preferences":{"cloud_fallback":"never","scope_agents":"all","scope_grokbot":"this-bot","scope_projects":"global"}}"#,
         )
         .unwrap();
         let s = rules_preferences_section(&d);
-        assert!(s.contains("never fall back to a cloud model"), "{s}");
-        assert!(s.contains("all of the user"), "{s}");
-        assert!(s.contains("every project"), "{s}");
+        assert!(
+            s.contains(
+                "all standalone, persistent, scheduled, or orchestrated individual agents and bots"
+            ),
+            "{s}"
+        );
         assert!(cloud_fallback_hint(&d).contains("never"));
         std::fs::remove_dir_all(&d).ok();
     }

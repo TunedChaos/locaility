@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use self::sources::{
-    builtin_leaderboard_entries, collect_hf_entries, collect_ollama_entries, load_json_entries,
-    resolve_target_env, split_sources, RawEntry,
+    builtin_leaderboard_entries, collect_hf_entries, collect_ollama_entries,
+    collect_openrouter_entries, compare_candidates, load_json_entries, resolve_target_env,
+    seed_installed_weak_priors, split_sources, RawEntry,
 };
 use crate::bench::speed_store::{
     latest_by_model as latest_speed_runs, open as open_speed_store, SpeedBenchRow,
@@ -43,6 +44,7 @@ pub struct ChallengerOpts {
     pub node: Option<String>,
     pub limit: usize,
     pub max_gb: Option<f64>,
+    pub seed_priors: bool,
 }
 
 impl Default for ChallengerOpts {
@@ -53,6 +55,7 @@ impl Default for ChallengerOpts {
             node: None,
             limit: 5,
             max_gb: None,
+            seed_priors: true,
         }
     }
 }
@@ -388,9 +391,18 @@ pub async fn discover_challengers(
             }
         }
         if requested_sources.contains(&"ollama".to_string()) {
-            match collect_ollama_entries(&roles).await {
+            match collect_ollama_entries(&cfg, &roles).await {
                 Ok(rows) => pool.extend(rows),
                 Err(e) => source_errors.push(format!("ollama: {e}")),
+            }
+        }
+        let has_or_fixture = std::env::var("LOCAILITY_OPENROUTER_FIXTURE")
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty());
+        if requested_sources.contains(&"openrouter".to_string()) || has_or_fixture {
+            match collect_openrouter_entries(&cfg, &roles).await {
+                Ok(rows) => pool.extend(rows),
+                Err(e) => source_errors.push(format!("openrouter: {e}")),
             }
         }
         requested_sources
@@ -405,6 +417,9 @@ pub async fn discover_challengers(
         }
     }
 
+    if opts.seed_priors && env.target_node == "local" {
+        seed_installed_weak_priors(state_dir, &cfg, &env.models, &pool);
+    }
     let history = load_bench_history(state_dir);
     let speed_history = load_speed_history(state_dir);
     let mut role_reports = Vec::new();
@@ -457,6 +472,10 @@ pub async fn discover_challengers(
 
         let mut seen_ids: BTreeMap<String, ChallengerCandidate> = BTreeMap::new();
         for e in &pool {
+            // OpenRouter is strictly for cloud baselines and weak priors, never local weight downloads.
+            if e.source.as_deref() == Some("openrouter") {
+                continue;
+            }
             if !entry_roles(e).iter().any(|r| r == role) {
                 continue;
             }
@@ -526,14 +545,7 @@ pub async fn discover_challengers(
             .into_values()
             .filter(|c| !c.already_installed)
             .collect();
-        candidates.sort_by(|a, b| {
-            (b.fits_memory && b.fits_disk)
-                .cmp(&(a.fits_memory && a.fits_disk))
-                .then_with(|| b.fits_memory.cmp(&a.fits_memory))
-                .then_with(|| b.beats_incumbent_claim.cmp(&a.beats_incumbent_claim))
-                .then_with(|| b.external_score.total_cmp(&a.external_score))
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        candidates.sort_by(compare_candidates);
         candidates.truncate(opts.limit.max(1));
 
         role_reports.push(RoleChallengerReport {

@@ -55,9 +55,15 @@ pub(crate) use dispatch::{
     allowed_by_pin, attribute_holds_to_nodes, evictable, node_label, pick_slot, ready_slot,
     slot_by_name,
 };
-use dispatch::{begin_load, cancel_queued_locked, try_dispatch, try_place, StartLoad};
-use types::slot_from_cfg;
-pub(crate) use types::{epoch_now, placeable, Inner, QueuedCancel, Slot, SlotState, State, Ticket};
+use dispatch::{
+    begin_load, cancel_queued_locked, try_dispatch_targeted, try_place_targeted, StartLoad,
+};
+#[cfg(test)]
+use dispatch::{try_dispatch, try_place};
+pub(crate) use types::{
+    epoch_now, placeable, same_or_sibling_task, Inner, QueuedCancel, Slot, SlotState, State, Ticket,
+};
+use types::{slot_from_cfg, slot_matches_target, usable_for};
 pub use types::{CancelResult, Dispatch};
 
 pub struct Scheduler {
@@ -242,6 +248,7 @@ impl Scheduler {
             let reserves = cfg.reserves();
             let mut any_fit = false;
             let mut fits_elsewhere = false;
+            let mut target_fits_placeable = false;
             let mut down_fit_nodes: Vec<String> = Vec::new();
             let mut blocked_cap: Option<crate::resources::HardwareCapacityError> = None;
             let bypass_mem = spec.is_some_and(|m| m.bypasses_mem_cap(&cfg.runtime));
@@ -275,6 +282,9 @@ impl Scheduler {
                 any_fit = true;
                 if placeable(&st, slot, exclude) {
                     fits_elsewhere = true;
+                    if slot_matches_target(slot, hint) && usable_for(slot, task) {
+                        target_fits_placeable = true;
+                    }
                 } else if (st.down_nodes.contains(&slot.node)
                     || st.disabled_nodes.contains(&slot.node))
                     && !down_fit_nodes.contains(&slot.node)
@@ -297,6 +307,19 @@ impl Scheduler {
                     model,
                     down_fit_nodes.join(", ")
                 )));
+            }
+            if let Some(h) = hint.filter(|h| h.has_target() && h.strict_pin) {
+                if !target_fits_placeable {
+                    let label = h
+                        .target_slot
+                        .as_deref()
+                        .or(h.target_node.as_deref())
+                        .unwrap_or("target");
+                    return Err(GatewayError::node_unavailable(format!(
+                        "strict target '{}' is unavailable or cannot fit model '{}'",
+                        label, model
+                    )));
+                }
             }
             drop(st);
             (cfg.gateway.queue_timeout_s, cfg.gateway.max_queue)
@@ -393,7 +416,9 @@ impl Scheduler {
                     // Only the head ticket dispatches and places, matching
                     // the reference's `queue[0] is ticket` gate.
                     let head_arrival = queue[0].arrival;
-                    match try_dispatch(
+                    match try_dispatch_targeted(
+                        &cfg,
+                        &self.inner.node_caps,
                         &mut st,
                         &self.inner.lb,
                         model,
@@ -411,7 +436,7 @@ impl Scheduler {
                             Outcome::Dispatched(dispatch)
                         }
                         None => {
-                            let start = try_place(
+                            let start = try_place_targeted(
                                 &cfg,
                                 &self.inner.node_caps,
                                 &self.inner.lb,
@@ -420,6 +445,7 @@ impl Scheduler {
                                 head_arrival,
                                 task,
                                 exclude,
+                                hint,
                             );
                             if let Some(start) = &start {
                                 // try_place marked the slot Loading (issue #34).
@@ -652,15 +678,50 @@ impl Scheduler {
         freed
     }
 
-    /// True when a slot that could run `model` is claimed by another task,
+    /// Drop claims held by `task_or_batch` or any `<task_or_batch>:<subtask>` sibling.
+    pub fn release_task_hold_prefix(&self, task_or_batch: &str) -> Vec<(String, Option<String>)> {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut freed = Vec::new();
+        for slot in &mut st.slots {
+            let matches = slot.held_by.as_deref().is_some_and(|h| {
+                h == task_or_batch
+                    || h.strip_prefix(task_or_batch)
+                        .is_some_and(|rest| rest.starts_with(':'))
+            });
+            if matches {
+                slot.held_by = None;
+                freed.push((slot.name.clone(), slot.model.clone()));
+            }
+        }
+        if !freed.is_empty() {
+            crate::events_sched::emit_hold_released(&self.inner, &st, task_or_batch, &freed);
+        }
+        drop(st);
+        self.inner.notify.notify_waiters();
+        freed
+    }
+
+    /// True when a slot that could run `model` is claimed by an unrelated task,
     /// so a request from `task` would block and belongs in the task queue.
     pub fn model_held_by_other(&self, model: &str, task: &str) -> bool {
         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.slots.iter().any(|slot| {
             crate::hardware_caps::fits_model_live(&cfg, &self.inner.node_caps, &st, slot, model)
-                && slot.held_by.as_deref().is_some_and(|h| h != task)
+                && slot
+                    .held_by
+                    .as_deref()
+                    .is_some_and(|h| !same_or_sibling_task(h, task))
         })
+    }
+
+    /// Return the slot name currently claimed in memory by `task` (exact match).
+    pub fn held_slot_for_task(&self, task: &str) -> Option<String> {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.slots
+            .iter()
+            .find(|s| s.held_by.as_deref() == Some(task))
+            .map(|s| s.name.clone())
     }
 
     /// Re-apply holds restored from the database at startup: (task, slot)

@@ -173,6 +173,11 @@ fn build_get_request(req: &Value, download: bool, schedule: bool) -> Result<GetR
         pip: str_field(req, "pip"),
         python: str_field(req, "python").unwrap_or_else(|| "python3".to_string()),
         run: str_field(req, "run"),
+        revision: str_field(req, "revision"),
+        allow_unverified_org: req
+            .get("allow_unverified_org")
+            .and_then(Value::as_bool)
+            .unwrap_or(download || schedule),
     })
 }
 
@@ -224,6 +229,7 @@ async fn handle_challengers(req: &Value, state_dir: &Path) -> Response {
         node: str_field(req, "node"),
         limit: req.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize,
         max_gb: req.get("max_gb").and_then(Value::as_f64),
+        seed_priors: true,
     };
     match discover_challengers(&opts, state_dir).await {
         Ok(report) => {

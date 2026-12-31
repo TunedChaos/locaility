@@ -75,12 +75,20 @@ pub(super) fn definitions() -> Value {
         },
         {
             "name": "locaility_ask",
-            "description": "Send a prompt (and optional files) to a configured local model and return only the cleaned answer.",
+            "description": "Send a prompt (or a concurrent multi-node `subtasks` DAG/batch) to configured local models and return cleaned output(s).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "Configured model name, 'auto', or 'auto:<task>'."},
-                    "prompt": {"type": "string"},
+                    "model": {"type": "string", "description": "Configured model name, 'auto', or 'auto:<task>' (optional when `subtasks` is provided)."},
+                    "prompt": {"type": "string", "description": "Prompt text (or shared task context when `subtasks` is provided)."},
+                    "subtasks": {"type": "array", "description": "Optional concurrent DAG/batch subtasks across 1..N nodes (objects with id, prompt, role, tier, model, node, slot, strict_pin, depends_on, or '[id=]role:prompt' strings)."},
+                    "task_id": {"type": "string", "description": "Optional batch task id when `subtasks` is provided."},
+                    "fail_fast": {"type": "boolean", "description": "Abort remaining batch siblings immediately on first failure (default false: settle independent siblings, skip dependents)."},
+                    "allow_lan_stage": {"type": "boolean"},
+                    "allow_tier_downgrade": {"type": "boolean"},
+                    "node": {"type": "string", "description": "Optional target node name (X-LOCAILITY-Node)."},
+                    "slot": {"type": "string", "description": "Optional target slot name (X-LOCAILITY-Slot)."},
+                    "strict_pin": {"type": "boolean", "description": "Fail fast with 503 if target node/slot is unavailable instead of failing over."},
                     "system": {"type": "string"},
                     "files": {"type": "array", "items": {"type": "string"}},
                     "max_tokens": {"type": "integer"},
@@ -92,8 +100,7 @@ pub(super) fn definitions() -> Value {
                     "agent": {"type": "string", "description": "Calling-agent name for usage tagging; defaults to locaility-mcp."},
                     "allow_swap": {"type": "boolean"},
                     "down": {"type": "boolean", "description": "Unload models and stop backends after answering."}
-                },
-                "required": ["model", "prompt"]
+                }
             }
         },
         {
@@ -343,7 +350,15 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
             ..PlanRequest::default()
         };
         return match strategy::select_plan(&cfg, &snaps, &runtime::is_downloaded, &plan_req) {
-            Ok(plan) => tool_ok(serde_json::to_string(&plan).unwrap_or_default()),
+            Ok(plan) => {
+                let serialized = serde_json::to_value(&plan).unwrap_or_default();
+                let bypass = serialized
+                    .get("cloud_bypass")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+                tool_ok(serialized.to_string())
+            }
             Err(e) => tool_err(e),
         };
     }
@@ -360,7 +375,15 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         history: Some(history),
     };
     match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
-        Ok(pick) => tool_ok(serde_json::to_string(&pick).unwrap_or_default()),
+        Ok(pick) => {
+            let serialized = serde_json::to_value(&pick).unwrap_or_default();
+            let bypass = serialized
+                .get("cloud_bypass")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+            tool_ok(serialized.to_string())
+        }
         Err(e) => tool_err(e),
     }
 }
@@ -527,10 +550,19 @@ pub(super) async fn call(
         "locaility_run" => call_run(args, state_dir, progress_tx).await,
         "locaility_log_errors" => call_log_errors(args, state_dir),
         "locaility_ask" => {
+            if args
+                .get("subtasks")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+            {
+                return Some(crate::cli_ask::dag::mcp_ask_dag(args, state_dir).await);
+            }
             let model = args.get("model").and_then(Value::as_str).unwrap_or("");
             let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
             if model.is_empty() || prompt.trim().is_empty() {
-                return Some(tool_err("model and prompt are required".to_string()));
+                return Some(tool_err(
+                    "model and prompt are required (or provide non-empty subtasks)".to_string(),
+                ));
             }
             let params = SingleAskParams {
                 model: model.to_string(),
@@ -561,12 +593,16 @@ pub(super) async fn call(
                     .get("tier")
                     .and_then(Value::as_str)
                     .and_then(Tier::parse),
-                // Issue #19: the caller may name itself; ask_single defaults
-                // to locaility-mcp (or LOCAILITY_AGENT) when absent.
                 agent: args
                     .get("agent")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                node: args.get("node").and_then(Value::as_str).map(str::to_string),
+                slot: args.get("slot").and_then(Value::as_str).map(str::to_string),
+                strict_pin: args
+                    .get("strict_pin")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 allow_swap: args
                     .get("allow_swap")
                     .and_then(Value::as_bool)

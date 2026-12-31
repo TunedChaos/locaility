@@ -693,3 +693,31 @@ async fn restore_backup_propagates_reload_restart_needed_when_enqueued_false() {
     let snap: Value = serde_json::from_str(&raw).expect("parse snapshot json");
     assert_eq!(snap["control"]["restart_required"], json!(true));
 }
+
+#[test]
+fn router_paths_hot_reload_and_discovery_requires_host_privilege() {
+    assert_eq!(
+        classify_config_path("router.enabled"),
+        (MutabilityTier::HotReload, Vec::new())
+    );
+    assert_eq!(
+        classify_config_path("router.cost_profile"),
+        (MutabilityTier::HotReload, Vec::new())
+    );
+    assert_eq!(
+        classify_config_path("router.discovery.trusted_hf_orgs"),
+        (MutabilityTier::HotReload, Vec::new())
+    );
+    assert!(!crate::control::host_priv::is_host_privilege_config_path(
+        "router.enabled"
+    ));
+    assert!(!crate::control::host_priv::is_host_privilege_config_path(
+        "router.cost_profile"
+    ));
+    assert!(crate::control::host_priv::is_host_privilege_config_path(
+        "router.discovery.trusted_hf_orgs"
+    ));
+    assert!(crate::control::host_priv::is_host_privilege_config_path(
+        "router.discovery.allowed_mirror_hosts"
+    ));
+}

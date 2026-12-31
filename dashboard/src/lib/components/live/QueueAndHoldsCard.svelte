@@ -5,8 +5,10 @@
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import { batchHoldCounts, parseBatchTaskId } from '$lib/utils/view_helpers';
 
 	let releasingTask = $state<string | null>(null);
+	let releasingBatch = $state<string | null>(null);
 	let confirmReleaseAll = $state(false);
 	let releasingAll = $state(false);
 	let actionMsg = $state<string | null>(null);
@@ -25,10 +27,12 @@
 			placement: gatewayStore.modelPlacement(modelName)
 		}))
 	);
+	const holdBatchMap = $derived(batchHoldCounts(holds));
 	const holdRows = $derived(
 		holds.map((h) => ({
 			h,
-			holdNode: h.node || gatewayStore.slotNodeMap[h.slot] || 'local'
+			holdNode: h.node || gatewayStore.slotNodeMap[h.slot] || 'local',
+			parsedTask: parseBatchTaskId(h.task)
 		}))
 	);
 
@@ -63,6 +67,21 @@
 		);
 		releasingTask = null;
 		actionMsg = res.ok ? `Released hold for ${taskId}.` : res.message;
+		await gatewayStore.refreshCore();
+	}
+
+	async function releaseBatchHolds(batchId: string): Promise<void> {
+		if (!batchId || releasingBatch) return;
+		releasingBatch = batchId;
+		actionMsg = null;
+		const res = await apiPost<{ released_count?: number; holds_cleared?: number }>(
+			`/admin/plan/${encodeURIComponent(batchId)}/release`,
+			{}
+		);
+		releasingBatch = null;
+		actionMsg = res.ok
+			? `Released batch ${batchId} (${res.data.holds_cleared ?? 0} hold(s) cleared).`
+			: res.message;
 		await gatewayStore.refreshCore();
 	}
 
@@ -235,9 +254,22 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each holdRows as { h, holdNode } (`${h.task}-${h.slot}`)}
+								{#each holdRows as { h, holdNode, parsedTask } (`${h.task}-${h.slot}`)}
 									<tr>
-										<td class="font-mono text-xs">{h.task}</td>
+										<td class="font-mono text-xs">
+											{#if parsedTask?.batchId}
+												<div class="flex flex-wrap items-center gap-1">
+													<span
+														class="pill badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent"
+													>
+														batch {parsedTask.batchId}
+													</span>
+													<span>{parsedTask.subtaskId}</span>
+												</div>
+											{:else}
+												{h.task}
+											{/if}
+										</td>
 										<td>
 											<div class="cell-nodes flex flex-wrap items-center gap-1.5">
 												<span class="font-mono text-xs">{h.slot || '-'}</span>
@@ -255,14 +287,26 @@
 											{Math.round(h.age_s ?? 0)}s
 										</td>
 										<td class="text-right">
-											<button
-												type="button"
-												disabled={releasingTask === h.task}
-												class="btn btn-ghost btn-xs text-warning"
-												onclick={() => releaseSingleHold(h.task)}
-											>
-												Release
-											</button>
+											<div class="flex flex-wrap items-center justify-end gap-1">
+												{#if parsedTask?.batchId && (holdBatchMap[parsedTask.batchId] ?? 0) >= 1}
+													<button
+														type="button"
+														disabled={releasingBatch === parsedTask.batchId}
+														class="btn btn-ghost btn-xs text-accent"
+														onclick={() => releaseBatchHolds(parsedTask.batchId!)}
+													>
+														Release batch
+													</button>
+												{/if}
+												<button
+													type="button"
+													disabled={releasingTask === h.task}
+													class="btn btn-ghost btn-xs text-warning"
+													onclick={() => releaseSingleHold(h.task)}
+												>
+													Release
+												</button>
+											</div>
 										</td>
 									</tr>
 								{/each}

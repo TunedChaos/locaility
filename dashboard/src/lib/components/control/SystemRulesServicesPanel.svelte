@@ -2,6 +2,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { apiGet, apiPost } from '$lib/api/client';
+	import HooksMcpControlCard, {
+		type HooksMcpAuditReport,
+		type PlatformCheckRow
+	} from '$lib/components/control/HooksMcpControlCard.svelte';
 	import ServicesDoctorSection, {
 		type DoctorCheckRow,
 		type ServiceUnitStatus
@@ -16,11 +20,9 @@
 			platforms?: Array<{ id: string; name: string; detected: boolean; target: string; format: string }>;
 			drift?: { checked?: string[]; stale?: string[]; clean?: boolean; error?: string };
 		};
-		hooks?: Array<{
-			platform: string;
-			detected: boolean;
-			check?: { status?: string; path?: string; error?: string };
-		}>;
+		hooks?: PlatformCheckRow[];
+		mcp_clients?: PlatformCheckRow[];
+		hooks_mcp_audit?: HooksMcpAuditReport;
 		harnesses?: {
 			active?: string | null;
 			detected?: Array<{ id: string; installed: boolean; binary?: string | null }>;
@@ -136,9 +138,18 @@
 			onRerunDoctor={() => void loadSystem()}
 		/>
 
+		<HooksMcpControlCard
+			hooks={snapshot?.hooks ?? []}
+			mcpClients={snapshot?.mcp_clients ?? []}
+			audit={snapshot?.hooks_mcp_audit ?? null}
+			{busy}
+			onRunAction={(title, body, refreshAfter = true) =>
+				void runSystemAction(title, body, refreshAfter)}
+		/>
+
 		<CollapsibleCard
 			id="ctrl-sys-rules-hooks"
-			title="Agent Rules, Lifecycle Hooks &amp; Coding Harnesses"
+			title="Agent Platform Rules &amp; Local Coding Harnesses"
 			countBadge={snapshot?.rules?.drift?.clean ? 'rules clean' : 'drift check'}
 		>
 			{#snippet headerActions()}
@@ -175,28 +186,6 @@
 				</div>
 
 				<div class="flex flex-col gap-3">
-					<div class="rounded-lg border border-base-300 bg-base-100 p-3">
-						<div class="mb-2 font-semibold text-base-content">Lifecycle Hooks (claude, antigravity, cursor)</div>
-						<div class="flex flex-col gap-2">
-							{#each snapshot?.hooks ?? [] as h (h.platform)}
-								<div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/60 pb-1.5 last:border-b-0 last:pb-0">
-									<div class="flex items-center gap-1.5">
-										<span class="font-mono font-medium">{h.platform}</span>
-										<span class="badge badge-ghost badge-xs font-mono">{h.check?.status ?? (h.detected ? 'detected' : 'not_detected')}</span>
-									</div>
-									<div class="flex items-center gap-1">
-										<button type="button" disabled={busy} class="btn btn-outline btn-xs" onclick={() => void runSystemAction(`Check ${h.platform} hooks`, { action: 'hooks_install', platform: h.platform, dry_run: true }, false)}>
-											Check
-										</button>
-										<button type="button" disabled={busy} class="btn btn-primary btn-xs" onclick={() => void runSystemAction(`Install ${h.platform} hooks`, { action: 'hooks_install', platform: h.platform, dry_run: false })}>
-											Install
-										</button>
-									</div>
-								</div>
-							{/each}
-						</div>
-					</div>
-
 					<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-3">
 						<div class="flex flex-col gap-0.5">
 							<span class="font-semibold text-base-content">Coding Harness &amp; Model Sync</span>

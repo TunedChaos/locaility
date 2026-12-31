@@ -73,6 +73,10 @@ fn parse_get_request(
                 .collect()
         })
         .unwrap_or_default();
+    let confirmed = payload
+        .get("confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(GetRequest {
         repo,
         capability,
@@ -104,7 +108,10 @@ fn parse_get_request(
         now: payload.get("now").and_then(Value::as_bool).unwrap_or(false),
         schedule,
         max_gb: payload.get("max_gb").and_then(Value::as_f64),
-        yes: payload.get("yes").and_then(Value::as_bool).unwrap_or(false),
+        yes: payload
+            .get("yes")
+            .and_then(Value::as_bool)
+            .unwrap_or(confirmed),
         includes,
         pip: payload
             .get("pip")
@@ -122,6 +129,15 @@ fn parse_get_request(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        revision: payload
+            .get("revision")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        allow_unverified_org: payload
+            .get("allow_unverified_org")
+            .and_then(Value::as_bool)
+            .unwrap_or(confirmed),
     })
 }
 

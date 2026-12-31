@@ -36,7 +36,7 @@
 
 <section
 	data-section-id={id}
-	class="card min-w-0 border border-base-300 bg-base-200/90 shadow-xs {collapsed
+	class="card w-full min-w-0 border border-base-300 bg-base-200/90 shadow-xs {collapsed
 		? 'collapsed self-start !h-auto'
 		: ''} {extraClass}"
 >
@@ -45,7 +45,7 @@
 			? 'border-b-0'
 			: ''}"
 	>
-		<h2 class="text-xs font-semibold tracking-wider text-base-content/80 uppercase">
+		<h2 class="min-w-0 text-xs font-semibold tracking-wider text-base-content/80 uppercase [overflow-wrap:anywhere]">
 			{title}
 		</h2>
 
