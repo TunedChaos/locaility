@@ -1,6 +1,5 @@
 // gateway/src/db_ops.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#![cfg_attr(not(test), allow(dead_code))]
 //! Database status inspection, online `VACUUM INTO` `0600` backups, full
 //! incremental compaction, and live-handle-safe reset-to-zero (`locaility.db`
 //! and `queue.db`) with optional weak-prior seeding.

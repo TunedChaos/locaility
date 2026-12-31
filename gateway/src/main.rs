@@ -21,6 +21,7 @@ mod bandit_rightsize;
 mod bench;
 mod cli_ask;
 mod cli_completions;
+mod cli_db;
 mod cli_entry;
 mod cli_install;
 pub(crate) mod cli_install_win;
@@ -294,6 +295,10 @@ pub fn router(state: state::AppState) -> Router {
         .route(
             "/admin/control/config",
             post(control::config_api::update_config),
+        )
+        .route(
+            "/admin/control/db",
+            get(control::db_api::get_db).post(control::db_api::post_db),
         )
         .route(
             "/admin/control/staged/{id}/cancel",

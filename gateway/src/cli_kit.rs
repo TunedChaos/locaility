@@ -31,6 +31,7 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
                                                 manage and provision distributed worker nodes
   locaility service install | remove | restart | status  run the gateway or node as a service
   locaility doctor [--json]                      deterministic health checks for this install
+  locaility db status|backup|compact|reset       inspect, back up, compact, or reset SQLite databases
   locaility setup [--status|--json] [--reconfigure] [--dry-run] [--mark ID=STATUS]
                                                 configure unconfigured features, one at a time
   locaility configure [--show|--json] [--set KEY=VALUE] [--keep-defaults]
@@ -450,6 +451,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "node" => crate::node::cli::cmd_node(&argv[1..], &state_dir),
         "service" => crate::service::cmd_service(&argv[1..], &state_dir),
         "doctor" => crate::doctor::run(&argv[1..], &state_dir),
+        "db" => crate::cli_db::cmd_db(&argv[1..], &state_dir),
         "configure" => crate::setup::cmd_configure(&argv[1..], &state_dir),
         "setup" => crate::setup::cmd_setup(&argv[1..], &state_dir),
         "bench" => crate::bench::cmd_bench(argv[1..].to_vec(), state_dir.clone()),

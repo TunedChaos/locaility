@@ -119,9 +119,25 @@ LocAIlity stores runtime state in two SQLite WAL databases under
 | `locaility.db` v3 (`0.8.5` to `0.21.3`) | Adds the `harness_scorecards` table keyed by `(node_id, hardware_fingerprint, model_id, harness_id, task_tier)` while keeping `model_scorecards` completely untouched, records v4 in `schema_migrations`, and advances `schema_version` to `4`. |
 | `locaility.db` > v4 or `queue.db` > v1 | Startup fails closed with an error naming the observed and supported schema versions so an older binary never corrupts newer data. |
 
-### Backing Up and Restoring Before Major Upgrades
+### Backing Up, Compacting, and Resetting Databases (`locaility db`)
 
-Stop the gateway or wait for idle before copying SQLite files (or use `sqlite3 .backup` while live):
+Use the built-in `locaility db` subcommand (which talks to `/admin/control/db` when the gateway is running, or operates directly on `<state_dir>` when offline) for transactionally consistent `0600` `VACUUM INTO` snapshots, multi-tier telemetry downsampling + `PRAGMA auto_vacuum = INCREMENTAL` compaction, or idle-gated cluster resets:
+
+```bash
+# Inspect SQLite/WAL sizes, auto_vacuum posture, and per-table row counts across local + workers
+locaility db status --include-nodes
+
+# Create 0600 online snapshots under <state_dir>/backups/db/<timestamp>/
+locaility db backup --include-nodes
+
+# Roll up older telemetry (6h raw -> 5m to 7d -> 1h to 30d) and shrink SQLite + WAL files
+locaility db compact --include-nodes
+
+# Back up and reset local + remote worker databases to zero while idle, re-seeding weak priors
+llm-use down && locaility db reset --backup --include-nodes --seed-priors --yes
+```
+
+Manual `sqlite3 .backup` remains supported as well:
 
 ```bash
 STATE="${LOCAILITY_STATE:-$HOME/.local/state/locaility}"

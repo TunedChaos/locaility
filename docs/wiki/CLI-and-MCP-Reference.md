@@ -35,6 +35,7 @@ locaility rules remove       # strip the managed blocks back out
 locaility hook <event>       # native Rust lifecycle hook handler (--format default|antigravity|claude|cursor|gemini)
 locaility hooks install|check|remove --platform claude|antigravity|cursor|gemini|generic|git [--project DIR]
 locaility doctor             # install health check
+locaility db                 # SQLite footprint status, 0600 online backup, incremental compact, and cluster reset (status|backup|compact|reset)
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
@@ -171,7 +172,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /admin/usage`, `POST /admin/usage/skip`, `POST /admin/usage/cloud` | Usage report (transparent ROI breakdown: first-pass vs retry churn vs escalations), skip records, and cloud spend records. |
 | `GET /admin/webhooks`, `POST /admin/webhooks`, `DELETE /admin/webhooks/{id}` | List, register, and remove runtime event webhooks (subject to `gateway.webhook_allowed_hosts`). |
 | `POST /admin/tasks/{id}/hold`, `POST /admin/tasks/{id}/release`, `POST /admin/tasks/{id}/heartbeat`, `POST /admin/tasks/release-all` | Task hold control (explicit idle-slot hold, release, heartbeat, release-all). |
-| `GET /admin/control/state`, `POST /admin/control/config`, `POST /admin/control/staged/{id}/cancel`, `POST /admin/control/backups/restore` | Dashboard control-plane state, dry-run leaf diff & `409 execution_in_progress` / `stage_when_idle` config updates, staged mutation cancel, and backup restore. |
+| `GET /admin/control/state`, `POST /admin/control/config`, `GET /admin/control/db`, `POST /admin/control/db`, `POST /admin/control/staged/{id}/cancel`, `POST /admin/control/backups/restore` | Dashboard control-plane state, dry-run leaf diff & `409 execution_in_progress` / `stage_when_idle` config updates, host-privileged SQLite status/backup/compact/reset (with optional signed worker `/control/db` fan-out), staged mutation cancel, and backup restore. |
 | `POST /admin/control/nodes`, `GET /admin/control/models`, `POST /admin/control/models`, `GET /admin/control/system`, `POST /admin/control/system` | Secret-free node & SSH lifecycle, model inventory/finder/confirmed downloads/lock-guarded prune, and host-privileged (`403 control_host_forbidden`) rules, 5-platform lifecycle hooks, 7-platform MCP client configs, harnesses, services, and doctor checks. |
 | `GET /admin/nodes/{name}/control/state`, `POST /admin/nodes/{name}/control/config`, `POST /admin/nodes/{name}/control/backups/restore`, `GET /admin/nodes/{name}/control/models`, `POST /admin/nodes/{name}/control/models`, `GET /admin/nodes/{name}/control/system`, `POST /admin/nodes/{name}/control/service/restart` | HMAC-signed remote worker control proxy (scrubbed worker config state, leaf diff, per-node `409` / `stage_when_idle` apply & backup restore, worker model prune/remove, worker doctor/service diagnostics, and 1-click BatchMode SSH `locaility-node` service restart). |
 
