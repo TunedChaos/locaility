@@ -1,20 +1,10 @@
 // gateway/src/cli_top.rs
-//! `llm-use top [--once] [--interval N]`: a terminal live view of the gateway.
-//! Polls the same four endpoints the dashboard uses and prints a compact
-//! summary of health, slots, queue, and usage ROI.
-
-use std::time::Duration;
+//! Terminal snapshot poller and plain-text renderer shared by `locaility tui`,
+//! `locaility top`, `llm-use tui`, and `llm-use top` (`--once` / non-TTY mode).
 
 use serde_json::Value;
 
-use crate::cli_use::{admin_headers, gateway_url};
-use crate::config::Config;
 use crate::http_client;
-
-const USAGE: &str = "llm-use top [--once] [--interval N]: live gateway view.
-
-  --once          print one snapshot and exit
-  --interval N    seconds between refreshes (default 2, minimum 1)";
 
 /// One poll of the four gateway endpoints. Each field is None when the
 /// endpoint was unreachable or returned a non-2xx status.
@@ -26,51 +16,8 @@ pub struct Snapshot {
     pub usage: Option<Value>,
 }
 
-pub async fn cmd_top(argv: &[String], cfg: &Config) -> i32 {
-    if argv
-        .iter()
-        .any(|a| a == "-h" || a == "--help" || a == "help")
-    {
-        println!("{USAGE}");
-        return 0;
-    }
-    let mut once = false;
-    let mut interval_s: u64 = 2;
-    let mut i = 0;
-    while i < argv.len() {
-        match argv[i].as_str() {
-            "--once" => once = true,
-            "--interval" if i + 1 < argv.len() => {
-                match argv[i + 1].parse::<u64>() {
-                    Ok(n) if n >= 1 => interval_s = n,
-                    _ => {
-                        eprintln!("llm-use top: --interval must be an integer >= 1");
-                        return 2;
-                    }
-                }
-                i += 1;
-            }
-            other => {
-                eprintln!("llm-use top: unknown option {other}\n{USAGE}");
-                return 2;
-            }
-        }
-        i += 1;
-    }
-
-    let base = gateway_url(cfg);
-    let headers = admin_headers(cfg);
-    if once {
-        let snap = poll(&base, &headers).await;
-        print!("{}", render_top(&snap));
-        return i32::from(snap.health.is_none());
-    }
-    loop {
-        let snap = poll(&base, &headers).await;
-        // Clear the screen and home the cursor for a stable redraw.
-        print!("\u{1b}[2J\u{1b}[H{}", render_top(&snap));
-        tokio::time::sleep(Duration::from_secs(interval_s)).await;
-    }
+pub(crate) async fn poll_snapshot(base: &str, headers: &[(&str, String)]) -> Snapshot {
+    poll(base, headers).await
 }
 
 async fn poll(base: &str, headers: &[(&str, String)]) -> Snapshot {

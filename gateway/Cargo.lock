@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "locaility-gateway"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
  "axum",
  "bytes",
@@ -397,6 +397,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

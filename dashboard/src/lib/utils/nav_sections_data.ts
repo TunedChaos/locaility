@@ -427,6 +427,22 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 	],
 	system: [
 		{
+			id: 'ctrl-sys-harnesses',
+			label: 'Local Coding Harnesses & Dynamic Auto-Pool',
+			shortLabel: 'Harnesses',
+			route: '/control',
+			controlTab: 'system',
+			keywords: ['harnesses', 'auto', 'pty', 'install', 'aider', 'opencode', 'codex', 'graveyard']
+		},
+		{
+			id: 'ctrl-sys-secrets',
+			label: 'Blind Secrets Store (OS Keyring & 0600 Vault)',
+			shortLabel: 'Secrets Store',
+			route: '/control',
+			controlTab: 'system',
+			keywords: ['secrets', 'keyring', 'vault', 'hf_token', 'artificial_analysis', 'secret_ref']
+		},
+		{
 			id: 'ctrl-sys-rules-hooks',
 			label: 'Platform Rules & Local Coding Harnesses',
 			shortLabel: 'Rules & Harnesses',

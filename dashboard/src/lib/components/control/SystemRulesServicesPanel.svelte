@@ -5,6 +5,7 @@
 	import HarnessControlCard, {
 		type HarnessesSnapshot
 	} from '$lib/components/control/HarnessControlCard.svelte';
+	import SecretsVaultCard from '$lib/components/control/SecretsVaultCard.svelte';
 	import HooksMcpControlCard, {
 		type HooksMcpAuditReport,
 		type PlatformCheckRow
@@ -175,6 +176,11 @@
 				onRunAction={(title, body, refreshAfter = true) =>
 					void runSystemAction(title, body, refreshAfter)}
 				onRefresh={() => void Promise.all([loadSystem(), gatewayStore.refreshCore()])}
+			/>
+
+			<SecretsVaultCard
+				secrets={snapshot?.harnesses?.secrets ?? null}
+				onChanged={() => void loadSystem()}
 			/>
 
 			<CollapsibleCard

@@ -416,10 +416,30 @@ pub async fn router_decide_post(
                 Some(0x5eed_cafe),
             );
             if let Some(obj) = out.as_object_mut() {
+                let chosen_model = obj
+                    .get("chosen_model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 if let Some(top) = joint.first() {
                     obj.insert("harness".into(), json!(top.harness));
                     obj.insert("harness_mode".into(), json!("auto"));
                     obj.insert("harness_cmd_hint".into(), json!(top.cmd_hint));
+                }
+                if let Some(up) = crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade(
+                    &state_dir,
+                    &raw_cfg,
+                    &cfg,
+                    &slots,
+                    &pool.eligible,
+                    chosen_model.as_deref(),
+                    intent,
+                    eff_tier,
+                    task.as_deref().or(Some(&prompt)),
+                ) {
+                    obj.insert(
+                        "recommended_harness_install".into(),
+                        serde_json::to_value(up).unwrap_or(Value::Null),
+                    );
                 }
                 obj.insert(
                     "joint_arms".into(),

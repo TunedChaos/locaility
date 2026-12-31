@@ -500,6 +500,118 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
       'expected 0 checked Auto-Pool toggles when 0 harnesses are wired to isolated test gateway, got ' + checkedUnwiredToggles,
     );
 
+    // 4c. Default Harness Auto dropdown (pinned at index 0 + tooltip), Split Installed/Available list, Inline PTY Drawer & Secrets Vault
+    const harnessSelectInfo = await page.evaluate(() => {
+      const sel = document.querySelector('[data-testid="default-harness-select"]');
+      if (!sel) return null;
+      const first = sel.options[0];
+      return {
+        title: sel.getAttribute('title') || '',
+        firstValue: first ? first.value : '',
+        firstText: first ? first.textContent.trim() : '',
+      };
+    });
+    assert(harnessSelectInfo !== null, 'missing [data-testid="default-harness-select"]');
+    assert(harnessSelectInfo.firstValue === 'auto', 'Default Harness index 0 must be auto, got ' + harnessSelectInfo.firstValue);
+    assert(
+      harnessSelectInfo.firstText.toLowerCase().includes('auto') &&
+        harnessSelectInfo.firstText.toLowerCase().includes('ideal harness'),
+      'Default Harness index 0 label should describe Auto: ' + harnessSelectInfo.firstText,
+    );
+    assert(
+      harnessSelectInfo.title.toLowerCase().includes('ideal harness'),
+      'Default Harness select missing Auto tooltip: ' + harnessSelectInfo.title,
+    );
+
+    await page.locator('[data-testid="installed-harnesses-section"]').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('[data-testid="available-harnesses-section"]').waitFor({ state: 'visible', timeout: 10000 });
+    const ptyMockHandler = async (route) => {
+      const req = route.request();
+      if (req.method() === 'POST') {
+        let postData = {};
+        try {
+          postData = JSON.parse(req.postData() || '{}');
+        } catch {}
+        if (postData.action === 'harness_pty_start' || postData.action === 'harness_pty_status') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              session_id: 'pty-e2e-1',
+              harness_id: postData.harness || 'aider',
+              stage: 'done',
+              status: 'succeeded',
+              prompt_state: { kind: 'none' },
+              chunks: [{ seq: 1, text: 'Mock PTY installer completed cleanly.\n' }],
+              next_seq: 1,
+              exit_code: 0,
+              wire_action: 'updated',
+            }),
+          });
+          return;
+        }
+      }
+      await route.continue();
+    };
+    await page.route('**/admin/control/system', ptyMockHandler);
+    try {
+      const firstInstallBtn = page.locator('[data-testid^="install-harness-btn-"]').first();
+      await firstInstallBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await firstInstallBtn.click();
+      const ptyDrawer = page.locator('[data-testid="harness-pty-drawer"]');
+      await ptyDrawer.waitFor({ state: 'visible', timeout: 10000 });
+      const confirmPrereq = ptyDrawer.locator('[data-testid="confirm-pty-prereqs-btn"]');
+      if (await confirmPrereq.isVisible()) {
+        await confirmPrereq.click();
+      }
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-testid="harness-pty-drawer"]')
+            ?.innerText.includes('Mock PTY installer completed cleanly.'),
+        null,
+        { timeout: 10000 },
+      );
+    } finally {
+      await page.unroute('**/admin/control/system', ptyMockHandler);
+    }
+
+    // Write-only Secrets Vault card
+    const secretsCard = page.locator('#card-ctrl-sys-secrets');
+    await secretsCard.waitFor({ state: 'visible', timeout: 10000 });
+    await secretsCard.locator('[data-testid="secret-name-input"]').fill('TEST_E2E_TOKEN');
+    await secretsCard.locator('[data-testid="secret-value-input"]').fill('e2e_secret_val_998877');
+    await secretsCard.locator('[data-testid="secret-save-btn"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('#card-ctrl-sys-secrets')?.innerText.includes('TEST_E2E_TOKEN'),
+      null,
+      { timeout: 10000 },
+    );
+    const secretsText = await secretsCard.innerText();
+    assert(!secretsText.includes('e2e_secret_val_998877'), 'SecretsVaultCard leaked secret value in DOM');
+    await secretsCard.getByRole('button', { name: 'Delete' }).first().click();
+
+    // Default Model Auto dropdown on /control?tab=models
+    await page.goto(base + '/control?tab=models', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="default-model-select"]', { timeout: 15000 });
+    const modelSelectInfo = await page.evaluate(() => {
+      const sel = document.querySelector('[data-testid="default-model-select"]');
+      if (!sel) return null;
+      const first = sel.options[0];
+      return {
+        title: sel.getAttribute('title') || '',
+        firstValue: first ? first.value : '',
+        firstText: first ? first.textContent.trim() : '',
+      };
+    });
+    assert(modelSelectInfo !== null, 'missing [data-testid="default-model-select"]');
+    assert(modelSelectInfo.firstValue === 'auto', 'Default Model index 0 must be auto, got ' + modelSelectInfo.firstValue);
+    assert(
+      modelSelectInfo.firstText.toLowerCase().includes('auto') &&
+        modelSelectInfo.firstText.toLowerCase().includes('ideal model'),
+      'Default Model index 0 label should describe Auto: ' + modelSelectInfo.firstText,
+    );
+
     // 5. Zero horizontal overflow across all 6 views at desktop, tablet, and mobile
     for (const [vpLabel, width, height] of VIEWPORTS) {
       await page.setViewportSize({ width, height });

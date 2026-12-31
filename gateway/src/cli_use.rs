@@ -24,7 +24,7 @@ const USAGE: &str = "llm-use: load, unload, and inspect local models within the 
   llm-use cancel REQUEST_ID [--reason R]  cancel a queued prompt before it starts running
   llm-use up | down [opts]         start the backend (and gateway if enabled) | release holds, unload everything, stop backends
   llm-use run [opts] -- CMD...     unload models, run CMD niced, save output to log file
-  llm-use top [--once] [--interval N]  live terminal view of gateway health, slots, queue, usage
+  llm-use top [--once] [--interval N] [--tab T]  interactive terminal UI (alias: llm-use tui)
   llm-use wait [opts]              block until a gateway event matches (--for open|idle|ready|drained|done|completed|failed|cancelled|TYPES --model --node --task --timeout SECS --since SEQ --no-immediate --stream --json --on-event CMD)
   llm-use gateway start|stop|status";
 
@@ -41,6 +41,7 @@ const COMMANDS: &[&str] = &[
     "down",
     "run",
     "top",
+    "tui",
     "wait",
     "gateway",
     "-h",
@@ -79,7 +80,7 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         }
     };
     let config_path = default_state_dir.join("config.json");
-    let read_only = matches!(cmd.as_str(), "status" | "list" | "top");
+    let read_only = matches!(cmd.as_str(), "status" | "list" | "top" | "tui");
     let loaded = gw::load_view_config(&config_path, read_only);
     let cfg = match loaded {
         Ok(c) => c,
@@ -523,7 +524,7 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             eprintln!("llm-use: released {held}models unloaded and backends stopped{note}");
             0
         }
-        "top" => crate::cli_top::cmd_top(&argv[1..], &cfg).await,
+        "top" | "tui" => crate::tui::cmd_tui(&argv[1..], &cfg, &default_state_dir).await,
         "wait" => crate::cli_wait::cmd_wait(&argv[1..], &cfg, slot).await,
         "gateway" => {
             let sub = argv.get(1).map(String::as_str).unwrap_or("status");
