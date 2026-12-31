@@ -73,6 +73,7 @@ pub(crate) fn cmd_install_with_info(
     let mut no_build = false;
     let mut harness_arg: Option<String> = None;
     let mut install_harness = false;
+    let mut install_prereqs = false;
     let mut yes = false;
     let mut reconfigure = false;
     let mut dry_run = false;
@@ -240,6 +241,7 @@ pub(crate) fn cmd_install_with_info(
                 }
             },
             "--install-harness" => install_harness = true,
+            "--install-prereqs" => install_prereqs = true,
             "--role" => match take_opt_val(argv, &mut i, inline, k) {
                 Ok(v) => role_arg = Some(v),
                 Err(e) => {
@@ -586,6 +588,7 @@ pub(crate) fn cmd_install_with_info(
             reconfigure,
             harness_arg: harness_arg.as_deref(),
             install_harness,
+            install_prereqs,
         };
         if let Err(e) =
             crate::setup::run_progressive(state_dir, &mut cfg_val, &profile, &setup_opts)

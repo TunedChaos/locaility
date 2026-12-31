@@ -143,7 +143,7 @@ fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
     out
 }
 
-fn build_argv_and_env(
+pub(super) fn build_argv_and_env(
     entry: &HarnessEntry,
     model: &str,
     prompt: &str,
@@ -233,7 +233,7 @@ fn build_argv_and_env(
     Ok((exe_path, args, env_map))
 }
 
-fn static_slot_snapshots(cfg: &Config) -> Vec<SlotSnapshot> {
+pub(super) fn static_slot_snapshots(cfg: &Config) -> Vec<SlotSnapshot> {
     cfg.slots
         .iter()
         .map(|s| SlotSnapshot {

@@ -5,10 +5,12 @@
 
 pub mod auto_select;
 mod cli;
+mod cli_ext;
 pub mod custom;
 mod docs;
 mod docs_ext;
 pub mod intel_sync;
+pub mod mcp_advisor;
 pub mod mcp_clients;
 mod migrate;
 mod migrate_apply;
@@ -16,10 +18,12 @@ mod migrate_assets;
 mod migrate_mcp;
 pub(crate) mod migrate_scan;
 mod migrate_sources;
+pub mod portability;
 pub mod prereqs;
 pub mod recommend;
 pub mod rubric;
 pub mod runner;
+pub mod test_drive;
 pub mod wire;
 
 pub use rubric::*;
@@ -119,6 +123,16 @@ pub struct HarnessEntry {
 impl HarnessEntry {
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.id)
+    }
+
+    pub fn effective_install_cmd(&self) -> Option<&str> {
+        if cfg!(windows) {
+            self.install_cmd_windows
+                .as_deref()
+                .or(self.install_cmd.as_deref())
+        } else {
+            self.install_cmd.as_deref()
+        }
     }
 
     pub fn effective_wire_strategy(&self) -> WireStrategy {
@@ -451,6 +465,29 @@ pub fn install_step(
     yes: bool,
     dry_run: bool,
 ) -> Result<(), String> {
+    install_step_with_prereqs(
+        state_dir,
+        cfg_val,
+        profile,
+        harness_arg,
+        install_missing,
+        false,
+        yes,
+        dry_run,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn install_step_with_prereqs(
+    state_dir: &Path,
+    cfg_val: &mut Value,
+    profile: &str,
+    harness_arg: Option<&str>,
+    install_missing: bool,
+    install_prereqs: bool,
+    yes: bool,
+    dry_run: bool,
+) -> Result<(), String> {
     let entries = load_harnesses(state_dir)?;
     let detected = detect_all(state_dir);
     print_table(&detected);
@@ -462,14 +499,22 @@ pub fn install_step(
         .map(str::to_string);
 
     let chosen: Option<&HarnessEntry> = if let Some(id) = harness_arg {
+        if is_valid_auto_selector(id) {
+            cfg_val
+                .as_object_mut()
+                .unwrap()
+                .insert("harness".into(), json!({"id": id.trim(), "auto_sync_installed": true}));
+            let _ = wire::sync_installed_harnesses(state_dir, cfg_val, dry_run);
+            return Ok(());
+        }
         let entry = find_entry(&entries, id)?;
         if installed(&entry.id) {
             Some(entry)
         } else if install_missing {
-            let Some(cmd) = entry.install_cmd.as_deref() else {
+            let Some(cmd) = entry.effective_install_cmd() else {
                 return Err(format!("'{}' has no install command", entry.id));
             };
-            prereqs::ensure_prereqs_cli(Some(&entry.id), &entry.prereqs, false, dry_run)?;
+            prereqs::ensure_prereqs_cli(Some(&entry.id), &entry.prereqs, install_prereqs, dry_run)?;
             if dry_run {
                 println!("  would run install command: {cmd}");
             } else {
