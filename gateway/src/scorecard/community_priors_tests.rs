@@ -128,6 +128,7 @@ fn validate_and_parse_bundle_filters_local_and_rejects_invalid_entries() {
 
 #[test]
 fn sync_verifies_sha256_and_seeding_preserves_empirical_and_calibrated_rows() {
+    let _env = crate::kit::test_env::lock_env();
     let src_dir = unique_temp_dir("locaility-comm-src");
     let state_dir = unique_temp_dir("locaility-comm-state");
     let bundle_path = src_dir.join(BUNDLE_ASSET);

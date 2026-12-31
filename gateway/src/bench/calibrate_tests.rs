@@ -115,6 +115,7 @@ async fn mock_queue(State(st): State<MockGwState>) -> Json<Value> {
 
 #[test]
 fn live_calibration_seeds_scorecards_respects_contention_and_drives_bandit_selection() {
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("locaility-calibrate-live");
     let suite_path = dir.join("suite.json");
     fs::write(

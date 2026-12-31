@@ -438,6 +438,7 @@ mod tests {
             select_model_with_bandit, BanditContext, PickRequest, SlotSnapshot, Tier,
         };
 
+        let _env = crate::kit::test_env::lock_env();
         let dir = unique_temp_dir("locaility-bandit-4tier");
         let slots = vec![
             SlotSnapshot {
