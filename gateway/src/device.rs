@@ -41,10 +41,34 @@ pub fn effective_device(slot: &SlotConfig, hardware_profile: &str) -> &'static s
     }
 }
 
+/// Canonical 4-tier hardware speed rank (`0` = fastest): `gpu < hybrid < cpu < nvme`.
+pub fn device_tier_rank(device: &str) -> u8 {
+    match device.trim().to_ascii_lowercase().as_str() {
+        "gpu" => 0,
+        "hybrid" => 1,
+        "cpu" => 2,
+        "nvme" | "disk" => 3,
+        _ => 0,
+    }
+}
+
 /// Resolve the effective 4-tier [`ExecutionMode`] for a `(ModelSpec, slot_device)` pair.
+/// When `spec.execution_mode` is `Auto`, an explicit target `slot_device` (`gpu`,
+/// `hybrid`, `cpu`, `nvme`) determines the arm mode so `allow_disk_offload: true`
+/// models placed on a GPU or CPU slot still read and record their GPU/CPU scorecards.
 pub fn resolve_arm_mode(spec: &ModelSpec, slot_device: &str) -> ExecutionMode {
-    match spec.effective_execution_mode() {
-        ExecutionMode::Auto => ExecutionMode::parse(slot_device).unwrap_or(ExecutionMode::Gpu),
+    match spec.execution_mode {
+        ExecutionMode::Auto => {
+            let slot_trimmed = slot_device.trim();
+            if !slot_trimmed.is_empty() && !slot_trimmed.eq_ignore_ascii_case("any") {
+                ExecutionMode::parse(slot_trimmed).unwrap_or(ExecutionMode::Gpu)
+            } else {
+                match spec.effective_execution_mode() {
+                    ExecutionMode::Auto => ExecutionMode::Gpu,
+                    mode => mode,
+                }
+            }
+        }
         explicit => explicit,
     }
 }
@@ -127,5 +151,29 @@ mod tests {
         assert!(pin_targets_device("device:nvme", "nvme"));
         assert!(model_fits_device("nvme", "gpu"));
         assert!(model_fits_device("nvme", "nvme"));
+    }
+
+    #[test]
+    fn allow_disk_offload_auto_mode_follows_target_slot_device_tier() {
+        let offload_auto = ModelSpec {
+            allow_disk_offload: true,
+            execution_mode: ExecutionMode::Auto,
+            ..ModelSpec::default()
+        };
+        assert_eq!(resolve_arm_mode(&offload_auto, "gpu"), ExecutionMode::Gpu);
+        assert_eq!(resolve_arm_mode(&offload_auto, "cpu"), ExecutionMode::Cpu);
+        assert_eq!(
+            resolve_arm_mode(&offload_auto, "hybrid"),
+            ExecutionMode::Hybrid
+        );
+        assert_eq!(resolve_arm_mode(&offload_auto, "nvme"), ExecutionMode::Nvme);
+        assert_eq!(resolve_arm_mode(&offload_auto, ""), ExecutionMode::Nvme);
+
+        let explicit_nvme = ModelSpec {
+            allow_disk_offload: true,
+            execution_mode: ExecutionMode::Nvme,
+            ..ModelSpec::default()
+        };
+        assert_eq!(resolve_arm_mode(&explicit_nvme, "gpu"), ExecutionMode::Nvme);
     }
 }

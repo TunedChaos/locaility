@@ -94,7 +94,10 @@ The cloud reviewer reads the packet plus targeted hunks instead of whole files: 
 
 Compiles, builds, test suites, container builds, data processing, media pipelines, simulations, benchmarks, and GPU jobs can compete with loaded models for RAM, VRAM, CPU, and disk I/O.
 
-- Wrap heavy jobs with `llm-use run -- <command>`. It unloads models, runs the command niced with capped threads, saves combined output to `<state-dir>/logs/last-run.log`, and echoes only the failure tail on error.
+- Wrap heavy jobs with `llm-use run -- <command>` (or MCP `locaility_run`). It waits cleanly via `/events/wait` if a local inference request is mid-flight (up to `LOCAILITY_RUN_DRAIN_TIMEOUT_S`, default 60s, never killing mid-stream output), unloads all idle local-host model servers regardless of the 15-minute `recently_used` window while keeping the gateway HTTP daemon, task holds, and remote worker nodes intact, sets `LOCAILITY_IN_RUN=1` on the child process, runs the command niced, saves combined output to `<state-dir>/logs/last-run.log`, and records a deterministic verification receipt in `<state-dir>/verify-receipts.json` keyed by the repository's effective code-tree fingerprint.
+- **Two-tier local compile and test cadence:**
+  1. **After each major code change** (completing a module, multi-file refactor, config/schema edit, or plan milestone): run incremental compile and tests for the touched stack via `llm-use run --errors-only -- <cmd>`.
+  2. **Before `git push` or opening/updating a pull request:** run the full repo preflight/test suite via `llm-use run --errors-only -- <cmd>` on the exact final code tree (`./scripts/release-preflight.sh --base origin/main` in `locaility`, `npm test` in `locaility-profiles`, `npm run validate && npm test && npm run build:check` in `locaility-benchmarks`, or the project's test suite). Running `git commit` after a clean test pass without further code modifications preserves the exact code-tree fingerprint, while any post-test code edit invalidates the receipt and requires re-verification before pushing.
 - Flags: `--errors-only` (slice error lines on failure; make it the default for builds and tests), `--keep-loaded` (small warm checks only), `--log PATH` (custom log file), `--json` (machine-readable), `--notify-url URL` (push completion), `--notify-token-env VAR`, `--notify-include-tail`, `--on-done CMD` (run a command when finished).
 - Never store task logs in `locaility.db` (it stays counts-only).
 
@@ -241,9 +244,11 @@ Every `locaility hook [<event>] [--format default|antigravity|claude|cursor|gemi
     - `ci_polling_loop`: blocks shell `sleep`/`watch` polling loops against `gh run`, `gh pr checks`, or CI checks.
     - `update_help`: blocks `locaility update --help` and redirects to `locaility update-check`.
     - `protected_path` and `zero_python`: blocks mutations to protected paths and blocks `*.py` or Python shebang writes inside zero-Python repositories.
+    - `unverified_code_before_pr`: blocks `git push`, `gh pr create`, and GitHub MCP PR/push tools (`create_pull_request`, `push_files`) when code-affecting files changed without a matching passing verification receipt in `<state-dir>/verify-receipts.json` for the current code-tree fingerprint (with a fast path for pure docs-only branches).
+    - `unverified_major_change`: emits a non-blocking reminder on `git commit` or after `3+` code files / `100+` lines are edited without an incremental local compile and test run via `llm-use run`.
     - `unapproved_download` / `user_approval_required`: requires explicit user approval on `llm-find get ... --download`, `locaility_find_get(download=true)`, and mutating MCP admin calls with `apply=true` (while optional `hooks.auto_approve: true` auto-allows safe non-mutating `locaility_*` / `llm-use` / `llm-ask` calls).
   - **Local delegation gates** (enforced in `enforce` mode when the local gateway is online; emit non-blocking warnings in `warn` mode):
-    - `unwrapped_heavy_cmd`: blocks raw verbose build/test/lint commands (`cargo test`, `cargo clippy`, `npm test`, `pytest`, etc.) and instructs the model to run `llm-use run --errors-only -- <cmd>` (or `locaility_run`).
+    - `unwrapped_heavy_cmd`: blocks raw verbose build/test/lint/preflight commands (`cargo test`, `cargo clippy`, `npm test`, `node --test`, `pytest`, `./scripts/release-preflight.sh`, `./scripts/run-dashboard-playwright.sh`, etc.) and instructs the model to run `llm-use run --errors-only -- <cmd>` (or `locaility_run`).
     - `unconsulted_delegatable_edit`: blocks direct cloud writes to standalone test files or brand-new standalone code modules when the session has not yet consulted `locaility_pick` / `locaility_plan` / `llm-use pick`.
     - `large_direct_edit`: blocks direct code edits exceeding `hooks.max_direct_edit_lines` (default `25`) before a local pass (`llm-ask`, `locaility_ask`, local coding harness) or `llm-ask skip`.
   - **Mandatory fail-safe escape hatches (zero deadlocks):**
@@ -260,9 +265,12 @@ locaility hooks install --platform claude [--project DIR]       # .claude/settin
 locaility hooks install --platform cursor [--project DIR]       # .cursor/hooks.json (project preferred for Cursor CLI) or ~/.cursor/hooks.json
 locaility hooks install --platform gemini [--project DIR]       # .gemini/settings.json or ~/.gemini/settings.json
 locaility hooks install --platform generic --out hooks.json
+locaility hooks install --platform git [--project DIR]          # <git-common-dir>/hooks/pre-push receipt + auto-verify gate
 locaility hooks check [--project DIR] [--all] [--json]          # verify adapters, retired tool names, and MCP visibility
 locaility hooks remove --platform claude [--project DIR]        # remove only LocAIlity-managed hook entries
 ```
+
+Installing `--platform git` writes an executable POSIX `/bin/sh` `pre-push` hook (`<git-common-dir>/hooks/pre-push`, backing up any existing user hook to `<state-dir>/backups/hooks/`) that checks `<state-dir>/verify-receipts.json` in `< 10ms` when a passing receipt already matches the current code tree, fast-paths pure docs-only branches, and automatically executes the repository's verification suite via `llm-use run --errors-only -- <cmd>` when missing or stale.
 
 All adapters back up existing config files before writing, merge idempotently while preserving unrelated user hooks, and support `--dry-run`. After changing hooks or MCP configs, verify **Antigravity Workspace Trust** and reload the active window or session so changes take effect.
 

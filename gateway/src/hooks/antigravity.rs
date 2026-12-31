@@ -48,6 +48,12 @@ struct AgState {
     model_loaded: bool,
     #[serde(default)]
     local_exec_attempts: u32,
+    #[serde(default)]
+    dirty_code_files: Vec<String>,
+    #[serde(default)]
+    dirty_code_lines: usize,
+    #[serde(default)]
+    reminded_major_change: bool,
 }
 
 fn conv_id(payload: &Value) -> &str {
@@ -327,6 +333,9 @@ fn ag_pre_tool_use(payload: &Value, state_dir: &Path, raw_cfg: &Value, opts: &Ho
             pick_consulted: st.pick_consulted,
             cloud_bypass: st.cloud_bypass,
             local_exec_attempts: st.local_exec_attempts,
+            dirty_code_files: st.dirty_code_files.len(),
+            dirty_code_lines: st.dirty_code_lines,
+            reminded_major_change: st.reminded_major_change,
         }
     });
     let outcome = decide_pre_tool_outcome(
@@ -472,6 +481,18 @@ fn ag_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
         changed = true;
     }
 
+    if super::verify_gate::update_post_tool_verify_state(
+        tool,
+        input,
+        payload,
+        Some(&artifact),
+        &mut state.dirty_code_files,
+        &mut state.dirty_code_lines,
+        &mut state.reminded_major_change,
+    ) {
+        changed = true;
+    }
+
     if changed {
         save_state(&artifact, cid, &state);
     }
@@ -492,7 +513,23 @@ fn ag_stop(payload: &Value, state_dir: &Path) -> Value {
         return json!({});
     };
     let cid = conv_id(payload);
-    if !load_state(&artifact, cid).model_loaded {
+    let mut state = load_state(&artifact, cid);
+    if !state.reminded_major_change
+        && (state.dirty_code_files.len() >= super::verify_gate::MAJOR_CHANGE_FILES
+            || state.dirty_code_lines >= super::verify_gate::MAJOR_CHANGE_LINES)
+    {
+        state.reminded_major_change = true;
+        save_state(&artifact, cid, &state);
+        return json!({
+            "decision": "continue",
+            "reason": format!(
+                "LocAIlity reminder: {} code file(s) ({} lines) were modified without a local compile/test check. Run incremental compile + tests via `llm-use run --errors-only -- <cmd>` (unloading idle local models first) after each major code change.",
+                state.dirty_code_files.len(),
+                state.dirty_code_lines
+            )
+        });
+    }
+    if !state.model_loaded {
         return json!({});
     }
     let Some(probe) = inspect_gateway_stop(state_dir) else {

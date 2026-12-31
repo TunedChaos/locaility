@@ -106,9 +106,9 @@ fn call_rules(args: &Value, state_dir: &Path) -> Value {
         "rules_audit" => rules_audit(state_dir),
         "rules_install" => rules_mutate(state_dir, platform, project.as_deref(), apply, false),
         "rules_remove" => rules_mutate(state_dir, platform, project.as_deref(), apply, true),
-        "hooks_check" => hooks_action(platform, project.as_deref(), "check", apply),
-        "hooks_install" => hooks_action(platform, project.as_deref(), "install", apply),
-        "hooks_remove" => hooks_action(platform, project.as_deref(), "remove", apply),
+        "hooks_check" => hooks_action(platform, project.as_deref(), state_dir, "check", apply),
+        "hooks_install" => hooks_action(platform, project.as_deref(), state_dir, "install", apply),
+        "hooks_remove" => hooks_action(platform, project.as_deref(), state_dir, "remove", apply),
         "hooks_audit" => hooks_mcp_audit(project.as_deref()),
         "mcp_check" => mcp_action(platform, project.as_deref(), "check", acp, apply),
         "mcp_install" => mcp_action(platform, project.as_deref(), "install", acp, apply),
@@ -227,13 +227,36 @@ fn rules_mutate(
     )
 }
 
-fn hooks_action(platform: Option<&str>, project: Option<&Path>, act: &str, apply: bool) -> Value {
+fn hooks_action(
+    platform: Option<&str>,
+    project: Option<&Path>,
+    state_dir: &Path,
+    act: &str,
+    apply: bool,
+) -> Value {
+    let dry_run = act == "check" || !apply;
+    if platform.is_some_and(|raw| raw.trim().eq_ignore_ascii_case("git")) {
+        return match crate::hooks::git_hook::run_git_hook_action(
+            project, None, state_dir, act, dry_run,
+        ) {
+            Ok(res) => tool_ok(
+                serde_json::to_string(&json!({
+                    "ok": act != "check" || res["status"].as_str() == Some("ok"),
+                    "action": act,
+                    "dry_run": dry_run,
+                    "results": [res],
+                }))
+                .unwrap_or_default(),
+            ),
+            Err(e) => tool_err(e),
+        };
+    }
     let selected: Vec<HookPlatform> = match platform {
         Some(raw) => match HookPlatform::parse(raw) {
             Some(p) => vec![p],
             None => {
                 return tool_err(format!(
-                "unknown hook platform '{raw}' (expected claude|antigravity|cursor|gemini|generic)"
+                "unknown hook platform '{raw}' (expected claude|antigravity|cursor|gemini|generic|git)"
             ))
             }
         },
@@ -243,7 +266,6 @@ fn hooks_action(platform: Option<&str>, project: Option<&Path>, act: &str, apply
             .filter(|p| p.is_detected())
             .collect(),
     };
-    let dry_run = act == "check" || !apply;
     let mut results = Vec::new();
     let mut ok = true;
     for p in selected {

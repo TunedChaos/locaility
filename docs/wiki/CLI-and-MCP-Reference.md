@@ -33,7 +33,7 @@ locaility rules audit [--prune-backups [--dry-run]]  # rule hygiene check and le
 locaility rules install      # render and write rules into each platform file (--worker-platform, --exclude-platform)
 locaility rules remove       # strip the managed blocks back out
 locaility hook <event>       # native Rust lifecycle hook handler (--format default|antigravity|claude|cursor|gemini)
-locaility hooks install|check|remove --platform claude|antigravity|cursor|gemini|generic [--project DIR]
+locaility hooks install|check|remove --platform claude|antigravity|cursor|gemini|generic|git [--project DIR]
 locaility doctor             # install health check
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)

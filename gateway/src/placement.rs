@@ -146,9 +146,9 @@ pub fn compute_placement(
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
         if let Some(ref pd) = preferred_device {
-            if pd != "gpu" && pd != "cpu" {
+            if !matches!(pd.as_str(), "gpu" | "hybrid" | "cpu" | "nvme" | "disk") {
                 warnings.push(format!(
-                    "subtask '{}' preferred_device '{}' is invalid (use gpu or cpu); ignoring override",
+                    "subtask '{}' preferred_device '{}' is invalid (use gpu, hybrid, cpu, or nvme); ignoring override",
                     sub.id, pd
                 ));
                 preferred_device = None;

@@ -408,8 +408,8 @@ pub fn protected_path_shell(cmd: &str) -> Option<String> {
 }
 
 fn is_python_shebang(content: &str) -> bool {
-    let t = content.trim_start();
-    t.starts_with("#!") && t.to_ascii_lowercase().contains("python")
+    let first_line = content.trim_start().lines().next().unwrap_or("");
+    first_line.starts_with("#!") && first_line.to_ascii_lowercase().contains("python")
 }
 
 fn expand_parent(raw: &str) -> PathBuf {
@@ -554,6 +554,12 @@ fn is_heavy_segment(tokens: &[&str]) -> bool {
                         "test" | "build" | "lint" | "check" | "typecheck" | "verify"
                     ))
         }
+        "node" => tokens.contains(&"--test"),
+        "release-preflight.sh" | "run-dashboard-playwright.sh" => true,
+        "sh" | "bash" => tokens.iter().skip(1).any(|t| {
+            let b = t.rsplit('/').next().unwrap_or(t);
+            matches!(b, "release-preflight.sh" | "run-dashboard-playwright.sh")
+        }),
         "pytest" => true,
         "python" | "python3" => sub == "-m" && sub2 == "pytest",
         "uv" => sub == "run" && sub2 == "pytest",
@@ -575,8 +581,9 @@ pub fn unwrapped_heavy_shell_cmd(cmd: &str) -> Option<String> {
     if lower.contains("llm-use run") {
         return None;
     }
-    for seg in lower.split(&[';', '\n', '|', '&'][..]) {
-        let tokens: Vec<&str> = seg.split_whitespace().collect();
+    for seg in super::shell_split::split_shell_segments(cmd) {
+        let lower_seg = seg.to_ascii_lowercase();
+        let tokens: Vec<&str> = lower_seg.split_whitespace().collect();
         if tokens.is_empty() || tokens.first() == Some(&"cd") {
             continue;
         }

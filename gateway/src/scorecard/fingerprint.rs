@@ -81,7 +81,7 @@ pub fn local_hardware_fingerprint(cfg: &Config, slots: &[SlotSnapshot]) -> Strin
     let local_slots: Vec<&SlotSnapshot> =
         slots.iter().filter(|s| s.norm_node() == "local").collect();
     let hw_info = if cfg.runtime != "static" {
-        crate::hardware::detect_info().ok()
+        crate::hardware::cached_detect_info().ok()
     } else {
         None
     };

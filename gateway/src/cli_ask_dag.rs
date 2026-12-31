@@ -253,6 +253,7 @@ pub(super) async fn plan_batch(
                 parallelizable: s.depends_on.is_empty(),
                 preferred_device: None,
                 preferred_node: s.node.clone(),
+                preferred_slot: s.slot.clone(),
                 allow_tier_downgrade: spec.allow_tier_downgrade,
             }
         })
