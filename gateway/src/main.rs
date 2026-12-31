@@ -140,6 +140,7 @@ mod strategy;
 mod strategy_history;
 mod strategy_hybrid;
 mod task_holds;
+mod tui;
 mod usage;
 mod verify_receipt;
 mod version;

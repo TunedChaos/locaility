@@ -242,7 +242,7 @@ Pass `--harness ID` to `locaility install` to pick a harness, and `--install-har
 
 ## Optional: Configure the MCP server (ASK before editing client config)
 
-`locaility-gateway mcp` is an on-demand stdio MCP server spawned by the client (never start it as a detached background daemon; only the HTTP gateway stays running in the background while needed; pass `--read-only` or set `gateway.mcp_read_only: true` to disable mutating admin/download actions). It exposes 22 tools: `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_plan`, `locaility_profile`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_wait`, `locaility_need`, `locaility_find_get`, `locaility_challengers`, `locaility_find_manage`, `locaility_doctor`, `locaility_config`, `locaility_service`, `locaility_node`, `locaility_rules`, and `locaility_telemetry`. MCP is provided by the Rust binary only:
+`locaility-gateway mcp` is an on-demand stdio MCP server spawned by the client (never start it as a detached background daemon; only the HTTP gateway stays running in the background while needed; pass `--read-only` or set `gateway.mcp_read_only: true` to disable mutating admin/download actions). It exposes 23 tools: `locaility_status`, `locaility_list`, `locaility_pick`, `locaility_plan`, `locaility_profile`, `locaility_run`, `locaility_ask`, `locaility_unload`, `locaility_skip`, `locaility_usage`, `locaility_log_errors`, `locaility_wait`, `locaility_need`, `locaility_find_get`, `locaility_challengers`, `locaility_find_manage`, `locaility_doctor`, `locaility_config`, `locaility_service`, `locaility_harness`, `locaility_node`, `locaility_rules`, and `locaility_telemetry`. MCP is provided by the Rust binary only:
 
 - **Shell-capable agents** (CLI/IDE coding agents): prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, avoids client MCP tool timeouts); MCP is optional.
 - **Non-shell or MCP-first agents**: configure the MCP server in the client's MCP settings so tools can invoke LocAIlity cleanly. Always **ASK** the user before modifying any client config file (or print the snippet if you lack file access).
@@ -274,7 +274,7 @@ Open `profiles/<profile>.md` and follow "Install the runtime". Prefer the user's
 ```sh
 llm-use up              # starts the backend and the gateway
 llm-use status          # slots, loaded models, gateway URL
-llm-use top             # live slot, queue, and load view
+llm-use top             # interactive terminal UI (alias: locaility tui / llm-use tui; --once for snapshot)
 llm-ask NAME "Reply with the word ready."
 llm-use down            # unload models and stop backends when finished
 ```

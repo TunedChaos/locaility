@@ -44,7 +44,10 @@ locaility bench challenge [--role all|ROLE --cases N --promote] # smallest-to-la
 locaility bench radar [--probe] [--json] # active optimization profile, calibration coverage, pain signals, and Pareto recommendations
 locaility bench sync-priors  # sync SHA256-verified community benchmark priors from TunedChaos/locaility-benchmarks
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
-locaility harness            # 44-harness catalog, auto-pool router, advisor, test-drive, audit & MCP (list|recommend|compare|prereqs|select|sync-models|run|test-drive|audit|skills|intel|mcp|migrate)
+locaility harness            # 44-harness catalog, auto-pool router, advisor, test-drive, audit, dismiss & MCP (list|recommend|compare|prereqs|select|sync-models|run|test-drive|audit|skills|intel|dismiss|mcp|migrate)
+locaility secret             # OS-keyring-first write-only blind secrets store (list|set|delete|backends)
+locaility tui                # interactive 3-tab terminal UI across slots, models, harnesses & secrets (--once --interval --tab)
+locaility top                # alias for locaility tui
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review
@@ -66,7 +69,8 @@ llm-use pick [TASK] [--optimize accuracy|speed|cost|balanced|eco] [--plan --expl
 llm-use plan-task [--task T --subtasks SPEC --allow-lan-stage --apply --release ID]  # dynamic GPU/CPU and multi-node placement
 llm-use load MODEL               # load now, waits for an idle slot
 llm-use unload MODEL             # unload once the slot is idle
-llm-use top                      # live slot and queue view
+llm-use top                      # interactive terminal UI across slots, models, and harnesses (--once for snapshot)
+llm-use tui                      # alias for llm-use top
 llm-use wait                     # block until a slot, queue, task, or node event
 llm-use cancel REQUEST_ID [--reason R]  # cancel a queued prompt before dispatch (non-retryable 410)
 llm-use release TASK             # end one task's slot hold
@@ -115,7 +119,7 @@ llm-find run-pending   # run the queue
 
 Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md).
 
-## The 22 MCP tools
+## The 23 MCP tools
 
 `locaility-gateway mcp` (also reachable as `locaility-mcp`, with optional `--read-only`) exposes:
 
@@ -140,6 +144,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_doctor` | Install health checks (`doctor`), live hardware `detect`, `version`, and `update_check`. |
 | `locaility_config` | Progressive setup (`router_enabled`, `router_cost_profile`, `inspect_gguf_templates`, etc.), user preferences, profile overrides/sync, bandit router policy (`router_show` / `router_set`), and `/admin/reload` (`apply` dry-run default). |
 | `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system service units and `loginctl` linger inspection (`apply` dry-run default). |
+| `locaility_harness` | Local coding harness catalog, hardware/third-party recommendations, dismissal memory (`dismiss_recommendation`), write-only `secret_ref` names, and interactive PTY installation (`install_start` gated by `PreToolUse` approval, `install_status`, `install_input` with blind `secret_ref`, `install_cancel`). |
 | `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, zero-downtime token rotation, and busy-safe updates (`apply` dry-run default). |
 | `locaility_rules` | Agent platform rules, 5-platform native lifecycle hooks (`hooks_audit`), 7-platform MCP client visibility (`--acp`), and local harness selection/sync (`apply` dry-run default). |
 | `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git `review_packet`, `bench_history`, and empirical bandit `scorecards`. |

@@ -48,6 +48,8 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility monitor around|events|status       crash forensics: samples and OOM events
   locaility energy [status|history] [--range R] [--json]
                                                 power draw, generation, and surplus hints
+  locaility tui [--once] [--interval N] [--tab slots|models|harnesses]
+                                                interactive terminal UI (alias: locaility top)
   locaility completions <bash|zsh|fish|powershell>
                                                 generate shell completion script
   locaility release-notes --repo OWNER/REPO --tag TAG [--prev-tag PREV] [--out PATH]
@@ -461,6 +463,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "review-packet" => crate::cli_review::cmd_review_packet(&argv[1..], &state_dir),
         "monitor" => crate::monitor::cmd_monitor(&argv[1..], &state_dir),
         "energy" => crate::energy::cmd_energy(&argv[1..], &state_dir),
+        "tui" | "top" => crate::tui::cmd_tui_sync(&argv[1..], &state_dir),
         "completions" => crate::cli_completions::cmd_completions(&argv[1..]),
         "release-notes" => crate::release_notes::cmd_release_notes(&argv[1..]),
         other => {

@@ -36,6 +36,8 @@ const LOCAILITY_CMDS: &[&str] = &[
     "secret",
     "service",
     "setup",
+    "top",
+    "tui",
     "update",
     "update-check",
     "version",
@@ -53,6 +55,7 @@ const LLM_USE_CMDS: &[&str] = &[
     "run",
     "status",
     "top",
+    "tui",
     "unload",
     "up",
     "wait",
@@ -204,6 +207,9 @@ _locaility_complete() {{
         energy)
             COMPREPLY=( $(compgen -W "status history --range --json" -- "$cur") )
             ;;
+        tui|top)
+            COMPREPLY=( $(compgen -W "--once --interval --tab slots models harnesses" -- "$cur") )
+            ;;
         setup)
             COMPREPLY=( $(compgen -W "--status --json --reconfigure --dry-run --mark --pending-options" -- "$cur") )
             ;;
@@ -330,6 +336,10 @@ _locaility_dispatch() {{
                 energy)
                     cmds=(status history --range --json)
                     _describe 'energy option' cmds
+                    ;;
+                tui|top)
+                    cmds=(--once --interval --tab slots models harnesses)
+                    _describe 'tui option' cmds
                     ;;
             esac
             ;;

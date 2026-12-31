@@ -413,6 +413,8 @@
       "secret",
       "service",
       "setup",
+      "top",
+      "tui",
       "update",
       "update-check",
       "version"
@@ -429,6 +431,7 @@
       "run",
       "status",
       "top",
+      "tui",
       "unload",
       "up",
       "wait"
