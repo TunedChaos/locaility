@@ -7,6 +7,7 @@
 pub mod extract;
 pub mod harvest;
 pub mod taxonomy;
+pub mod taxonomy_seeds;
 
 #[cfg(test)]
 mod tests;
