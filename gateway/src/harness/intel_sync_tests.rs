@@ -33,24 +33,13 @@ fn weekly_ttl_respects_freshness_offline_disabled_attestation_and_lockfile() {
     assert!(!res.synced);
     assert_eq!(res.skipped_reason.as_deref(), Some("intel_sync_disabled"));
 
-    // 3. preferences.require_attestation = true skips unattested third-party feeds unless explicitly allowed.
+    // 3. Built-in vetted sources sync out-of-the-box even when preferences.require_attestation = true!
     std::fs::write(
         dir.join("config.json"),
-        r#"{"preferences":{"intel_sync":"on","require_attestation":true}}"#,
+        r#"{"preferences":{"intel_sync":"on","require_attestation":"on"}}"#,
     )
     .unwrap();
-    let res = sync_weekly_intel_with_fetcher(&dir, false, false, false, 1_700_000_000, |_| {
-        panic!("fetcher must not run without allow_unattested")
-    })
-    .unwrap();
-    assert!(!res.synced);
-    assert_eq!(
-        res.skipped_reason.as_deref(),
-        Some("attestation_required_for_third_party_feeds")
-    );
-
-    // Passing allow_unattested_cli = true permits the sync and writes fresh metadata.
-    let res = sync_weekly_intel_with_fetcher(&dir, false, false, true, 1_700_000_000, |sd| {
+    let res = sync_weekly_intel_with_fetcher(&dir, false, false, false, 1_700_000_000, |sd| {
         write_verified_harness_intel(
             sd,
             &HarnessIntelBundle {
@@ -71,9 +60,34 @@ fn weekly_ttl_respects_freshness_offline_disabled_attestation_and_lockfile() {
         Ok((4, 12))
     })
     .unwrap();
-    assert!(res.synced);
+    assert!(
+        res.synced,
+        "built-in allowlisted intel feeds must sync under require_attestation='on', got {:?}",
+        res.skipped_reason
+    );
     assert_eq!(res.harness_entries, 4);
     assert_eq!(res.model_entries, 12);
+
+    // 3b. Custom third-party mirror hosts under require_attestation = true still require explicit opt-in.
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"preferences":{"intel_sync":"on","require_attestation":true},"router":{"discovery":{"allowed_mirror_hosts":["custom-mirror.example.com"]}}}"#,
+    )
+    .unwrap();
+    let res_custom =
+        sync_weekly_intel_with_fetcher(&dir, true, false, false, 1_700_000_100, |_| {
+            panic!("custom mirror must not run without allow_unattested under require_attestation")
+        })
+        .unwrap();
+    assert!(!res_custom.synced);
+    assert_eq!(
+        res_custom.skipped_reason.as_deref(),
+        Some("attestation_required_for_custom_intel_mirror")
+    );
+    let res_custom_ok =
+        sync_weekly_intel_with_fetcher(&dir, true, false, true, 1_700_000_100, |_| Ok((4, 12)))
+            .unwrap();
+    assert!(res_custom_ok.synced);
 
     // 4. Within 7-day weekly TTL (e.g. +2 days), non-forced sync skips cleanly.
     std::fs::write(
@@ -175,6 +189,108 @@ fn harness_intel_isolates_curation_queue_as_unvetted_and_computes_graveyard_and_
     // Tampered file must fail SHA-256 verification.
     std::fs::write(dir.join(HARNESS_INTEL_FILE), b"{}").unwrap();
     assert!(load_verified_harness_intel(&dir).is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parses_live_upstream_root_urls_rubric_ranks_top_level_graveyard_weeks_and_candidates() {
+    assert_eq!(
+        DEFAULT_HARNESS_INTEL_URL,
+        "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/harnesses.json"
+    );
+    assert_eq!(
+        DEFAULT_HARNESS_CHANGES_URL,
+        "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/changes.json"
+    );
+    assert_eq!(
+        DEFAULT_HARNESS_QUEUE_URL,
+        "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/curation-queue.json"
+    );
+
+    let dir = std::env::temp_dir().join("locaility-harness-live-schema");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let real_harnesses = json!({
+        "projects": [
+            {
+                "name": "opencode",
+                "github_id": "anomalyco/opencode",
+                "slug": "opencode",
+                "autonomy_rank": 4,
+                "recovery_rank": 3,
+                "license_signal": "open-source",
+                "tags": ["mcp", "provider-agnostic", "cli"],
+                "deep_dive": {
+                    "tooling_sandboxing": {"rank": 2},
+                    "context_memory": {"rank": 3},
+                    "lifecycle_hooks": {"rank": 3},
+                    "prompt_optimization": {"rank": 2}
+                },
+                "archived": null
+            }
+        ],
+        "graveyard": [
+            {
+                "github_id": "affaan-m/ECC",
+                "name": "everything-claude-code",
+                "reason": "suspected star manipulation \u{2014} fork-to-star anomaly"
+            }
+        ]
+    });
+    let real_changes = json!({
+        "weeks": [
+            {
+                "date": "2026-12-27",
+                "added": [{"name": "jcode", "github_id": "1jehuang/jcode"}],
+                "gainers": [{"name": "opencode", "github_id": "anomalyco/opencode", "delta": 2109}]
+            }
+        ]
+    });
+    let real_queue = json!({
+        "candidates": [
+            {"id": "langchain-ai/langgraph-bigtool", "since": "2026-12-20", "stars": 564}
+        ]
+    });
+
+    let bundle = build_harness_intel_from_upstream(
+        &real_harnesses,
+        Some(&real_changes),
+        Some(&real_queue),
+        &dir,
+        &[],
+        1_700_000_000,
+    );
+    let open_score = bundle
+        .remote_scores
+        .get("opencode")
+        .copied()
+        .expect("opencode rubric ranks must produce a remote score");
+    assert!(
+        open_score >= 85.0,
+        "expected opencode >= 85, got {open_score}"
+    );
+    let ecc = bundle
+        .graveyard_updates
+        .iter()
+        .find(|g| g.id == "everything-claude-code")
+        .expect("top-level graveyard array must be ingested");
+    assert!(
+        !ecc.reason.contains('\u{2014}') && !ecc.reason.contains('\u{2013}'),
+        "upstream em/en-dashes must be sanitized: {}",
+        ecc.reason
+    );
+    assert!(
+        !bundle.recent_changes.is_empty(),
+        "weeks[0] changes must populate recent_changes"
+    );
+    assert_eq!(bundle.curation_queue.len(), 1);
+    assert_eq!(
+        bundle.curation_queue[0].id,
+        "langchain-ai/langgraph-bigtool"
+    );
+    assert!(bundle.curation_queue[0].unvetted);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
