@@ -324,6 +324,10 @@ pub(crate) fn normalize_storage_config(raw: Option<&Value>) -> StorageConfig {
     if let Some(d) = obj.get("rollup_5m_days").and_then(Value::as_u64) {
         out.rollup_5m_days = (d as u32).clamp(1, 365);
     }
+    let min_rollup_days = out.raw_retention_hours.div_ceil(24).max(1);
+    if out.rollup_5m_days < min_rollup_days {
+        out.rollup_5m_days = min_rollup_days;
+    }
     if let Some(d) = obj.get("retention_days").and_then(Value::as_u64) {
         out.retention_days = (d as u32).clamp(1, 3650);
     }

@@ -19,7 +19,7 @@ use crate::config::Config;
 use crate::finder::challengers::{discover_challengers, ChallengerCandidate, ChallengerOpts};
 use crate::optimization::resolve_optimization_policy;
 use crate::runtime::NativeRuntime;
-use crate::scorecard::cache::{get_scorecard_cached, list_for_node_fingerprint_cached};
+use crate::scorecard::cache::snapshot_cached;
 use crate::scorecard::fingerprint::local_hardware_fingerprint;
 use crate::scorecard::ScorecardKey;
 use crate::selector::rank::slot_fits_model;
@@ -182,6 +182,7 @@ pub fn find_uncalibrated_arms(
         }
     }
 
+    let sc_snap = snapshot_cached(state_dir).ok().flatten();
     let hw_fp = local_hardware_fingerprint(cfg, slots);
     let mut calibrated = 0usize;
     let mut total = 0usize;
@@ -205,9 +206,9 @@ pub fn find_uncalibrated_arms(
             total += 1;
             let node = crate::bench::energy_window::resolve_target_node(cfg, model);
             let key = ScorecardKey::new(&node, &hw_fp, model, tier);
-            let is_cal = get_scorecard_cached(state_dir, &key)
-                .ok()
-                .flatten()
+            let is_cal = sc_snap
+                .as_ref()
+                .and_then(|s| s.get_model(&key))
                 .is_some_and(|card| card.is_seeded || card.total_runs > 0);
             if is_cal {
                 calibrated += 1;
@@ -277,7 +278,8 @@ pub fn detect_pain_signals(
         }
     }
 
-    if let Ok(all_local) = list_for_node_fingerprint_cached(state_dir, "local", "") {
+    if let Some(snap) = snapshot_cached(state_dir).ok().flatten() {
+        let all_local = snap.list_for_node("local", "");
         let hw_fp = local_hardware_fingerprint(cfg, slots);
         let fp_prefix = format!("{hw_fp}:");
         let local_cards = all_local

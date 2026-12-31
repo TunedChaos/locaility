@@ -6,7 +6,6 @@
 use rusqlite::Connection;
 
 /// Summary returned after an incremental vacuum and WAL checkpoint pass.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompactionStats {
     pub pages_freed: i64,
@@ -67,7 +66,6 @@ pub fn apply_readonly_pragmas(conn: &Connection) -> Result<(), String> {
 
 /// Promote a legacy `auto_vacuum != INCREMENTAL (2)` database to `INCREMENTAL`
 /// via `VACUUM` so subsequent `incremental_compact` passes shrink the file on disk.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn promote_incremental_vacuum(conn: &Connection) -> Result<(), String> {
     let mode: i64 = conn
         .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
@@ -81,7 +79,6 @@ pub fn promote_incremental_vacuum(conn: &Connection) -> Result<(), String> {
 
 /// Reclaim up to `max_pages` (`0` = all free pages) via `incremental_vacuum`
 /// and checkpoint the WAL (`TRUNCATE` when `truncate_wal` is true, else `PASSIVE`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn incremental_compact(
     conn: &Connection,
     max_pages: u32,
@@ -115,11 +112,9 @@ pub fn incremental_compact(
     }
     let ckpt_mode = if truncate_wal { "TRUNCATE" } else { "PASSIVE" };
     let wal_frames_checkpointed = conn
-        .query_row(
-            &format!("PRAGMA wal_checkpoint({ckpt_mode})"),
-            [],
-            |r| Ok(r.get::<_, i64>(2).unwrap_or(0)),
-        )
+        .query_row(&format!("PRAGMA wal_checkpoint({ckpt_mode})"), [], |r| {
+            Ok(r.get::<_, i64>(2).unwrap_or(0))
+        })
         .unwrap_or(0)
         .max(0);
     let after_pages: i64 = conn
@@ -163,12 +158,18 @@ mod tests {
         apply_lean_pragmas(&conn).unwrap();
         conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, payload BLOB);")
             .unwrap();
-        let auto_vac: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
-        let cache_sz: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+        let auto_vac: i64 = conn
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        let cache_sz: i64 = conn
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .unwrap();
         let wal_lim: i64 = conn
             .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
             .unwrap();
-        let temp_st: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap();
+        let temp_st: i64 = conn
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(auto_vac, 2, "expected INCREMENTAL auto_vacuum (2)");
         assert_eq!(cache_sz, -512, "expected 512 KiB page cache cap");
         assert_eq!(wal_lim, 524_288, "expected 512 KiB WAL size limit");
@@ -186,16 +187,25 @@ mod tests {
             .unwrap();
         let blob = vec![0xABu8; 4096];
         for i in 0..400 {
-            conn.execute("INSERT INTO t (id, payload) VALUES (?1, ?2)", params![i, &blob])
-                .unwrap();
+            conn.execute(
+                "INSERT INTO t (id, payload) VALUES (?1, ?2)",
+                params![i, &blob],
+            )
+            .unwrap();
         }
         let _ = incremental_compact(&conn, 0, true).unwrap();
         let peak_bytes = std::fs::metadata(&db_path).unwrap().len();
-        assert!(peak_bytes > 1_000_000, "expected >1 MB before delete, got {peak_bytes}");
+        assert!(
+            peak_bytes > 1_000_000,
+            "expected >1 MB before delete, got {peak_bytes}"
+        );
 
         conn.execute("DELETE FROM t", []).unwrap();
         let stats = incremental_compact(&conn, 500, true).unwrap();
-        assert!(stats.pages_freed > 200, "expected freed pages, got {stats:?}");
+        assert!(
+            stats.pages_freed > 200,
+            "expected freed pages, got {stats:?}"
+        );
         let shrunk_bytes = std::fs::metadata(&db_path).unwrap().len();
         assert!(
             shrunk_bytes * 2 < peak_bytes,
@@ -216,10 +226,14 @@ mod tests {
                  INSERT INTO legacy (txt) VALUES ('hello');",
             )
             .unwrap();
-            let before: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+            let before: i64 = conn
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(before, 0);
             promote_incremental_vacuum(&conn).unwrap();
-            let after: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+            let after: i64 = conn
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(after, 2);
         }
         let ro = Connection::open_with_flags(

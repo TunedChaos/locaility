@@ -18,10 +18,10 @@ use crate::http_client;
 
 const DB_USAGE: &str = "locaility db: inspect, back up, compact, or reset SQLite databases.
 
-  locaility db [status] [--include-nodes] [--json]
-  locaility db backup [--include-nodes] [--json]
-  locaility db compact [--include-nodes] [--json]
-  locaility db reset [--backup|--no-backup] [--seed-priors|--no-seed-priors] [--no-queue] [--include-nodes] [--dry-run] [--yes] [--json]";
+  locaility db [status] [--include-nodes] [--nodes N1,N2] [--json]
+  locaility db backup [--include-nodes] [--nodes N1,N2] [--dry-run] [--json]
+  locaility db compact [--include-nodes] [--nodes N1,N2] [--dry-run] [--json]
+  locaility db reset [--backup|--no-backup] [--seed-priors|--no-seed-priors] [--no-queue] [--include-nodes] [--nodes N1,N2] [--dry-run] [--yes] [--json]";
 
 fn format_kib(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -93,7 +93,10 @@ fn print_status_human(payload: &Value) {
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
                 let rows = st.get("total_rows").and_then(Value::as_u64).unwrap_or(0);
-                println!("node {name}: total={} auto_vacuum={av} rows={rows}", format_kib(total));
+                println!(
+                    "node {name}: total={} auto_vacuum={av} rows={rows}",
+                    format_kib(total)
+                );
             } else {
                 println!("node {name}: error={val}");
             }
@@ -121,6 +124,7 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
     };
 
     let mut include_nodes = false;
+    let mut explicit_nodes: Vec<String> = Vec::new();
     let mut as_json = false;
     let mut backup = true;
     let mut seed_priors = true;
@@ -128,9 +132,31 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
     let mut dry_run = false;
     let mut yes = false;
 
-    for arg in &argv[start_idx..] {
-        match arg.as_str() {
+    let mut idx = start_idx;
+    while idx < argv.len() {
+        let arg = argv[idx].as_str();
+        let (key, inline) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (arg, None),
+        };
+        match key {
             "--include-nodes" => include_nodes = true,
+            "--nodes" => {
+                let raw = match inline {
+                    Some(v) => v.to_string(),
+                    None => {
+                        idx += 1;
+                        let Some(v) = argv.get(idx) else {
+                            eprintln!("locaility db: --nodes needs a comma-separated list");
+                            return 2;
+                        };
+                        v.clone()
+                    }
+                };
+                for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    explicit_nodes.push(part.to_string());
+                }
+            }
             "--json" => as_json = true,
             "--backup" => backup = true,
             "--no-backup" => backup = false,
@@ -148,12 +174,11 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
                 return 2;
             }
         }
+        idx += 1;
     }
 
-    if subcmd == "reset"
-        && !dry_run
-        && !yes
-        && (as_json || !confirm_reset_interactive(include_nodes))
+    let has_remote = include_nodes || !explicit_nodes.is_empty();
+    if subcmd == "reset" && !dry_run && !yes && (as_json || !confirm_reset_interactive(has_remote))
     {
         eprintln!("locaility db reset: pass --yes to confirm resetting database(s) to zero");
         return 2;
@@ -177,10 +202,12 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
         let base = gateway_url(&cfg);
         let hdrs = admin_headers(&cfg);
         if subcmd == "status" {
-            let path = if include_nodes {
-                "/admin/control/db?include_nodes=true"
+            let path = if !explicit_nodes.is_empty() {
+                format!("/admin/control/db?nodes={}", explicit_nodes.join(","))
+            } else if include_nodes {
+                "/admin/control/db?include_nodes=true".to_string()
             } else {
-                "/admin/control/db"
+                "/admin/control/db".to_string()
             };
             match rt.block_on(http_client::get_json(&format!("{base}{path}"), &hdrs, 15.0)) {
                 Ok((200..=299, val)) => {
@@ -202,7 +229,7 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
             }
         }
 
-        let body = json!({
+        let mut body = json!({
             "action": subcmd,
             "backup": backup,
             "seed_priors": seed_priors,
@@ -210,6 +237,11 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
             "include_nodes": include_nodes,
             "dry_run": dry_run,
         });
+        if !explicit_nodes.is_empty() {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("nodes".into(), json!(explicit_nodes));
+            }
+        }
         match rt.block_on(http_client::post_json(
             &format!("{base}/admin/control/db"),
             &hdrs,
@@ -219,11 +251,54 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
             Ok((200..=299, val)) => {
                 if as_json {
                     println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
-                } else {
+                } else if dry_run {
                     println!(
-                        "locaility db {subcmd}: ok={}",
-                        val.get("ok").and_then(Value::as_bool).unwrap_or(true)
+                        "locaility db {subcmd} (dry-run): ok={} blocking_locks={}",
+                        val.get("ok").and_then(Value::as_bool).unwrap_or(true),
+                        val.get("blocking_locks")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len)
                     );
+                } else if subcmd == "backup" {
+                    let dir = val
+                        .pointer("/local/backup_dir")
+                        .and_then(Value::as_str)
+                        .unwrap_or("-");
+                    let sz = val
+                        .pointer("/local/total_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    println!("locaility db backup: local={} ({})", dir, format_kib(sz));
+                } else if subcmd == "compact" {
+                    print_status_human(&val);
+                } else if subcmd == "reset" {
+                    let b0 = val
+                        .pointer("/local/before_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let b1 = val
+                        .pointer("/local/after_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let sp = val
+                        .pointer("/local/seeded_priors")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    println!(
+                        "locaility db reset: local {} -> {} (seeded_priors={sp})",
+                        format_kib(b0),
+                        format_kib(b1)
+                    );
+                    if let Some(nodes) = val.get("nodes").and_then(Value::as_object) {
+                        for (name, nval) in nodes {
+                            let ok = nval.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            let nb1 = nval
+                                .pointer("/report/after_bytes")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            println!("  node {name}: ok={ok} after={}", format_kib(nb1));
+                        }
+                    }
                 }
                 let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
                 return if ok { 0 } else { 1 };
@@ -239,10 +314,29 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
         }
     }
 
-    if include_nodes {
+    if has_remote {
         eprintln!(
-            "locaility db: gateway is offline; running on local state directory only (--include-nodes skipped)"
+            "locaility db: gateway is offline; running on local state directory only (remote nodes skipped)"
         );
+    }
+
+    if dry_run && matches!(subcmd, "backup" | "compact" | "reset") {
+        let payload = json!({
+            "ok": true,
+            "dry_run": true,
+            "action": subcmd,
+            "backup": backup,
+            "seed_priors": seed_priors,
+        });
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
+        } else {
+            println!("locaility db {subcmd} (dry-run): ok=true");
+        }
+        return 0;
     }
 
     match subcmd {
@@ -250,7 +344,10 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
             Ok(st) => {
                 let payload = json!({ "local": st, "nodes": {} });
                 if as_json {
-                    println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
                 } else {
                     print_status_human(&payload);
                 }
@@ -265,7 +362,10 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
             Ok(rec) => {
                 let payload = json!({ "ok": true, "action": "backup", "local": rec });
                 if as_json {
-                    println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
                 } else {
                     println!(
                         "locaility db backup: saved {} ({})",
@@ -284,7 +384,10 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
             Ok(st) => {
                 let payload = json!({ "ok": true, "action": "compact", "local": st });
                 if as_json {
-                    println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
                 } else {
                     print_status_human(&payload);
                 }
@@ -304,7 +407,10 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
                     "backup": backup,
                     "seed_priors": seed_priors,
                 });
-                println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
                 return 0;
             }
             let opts = DbResetOptions {
@@ -316,7 +422,10 @@ pub fn cmd_db(argv: &[String], state_dir: &Path) -> i32 {
                 Ok(rep) => {
                     let payload = json!({ "ok": true, "action": "reset", "local": rep });
                     if as_json {
-                        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&payload).unwrap_or_default()
+                        );
                     } else {
                         println!(
                             "locaility db reset: {} -> {} (seeded_priors={})",
@@ -378,7 +487,11 @@ mod tests {
         // Missing --yes in non-TTY / automated invocation must refuse with exit code 2.
         assert_eq!(cmd_db(&["reset".into(), "--json".into()], &dir), 2);
         assert_eq!(
-            inspect_status(&dir).unwrap().table_rows.get("usage").copied(),
+            inspect_status(&dir)
+                .unwrap()
+                .table_rows
+                .get("usage")
+                .copied(),
             Some(1)
         );
 
@@ -401,10 +514,7 @@ mod tests {
         );
         let after = inspect_status(&dir).unwrap();
         assert_eq!(after.table_rows.get("usage").copied(), Some(0));
-        assert_eq!(
-            after.table_rows.get("model_scorecards").copied(),
-            Some(1)
-        );
+        assert_eq!(after.table_rows.get("model_scorecards").copied(), Some(1));
         assert_eq!(after.auto_vacuum_mode, "incremental");
         let _ = fs::remove_dir_all(&dir);
     }

@@ -15,7 +15,7 @@ use crate::clock;
 use crate::config::{Config, ExecutionMode, ModelSpec, OptimizationProfile, RequestUrgency};
 use crate::energy;
 use crate::hardware::HardwareInfo;
-use crate::scorecard::cache::load_for_feasible_arms_cached;
+use crate::scorecard::cache::snapshot_cached;
 use crate::scorecard::fingerprint::{build_node_fingerprints, compute_arm_fingerprint};
 use crate::scorecard::store::LoadScorecardsError;
 use crate::scorecard::{ModelScorecard, RoutingSource, ScorecardKey};
@@ -314,23 +314,35 @@ pub fn try_select_feasible_with_urgency(
         arm_meta.push((node, arm_fp, mode, eff_rt, spec));
     }
 
-    let loaded_cards =
-        match load_for_feasible_arms_cached(&effective_state_dir, &node_fps, target_tier, &arm_triples)
-        {
-            Ok(Some(m)) => m,
-            Ok(None) => return BanditOutcome::Fallback(RoutingSource::FallbackColdStart),
-            Err(LoadScorecardsError::StaleHardware) => {
-                return BanditOutcome::Fallback(RoutingSource::FallbackStaleHardware);
-            }
-            Err(LoadScorecardsError::InvalidPosterior(msg)) => {
-                eprintln!("locaility-gateway: {msg}; falling back to legacy selector");
-                return BanditOutcome::Fallback(RoutingSource::FallbackInvalidPosterior);
-            }
-            Err(LoadScorecardsError::StoreError(msg)) => {
-                eprintln!("locaility-gateway: bandit scorecard lookup failed ({msg}); falling back");
-                return BanditOutcome::Fallback(RoutingSource::FallbackStoreError);
-            }
-        };
+    let snap = match snapshot_cached(&effective_state_dir) {
+        Ok(Some(s)) => s,
+        Ok(None) => return BanditOutcome::Fallback(RoutingSource::FallbackColdStart),
+        Err(LoadScorecardsError::StoreError(msg)) => {
+            eprintln!("locaility-gateway: bandit scorecard lookup failed ({msg}); falling back");
+            return BanditOutcome::Fallback(RoutingSource::FallbackStoreError);
+        }
+        Err(LoadScorecardsError::InvalidPosterior(msg)) => {
+            eprintln!("locaility-gateway: {msg}; falling back to legacy selector");
+            return BanditOutcome::Fallback(RoutingSource::FallbackInvalidPosterior);
+        }
+        Err(LoadScorecardsError::StaleHardware) => {
+            return BanditOutcome::Fallback(RoutingSource::FallbackStaleHardware);
+        }
+    };
+    let loaded_cards = match snap.match_arms(&node_fps, target_tier, &arm_triples) {
+        Ok(m) => m,
+        Err(LoadScorecardsError::StaleHardware) => {
+            return BanditOutcome::Fallback(RoutingSource::FallbackStaleHardware);
+        }
+        Err(LoadScorecardsError::InvalidPosterior(msg)) => {
+            eprintln!("locaility-gateway: {msg}; falling back to legacy selector");
+            return BanditOutcome::Fallback(RoutingSource::FallbackInvalidPosterior);
+        }
+        Err(LoadScorecardsError::StoreError(msg)) => {
+            eprintln!("locaility-gateway: bandit scorecard lookup failed ({msg}); falling back");
+            return BanditOutcome::Fallback(RoutingSource::FallbackStoreError);
+        }
+    };
 
     let model_intel = crate::profiles::model_intel::load_verified_model_intel(&effective_state_dir);
     if loaded_cards.is_empty() && model_intel.is_none() {
@@ -499,7 +511,7 @@ pub fn try_select_feasible_with_urgency(
         let wh = if card.ewma_wh > 0.0 {
             card.ewma_wh
         } else {
-            crate::scorecard::cache::live_node_watts_cached(&effective_state_dir, node)
+            snap.live_watts(node)
                 .map(|w| (w * (t_run / 3600.0)).max(0.0))
                 .unwrap_or(0.0)
         };

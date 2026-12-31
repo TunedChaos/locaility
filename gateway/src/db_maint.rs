@@ -85,7 +85,51 @@ fn wh_reset_between(prev: &RawEnergyRow, cur: &RawEnergyRow) -> bool {
         || (cur.wall_wh + 1e-9 < prev.wall_wh)
 }
 
-fn fold_energy_bucket(rows: &[RawEnergyRow]) -> Vec<RawEnergyRow> {
+fn summarize_energy_slice(seg: &[&RawEnergyRow]) -> RawEnergyRow {
+    let last = seg[seg.len() - 1];
+    let mut gpu_w = WeightedAcc::default();
+    let mut cpu_w = WeightedAcc::default();
+    let mut total_w = WeightedAcc::default();
+    let mut gen_w = WeightedAcc::default();
+    let mut net_w = WeightedAcc::default();
+    let mut wall_w = WeightedAcc::default();
+    let mut sum_interval = 0.0f64;
+    let mut any_est = false;
+    for r in seg {
+        let iv = r.interval_s.max(0.0);
+        sum_interval += iv;
+        gpu_w.push(r.gpu_w, iv);
+        cpu_w.push(r.cpu_w, iv);
+        total_w.push(r.total_w, iv);
+        gen_w.push(r.generation_w, iv);
+        net_w.push(r.net_w, iv);
+        wall_w.push(r.wall_w, iv);
+        any_est |= r.cpu_estimated;
+    }
+    RawEnergyRow {
+        ts: last.ts,
+        gpu_w: gpu_w.finish(),
+        cpu_w: cpu_w.finish(),
+        total_w: total_w.finish(),
+        generation_w: gen_w.finish(),
+        net_w: net_w.finish(),
+        interval_s: sum_interval,
+        gpu_wh: last.gpu_wh,
+        cpu_wh: last.cpu_wh,
+        generation_wh: last.generation_wh,
+        cpu_estimated: any_est,
+        wall_w: wall_w.finish(),
+        wall_wh: last.wall_wh,
+    }
+}
+
+fn fold_energy_bucket(
+    prev_before: Option<&RawEnergyRow>,
+    rows: &[RawEnergyRow],
+) -> Vec<RawEnergyRow> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
     let mut segments: Vec<Vec<&RawEnergyRow>> = Vec::new();
     for r in rows {
         let start_new = match segments.last().and_then(|s| s.last()) {
@@ -98,47 +142,25 @@ fn fold_energy_bucket(rows: &[RawEnergyRow]) -> Vec<RawEnergyRow> {
             cur_seg.push(r);
         }
     }
-    if segments.len() == rows.len() {
-        return Vec::new();
+
+    let mut folded = Vec::with_capacity(segments.len() * 2);
+    for (seg_idx, seg) in segments.iter().enumerate() {
+        let starts_after_reset = seg_idx > 0
+            || (seg_idx == 0 && prev_before.is_some_and(|p| wh_reset_between(p, seg[0])));
+        if starts_after_reset {
+            // Preserve the low-watermark post-reset row (`seg[0]`) so `segment_kwh`
+            // always sees `v < prev` even when post-restart Wh climbs above pre-restart Wh.
+            folded.push((*seg[0]).clone());
+            if seg.len() >= 2 {
+                folded.push(summarize_energy_slice(&seg[1..]));
+            }
+        } else {
+            folded.push(summarize_energy_slice(seg));
+        }
     }
 
-    let mut folded = Vec::with_capacity(segments.len());
-    for seg in segments {
-        let last = seg[seg.len() - 1];
-        let mut gpu_w = WeightedAcc::default();
-        let mut cpu_w = WeightedAcc::default();
-        let mut total_w = WeightedAcc::default();
-        let mut gen_w = WeightedAcc::default();
-        let mut net_w = WeightedAcc::default();
-        let mut wall_w = WeightedAcc::default();
-        let mut sum_interval = 0.0f64;
-        let mut any_est = false;
-        for r in seg {
-            let iv = r.interval_s.max(0.0);
-            sum_interval += iv;
-            gpu_w.push(r.gpu_w, iv);
-            cpu_w.push(r.cpu_w, iv);
-            total_w.push(r.total_w, iv);
-            gen_w.push(r.generation_w, iv);
-            net_w.push(r.net_w, iv);
-            wall_w.push(r.wall_w, iv);
-            any_est |= r.cpu_estimated;
-        }
-        folded.push(RawEnergyRow {
-            ts: last.ts,
-            gpu_w: gpu_w.finish(),
-            cpu_w: cpu_w.finish(),
-            total_w: total_w.finish(),
-            generation_w: gen_w.finish(),
-            net_w: net_w.finish(),
-            interval_s: sum_interval,
-            gpu_wh: last.gpu_wh,
-            cpu_wh: last.cpu_wh,
-            generation_wh: last.generation_wh,
-            cpu_estimated: any_est,
-            wall_w: wall_w.finish(),
-            wall_wh: last.wall_wh,
-        });
+    if folded.len() >= rows.len() {
+        return Vec::new();
     }
     folded
 }
@@ -191,9 +213,40 @@ fn rollup_energy_window(
         }
     }
 
+    let mut prev_tail: Option<RawEnergyRow> = conn
+        .query_row(
+            "SELECT ts, gpu_w, cpu_w, total_w, generation_w, net_w,
+                    COALESCE(interval_s, 0.0), COALESCE(gpu_wh, 0.0),
+                    COALESCE(cpu_wh, 0.0), COALESCE(generation_wh, 0.0),
+                    cpu_estimated, wall_w, COALESCE(wall_wh, 0.0)
+             FROM energy_samples
+             WHERE ts < ?1
+             ORDER BY ts DESC LIMIT 1",
+            params![from_ts],
+            |r| {
+                Ok(RawEnergyRow {
+                    ts: r.get(0)?,
+                    gpu_w: r.get(1)?,
+                    cpu_w: r.get(2)?,
+                    total_w: r.get(3)?,
+                    generation_w: r.get(4)?,
+                    net_w: r.get(5)?,
+                    interval_s: r.get(6)?,
+                    gpu_wh: r.get(7)?,
+                    cpu_wh: r.get(8)?,
+                    generation_wh: r.get(9)?,
+                    cpu_estimated: r.get::<_, i64>(10).unwrap_or(0) != 0,
+                    wall_w: r.get(11)?,
+                    wall_wh: r.get(12)?,
+                })
+            },
+        )
+        .ok();
+
     let mut collapsed = 0u64;
     for rows in buckets.values() {
-        let folded = fold_energy_bucket(rows);
+        let folded = fold_energy_bucket(prev_tail.as_ref(), rows);
+        prev_tail = rows.last().cloned();
         if folded.is_empty() {
             continue;
         }
@@ -299,10 +352,44 @@ fn rollup_node_energy_window(
         }
     }
 
+    let mut prev_by_node: BTreeMap<String, RawEnergyRow> = BTreeMap::new();
     let mut collapsed = 0u64;
     for ((node, _), rows) in &buckets {
+        if !prev_by_node.contains_key(node) {
+            if let Ok(prior) = conn.query_row(
+                "SELECT ts, gpu_w, cpu_w, total_w, wall_w,
+                        COALESCE(interval_s, 0.0), COALESCE(gpu_wh, 0.0),
+                        COALESCE(cpu_wh, 0.0), COALESCE(wall_wh, 0.0), cpu_estimated
+                 FROM node_energy_samples
+                 WHERE node = ?1 AND ts < ?2
+                 ORDER BY ts DESC LIMIT 1",
+                params![node, from_ts],
+                |r| {
+                    Ok(RawEnergyRow {
+                        ts: r.get(0)?,
+                        gpu_w: r.get(1)?,
+                        cpu_w: r.get(2)?,
+                        total_w: r.get(3)?,
+                        generation_w: None,
+                        net_w: None,
+                        interval_s: r.get(5)?,
+                        gpu_wh: r.get(6)?,
+                        cpu_wh: r.get(7)?,
+                        generation_wh: 0.0,
+                        cpu_estimated: r.get::<_, i64>(9).unwrap_or(0) != 0,
+                        wall_w: r.get(4)?,
+                        wall_wh: r.get(8)?,
+                    })
+                },
+            ) {
+                prev_by_node.insert(node.clone(), prior);
+            }
+        }
         let energy_vec: Vec<RawEnergyRow> = rows.iter().map(|r| r.energy.clone()).collect();
-        let folded = fold_energy_bucket(&energy_vec);
+        let folded = fold_energy_bucket(prev_by_node.get(node), &energy_vec);
+        if let Some(last) = energy_vec.last() {
+            prev_by_node.insert(node.clone(), last.clone());
+        }
         if folded.is_empty() {
             continue;
         }
@@ -467,10 +554,14 @@ pub fn run_maintenance_pass(
     now_epoch_s: i64,
     truncate_wal: bool,
 ) -> Result<MaintenanceReport, String> {
-    let raw_cut = now_epoch_s - (cfg.raw_retention_hours.max(1) as i64) * 3600;
-    let rollup_5m_cut = now_epoch_s - (cfg.rollup_5m_days.max(1) as i64) * 86_400;
+    let raw_cut =
+        (now_epoch_s - (cfg.raw_retention_hours.max(1) as i64) * 3600).div_euclid(300) * 300;
+    let rollup_5m_cut = (now_epoch_s - (cfg.rollup_5m_days.max(1) as i64) * 86_400)
+        .min(raw_cut)
+        .div_euclid(3600)
+        * 3600;
     let keep_days = cfg.retention_days.max(cfg.rollup_5m_days).max(1) as i64;
-    let hard_cut = now_epoch_s - keep_days * 86_400;
+    let hard_cut = (now_epoch_s - keep_days * 86_400).min(rollup_5m_cut);
     let hard_cut_iso = clock::epoch_to_utc_iso(hard_cut);
 
     let mut rep = MaintenanceReport::default();
@@ -479,7 +570,10 @@ pub fn run_maintenance_pass(
 
     let step_res = (|| -> Result<(), String> {
         if table_exists(conn, "energy_samples") {
-            let _ = conn.execute("DELETE FROM energy_samples WHERE ts < ?1", params![hard_cut]);
+            let _ = conn.execute(
+                "DELETE FROM energy_samples WHERE ts < ?1",
+                params![hard_cut],
+            );
             rep.energy_rolled_up += rollup_energy_window(conn, hard_cut, rollup_5m_cut, 3600)?;
             rep.energy_rolled_up +=
                 rollup_energy_window(conn, rollup_5m_cut.max(hard_cut), raw_cut, 300)?;
@@ -578,161 +672,5 @@ pub fn spawn_maintenance_loop(state: AppState) {
 }
 
 #[cfg(test)]
-mod tests {
-    use rusqlite::{params, Connection};
-
-    use super::run_maintenance_pass;
-    use crate::clock;
-    use crate::config::StorageConfig;
-    use crate::energy::{insert_sample, summarize, EnergyConfig, EnergySample};
-
-    fn insert_test_energy(conn: &Connection, ts: i64, gpu_w: f64, interval_s: f64, gpu_wh: f64) {
-        insert_sample(
-            conn,
-            &EnergySample {
-                ts,
-                gpu_w: Some(gpu_w),
-                cpu_w: Some(40.0),
-                total_w: Some(gpu_w + 40.0),
-                generation_w: None,
-                net_w: Some(gpu_w + 40.0),
-                interval_s,
-                gpu_wh,
-                cpu_wh: gpu_wh * 0.25,
-                generation_wh: 0.0,
-                cpu_estimated: false,
-                wall_w: Some(gpu_w + 60.0),
-                wall_wh: gpu_wh * 1.2,
-            },
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn energy_rollup_preserves_kwh_across_mid_bucket_restart() {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::schema::migrate_usage_db(&conn).unwrap();
-        let now = 1_800_000_000i64;
-        // 48 hours ago -> older than 6h raw window, inside 7d 300s rollup window.
-        let bucket_start = ((now - 2 * 86_400) / 300) * 300;
-        // Baseline row just before bucket: 10.0 Wh.
-        insert_test_energy(&conn, bucket_start - 5, 100.0, 5.0, 10.0);
-        // Pre-restart rows inside bucket: climbs 10.0 -> 12.5 Wh (+2.5 Wh).
-        insert_test_energy(&conn, bucket_start + 5, 180.0, 5.0, 11.0);
-        insert_test_energy(&conn, bucket_start + 10, 180.0, 5.0, 12.5);
-        // Daemon restart mid-bucket: Wh counter resets to 0.0 and climbs to 1.5 Wh (+1.5 Wh).
-        insert_test_energy(&conn, bucket_start + 15, 120.0, 5.0, 0.0);
-        insert_test_energy(&conn, bucket_start + 20, 120.0, 5.0, 1.5);
-
-        let ecfg = EnergyConfig::default();
-        let before = summarize(&conn, &ecfg, "7d", now).unwrap();
-        let raw_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM energy_samples", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(raw_count, 5);
-
-        let rep = run_maintenance_pass(&conn, &StorageConfig::default(), now, false).unwrap();
-        assert!(rep.energy_rolled_up > 0);
-        // Second pass on already-folded data must be an idempotent no-op.
-        let rep2 = run_maintenance_pass(&conn, &StorageConfig::default(), now, false).unwrap();
-        assert_eq!(rep2.energy_rolled_up, 0);
-
-        let after = summarize(&conn, &ecfg, "7d", now).unwrap();
-        let post_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM energy_samples", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(
-            post_count, 3,
-            "expected 5 rows compressed to baseline + pre-reset + post-reset, got {post_count}"
-        );
-        assert!(
-            (before.gpu_kwh.unwrap() - after.gpu_kwh.unwrap()).abs() < 1e-9,
-            "gpu_kwh drifted: before={:?} after={:?}",
-            before.gpu_kwh,
-            after.gpu_kwh
-        );
-        assert!(
-            (before.wall_kwh.unwrap() - after.wall_kwh.unwrap()).abs() < 1e-9,
-            "wall_kwh drifted: before={:?} after={:?}",
-            before.wall_kwh,
-            after.wall_kwh
-        );
-        assert!((before.covered_seconds - after.covered_seconds).abs() < 1e-6);
-    }
-
-    #[test]
-    fn node_energy_and_resource_rollup_and_30d_usage_pruning() {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::schema::migrate_usage_db(&conn).unwrap();
-        let now = 1_800_000_000i64;
-        let b5m = ((now - 12 * 3600) / 300) * 300; // 12h ago -> 5m bucket
-        let b1h = ((now - 10 * 86_400) / 3600) * 3600; // 10d ago -> 1h bucket
-        let expired = now - 35 * 86_400; // 35d ago -> pruned
-
-        for off in [0i64, 10, 20, 30] {
-            conn.execute(
-                "INSERT INTO resource_samples (ts, queue_depth, in_flight, ram_total_gib, ram_avail_gib, vram_total_gib, vram_free_gib, cpu_pct)
-                 VALUES (?1, ?2, 1, 32.0, ?3, 24.0, 12.0, 50.0)",
-                params![b5m + off, off, 16.0 - (off as f64 * 0.1)],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO resource_samples (ts, queue_depth, in_flight, ram_total_gib, ram_avail_gib, vram_total_gib, vram_free_gib, cpu_pct)
-                 VALUES (?1, 2, 1, 32.0, 10.0, 24.0, 8.0, 25.0)",
-                params![b1h + off * 30],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO node_energy_samples (node, ts, gpu_w, cpu_w, total_w, interval_s, gpu_wh, cpu_wh, wall_wh, cpu_estimated)
-                 VALUES ('worker-3900x', ?1, 90.0, 45.0, 135.0, 10.0, ?2, 1.0, 0.0, 0)",
-                params![b5m + off, 5.0 + off as f64 * 0.2],
-            )
-            .unwrap();
-        }
-        conn.execute(
-            "INSERT INTO resource_samples (ts, queue_depth, in_flight) VALUES (?1, 0, 0)",
-            params![expired],
-        )
-        .unwrap();
-
-        let old_iso = clock::epoch_to_utc_iso(expired);
-        let fresh_iso = clock::epoch_to_utc_iso(now - 3600);
-        conn.execute(
-            "INSERT INTO usage (ts, kind, agent, model) VALUES (?1, 'local', 'a', 'qwen4'), (?2, 'local', 'a', 'qwen4')",
-            params![old_iso, fresh_iso],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO cloud_usage (ts, agent, task_id, tokens_in, tokens_out) VALUES (?1, 'a', 't1', 10, 10), (?2, 'a', 't2', 10, 10)",
-            params![old_iso, fresh_iso],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO effort_events (ts, task_id, agent, rounds) VALUES (?1, 't1', 'a', 1), (?2, 't2', 'a', 1)",
-            params![old_iso, fresh_iso],
-        )
-        .unwrap();
-
-        let rep = run_maintenance_pass(&conn, &StorageConfig::default(), now, false).unwrap();
-        assert!(rep.resource_rolled_up >= 6);
-        assert!(rep.node_energy_rolled_up >= 3);
-        assert_eq!(rep.history_pruned, 3);
-
-        let res_cnt: i64 = conn
-            .query_row("SELECT COUNT(*) FROM resource_samples", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(res_cnt, 2, "expected 1 5m row + 1 1h row after pruning expired");
-        let peak_q: i64 = conn
-            .query_row(
-                "SELECT queue_depth FROM resource_samples WHERE ts = ?1",
-                params![b5m],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(peak_q, 30, "expected MAX(queue_depth) preserved");
-        let usage_cnt: i64 = conn
-            .query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(usage_cnt, 1);
-    }
-}
+#[path = "db_maint_tests.rs"]
+mod tests;

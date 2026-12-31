@@ -548,12 +548,10 @@ impl QueueStore {
         Ok(n)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn compact(&self) -> Result<(), QueueStoreError> {
         self.backend.compact()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn reset_all(&self) -> Result<usize, QueueStoreError> {
         self.urgencies
             .lock()
@@ -564,7 +562,6 @@ impl QueueStore {
         Ok(n)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn backup_sqlite_to(&self, dest: &Path) -> Result<bool, QueueStoreError> {
         self.backend.backup_sqlite_to(dest)
     }

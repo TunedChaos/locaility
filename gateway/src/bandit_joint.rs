@@ -15,7 +15,7 @@ use crate::harness::{AutonomyTier, HarnessEntry, HookRating, RecoveryTier};
 use crate::profiles::model_intel::{
     load_verified_model_intel, lookup_model_intel, ModelIntelBundle, ModelIntelEntry,
 };
-use crate::scorecard::cache::{get_harness_scorecard_cached, get_scorecard_cached};
+use crate::scorecard::cache::snapshot_cached;
 use crate::scorecard::fingerprint::build_node_fingerprints;
 use crate::scorecard::harness_store::HarnessScorecardKey;
 use crate::scorecard::{ModelScorecard, ScorecardKey, MIN_POSTERIOR_PARAM};
@@ -264,6 +264,7 @@ pub fn rank_joint_arms(
 
     let model_intel = load_verified_model_intel(state_dir);
     let harness_intel = load_verified_harness_intel(state_dir);
+    let sc_snap = snapshot_cached(state_dir).ok().flatten();
     let node_fps = build_node_fingerprints(cfg, slots, None);
 
     let eff_ro = read_only || intent == AutoHarnessIntent::Review;
@@ -381,19 +382,19 @@ pub fn rank_joint_arms(
         let strong_tools = model_supports_strong_tools(m_name, spec, params_b, m_entry);
 
         // Layer 2: model_scorecards posterior (or neutral prior).
-        let base_mcard = get_scorecard_cached(
-            state_dir,
-            &ScorecardKey::new(&node, &hw_fp, *m_name, target_tier),
-        )
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| {
-            ModelScorecard::ephemeral_neutral_prior(
-                ScorecardKey::new(&node, &hw_fp, *m_name, target_tier),
-                cfg.router.prior_strength,
-                "2026-01-01T00:00:00Z",
-            )
-        });
+        let base_mcard = sc_snap
+            .as_ref()
+            .and_then(|s| {
+                s.get_model(&ScorecardKey::new(&node, &hw_fp, *m_name, target_tier))
+                    .cloned()
+            })
+            .unwrap_or_else(|| {
+                ModelScorecard::ephemeral_neutral_prior(
+                    ScorecardKey::new(&node, &hw_fp, *m_name, target_tier),
+                    cfg.router.prior_strength,
+                    "2026-01-01T00:00:00Z",
+                )
+            });
 
         for harness in &candidate_harnesses {
             if !matches!(
@@ -417,12 +418,15 @@ pub fn rank_joint_arms(
             }
 
             // Layer 3: empirical harness_scorecards observations.
-            let hcard_opt = get_harness_scorecard_cached(
-                state_dir,
-                &HarnessScorecardKey::new(&node, &hw_fp, *m_name, &harness.id, target_tier),
-            )
-            .ok()
-            .flatten();
+            let hcard_opt = sc_snap.as_ref().and_then(|s| {
+                s.get_harness(&HarnessScorecardKey::new(
+                    &node,
+                    &hw_fp,
+                    *m_name,
+                    &harness.id,
+                    target_tier,
+                ))
+            });
             let h_runs = hcard_opt.as_ref().map_or(0, |h| h.total_runs);
             let total_runs = base_mcard.total_runs.saturating_add(h_runs);
 
@@ -455,7 +459,7 @@ pub fn rank_joint_arms(
                 (0.5 * base_mcard.alpha, 0.5 * base_mcard.beta)
             };
             let (h_emp_a, h_emp_b) = match hcard_opt {
-                Some(ref hc) => ((hc.alpha - 2.0).max(0.0), (hc.beta - 2.0).max(0.0)),
+                Some(hc) => ((hc.alpha - 2.0).max(0.0), (hc.beta - 2.0).max(0.0)),
                 None => (0.0, 0.0),
             };
 
@@ -485,7 +489,9 @@ pub fn rank_joint_arms(
                         .map(|hc| hc.ewma_latency_ms / 1000.0)
                         .filter(|s| *s > 0.0)
                         .unwrap_or(8.0);
-                    crate::scorecard::cache::live_node_watts_cached(state_dir, &node)
+                    sc_snap
+                        .as_ref()
+                        .and_then(|s| s.live_watts(&node))
                         .map(|w| (w * (est_secs / 3600.0)).max(0.0))
                 })
                 .unwrap_or(0.0);

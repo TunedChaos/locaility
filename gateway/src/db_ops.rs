@@ -330,7 +330,11 @@ pub fn compact_databases(
         if usage_path.is_file() {
             let u_handle = handles.usage.conn_handle();
             let u_conn = u_handle.lock().unwrap_or_else(|e| e.into_inner());
-            let _th_conn = handles.task_holds.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let _th_conn = handles
+                .task_holds
+                .conn
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let _ = crate::db_maint::run_maintenance_pass(&u_conn, cfg, now, true)?;
             crate::db_pragmas::promote_incremental_vacuum(&u_conn)?;
             let _ = crate::db_pragmas::incremental_compact(&u_conn, 0, true)?;
@@ -448,7 +452,11 @@ pub fn reset_databases(
         {
             let u_handle = handles.usage.conn_handle();
             let u_conn = u_handle.lock().unwrap_or_else(|e| e.into_inner());
-            let _th_conn = handles.task_holds.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let _th_conn = handles
+                .task_holds
+                .conn
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if usage_path.is_file() {
                 tables_cleared = clear_usage_tables_and_vacuum(&u_conn)?;
             }
@@ -463,6 +471,7 @@ pub fn reset_databases(
         if let Some(nh) = handles.node_health {
             nh.clear_scorecard_summaries();
         }
+        crate::energy::reset_runtime_baselines();
     } else {
         if usage_path.is_file() {
             let conn = Connection::open(&usage_path)
@@ -602,6 +611,23 @@ mod tests {
             queue_store: &qstore,
             node_health: None,
         };
+        crate::energy::fleet::publish_local_sample(&crate::energy::EnergySample {
+            ts: 1_700_000_000,
+            gpu_w: Some(150.0),
+            cpu_w: Some(45.0),
+            total_w: Some(195.0),
+            generation_w: None,
+            net_w: Some(195.0),
+            interval_s: 10.0,
+            gpu_wh: 420.0,
+            cpu_wh: 110.0,
+            generation_wh: 0.0,
+            cpu_estimated: false,
+            wall_w: None,
+            wall_wh: 0.0,
+        });
+        assert!(crate::energy::fleet::latest_local_sample().is_some());
+
         let rep = reset_databases(
             &dir,
             &DbResetOptions {
@@ -613,6 +639,10 @@ mod tests {
             Some(&live),
         )
         .unwrap();
+        assert!(
+            crate::energy::fleet::latest_local_sample().is_none(),
+            "live reset must clear pre-reset in-memory energy baseline"
+        );
 
         let receipt = rep.backup.expect("backup receipt");
         assert!(!receipt.files.is_empty());

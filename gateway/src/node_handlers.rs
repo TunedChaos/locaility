@@ -45,8 +45,12 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
             _ => loaded_slots,
         }
     };
-    let summaries =
-        crate::scorecard::cache::top_summaries_for_node_cached(&state.state_dir, "local", &hw_fp, 3);
+    let summaries = crate::scorecard::cache::top_summaries_for_node_cached(
+        &state.state_dir,
+        "local",
+        &hw_fp,
+        3,
+    );
 
     let mut payload = json!({
         "status": "ok",

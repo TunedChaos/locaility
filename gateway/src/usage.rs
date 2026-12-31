@@ -216,6 +216,10 @@ impl UsageDb {
         })
     }
 
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
     /// Insert one record on a blocking thread. Returns false on failure
     /// (never panics), matching the reference which swallows storage errors.
     pub async fn append(&self, record: UsageRecord) -> bool {

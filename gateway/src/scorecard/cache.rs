@@ -1,24 +1,24 @@
 // gateway/src/scorecard/cache.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Stamp-coherent in-memory cache for `model_scorecards` and `harness_scorecards`.
+//! Stamp-coherent in-memory cache for `model_scorecards`, `harness_scorecards`,
+//! and latest node wattages.
 //!
-//! Eliminates repeated `Connection::open_with_flags` and `spawn_blocking`
-//! allocations across `bandit.rs`, `bandit_joint.rs`, `bandit_rightsize.rs`,
-//! `node_handlers::health`, and `auto_probe.rs` while detecting both in-process
-//! updates and out-of-process SQLite commits (including same-millisecond WAL
-//! frame appends and rollback-journal change-counter increments).
+//! Reads SQLite header change counters, WAL headers/tails, and the 96-byte
+//! `.db-shm` `WalIndexHdr` (`iChange`, `mxFrame`, `aCksum`) so both in-process
+//! writes and out-of-process CLI commits (including same-millisecond in-place
+//! WAL Frame 2+ overwrites after a passive checkpoint) are detected cleanly.
+//! Routing callers acquire an `Arc<CachedScorecards>` once per decision (`O(1)`
+//! stamp check, zero deep map clones inside `models * harnesses` loops).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::SystemTime;
 
 use super::fingerprint::match_feasible_arms;
-use super::harness_store::{
-    load_all_harness_scorecards, HarnessScorecard, HarnessScorecardKey,
-};
+use super::harness_store::{load_all_harness_scorecards, HarnessScorecard, HarnessScorecardKey};
 use super::store::{open_readonly, row_to_scorecard, table_exists, LoadScorecardsError};
 use super::{ModelScorecard, ScorecardKey, TierScorecardSummary};
 use crate::selector::Tier;
@@ -40,20 +40,67 @@ struct DbFileStamp {
     wal_mtime: Option<SystemTime>,
     wal_hdr32: [u8; 32],
     wal_tail8: [u8; 8],
+    shm_present: bool,
+    shm_hdr96: [u8; 96],
 }
 
-#[derive(Debug, Clone)]
-struct CachedScorecards {
+/// Immutable reference-counted snapshot of scorecards and latest node wattages
+/// for one `state_dir`.
+#[derive(Debug)]
+pub struct CachedScorecards {
     stamp: DbFileStamp,
     model_cards: BTreeMap<ScorecardKey, ModelScorecard>,
     harness_cards: BTreeMap<HarnessScorecardKey, HarnessScorecard>,
     latest_node_watts: BTreeMap<String, f64>,
 }
 
-static CACHE: OnceLock<RwLock<HashMap<PathBuf, CachedScorecards>>> = OnceLock::new();
+impl CachedScorecards {
+    pub fn get_model(&self, key: &ScorecardKey) -> Option<&ModelScorecard> {
+        self.model_cards.get(key)
+    }
 
-fn cache_map() -> &'static RwLock<HashMap<PathBuf, CachedScorecards>> {
+    pub fn get_harness(&self, key: &HarnessScorecardKey) -> Option<&HarnessScorecard> {
+        self.harness_cards.get(key)
+    }
+
+    pub fn live_watts(&self, node_id: &str) -> Option<f64> {
+        self.latest_node_watts.get(node_id).copied()
+    }
+
+    pub fn match_arms(
+        &self,
+        node_base_fps: &BTreeMap<String, String>,
+        tier: Tier,
+        arm_triples: &[(String, String, String)],
+    ) -> Result<ArmScorecardMap, LoadScorecardsError> {
+        if arm_triples.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        match_feasible_arms(self.model_cards.values(), node_base_fps, tier, arm_triples)
+    }
+
+    pub fn list_for_node(&self, node_id: &str, hardware_fingerprint: &str) -> Vec<ModelScorecard> {
+        let fp = hardware_fingerprint.trim();
+        self.model_cards
+            .values()
+            .filter(|c| {
+                c.key.node_id == node_id
+                    && (fp.is_empty() || c.key.hardware_fingerprint == fp)
+                    && c.is_valid()
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+static CACHE: OnceLock<RwLock<HashMap<PathBuf, Arc<CachedScorecards>>>> = OnceLock::new();
+
+fn cache_map() -> &'static RwLock<HashMap<PathBuf, Arc<CachedScorecards>>> {
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn canonical_state_key(state_dir: &Path) -> PathBuf {
+    fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf())
 }
 
 #[cfg(unix)]
@@ -114,6 +161,17 @@ fn probe_db_stamp(state_dir: &Path) -> Result<Option<DbFileStamp>, LoadScorecard
         }
     }
 
+    // Read both 48-byte copies of SQLite's WalIndexHdr from `locaility.db-shm`
+    // (`iChange`, `mxFrame`, and `aCksum` update on every WAL commit even when
+    // overwriting pre-allocated frames in place after a PASSIVE checkpoint).
+    let shm_path = state_dir.join("locaility.db-shm");
+    let mut shm_present = false;
+    let mut shm_hdr96 = [0u8; 96];
+    if let Ok(mut sf) = File::open(&shm_path) {
+        shm_present = true;
+        let _ = sf.read(&mut shm_hdr96);
+    }
+
     Ok(Some(DbFileStamp {
         dev,
         ino,
@@ -125,6 +183,8 @@ fn probe_db_stamp(state_dir: &Path) -> Result<Option<DbFileStamp>, LoadScorecard
         wal_mtime,
         wal_hdr32,
         wal_tail8,
+        shm_present,
+        shm_hdr96,
     }))
 }
 
@@ -171,12 +231,12 @@ fn load_latest_node_watts(conn: &rusqlite::Connection) -> BTreeMap<String, f64> 
          INNER JOIN (SELECT node, MAX(ts) AS max_ts FROM node_energy_samples GROUP BY node) m
            ON n.node = m.node AND n.ts = m.max_ts",
     ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?))) {
-            for item in rows.flatten() {
-                if let (node, Some(w)) = item {
-                    if w.is_finite() && w > 0.0 {
-                        out.insert(node, w);
-                    }
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?))
+        }) {
+            for (node, w_opt) in rows.flatten() {
+                if let Some(w) = w_opt.filter(|v| v.is_finite() && *v > 0.0) {
+                    out.insert(node, w);
                 }
             }
         }
@@ -184,52 +244,57 @@ fn load_latest_node_watts(conn: &rusqlite::Connection) -> BTreeMap<String, f64> 
     out
 }
 
-fn ensure_snapshot(state_dir: &Path) -> Result<Option<CachedScorecards>, LoadScorecardsError> {
-    let Some(stamp) = probe_db_stamp(state_dir)? else {
-        invalidate_state_dir(state_dir);
+/// Obtain an immutable `Arc<CachedScorecards>` snapshot for `state_dir`,
+/// probing the file stamp once and reloading from SQLite only on stamp change.
+pub fn snapshot_cached(
+    state_dir: &Path,
+) -> Result<Option<Arc<CachedScorecards>>, LoadScorecardsError> {
+    let key = canonical_state_key(state_dir);
+    let Some(stamp) = probe_db_stamp(&key)? else {
+        invalidate_state_dir(&key);
         return Ok(None);
     };
 
     {
         let guard = cache_map().read().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = guard.get(state_dir) {
+        if let Some(entry) = guard.get(&key) {
             if entry.stamp == stamp {
-                return Ok(Some(entry.clone()));
+                return Ok(Some(Arc::clone(entry)));
             }
         }
     }
 
-    let Some(conn) = open_readonly(state_dir).map_err(LoadScorecardsError::StoreError)? else {
-        invalidate_state_dir(state_dir);
+    let Some(conn) = open_readonly(&key).map_err(LoadScorecardsError::StoreError)? else {
+        invalidate_state_dir(&key);
         return Ok(None);
     };
-    let model_cards =
-        load_all_model_scorecards(&conn).map_err(LoadScorecardsError::StoreError)?;
+    let model_cards = load_all_model_scorecards(&conn).map_err(LoadScorecardsError::StoreError)?;
     let harness_cards =
         load_all_harness_scorecards(&conn).map_err(LoadScorecardsError::StoreError)?;
     let latest_node_watts = load_latest_node_watts(&conn);
-    // Re-probe stamp after reading so concurrent mid-load writes cannot pin stale data.
-    let final_stamp = probe_db_stamp(state_dir)?.unwrap_or(stamp);
-    let snap = CachedScorecards {
+    let final_stamp = probe_db_stamp(&key)?.unwrap_or(stamp);
+    let snap = Arc::new(CachedScorecards {
         stamp: final_stamp,
         model_cards,
         harness_cards,
         latest_node_watts,
-    };
+    });
 
     {
         let mut guard = cache_map().write().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_CACHED_STATE_DIRS && !guard.contains_key(state_dir) {
+        if guard.len() >= MAX_CACHED_STATE_DIRS && !guard.contains_key(&key) {
             guard.clear();
         }
-        guard.insert(state_dir.to_path_buf(), snap.clone());
+        guard.insert(key, Arc::clone(&snap));
     }
     Ok(Some(snap))
 }
 
 /// Evict cached scorecards for `state_dir` after an in-process mutation or DB reset.
 pub fn invalidate_state_dir(state_dir: &Path) {
+    let key = canonical_state_key(state_dir);
     let mut guard = cache_map().write().unwrap_or_else(|e| e.into_inner());
+    guard.remove(&key);
     guard.remove(state_dir);
 }
 
@@ -241,71 +306,41 @@ pub fn clear_all_caches() {
 }
 
 /// Load feasible arm scorecards from memory (or refresh once from SQLite on stamp change).
-/// Returns `Ok(None)` when `locaility.db` does not exist yet (`fallback_cold_start`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn load_for_feasible_arms_cached(
     state_dir: &Path,
     node_base_fps: &BTreeMap<String, String>,
     tier: Tier,
     arm_triples: &[(String, String, String)],
 ) -> Result<Option<ArmScorecardMap>, LoadScorecardsError> {
-    let Some(snap) = ensure_snapshot(state_dir)? else {
+    let Some(snap) = snapshot_cached(state_dir)? else {
         return Ok(None);
     };
-    if arm_triples.is_empty() {
-        return Ok(Some(BTreeMap::new()));
-    }
-    let matched = match_feasible_arms(snap.model_cards.values(), node_base_fps, tier, arm_triples)?;
-    Ok(Some(matched))
+    snap.match_arms(node_base_fps, tier, arm_triples).map(Some)
 }
 
 /// Fetch one `ModelScorecard` by exact key from the stamp-validated cache.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn get_scorecard_cached(
     state_dir: &Path,
     key: &ScorecardKey,
 ) -> Result<Option<ModelScorecard>, LoadScorecardsError> {
-    let Some(snap) = ensure_snapshot(state_dir)? else {
+    let Some(snap) = snapshot_cached(state_dir)? else {
         return Ok(None);
     };
-    Ok(snap.model_cards.get(key).cloned())
+    Ok(snap.get_model(key).cloned())
 }
 
 /// Fetch one `HarnessScorecard` by exact key from the stamp-validated cache.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn get_harness_scorecard_cached(
     state_dir: &Path,
     key: &HarnessScorecardKey,
 ) -> Result<Option<HarnessScorecard>, LoadScorecardsError> {
-    let Some(snap) = ensure_snapshot(state_dir)? else {
+    let Some(snap) = snapshot_cached(state_dir)? else {
         return Ok(None);
     };
-    Ok(snap.harness_cards.get(key).cloned())
-}
-
-/// Fetch latest sampled wattage for `node_id` (`"local"` or remote worker) from the cache.
-pub fn live_node_watts_cached(state_dir: &Path, node_id: &str) -> Option<f64> {
-    let snap = ensure_snapshot(state_dir).ok().flatten()?;
-    snap.latest_node_watts.get(node_id).copied()
-}
-
-/// List valid `ModelScorecard` entries for `node_id` (and optional exact `hardware_fingerprint`).
-pub fn list_for_node_fingerprint_cached(
-    state_dir: &Path,
-    node_id: &str,
-    hardware_fingerprint: &str,
-) -> Result<Vec<ModelScorecard>, LoadScorecardsError> {
-    let Some(snap) = ensure_snapshot(state_dir)? else {
-        return Ok(Vec::new());
-    };
-    let fp = hardware_fingerprint.trim();
-    Ok(snap
-        .model_cards
-        .values()
-        .filter(|c| {
-            c.key.node_id == node_id
-                && (fp.is_empty() || c.key.hardware_fingerprint == fp)
-                && c.is_valid()
-        })
-        .cloned()
-        .collect())
+    Ok(snap.get_harness(key).cloned())
 }
 
 /// Build top `per_tier_limit` summaries per `task_tier` for `node_id` and `hardware_fingerprint`
@@ -319,7 +354,7 @@ pub fn top_summaries_for_node_cached(
     if per_tier_limit == 0 {
         return Vec::new();
     }
-    let Ok(Some(snap)) = ensure_snapshot(state_dir) else {
+    let Ok(Some(snap)) = snapshot_cached(state_dir) else {
         return Vec::new();
     };
     let mut by_tier: BTreeMap<Tier, Vec<&ModelScorecard>> = BTreeMap::new();
@@ -395,14 +430,12 @@ mod tests {
         node_fps.insert("local".to_string(), "fp1".to_string());
         let triples = vec![("local".to_string(), "fp1".to_string(), "m1".to_string())];
 
-        // 1. Missing DB -> Ok(None) for fallback_cold_start.
         assert!(
             load_for_feasible_arms_cached(&dir, &node_fps, Tier::Small, &triples)
                 .unwrap()
                 .is_none()
         );
 
-        // 2. Write via direct SQLite connection (simulating separate CLI process).
         let key = ScorecardKey::new("local", "fp1", "m1", Tier::Small);
         let hkey = HarnessScorecardKey::new("local", "fp1", "m1", "opencode", Tier::Small);
         {
@@ -440,8 +473,6 @@ mod tests {
         let summaries = top_summaries_for_node_cached(&dir, "local", "fp1", 3);
         assert_eq!(summaries.len(), 1);
 
-        // 3. Immediately mutate via raw SQLite connection in the same millisecond without
-        //    calling invalidate_state_dir; WAL frame / header stamp detects the commit.
         {
             let conn = rusqlite::Connection::open(dir.join("locaility.db")).unwrap();
             conn.execute(
@@ -453,7 +484,6 @@ mod tests {
         let hit2 = get_scorecard_cached(&dir, &key).unwrap().unwrap();
         assert_eq!(hit2.total_runs, 9);
 
-        // 4. Corrupt DB file -> Err(LoadScorecardsError::StoreError) for fallback_store_error.
         let bad_dir = temp_dir("corrupt");
         std::fs::write(bad_dir.join("locaility.db"), b"not-a-sqlite-file").unwrap();
         assert!(matches!(
@@ -481,13 +511,16 @@ mod tests {
         }
         let mut node_fps = BTreeMap::new();
         node_fps.insert("local".to_string(), "new_hw_fp".to_string());
-        let triples = vec![("local".to_string(), "new_hw_fp".to_string(), "m1".to_string())];
+        let triples = vec![(
+            "local".to_string(),
+            "new_hw_fp".to_string(),
+            "m1".to_string(),
+        )];
         assert_eq!(
             load_for_feasible_arms_cached(&dir, &node_fps, Tier::Medium, &triples),
             Err(LoadScorecardsError::StaleHardware)
         );
 
-        // Corrupt posterior (alpha <= 0) must trigger InvalidPosterior failover.
         {
             let conn = rusqlite::Connection::open(dir.join("locaility.db")).unwrap();
             conn.execute(
@@ -502,5 +535,61 @@ mod tests {
             Err(LoadScorecardsError::InvalidPosterior(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cache_detects_inplace_wal_frame2_after_passive_checkpoint_and_symlink_alias() {
+        clear_all_caches();
+        let dir = temp_dir("shm-frame2");
+        let alias = temp_dir("shm-alias-parent").join("link");
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+
+        let key = ScorecardKey::new("local", "fp_shm", "m1", Tier::Small);
+        let conn = open_readwrite(&dir).unwrap();
+        let card = ModelScorecard::weak_prior_from_score(
+            key.clone(),
+            0.75,
+            5.0,
+            "seed",
+            "2026-12-31T00:00:00Z",
+        );
+        seed_prior_if_absent(&conn, &card).unwrap();
+        for n in 1..=6 {
+            conn.execute(
+                "UPDATE model_scorecards SET total_runs = ?1 WHERE model_id = 'm1'",
+                [n],
+            )
+            .unwrap();
+        }
+        let _: (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+
+        conn.execute(
+            "UPDATE model_scorecards SET total_runs = 100 WHERE model_id = 'm1'",
+            [],
+        )
+        .unwrap();
+        let c1 = get_scorecard_cached(&dir, &key).unwrap().unwrap();
+        assert_eq!(c1.total_runs, 100);
+
+        conn.execute(
+            "UPDATE model_scorecards SET total_runs = 200 WHERE model_id = 'm1'",
+            [],
+        )
+        .unwrap();
+        let c2 = get_scorecard_cached(&alias, &key).unwrap().unwrap();
+        assert_eq!(
+            c2.total_runs, 200,
+            "expected in-place WAL Frame 2 commit detected via .db-shm WalIndexHdr"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Some(p) = alias.parent() {
+            let _ = std::fs::remove_dir_all(p);
+        }
     }
 }

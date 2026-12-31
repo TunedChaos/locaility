@@ -19,7 +19,6 @@ mod imp {
         unsafe { mallopt(M_ARENA_MAX, MAX_GLIBC_ARENAS) == 1 }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn trim_allocator_heap() -> bool {
         // SAFETY: `malloc_trim(0)` safely releases unused free chunks at arena tops back to the OS.
         unsafe { malloc_trim(0) == 1 }
@@ -32,7 +31,6 @@ mod imp {
         false
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn trim_allocator_heap() -> bool {
         false
     }
@@ -44,7 +42,6 @@ pub fn init_allocator_bounds() -> bool {
 }
 
 /// Ask the platform allocator to return free trailing heap pages to the OS.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn trim_allocator_heap() -> bool {
     imp::trim_allocator_heap()
 }
@@ -61,7 +58,10 @@ mod tests {
         drop(buf);
         let _trimmed = trim_allocator_heap();
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        assert!(applied, "expected glibc mallopt(M_ARENA_MAX, 2) to succeed on linux-gnu");
+        assert!(
+            applied,
+            "expected glibc mallopt(M_ARENA_MAX, 2) to succeed on linux-gnu"
+        );
         #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
         let _ = applied;
     }

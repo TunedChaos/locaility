@@ -345,10 +345,7 @@ pub(crate) async fn control_get_system(
     }
 }
 
-pub(crate) async fn control_get_db(
-    State(state): State<NodeState>,
-    req: Request<Body>,
-) -> Response {
+pub(crate) async fn control_get_db(State(state): State<NodeState>, req: Request<Body>) -> Response {
     if let Err(resp) = auth_and_read(&state, req, "/control/db", false).await {
         return resp;
     }
@@ -360,8 +357,16 @@ pub(crate) async fn control_get_db(
             StatusCode::OK,
             json!({ "scope": "worker", "status": status }),
         ),
-        Ok(Err(e)) => GatewayError::internal(e).into_response(),
-        Err(e) => GatewayError::internal(format!("worker db inspect failed: {e}")).into_response(),
+        Ok(Err(e)) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": e } }),
+        ),
+        Err(e) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": format!("worker db inspect failed: {e}") } }),
+        ),
     }
 }
 
@@ -390,7 +395,7 @@ pub(crate) async fn control_post_db(
         ))
         .into_response();
     }
-    let dry_run = if action == "backup"
+    let dry_run = if matches!(action, "backup" | "compact")
         && req_json.get("dry_run").is_none()
         && req_json.get("apply").is_none()
     {
@@ -463,7 +468,15 @@ pub(crate) async fn control_post_db(
 
     match outcome {
         Ok(Ok(val)) => scrubbed_reply(&state, StatusCode::OK, val),
-        Ok(Err(e)) => GatewayError::internal(e).into_response(),
-        Err(e) => GatewayError::internal(format!("worker db action failed: {e}")).into_response(),
+        Ok(Err(e)) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": e } }),
+        ),
+        Err(e) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": format!("worker db action failed: {e}") } }),
+        ),
     }
 }
