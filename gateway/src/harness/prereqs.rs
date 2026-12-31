@@ -125,13 +125,17 @@ pub fn current_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(unix)]
 fn system_extra_path_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    #[cfg(unix)]
-    for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin"] {
-        dirs.push(PathBuf::from(sys));
-    }
-    dirs
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn system_extra_path_dirs() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 pub fn current_path_dirs() -> Vec<PathBuf> {
