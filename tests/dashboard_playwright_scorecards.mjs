@@ -82,6 +82,8 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
         hardware_fingerprint: 'fp_ea280a3be3225214',
         model_id: 'qwen3-coder',
         task_tier: 'medium',
+        execution_mode: 'hybrid',
+        runtime: 'ktransformers',
         alpha: 4.0,
         beta: 1.0,
         posterior_mean: 0.8,
@@ -195,10 +197,15 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
       assert(barText.includes('profile: balanced'), 'router bar missing profile: balanced: ' + barText);
 
       const tableText = await mockPage.locator('#bandit-scorecards').innerText();
-      for (const expected of ['qwen4', '85%', 'a=8.5 b=1.5', '1/10', '0.084 Wh', 'empirical', 'calibrated', 'weak prior']) {
+      for (const expected of ['qwen4', '85%', 'a=8.5 b=1.5', '1/10', '0.084 Wh', 'HYBRID', 'ktransformers', 'empirical', 'calibrated', 'weak prior']) {
         assert(tableText.includes(expected), 'scorecards table missing ' + expected + ': ' + tableText);
       }
       assert((await mockPage.locator('#bandit-scorecards tbody tr').count()) === 3, 'expected 3 scorecard rows');
+
+      await clickButtonByText(mockPage, '[data-testid="scorecards-mode-filter"] button', 'HYBRID');
+      assert((await mockPage.locator('#bandit-scorecards tbody tr').count()) === 1, 'expected 1 HYBRID scorecard row');
+      await clickButtonByText(mockPage, '[data-testid="scorecards-mode-filter"] button', 'all');
+      assert((await mockPage.locator('#bandit-scorecards tbody tr').count()) === 3, 'expected 3 rows after clearing mode filter');
 
       await clickButtonByText(mockPage, '[data-testid="scorecards-router-bar"] button', 'large');
       assert((await mockPage.locator('#bandit-scorecards tbody tr').count()) === 1, 'expected 1 large row');

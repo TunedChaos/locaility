@@ -14,8 +14,8 @@
 	const open = $derived(controlStore.drawerOpen);
 	const activeTab = $derived(controlStore.drawerTab);
 	const preview = $derived(controlStore.diffPreview);
-	const staged = $derived(gatewayStore.control.staged);
-	const recent = $derived(gatewayStore.control.recent);
+	const staged = $derived(controlStore.activeStaged);
+	const recent = $derived(controlStore.activeRecent);
 	const backups = $derived(controlStore.serverState?.backups ?? []);
 
 	const previewBackupName = $derived(
@@ -93,10 +93,22 @@
 
 		<div class="flex h-full w-full max-w-3xl flex-col border-l border-base-300 bg-base-200 shadow-2xl">
 			<div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300 px-4 py-3">
-				<div>
-					<h2 id="diff-backup-drawer-title" class="text-sm font-semibold text-base-content">
-						Configuration Diff, Staged Queue &amp; Backups
-					</h2>
+				<div class="min-w-0">
+					<div class="flex flex-wrap items-center gap-2">
+						<h2 id="diff-backup-drawer-title" class="text-sm font-semibold text-base-content">
+							Configuration Diff, Staged Queue &amp; Backups
+						</h2>
+						{#if gatewayStore.hasRemoteNodes || controlStore.isRemoteTarget}
+							<span
+								data-testid="drawer-target-badge"
+								class="badge badge-sm font-mono {controlStore.isRemoteTarget
+									? 'border-secondary/45 bg-secondary/15 font-semibold text-secondary'
+									: 'border-info/40 bg-info/15 text-info'}"
+							>
+								Target: {controlStore.targetNode}
+							</span>
+						{/if}
+					</div>
 					<p class="text-[11px] text-base-content/65">
 						Every mutation writes an automatic timestamped backup before atomic write and reload.
 					</p>

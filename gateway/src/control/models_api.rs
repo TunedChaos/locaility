@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 
 use crate::admin;
 use crate::control::locks::{compute_locks, matching_locks, LockScope};
-use crate::control::staged::{apply_staged_action, backup_and_write_config, StagedAction};
+use crate::control::staged::{
+    apply_staged_action, backup_and_write_config, StagedAction, StagedApplyOutcome,
+};
 use crate::control::{
     config_and_state_dir_for, execution_locked_response, host_forbidden_response,
     is_host_privilege_allowed, parse_apply_mode, parse_json_object, resolve_dry_run,
@@ -58,7 +60,7 @@ fn compute_prune_report(
     let cc = parse_models_cleanup_config(cfg);
     let win = window_days.unwrap_or(cc.window_days);
     let now_s = crate::monitor::now_epoch();
-    let usage = query_model_usage(&state_dir.join("locaility.db"), win, now_s);
+    let usage = query_model_usage(state_dir, win, now_s);
     plan_prune(cfg, &usage, Some(win), min_requests)
 }
 
@@ -82,9 +84,9 @@ pub async fn get_models(
         .into_response();
     }
 
-    let details = {
+    let (details, cfg_typed) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-        crate::model_display::model_display_map(&cfg)
+        (crate::model_display::model_display_map(&cfg), cfg.clone())
     };
     let sched = state.scheduler.clone();
     let win_opt = q.window_days;
@@ -105,6 +107,16 @@ pub async fn get_models(
             .map(|(name, spec)| {
                 let caps: Vec<String> = model_caps(&spec).into_iter().collect();
                 let (loaded, slot) = sched.model_location(&name);
+                let slot_dev = slot.as_deref().map(|s| sched.slot_device(s));
+                let (exec_mode, runtime) = match slot.as_deref() {
+                    Some(sn) => crate::mode_display::slot_mode_and_runtime(
+                        &cfg_typed,
+                        sn,
+                        slot_dev.as_deref().unwrap_or(""),
+                        Some(&name),
+                    ),
+                    None => crate::mode_display::model_mode_and_runtime(&cfg_typed, &name, None),
+                };
                 let mut row = json!({
                     "name": name,
                     "source": spec.get("source"),
@@ -113,6 +125,8 @@ pub async fn get_models(
                     "capabilities": caps,
                     "loaded": loaded,
                     "slot": slot,
+                    "execution_mode": exec_mode,
+                    "runtime": runtime,
                 });
                 if let Some(detail) = details.get(&name) {
                     row["model_detail"] = json!(detail);
@@ -402,8 +416,13 @@ async fn handle_remove_or_prune(
     )
     .await
     {
-        Ok(restart_needed) => {
-            if restart_needed {
+        Ok(outcome) => {
+            if matches!(
+                outcome,
+                StagedApplyOutcome::Applied {
+                    restart_needed: true
+                }
+            ) {
                 state.control.mark_restart_required();
             }
             state.events.emit(

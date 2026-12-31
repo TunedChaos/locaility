@@ -8,8 +8,11 @@
 //! variable, never plaintext in config). Set `gateway.persist_queued_prompts`
 //! to `false` for strict memory-only operation.
 
+mod memory;
 pub mod sqlite;
 pub mod valkey;
+
+use memory::MemoryBackend;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -397,12 +400,18 @@ pub struct QueueStore {
     backend: Arc<dyn QueueStoreBackend>,
     tx: broadcast::Sender<()>,
     cfg: QueueStoreConfig,
+    urgencies: Mutex<HashMap<String, String>>,
 }
 
 impl QueueStore {
     pub fn with_backend(backend: Arc<dyn QueueStoreBackend>, cfg: QueueStoreConfig) -> Self {
         let (tx, _) = broadcast::channel(BROADCAST_CAP);
-        Self { backend, tx, cfg }
+        Self {
+            backend,
+            tx,
+            cfg,
+            urgencies: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn in_memory() -> Self {
@@ -470,7 +479,25 @@ impl QueueStore {
         self.notify();
     }
 
+    pub fn record_request_urgency(&self, request_id: &str, urgency: &str) {
+        if request_id.is_empty() || urgency.trim().is_empty() {
+            return;
+        }
+        let mut map = self.urgencies.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = self.cfg.max_entries.saturating_mul(4).max(64);
+        if map.len() >= cap && !map.contains_key(request_id) {
+            if let Some(first_key) = map.keys().next().cloned() {
+                map.remove(&first_key);
+            }
+        }
+        map.insert(request_id.to_string(), urgency.trim().to_string());
+    }
+
     pub fn remove(&self, request_id: &str) -> bool {
+        self.urgencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id);
         match self.backend.remove(request_id) {
             Ok(removed) => {
                 if removed {
@@ -486,6 +513,10 @@ impl QueueStore {
     }
 
     pub fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError> {
+        self.urgencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id);
         let removed = self.backend.dismiss_interrupted(request_id)?;
         if removed {
             self.notify();
@@ -512,16 +543,33 @@ impl QueueStore {
     /// Snapshot upcoming and interrupted records formatted for GET /admin/live and /dashboard/ws.
     pub fn snapshot_json(&self) -> (Vec<Value>, Vec<Value>) {
         let now = now_ms();
+        let urg_map = self
+            .urgencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let attach_urg = |mut val: Value, req_id: &str| -> Value {
+            if let (Some(u), Some(obj)) = (urg_map.get(req_id), val.as_object_mut()) {
+                obj.insert("urgency".into(), json!(u));
+            }
+            val
+        };
         let upcoming = self
             .list_upcoming()
             .into_iter()
             .enumerate()
-            .map(|(i, rec)| rec.to_api_json(Some(i + 1), now))
+            .map(|(i, rec)| {
+                let id = rec.request_id.clone();
+                attach_urg(rec.to_api_json(Some(i + 1), now), &id)
+            })
             .collect();
         let interrupted = self
             .list_interrupted()
             .into_iter()
-            .map(|rec| rec.to_api_json(None, now))
+            .map(|rec| {
+                let id = rec.request_id.clone();
+                attach_urg(rec.to_api_json(None, now), &id)
+            })
             .collect();
         (upcoming, interrupted)
     }
@@ -572,137 +620,6 @@ impl Drop for QueueGuard {
             self.active = false;
             self.store.remove(&self.request_id);
         }
-    }
-}
-
-struct MemoryBackend {
-    cfg: QueueStoreConfig,
-    entries: Mutex<HashMap<String, QueuedPromptRecord>>,
-}
-
-impl MemoryBackend {
-    fn new(cfg: QueueStoreConfig) -> Self {
-        Self {
-            cfg,
-            entries: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn prune_locked(&self, map: &mut HashMap<String, QueuedPromptRecord>) {
-        if self.cfg.interrupted_ttl_s > 0 {
-            let cutoff = now_ms().saturating_sub((self.cfg.interrupted_ttl_s * 1000) as i64);
-            map.retain(|_, r| r.status != PromptStatus::Interrupted || r.updated_at_ms >= cutoff);
-        }
-        let queued_count = map
-            .values()
-            .filter(|r| r.status == PromptStatus::Queued)
-            .count();
-        if queued_count > self.cfg.max_entries {
-            let mut queued: Vec<(i64, String)> = map
-                .values()
-                .filter(|r| r.status == PromptStatus::Queued)
-                .map(|r| (r.enqueued_at_ms, r.request_id.clone()))
-                .collect();
-            queued.sort();
-            let drop_n = queued_count - self.cfg.max_entries;
-            for (_, id) in queued.into_iter().rev().take(drop_n) {
-                map.remove(&id);
-            }
-        }
-    }
-}
-
-impl QueueStoreBackend for MemoryBackend {
-    fn enqueue(&self, record: &QueuedPromptRecord) -> Result<(), QueueStoreError> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = record.bounded(self.cfg.max_prompt_bytes);
-        map.insert(rec.request_id.clone(), rec);
-        self.prune_locked(&mut map);
-        Ok(())
-    }
-
-    fn mark_running(
-        &self,
-        request_id: &str,
-        slot: &str,
-        node: &str,
-    ) -> Result<(), QueueStoreError> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rec) = map.get_mut(request_id) {
-            rec.status = PromptStatus::Running;
-            rec.slot = Some(slot.to_string());
-            rec.node = Some(node.to_string());
-            rec.updated_at_ms = now_ms();
-        }
-        Ok(())
-    }
-
-    fn remove(&self, request_id: &str) -> Result<bool, QueueStoreError> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(map.remove(request_id).is_some())
-    }
-
-    fn list_upcoming(&self) -> Result<Vec<QueuedPromptRecord>, QueueStoreError> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        self.prune_locked(&mut map);
-        let mut out: Vec<QueuedPromptRecord> = map
-            .values()
-            .filter(|r| r.status == PromptStatus::Queued)
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| {
-            a.enqueued_at_ms
-                .cmp(&b.enqueued_at_ms)
-                .then_with(|| a.request_id.cmp(&b.request_id))
-        });
-        Ok(out)
-    }
-
-    fn list_interrupted(&self) -> Result<Vec<QueuedPromptRecord>, QueueStoreError> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        self.prune_locked(&mut map);
-        let mut out: Vec<QueuedPromptRecord> = map
-            .values()
-            .filter(|r| r.status == PromptStatus::Interrupted)
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| {
-            b.updated_at_ms
-                .cmp(&a.updated_at_ms)
-                .then_with(|| a.request_id.cmp(&b.request_id))
-        });
-        Ok(out)
-    }
-
-    fn recover_interrupted(&self) -> Result<usize, QueueStoreError> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let now = now_ms();
-        let mut changed = 0;
-        for rec in map.values_mut() {
-            if matches!(rec.status, PromptStatus::Queued | PromptStatus::Running) {
-                rec.status = PromptStatus::Interrupted;
-                rec.updated_at_ms = now;
-                changed += 1;
-            }
-        }
-        self.prune_locked(&mut map);
-        Ok(changed)
-    }
-
-    fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map
-            .get(request_id)
-            .is_some_and(|r| r.status == PromptStatus::Interrupted)
-        {
-            map.remove(request_id);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    fn backend_name(&self) -> &'static str {
-        "memory"
     }
 }
 

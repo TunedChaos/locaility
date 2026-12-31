@@ -4,6 +4,7 @@
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import type { LiveSlotEntry } from '$lib/types/gateway';
+	import { formatRuntimeLabel, formatUrgencyBadge } from '$lib/utils/mode_helpers';
 	import {
 		computeStreamDelta,
 		formatTierBadge,
@@ -31,7 +32,9 @@
 	let renderedPrompt = '';
 	let renderedOutput = '';
 
-	const tierBadge = $derived(formatTierBadge(slot.device));
+	const tierBadge = $derived(formatTierBadge(slot.execution_mode || slot.device));
+	const runtimeBadge = $derived(formatRuntimeLabel(slot.runtime));
+	const urgencyBadge = $derived(formatUrgencyBadge(slot.urgency));
 	const isProcessing = $derived(slot.phase === 'processing');
 	const parsedTask = $derived(parseBatchTaskId(slot.task));
 	const stepLabel = $derived(
@@ -150,6 +153,20 @@
 		>
 			{tierBadge.label}
 		</span>
+		{#if runtimeBadge}
+			<span
+				class="pill badge badge-sm live-runtime border-base-300 bg-base-200 font-mono text-[11px] text-base-content/75"
+			>
+				{runtimeBadge}
+			</span>
+		{/if}
+		{#if urgencyBadge}
+			<span
+				class="pill badge badge-sm live-urgency font-mono text-[11px] {urgencyBadge.classes}"
+			>
+				{urgencyBadge.label}
+			</span>
+		{/if}
 		<div class="live-model min-w-0">
 			<ModelCell alias={slot.model} detail={slot.model_detail} />
 		</div>

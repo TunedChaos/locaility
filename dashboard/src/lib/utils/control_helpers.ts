@@ -6,7 +6,10 @@ import type {
 	MutabilityTier,
 	PreferenceItem
 } from '../types/control.ts';
-import { classifyConfigPath, locksForConfigPath } from './format.ts';
+import { classifyConfigPath } from './format.ts';
+import { locksForTargetConfigPath } from './control_multinode.ts';
+
+export * from './control_multinode.ts';
 
 export type DraftPatch = Record<string, unknown>;
 export type DraftSetup = Record<string, string>;
@@ -254,7 +257,8 @@ export function computeDirtySummary(
 	draftPatch: DraftPatch,
 	draftSetup: DraftSetup,
 	draftPrefs: DraftPrefs,
-	activeLocks: readonly ExecutionLock[] = []
+	activeLocks: readonly ExecutionLock[] = [],
+	targetNode = 'local'
 ): DirtySummary {
 	const paths = new Set<string>();
 	for (const key of Object.keys(draftPatch)) {
@@ -280,7 +284,7 @@ export function computeDirtySummary(
 		else if (tier === 'restart_required') tierCounts.restartRequired += 1;
 		else tierCounts.executionLocked += 1;
 
-		for (const lock of locksForConfigPath(path, activeLocks)) {
+		for (const lock of locksForTargetConfigPath(targetNode, path, activeLocks)) {
 			const key = `${lock.scope}:${lock.target ?? ''}`;
 			if (!seenLocks.has(key)) {
 				seenLocks.add(key);

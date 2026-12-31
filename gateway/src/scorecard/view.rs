@@ -56,12 +56,18 @@ fn sort_rows(rows: &mut [ModelScorecard]) {
 }
 
 /// Serialize one scorecard row with every float rounded to 4 decimals.
+#[cfg(test)]
 fn row_json(row: &ModelScorecard) -> Value {
-    json!({
+    row_json_with_mode(row, "gpu", None)
+}
+
+fn row_json_with_mode(row: &ModelScorecard, execution_mode: &str, runtime: Option<&str>) -> Value {
+    let mut val = json!({
         "node_id": row.key.node_id,
         "hardware_fingerprint": row.key.hardware_fingerprint,
         "model_id": row.key.model_id,
         "task_tier": row.key.task_tier.as_str(),
+        "execution_mode": execution_mode,
         "alpha": round4(row.alpha),
         "beta": round4(row.beta),
         "posterior_mean": round4(row.posterior_mean()),
@@ -78,7 +84,11 @@ fn row_json(row: &ModelScorecard) -> Value {
         "prior_source": row.prior_source,
         "last_used_at": row.last_used_at,
         "updated_at": row.updated_at,
-    })
+    });
+    if let (Some(rt), Some(obj)) = (runtime, val.as_object_mut()) {
+        obj.insert("runtime".to_string(), json!(rt));
+    }
+    val
 }
 
 /// Build a read-only ephemeral row from a worker heartbeat summary.
@@ -102,11 +112,11 @@ fn synthesize_row(node_id: &str, fp: &str, s: &TierScorecardSummary) -> ModelSco
 
 /// Build the full scorecards snapshot payload for the dashboard.
 pub fn build_scorecards_snapshot(state: &AppState) -> Value {
-    let (router, remote_nodes, local_fp) = {
+    let (cfg_clone, router, remote_nodes, local_fp) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         let local_fp = crate::scorecard::fingerprint::local_hardware_fingerprint(&cfg, &[]);
         let remote_nodes: Vec<String> = cfg.nodes.keys().cloned().collect();
-        (cfg.router.clone(), remote_nodes, local_fp)
+        (cfg.clone(), cfg.router.clone(), remote_nodes, local_fp)
     };
 
     let mut node_fingerprints: BTreeMap<String, String> = BTreeMap::new();
@@ -121,7 +131,29 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
     }
 
     let mut rows: Vec<ModelScorecard> = Vec::new();
+    let mut stored_modes: BTreeMap<(String, String, String, String), String> = BTreeMap::new();
     if let Ok(conn) = state.usage.conn.lock() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT node_id, hardware_fingerprint, model_id, task_tier, execution_mode
+             FROM model_scorecards",
+        ) {
+            if let Ok(mapped) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                ))
+            }) {
+                for item in mapped.flatten() {
+                    let m = item.4.trim().to_ascii_lowercase();
+                    if !m.is_empty() {
+                        stored_modes.insert((item.0, item.1, item.2, item.3), m);
+                    }
+                }
+            }
+        }
         for (node_id, fp) in &node_fingerprints {
             let loaded = crate::scorecard::store::list_for_node_fingerprint(&conn, node_id, fp)
                 .unwrap_or_default();
@@ -140,7 +172,35 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
     }
 
     sort_rows(&mut rows);
-    let rows_json: Vec<Value> = rows.iter().map(row_json).collect();
+    let hw_profile = cfg_clone.profile.as_deref().unwrap_or("");
+    let rows_json: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let node_slot_dev = cfg_clone
+                .slots
+                .iter()
+                .find(|s| s.node.as_deref().unwrap_or("local") == row.key.node_id)
+                .map(|s| crate::device::effective_device(s, hw_profile));
+            let (cfg_mode, rt) = crate::mode_display::model_mode_and_runtime(
+                &cfg_clone,
+                &row.key.model_id,
+                node_slot_dev,
+            );
+            let stored = stored_modes
+                .get(&(
+                    row.key.node_id.clone(),
+                    row.key.hardware_fingerprint.clone(),
+                    row.key.model_id.clone(),
+                    row.key.task_tier.as_str().to_string(),
+                ))
+                .map(String::as_str);
+            let eff_mode = match stored {
+                Some(m) if !m.is_empty() && m != "gpu" => m,
+                _ => cfg_mode.as_str(),
+            };
+            row_json_with_mode(row, eff_mode, Some(&rt))
+        })
+        .collect();
 
     let bypass_action = match router.proxy_cloud_bypass_action {
         crate::config::ProxyCloudBypassAction::HeadersOnly => "headers_only",
@@ -151,6 +211,8 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
         "router": {
             "enabled": router.enabled,
             "cost_profile": router.cost_profile.as_str(),
+            "default_urgency": router.default_urgency.as_str(),
+            "interactive_max_latency_s": round4(router.interactive_max_latency_s),
             "cloud_bypass_enabled": router.cloud_bypass_enabled,
             "proxy_cloud_bypass_action": bypass_action,
             "min_bypass_samples": router.min_bypass_samples,
@@ -234,6 +296,7 @@ mod tests {
         let j2 = row_json(&row);
         assert_eq!(j1, j2);
         assert_eq!(j1["task_tier"], json!("medium"));
+        assert_eq!(j1["execution_mode"], json!("gpu"));
         assert_eq!(j1["posterior_mean"], json!(0.5));
         assert!(j1["alpha"].as_f64().unwrap().is_finite());
     }

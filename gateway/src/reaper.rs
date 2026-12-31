@@ -183,8 +183,8 @@ mod tests {
     /// TaskHolds over a fresh temp database (the reaper sweeps holds every
     /// cycle, so the test needs a real one).
     fn temp_holds(name: &str) -> TaskHolds {
-        let path = std::env::temp_dir().join(format!("locaility-gateway-reaper-{name}.db"));
-        let _ = std::fs::remove_file(&path);
+        let dir = crate::kit::test_env::unique_temp_dir(&format!("reaper-{name}"));
+        let path = dir.join("holds.db");
         TaskHolds::new(&path, 3600, 60, 60, 60, 5).unwrap()
     }
 

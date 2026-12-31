@@ -5,6 +5,8 @@
 export interface TierScorecardSummary {
 	task_tier: string;
 	model_id: string;
+	execution_mode?: string | null;
+	runtime?: string | null;
 	alpha: number;
 	beta: number;
 	mean_p_success: number;
@@ -19,6 +21,8 @@ export interface TierScorecardSummary {
 export interface RouterSummarySlice {
 	enabled: boolean;
 	cost_profile: string;
+	default_urgency?: string;
+	interactive_max_latency_s?: number;
 	cloud_bypass_enabled: boolean;
 	proxy_cloud_bypass_action: string;
 	min_bypass_samples: number;
@@ -34,6 +38,8 @@ export interface ScorecardRow {
 	hardware_fingerprint: string;
 	model_id: string;
 	task_tier: string;
+	execution_mode?: string | null;
+	runtime?: string | null;
 	alpha: number;
 	beta: number;
 	posterior_mean: number;
@@ -182,16 +188,27 @@ export function escalationTone(
 	return 'success';
 }
 
+function normScorecardMode(raw?: string | null): string {
+	const c = (raw ?? 'gpu').trim().toLowerCase();
+	if (c === 'nvme' || c === 'nvme-offload' || c === 'nvme_offload') return 'nvme';
+	if (c === 'hybrid' || c === 'gpu-ram-hybrid' || c === 'gpu_ram_hybrid') return 'hybrid';
+	if (c === 'cpu') return 'cpu';
+	return 'gpu';
+}
+
 export function filterScorecardRows(
 	rows: readonly ScorecardRow[],
 	nodeFilter: string,
-	tierFilter: string
+	tierFilter: string,
+	modeFilter = 'all'
 ): ScorecardRow[] {
 	const node = (nodeFilter || '').trim();
 	const tier = (tierFilter || '').trim();
+	const mode = (modeFilter || '').trim().toLowerCase();
 	return rows.filter((row) => {
 		if (node && node !== 'all' && row.node_id !== node) return false;
 		if (tier && tier !== 'all' && row.task_tier !== tier) return false;
+		if (mode && mode !== 'all' && normScorecardMode(row.execution_mode) !== mode) return false;
 		return true;
 	});
 }

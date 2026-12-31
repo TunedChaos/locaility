@@ -116,6 +116,19 @@ pub async fn get_state(State(state): State<AppState>, headers: HeaderMap) -> Res
     let preferences = build_preferences(&state_dir, &scrubbed_cfg);
     let field_tiers = build_field_tiers(&scrubbed_cfg);
 
+    let local_staged: Vec<_> = state
+        .control
+        .snapshot_staged()
+        .into_iter()
+        .filter(|s| s.target_node.is_none())
+        .collect();
+    let local_recent: Vec<_> = state
+        .control
+        .recent_outcomes()
+        .into_iter()
+        .filter(|r| r.target_node.is_none())
+        .collect();
+
     json_response(
         StatusCode::OK,
         &json!({
@@ -125,8 +138,8 @@ pub async fn get_state(State(state): State<AppState>, headers: HeaderMap) -> Res
             "preferences": preferences,
             "field_tiers": field_tiers,
             "locks": locks,
-            "staged": state.control.snapshot_staged(),
-            "recent": state.control.recent_outcomes(),
+            "staged": local_staged,
+            "recent": local_recent,
             "restart_required": state.control.restart_pending(),
             "backups": backups,
         }),

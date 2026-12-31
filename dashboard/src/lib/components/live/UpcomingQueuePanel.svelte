@@ -1,6 +1,8 @@
 <!-- dashboard/src/lib/components/live/UpcomingQueuePanel.svelte -->
 <script lang="ts">
 	import { apiPost } from '$lib/api/client';
+	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
+	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { InterruptedEntry } from '$lib/types/gateway';
 	import {
@@ -248,11 +250,27 @@
 					</button>
 				</div>
 
-				<div class="live-up-meta flex flex-wrap gap-1.5">
+				<div class="live-up-meta flex flex-wrap items-center gap-1.5">
 					<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
 						<span class="text-base-content/55">model</span>
 						<span class="ml-1 font-semibold">{selectedEntry.model || '?'}</span>
 					</span>
+					<ModeBadges
+						mode={selectedEntry.execution_mode}
+						runtime={selectedEntry.runtime}
+						urgency={selectedEntry.urgency}
+						showUrgencyPrefix={true}
+						size="sm"
+					/>
+					{#if selectedEntry.node}
+						<NodeBadge node={selectedEntry.node} />
+					{/if}
+					{#if selectedEntry.slot}
+						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+							<span class="text-base-content/55">slot</span>
+							<span class="ml-1">{selectedEntry.slot}</span>
+						</span>
+					{/if}
 					<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
 						<span class="text-base-content/55">wait</span>
 						<span class="ml-1">{formatUpcomingWait(selectedEntry.wait_ms)}</span>
@@ -379,9 +397,16 @@
 								class="live-int-item flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-base-300 bg-base-100/80 px-2.5 py-2"
 							>
 								<div class="live-int-info flex min-w-0 flex-1 flex-col gap-0.5">
-									<span class="live-int-meta font-mono text-[11px] text-base-content/60">
-										{item.model || '?'}{meta ? ` | ${meta}` : ''}
-									</span>
+									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+										<span class="live-int-meta font-mono text-[11px] text-base-content/60">
+											{item.model || '?'}{meta ? ` | ${meta}` : ''}
+										</span>
+										<ModeBadges
+											mode={item.execution_mode}
+											runtime={item.runtime}
+											urgency={item.urgency}
+										/>
+									</div>
 									<span class="live-int-preview text-xs break-words text-base-content">
 										{snippet}
 									</span>

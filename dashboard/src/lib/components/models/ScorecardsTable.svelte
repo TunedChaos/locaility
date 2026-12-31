@@ -2,9 +2,11 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { fmtNum } from '$lib/utils/format';
+	import { normalizeExecutionTier } from '$lib/utils/mode_helpers';
 	import {
 		escalationTone,
 		filterScorecardRows,
@@ -19,13 +21,19 @@
 
 	let tierFilter = $state('all');
 	let nodeFilter = $state('all');
+	let modeFilter = $state('all');
 
 	const tierOptions = ['all', 'large', 'medium', 'small'] as const;
+	const modeOptions = ['all', 'gpu', 'hybrid', 'cpu', 'nvme'] as const;
 
 	const uniqueNodes = $derived(Array.from(new Set(rows.map((r) => r.node_id))).sort());
 	const showNodeFilter = $derived(uniqueNodes.length > 1);
+	const uniqueModes = $derived(
+		Array.from(new Set(rows.map((r) => normalizeExecutionTier(r.execution_mode))))
+	);
+	const showModeFilter = $derived(uniqueModes.length > 1 || modeFilter !== 'all');
 
-	const filteredRows = $derived(filterScorecardRows(rows, nodeFilter, tierFilter));
+	const filteredRows = $derived(filterScorecardRows(rows, nodeFilter, tierFilter, modeFilter));
 	const enrichedRows = $derived(
 		filteredRows.map((row) => ({
 			row,
@@ -82,6 +90,9 @@
 			>
 				profile: {router.cost_profile}
 			</span>
+			{#if router.default_urgency}
+				<ModeBadges urgency={router.default_urgency} showUrgencyPrefix={true} size="sm" />
+			{/if}
 			<span
 				class="pill empty badge badge-sm border-base-300 bg-base-200 font-mono text-[11px] text-base-content/75"
 			>
@@ -116,6 +127,25 @@
 		</div>
 	{/if}
 
+	{#if showModeFilter}
+		<div
+			data-testid="scorecards-mode-filter"
+			class="mb-2.5 flex min-w-0 flex-wrap items-center gap-1 text-xs"
+		>
+			<span class="font-mono text-[11px] text-base-content/60">mode:</span>
+			{#each modeOptions as m (m)}
+				<button
+					type="button"
+					class="btn btn-ghost btn-xs font-mono text-[11px] {modeFilter === m ? 'btn-active' : ''}"
+					aria-pressed={modeFilter === m}
+					onclick={() => (modeFilter = m)}
+				>
+					{m === 'all' ? 'all' : m.toUpperCase()}
+				</button>
+			{/each}
+		</div>
+	{/if}
+
 	<div id="bandit-scorecards" class="max-h-[420px] overflow-x-auto overflow-y-auto">
 		{#if !scorecards}
 			<span class="text-xs text-base-content/55">loading</span>
@@ -132,6 +162,7 @@
 						<th class="sticky top-0 z-10 bg-base-200 py-2">model</th>
 						<th class="sticky top-0 z-10 bg-base-200 py-2">node</th>
 						<th class="sticky top-0 z-10 bg-base-200 py-2">tier</th>
+						<th class="sticky top-0 z-10 bg-base-200 py-2">mode</th>
 						<th class="sticky top-0 z-10 bg-base-200 py-2">posterior</th>
 						<th class="sticky top-0 z-10 bg-base-200 py-2 text-right">escalations</th>
 						<th class="sticky top-0 z-10 bg-base-200 py-2 text-right">tok/s</th>
@@ -152,6 +183,12 @@
 							</td>
 							<td class="py-2 font-mono text-xs">{item.row.node_id}</td>
 							<td class="py-2 font-mono text-xs">{item.row.task_tier}</td>
+							<td class="py-2">
+								<ModeBadges
+									mode={item.row.execution_mode || 'gpu'}
+									runtime={item.row.runtime}
+								/>
+							</td>
 							<td class="py-2">
 								<div class="flex min-w-0 flex-wrap items-center gap-1.5">
 									<span class="font-mono text-xs tabular-nums">{item.band.meanPct}%</span>

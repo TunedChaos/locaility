@@ -1,5 +1,7 @@
 <!-- dashboard/src/lib/components/nodes/NodeCard.svelte -->
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { apiPost } from '$lib/api/client';
 	import LockBadge from '$lib/components/shell/LockBadge.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
@@ -290,6 +292,17 @@
 			</button>
 
 			{#if kind === 'worker' && worker}
+				<button
+					type="button"
+					data-testid="configure-node-{worker.name}"
+					class="btn btn-outline btn-primary btn-xs"
+					onclick={() =>
+						void goto(
+							`${resolve('/control')}?node=${encodeURIComponent(worker.name)}&tab=models`
+						)}
+				>
+					Configure Node
+				</button>
 				{#if worker.enabled === false}
 					<button type="button" disabled={busy} class="btn btn-outline btn-success btn-xs" onclick={() => toggleEnabled('immediate')}>Enable</button>
 				{:else if activeNodeLocks.length > 0}

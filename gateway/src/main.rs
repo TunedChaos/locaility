@@ -82,10 +82,15 @@ mod kit;
 mod lb;
 mod live;
 mod mcp;
+mod mode_display;
 mod model_display;
 mod monitor;
 mod node;
 mod node_auth;
+mod node_control;
+mod node_control_ops;
+#[cfg(test)]
+mod node_control_tests;
 mod node_discovery;
 mod node_energy;
 mod node_failover;
@@ -173,6 +178,30 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/slots", get(admin::slots))
         .route("/admin/nodes", get(admin::nodes))
         .route("/admin/nodes/discover", post(admin::nodes_discover))
+        .route(
+            "/admin/nodes/{name}/control/backups/restore",
+            post(control::remote_node_api::restore_backup),
+        )
+        .route(
+            "/admin/nodes/{name}/control/config",
+            post(control::remote_node_api::update_config),
+        )
+        .route(
+            "/admin/nodes/{name}/control/models",
+            get(control::remote_node_exec::get_models).post(control::remote_node_exec::post_models),
+        )
+        .route(
+            "/admin/nodes/{name}/control/service/restart",
+            post(control::remote_node_exec::restart_service),
+        )
+        .route(
+            "/admin/nodes/{name}/control/state",
+            get(control::remote_node_api::get_state),
+        )
+        .route(
+            "/admin/nodes/{name}/control/system",
+            get(control::remote_node_exec::get_system),
+        )
         .route(
             "/admin/nodes/{name}/models",
             get(admin_node_models::node_models),
