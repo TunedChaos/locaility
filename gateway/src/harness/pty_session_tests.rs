@@ -18,8 +18,8 @@ use super::{InstallSessionManager, SendInputReq, SessionStatus, StartSessionOpts
 use crate::hooks::guards::needs_user_approval;
 use crate::kit::test_env::unique_temp_dir;
 #[cfg(unix)]
-use crate::secrets_store::list_secret_names;
-use crate::secrets_store::{set_secret_with_provider, KeyringProvider};
+use crate::secrets_store::list_vault_entries;
+use crate::secrets_store::{store_vault_entry_with_provider, KeyringProvider};
 
 struct LocalOnlyKeyring;
 impl KeyringProvider for LocalOnlyKeyring {
@@ -185,7 +185,7 @@ fn unix_pty_interactive_session_injects_blind_secret_scrubs_echo_and_autowires()
     )
     .unwrap();
 
-    set_secret_with_provider(
+    store_vault_entry_with_provider(
         &dir,
         "MOCK_INSTALL_TOKEN",
         "tok_ultra_secret_987654",
@@ -403,7 +403,7 @@ fn unix_pty_ephemeral_sudo_blocks_agent_and_allows_human_without_persisting() {
     assert_eq!(snap.status, SessionStatus::Succeeded);
     let transcript: String = snap.chunks.iter().map(|c| c.text.as_str()).collect();
     assert!(!transcript.contains("ephemeral_pw_4321"));
-    assert!(list_secret_names(&dir).is_empty());
+    assert!(list_vault_entries(&dir).is_empty());
     assert!(!dir.join("secrets.vault.json").exists());
 
     let _ = fs::remove_dir_all(&dir);
@@ -412,7 +412,8 @@ fn unix_pty_ephemeral_sudo_blocks_agent_and_allows_human_without_persisting() {
 #[tokio::test]
 async fn mcp_locaility_harness_tool_lists_secrets_blindly_and_respects_read_only() {
     let dir = unique_temp_dir("locaility-mcp-harness");
-    set_secret_with_provider(&dir, "HF_TOKEN", "hf_super_secret_9999", &LocalOnlyKeyring).unwrap();
+    store_vault_entry_with_provider(&dir, "HF_TOKEN", "hf_super_secret_9999", &LocalOnlyKeyring)
+        .unwrap();
 
     let list_req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
     let list_resp = crate::mcp::handle_request(&list_req, &dir, None)

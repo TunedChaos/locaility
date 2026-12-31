@@ -20,7 +20,7 @@ use crate::harness::pty_session::{
 };
 use crate::harness::recommend::{recommend_harness, RecommendReq};
 use crate::harness::{detect_all, load_catalog, wire};
-use crate::secrets_store::{detect_backends, list_secret_names};
+use crate::secrets_store::{detect_backends, list_vault_entries};
 
 pub fn definitions() -> Value {
     json!([
@@ -176,7 +176,7 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
         }
         "secret_names" => Ok(json!({
             "backends": detect_backends(&sd),
-            "secrets": list_secret_names(&sd),
+            "secrets": list_vault_entries(&sd),
         })),
         "dismiss_recommendation" => {
             let hid = args_owned.get("harness").and_then(Value::as_str);

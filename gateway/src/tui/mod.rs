@@ -39,7 +39,7 @@ use crate::http_client;
 #[cfg(unix)]
 use crate::kit;
 use crate::profiles::model_intel::load_verified_model_intel;
-use crate::secrets_store::list_secret_names;
+use crate::secrets_store::list_vault_entries;
 use crate::selector::Tier;
 #[cfg(unix)]
 use crate::version;
@@ -294,7 +294,7 @@ pub fn collect_local_tui_data(state_dir: &Path, top: Snapshot) -> TuiData {
         .collect();
     harnesses.sort_by(|a, b| b.installed.cmp(&a.installed).then(a.id.cmp(&b.id)));
 
-    let secret_names: Vec<(String, String)> = list_secret_names(state_dir)
+    let secret_names: Vec<(String, String)> = list_vault_entries(state_dir)
         .into_iter()
         .map(|m| (m.name, m.backend.as_str().to_string()))
         .collect();

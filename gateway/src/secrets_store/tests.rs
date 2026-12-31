@@ -9,9 +9,9 @@ use std::sync::Mutex;
 use serde_json::json;
 
 use super::{
-    cli::cmd_secret, delete_secret_with_provider, list_secret_names, resolve_env_or_secret,
-    resolve_secret_value_with_provider, set_secret_with_provider, validate_secret_name,
-    KeyringProvider, SecretBackendKind,
+    cli::cmd_secret, list_vault_entries, remove_vault_entry_with_provider, resolve_env_or_secret,
+    resolve_secret_value_with_provider, store_vault_entry_with_provider, validate_entry_label,
+    KeyringProvider, VaultBackendKind,
 };
 use crate::harness::intel_sync::apply_feed_refresh_with_reader;
 use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
@@ -81,17 +81,18 @@ fn local_vault_0600_roundtrip_hides_values_and_leaves_config_untouched() {
 
     let kr = MockKeyring::unavailable();
     let secret_val = "aa_live_super_secret_token_99887766";
-    let meta = set_secret_with_provider(&dir, "ARTIFICIAL_ANALYSIS_API_KEY", secret_val, &kr)
-        .expect("set_secret should succeed on local 0600 fallback");
+    let meta =
+        store_vault_entry_with_provider(&dir, "ARTIFICIAL_ANALYSIS_API_KEY", secret_val, &kr)
+            .expect("store_vault_entry should succeed on local 0600 fallback");
     assert_eq!(meta.name, "ARTIFICIAL_ANALYSIS_API_KEY");
-    assert_eq!(meta.backend, SecretBackendKind::LocalVaultFile);
+    assert_eq!(meta.backend, VaultBackendKind::LocalVaultFile);
     assert!(meta.updated_at_epoch > 0);
 
     // config.json must remain byte-for-byte identical.
     assert_eq!(fs::read(&cfg_path).unwrap(), initial_cfg);
 
-    // secrets_index.json and list_secret_names must never contain the secret value or length.
-    let listed = list_secret_names(&dir);
+    // secrets_index.json and list_vault_entries must never contain the secret value or length.
+    let listed = list_vault_entries(&dir);
     assert_eq!(listed.len(), 1);
     let listed_json = serde_json::to_string(&listed).unwrap();
     assert!(!listed_json.contains(secret_val));
@@ -116,8 +117,8 @@ fn local_vault_0600_roundtrip_hides_values_and_leaves_config_untouched() {
     assert_eq!(resolved, secret_val);
 
     // Deleting removes from both vault and index while leaving config.json untouched.
-    assert!(delete_secret_with_provider(&dir, "ARTIFICIAL_ANALYSIS_API_KEY", &kr).unwrap());
-    assert!(list_secret_names(&dir).is_empty());
+    assert!(remove_vault_entry_with_provider(&dir, "ARTIFICIAL_ANALYSIS_API_KEY", &kr).unwrap());
+    assert!(list_vault_entries(&dir).is_empty());
     assert!(resolve_secret_value_with_provider(&dir, "ARTIFICIAL_ANALYSIS_API_KEY", &kr).is_err());
     assert_eq!(fs::read(&cfg_path).unwrap(), initial_cfg);
 
@@ -137,17 +138,17 @@ fn rejects_sudo_root_passwords_and_malformed_names() {
         "OS_PASSWORD",
         "MY_SUDO_PASS_KEY",
     ] {
-        let err = validate_secret_name(forbidden).expect_err("forbidden sudo name must fail");
+        let err = validate_entry_label(forbidden).expect_err("forbidden sudo name must fail");
         assert!(
             err.to_ascii_lowercase().contains("sudo") || err.to_ascii_lowercase().contains("root"),
             "unexpected error for {forbidden}: {err}"
         );
-        assert!(set_secret_with_provider(&dir, forbidden, "hunter2", &kr).is_err());
+        assert!(store_vault_entry_with_provider(&dir, forbidden, "hunter2", &kr).is_err());
     }
 
     for malformed in ["", "1BAD_START", "lower_case", "HAS-DASH", "HAS SPACE", "A"] {
         assert!(
-            validate_secret_name(malformed).is_err(),
+            validate_entry_label(malformed).is_err(),
             "expected malformed name '{malformed}' to fail"
         );
     }
@@ -163,24 +164,24 @@ fn prefers_os_keyring_over_local_vault_file_when_available() {
     let dir = unique_temp_dir("locaility-secrets-keyring");
     let kr = MockKeyring::available();
 
-    let meta = set_secret_with_provider(&dir, "HF_TOKEN", "hf_secret_value_123456", &kr)
+    let meta = store_vault_entry_with_provider(&dir, "HF_TOKEN", "hf_secret_value_123456", &kr)
         .expect("keyring store should succeed");
-    assert_eq!(meta.backend, SecretBackendKind::OsKeyring);
+    assert_eq!(meta.backend, VaultBackendKind::OsKeyring);
     assert!(
         !dir.join("secrets.vault.json").exists(),
         "local vault file must not be created when OS keyring succeeds"
     );
 
-    let listed = list_secret_names(&dir);
+    let listed = list_vault_entries(&dir);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "HF_TOKEN");
-    assert_eq!(listed[0].backend, SecretBackendKind::OsKeyring);
+    assert_eq!(listed[0].backend, VaultBackendKind::OsKeyring);
 
     let val = resolve_secret_value_with_provider(&dir, "HF_TOKEN", &kr).unwrap();
     assert_eq!(val, "hf_secret_value_123456");
 
-    assert!(delete_secret_with_provider(&dir, "HF_TOKEN", &kr).unwrap());
-    assert!(list_secret_names(&dir).is_empty());
+    assert!(remove_vault_entry_with_provider(&dir, "HF_TOKEN", &kr).unwrap());
+    assert!(list_vault_entries(&dir).is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -204,7 +205,8 @@ fn cli_rejects_inline_value_flag_and_intel_sync_resolves_stored_aa_key() {
 
     // Store ARTIFICIAL_ANALYSIS_API_KEY in local vault fallback and verify intel_sync uses it.
     let kr = MockKeyring::unavailable();
-    set_secret_with_provider(&dir, "ARTIFICIAL_ANALYSIS_API_KEY", "aa_vault_key_777", &kr).unwrap();
+    store_vault_entry_with_provider(&dir, "ARTIFICIAL_ANALYSIS_API_KEY", "aa_vault_key_777", &kr)
+        .unwrap();
     assert_eq!(
         resolve_env_or_secret(&dir, "ARTIFICIAL_ANALYSIS_API_KEY").as_deref(),
         Some("aa_vault_key_777")

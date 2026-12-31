@@ -14,7 +14,7 @@ use super::{
 };
 use crate::cli_top::Snapshot;
 use crate::kit::test_env::unique_temp_dir;
-use crate::secrets_store::{set_secret_with_provider, KeyringProvider};
+use crate::secrets_store::{store_vault_entry_with_provider, KeyringProvider};
 
 struct LocalVaultOnly;
 impl KeyringProvider for LocalVaultOnly {
@@ -49,7 +49,7 @@ fn sample_data(dir: &std::path::Path) -> TuiData {
         .unwrap(),
     )
     .unwrap();
-    set_secret_with_provider(
+    store_vault_entry_with_provider(
         dir,
         "HF_TOKEN",
         "hf_tui_secret_never_leak_123",
