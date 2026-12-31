@@ -37,6 +37,10 @@
 
 	let acpSafe = $state(false);
 
+	function entryStatus(row: PlatformCheckRow): string {
+		return row.check?.status ?? (row.detected ? 'detected' : 'not_detected');
+	}
+
 	function statusBadgeClass(st: string | undefined, detected: boolean): string {
 		if (st === 'ok' || st === 'installed') return 'border-success/40 bg-success/15 text-success';
 		if (st === 'error') return 'border-error/45 bg-error/15 text-error';
@@ -116,13 +120,12 @@
 				</div>
 				<div class="flex flex-col gap-2">
 					{#each hooks as h (h.platform)}
-						{@const st = h.check?.status ?? (h.detected ? 'detected' : 'not_detected')}
 						<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-base-300/60 pb-2 last:border-b-0 last:pb-0">
 							<div class="flex min-w-0 flex-col gap-0.5">
 								<div class="flex flex-wrap items-center gap-1.5">
 									<span class="font-mono font-medium">{h.platform}</span>
-									<span class="badge badge-xs border font-mono {statusBadgeClass(st, h.detected)}">
-										{st}
+									<span class="badge badge-xs border font-mono {statusBadgeClass(entryStatus(h), h.detected)}">
+										{entryStatus(h)}
 									</span>
 								</div>
 								{#if h.check?.path}
@@ -183,13 +186,12 @@
 				</div>
 				<div class="flex flex-col gap-2">
 					{#each mcpClients as m (m.platform)}
-						{@const st = m.check?.status ?? (m.detected ? 'detected' : 'not_detected')}
 						<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-base-300/60 pb-2 last:border-b-0 last:pb-0">
 							<div class="flex min-w-0 flex-col gap-0.5">
 								<div class="flex flex-wrap items-center gap-1.5">
 									<span class="font-mono font-medium">{m.platform}</span>
-									<span class="badge badge-xs border font-mono {statusBadgeClass(st, m.detected)}">
-										{st}
+									<span class="badge badge-xs border font-mono {statusBadgeClass(entryStatus(m), m.detected)}">
+										{entryStatus(m)}
 									</span>
 								</div>
 								{#if m.check?.path}
