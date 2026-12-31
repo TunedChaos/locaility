@@ -32,10 +32,8 @@ const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print 
   llm-ask cloud --agent NAME --task-id T --tokens-in N --tokens-out M [--cached N] [--model M] [--tag label] [--reason R]
   llm-ask usage [--since 7d] [--days N]
 
---agent NAME tags requests as the calling agent (X-LOCAILITY-Agent header and
-the direct usage record); it falls back to LOCAILITY_AGENT, then llm-ask.
---notify-url URL POSTs the gateway task outcome event on completion.
---on-done CMD runs a shell command after completion with LOCAILITY_TASK_* env vars.";
+--agent NAME tags requests as the calling agent (X-LOCAILITY-Agent header); falls back to LOCAILITY_AGENT, then llm-ask.
+--notify-url URL POSTs task outcome on completion; --on-done CMD runs a shell hook with LOCAILITY_TASK_* env vars.";
 
 #[path = "cli_ask_dag.rs"]
 pub mod dag;
@@ -376,6 +374,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             if let Some(urg) = opts.urgency {
                 hdrs.push(("X-LOCAILITY-Urgency", urg.as_str().to_string()));
             }
+            if let Some(opt) = opts.optimize {
+                hdrs.push(("X-LOCAILITY-Optimize", opt.as_str().to_string()));
+            }
             if gw {
                 hdrs.extend(task_headers(&task_id, steps.len(), i + 1));
                 if let Some(n) = &opts.node {
@@ -573,6 +574,7 @@ pub struct SingleAskParams {
     pub slot: Option<String>,
     pub strict_pin: bool,
     pub allow_swap: bool,
+    pub optimize: Option<crate::config::OptimizationProfile>,
     pub down: bool,
 }
 
@@ -666,6 +668,9 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     }
     if let Some(tk) = &p.task {
         hdrs.push(("X-LOCAILITY-Task-Kind", tk.clone()));
+    }
+    if let Some(opt) = p.optimize {
+        hdrs.push(("X-LOCAILITY-Optimize", opt.as_str().to_string()));
     }
     if gw {
         hdrs.extend(task_headers(&new_task_id("mcp"), 1, 1));

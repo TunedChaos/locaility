@@ -7,7 +7,19 @@
 	import { DEFAULT_TRUSTED_HF_ORGS } from '$lib/utils/scorecard_helpers';
 
 	const routerEnabled = $derived(Boolean(controlStore.getEffective('router.enabled', true)));
+	const optimizationProfile = $derived(
+		controlStore.getEffective<string>('router.optimization_profile', 'balanced')
+	);
 	const costProfile = $derived(controlStore.getEffective<string>('router.cost_profile', 'balanced'));
+	const autoEcoOnBattery = $derived(
+		Boolean(controlStore.getEffective('router.auto_eco_on_battery', true))
+	);
+	const autoStepUpOnRetry = $derived(
+		Boolean(controlStore.getEffective('router.auto_step_up_on_retry', true))
+	);
+	const autoProbeIdle = $derived(
+		Boolean(controlStore.getEffective('router.auto_probe_idle', true))
+	);
 	const defaultUrgency = $derived(
 		controlStore.getEffective<string>('router.default_urgency', 'normal')
 	);
@@ -59,6 +71,26 @@
 					checked={routerEnabled}
 					onchange={(e) => controlStore.setPatch('router.enabled', e.currentTarget.checked, true)}
 				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85 [overflow-wrap:anywhere]">Optimization Profile</span>
+					<FieldTierBadge path="router.optimization_profile" />
+				</span>
+				<select
+					data-testid="router-optimization-profile"
+					value={optimizationProfile}
+					onchange={(e) =>
+						controlStore.setPatch('router.optimization_profile', e.currentTarget.value, 'balanced')}
+					class="select select-bordered select-xs font-mono text-xs"
+				>
+					<option value="balanced">balanced (quality + cost + latency)</option>
+					<option value="accuracy">accuracy (strict LCB + no downtier)</option>
+					<option value="speed">speed (2.75x latency + warm preference)</option>
+					<option value="cost">cost (minimal-sufficient + $-first)</option>
+					<option value="eco">eco (watt-penalized + low power)</option>
+				</select>
 			</label>
 
 			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
@@ -309,6 +341,51 @@
 					oninput={(e) =>
 						setNumeric('router.max_downtier_quality_drop', e.currentTarget.value, 0.02, false)}
 					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex min-w-0 flex-col gap-0.5">
+					<span class="font-medium text-base-content/85 [overflow-wrap:anywhere]">Auto-Eco on UPS Battery</span>
+					<FieldTierBadge path="router.auto_eco_on_battery" />
+				</div>
+				<input
+					type="checkbox"
+					data-testid="router-auto-eco-toggle"
+					class="toggle toggle-primary toggle-xs"
+					checked={autoEcoOnBattery}
+					onchange={(e) =>
+						controlStore.setPatch('router.auto_eco_on_battery', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex min-w-0 flex-col gap-0.5">
+					<span class="font-medium text-base-content/85 [overflow-wrap:anywhere]">1-Tier Step-Up on Retry</span>
+					<FieldTierBadge path="router.auto_step_up_on_retry" />
+				</div>
+				<input
+					type="checkbox"
+					data-testid="router-step-up-toggle"
+					class="toggle toggle-primary toggle-xs"
+					checked={autoStepUpOnRetry}
+					onchange={(e) =>
+						controlStore.setPatch('router.auto_step_up_on_retry', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex min-w-0 flex-col gap-0.5">
+					<span class="font-medium text-base-content/85 [overflow-wrap:anywhere]">Idle Auto-Probe (Quiet-Hours Boost)</span>
+					<FieldTierBadge path="router.auto_probe_idle" />
+				</div>
+				<input
+					type="checkbox"
+					data-testid="router-auto-probe-toggle"
+					class="toggle toggle-primary toggle-xs"
+					checked={autoProbeIdle}
+					onchange={(e) =>
+						controlStore.setPatch('router.auto_probe_idle', e.currentTarget.checked, true)}
 				/>
 			</label>
 		</div>

@@ -346,6 +346,8 @@
       { "path": "/admin/reload", "methods": ["POST"] },
       { "path": "/admin/resources", "methods": ["GET"] },
       { "path": "/admin/router/decide", "methods": ["POST"] },
+      { "path": "/admin/router/radar", "methods": ["GET"] },
+      { "path": "/admin/router/radar/probe", "methods": ["POST"] },
       { "path": "/admin/slots", "methods": ["GET"] },
       { "path": "/admin/tasks/release-all", "methods": ["POST"] },
       { "path": "/admin/tasks/{id}/heartbeat", "methods": ["POST"] },

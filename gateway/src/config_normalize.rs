@@ -215,6 +215,48 @@ fn apply_router_overlay(out: &mut RouterConfig, raw: &Value) {
     {
         out.prefer_minimal_sufficient = b;
     }
+    if let Some(raw_opt) = obj.get("optimization_profile") {
+        if raw_opt.is_null() {
+            out.optimization_profile = None;
+        } else if let Some(p) = raw_opt
+            .as_str()
+            .and_then(crate::config::OptimizationProfile::parse)
+        {
+            out.optimization_profile = Some(p);
+        }
+    }
+    if let Some(rp) = obj.get("role_profiles").and_then(Value::as_object) {
+        out.role_profiles.clear();
+        for (k, v) in rp {
+            if let Some(p) = v
+                .as_str()
+                .and_then(crate::config::OptimizationProfile::parse)
+            {
+                out.role_profiles.insert(k.trim().to_ascii_lowercase(), p);
+            }
+        }
+    }
+    if let Some(b) = obj.get("auto_eco_on_battery").and_then(Value::as_bool) {
+        out.auto_eco_on_battery = b;
+    }
+    if let Some(b) = obj.get("auto_step_up_on_retry").and_then(Value::as_bool) {
+        out.auto_step_up_on_retry = b;
+    }
+    if let Some(b) = obj.get("auto_probe_idle").and_then(Value::as_bool) {
+        out.auto_probe_idle = b;
+    }
+    if let Some(n) = obj.get("auto_probe_min_idle_s").and_then(Value::as_u64) {
+        out.auto_probe_min_idle_s = n.clamp(15, 86_400);
+    }
+    if let Some(n) = obj.get("auto_probe_cooldown_s").and_then(Value::as_u64) {
+        out.auto_probe_cooldown_s = n.clamp(30, 86_400);
+    }
+    if let Some(n) = obj
+        .get("auto_probe_quiet_cooldown_s")
+        .and_then(Value::as_u64)
+    {
+        out.auto_probe_quiet_cooldown_s = n.clamp(15, 86_400);
+    }
     if let Some(disc) = obj.get("discovery").and_then(Value::as_object) {
         apply_discovery_trust_overlay(&mut out.discovery, disc);
     }

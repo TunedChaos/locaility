@@ -41,6 +41,7 @@ pub use resolve::{plan_hint_for_model, resolve_for_config, resolve_pricing};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfilePosture {
+    Fast,
     Eco,
     #[default]
     Balanced,
@@ -50,15 +51,17 @@ pub enum ProfilePosture {
 impl ProfilePosture {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "fast" | "speed" | "fastest" => Some(Self::Fast),
             "eco" | "budget" => Some(Self::Eco),
             "balanced" | "default" => Some(Self::Balanced),
-            "quality" | "max" => Some(Self::Quality),
+            "quality" | "max" | "accuracy" => Some(Self::Quality),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Fast => "fast",
             Self::Eco => "eco",
             Self::Balanced => "balanced",
             Self::Quality => "quality",

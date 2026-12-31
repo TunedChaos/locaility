@@ -133,6 +133,22 @@ export const NODES_SECTIONS: readonly SectionEntry[] = [
 
 export const MODELS_SECTIONS: readonly SectionEntry[] = [
 	{
+		id: 'models-challenger-radar',
+		label: 'Automated Challenger Radar & Idle Micro-Calibration',
+		shortLabel: 'Radar',
+		route: '/models',
+		keywords: [
+			'radar',
+			'auto-probe',
+			'micro-calibration',
+			'pain signals',
+			'quiet hours',
+			'optimization',
+			'eco',
+			'coverage'
+		]
+	},
+	{
 		id: 'models-challenger-ladder',
 		label: 'Efficiency Challengers, Decision Tester & Ascending Quick-Bench',
 		shortLabel: 'Challengers',
@@ -275,7 +291,11 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 				'sla',
 				'downtier',
 				'allow_verified_downtier',
-				'prefer_minimal_sufficient'
+				'prefer_minimal_sufficient',
+				'optimization_profile',
+				'auto_eco_on_battery',
+				'auto_step_up_on_retry',
+				'auto_probe_idle'
 			]
 		},
 		{
