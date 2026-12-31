@@ -342,6 +342,7 @@ mod tests {
 
     #[test]
     fn builds_multi_node_four_tier_matrix_and_isolates_arm_fingerprints() {
+        let _env = crate::kit::test_env::lock_env();
         let dir = crate::kit::test_env::unique_temp_dir("locaility-cal-fleet");
         let cfg = Config::from_value(&json!({
             "runtime": "static",

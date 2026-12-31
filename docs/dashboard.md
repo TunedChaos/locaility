@@ -2,9 +2,16 @@
 
 `GET /dashboard` (also reachable via `GET /`, which responds with `307 Temporary Redirect` to `/dashboard`) and `GET /dashboard/{*path}` serve a self-contained SvelteKit 2 + Svelte 5 + Tailwind CSS v4 + DaisyUI v5 single-page application embedded directly inside the `locaility-gateway` Rust binary (zero external CDN, zero runtime Node.js requirement). During source builds, `gateway/build.rs` compiles `dashboard/` into static assets, verifies the zero-CDN invariant across all emitted HTML/JS/CSS bundles, and embeds `200.html` plus immutable hashed `_app/immutable/*` assets into `gateway/src/dashboard.rs`.
 
-## Six-view architecture, theming, and collapse persistence
+## Six-view architecture, responsive sticky navigation, theming, and collapse persistence
 
-The left navigation rail (collapsible top bar on mobile and tablet viewports) organizes operational telemetry and administration across six routes:
+Primary navigation adapts across three viewport tiers so section switching remains pinned and reachable while scrolling at every screen size:
+
+- **Wide (`>= 1024px`):** sticky top `AppHeader` plus sticky left sidebar `AppNav`.
+- **Medium / split-screen (`640-1023px`):** sticky top `AppHeader` plus a flush sticky horizontal `AppNav` bar directly underneath.
+- **Mobile (`< 640px`):** compact single-row sticky `AppHeader` (showing hamburger button, active view badge, connection status, quick-jump button, and token toggle) paired with a slide-over `MobileNavDrawer` containing all six routes with live badges, fleet telemetry chips, and the mobile theme selector.
+- **In-page & cross-page navigation (`PageSectionsBar`, `QuickJumpModal`, `BackToTopButton`):** every multi-card page and Control Panel tab includes a compact section-jump strip (auto-expanding collapsed target cards on jump) with `Collapse all` / `Expand all`, contextual `"Configure"` links from telemetry cards straight into `/dashboard/control?tab=<domain>#<card-id>`, a scroll-triggered floating `Top` button that clears `UnsavedChangesBar`, and a zero-dependency `Ctrl+K` (`Cmd+K`) Quick Jump modal searching views, Control Panel domains, cards, and setting keywords.
+
+The six primary routes organize operational telemetry and administration:
 
 | Route | View | Primary responsibilities |
 | --- | --- | --- |
@@ -103,7 +110,7 @@ By default, `locaility-gateway` binds to `127.0.0.1` (loopback) and requires no 
 
 Pure frontend helpers and state reducers are unit-tested with Node's built-in test runner (`node --test dashboard/tests/*.test.mjs`) and typechecked via `npm --prefix dashboard run check` (`svelte-check`).
 
-`tests/dashboard_playwright.mjs` (importing `tests/dashboard_playwright_control.mjs`, `tests/dashboard_playwright_multinode.mjs`, `tests/dashboard_playwright_upcoming.mjs`, `tests/dashboard_playwright_placement.mjs`, and `tests/dashboard_playwright_speed.mjs`) runs headless Chromium against isolated open and admin-token-protected `locaility-gateway` instances via `./scripts/run-dashboard-playwright.sh`:
+`tests/dashboard_playwright.mjs` (importing `tests/dashboard_playwright_control.mjs`, `tests/dashboard_playwright_multinode.mjs`, `tests/dashboard_playwright_upcoming.mjs`, `tests/dashboard_playwright_placement.mjs`, `tests/dashboard_playwright_speed.mjs`, `tests/dashboard_playwright_scorecards.mjs`, and `tests/dashboard_playwright_navigation.mjs`) runs headless Chromium against isolated open and admin-token-protected `locaility-gateway` instances via `./scripts/run-dashboard-playwright.sh`:
 
 - Multi-view navigation across all 6 SvelteKit routes, clickable-element inventory on Overview, DaisyUI theme switching (`locaility.dashboard.theme`), and collapsible card persistence (`locaility.dashboard.collapsed`).
 - History range toggles and `#rangepop` min-1 visible-range guard, Usage Monitor forensics (`button.mon-event` and `button.mon-latest`), Nodes `Discover`, Live streaming expand/scroll-jump and `.node-live-jump` cross-route node filtering, Upcoming queued prompt `410` cancel and Interrupted Copy/Dismiss, multi-node badges (`wall W` + `UPS OL/OB`), fleet energy rollups (`fleet (N)`), GPU/CPU placement pills, Speed benchmarks scrollable container and `Sample data` banner, and admin bearer token login/reload/clear flow.

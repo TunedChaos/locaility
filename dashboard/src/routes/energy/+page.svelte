@@ -3,9 +3,13 @@
 	import EnergyOverview from '$lib/components/energy/EnergyOverview.svelte';
 	import UpsStatusCard from '$lib/components/energy/UpsStatusCard.svelte';
 	import UtilityRateCard from '$lib/components/energy/UtilityRateCard.svelte';
+	import PageSectionsBar from '$lib/components/shell/PageSectionsBar.svelte';
+	import { PAGE_SECTIONS } from '$lib/utils/nav_catalog';
 </script>
 
 <div class="flex min-w-0 flex-col gap-4">
+	<PageSectionsBar sections={PAGE_SECTIONS.energy} />
+
 	<EnergyOverview />
 
 	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">

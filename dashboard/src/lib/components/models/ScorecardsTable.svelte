@@ -1,5 +1,6 @@
 <!-- dashboard/src/lib/components/models/ScorecardsTable.svelte -->
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
@@ -53,6 +54,12 @@
 	countBadge={rows.length > 0 ? `${rows.length} posteriors` : null}
 >
 	{#snippet headerActions()}
+		<a
+			href="{resolve('/control')}?tab=gateway#ctrl-gw-router"
+			class="btn btn-ghost btn-xs text-xs text-info no-underline"
+		>
+			Router Settings
+		</a>
 		<button type="button" class="btn btn-ghost btn-xs" onclick={() => void gatewayStore.refreshCore()}>
 			Refresh
 		</button>
