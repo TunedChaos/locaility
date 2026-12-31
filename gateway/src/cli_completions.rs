@@ -86,6 +86,7 @@ const NODE_FLAGS: &[&str] = &[
     "--allow-downloads",
     "--allow-insecure-lan",
     "--allow-plaintext",
+    "--allow-remote-host-priv",
     "--allow-unsigned",
     "--config",
     "--coordinator-event-url",

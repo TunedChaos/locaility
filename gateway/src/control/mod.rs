@@ -9,17 +9,23 @@ pub mod host_priv;
 pub mod locks;
 pub mod models_api;
 pub mod nodes_api;
+pub mod remote_node_api;
+pub mod remote_node_exec;
 pub mod staged;
 pub mod system_api;
 
 #[cfg(test)]
 mod api_tests;
 #[cfg(test)]
+mod remote_node_prune_tests;
+#[cfg(test)]
+mod remote_node_tests;
+#[cfg(test)]
 mod router_mcp_tests;
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,8 +40,8 @@ use tokio::sync::broadcast::error::RecvError;
 #[cfg(test)]
 pub use locks::{classify_config_path, MutabilityTier};
 pub use locks::{compute_locks, matching_locks, ExecutionLock, LockScope};
-use staged::StagedItem;
 pub use staged::{apply_staged_action, AppliedRecord, StagedAction, StagedItemSummary};
+use staged::{StagedApplyOutcome, StagedItem};
 
 use crate::clock;
 use crate::error::{json_response, GatewayError};
@@ -287,6 +293,7 @@ impl ControlCoordinator {
                 summary,
                 scopes,
                 restart_needed,
+                target_node: action.target_node().map(str::to_string),
             };
             inner.pending.push_back(StagedItem {
                 summary: item_summary.clone(),
@@ -359,7 +366,11 @@ impl ControlCoordinator {
         !inner.pending.is_empty()
     }
 
-    fn pop_next_unlocked(&self, locks: &[ExecutionLock]) -> Option<StagedItem> {
+    fn pop_next_unlocked(
+        &self,
+        locks: &[ExecutionLock],
+        deferred_ids: &BTreeSet<String>,
+    ) -> Option<StagedItem> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut saw_locked_config_mutation = false;
         let mut saw_locked_full_snapshot = false;
@@ -372,21 +383,30 @@ impl ControlCoordinator {
                 saw_locked_full_snapshot = true;
                 continue;
             }
-            if matching_locks(&item.summary.scopes, locks).is_empty() {
+            if !deferred_ids.contains(&item.summary.id)
+                && matching_locks(&item.summary.scopes, locks).is_empty()
+            {
                 found_idx = Some(idx);
                 break;
             }
-            saw_locked_config_mutation = true;
-            if is_full_snapshot(&item.action) {
-                saw_locked_full_snapshot = true;
+            if item.action.affects_local_coordinator() {
+                saw_locked_config_mutation = true;
+                if is_full_snapshot(&item.action) {
+                    saw_locked_full_snapshot = true;
+                }
             }
         }
         found_idx.and_then(|idx| inner.pending.remove(idx))
     }
 
+    fn requeue_front(&self, item: StagedItem) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.pending.push_front(item);
+    }
+
     fn record_outcome(&self, record: AppliedRecord) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if record.ok && record.restart_needed {
+        if record.ok && record.restart_needed && record.target_node.is_none() {
             inner.restart_required = true;
         }
         inner.recent_outcomes.push_back(record);
@@ -405,18 +425,28 @@ impl ControlCoordinator {
         }
 
         let mut processed = 0usize;
+        let mut deferred_ids: BTreeSet<String> = BTreeSet::new();
         loop {
             let locks = compute_locks(state).await;
-            let Some(item) = self.pop_next_unlocked(&locks) else {
+            let Some(item) = self.pop_next_unlocked(&locks, &deferred_ids) else {
                 break;
             };
-            processed += 1;
             let outcome = apply_staged_action(state, &item.action).await;
+            if matches!(outcome, Ok(StagedApplyOutcome::DeferredLocked)) {
+                deferred_ids.insert(item.summary.id.clone());
+                self.requeue_front(item);
+                continue;
+            }
+            processed += 1;
+            let affects_local = item.action.affects_local_coordinator();
+            let target_node = item.summary.target_node.clone();
             let finished_at = clock::utc_now_iso();
             match outcome {
-                Ok(reload_restart_needed) => {
+                Ok(StagedApplyOutcome::Applied {
+                    restart_needed: reload_restart_needed,
+                }) => {
                     let restart_needed = item.summary.restart_needed || reload_restart_needed;
-                    if restart_needed {
+                    if restart_needed && affects_local {
                         self.mark_restart_required();
                     }
                     let rec = AppliedRecord {
@@ -426,6 +456,7 @@ impl ControlCoordinator {
                         ok: true,
                         restart_needed,
                         error: None,
+                        target_node,
                     };
                     self.record_outcome(rec.clone());
                     state.events.emit(
@@ -437,6 +468,7 @@ impl ControlCoordinator {
                         }),
                     );
                 }
+                Ok(StagedApplyOutcome::DeferredLocked) => unreachable!(),
                 Err(err) => {
                     let rec = AppliedRecord {
                         id: item.summary.id,
@@ -445,6 +477,7 @@ impl ControlCoordinator {
                         ok: false,
                         restart_needed: item.summary.restart_needed,
                         error: Some(err),
+                        target_node,
                     };
                     self.record_outcome(rec.clone());
                     state.events.emit(

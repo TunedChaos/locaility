@@ -7,6 +7,7 @@ pub mod cli;
 
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ const NODE_ID_HEADER: &str = "x-locaility-node-id";
 /// the worker event pusher can forward the draining event to the coordinator.
 const DRAIN_FLUSH: Duration = Duration::from_millis(250);
 
-const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-downloads] [--allow-insecure-lan] [--allow-plaintext]
+const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-downloads] [--allow-remote-host-priv] [--allow-insecure-lan] [--allow-plaintext]
 
 Options:
   --host HOST            bind host (default 127.0.0.1)
@@ -45,6 +46,7 @@ Options:
   --node-id ID           stable worker identity echoed to the coordinator (default: $LOCAILITY_NODE_ID)
   --coordinator-event-url URL  push lifecycle events to this coordinator URL (overrides config gateway.coordinator_event_url)
   --allow-downloads      opt in to coordinator-triggered model downloads on this worker (default disabled)
+  --allow-remote-host-priv  opt in to remote /control/config mutations of host binary/arg fields (default disabled)
   --allow-insecure-lan   allow non-loopback bind without token
   --allow-plaintext      allow plaintext http for --coordinator-event-url on non-loopback hosts
   --require-signed       reject requests without a valid HMAC signature
@@ -65,6 +67,8 @@ pub struct NodeArgs {
     pub coordinator_event_url: Option<String>,
     /// Opt in to coordinator-triggered model downloads on this worker (issue #59).
     pub allow_downloads: bool,
+    /// Opt in to remote `/control/*` mutations of host binary/arg paths.
+    pub allow_remote_host_priv: bool,
     pub allow_insecure_lan: bool,
     /// Allow plaintext http for the coordinator event URL on non-loopback
     /// hosts. Request auth stays governed by `allow_insecure_lan` alone.
@@ -86,6 +90,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         node_id: None,
         coordinator_event_url: None,
         allow_downloads: false,
+        allow_remote_host_priv: false,
         allow_insecure_lan: false,
         allow_plaintext: false,
         require_signed: false,
@@ -103,6 +108,10 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         }
         if key == "--allow-downloads" {
             args.allow_downloads = true;
+            continue;
+        }
+        if key == "--allow-remote-host-priv" {
+            args.allow_remote_host_priv = true;
             continue;
         }
         if key == "--allow-insecure-lan" {
@@ -222,6 +231,7 @@ pub fn rewrite_advertise_url(url: &str, advertise_host: Option<&str>) -> String 
 pub(crate) struct NodeState {
     pub(crate) rt: Arc<Mutex<NativeRuntime>>,
     pub(crate) state_dir: PathBuf,
+    pub(crate) config_path: PathBuf,
     expected_token: Option<String>,
     pub(crate) advertise_host: Option<String>,
     node_id: Option<String>,
@@ -237,6 +247,10 @@ pub(crate) struct NodeState {
     pub(crate) events: Arc<EventBus>,
     /// Opt-in gate for coordinator-triggered remote downloads (issue #59).
     pub(crate) allow_downloads: bool,
+    /// Opt-in gate for remote `/control/*` edits to host binary/arg paths.
+    pub(crate) allow_remote_host_priv: bool,
+    /// True once a `RestartRequired` config mutation has been saved on this worker.
+    pub(crate) restart_required: Arc<AtomicBool>,
     /// Worker-wide single-download lock so only one download runs at a time (issue #59).
     pub(crate) download_gate: Arc<Mutex<()>>,
     /// Worker-local energy sensors and UPS battery state machine.
@@ -270,12 +284,37 @@ pub(crate) fn test_state_with_options(
     allow_downloads: bool,
     require_signed: bool,
 ) -> NodeState {
+    test_state_with_control_opts(
+        events,
+        token,
+        node_id,
+        state_dir,
+        allow_downloads,
+        false,
+        require_signed,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn test_state_with_control_opts(
+    events: Arc<EventBus>,
+    token: Option<&str>,
+    node_id: Option<&str>,
+    state_dir: PathBuf,
+    allow_downloads: bool,
+    allow_remote_host_priv: bool,
+    require_signed: bool,
+) -> NodeState {
     let token = token.filter(|t| !t.is_empty()).map(str::to_string);
+    let config_path = state_dir.join("config.json");
+    let cfg = if config_path.is_file() {
+        Config::load(&config_path).unwrap_or_default()
+    } else {
+        Config::default()
+    };
     NodeState {
-        rt: Arc::new(Mutex::new(NativeRuntime::new(
-            Config::default(),
-            state_dir.clone(),
-        ))),
+        rt: Arc::new(Mutex::new(NativeRuntime::new(cfg, state_dir.clone()))),
+        config_path,
         state_dir,
         expected_token: token.clone(),
         advertise_host: None,
@@ -286,6 +325,8 @@ pub(crate) fn test_state_with_options(
         replay: Arc::new(Mutex::new(ReplayCache::new())),
         events,
         allow_downloads,
+        allow_remote_host_priv,
+        restart_required: Arc::new(AtomicBool::new(false)),
         download_gate: Arc::new(Mutex::new(())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
     }
@@ -306,6 +347,24 @@ pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
             get(crate::node_staging::export_model),
         )
         .route("/models/stage", post(crate::node_staging::stage_model))
+        .route("/control/state", get(crate::node_control::control_state))
+        .route(
+            "/control/config",
+            post(crate::node_control::control_update_config),
+        )
+        .route(
+            "/control/backups/restore",
+            post(crate::node_control::control_restore_backup),
+        )
+        .route(
+            "/control/models",
+            get(crate::node_control_ops::control_get_models)
+                .post(crate::node_control_ops::control_post_models),
+        )
+        .route(
+            "/control/system",
+            get(crate::node_control_ops::control_get_system),
+        )
         .route("/load", post(load_slot))
         .route("/unload", post(unload_slot))
         .route("/down", post(down_all))
@@ -532,10 +591,13 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     }
     let allow_downloads =
         args.allow_downloads || crate::node_models::config_allow_downloads(&config_path);
+    let allow_remote_host_priv = args.allow_remote_host_priv
+        || crate::node_control::config_allow_remote_host_priv(&config_path);
     let node_id = args.node_id.filter(|s| !s.is_empty());
     let state = NodeState {
         rt: Arc::new(Mutex::new(NativeRuntime::new(cfg, state_dir.clone()))),
         state_dir,
+        config_path,
         expected_token,
         advertise_host,
         node_id: node_id.clone(),
@@ -545,6 +607,8 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         replay: Arc::new(Mutex::new(ReplayCache::new())),
         events: Arc::clone(&events),
         allow_downloads,
+        allow_remote_host_priv,
+        restart_required: Arc::new(AtomicBool::new(false)),
         download_gate: Arc::new(Mutex::new(())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
     };

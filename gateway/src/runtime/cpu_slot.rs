@@ -389,4 +389,80 @@ impl NativeRuntime {
             }
         }
     }
+
+    /// Subset of `assignments()` whose backend slot is actively loading or
+    /// processing tokens right now (idle warm models in VRAM are excluded).
+    pub async fn active_busy_assignments(&self) -> BTreeMap<String, String> {
+        let all = self.assignments().await;
+        if all.is_empty() {
+            return BTreeMap::new();
+        }
+        let is_slot_array_busy = |arr: &[Value]| {
+            arr.iter().any(|item| {
+                item.get("is_processing").and_then(Value::as_bool) == Some(true)
+                    || item.get("state").and_then(Value::as_u64) == Some(1)
+            })
+        };
+        let mut busy = BTreeMap::new();
+        if self.cfg.runtime == "llamacpp" {
+            let statuses = self.llamacpp_statuses().await;
+            let cpu_slots = self.cpu_slot_names();
+            let base = self.base_url();
+            for (slot_name, model_name) in all {
+                if cpu_slots.contains(&slot_name) {
+                    let key = format!("server-{slot_name}");
+                    if let Some(p) = self.proc_port(&key) {
+                        let url = format!("http://{}:{p}/slots", self.cfg.host);
+                        if let Ok((200..=299, Value::Array(arr))) =
+                            http_client::get_json(&url, &[], 0.5).await
+                        {
+                            if is_slot_array_busy(&arr) {
+                                busy.insert(slot_name, model_name);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if statuses.get(&model_name).map(String::as_str) == Some("loading") {
+                    busy.insert(slot_name, model_name);
+                    continue;
+                }
+                let q_url = format!(
+                    "{}/slots?model={model_name}&autoload=false",
+                    base.trim_end_matches('/')
+                );
+                let resp = match http_client::get_json(&q_url, &[], 0.5).await {
+                    Ok((200..=299, Value::Array(arr))) => Some(arr),
+                    _ => match http_client::get_json(
+                        &format!("{}/slots", base.trim_end_matches('/')),
+                        &[],
+                        0.5,
+                    )
+                    .await
+                    {
+                        Ok((200..=299, Value::Array(arr))) => Some(arr),
+                        _ => None,
+                    },
+                };
+                if resp.as_deref().is_some_and(is_slot_array_busy) {
+                    busy.insert(slot_name, model_name);
+                }
+            }
+            return busy;
+        }
+        for (slot_name, model_name) in all {
+            let key = format!("server-{slot_name}");
+            if let Some(p) = self.proc_port(&key) {
+                let url = format!("http://{}:{p}/slots", self.cfg.host);
+                if let Ok((200..=299, Value::Array(arr))) =
+                    http_client::get_json(&url, &[], 0.5).await
+                {
+                    if is_slot_array_busy(&arr) {
+                        busy.insert(slot_name, model_name);
+                    }
+                }
+            }
+        }
+        busy
+    }
 }

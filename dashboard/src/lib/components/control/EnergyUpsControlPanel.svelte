@@ -4,8 +4,6 @@
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import LockBadge from '$lib/components/shell/LockBadge.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
-	import { gatewayStore } from '$lib/stores/gateway.svelte';
-	import { locksForNode } from '$lib/utils/view_helpers';
 
 	let currencyErr = $state<string | null>(null);
 
@@ -42,7 +40,7 @@
 	const lowBatteryPct = $derived(controlStore.getEffective<number>('energy.ups.low_battery_pct', 20));
 	const resumeMinPct = $derived(controlStore.getEffective<number | null>('energy.ups.resume_min_battery_pct', null));
 
-	const localHostLocks = $derived(locksForNode('local', gatewayStore.control.locks));
+	const localHostLocks = $derived(controlStore.activeLocks);
 
 	function setOptionalFloat(path: string, raw: string): void {
 		const trimmed = raw.trim();
