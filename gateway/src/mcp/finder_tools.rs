@@ -366,7 +366,7 @@ fn exec_find_manage(args: &Value, state_dir: &Path) -> Value {
                 .unwrap_or(cc.window_days);
             let min_req = args.get("min_requests").and_then(Value::as_u64);
             let now_s = crate::monitor::now_epoch();
-            let usage = query_model_usage(&state_dir.join("locaility.db"), win, now_s);
+            let usage = query_model_usage(state_dir, win, now_s);
             let report = plan_prune(&cfg, &usage, Some(win), min_req);
             let mut removed = Vec::new();
             if apply {

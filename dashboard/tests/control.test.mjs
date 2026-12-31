@@ -34,8 +34,13 @@ import {
 	resolveTargetNodeFromUrl,
 	isCoordinatorOnlyTab,
 	adaptTabForTargetSwitch,
-	buildControlUrlSearch
+	buildControlUrlSearch,
+	filterControlItemsForTarget,
+	isNodesLoadedForTargetResolution
 } from '../src/lib/utils/control_helpers.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SAMPLE_SERVER_STATE = {
 	config: {
@@ -668,4 +673,68 @@ test('URL target resolution, API path routing, and adaptive worker tab helpers h
 		buildControlUrlSearch('energy', 'worker-3900x'),
 		'?node=worker-3900x&tab=energy'
 	);
+});
+
+test('worker lock global/local_host matching, WS target scoping, auth deep-link guard, deleted-worker cleanup, and NodesControlPanel scoping', () => {
+	// 1. Worker-reported local_host lock blocks RestartRequired slots edits on remote target
+	const workerLocalLock = [
+		{
+			scope: 'local_host',
+			target: null,
+			reason: 'worker model download in progress',
+			running: 0,
+			queued: 0,
+			holds: 1
+		}
+	];
+	assert.equal(
+		locksForTargetConfigPath('worker-3900x', 'slots', workerLocalLock).length,
+		1,
+		'worker local_host lock must block slots on remote target'
+	);
+	assert.equal(
+		locksForTargetConfigPath('worker-3900x', 'energy.cost_per_kwh', workerLocalLock).length,
+		0
+	);
+
+	// 2. WebSocket staged/recent items are strictly isolated by target_node
+	const mixedWsItems = [
+		{ id: 'stg-1', summary: 'Local edit' },
+		{ id: 'stg-2', summary: 'Worker edit', target_node: 'worker-3900x' },
+		{ id: 'stg-3', summary: 'Other worker edit', target_node: 'worker-2' }
+	];
+	assert.deepEqual(
+		filterControlItemsForTarget(mixedWsItems, 'local').map((i) => i.id),
+		['stg-1']
+	);
+	assert.deepEqual(
+		filterControlItemsForTarget(mixedWsItems, 'worker-3900x').map((i) => i.id),
+		['stg-2']
+	);
+
+	// 3. Deleted/removed workers are excluded when activeTargets list is supplied
+	let buckets = setDeviceDraftBucket({}, 'local', {
+		...emptyDeviceDraftBucket(),
+		draftPatch: { 'gateway.idle_timeout_s': 300 }
+	});
+	buckets = setDeviceDraftBucket(buckets, 'deleted-worker', {
+		...emptyDeviceDraftBucket(),
+		draftPatch: { threads: 12 }
+	});
+	assert.deepEqual(dirtyCountsByTarget({}, buckets, ['local', 'worker-3900x']), {
+		local: 1
+	});
+
+	// 4. Deep-link ?node= guard waits for authenticated host/nodes snapshot, not unauthenticated /health
+	assert.equal(isNodesLoadedForTargetResolution(null), false);
+	assert.equal(isNodesLoadedForTargetResolution({ name: 'local' }), true);
+
+	// 5. NodesControlPanel gates coordinator-only NodesDiscoveryCard behind !controlStore.isRemoteTarget
+	const here = path.dirname(fileURLToPath(import.meta.url));
+	const nodesPanelSrc = fs.readFileSync(
+		path.join(here, '../src/lib/components/control/NodesControlPanel.svelte'),
+		'utf8'
+	);
+	assert.match(nodesPanelSrc, /!controlStore\.isRemoteTarget/);
+	assert.match(nodesPanelSrc, /ctrl-worker-connection/);
 });

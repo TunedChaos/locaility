@@ -1,6 +1,7 @@
 // gateway/src/node_control.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Authenticated, HMAC-signature-guarded `/control/*` endpoints for `locaility-node`.
+//! Authenticated, HMAC-signature-guarded `/control/{state,config,backups/restore}`
+//! endpoints and worker lock computation for `locaility-node`.
 //!
 //! Security invariants:
 //! 1. Every endpoint runs bearer authentication (`401`) and HMAC signature
@@ -34,11 +35,7 @@ use crate::control::{
     execution_locked_response, parse_json_object, resolve_dry_run, scrub_home_paths,
 };
 use crate::error::{not_found_response, GatewayError};
-use crate::finder::actions::{load_state_config, normalized_models_map, pending_rows};
-use crate::finder::hf::{is_model_downloaded, load_catalog, model_caps};
-use crate::finder::prune::{parse_models_cleanup_config, plan_prune, query_model_usage};
 use crate::node::{json_reply, reply, signature_guard, unauthorized, NodeState, MAX_REQUEST_BYTES};
-use crate::service::{execute_service_json, ServiceJsonReq};
 
 const SELF_PRIVILEGE_KEYS: [&str; 5] = [
     "node",
@@ -55,7 +52,7 @@ const SELF_PRIVILEGE_POINTERS: [&str; 4] = [
     "/node/allow_downloads",
 ];
 
-fn node_host_priv_forbidden(detail: &str) -> Response {
+pub(crate) fn node_host_priv_forbidden(detail: &str) -> Response {
     json_reply(
         StatusCode::FORBIDDEN,
         json!({
@@ -85,7 +82,7 @@ pub(crate) fn config_allow_remote_host_priv(config_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn read_config_json(path: &Path) -> Result<Value, Response> {
+pub(crate) fn read_config_json(path: &Path) -> Result<Value, Response> {
     if !path.is_file() {
         return Ok(json!({"schema_version": 1}));
     }
@@ -105,7 +102,7 @@ fn read_config_json(path: &Path) -> Result<Value, Response> {
     Ok(val)
 }
 
-async fn auth_and_read(
+pub(crate) async fn auth_and_read(
     state: &NodeState,
     req: Request<Body>,
     path: &str,
@@ -139,33 +136,43 @@ async fn auth_and_read(
 }
 
 pub(crate) async fn compute_worker_locks(state: &NodeState) -> Vec<ExecutionLock> {
-    let assignments = {
+    let busy_assignments = {
         let rt = state.rt.lock().await;
-        rt.assignments().await
+        rt.active_busy_assignments().await
     };
     let download_active = state.download_gate.try_lock().is_err();
-    if assignments.is_empty() && !download_active {
+    if busy_assignments.is_empty() && !download_active {
         return Vec::new();
     }
     let mut locks = Vec::new();
     let reason = if download_active {
         "worker model download in progress"
     } else {
-        "worker slots have loaded or active models"
+        "worker slots have active inference or loading"
     };
+    let running = busy_assignments.len();
+    let holds = usize::from(download_active);
+    locks.push(ExecutionLock {
+        scope: "global".into(),
+        target: None,
+        reason: reason.to_string(),
+        running,
+        queued: 0,
+        holds,
+    });
     locks.push(ExecutionLock {
         scope: "local_host".into(),
         target: None,
         reason: reason.to_string(),
-        running: assignments.len(),
+        running,
         queued: 0,
-        holds: usize::from(download_active),
+        holds,
     });
-    for (slot_name, model_name) in &assignments {
+    for (slot_name, model_name) in &busy_assignments {
         locks.push(ExecutionLock {
             scope: "slot".into(),
             target: Some(slot_name.clone()),
-            reason: format!("slot '{slot_name}' has model '{model_name}' loaded"),
+            reason: format!("slot '{slot_name}' is actively running model '{model_name}'"),
             running: 1,
             queued: 0,
             holds: 0,
@@ -173,7 +180,7 @@ pub(crate) async fn compute_worker_locks(state: &NodeState) -> Vec<ExecutionLock
         locks.push(ExecutionLock {
             scope: "model".into(),
             target: Some(model_name.clone()),
-            reason: format!("model '{model_name}' is loaded in slot '{slot_name}'"),
+            reason: format!("model '{model_name}' is actively running in slot '{slot_name}'"),
             running: 1,
             queued: 0,
             holds: 0,
@@ -242,6 +249,15 @@ fn list_backups(state_dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+pub(crate) fn scrubbed_reply(
+    state: &NodeState,
+    status: StatusCode,
+    mut payload: Value,
+) -> Response {
+    scrub_home_paths(&mut payload);
+    reply(state, status, payload)
+}
+
 pub(crate) async fn control_state(State(state): State<NodeState>, req: Request<Body>) -> Response {
     if let Err(resp) = auth_and_read(&state, req, "/control/state", false).await {
         return resp;
@@ -252,9 +268,8 @@ pub(crate) async fn control_state(State(state): State<NodeState>, req: Request<B
     };
     scrub_config_secrets(&mut cfg);
     let field_tiers = build_field_tiers(&cfg);
-    scrub_home_paths(&mut cfg);
     let locks = compute_worker_locks(&state).await;
-    reply(
+    scrubbed_reply(
         &state,
         StatusCode::OK,
         json!({
@@ -340,7 +355,7 @@ pub(crate) async fn control_update_config(
     }
 
     if dry_run {
-        return reply(
+        return scrubbed_reply(
             &state,
             StatusCode::OK,
             json!({
@@ -353,13 +368,9 @@ pub(crate) async fn control_update_config(
         );
     }
     if !blocking_locks.is_empty() {
-        return execution_locked_response(
-            &blocking_locks,
-            Some((
-                "changes",
-                serde_json::to_value(&changes).unwrap_or_default(),
-            )),
-        );
+        let mut ch_val = serde_json::to_value(&changes).unwrap_or_default();
+        scrub_home_paths(&mut ch_val);
+        return execution_locked_response(&blocking_locks, Some(("changes", ch_val)));
     }
     if let Err(e) = backup_and_write_config(&state.config_path, &state.state_dir, next_cfg) {
         return GatewayError::internal(e).into_response();
@@ -368,7 +379,7 @@ pub(crate) async fn control_update_config(
     if restart_needed {
         state.restart_required.store(true, Ordering::Relaxed);
     }
-    reply(
+    scrubbed_reply(
         &state,
         StatusCode::OK,
         json!({
@@ -429,20 +440,20 @@ pub(crate) async fn control_restore_backup(
         Ok(c) => c,
         Err(e) => return GatewayError::invalid_request(e).into_response(),
     };
+
     let old_cfg = match read_config_json(&state.config_path) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if touches_self_privilege_flag(&old_cfg, &backup_cfg, None) {
+        return node_host_priv_forbidden(
+            "worker self-privilege flags (allow_remote_host_priv, allow_downloads) cannot be modified over HTTP",
+        );
+    }
     let old_parsed = match Config::from_value(&old_cfg) {
         Ok(c) => c,
         Err(e) => return GatewayError::invalid_request(e).into_response(),
     };
-
-    if touches_self_privilege_flag(&old_cfg, &backup_cfg, None) {
-        return node_host_priv_forbidden(
-            "worker self-privilege flags cannot be modified via HTTP backup restore",
-        );
-    }
     let locks = compute_worker_locks(&state).await;
     let (changes, reload_diff, _, blocking_locks, restart_needed) =
         compute_diff_and_locks(&old_cfg, &backup_cfg, &old_parsed, &new_parsed, &locks);
@@ -454,12 +465,12 @@ pub(crate) async fn control_restore_backup(
                 .any(|c| is_host_privilege_config_path(&c.path)))
     {
         return node_host_priv_forbidden(
-            "restoring a backup that modifies host-execution worker fields requires --allow-remote-host-priv",
+            "restoring backup that alters host-execution fields requires --allow-remote-host-priv",
         );
     }
 
     if dry_run {
-        return reply(
+        return scrubbed_reply(
             &state,
             StatusCode::OK,
             json!({
@@ -473,13 +484,9 @@ pub(crate) async fn control_restore_backup(
         );
     }
     if !blocking_locks.is_empty() {
-        return execution_locked_response(
-            &blocking_locks,
-            Some((
-                "changes",
-                serde_json::to_value(&changes).unwrap_or_default(),
-            )),
-        );
+        let mut ch_val = serde_json::to_value(&changes).unwrap_or_default();
+        scrub_home_paths(&mut ch_val);
+        return execution_locked_response(&blocking_locks, Some(("changes", ch_val)));
     }
     if let Err(e) = backup_and_write_config(&state.config_path, &state.state_dir, backup_cfg) {
         return GatewayError::internal(e).into_response();
@@ -488,240 +495,16 @@ pub(crate) async fn control_restore_backup(
     if restart_needed {
         state.restart_required.store(true, Ordering::Relaxed);
     }
-    reply(
+    scrubbed_reply(
         &state,
         StatusCode::OK,
         json!({
             "ok": true,
             "applied": true,
-            "name": clean_name,
+            "restored": clean_name,
             "changes": changes,
             "reload": reload_diff,
             "restart_needed": restart_needed,
         }),
     )
-}
-
-pub(crate) async fn control_get_models(
-    State(state): State<NodeState>,
-    req: Request<Body>,
-) -> Response {
-    let (query, _) = match auth_and_read(&state, req, "/control/models", false).await {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
-    let view = query
-        .as_deref()
-        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("view=")))
-        .unwrap_or("inventory")
-        .to_string();
-    if !matches!(view.as_str(), "inventory" | "prune") {
-        return GatewayError::invalid_request(format!(
-            "unknown models view '{view}' (expected 'inventory' or 'prune')"
-        ))
-        .into_response();
-    }
-    let state_dir = state.state_dir.clone();
-    let assignments = state.rt.lock().await.assignments().await;
-    let payload = tokio::task::spawn_blocking(move || {
-        let cfg = load_state_config(&state_dir);
-        if view == "prune" {
-            let cc = parse_models_cleanup_config(&cfg);
-            let now_s = crate::monitor::now_epoch();
-            let usage = query_model_usage(&state_dir.join("locaility.db"), cc.window_days, now_s);
-            let report = plan_prune(&cfg, &usage, Some(cc.window_days), None);
-            return json!({ "view": "prune", "report": report });
-        }
-        let models: Vec<Value> = normalized_models_map(&cfg)
-            .into_iter()
-            .map(|(name, spec)| {
-                let caps: Vec<String> = model_caps(&spec).into_iter().collect();
-                let slot = assignments
-                    .iter()
-                    .find_map(|(s, m)| (m == &name).then(|| s.clone()));
-                json!({
-                    "name": name,
-                    "source": spec.get("source"),
-                    "memory_gib": spec.get("memory_gib"),
-                    "downloaded": is_model_downloaded(&spec),
-                    "capabilities": caps,
-                    "loaded": slot.is_some(),
-                    "slot": slot,
-                })
-            })
-            .collect();
-        let pending = pending_rows(&state_dir).unwrap_or_default();
-        let caps = load_catalog(&state_dir).map(|(c, _)| c).unwrap_or_default();
-        json!({ "view": "inventory", "models": models, "pending": pending, "caps": caps })
-    })
-    .await;
-    match payload {
-        Ok(mut val) => {
-            scrub_home_paths(&mut val);
-            reply(&state, StatusCode::OK, val)
-        }
-        Err(e) => {
-            GatewayError::internal(format!("worker models query failed: {e}")).into_response()
-        }
-    }
-}
-
-pub(crate) async fn control_post_models(
-    State(state): State<NodeState>,
-    req: Request<Body>,
-) -> Response {
-    let (_, body) = match auth_and_read(&state, req, "/control/models", true).await {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
-    let req_json = match parse_json_object(&body, false) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let action = req_json
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    match action {
-        "prune_plan" => {
-            let state_dir = state.state_dir.clone();
-            let win = req_json.get("window_days").and_then(Value::as_u64);
-            let min_req = req_json.get("min_requests").and_then(Value::as_u64);
-            match tokio::task::spawn_blocking(move || {
-                let cfg = load_state_config(&state_dir);
-                let cc = parse_models_cleanup_config(&cfg);
-                let eff_win = win.unwrap_or(cc.window_days);
-                let usage = query_model_usage(
-                    &state_dir.join("locaility.db"),
-                    eff_win,
-                    crate::monitor::now_epoch(),
-                );
-                plan_prune(&cfg, &usage, Some(eff_win), min_req)
-            })
-            .await
-            {
-                Ok(rep) => reply(&state, StatusCode::OK, json!({ "ok": true, "report": rep })),
-                Err(e) => GatewayError::internal(format!("prune plan failed: {e}")).into_response(),
-            }
-        }
-        "remove" => {
-            let dry_run = resolve_dry_run(&req_json);
-            let names: Vec<String> = req_json
-                .get("models")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if names.is_empty() {
-                return GatewayError::invalid_request("'models' must be a non-empty array")
-                    .into_response();
-            }
-            let locks = compute_worker_locks(&state).await;
-            let blocking: Vec<ExecutionLock> = locks
-                .into_iter()
-                .filter(|l| {
-                    l.scope == "model"
-                        && l.target
-                            .as_ref()
-                            .is_some_and(|t| names.iter().any(|n| n == t))
-                })
-                .collect();
-            if dry_run {
-                return reply(
-                    &state,
-                    StatusCode::OK,
-                    json!({ "dry_run": true, "models": names, "blocking_locks": blocking }),
-                );
-            }
-            if !blocking.is_empty() {
-                return execution_locked_response(&blocking, None);
-            }
-            let mut cfg = match read_config_json(&state.config_path) {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-            let mut removed = Vec::new();
-            if let Some(map) = cfg.get_mut("models").and_then(Value::as_object_mut) {
-                for n in &names {
-                    if map.remove(n).is_some() {
-                        removed.push(n.clone());
-                    }
-                }
-            }
-            let parsed = match validate_candidate_config(&cfg) {
-                Ok(c) => c,
-                Err(e) => return GatewayError::invalid_request(e).into_response(),
-            };
-            if let Err(e) = backup_and_write_config(&state.config_path, &state.state_dir, cfg) {
-                return GatewayError::internal(e).into_response();
-            }
-            state.rt.lock().await.cfg = parsed;
-            reply(
-                &state,
-                StatusCode::OK,
-                json!({ "ok": true, "applied": true, "removed": removed }),
-            )
-        }
-        other => GatewayError::invalid_request(format!(
-            "unsupported worker models action '{other}' (expected 'prune_plan' or 'remove')"
-        ))
-        .into_response(),
-    }
-}
-
-pub(crate) async fn control_get_system(
-    State(state): State<NodeState>,
-    req: Request<Body>,
-) -> Response {
-    if let Err(resp) = auth_and_read(&state, req, "/control/system", false).await {
-        return resp;
-    }
-    let state_dir = state.state_dir.clone();
-    let payload = tokio::task::spawn_blocking(move || {
-        let services = execute_service_json(
-            &ServiceJsonReq {
-                action: "status",
-                target: "node",
-                scope: "user",
-                port: None,
-                advertise_host: None,
-                allow_downloads: false,
-                enable_linger: false,
-                dry_run: true,
-            },
-            &state_dir,
-        )
-        .unwrap_or_else(|e| json!({ "error": e }));
-        let checks = crate::doctor::collect(&state_dir);
-        let doctor = json!({
-            "status": crate::doctor::overall(&checks),
-            "checks": checks.iter().map(|c| json!({
-                "id": c.id,
-                "status": c.status,
-                "detail": c.detail,
-            })).collect::<Vec<_>>(),
-        });
-        json!({
-            "scope": "worker",
-            "services": services,
-            "doctor": doctor,
-        })
-    })
-    .await;
-    match payload {
-        Ok(mut val) => {
-            scrub_home_paths(&mut val);
-            reply(&state, StatusCode::OK, val)
-        }
-        Err(e) => {
-            GatewayError::internal(format!("worker system probe failed: {e}")).into_response()
-        }
-    }
 }

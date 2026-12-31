@@ -23,7 +23,7 @@ use crate::control::remote_node_api::{
     attach_node_fields, coordinator_node_locks, forward_signed_node_control, lookup_node_cfg,
     merge_locks, read_node_ssh_meta, read_node_ssh_meta_from_cfg, NodeSshMeta,
 };
-use crate::control::staged::{validate_backup_filename, StagedAction};
+use crate::control::staged::{validate_backup_filename, StagedAction, StagedApplyOutcome};
 use crate::control::{
     execution_locked_response, host_forbidden_response, is_host_privilege_allowed,
     parse_apply_mode, parse_json_object, resolve_dry_run,
@@ -207,11 +207,16 @@ pub async fn restart_service(
     }
 }
 
+fn is_worker_lock_conflict(status: u16, resp: &Value) -> bool {
+    status == 409
+        || resp.pointer("/error/code").and_then(Value::as_str) == Some("execution_in_progress")
+}
+
 pub(crate) async fn execute_remote_staged_config(
     state: &AppState,
     node_name: &str,
     delta: &ConfigMutationDelta,
-) -> Result<(), String> {
+) -> Result<StagedApplyOutcome, String> {
     let node = lookup_node_cfg(state, node_name).map_err(|(_, v)| {
         v.pointer("/error/message")
             .and_then(Value::as_str)
@@ -235,8 +240,13 @@ pub(crate) async fn execute_remote_staged_config(
             .unwrap_or("worker control request failed")
             .to_string()
     })?;
+    if is_worker_lock_conflict(status, &resp) {
+        return Ok(StagedApplyOutcome::DeferredLocked);
+    }
     if (200..300).contains(&status) {
-        Ok(())
+        Ok(StagedApplyOutcome::Applied {
+            restart_needed: false,
+        })
     } else {
         let msg = resp
             .pointer("/error/message")
@@ -250,7 +260,7 @@ pub(crate) async fn execute_remote_staged_restore(
     state: &AppState,
     node_name: &str,
     backup_name: &str,
-) -> Result<(), String> {
+) -> Result<StagedApplyOutcome, String> {
     let clean = validate_backup_filename(backup_name)?.to_string();
     let node = lookup_node_cfg(state, node_name).map_err(|(_, v)| {
         v.pointer("/error/message")
@@ -275,8 +285,13 @@ pub(crate) async fn execute_remote_staged_restore(
             .unwrap_or("worker restore request failed")
             .to_string()
     })?;
+    if is_worker_lock_conflict(status, &resp) {
+        return Ok(StagedApplyOutcome::DeferredLocked);
+    }
     if (200..300).contains(&status) {
-        Ok(())
+        Ok(StagedApplyOutcome::Applied {
+            restart_needed: false,
+        })
     } else {
         let msg = resp
             .pointer("/error/message")
@@ -289,17 +304,77 @@ pub(crate) async fn execute_remote_staged_restore(
 pub(crate) async fn execute_remote_staged_restart(
     state: &AppState,
     node_name: &str,
-) -> Result<(), String> {
+) -> Result<StagedApplyOutcome, String> {
     let node = lookup_node_cfg(state, node_name).map_err(|(_, v)| {
         v.pointer("/error/message")
             .and_then(Value::as_str)
             .unwrap_or("unknown remote node")
             .to_string()
     })?;
+    if let Ok((200..=299, st)) =
+        forward_signed_node_control(node_name, &node, "GET", "/control/state", Vec::new(), 4.0)
+            .await
+    {
+        if st
+            .get("locks")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        {
+            return Ok(StagedApplyOutcome::DeferredLocked);
+        }
+    }
     let ssh = read_node_ssh_meta(state, node_name);
-    run_ssh_worker_restart(node_name, &node, &ssh)
-        .await
-        .map(|_| ())
+    run_ssh_worker_restart(node_name, &node, &ssh).await?;
+    Ok(StagedApplyOutcome::Applied {
+        restart_needed: false,
+    })
+}
+
+pub(crate) async fn execute_remote_staged_models(
+    state: &AppState,
+    node_name: &str,
+    body: &Value,
+) -> Result<StagedApplyOutcome, String> {
+    let node = lookup_node_cfg(state, node_name).map_err(|(_, v)| {
+        v.pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown remote node")
+            .to_string()
+    })?;
+    let mut apply_body = body.clone();
+    if let Some(obj) = apply_body.as_object_mut() {
+        obj.insert("dry_run".to_string(), json!(false));
+    }
+    let payload = serde_json::to_vec(&apply_body).unwrap_or_default();
+    let (status, resp) = forward_signed_node_control(
+        node_name,
+        &node,
+        "POST",
+        "/control/models",
+        payload,
+        node.timeout_s.clamp(5.0, 30.0),
+    )
+    .await
+    .map_err(|(_, v)| {
+        v.pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("worker models request failed")
+            .to_string()
+    })?;
+    if is_worker_lock_conflict(status, &resp) {
+        return Ok(StagedApplyOutcome::DeferredLocked);
+    }
+    if (200..300).contains(&status) {
+        Ok(StagedApplyOutcome::Applied {
+            restart_needed: false,
+        })
+    } else {
+        let msg = resp
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("remote worker models mutation failed");
+        Err(format!("HTTP {status}: {msg}"))
+    }
 }
 
 fn load_node_from_state_dir(
@@ -447,6 +522,10 @@ pub async fn post_models(
         Err(resp) => return resp,
     };
     let dry_run = resolve_dry_run(&req);
+    let mode = match parse_apply_mode(&req) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
     if !dry_run && !is_host_privilege_allowed(&state, &headers, peer) {
         return host_forbidden_response(
             "removing or pruning remote worker models requires a valid admin token or a loopback client",
@@ -455,6 +534,22 @@ pub async fn post_models(
     if !dry_run {
         let coord_locks = coordinator_node_locks(&state, &name).await;
         if !coord_locks.is_empty() {
+            if mode == "stage_when_idle" {
+                let staged = state.control.enqueue(
+                    &state,
+                    format!("Prune/remove models on worker '{name}'"),
+                    vec![LockScope::Node(name.clone())],
+                    false,
+                    StagedAction::RemoteNodeModels {
+                        node: name.clone(),
+                        body: req,
+                    },
+                );
+                return json_response(
+                    StatusCode::ACCEPTED,
+                    &json!({ "ok": true, "node": name, "staged": staged }),
+                );
+            }
             return execution_locked_response(&coord_locks, None);
         }
     }
@@ -470,6 +565,22 @@ pub async fn post_models(
     )
     .await
     {
+        Ok((409, _)) if !dry_run && mode == "stage_when_idle" => {
+            let staged = state.control.enqueue(
+                &state,
+                format!("Prune/remove models on worker '{name}'"),
+                vec![LockScope::Node(name.clone())],
+                false,
+                StagedAction::RemoteNodeModels {
+                    node: name.clone(),
+                    body: req,
+                },
+            );
+            json_response(
+                StatusCode::ACCEPTED,
+                &json!({ "ok": true, "node": name, "staged": staged }),
+            )
+        }
         Ok((st, resp_body)) => {
             let code = StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY);
             json_response(code, &attach_node_fields(resp_body, &name, &node, &ssh))

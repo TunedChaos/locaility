@@ -358,12 +358,12 @@ pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
         )
         .route(
             "/control/models",
-            get(crate::node_control::control_get_models)
-                .post(crate::node_control::control_post_models),
+            get(crate::node_control_ops::control_get_models)
+                .post(crate::node_control_ops::control_post_models),
         )
         .route(
             "/control/system",
-            get(crate::node_control::control_get_system),
+            get(crate::node_control_ops::control_get_system),
         )
         .route("/load", post(load_slot))
         .route("/unload", post(unload_slot))
