@@ -76,7 +76,10 @@ check_markdown_links() {
   )
 }
 
-LINK_DOCS=(README.md INSTALL.md CONTRIBUTING.md gateway/README.md)
+LINK_DOCS=(
+  README.md INSTALL.md CONTRIBUTING.md COMMERCIAL-LICENSE.md TRADEMARK.md
+  ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md gateway/README.md
+)
 [ -f STABILITY.md ] && LINK_DOCS+=(STABILITY.md)
 for f in profiles/*.md docs/*.md; do
   [ -f "$f" ] && LINK_DOCS+=("$f")
@@ -95,16 +98,20 @@ done
 EM_DASH="$(printf '\342\200\224')"
 EN_DASH="$(printf '\342\200\223')"
 DASH_HITS="$(git grep --untracked -nI -E "${EM_DASH}|${EN_DASH}" -- \
-  README.md INSTALL.md CONTRIBUTING.md gateway/README.md \
+  README.md INSTALL.md CONTRIBUTING.md COMMERCIAL-LICENSE.md TRADEMARK.md \
+  ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md NOTICE gateway/README.md \
   docs/ profiles/ rules/ scripts/ dashboard/src/ dashboard/tests/ gateway/src/ gateway/tests/ tests/ \
-  ':!scripts/scrub-check.sh' ':!scripts/check-docs-sync.sh' 2>/dev/null || true)"
+  ':!scripts/scrub-check.sh' ':!scripts/check-docs-sync.sh' ':!scripts/gen-third-party-notices.mjs' 2>/dev/null || true)"
 if [ -n "$DASH_HITS" ]; then
   fail "em-dash or en-dash found:"
   printf '%s\n' "$DASH_HITS" >&2
 fi
 
 # 3. Removed-era blocklist across all markdown docs.
-MD_FILES=(README.md INSTALL.md CONTRIBUTING.md gateway/README.md)
+MD_FILES=(
+  README.md INSTALL.md CONTRIBUTING.md COMMERCIAL-LICENSE.md TRADEMARK.md
+  ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md gateway/README.md
+)
 [ -f STABILITY.md ] && MD_FILES+=(STABILITY.md)
 while IFS= read -r f; do
   MD_FILES+=("$f")

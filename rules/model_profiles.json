@@ -71,7 +71,21 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Thinking MoE model; 4096 max_tokens truncates complex tasks during reasoning. Enable clamp policy when using harnesses that hardcode max_tokens=4096."
+      "notes": "Thinking MoE model; 4096 max_tokens truncates complex tasks during reasoning. Enable clamp policy when using harnesses that hardcode max_tokens=4096.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
     },
     "swift-qwen4*": {
       "bounds": {
@@ -140,7 +154,21 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Fast Q2_K_XL thinking MoE (~188 tok/s overall); give >= 8192 max_tokens on hard tasks to avoid reasoning truncation."
+      "notes": "Fast Q2_K_XL thinking MoE (~188 tok/s overall); give >= 8192 max_tokens on hard tasks to avoid reasoning truncation.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
     },
     "qwen3.5-35b*": {
       "bounds": {
@@ -209,7 +237,21 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Qwen 3.5 35B-A3B thinking MoE; needs >= 8192 max_tokens for hard reasoning tasks."
+      "notes": "Qwen 3.5 35B-A3B thinking MoE; needs >= 8192 max_tokens for hard reasoning tasks.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
     },
     "qwen3-coder*": {
       "by_posture": {
@@ -269,7 +311,21 @@
         "fast_non_thinking_coder"
       ],
       "thinking_model": false,
-      "notes": "Non-thinking fast MoE coder (107ms median TTFT, 0% thinking overhead); strong for routine edits and fast first passes."
+      "notes": "Non-thinking fast MoE coder (107ms median TTFT, 0% thinking overhead); strong for routine edits and fast first passes.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
     },
     "qwen": {
       "bounds": {
@@ -327,7 +383,21 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Dense 27B thinking model (~44 tok/s); cap fix rounds at 2 to prevent multi-minute retry churn before escalating."
+      "notes": "Dense 27B thinking model (~44 tok/s); cap fix rounds at 2 to prevent multi-minute retry churn before escalating.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
     },
     "qwen3.5-27b*": {
       "bounds": {
@@ -385,7 +455,21 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Dense 27B thinking model; cap retries at 2 on single-GPU setups to limit wall time."
+      "notes": "Dense 27B thinking model; cap retries at 2 on single-GPU setups to limit wall time.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
     },
     "qwen-small*": {
       "by_task": {
@@ -414,7 +498,20 @@
         "small_triage_worker"
       ],
       "thinking_model": false,
-      "notes": "Small worker model; best for triage, extraction, and short edits."
+      "notes": "Small worker model; best for triage, extraction, and short edits.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aichat"
+        ]
+      }
     },
     "qwen3-0.6b*": {
       "avoid_tasks": [
@@ -465,7 +562,20 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Ultra-small LAN worker model; reserve for fast triage, classification, and review JSON rather than Rust/hard coding (scored 2/20 on local slot1, 1/20 on LAN worker-gpu in v0.11)."
+      "notes": "Ultra-small LAN worker model; reserve for fast triage, classification, and review JSON rather than Rust/hard coding (scored 2/20 on local slot1, 1/20 on LAN worker-gpu in v0.11).",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aichat"
+        ]
+      }
     },
     "deepseek-r1*": {
       "bounds": {
@@ -499,7 +609,21 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Reasoning-heavy model; requires large max_tokens headroom for chain-of-thought."
+      "notes": "Reasoning-heavy model; requires large max_tokens headroom for chain-of-thought.",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "mit",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
     },
     "deepseek/deepseek-v4.1-flash-1214*": {
       "bounds": {
@@ -555,7 +679,13 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Fastest cloud model tested (269 tok/s median, $0.02/$0.10 per 1M); spends ~92% output on reasoning so 4K caps truncate hard tasks (14/20 -> 16/20 at $0.0068 with profile)."
+      "notes": "Fastest cloud model tested (269 tok/s median, $0.02/$0.10 per 1M); spends ~92% output on reasoning so 4K caps truncate hard tasks (14/20 -> 16/20 at $0.0068 with profile).",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek/deepseek-v4.1-flash-1017*": {
       "bounds": {
@@ -611,7 +741,13 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "Pareto-frontier OpenRouter checkpoint ($0.04/$0.30 per 1M, 238 tok/s): lifting cap via profile raised pass rate from 15/20 (4K) to 18/20 (90%, H=6/8) for $0.0225."
+      "notes": "Pareto-frontier OpenRouter checkpoint ($0.04/$0.30 per 1M, 238 tok/s): lifting cap via profile raised pass rate from 15/20 (4K) to 18/20 (90%, H=6/8) for $0.0225.",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek/deepseek-v4.1-flash*": {
       "bounds": {
@@ -667,7 +803,13 @@
         "high_reasoning_token_ratio"
       ],
       "thinking_model": true,
-      "notes": "OpenRouter DeepSeek V4.1 Flash ($0.05/$0.24 per 1M); reasoning-heavy so 4K caps stall at 12/20 while profile headroom lifts to 16/20 (R=12/12, H=4/8) for $0.0142."
+      "notes": "OpenRouter DeepSeek V4.1 Flash ($0.05/$0.24 per 1M); reasoning-heavy so 4K caps stall at 12/20 while profile headroom lifts to 16/20 (R=12/12, H=4/8) for $0.0142.",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-3.8-flash*": {
       "by_posture": {
@@ -719,7 +861,13 @@
         "prefer_low_thinking_under_16k"
       ],
       "thinking_model": true,
-      "notes": "LOW thinking cut benchmark spend 73% ($0.201 -> $0.054), ran 3.5x faster, and raised pass rate from 13/20 to 20/20 under 4K cap; only use MEDIUM with >= 16K max_tokens."
+      "notes": "LOW thinking cut benchmark spend 73% ($0.201 -> $0.054), ran 3.5x faster, and raised pass rate from 13/20 to 20/20 under 4K cap; only use MEDIUM with >= 16K max_tokens.",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-3.7-flash*": {
       "by_posture": {
@@ -771,7 +919,13 @@
         "prefer_low_thinking_under_16k"
       ],
       "thinking_model": true,
-      "notes": "Prefer LOW thinking unless max_tokens >= 16384."
+      "notes": "Prefer LOW thinking unless max_tokens >= 16384.",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-3.6-flash*": {
       "by_posture": {
@@ -822,7 +976,13 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-4-hydrogen*": {
       "by_posture": {
@@ -863,7 +1023,13 @@
         "prefer_low_thinking_under_16k"
       ],
       "thinking_model": true,
-      "notes": "LOW effort scored 20/20 at $0.213 vs 14/20 at $0.306 under 4K cap with MEDIUM."
+      "notes": "LOW effort scored 20/20 at $0.213 vs 14/20 at $0.306 under 4K cap with MEDIUM.",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-4-neon*": {
       "by_posture": {
@@ -903,7 +1069,13 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-4-carbon*": {
       "by_posture": {
@@ -944,7 +1116,13 @@
         "prefer_low_thinking_under_16k",
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-4-argon*": {
       "by_posture": {
@@ -980,7 +1158,13 @@
         "prefer_low_thinking_under_16k",
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-3.1-pro*": {
       "avoid_tasks": [
@@ -1025,7 +1209,13 @@
         "false_refusal_security_audit"
       ],
       "thinking_model": true,
-      "notes": "Observed false-refusals on defensive security audit tasks; prefer another model for security_audit."
+      "notes": "Observed false-refusals on defensive security audit tasks; prefer another model for security_audit.",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-haiku*": {
       "by_posture": {
@@ -1068,7 +1258,13 @@
       },
       "provider": "anthropic",
       "thinking_model": false,
-      "notes": "Fast, economical Anthropic tier for routine escalation and review."
+      "notes": "Fast, economical Anthropic tier for routine escalation and review.",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-sonnet*": {
       "by_posture": {
@@ -1104,7 +1300,13 @@
       },
       "provider": "anthropic",
       "thinking_model": true,
-      "notes": "Strong hybrid escalation target (scored 20/20 at $0.165 in v0.10.10 benchmark)."
+      "notes": "Strong hybrid escalation target (scored 20/20 at $0.165 in v0.10.10 benchmark).",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-opus*": {
       "by_posture": {
@@ -1142,7 +1344,13 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gpt-5.6-luna*": {
       "by_posture": {
@@ -1178,7 +1386,13 @@
       },
       "provider": "openai",
       "thinking_model": true,
-      "notes": "Economical OpenAI coding model (scored 19/20 at $0.014 in v0.10.10 benchmark)."
+      "notes": "Economical OpenAI coding model (scored 19/20 at $0.014 in v0.10.10 benchmark).",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gpt-5.6-terra*": {
       "by_posture": {
@@ -1213,7 +1427,13 @@
         "output_usd_per_1m": 12
       },
       "provider": "openai",
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gpt-5.6-sol*": {
       "by_posture": {
@@ -1251,7 +1471,13 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gpt-5.4*": {
       "by_posture": {
@@ -1286,7 +1512,13 @@
         "output_usd_per_1m": 15
       },
       "provider": "openai",
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gpt-5.3-codex*": {
       "by_posture": {
@@ -1321,7 +1553,13 @@
         "output_usd_per_1m": 14
       },
       "provider": "openai",
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "llama-3*": {
       "by_posture": {
@@ -1361,7 +1599,21 @@
       "family": "llama-3",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "gemma-3*": {
       "by_posture": {
@@ -1401,7 +1653,21 @@
       "family": "gemma-3",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "gemma",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "claude-haiku-4*": {
       "by_posture": {
@@ -1443,7 +1709,13 @@
         "output_usd_per_1m": 5
       },
       "provider": "anthropic",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-haiku-5*": {
       "by_posture": {
@@ -1488,7 +1760,13 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-opus-4*": {
       "by_posture": {
@@ -1526,7 +1804,13 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-opus-5*": {
       "by_posture": {
@@ -1565,7 +1849,13 @@
         "strict_line_length_drift",
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-opus-5-5*": {
       "by_posture": {
@@ -1603,7 +1893,13 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-opus-5.5*": {
       "by_posture": {
@@ -1641,7 +1937,13 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-sonnet-4*": {
       "by_posture": {
@@ -1685,7 +1987,13 @@
       "quirks": [
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-sonnet-5*": {
       "by_posture": {
@@ -1720,7 +2028,13 @@
         "output_usd_per_1m": 10
       },
       "provider": "anthropic",
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-sonnet-5-5*": {
       "by_posture": {
@@ -1755,7 +2069,13 @@
         "output_usd_per_1m": 10
       },
       "provider": "anthropic",
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "claude-sonnet-5.5*": {
       "by_posture": {
@@ -1790,7 +2110,13 @@
         "output_usd_per_1m": 10
       },
       "provider": "anthropic",
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek-reasoner*": {
       "bounds": {
@@ -1835,7 +2161,13 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek-v4-flash*": {
       "bounds": {
@@ -1890,7 +2222,13 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek-v4-pro*": {
       "bounds": {
@@ -1935,7 +2273,13 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek-v4.1-flash*": {
       "bounds": {
@@ -1990,7 +2334,13 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek/deepseek-r1-0528*": {
       "bounds": {
@@ -2036,7 +2386,13 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek/deepseek-v4-flash*": {
       "bounds": {
@@ -2091,7 +2447,13 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "deepseek/deepseek-v4-pro*": {
       "bounds": {
@@ -2136,7 +2498,13 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "devstral*": {
       "by_posture": {
@@ -2176,7 +2544,21 @@
       "family": "mistral-nemo",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "gemini-3.1-flash-lite*": {
       "by_posture": {
@@ -2227,7 +2609,13 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-3.5-flash-lite*": {
       "by_posture": {
@@ -2278,7 +2666,13 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemini-4-helium*": {
       "by_posture": {
@@ -2318,7 +2712,13 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gemma3*": {
       "by_posture": {
@@ -2358,7 +2758,21 @@
       "family": "gemma-3",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "gemma",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "gpt-5.4-mini*": {
       "by_posture": {
@@ -2402,7 +2816,13 @@
       "quirks": [
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gpt-5.4-nano*": {
       "by_posture": {
@@ -2437,7 +2857,13 @@
         "output_usd_per_1m": 1.25
       },
       "provider": "openai",
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "gpt-5.5*": {
       "by_posture": {
@@ -2475,7 +2901,13 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      }
     },
     "llama3*": {
       "by_posture": {
@@ -2515,7 +2947,21 @@
       "family": "llama-3",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "meta-llama-3*": {
       "by_posture": {
@@ -2555,7 +3001,21 @@
       "family": "llama-3",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "mistral-nemo*": {
       "by_posture": {
@@ -2595,7 +3055,21 @@
       "family": "mistral-nemo",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "mistral-small*": {
       "by_posture": {
@@ -2635,7 +3109,21 @@
       "family": "mistral-nemo",
       "kind": "local",
       "policy": "fill_missing",
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      }
     },
     "qwen3-4b*": {
       "by_task": {
@@ -2663,7 +3151,20 @@
       "quirks": [
         "small_triage_worker"
       ],
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aichat"
+        ]
+      }
     },
     "qwen3.5-4b*": {
       "by_task": {
@@ -2691,7 +3192,20 @@
       "quirks": [
         "small_triage_worker"
       ],
-      "thinking_model": false
+      "thinking_model": false,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aichat"
+        ]
+      }
     },
     "qwen3.5-a3b*": {
       "bounds": {
@@ -2759,7 +3273,270 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true
+      "thinking_model": true,
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      }
+    },
+    "bitnet-b1.58*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 1024
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 2048
+        },
+        "quality": {
+          "max_rounds": 4,
+          "max_tokens": 6144
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 4096,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 4096,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-30",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 2.4,
+        "architecture": "ternary",
+        "preferred_cpu_quants": [
+          "I2_S",
+          "TQ1_0",
+          "TQ2_0",
+          "IQ2_XXS"
+        ],
+        "recommended_modes": [
+          "cpu"
+        ],
+        "total_params_b": 2.4
+      },
+      "family": "bitnet-b1.58",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "mit",
+        "redistribution": "with_notice"
+      },
+      "policy": "fill_missing",
+      "quirks": [
+        "ternary_1bit_cpu",
+        "cpu_simd_friendly"
+      ],
+      "thinking_model": false
+    },
+    "bitnet-2b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 1024
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 2048
+        },
+        "quality": {
+          "max_rounds": 4,
+          "max_tokens": 6144
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 4096,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 4096,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-30",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 2.4,
+        "architecture": "ternary",
+        "preferred_cpu_quants": [
+          "I2_S",
+          "TQ1_0",
+          "TQ2_0",
+          "IQ2_XXS"
+        ],
+        "recommended_modes": [
+          "cpu"
+        ],
+        "total_params_b": 2.4
+      },
+      "family": "bitnet-b1.58",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "mit",
+        "redistribution": "with_notice"
+      },
+      "policy": "fill_missing",
+      "quirks": [
+        "ternary_1bit_cpu",
+        "cpu_simd_friendly"
+      ],
+      "thinking_model": false
+    },
+    "llama3-8b-1.58*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 1024
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 2048
+        },
+        "quality": {
+          "max_rounds": 4,
+          "max_tokens": 6144
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 4096,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 4096,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-30",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 2.4,
+        "architecture": "ternary",
+        "preferred_cpu_quants": [
+          "I2_S",
+          "TQ1_0",
+          "TQ2_0",
+          "IQ2_XXS"
+        ],
+        "recommended_modes": [
+          "cpu"
+        ],
+        "total_params_b": 2.4
+      },
+      "family": "bitnet-b1.58",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "policy": "fill_missing",
+      "quirks": [
+        "ternary_1bit_cpu",
+        "cpu_simd_friendly"
+      ],
+      "thinking_model": false
     }
   }
 }

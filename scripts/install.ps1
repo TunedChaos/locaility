@@ -305,6 +305,17 @@ try {
         if (-not (Test-Path -LiteralPath $sourceBinary)) {
             Stop-Install "$ArchiveBinary not found at archive root."
         }
+        if (-not $DryRun) {
+            $stateBase = if ($env:LOCAILITY_STATE) { $env:LOCAILITY_STATE } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "locaility" } else { Join-Path $HOME ".local\state\locaility" }
+            $licDir = Join-Path $stateBase "licenses"
+            foreach ($doc in @("LICENSE", "LICENSE-APACHE", "NOTICE", "ATTRIBUTIONS.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md")) {
+                $docSrc = Join-Path $extractDir $doc
+                if (Test-Path -LiteralPath $docSrc) {
+                    New-Item -ItemType Directory -Path $licDir -Force | Out-Null
+                    Copy-Item -LiteralPath $docSrc -Destination (Join-Path $licDir $doc) -Force
+                }
+            }
+        }
     }
 
     Install-Binary -Source $sourceBinary

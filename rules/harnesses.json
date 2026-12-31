@@ -10,9 +10,16 @@
       "legacy": false,
       "footprint": "Single binary CLI, zero idle daemon",
       "fit": "Default for 16+ GiB GPU, multi-GPU, and Apple Silicon tool-calling loops",
-      "binaries": ["opencode"],
-      "extra_dirs": ["~/.opencode/bin", "~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "opencode"
+      ],
+      "extra_dirs": [
+        "~/.opencode/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/opencode/opencode.json",
       "install_cmd": "curl -fsSL https://opencode.ai/install | bash",
       "install_cmd_windows": "npm install -g opencode-ai",
@@ -21,7 +28,11 @@
       "wire_strategy": "json_opencode",
       "mcp_format": "json_opencode",
       "source_repo": "anomalyco/opencode",
-      "native_skill_dirs": ["~/.config/opencode/skills", "~/.agents/skills", "~/.claude/skills"],
+      "native_skill_dirs": [
+        "~/.config/opencode/skills",
+        "~/.agents/skills",
+        "~/.claude/skills"
+      ],
       "rules_path": "~/.config/opencode/AGENTS.md",
       "skills_dir": "~/.config/opencode/skills",
       "agents_dir": "~/.config/opencode/agents",
@@ -37,7 +48,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -51,6 +62,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Anomaly Innovations (anomalyco/opencode)",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/anomalyco/opencode"
       }
     },
     {
@@ -62,9 +79,15 @@
       "legacy": false,
       "footprint": "Python CLI (3.10-3.14), enhanced Aider fork",
       "fit": "Best edit-diff format for CPU or 4B-14B local models; supports MCP and skills",
-      "binaries": ["cecli"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "cecli"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.cecli.conf.yml",
       "install_cmd": "uv tool install --force cecli-dev",
       "install_cmd_windows": "uv tool install --force cecli-dev",
@@ -73,7 +96,10 @@
       "wire_strategy": "yaml_aider",
       "mcp_format": "json_mcp_servers",
       "source_repo": "dwash96/cecli",
-      "native_skill_dirs": ["~/.cecli/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.cecli/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.cecli/AGENTS.md",
       "skills_dir": "~/.cecli/skills",
       "agents_dir": "~/.cecli/agents",
@@ -89,7 +115,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 4.0,
+        "min_params_b": 4,
         "edit_format": "edit_diff",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -103,6 +129,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "dwash96 and Aider contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/dwash96/cecli"
       }
     },
     {
@@ -114,9 +146,16 @@
       "legacy": false,
       "footprint": "Python CLI via isolated uv tool environment",
       "fit": "Battle-tested repo-map and edit-diff CLI for 4B-32B local models",
-      "binaries": ["aider"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv", "git"],
+      "binaries": [
+        "aider"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv",
+        "git"
+      ],
       "config_path": "~/.aider.conf.yml",
       "install_cmd": "uv tool install --force --python python3.12 --with pip aider-chat@latest",
       "install_cmd_windows": "uv tool install --force --python python3.12 --with pip aider-chat@latest",
@@ -141,7 +180,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 4.0,
+        "min_params_b": 4,
         "edit_format": "edit_diff",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -155,6 +194,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Paul Gauthier / Aider-AI",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/Aider-AI/aider"
       }
     },
     {
@@ -166,9 +211,16 @@
       "legacy": false,
       "footprint": "Pure Rust binary, minimal RAM/CPU",
       "fit": "Lowest footprint pure-Rust CLI with deep MCP extension ecosystem",
-      "binaries": ["goose"],
-      "extra_dirs": ["~/.local/bin", "~/.cargo/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "goose"
+      ],
+      "extra_dirs": [
+        "~/.local/bin",
+        "~/.cargo/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/goose/custom_providers/locaility.json",
       "install_cmd": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash",
       "install_cmd_windows": "winget install --id Block.Goose -e --accept-source-agreements --accept-package-agreements",
@@ -193,7 +245,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -207,6 +259,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Block, Inc. and AAIF Goose contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/aaif-goose/goose"
       }
     },
     {
@@ -218,9 +276,16 @@
       "legacy": false,
       "footprint": "Static Go binary",
       "fit": "Compact terminal UI and headless CLI with rules and MCP",
-      "binaries": ["crush"],
-      "extra_dirs": ["~/.local/bin", "~/go/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "crush"
+      ],
+      "extra_dirs": [
+        "~/.local/bin",
+        "~/go/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/crush/crush.json",
       "install_cmd": "npm install -g @charmland/crush",
       "install_cmd_windows": "npm install -g @charmland/crush",
@@ -245,7 +310,7 @@
         "license_class": "source_available"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -259,6 +324,13 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "FSL-1.1-MIT",
+        "copyright_owner": "Charmbracelet, Inc.",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/charmbracelet/crush",
+        "tos_notice": "Source-available under Functional Source License 1.1 (FSL-1.1-MIT). Review Charmbracelet commercial and competing-use restrictions before deployment."
       }
     },
     {
@@ -270,9 +342,16 @@
       "legacy": false,
       "footprint": "Rust CLI distributed via npm",
       "fit": "OS-sandboxed agent speaking OpenAI Responses API (/v1/responses)",
-      "binaries": ["codex"],
-      "extra_dirs": ["~/.local/bin", "~/.cargo/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "codex"
+      ],
+      "extra_dirs": [
+        "~/.local/bin",
+        "~/.cargo/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.codex/config.toml",
       "install_cmd": "npm install -g @openai/codex",
       "install_cmd_windows": "npm install -g @openai/codex",
@@ -281,7 +360,10 @@
       "wire_strategy": "toml_codex",
       "mcp_format": "toml_mcp_servers",
       "source_repo": "openai/codex",
-      "native_skill_dirs": ["~/.codex/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.codex/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.codex/AGENTS.md",
       "skills_dir": "~/.codex/skills",
       "agents_dir": null,
@@ -297,7 +379,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -311,6 +393,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "OpenAI",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/openai/codex"
       }
     },
     {
@@ -322,9 +410,16 @@
       "legacy": false,
       "footprint": "Node/native CLI routed via isolated ANTHROPIC_BASE_URL env profile",
       "fit": "Full lifecycle hooks, subagents, skills, and MCP over local /v1/messages",
-      "binaries": ["claude"],
-      "extra_dirs": ["~/.claude/local", "~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "claude"
+      ],
+      "extra_dirs": [
+        "~/.claude/local",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/locaility/harnesses/claude-code.env",
       "install_cmd": "curl -fsSL https://claude.ai/install.sh | bash",
       "install_cmd_windows": "npm install -g @anthropic-ai/claude-code",
@@ -333,7 +428,10 @@
       "wire_strategy": "env_profile",
       "mcp_format": "json_mcp_servers",
       "source_repo": "anthropics/claude-code",
-      "native_skill_dirs": ["~/.claude/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.claude/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.claude/CLAUDE.md",
       "skills_dir": "~/.claude/skills",
       "agents_dir": "~/.claude/agents",
@@ -349,7 +447,7 @@
         "license_class": "proprietary"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -363,6 +461,13 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Proprietary",
+        "copyright_owner": "Anthropic, PBC",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/anthropics/claude-code",
+        "tos_notice": "Proprietary CLI governed by Anthropic Terms of Service. Isolated base-URL wiring does not modify binaries or grant vendor ToS exemptions; verify your Anthropic subscription or API agreement before use."
       }
     },
     {
@@ -374,9 +479,15 @@
       "legacy": false,
       "footprint": "Node CLI tuned for Qwen3/Qwen-Coder tool calling",
       "fit": "Strong native pairing with local Qwen-Coder GGUF and MoE models",
-      "binaries": ["qwen"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "qwen"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/locaility/harnesses/qwen-code.env",
       "install_cmd": "npm install -g @qwen-code/qwen-code",
       "install_cmd_windows": "npm install -g @qwen-code/qwen-code",
@@ -385,7 +496,10 @@
       "wire_strategy": "env_profile",
       "mcp_format": "json_mcp_servers",
       "source_repo": "QwenLM/qwen-code",
-      "native_skill_dirs": ["~/.qwen/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.qwen/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.qwen/QWEN.md",
       "skills_dir": "~/.qwen/skills",
       "agents_dir": null,
@@ -401,7 +515,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -415,6 +529,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Alibaba Cloud / Qwen Team",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/QwenLM/qwen-code"
       }
     },
     {
@@ -426,9 +546,16 @@
       "legacy": false,
       "footprint": "Standalone CLI with multi-provider TOML config",
       "fit": "Clean multi-provider TOML setup with AGENTS.md, skills, and MCP",
-      "binaries": ["kimi"],
-      "extra_dirs": ["~/.local/bin", "~/.kimi-code/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "kimi"
+      ],
+      "extra_dirs": [
+        "~/.local/bin",
+        "~/.kimi-code/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.kimi-code/config.toml",
       "install_cmd": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
       "install_cmd_windows": "uv tool install --force kimi-cli",
@@ -437,7 +564,10 @@
       "wire_strategy": "toml_kimi",
       "mcp_format": "json_mcp_servers",
       "source_repo": "MoonshotAI/kimi-code",
-      "native_skill_dirs": ["~/.kimi-code/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.kimi-code/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.kimi-code/AGENTS.md",
       "skills_dir": "~/.kimi-code/skills",
       "agents_dir": null,
@@ -453,7 +583,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -467,6 +597,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Moonshot AI",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/MoonshotAI/kimi-code"
       }
     },
     {
@@ -478,9 +614,15 @@
       "legacy": false,
       "footprint": "Python CLI via uv with configurable telemetry disablement",
       "fit": "Open-source CLI with TOML providers, MCP servers, and AGENTS.md support",
-      "binaries": ["vibe"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "vibe"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.vibe/config.toml",
       "install_cmd": "uv tool install --force --python 3.12 mistral-vibe",
       "install_cmd_windows": "uv tool install --force --python 3.12 mistral-vibe",
@@ -489,7 +631,10 @@
       "wire_strategy": "toml_vibe",
       "mcp_format": "toml_mcp_servers",
       "source_repo": "mistralai/mistral-vibe",
-      "native_skill_dirs": ["~/.vibe/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.vibe/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.vibe/AGENTS.md",
       "skills_dir": "~/.vibe/skills",
       "agents_dir": "~/.vibe/agents",
@@ -505,7 +650,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -519,6 +664,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Mistral AI",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/mistralai/mistral-vibe"
       }
     },
     {
@@ -530,9 +681,16 @@
       "legacy": false,
       "footprint": "Native Rust binary with OS sandboxing",
       "fit": "Fast Rust CLI with headless exec, TOML providers, hooks, and MCP",
-      "binaries": ["codewhale"],
-      "extra_dirs": ["~/.local/bin", "~/.cargo/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "codewhale"
+      ],
+      "extra_dirs": [
+        "~/.local/bin",
+        "~/.cargo/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/codewhale/config.toml",
       "install_cmd": "curl -fsSL https://codewhale.net/install.sh | sh",
       "install_cmd_windows": "cargo install codewhale --locked",
@@ -541,7 +699,10 @@
       "wire_strategy": "toml_codewhale",
       "mcp_format": "toml_mcp_servers",
       "source_repo": "codewhale-ai/codewhale",
-      "native_skill_dirs": ["~/.config/codewhale/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.config/codewhale/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.config/codewhale/AGENTS.md",
       "skills_dir": "~/.config/codewhale/skills",
       "agents_dir": null,
@@ -557,7 +718,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -571,6 +732,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "codewhale-ai contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/codewhale-ai/codewhale"
       }
     },
     {
@@ -582,9 +749,16 @@
       "legacy": false,
       "footprint": "Fast CLI with hash-anchored edit resilience",
       "fit": "Hash-anchored line edits recover reliably on smaller 4B-14B local models",
-      "binaries": ["omp"],
-      "extra_dirs": ["~/.omp/bin", "~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "omp"
+      ],
+      "extra_dirs": [
+        "~/.omp/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.omp/agent/models.yml",
       "install_cmd": "curl -fsSL https://omp.sh/install | sh",
       "install_cmd_windows": "npm install -g @oh-my-pi/cli",
@@ -593,7 +767,10 @@
       "wire_strategy": "yaml_pi_models",
       "mcp_format": "json_mcp_servers",
       "source_repo": "can1357/oh-my-pi",
-      "native_skill_dirs": ["~/.omp/agent/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.omp/agent/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.omp/agent/AGENTS.md",
       "skills_dir": "~/.omp/agent/skills",
       "agents_dir": "~/.omp/agent/agents",
@@ -609,7 +786,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 4.0,
+        "min_params_b": 4,
         "edit_format": "hash_anchored",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -623,6 +800,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "can1357 and contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/can1357/oh-my-pi"
       }
     },
     {
@@ -634,9 +817,16 @@
       "legacy": false,
       "footprint": "Minimalist 4-tool coding harness",
       "fit": "Ultra-minimal system prompt and 4-tool surface ideal for tight local context windows",
-      "binaries": ["pi"],
-      "extra_dirs": ["~/.pi/bin", "~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "pi"
+      ],
+      "extra_dirs": [
+        "~/.pi/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.pi/agent/models.yml",
       "install_cmd": "curl -fsSL https://pi.dev/install.sh | sh",
       "install_cmd_windows": "npm install -g @mariozechner/pi-coding-agent",
@@ -645,7 +835,10 @@
       "wire_strategy": "yaml_pi_models",
       "mcp_format": null,
       "source_repo": "badlogic/pi-mono",
-      "native_skill_dirs": ["~/.pi/agent/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.pi/agent/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.pi/agent/AGENTS.md",
       "skills_dir": "~/.pi/agent/skills",
       "agents_dir": null,
@@ -661,7 +854,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -675,6 +868,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Mario Zechner (badlogic)",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/badlogic/pi-mono"
       }
     },
     {
@@ -686,9 +885,15 @@
       "legacy": false,
       "footprint": "Node CLI companion to Cline",
       "fit": "Checkpoint-gated and autonomous terminal workflows with MCP",
-      "binaries": ["cline"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "cline"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/locaility/harnesses/cline.env",
       "install_cmd": "npm install -g cline",
       "install_cmd_windows": "npm install -g cline",
@@ -697,7 +902,9 @@
       "wire_strategy": "env_profile",
       "mcp_format": "json_mcp_servers",
       "source_repo": "cline/cline",
-      "native_skill_dirs": ["~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.agents/skills"
+      ],
       "rules_path": "~/Documents/Cline/Rules/local-first.md",
       "skills_dir": null,
       "agents_dir": null,
@@ -713,7 +920,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -727,6 +934,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Cline Bot Inc.",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/cline/cline"
       }
     },
     {
@@ -738,9 +951,16 @@
       "legacy": false,
       "footprint": "CLI built on opencode-compatible config schema",
       "fit": "Active open-source successor path for Roo Code users with multi-mode agents",
-      "binaries": ["kilocode", "kilo"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "kilocode",
+        "kilo"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/kilo/opencode.json",
       "install_cmd": "npm install -g @kilocode/cli",
       "install_cmd_windows": "npm install -g @kilocode/cli",
@@ -749,7 +969,10 @@
       "wire_strategy": "json_opencode",
       "mcp_format": "json_opencode",
       "source_repo": "Kilo-Org/kilocode",
-      "native_skill_dirs": ["~/.config/kilo/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.config/kilo/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.config/kilo/AGENTS.md",
       "skills_dir": "~/.config/kilo/skills",
       "agents_dir": "~/.config/kilo/agents",
@@ -765,7 +988,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -779,6 +1002,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Kilo-Org",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/Kilo-Org/kilocode"
       }
     },
     {
@@ -790,9 +1019,15 @@
       "legacy": false,
       "footprint": "Node CLI sharing ~/.continue/config.yaml with IDE plugin",
       "fit": "Unified terminal and IDE rules/models configuration",
-      "binaries": ["cn"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "cn"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.continue/config.yaml",
       "install_cmd": "npm install -g @continuedev/cli",
       "install_cmd_windows": "npm install -g @continuedev/cli",
@@ -817,7 +1052,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": false
@@ -831,6 +1066,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Continue Dev, Inc.",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/continuedev/continue"
       }
     },
     {
@@ -842,9 +1083,15 @@
       "legacy": false,
       "footprint": "Lightweight Python CLI via uv",
       "fit": "Clean local shell/python/patch agent friendly to 7B-32B local models",
-      "binaries": ["gptme"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "gptme"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.config/locaility/harnesses/gptme.env",
       "install_cmd": "uv tool install --force gptme",
       "install_cmd_windows": "uv tool install --force gptme",
@@ -853,7 +1100,9 @@
       "wire_strategy": "env_profile",
       "mcp_format": null,
       "source_repo": "gptme/gptme",
-      "native_skill_dirs": ["~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.config/gptme/AGENTS.md",
       "skills_dir": null,
       "agents_dir": null,
@@ -869,7 +1118,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "edit_diff",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -883,6 +1132,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Erik Bjareholt and gptme contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/gptme/gptme"
       }
     },
     {
@@ -894,9 +1149,16 @@
       "legacy": false,
       "footprint": "Nous Research autonomous terminal agent",
       "fit": "Persistent memory, skills, and local OpenAI-compatible tool execution",
-      "binaries": ["hermes"],
-      "extra_dirs": ["~/.hermes/bin", "~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "hermes"
+      ],
+      "extra_dirs": [
+        "~/.hermes/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/locaility/harnesses/hermes.env",
       "install_cmd": "curl -fsSL https://hermesagent.com/install.sh | bash",
       "install_cmd_windows": "uv tool install --force hermes-agent",
@@ -905,7 +1167,10 @@
       "wire_strategy": "env_profile",
       "mcp_format": null,
       "source_repo": "NousResearch/hermes-agent",
-      "native_skill_dirs": ["~/.hermes/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.hermes/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.hermes/AGENTS.md",
       "skills_dir": "~/.hermes/skills",
       "agents_dir": null,
@@ -921,7 +1186,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -935,6 +1200,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Nous Research",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/NousResearch/hermes-agent"
       }
     },
     {
@@ -946,9 +1217,16 @@
       "legacy": false,
       "footprint": "Rust single-binary terminal coding agent",
       "fit": "Low-overhead Rust agent with custom OpenAI-compatible URL support",
-      "binaries": ["forge"],
-      "extra_dirs": ["~/.local/bin", "~/.cargo/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "forge"
+      ],
+      "extra_dirs": [
+        "~/.local/bin",
+        "~/.cargo/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/locaility/harnesses/forgecode.env",
       "install_cmd": "npm install -g forgecode",
       "install_cmd_windows": "npm install -g forgecode",
@@ -973,7 +1251,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -987,6 +1265,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Antinomy HQ",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/antinomyhq/forge"
       }
     },
     {
@@ -998,9 +1282,15 @@
       "legacy": false,
       "footprint": "Local-first Node CLI built specifically for local LLM endpoints",
       "fit": "Designed around local llama.cpp / OpenAI-compatible servers with fallback tool parsing",
-      "binaries": ["nanocoder"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "nanocoder"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.nanocoder/agents.config.json",
       "install_cmd": "npm install -g @nanocollective/nanocoder",
       "install_cmd_windows": "npm install -g @nanocollective/nanocoder",
@@ -1025,7 +1315,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1039,6 +1329,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Nano Collective",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/Nano-Collective/nanocoder"
       }
     },
     {
@@ -1050,9 +1346,15 @@
       "legacy": false,
       "footprint": "Memory-first coding CLI with stateful agent blocks",
       "fit": "Long-horizon multi-session coding with persistent self-editing memory",
-      "binaries": ["letta"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "letta"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/locaility/harnesses/letta-code.env",
       "install_cmd": "npm install -g @letta-ai/letta-code",
       "install_cmd_windows": "npm install -g @letta-ai/letta-code",
@@ -1061,7 +1363,10 @@
       "wire_strategy": "env_profile",
       "mcp_format": "json_mcp_servers",
       "source_repo": "letta-ai/letta-code",
-      "native_skill_dirs": ["~/.letta/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.letta/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.letta/AGENTS.md",
       "skills_dir": "~/.letta/skills",
       "agents_dir": null,
@@ -1077,7 +1382,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -1091,6 +1396,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Letta AI",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/letta-ai/letta-code"
       }
     },
     {
@@ -1102,9 +1413,15 @@
       "legacy": false,
       "footprint": "Python code-execution CLI via uv",
       "fit": "Direct local shell and Python REPL execution for data/scripting tasks",
-      "binaries": ["interpreter"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "interpreter"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.config/locaility/harnesses/open-interpreter.env",
       "install_cmd": "uv tool install --force --python 3.12 open-interpreter",
       "install_cmd_windows": "uv tool install --force --python 3.12 open-interpreter",
@@ -1130,7 +1447,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "edit_diff",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1144,6 +1461,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Open Interpreter, Inc.",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/OpenInterpreter/open-interpreter"
       }
     },
     {
@@ -1155,9 +1478,15 @@
       "legacy": false,
       "footprint": "Lightweight native binary CLI",
       "fit": "Low-RAM terminal coding agent with OpenAI-compatible local routing",
-      "binaries": ["jcode"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "jcode"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/locaility/harnesses/jcode.env",
       "install_cmd": "curl -fsSL https://jcode.sh/install | bash",
       "install_cmd_windows": null,
@@ -1178,7 +1507,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1192,6 +1521,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "jcode-sh contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/jcode-sh/jcode"
       }
     },
     {
@@ -1203,9 +1538,15 @@
       "legacy": false,
       "footprint": "TypeScript CLI with JSONC provider config and autofix model hooks",
       "fit": "Supports separate main and diff-autofix local models",
-      "binaries": ["octofriend"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "octofriend"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/octofriend/octofriend.jsonc",
       "install_cmd": "npm install -g octofriend",
       "install_cmd_windows": "npm install -g octofriend",
@@ -1226,7 +1567,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "edit_diff",
         "min_context_tokens": 16384,
         "low_ram_friendly": false
@@ -1240,6 +1581,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Synthetic Lab",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/synthetic-lab/octofriend"
       }
     },
     {
@@ -1251,9 +1598,15 @@
       "legacy": false,
       "footprint": "Python CLI via uv with extra_models.json catalog",
       "fit": "Simple Python agent supporting custom OpenAI-compatible model definitions",
-      "binaries": ["code-puppy"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "code-puppy"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.code_puppy/extra_models.json",
       "install_cmd": "uv tool install --force code-puppy",
       "install_cmd_windows": "uv tool install --force code-puppy",
@@ -1274,7 +1627,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1288,6 +1641,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Michael Pfaffenberger",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/mpfaffenberger/code_puppy"
       }
     },
     {
@@ -1299,9 +1658,15 @@
       "legacy": false,
       "footprint": "Python software engineering platform with headless mode",
       "fit": "Container-optional autonomous SWE loops on 24+ GiB tool-capable models",
-      "binaries": ["openhands"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "openhands"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.config/locaility/harnesses/openhands.env",
       "install_cmd": "uv tool install --force --python 3.12 openhands",
       "install_cmd_windows": "uv tool install --force --python 3.12 openhands",
@@ -1322,7 +1687,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 24.0,
+        "min_params_b": 24,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -1336,6 +1701,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "All Hands AI, Inc.",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/All-Hands-AI/OpenHands"
       }
     },
     {
@@ -1347,9 +1718,15 @@
       "legacy": false,
       "footprint": "~100-line core Python bash-only SWE agent",
       "fit": "Minimal bash-loop benchmark and coding harness with zero complex tool schemas",
-      "binaries": ["mini"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "mini"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.config/locaility/harnesses/mini-swe-agent.env",
       "install_cmd": "uv tool install --force mini-swe-agent",
       "install_cmd_windows": "uv tool install --force mini-swe-agent",
@@ -1370,7 +1747,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "edit_diff",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1384,6 +1761,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Princeton NLP / SWE-agent Team",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/SWE-agent/mini-swe-agent"
       }
     },
     {
@@ -1395,9 +1778,16 @@
       "legacy": false,
       "footprint": "Princeton Agent-Computer Interface Python CLI",
       "fit": "Structured repository issue resolution and reproducible benchmark runs",
-      "binaries": ["sweagent"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv", "git"],
+      "binaries": [
+        "sweagent"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv",
+        "git"
+      ],
       "config_path": "~/.config/locaility/harnesses/swe-agent.env",
       "install_cmd": "uv tool install --force sweagent",
       "install_cmd_windows": "uv tool install --force sweagent",
@@ -1418,7 +1808,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "edit_diff",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -1432,6 +1822,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Princeton NLP / SWE-agent Team",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/SWE-agent/SWE-agent"
       }
     },
     {
@@ -1443,9 +1839,15 @@
       "legacy": false,
       "footprint": "Lightweight Node coding CLI",
       "fit": "Fast single-command prompt execution against OpenAI-compatible endpoints",
-      "binaries": ["zero"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "zero"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/locaility/harnesses/zero.env",
       "install_cmd": "npm install -g @gitlawb/zero",
       "install_cmd_windows": "npm install -g @gitlawb/zero",
@@ -1466,7 +1868,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1480,6 +1882,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "gitlawb contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/gitlawb/zero"
       }
     },
     {
@@ -1491,9 +1899,15 @@
       "legacy": false,
       "footprint": "Compact native CLI",
       "fit": "Low-overhead terminal coding loops over local OpenAI endpoints",
-      "binaries": ["ante"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "ante"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/locaility/harnesses/ante.env",
       "install_cmd": "curl -fsSL https://ante.run/install.sh | bash",
       "install_cmd_windows": null,
@@ -1514,7 +1928,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1528,6 +1942,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "ante-ai contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/ante-ai/ante"
       }
     },
     {
@@ -1539,9 +1959,15 @@
       "legacy": false,
       "footprint": "Autonomous CLI coding runner",
       "fit": "Non-interactive batch coding tasks over OpenAI-compatible APIs",
-      "binaries": ["autohand"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "autohand"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/locaility/harnesses/autohand.env",
       "install_cmd": "curl -fsSL https://autohand.ai/install.sh | bash",
       "install_cmd_windows": null,
@@ -1562,7 +1988,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -1576,6 +2002,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "autohand-ai contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/autohand-ai/autohand"
       }
     },
     {
@@ -1587,9 +2019,15 @@
       "legacy": false,
       "footprint": "Community Codex fork with multi-provider routing",
       "fit": "Sandboxed Responses-API agent with multi-model review support",
-      "binaries": ["coder"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "coder"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.code/config.toml",
       "install_cmd": "npm install -g @just-every/code",
       "install_cmd_windows": "npm install -g @just-every/code",
@@ -1598,7 +2036,9 @@
       "wire_strategy": "toml_codex",
       "mcp_format": "toml_mcp_servers",
       "source_repo": "just-every/code",
-      "native_skill_dirs": ["~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.agents/skills"
+      ],
       "rubric": {
         "complexity": "mostly_simple",
         "autonomy": "headless",
@@ -1610,7 +2050,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -1624,6 +2064,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Every Inc. (just-every)",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/just-every/code"
       }
     },
     {
@@ -1635,9 +2081,16 @@
       "legacy": false,
       "footprint": "CLI using opencode-compatible JSON provider definitions",
       "fit": "Compatible with custom OpenAI provider blocks and local coding models",
-      "binaries": ["mimo"],
-      "extra_dirs": ["~/.local/bin", "~/.mimo/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "mimo"
+      ],
+      "extra_dirs": [
+        "~/.local/bin",
+        "~/.mimo/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/mimo/opencode.json",
       "install_cmd": "curl -fsSL https://mimo.xiaomi.com/install | bash",
       "install_cmd_windows": null,
@@ -1658,7 +2111,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -1672,6 +2125,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Xiaomi MiMo Team",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/XiaomiMiMo/mimo-code"
       }
     },
     {
@@ -1683,9 +2142,15 @@
       "legacy": false,
       "footprint": "Compact terminal assistant CLI",
       "fit": "Quick one-shot terminal queries and edits over local OpenAI endpoints",
-      "binaries": ["fx"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "fx"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/locaility/harnesses/fx.env",
       "install_cmd": "curl -fsSL https://fx.sh/setup.sh | bash",
       "install_cmd_windows": null,
@@ -1706,7 +2171,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 4.0,
+        "min_params_b": 4,
         "edit_format": "chat_pipe",
         "min_context_tokens": 8192,
         "low_ram_friendly": true
@@ -1720,6 +2185,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "fx-sh contributors",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/fx-sh/fx"
       }
     },
     {
@@ -1731,9 +2202,15 @@
       "legacy": false,
       "footprint": "CLI agent from Prime Intellect",
       "fit": "Open-weight reasoning and coding tasks via OpenAI-compatible local gateway",
-      "binaries": ["prime-agent"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["curl"],
+      "binaries": [
+        "prime-agent"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "curl"
+      ],
       "config_path": "~/.config/locaility/harnesses/prime-agent.env",
       "install_cmd": "curl -fsSL https://app.primeintellect.ai/prime-agent/install.sh | sh",
       "install_cmd_windows": null,
@@ -1754,7 +2231,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -1768,6 +2245,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Prime Intellect",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/PrimeIntellect-ai/prime-agent"
       }
     },
     {
@@ -1779,9 +2262,15 @@
       "legacy": false,
       "footprint": "Node CLI tuned for reasoning + tool-call loops",
       "fit": "Works cleanly with local DeepSeek-R1/V3 and Qwen thinking models",
-      "binaries": ["dsh"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "dsh"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/locaility/harnesses/deepseek-harness.env",
       "install_cmd": "npm install -g @deepseek-ai/dsh",
       "install_cmd_windows": "npm install -g @deepseek-ai/dsh",
@@ -1802,7 +2291,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -1816,6 +2305,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "DeepSeek",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/deepseek-ai/deepseek-harness"
       }
     },
     {
@@ -1827,9 +2322,15 @@
       "legacy": false,
       "footprint": "LangGraph-backed Python coding CLI via uv",
       "fit": "Subagent planning and file-system workspace loops on OpenAI endpoints",
-      "binaries": ["deepagents"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "deepagents"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.config/locaility/harnesses/deepagents.env",
       "install_cmd": "uv tool install --force deepagents-cli",
       "install_cmd_windows": "uv tool install --force deepagents-cli",
@@ -1838,7 +2339,10 @@
       "wire_strategy": "env_profile",
       "mcp_format": null,
       "source_repo": "langchain-ai/deepagents",
-      "native_skill_dirs": ["~/.deepagents/skills", "~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.deepagents/skills",
+        "~/.agents/skills"
+      ],
       "rules_path": "~/.deepagents/AGENTS.md",
       "skills_dir": "~/.deepagents/skills",
       "agents_dir": null,
@@ -1854,7 +2358,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -1868,6 +2372,12 @@
         "mcp": true,
         "custom_agents": true,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "LangChain, Inc.",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/langchain-ai/deepagents"
       }
     },
     {
@@ -1879,9 +2389,16 @@
       "legacy": false,
       "footprint": "Pure Rust terminal coding agent built via cargo",
       "fit": "Tree-sitter code navigation and low-memory Rust execution",
-      "binaries": ["vtcode"],
-      "extra_dirs": ["~/.cargo/bin", "~/.local/bin"],
-      "prereqs": ["cargo"],
+      "binaries": [
+        "vtcode"
+      ],
+      "extra_dirs": [
+        "~/.cargo/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "cargo"
+      ],
       "config_path": "~/.config/locaility/harnesses/vtcode.env",
       "install_cmd": "cargo install vtcode --locked",
       "install_cmd_windows": "cargo install vtcode --locked",
@@ -1902,7 +2419,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -1916,6 +2433,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Vinh Nguyen (vinhnx)",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/vinhnx/vtcode"
       }
     },
     {
@@ -1927,9 +2450,15 @@
       "legacy": false,
       "footprint": "Node terminal coding agent",
       "fit": "Clean headless `-p` mode with OpenAI-compatible local base URLs",
-      "binaries": ["neovate"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["npm"],
+      "binaries": [
+        "neovate"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "npm"
+      ],
       "config_path": "~/.config/locaility/harnesses/neovate-code.env",
       "install_cmd": "npm install -g @neovate/code",
       "install_cmd_windows": "npm install -g @neovate/code",
@@ -1938,7 +2467,9 @@
       "wire_strategy": "env_profile",
       "mcp_format": null,
       "source_repo": "neovateai/neovate-code",
-      "native_skill_dirs": ["~/.agents/skills"],
+      "native_skill_dirs": [
+        "~/.agents/skills"
+      ],
       "rubric": {
         "complexity": "mostly_simple",
         "autonomy": "bounded",
@@ -1950,7 +2481,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "tool_call",
         "min_context_tokens": 32768,
         "low_ram_friendly": false
@@ -1964,6 +2495,12 @@
         "mcp": true,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Neovate AI",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/neovateai/neovate-code"
       }
     },
     {
@@ -1975,9 +2512,17 @@
       "legacy": false,
       "footprint": "Pure Rust port of the minimalist Pi 4-tool agent",
       "fit": "Tiny binary and minimal prompt overhead for resource-constrained hosts",
-      "binaries": ["rpi"],
-      "extra_dirs": ["~/.cargo/bin", "~/.local/bin"],
-      "prereqs": ["cargo", "git"],
+      "binaries": [
+        "rpi"
+      ],
+      "extra_dirs": [
+        "~/.cargo/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "cargo",
+        "git"
+      ],
       "config_path": "~/.config/locaility/harnesses/rpi.env",
       "install_cmd": "cargo install --git https://github.com/bigfish1913/pi-rust rpi-cli --locked",
       "install_cmd_windows": "cargo install --git https://github.com/bigfish1913/pi-rust rpi-cli --locked",
@@ -1998,7 +2543,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 7.0,
+        "min_params_b": 7,
         "edit_format": "tool_call",
         "min_context_tokens": 16384,
         "low_ram_friendly": true
@@ -2012,6 +2557,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "bigfish1913",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/bigfish1913/pi-rust"
       }
     },
     {
@@ -2023,9 +2574,16 @@
       "legacy": false,
       "footprint": "All-in-one Rust LLM CLI with shell assistant, RAG, and function calling",
       "fit": "Fast single-turn triage, shell generation, and pipe workflows on 0.6B-32B models",
-      "binaries": ["aichat"],
-      "extra_dirs": ["~/.cargo/bin", "~/.local/bin"],
-      "prereqs": ["cargo"],
+      "binaries": [
+        "aichat"
+      ],
+      "extra_dirs": [
+        "~/.cargo/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "cargo"
+      ],
       "config_path": "~/.config/aichat/config.yaml",
       "install_cmd": "cargo install aichat --locked",
       "install_cmd_windows": "cargo install aichat --locked",
@@ -2060,6 +2618,12 @@
         "mcp": false,
         "custom_agents": true,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT OR Apache-2.0",
+        "copyright_owner": "sigoden",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/sigoden/aichat"
       }
     },
     {
@@ -2071,9 +2635,15 @@
       "legacy": false,
       "footprint": "Simon Willison's extensible Python LLM CLI",
       "fit": "Unix pipes, structured extraction, logs, and triage on small local models",
-      "binaries": ["llm"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv"],
+      "binaries": [
+        "llm"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv"
+      ],
       "config_path": "~/.config/io.datasette.llm/extra-openai-models.yaml",
       "install_cmd": "uv tool install --force llm",
       "install_cmd_windows": "uv tool install --force llm",
@@ -2108,6 +2678,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "Apache-2.0",
+        "copyright_owner": "Simon Willison",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/simonw/llm"
       }
     },
     {
@@ -2119,9 +2695,16 @@
       "legacy": false,
       "footprint": "Static Go binary for pipeline markdown/LLM workflows",
       "fit": "Zero-daemon shell pipelines, log summarization, and diff triage",
-      "binaries": ["mods"],
-      "extra_dirs": ["~/go/bin", "~/.local/bin"],
-      "prereqs": ["go"],
+      "binaries": [
+        "mods"
+      ],
+      "extra_dirs": [
+        "~/go/bin",
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "go"
+      ],
       "config_path": "~/.config/locaility/harnesses/mods.env",
       "install_cmd": "go install github.com/charmbracelet/mods@latest",
       "install_cmd_windows": "winget install --id charmbracelet.mods -e --accept-source-agreements --accept-package-agreements",
@@ -2156,6 +2739,12 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": true
+      },
+      "licensing": {
+        "spdx_id": "MIT",
+        "copyright_owner": "Charmbracelet, Inc.",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/charmbracelet/mods"
       }
     },
     {
@@ -2167,9 +2756,16 @@
       "legacy": false,
       "footprint": "Dedicated pull-request review and diff audit CLI",
       "fit": "Read-only automated pull-request review routed to local reasoning/coding models",
-      "binaries": ["pr-agent"],
-      "extra_dirs": ["~/.local/bin"],
-      "prereqs": ["uv", "git"],
+      "binaries": [
+        "pr-agent"
+      ],
+      "extra_dirs": [
+        "~/.local/bin"
+      ],
+      "prereqs": [
+        "uv",
+        "git"
+      ],
       "config_path": "~/.config/locaility/harnesses/pr-agent.env",
       "install_cmd": "uv tool install --force pr-agent",
       "install_cmd_windows": "uv tool install --force pr-agent",
@@ -2190,7 +2786,7 @@
         "license_class": "open_source"
       },
       "pairing_hints": {
-        "min_params_b": 14.0,
+        "min_params_b": 14,
         "edit_format": "pr_review",
         "min_context_tokens": 32768,
         "low_ram_friendly": true
@@ -2204,13 +2800,24 @@
         "mcp": false,
         "custom_agents": false,
         "weak_tool_call_fallback": false
+      },
+      "licensing": {
+        "spdx_id": "AGPL-3.0-only",
+        "copyright_owner": "Qodo AI (CodiumAI)",
+        "redistribution_policy": "user_fetched_only",
+        "license_url": "https://github.com/qodo-ai/pr-agent",
+        "tos_notice": "Copyleft AGPL-3.0-only CLI executed strictly as a separate user-installed subprocess; never linked or bundled with LocAIlity."
       }
     }
   ],
   "graveyard": [
     {
       "id": "everything-claude-code",
-      "aliases": ["ecc", "affaan-m/ecc", "affaan-m/ECC"],
+      "aliases": [
+        "ecc",
+        "affaan-m/ecc",
+        "affaan-m/ECC"
+      ],
       "github_id": "affaan-m/ECC",
       "status": "integrity_flagged",
       "reason": "Flagged in ecosystem integrity audits for suspected GitHub star manipulation and unverified capability claims.",
@@ -2218,7 +2825,11 @@
     },
     {
       "id": "roo-code",
-      "aliases": ["roo", "roocode", "RooCodeInc/Roo-Code"],
+      "aliases": [
+        "roo",
+        "roocode",
+        "RooCodeInc/Roo-Code"
+      ],
       "github_id": "RooCodeInc/Roo-Code",
       "status": "archived_upstream",
       "reason": "Upstream RooCodeInc/Roo-Code repository is archived; use Kilo Code CLI for an actively maintained compatible fork.",
@@ -2226,7 +2837,9 @@
     },
     {
       "id": "kimi-cli",
-      "aliases": ["MoonshotAI/kimi-cli"],
+      "aliases": [
+        "MoonshotAI/kimi-cli"
+      ],
       "github_id": "MoonshotAI/kimi-cli",
       "status": "archived_upstream",
       "reason": "Legacy kimi-cli repository is archived; Moonshot's active agent CLI is kimi-code.",
@@ -2234,7 +2847,9 @@
     },
     {
       "id": "flowise",
-      "aliases": ["FlowiseAI/Flowise"],
+      "aliases": [
+        "FlowiseAI/Flowise"
+      ],
       "github_id": "FlowiseAI/Flowise",
       "status": "archived_upstream",
       "reason": "Visual web flow builder rather than a terminal coding CLI harness.",
@@ -2242,7 +2857,11 @@
     },
     {
       "id": "coderclaw",
-      "aliases": ["coderClaw", "BuilderForceAgents", "SeanHogg/BuilderForceAgents"],
+      "aliases": [
+        "coderClaw",
+        "BuilderForceAgents",
+        "SeanHogg/BuilderForceAgents"
+      ],
       "github_id": "SeanHogg/BuilderForceAgents",
       "status": "archived_upstream",
       "reason": "Upstream repository is archived without active maintenance.",
@@ -2250,7 +2869,9 @@
     },
     {
       "id": "deepseek-reasonix",
-      "aliases": ["esengine/DeepSeek-Reasonix"],
+      "aliases": [
+        "esengine/DeepSeek-Reasonix"
+      ],
       "github_id": "esengine/DeepSeek-Reasonix",
       "status": "archived_upstream",
       "reason": "Archived upstream experiment; prefer deepseek-harness or opencode paired with local DeepSeek/Qwen models.",
@@ -2258,7 +2879,9 @@
     },
     {
       "id": "cursor-cli",
-      "aliases": ["cursor-agent"],
+      "aliases": [
+        "cursor-agent"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Requires proprietary Cursor cloud servers and cannot route directly to a local OpenAI or Anthropic endpoint.",
@@ -2266,7 +2889,11 @@
     },
     {
       "id": "copilot-cli",
-      "aliases": ["github-copilot-cli", "gh-copilot", "gh-agent-task"],
+      "aliases": [
+        "github-copilot-cli",
+        "gh-copilot",
+        "gh-agent-task"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Locked to GitHub Copilot cloud endpoints without custom local base URL support.",
@@ -2274,7 +2901,10 @@
     },
     {
       "id": "amp",
-      "aliases": ["amp-cli", "sourcegraph-amp"],
+      "aliases": [
+        "amp-cli",
+        "sourcegraph-amp"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Cloud-locked proprietary service without local model base URL routing.",
@@ -2282,7 +2912,9 @@
     },
     {
       "id": "auggie",
-      "aliases": ["augment-cli"],
+      "aliases": [
+        "augment-cli"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Cloud-locked to Augment servers without local model execution.",
@@ -2290,7 +2922,10 @@
     },
     {
       "id": "jules",
-      "aliases": ["jules-cli", "@google/jules"],
+      "aliases": [
+        "jules-cli",
+        "@google/jules"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Dispatches tasks to remote Google cloud VMs rather than local models.",
@@ -2298,7 +2933,9 @@
     },
     {
       "id": "devin-cli",
-      "aliases": ["devin"],
+      "aliases": [
+        "devin"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Proprietary cloud VM service without local model execution.",
@@ -2306,7 +2943,9 @@
     },
     {
       "id": "kiro-cli",
-      "aliases": ["kiro"],
+      "aliases": [
+        "kiro"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Locked to managed cloud endpoints without local gateway routing.",
@@ -2314,7 +2953,9 @@
     },
     {
       "id": "warp",
-      "aliases": ["warp-ai"],
+      "aliases": [
+        "warp-ai"
+      ],
       "github_id": null,
       "status": "cloud_locked",
       "reason": "Terminal emulator with cloud-hosted agent backend rather than a standalone local-model CLI harness.",
@@ -2322,7 +2963,14 @@
     },
     {
       "id": "ralph-tui",
-      "aliases": ["toad", "amux", "abtop", "vibe-kanban", "agentbox", "yylo"],
+      "aliases": [
+        "toad",
+        "amux",
+        "abtop",
+        "vibe-kanban",
+        "agentbox",
+        "yylo"
+      ],
       "github_id": null,
       "status": "meta_wrapper",
       "reason": "Meta-orchestrator or multiplexer wrapping other coding CLIs rather than connecting directly to a local model endpoint.",

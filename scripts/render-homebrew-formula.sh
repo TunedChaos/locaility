@@ -103,6 +103,9 @@ class Locaility < Formula
 
   def install
     bin.install "locaility-gateway"
+    %w[LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md].each do |doc|
+      prefix.install doc if File.exist?(doc)
+    end
     %w[
       locaility
       locaility-node
