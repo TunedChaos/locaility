@@ -481,3 +481,68 @@ fn claim_idle_slots_holds_local_only_and_rejects_busy_or_other_task() {
     let claimed2 = sched.claim_idle_slots("other", None, true).unwrap();
     assert_eq!(claimed2[0].0, "slot1");
 }
+
+#[test]
+fn snapshot_slots_queue_and_holds_expose_execution_modes_runtime_and_urgency() {
+    let mut cpu = slot_cfg("cpu0", Some("worker-a"), 32.0, 1);
+    cpu.device = Some("cpu".to_string());
+
+    let mut moe = model_spec(16.0, None, 2);
+    moe.execution_mode = crate::config::ExecutionMode::Hybrid;
+    moe.runtime = Some("ktransformers".to_string());
+
+    let mut models = BTreeMap::new();
+    models.insert("moe".to_string(), moe);
+
+    let mut pools = BTreeMap::new();
+    pools.insert(
+        "pool:fast".to_string(),
+        crate::pools::PoolConfig {
+            models: vec!["moe".to_string()],
+            ..Default::default()
+        },
+    );
+
+    let mut cfg = Config {
+        runtime: "llamacpp".to_string(),
+        slots: vec![slot_cfg("gpu0", Some("local"), 24.0, 1), cpu],
+        models,
+        pools,
+        ..Default::default()
+    };
+    cfg.router.default_urgency = crate::config::RequestUrgency::Background;
+
+    let sched = Scheduler::new(Arc::new(RwLock::new(cfg)), Controller::Static);
+    {
+        let mut st = sched.inner.state.lock().unwrap();
+        st.slots[0].state = SlotState::Ready;
+        st.slots[0].model = Some("moe".to_string());
+    }
+
+    let slots = sched.snapshot_slots();
+    assert_eq!(slots[0]["execution_mode"], json!("hybrid"));
+    assert_eq!(slots[0]["runtime"], json!("ktransformers"));
+    assert_eq!(slots[1]["execution_mode"], json!("cpu"));
+
+    let q = sched.snapshot_queue();
+    assert_eq!(q["models"]["moe"]["execution_modes"], json!(["hybrid"]));
+    assert_eq!(q["models"]["moe"]["eligible_modes"], json!(["hybrid"]));
+    assert_eq!(q["models"]["moe"]["runtime"], json!("ktransformers"));
+    assert_eq!(
+        q["pools"]["pool:fast"]["members"][0]["execution_mode"],
+        json!("hybrid")
+    );
+    assert_eq!(
+        q["pools"]["pool:fast"]["members"][0]["runtime"],
+        json!("ktransformers")
+    );
+    assert_eq!(q["load_balancing"]["default_urgency"], json!("background"));
+    assert_eq!(q["load_balancing"]["cost_profile"], json!("balanced"));
+
+    let holds = attribute_holds_to_nodes(
+        &sched,
+        vec![json!({"task": "t1", "slot": "gpu0", "model": "moe"})],
+    );
+    assert_eq!(holds[0]["execution_mode"], json!("hybrid"));
+    assert_eq!(holds[0]["runtime"], json!("ktransformers"));
+}

@@ -66,7 +66,11 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         &state.scheduler,
         state.task_holds.list_holds().await.unwrap_or_default(),
     );
-    let task_queue = state.task_holds.list_queue().await.unwrap_or_default();
+    let mut task_queue = state.task_holds.list_queue().await.unwrap_or_default();
+    {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        crate::mode_display::enrich_task_queue_entries(&cfg, &mut task_queue);
+    }
     let (queued, running) = state.scheduler.queued_and_running();
     // Node topology (issue #33): the local host summary plus enriched worker
     // entries, in the same shape as GET /admin/nodes.
@@ -118,10 +122,13 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
 /// fixed disabled shape that leaks nothing.
 pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
     if allowed {
-        let (upcoming, interrupted) = state.queue_store.snapshot_json();
+        let (mut upcoming, mut interrupted) = state.queue_store.snapshot_json();
         let details = {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-            crate::model_display::model_display_map(&cfg)
+            let d = crate::model_display::model_display_map(&cfg);
+            crate::mode_display::enrich_queued_prompt_entries(&cfg, &mut upcoming, &d);
+            crate::mode_display::enrich_queued_prompt_entries(&cfg, &mut interrupted, &d);
+            d
         };
         let mut live_slots = state.live.snapshot();
         crate::model_display::attach_model_details(&mut live_slots, &details);

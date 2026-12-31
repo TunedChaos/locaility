@@ -82,6 +82,7 @@ mod kit;
 mod lb;
 mod live;
 mod mcp;
+mod mode_display;
 mod model_display;
 mod monitor;
 mod node;

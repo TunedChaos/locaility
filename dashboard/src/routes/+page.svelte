@@ -4,6 +4,7 @@
 	import HistorySection from '$lib/components/overview/HistorySection.svelte';
 	import MonitorForensicsCard from '$lib/components/overview/MonitorForensicsCard.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import PageSectionsBar from '$lib/components/shell/PageSectionsBar.svelte';
@@ -269,9 +270,14 @@
 						<div
 							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base-300/80 bg-base-100/75 px-3 py-2"
 						>
-							<div class="flex min-w-0 items-center gap-2">
+							<div class="flex min-w-0 flex-wrap items-center gap-2">
 								<NodeBadge node={s.node || 'local'} />
 								<span class="badge badge-ghost badge-xs font-mono">{s.slot}</span>
+								<ModeBadges
+									mode={s.execution_mode || s.device}
+									runtime={s.runtime}
+									urgency={s.urgency}
+								/>
 								<ModelCell alias={s.model} detail={s.model_detail} />
 							</div>
 							<div class="flex items-center gap-2 font-mono text-xs tabular-nums">

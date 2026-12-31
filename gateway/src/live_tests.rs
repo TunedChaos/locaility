@@ -97,6 +97,9 @@ fn slot_lifecycle_start_stream_finish_remove() {
             round: 1,
             node: "local",
             device: "gpu",
+            execution_mode: "hybrid",
+            runtime: "ktransformers",
+            urgency: "interactive",
             prompt: "the prompt",
         },
     );
@@ -109,6 +112,9 @@ fn slot_lifecycle_start_stream_finish_remove() {
     assert_eq!(snap[0]["round"], 1);
     assert_eq!(snap[0]["node"], "local");
     assert_eq!(snap[0]["device"], "gpu");
+    assert_eq!(snap[0]["execution_mode"], "hybrid");
+    assert_eq!(snap[0]["runtime"], "ktransformers");
+    assert_eq!(snap[0]["urgency"], "interactive");
     assert_eq!(snap[0]["prompt_preview"], "the prompt");
     assert_eq!(snap[0]["prompt"], "the prompt");
     assert_eq!(snap[0]["active"], true);
@@ -138,13 +144,7 @@ fn slot_lifecycle_start_stream_finish_remove() {
         "qwen4",
         StartMeta {
             model: "qwen4-35b",
-            task: None,
-            step: None,
-            steps_declared: None,
-            round: 0,
-            node: "local",
-            device: "gpu",
-            prompt: "again",
+            ..meta("again")
         },
     );
     tracker.append_output("qwen4", "partial", 2);
@@ -217,19 +217,7 @@ fn node_field_reports_owner_and_defaults_to_local() {
 #[test]
 fn output_buffer_stays_bounded() {
     let tracker = LiveTracker::new();
-    tracker.start_request(
-        "s",
-        StartMeta {
-            model: "m",
-            task: None,
-            step: None,
-            steps_declared: None,
-            round: 0,
-            node: "local",
-            device: "gpu",
-            prompt: "p",
-        },
-    );
+    tracker.start_request("s", meta("p"));
     let chunk = "y".repeat(4096);
     for _ in 0..8 {
         tracker.append_output("s", &chunk, 1000);
@@ -285,6 +273,9 @@ fn meta(prompt: &'static str) -> StartMeta<'static> {
         round: 0,
         node: "local",
         device: "gpu",
+        execution_mode: "",
+        runtime: "",
+        urgency: "",
         prompt,
     }
 }

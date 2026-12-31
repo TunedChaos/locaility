@@ -132,6 +132,15 @@ fn render_slots(out: &mut String, slots: Option<&Value>) {
         let in_flight = s.get("in_flight").and_then(Value::as_i64).unwrap_or(0);
         let idle = s.get("idle_for_s").and_then(Value::as_i64).unwrap_or(0);
         let mut extra = String::new();
+        let mode_tag = crate::mode_display::format_cli_mode_tag(
+            s.get("execution_mode")
+                .and_then(Value::as_str)
+                .or_else(|| s.get("device").and_then(Value::as_str)),
+            s.get("runtime").and_then(Value::as_str),
+        );
+        if !mode_tag.is_empty() {
+            extra.push_str(&format!("  {mode_tag}"));
+        }
         if let Some(tps) = s.get("ewma_tok_s").and_then(Value::as_f64) {
             extra.push_str(&format!("  {tps:.1} tok/s"));
         }
@@ -163,8 +172,28 @@ fn render_queue(out: &mut String, queue: Option<&Value>) {
         let oldest = m.get("oldest_wait_ms").and_then(Value::as_i64).unwrap_or(0);
         if waiting > 0 || in_flight > 0 {
             busy += 1;
+            let first_mode = m
+                .get("execution_modes")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    m.get("eligible_modes")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                });
+            let mtag = crate::mode_display::format_cli_mode_tag(
+                first_mode,
+                m.get("runtime").and_then(Value::as_str),
+            );
+            let suffix = if mtag.is_empty() {
+                String::new()
+            } else {
+                format!(" {mtag}")
+            };
             out.push_str(&format!(
-                "  {model:<28} waiting {waiting:<5} in-flight {in_flight:<5} oldest {oldest}ms\n"
+                "  {model:<28} waiting {waiting:<5} in-flight {in_flight:<5} oldest {oldest}ms{suffix}\n"
             ));
         }
     }
@@ -193,8 +222,15 @@ fn render_queue(out: &mut String, queue: Option<&Value>) {
             .get("scale_out_skips")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        let mut lb_extra = String::new();
+        if let Some(urg) = lb.get("default_urgency").and_then(Value::as_str) {
+            lb_extra.push_str(&format!(", urgency={urg}"));
+        }
+        if let Some(prof) = lb.get("cost_profile").and_then(Value::as_str) {
+            lb_extra.push_str(&format!(", profile={prof}"));
+        }
         out.push_str(&format!(
-            "  lb: mode={mode}, affinity={hits}/{}, spills={spills}, overflows={overflows}, scale_out_skips={skips}\n",
+            "  lb: mode={mode}, affinity={hits}/{}, spills={spills}, overflows={overflows}, scale_out_skips={skips}{lb_extra}\n",
             hits + misses + spills
         ));
     }
@@ -214,13 +250,22 @@ fn render_queue(out: &mut String, queue: Option<&Value>) {
                     arr.iter()
                         .filter_map(|m| {
                             let mn = m.get("model")?.as_str()?;
+                            let mtag = crate::mode_display::format_cli_mode_tag(
+                                m.get("execution_mode").and_then(Value::as_str),
+                                m.get("runtime").and_then(Value::as_str),
+                            );
+                            let tag_part = if mtag.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" {mtag}")
+                            };
                             let w = m
                                 .get("est_wait_ms")
                                 .and_then(Value::as_u64)
                                 .filter(|&v| v > 0)
                                 .map(|v| format!(" {v}ms"))
                                 .unwrap_or_default();
-                            Some(format!("{mn}{w}"))
+                            Some(format!("{mn}{tag_part}{w}"))
                         })
                         .collect()
                 })
@@ -228,6 +273,28 @@ fn render_queue(out: &mut String, queue: Option<&Value>) {
             out.push_str(&format!(
                 "  pool {pname} ({strat}): {}\n",
                 members.join(", ")
+            ));
+        }
+    }
+    if let Some(holds) = queue.and_then(|v| v.get("holds")).and_then(Value::as_array) {
+        for h in holds {
+            let task = h.get("task").and_then(Value::as_str).unwrap_or("?");
+            let slot = h.get("slot").and_then(Value::as_str).unwrap_or("-");
+            let node = h.get("node").and_then(Value::as_str).unwrap_or("local");
+            let model = h.get("model").and_then(Value::as_str).unwrap_or("-");
+            let rounds = h.get("rounds").and_then(Value::as_u64).unwrap_or(0);
+            let age = h.get("age_s").and_then(Value::as_u64).unwrap_or(0);
+            let mtag = crate::mode_display::format_cli_mode_tag(
+                h.get("execution_mode").and_then(Value::as_str),
+                h.get("runtime").and_then(Value::as_str),
+            );
+            let tag_part = if mtag.is_empty() {
+                String::new()
+            } else {
+                format!(" {mtag}")
+            };
+            out.push_str(&format!(
+                "  hold {task} on {slot}@{node} model={model}{tag_part} rounds={rounds} age={age}s\n"
             ));
         }
     }
@@ -352,5 +419,89 @@ mod tests {
             "lb: mode=adaptive, affinity=7/10, spills=1, overflows=2, scale_out_skips=3"
         ));
         assert!(text.contains("pool pool:code (quality_first): qwen4 240ms, qwen-small 40ms"));
+    }
+
+    #[test]
+    fn renders_mode_engine_urgency_and_holds() {
+        let snap = Snapshot {
+            health: Some(json!({"status": "ok", "version": "0.17.1", "queued": 1})),
+            slots: Some(json!({"slots": [
+                {
+                    "name": "gpu0",
+                    "model": "qwen-moe",
+                    "state": "ready",
+                    "execution_mode": "hybrid",
+                    "runtime": "ktransformers",
+                    "in_flight": 1,
+                    "idle_for_s": 0
+                }
+            ]})),
+            queue: Some(json!({
+                "models": {
+                    "qwen-moe": {
+                        "waiting": 1,
+                        "in_flight": 1,
+                        "oldest_wait_ms": 180,
+                        "execution_modes": ["hybrid"],
+                        "runtime": "ktransformers"
+                    }
+                },
+                "holds": [
+                    {
+                        "task": "task-42",
+                        "slot": "gpu0",
+                        "node": "local",
+                        "model": "qwen-moe",
+                        "execution_mode": "hybrid",
+                        "runtime": "ktransformers",
+                        "rounds": 2,
+                        "age_s": 14
+                    }
+                ],
+                "load_balancing": {
+                    "mode": "adaptive",
+                    "default_urgency": "background",
+                    "cost_profile": "fastest",
+                    "affinity_hits": 1,
+                    "affinity_misses": 0,
+                    "affinity_spills": 0,
+                    "pool_overflows": 0,
+                    "scale_out_skips": 0
+                },
+                "pools": {
+                    "pool:code": {
+                        "strategy": "quality_first",
+                        "members": [
+                            {
+                                "model": "qwen-moe",
+                                "ready": true,
+                                "healthy": true,
+                                "execution_mode": "hybrid",
+                                "runtime": "ktransformers",
+                                "est_wait_ms": 120
+                            }
+                        ]
+                    }
+                }
+            })),
+            usage: None,
+        };
+        let text = render_top(&snap);
+        assert!(
+            text.contains("[hybrid/ktransformers]"),
+            "missing slot/queue mode tag: {text}"
+        );
+        assert!(
+            text.contains("urgency=background"),
+            "missing lb urgency: {text}"
+        );
+        assert!(
+            text.contains("profile=fastest"),
+            "missing lb cost_profile: {text}"
+        );
+        assert!(
+            text.contains("hold task-42"),
+            "missing task hold line: {text}"
+        );
     }
 }

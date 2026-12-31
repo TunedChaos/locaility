@@ -241,40 +241,7 @@ pub(crate) fn emit_task_cancelled(
     }
 }
 
-/// Record a sanitized, model-resolved prompt into `QueueStore` before
-/// acquiring a scheduler slot (issue #45).
-pub(crate) fn enqueue_queued_prompt(
-    state: &AppState,
-    request_id: &str,
-    model: &str,
-    endpoint: &str,
-    record: &UsageRecord,
-    task_req: Option<&crate::task_holds::TaskRequest>,
-    body_json: &Value,
-) -> crate::queue_store::QueueGuard {
-    let serialized = serde_json::to_string(body_json).unwrap_or_default();
-    let (latest, full) = crate::live::prompt_parts(&serialized);
-    let preview = latest.trim().to_string();
-    let (step, steps_declared) = match task_req {
-        Some(t) => (t.step, t.steps_declared),
-        None => (None, None),
-    };
-    let rec = crate::queue_store::QueuedPromptRecord::new(
-        request_id.to_string(),
-        model.to_string(),
-        endpoint.to_string(),
-        record
-            .agent
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string()),
-        record.task_id.clone(),
-        step,
-        steps_declared,
-        preview,
-        full,
-    );
-    state.queue_store.enqueue_guarded(rec)
-}
+pub(crate) use crate::mode_display::{enqueue_queued_prompt, start_live_tracking};
 
 /// JSON truthiness, matching Python's `bool(body.get("stream"))`.
 pub(crate) fn json_truthy(value: Option<&Value>) -> bool {
@@ -681,41 +648,6 @@ pub(crate) fn live_enabled(state: &AppState) -> bool {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .dashboard_live_content_enabled()
-}
-
-/// Start live-view tracking for a request the backend just accepted (issue
-/// #17). `prompt_text` was captured before the body was forwarded; the task
-/// fields and fix-round count come from the task headers and the task hold.
-pub(crate) fn start_live_tracking(
-    state: &AppState,
-    dispatch: &crate::scheduler::Dispatch,
-    model: &str,
-    task_req: &Option<crate::task_holds::TaskRequest>,
-    prompt_text: &str,
-) -> u64 {
-    let (task, step, steps_declared) = match task_req.as_ref() {
-        Some(t) => (Some(t.id.clone()), t.step, t.steps_declared),
-        None => (None, None, None),
-    };
-    let round = task_req
-        .as_ref()
-        .and_then(|t| state.task_holds.rounds_for(&t.id, &dispatch.slot_name))
-        .unwrap_or(0);
-    let node = state.scheduler.slot_node(&dispatch.slot_name);
-    let device = state.scheduler.slot_device(&dispatch.slot_name);
-    state.live.start_request(
-        &dispatch.slot_name,
-        crate::live::StartMeta {
-            model,
-            task,
-            step,
-            steps_declared,
-            round,
-            node: &node,
-            device: &device,
-            prompt: prompt_text,
-        },
-    )
 }
 
 /// Finalize the live view for a non-streamed reply (issue #17): record its

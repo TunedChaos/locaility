@@ -50,6 +50,9 @@ export interface QueueModelEntry {
 	oldest_wait_ms: number;
 	nodes?: string[];
 	eligible_nodes?: string[];
+	execution_modes?: string[];
+	eligible_modes?: string[];
+	runtime?: string | null;
 }
 
 export interface PoolMember {
@@ -57,6 +60,8 @@ export interface PoolMember {
 	healthy: boolean;
 	ready: boolean;
 	est_wait_ms?: number | null;
+	execution_mode?: string | null;
+	runtime?: string | null;
 }
 
 export interface PoolEntry {
@@ -68,6 +73,10 @@ export interface PoolEntry {
 
 export interface LoadBalancingStats {
 	mode: string;
+	default_urgency?: string | null;
+	cost_profile?: string | null;
+	router_enabled?: boolean;
+	interactive_max_latency_s?: number | null;
 	affinity_hits: number;
 	affinity_misses: number;
 	affinity_spills: number;
@@ -80,6 +89,8 @@ export interface TaskHoldEntry {
 	slot: string;
 	node?: string;
 	model: string;
+	execution_mode?: string | null;
+	runtime?: string | null;
 	rounds: number;
 	steps_done: number;
 	steps_declared?: number | null;
@@ -89,11 +100,16 @@ export interface TaskHoldEntry {
 export interface TaskQueueEntry {
 	task: string;
 	model: string;
+	execution_mode?: string | null;
+	runtime?: string | null;
 	wait_s: number;
 }
 
 export interface ReserveWaitEntry {
 	model: string;
+	device?: string | null;
+	execution_mode?: string | null;
+	runtime?: string | null;
 	waited_s: number;
 	reason?: string | null;
 }
@@ -265,6 +281,9 @@ export interface LiveSlotEntry {
 	model_detail?: string | null;
 	node?: string;
 	device?: string;
+	execution_mode?: string | null;
+	runtime?: string | null;
+	urgency?: string | null;
 	task?: string | null;
 	step?: number | null;
 	steps_declared?: number | null;
@@ -283,6 +302,11 @@ export interface UpcomingEntry {
 	position?: number;
 	model: string;
 	model_detail?: string | null;
+	slot?: string | null;
+	node?: string | null;
+	execution_mode?: string | null;
+	runtime?: string | null;
+	urgency?: string | null;
 	wait_ms: number;
 	agent?: string | null;
 	task?: string | null;
@@ -295,6 +319,12 @@ export interface UpcomingEntry {
 export interface InterruptedEntry {
 	request_id: string;
 	model: string;
+	model_detail?: string | null;
+	slot?: string | null;
+	node?: string | null;
+	execution_mode?: string | null;
+	runtime?: string | null;
+	urgency?: string | null;
 	agent?: string | null;
 	task?: string | null;
 	prompt_preview?: string;

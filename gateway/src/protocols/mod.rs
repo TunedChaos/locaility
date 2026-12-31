@@ -171,6 +171,7 @@ pub(crate) async fn run_translated_chat(
         &record,
         task_req.as_ref(),
         &chat_body,
+        headers,
     );
 
     let (mut dispatch, _guard, inference_started) = match proxy::acquire_dispatch_for_request(
@@ -254,7 +255,7 @@ pub(crate) async fn run_translated_chat(
             }
         };
     let live_req_id = live_prompt.map(|prompt_text| {
-        proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text)
+        proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text, headers)
     });
     in_flight.set_live_req_id(live_req_id);
     let status = resp.status();

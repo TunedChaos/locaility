@@ -40,11 +40,29 @@ pub(crate) fn node_label(slot: &Slot) -> String {
 /// dashboard snapshot so both report the same shape. A hold whose slot is
 /// unknown to the scheduler is attributed to "local".
 pub(crate) fn attribute_holds_to_nodes(sched: &Scheduler, holds: Vec<Value>) -> Vec<Value> {
+    let cfg = sched.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
     holds
         .into_iter()
         .map(|mut hold| {
-            let slot = hold.get("slot").and_then(Value::as_str).unwrap_or_default();
-            hold["node"] = json!(sched.slot_node(slot));
+            let slot = hold
+                .get("slot")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let model = hold
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let slot_dev = sched.slot_device(&slot);
+            let (exec_mode, runtime) = crate::mode_display::slot_mode_and_runtime(
+                &cfg,
+                &slot,
+                &slot_dev,
+                model.as_deref(),
+            );
+            hold["node"] = json!(sched.slot_node(&slot));
+            hold["execution_mode"] = json!(exec_mode);
+            hold["runtime"] = json!(runtime);
             hold
         })
         .collect()

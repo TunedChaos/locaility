@@ -206,22 +206,26 @@ impl ReserveGate {
         }
     }
 
-    /// Loads currently waiting for the resource reserve, merged across both
+    /// Loads currently waiting for the resource reserve, merged across all
     /// device lanes and ordered by arrival time (issue #27).
     pub fn waiting(&self) -> Vec<Value> {
-        let mut entries: Vec<(Instant, String, Option<String>)> = Vec::new();
-        for q in &self.queues {
+        const LANE_NAMES: [&str; 3] = ["gpu", "cpu", "nvme"];
+        let mut entries: Vec<(Instant, String, Option<String>, &'static str)> = Vec::new();
+        for (idx, q) in self.queues.iter().enumerate() {
+            let lane = LANE_NAMES.get(idx).copied().unwrap_or("gpu");
             let q = q.lock().unwrap_or_else(|e| e.into_inner());
             for e in q.iter() {
-                entries.push((e.since, e.model.clone(), e.reason.clone()));
+                entries.push((e.since, e.model.clone(), e.reason.clone(), lane));
             }
         }
-        entries.sort_by_key(|(since, _, _)| *since);
+        entries.sort_by_key(|(since, _, _, _)| *since);
         entries
             .iter()
-            .map(|(since, model, reason)| {
+            .map(|(since, model, reason, lane)| {
                 json!({
                     "model": model,
+                    "device": lane,
+                    "execution_mode": lane,
                     "waited_s": (since.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                     "reason": reason,
                 })

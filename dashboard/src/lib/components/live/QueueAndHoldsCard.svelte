@@ -2,9 +2,11 @@
 <script lang="ts">
 	import { apiPost } from '$lib/api/client';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import { resolveQueueModelModes } from '$lib/utils/mode_helpers';
 	import { batchHoldCounts, parseBatchTaskId } from '$lib/utils/view_helpers';
 
 	let releasingTask = $state<string | null>(null);
@@ -20,20 +22,33 @@
 	const lb = $derived(queue?.load_balancing ?? null);
 	const pools = $derived(queue?.pools ?? {});
 	const poolEntries = $derived(Object.entries(pools));
+	const slotByName = $derived.by(() => {
+		const map: Record<string, { execution_mode?: string | null; device?: string; runtime?: string | null }> = {};
+		for (const s of gatewayStore.slots?.slots ?? []) {
+			if (s?.name) map[s.name] = s;
+		}
+		return map;
+	});
 	const modelEntries = $derived(
 		Object.entries(queue?.models ?? {}).map(([modelName, entry]) => ({
 			modelName,
 			entry,
-			placement: gatewayStore.modelPlacement(modelName)
+			placement: gatewayStore.modelPlacement(modelName),
+			modesInfo: resolveQueueModelModes(entry)
 		}))
 	);
 	const holdBatchMap = $derived(batchHoldCounts(holds));
 	const holdRows = $derived(
-		holds.map((h) => ({
-			h,
-			holdNode: h.node || gatewayStore.slotNodeMap[h.slot] || 'local',
-			parsedTask: parseBatchTaskId(h.task)
-		}))
+		holds.map((h) => {
+			const slotInfo = slotByName[h.slot];
+			return {
+				h,
+				holdNode: h.node || gatewayStore.slotNodeMap[h.slot] || 'local',
+				holdMode: h.execution_mode || slotInfo?.execution_mode || slotInfo?.device || null,
+				holdRuntime: h.runtime || slotInfo?.runtime || null,
+				parsedTask: parseBatchTaskId(h.task)
+			};
+		})
 	);
 
 	const lbAffinity = $derived.by(() => {
@@ -153,6 +168,14 @@
 					<span class="pill badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">
 						LB: {lb.mode || 'adaptive'}
 					</span>
+					{#if lb.default_urgency}
+						<ModeBadges urgency={lb.default_urgency} showUrgencyPrefix={true} size="sm" />
+					{/if}
+					{#if lb.cost_profile}
+						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px] text-base-content/75">
+							profile: {lb.cost_profile}
+						</span>
+					{/if}
 					{#if lbAffinity && lbAffinity.pct !== null}
 						<span class="pill badge badge-sm border-success/40 bg-success/15 font-mono text-[11px] text-success">
 							affinity {lbAffinity.pct}% ({lbAffinity.hits}/{lbAffinity.total})
@@ -191,15 +214,18 @@
 									</span>
 									{#each pool.members ?? [] as m (m.model)}
 										<span
-											class="pill badge badge-sm font-mono text-[11px] {m.ready
+											class="inline-flex min-w-0 flex-wrap items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px] {m.ready
 												? 'border-success/40 bg-success/15 text-success'
 												: m.healthy
 													? 'border-base-300 bg-base-200 text-base-content/65'
 													: 'border-error/40 bg-error/15 text-error'}"
 										>
-											{m.model}{m.est_wait_ms && m.est_wait_ms > 0
-												? ` ${m.est_wait_ms}ms`
-												: ''}
+											<span>
+												{m.model}{m.est_wait_ms && m.est_wait_ms > 0
+													? ` ${m.est_wait_ms}ms`
+													: ''}
+											</span>
+											<ModeBadges mode={m.execution_mode} runtime={m.runtime} />
 										</span>
 									{/each}
 								</div>
@@ -217,6 +243,7 @@
 							<thead>
 								<tr>
 									<th>model</th>
+									<th>mode</th>
 									<th class="text-right">waited</th>
 									<th>last check</th>
 								</tr>
@@ -225,6 +252,9 @@
 								{#each reserveWaiting as r, idx (`${r.model}-${idx}`)}
 									<tr>
 										<td><ModelCell alias={r.model} /></td>
+										<td>
+											<ModeBadges mode={r.execution_mode || r.device} runtime={r.runtime} />
+										</td>
 										<td class="text-right font-mono tabular-nums">
 											{Math.round(r.waited_s ?? 0)}s
 										</td>
@@ -246,6 +276,7 @@
 								<tr>
 									<th>task</th>
 									<th>slot</th>
+									<th>mode</th>
 									<th>model</th>
 									<th class="text-right">rounds</th>
 									<th class="text-right">steps</th>
@@ -254,7 +285,7 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each holdRows as { h, holdNode, parsedTask } (`${h.task}-${h.slot}`)}
+								{#each holdRows as { h, holdNode, holdMode, holdRuntime, parsedTask } (`${h.task}-${h.slot}`)}
 									<tr>
 										<td class="font-mono text-xs">
 											{#if parsedTask?.batchId}
@@ -275,6 +306,13 @@
 												<span class="font-mono text-xs">{h.slot || '-'}</span>
 												<NodeBadge node={holdNode} />
 											</div>
+										</td>
+										<td>
+											{#if holdMode}
+												<ModeBadges mode={holdMode} runtime={holdRuntime} />
+											{:else}
+												<span class="text-xs text-base-content/45">-</span>
+											{/if}
 										</td>
 										<td><ModelCell alias={h.model} /></td>
 										<td class="text-right font-mono tabular-nums">{h.rounds ?? 0}</td>
@@ -325,6 +363,7 @@
 								<tr>
 									<th>task</th>
 									<th>model</th>
+									<th>mode</th>
 									<th class="text-right">waiting</th>
 								</tr>
 							</thead>
@@ -333,6 +372,13 @@
 									<tr>
 										<td class="font-mono text-xs">{t.task}</td>
 										<td><ModelCell alias={t.model} /></td>
+										<td>
+											{#if t.execution_mode}
+												<ModeBadges mode={t.execution_mode} runtime={t.runtime} />
+											{:else}
+												<span class="text-xs text-base-content/45">-</span>
+											{/if}
+										</td>
 										<td class="text-right font-mono tabular-nums">
 											{Math.round(t.wait_s ?? 0)}s
 										</td>
@@ -351,13 +397,14 @@
 							<tr>
 								<th>model</th>
 								<th>node</th>
+								<th>mode</th>
 								<th class="text-right">waiting</th>
 								<th class="text-right">in-flight</th>
 								<th class="text-right">oldest</th>
 							</tr>
 						</thead>
 						<tbody>
-							{#each modelEntries as { modelName, entry, placement } (modelName)}
+							{#each modelEntries as { modelName, entry, placement, modesInfo } (modelName)}
 								<tr>
 									<td><ModelCell alias={modelName} /></td>
 									<td>
@@ -367,6 +414,17 @@
 													<NodeBadge node={n} muted={placement.muted} />
 												{/each}
 											</div>
+										{:else}
+											<span class="text-base-content/45">-</span>
+										{/if}
+									</td>
+									<td>
+										{#if modesInfo.modes.length > 0 || modesInfo.runtime}
+											<ModeBadges
+												modes={modesInfo.modes}
+												muted={modesInfo.muted}
+												runtime={modesInfo.runtime}
+											/>
 										{:else}
 											<span class="text-base-content/45">-</span>
 										{/if}

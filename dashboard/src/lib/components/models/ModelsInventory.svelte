@@ -9,10 +9,12 @@
 	} from '$lib/components/models/ModelPrunePanel.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import LockBadge from '$lib/components/shell/LockBadge.svelte';
+	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import { resolveQueueModelModes } from '$lib/utils/mode_helpers';
 	import { locksForModel } from '$lib/utils/view_helpers';
 
 	interface InventoryModelRow {
@@ -26,6 +28,8 @@
 		capabilities?: string[];
 		loaded?: boolean;
 		slot?: string | null;
+		execution_mode?: string | null;
+		runtime?: string | null;
 	}
 
 	interface RemoteModelsResponse {
@@ -56,12 +60,16 @@
 		inspectNode === 'local' ? localModels : (remoteInfo?.models ?? [])
 	);
 	const modelRows = $derived(
-		displayedModels.map((m) => ({
-			m,
-			placement: gatewayStore.modelPlacement(m.name),
-			downloaded: Boolean(m.downloaded ?? m.installed),
-			modelLocks: locksForModel(m.name, gatewayStore.control.locks)
-		}))
+		displayedModels.map((m) => {
+			const qModes = resolveQueueModelModes(gatewayStore.queue?.models?.[m.name]);
+			return {
+				m,
+				placement: gatewayStore.modelPlacement(m.name),
+				qModes,
+				downloaded: Boolean(m.downloaded ?? m.installed),
+				modelLocks: locksForModel(m.name, gatewayStore.control.locks)
+			};
+		})
 	);
 
 	async function loadInventory(): Promise<void> {
@@ -231,6 +239,7 @@
 				<thead>
 					<tr>
 						<th>model</th>
+						<th>mode</th>
 						<th>capabilities</th>
 						<th class="text-right">memory</th>
 						<th>downloaded</th>
@@ -241,9 +250,22 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each modelRows as { m, placement, downloaded, modelLocks } (m.name)}
+					{#each modelRows as { m, placement, qModes, downloaded, modelLocks } (m.name)}
 						<tr>
 							<td><ModelCell alias={m.name} detail={m.model_detail} /></td>
+							<td>
+								{#if m.execution_mode}
+									<ModeBadges mode={m.execution_mode} runtime={m.runtime || qModes.runtime} />
+								{:else if qModes.modes.length > 0 || qModes.runtime}
+									<ModeBadges
+										modes={qModes.modes}
+										muted={qModes.muted}
+										runtime={qModes.runtime}
+									/>
+								{:else}
+									<span class="text-xs text-base-content/45">-</span>
+								{/if}
+							</td>
 							<td>
 								<div class="flex flex-wrap gap-1">
 									{#each m.capabilities ?? [] as cap (cap)}
