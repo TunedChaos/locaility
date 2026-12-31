@@ -33,7 +33,7 @@
 </script>
 
 <nav
-	bind:clientHeight={navHeight}
+	bind:offsetHeight={navHeight}
 	aria-label="Dashboard sections"
 	style="top: var(--app-header-h, 48px);"
 	class="hidden sm:block w-full shrink-0 border-b border-base-300 bg-base-200/95 backdrop-blur-xs sm:sticky sm:z-20 lg:static lg:z-auto lg:w-52 lg:border-r lg:border-b-0 lg:bg-transparent lg:backdrop-blur-none"

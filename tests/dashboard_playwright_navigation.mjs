@@ -127,6 +127,51 @@ export async function responsiveNavigationSuite(browser, sink, url, helpers) {
       const searchAfter = await page.evaluate(() => window.location.search);
       assert(searchAfter.includes('tab=gateway'), 'mobile domain select must sync ?tab=gateway, got ' + searchAfter);
       await assertNoOverflow(page, 'mobile_390_control_gateway');
+
+      // I1 on mobile: dirty edit wraps UnsavedChangesBar to multi-row; BackToTopButton must still sit above it.
+      await waitUntil(
+        () =>
+          page.evaluate(() => {
+            const inp = document.querySelector('[data-section-id="ctrl-gw-tunables"] input[type="number"]');
+            return inp && Number(inp.value) > 0;
+          }),
+        15000,
+        'mobile gateway tunables loaded',
+      );
+      const mobInp = page.locator('[data-section-id="ctrl-gw-tunables"] input[type="number"]').first();
+      const mobOrig = await mobInp.inputValue();
+      await mobInp.fill(String(Number(mobOrig || '900') + 10));
+      await mobInp.dispatchEvent('change');
+      await page.evaluate(() => window.scrollTo(0, 520));
+      await page.waitForSelector('[data-testid="back-to-top"]', { state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(120);
+      const mobTopBox = await page.locator('[data-testid="back-to-top"]').boundingBox();
+      const mobUnsavedBox = await page.locator('aside[aria-label="Configuration change controls"]').boundingBox();
+      assert(
+        mobTopBox && mobUnsavedBox && mobTopBox.y + mobTopBox.height <= mobUnsavedBox.y + 2,
+        'mobile BackToTopButton must clear multi-row UnsavedChangesBar: top=' +
+          JSON.stringify(mobTopBox) +
+          ' unsaved=' +
+          JSON.stringify(mobUnsavedBox),
+      );
+      await page.click('#control-discard');
+
+      // C2: opening MobileNavDrawer (<640px) and resizing viewport >=640px must unlock body overflow.
+      await page.click('[data-testid="mobile-nav-toggle"]');
+      await page.waitForSelector('[role="dialog"][aria-label="Mobile navigation"]', {
+        state: 'visible',
+        timeout: 10000,
+      });
+      assert(
+        (await page.evaluate(() => document.body.style.overflow)) === 'hidden',
+        'body overflow should lock while mobile drawer is open',
+      );
+      await page.setViewportSize({ width: 900, height: 800 });
+      await waitUntil(
+        async () => (await page.evaluate(() => document.body.style.overflow)) !== 'hidden',
+        5000,
+        'resizing >=640px unlocks body overflow',
+      );
     } finally {
       await context.close();
     }
@@ -274,14 +319,61 @@ export async function responsiveNavigationSuite(browser, sink, url, helpers) {
         'QuickJumpModal Enter navigates and expands ctrl-gw-router',
       );
 
-      // Ctrl+K + Escape closes cleanly.
+      // Ctrl+K + Escape closes cleanly, and Ctrl+Shift+K is ignored.
+      await page.keyboard.press('Control+Shift+K');
+      await page.waitForTimeout(100);
+      assert(
+        !(await page.locator('[data-testid="quick-jump-modal"]').isVisible()),
+        'Ctrl+Shift+K must not hijack browser DevTools shortcut',
+      );
+
+      // C1: QuickJumpModal opened over DiffBackupDrawer renders on top and Escape closes ONLY QuickJumpModal.
+      await page.click('#control-open-diff, button:has-text("Backups")');
+      await page.waitForSelector('#diff-backup-drawer-title', { state: 'visible', timeout: 10000 });
       await page.keyboard.press('Control+k');
       await page.waitForSelector('[data-testid="quick-jump-modal"]', { state: 'visible', timeout: 10000 });
       await page.keyboard.press('Escape');
       await waitUntil(
         async () => !(await page.locator('[data-testid="quick-jump-modal"]').isVisible()),
         5000,
-        'Escape closes QuickJumpModal',
+        'Escape closes topmost QuickJumpModal',
+      );
+      assert(
+        await page.locator('#diff-backup-drawer-title').isVisible(),
+        'Escape inside QuickJumpModal must not dismiss underlying DiffBackupDrawer',
+      );
+      await page.keyboard.press('Escape');
+      await waitUntil(
+        async () => !(await page.locator('#diff-backup-drawer-title').isVisible()),
+        5000,
+        'second Escape closes DiffBackupDrawer',
+      );
+
+      // M1: Navigating back to /control without ?tab= resets activeTab to preferences.
+      await page.locator('nav[aria-label="Dashboard sections"] a').filter({ hasText: 'Control Panel' }).click();
+      await waitUntil(
+        async () => (await page.locator('[data-control-tab="preferences"]').getAttribute('aria-selected')) === 'true',
+        5000,
+        'bare /dashboard/control resets activeTab to preferences',
+      );
+
+      // Nested #savings inside collapsed 'history' on Overview: QuickJump expands both ancestor and child.
+      await page.evaluate(() =>
+        localStorage.setItem('locaility.dashboard.collapsed', JSON.stringify({ history: true, savings: true })),
+      );
+      await page.keyboard.press('Control+k');
+      await page.waitForSelector('[data-testid="quick-jump-modal"]', { state: 'visible', timeout: 10000 });
+      await page.fill('[data-testid="quick-jump-input"]', 'savings history');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('[data-section-id="savings"]', { timeout: 15000 });
+      await waitUntil(
+        async () =>
+          (await page.locator('[data-section-id="history"] > .card-head button[aria-controls]').getAttribute('aria-expanded')) ===
+            'true' &&
+          (await page.locator('[data-section-id="savings"] > .card-head button[aria-controls]').getAttribute('aria-expanded')) ===
+            'true',
+        10000,
+        'nested savings jump expands both history and savings cards',
       );
       await page.evaluate(() => localStorage.removeItem('locaility.dashboard.collapsed'));
     } finally {

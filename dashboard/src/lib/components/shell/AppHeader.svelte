@@ -93,7 +93,7 @@
 </script>
 
 <header
-	bind:clientHeight={headerHeight}
+	bind:offsetHeight={headerHeight}
 	class="sticky top-0 z-30 border-b border-base-300 bg-base-200/95 backdrop-blur-xs"
 >
 	<div class="mx-auto flex max-w-[1600px] items-center gap-1.5 px-3 py-2 sm:flex-wrap sm:gap-2.5 sm:px-4 sm:py-2.5">

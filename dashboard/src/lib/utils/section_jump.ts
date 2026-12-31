@@ -71,3 +71,26 @@ export async function navigateToJumpTarget(target: JumpTarget): Promise<void> {
 		window.scrollTo({ top: 0, behavior: 'smooth' });
 	}
 }
+
+export function trapFocusKeydown(e: KeyboardEvent, container: HTMLElement | null): void {
+	if (e.key !== 'Tab' || !container) return;
+	const focusable = Array.from(
+		container.querySelectorAll<HTMLElement>(
+			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+		)
+	).filter((el) => el.offsetParent !== null);
+	if (focusable.length === 0) return;
+
+	const first = focusable[0];
+	const last = focusable[focusable.length - 1];
+	const active = document.activeElement;
+	if (e.shiftKey) {
+		if (active === first || !container.contains(active)) {
+			e.preventDefault();
+			last.focus();
+		}
+	} else if (active === last || !container.contains(active)) {
+		e.preventDefault();
+		first.focus();
+	}
+}

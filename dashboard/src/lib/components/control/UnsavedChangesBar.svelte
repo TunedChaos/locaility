@@ -4,6 +4,14 @@
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 
+	let {
+		unsavedBarHeight = $bindable(0)
+	}: {
+		unsavedBarHeight?: number;
+	} = $props();
+
+	let measuredHeight = $state(0);
+
 	const dirtyCount = $derived(controlStore.dirtyCount);
 	const tiers = $derived(controlStore.tierCounts);
 	const stagedCount = $derived(gatewayStore.control.staged.length);
@@ -14,6 +22,10 @@
 	const visible = $derived(
 		dirtyCount > 0 || stagedCount > 0 || conflictLocks.length > 0 || restartRequired
 	);
+
+	$effect(() => {
+		unsavedBarHeight = visible ? measuredHeight : 0;
+	});
 
 	const applyBlockedByLiveLock = $derived(liveBlockingLocks.length > 0);
 	const applyDisabled = $derived(
@@ -36,6 +48,7 @@
 
 {#if visible}
 	<aside
+		bind:offsetHeight={measuredHeight}
 		aria-label="Configuration change controls"
 		class="sticky bottom-0 z-40 border-t border-base-300 bg-base-200/95 px-4 py-2.5 shadow-lg backdrop-blur-xs"
 	>

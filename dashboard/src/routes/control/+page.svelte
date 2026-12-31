@@ -1,6 +1,6 @@
 <!-- dashboard/src/routes/control/+page.svelte -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -45,31 +45,68 @@
 
 	onMount(() => {
 		void controlStore.loadState();
+		return () => {
+			if (typeof document !== 'undefined') {
+				document.documentElement.style.setProperty('--ctrl-bar-h', '0px');
+			}
+		};
+	});
+
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		document.documentElement.style.setProperty('--ctrl-bar-h', `${ctrlBarHeight}px`);
 	});
 
 	$effect(() => {
 		const search = page.url.search;
 		const hash = page.url.hash;
 		const resolved = resolveControlTabFromUrl(search, hash);
-		if (search.includes('tab=') || resolved.sectionId !== null) {
-			activeTab = resolved.tab;
-		}
+		activeTab = resolved.tab;
 		if (resolved.sectionId) {
+			const targetSectionId = resolved.sectionId;
 			const targetKey = `${search}|${hash}`;
 			if (targetKey !== lastHandledTargetKey) {
 				lastHandledTargetKey = targetKey;
-				void focusAndScrollSection(resolved.sectionId);
+				untrack(() => {
+					void focusAndScrollSection(targetSectionId);
+				});
 			}
 		}
 	});
 
-	function selectTab(nextTab: ControlTabId): void {
+	function selectTab(nextTab: ControlTabId, focusButton = false): void {
 		activeTab = nextTab;
 		lastHandledTargetKey = '';
 		void goto(`${resolve('/control')}?tab=${encodeURIComponent(nextTab)}`, {
 			replace: true,
 			reset: false
 		});
+		if (focusButton && typeof document !== 'undefined') {
+			void tick().then(() => {
+				const btn = document.getElementById(`control-tab-${nextTab}`);
+				if (btn instanceof HTMLElement) {
+					btn.focus();
+				}
+			});
+		}
+	}
+
+	function handleTabKeydown(e: KeyboardEvent, idx: number): void {
+		const len = CONTROL_TABS.length;
+		let nextIdx: number | null = null;
+		if (e.key === 'ArrowRight') {
+			nextIdx = (idx + 1) % len;
+		} else if (e.key === 'ArrowLeft') {
+			nextIdx = (idx - 1 + len) % len;
+		} else if (e.key === 'Home') {
+			nextIdx = 0;
+		} else if (e.key === 'End') {
+			nextIdx = len - 1;
+		}
+		if (nextIdx !== null) {
+			e.preventDefault();
+			selectTab(CONTROL_TABS[nextIdx].id, true);
+		}
 	}
 
 	function mobileOptionLabel(tab: ControlTabDef): string {
@@ -103,7 +140,7 @@
 
 <div style="--ctrl-bar-h: {ctrlBarHeight}px;" class="flex min-w-0 flex-col gap-4">
 	<section
-		bind:clientHeight={ctrlBarHeight}
+		bind:offsetHeight={ctrlBarHeight}
 		data-testid="control-sticky-bar"
 		style="top: var(--sticky-top-offset, 48px);"
 		class="card sticky z-20 border border-base-300 bg-base-200/95 shadow-sm backdrop-blur-xs"
@@ -175,12 +212,16 @@
 			aria-label="Control Panel domains"
 			class="no-scrollbar hidden items-center gap-1 overflow-x-auto px-3 py-1.5 sm:flex"
 		>
-			{#each CONTROL_TABS as tab (tab.id)}
+			{#each CONTROL_TABS as tab, idx (tab.id)}
 				<button
+					id="control-tab-{tab.id}"
 					type="button"
 					role="tab"
+					tabindex={activeTab === tab.id ? 0 : -1}
+					aria-controls="control-tabpanel"
 					data-control-tab={tab.id}
 					aria-selected={activeTab === tab.id}
+					onkeydown={(e) => handleTabKeydown(e, idx)}
 					class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors {activeTab ===
 					tab.id
 						? 'bg-primary/15 font-semibold text-primary ring-1 ring-primary/35'
@@ -213,14 +254,14 @@
 	{#if controlStore.lastMessage}
 		<div
 			role="status"
-			class="flex items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs {msgClasses(
+			class="flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs {msgClasses(
 				controlStore.lastMessage.kind
 			)}"
 		>
-			<span>{controlStore.lastMessage.text}</span>
+			<span class="min-w-0 [overflow-wrap:anywhere]">{controlStore.lastMessage.text}</span>
 			<button
 				type="button"
-				class="btn btn-ghost btn-xs"
+				class="btn btn-ghost btn-xs shrink-0"
 				onclick={() => (controlStore.lastMessage = null)}
 			>
 				Dismiss
@@ -234,17 +275,24 @@
 		</div>
 	{/if}
 
-	{#if activeTab === 'preferences'}
-		<PreferencesPanel />
-	{:else if activeTab === 'gateway'}
-		<GatewaySecurityPanel />
-	{:else if activeTab === 'nodes'}
-		<NodesControlPanel />
-	{:else if activeTab === 'models'}
-		<ModelsCleanupPanel />
-	{:else if activeTab === 'energy'}
-		<EnergyUpsControlPanel />
-	{:else}
-		<SystemRulesServicesPanel />
-	{/if}
+	<div
+		id="control-tabpanel"
+		role="tabpanel"
+		aria-labelledby="control-tab-{activeTab}"
+		class="min-w-0"
+	>
+		{#if activeTab === 'preferences'}
+			<PreferencesPanel />
+		{:else if activeTab === 'gateway'}
+			<GatewaySecurityPanel />
+		{:else if activeTab === 'nodes'}
+			<NodesControlPanel />
+		{:else if activeTab === 'models'}
+			<ModelsCleanupPanel />
+		{:else if activeTab === 'energy'}
+			<EnergyUpsControlPanel />
+		{:else}
+			<SystemRulesServicesPanel />
+		{/if}
+	</div>
 </div>

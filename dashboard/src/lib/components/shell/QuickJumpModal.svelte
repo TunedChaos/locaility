@@ -7,7 +7,7 @@
 		type JumpTarget,
 		type PrimaryRouteKey
 	} from '$lib/utils/nav_catalog';
-	import { navigateToJumpTarget } from '$lib/utils/section_jump';
+	import { navigateToJumpTarget, trapFocusKeydown } from '$lib/utils/section_jump';
 
 	let {
 		open = false,
@@ -20,11 +20,22 @@
 	let query = $state('');
 	let selectedIndex = $state(0);
 	let inputEl = $state<HTMLInputElement | null>(null);
+	let modalBoxEl = $state<HTMLElement | null>(null);
+	let previouslyFocused: HTMLElement | null = null;
 
 	const results = $derived(searchJumpTargets(query, 20));
+	const activeOptionId = $derived(
+		results.length > 0 && selectedIndex < results.length
+			? `quick-jump-opt-${selectedIndex}`
+			: undefined
+	);
 
 	$effect(() => {
 		if (!open) return;
+		if (typeof document !== 'undefined') {
+			previouslyFocused =
+				document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		}
 		query = '';
 		selectedIndex = 0;
 		void tick().then(() => {
@@ -67,23 +78,54 @@
 		}
 	}
 
+	function dismissAndRestoreFocus(): void {
+		const toFocus = previouslyFocused;
+		previouslyFocused = null;
+		onClose();
+		void tick().then(() => {
+			if (toFocus && toFocus.isConnected) {
+				toFocus.focus();
+			}
+		});
+	}
+
 	async function selectTarget(target: JumpTarget): Promise<void> {
+		previouslyFocused = null;
 		onClose();
 		await navigateToJumpTarget(target);
 	}
+
+	function scrollActiveOptionIntoView(): void {
+		void tick().then(() => {
+			if (typeof document === 'undefined') return;
+			document.getElementById(`quick-jump-opt-${selectedIndex}`)?.scrollIntoView({
+				block: 'nearest'
+			});
+		});
+	}
+
+	$effect(() => {
+		if (!open || typeof window === 'undefined') return;
+		window.addEventListener('keydown', handleKeydown, true);
+		return () => {
+			window.removeEventListener('keydown', handleKeydown, true);
+		};
+	});
 
 	function handleKeydown(e: KeyboardEvent): void {
 		if (!open) return;
 		if (e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
-			onClose();
+			e.stopImmediatePropagation();
+			dismissAndRestoreFocus();
 			return;
 		}
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			if (results.length > 0) {
 				selectedIndex = (selectedIndex + 1) % results.length;
+				scrollActiveOptionIntoView();
 			}
 			return;
 		}
@@ -91,20 +133,21 @@
 			e.preventDefault();
 			if (results.length > 0) {
 				selectedIndex = (selectedIndex - 1 + results.length) % results.length;
+				scrollActiveOptionIntoView();
 			}
 			return;
 		}
-		if (e.key === 'Enter') {
+		if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
 			const picked = results[selectedIndex];
 			if (picked) {
 				e.preventDefault();
 				void selectTarget(picked);
 			}
+			return;
 		}
+		trapFocusKeydown(e, modalBoxEl);
 	}
 </script>
-
-<svelte:window onkeydown={handleKeydown} />
 
 {#if open}
 	<div
@@ -112,23 +155,31 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label="Quick jump to pages and settings"
-		class="fixed inset-0 z-50 flex items-start justify-center px-3 pt-14 sm:pt-20"
+		class="fixed inset-0 z-[60] flex items-start justify-center px-3 pt-14 sm:pt-20"
 	>
 		<button
 			type="button"
+			tabindex="-1"
 			aria-label="Close quick jump"
 			data-testid="quick-jump-backdrop"
 			class="fixed inset-0 bg-black/55 backdrop-blur-[1px]"
-			onclick={onClose}
+			onclick={dismissAndRestoreFocus}
 		></button>
 
-		<div class="relative z-10 flex max-h-[75vh] w-full max-w-xl min-w-0 flex-col overflow-hidden rounded-xl border border-base-300 bg-base-200 shadow-2xl">
+		<div
+			bind:this={modalBoxEl}
+			class="relative z-10 flex max-h-[75vh] w-full max-w-xl min-w-0 flex-col overflow-hidden rounded-xl border border-base-300 bg-base-200 shadow-2xl"
+		>
 			<div class="flex items-center gap-2.5 border-b border-base-300 px-3.5 py-2.5">
 				<NavIcon name="search" class="h-4 w-4 text-base-content/60" />
 				<input
 					bind:this={inputEl}
 					bind:value={query}
 					type="text"
+					role="combobox"
+					aria-expanded="true"
+					aria-controls="quick-jump-listbox"
+					aria-activedescendant={activeOptionId}
 					autocomplete="off"
 					data-testid="quick-jump-input"
 					placeholder="Jump to page, Control Panel tab, card, or setting (e.g. ups, ewma, kwh, hooks)..."
@@ -138,7 +189,7 @@
 					type="button"
 					aria-label="Close quick jump dialog"
 					class="btn btn-ghost btn-xs px-1.5 text-xs text-base-content/60"
-					onclick={onClose}
+					onclick={dismissAndRestoreFocus}
 				>
 					Esc
 				</button>
@@ -150,10 +201,16 @@
 						No matching dashboard pages, cards, or settings for "{query}".
 					</div>
 				{:else}
-					<ul role="listbox" aria-label="Jump destinations" class="flex flex-col gap-0.5">
+					<ul
+						id="quick-jump-listbox"
+						role="listbox"
+						aria-label="Jump destinations"
+						class="flex flex-col gap-0.5"
+					>
 						{#each results as item, idx (item.id)}
-							<li>
+							<li role="none">
 								<button
+									id="quick-jump-opt-{idx}"
 									type="button"
 									role="option"
 									aria-selected={idx === selectedIndex}
