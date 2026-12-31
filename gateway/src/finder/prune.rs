@@ -625,6 +625,7 @@ mod tests {
 
     #[test]
     fn disabled_config_refuses_apply_without_force_and_apply_yes_prunes_candidate() {
+        let _lock = crate::kit::test_env::lock_env();
         let dir = unique_temp_dir("locaility-prune-apply");
         let mut cfg = sample_cfg();
         cfg["models_cleanup"]["prune_unused"] = json!(false);
