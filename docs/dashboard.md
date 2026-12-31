@@ -85,6 +85,7 @@ Saving an electricity tariff (`$/kWh`, 3-letter ISO currency code, and optional 
 | Queue and load | `resource_samples`: queue depth, RAM used, VRAM used, and dashed RAM ceiling (total minus configured reserve) |
 | Effort | `effort_events`: tasks, average rounds, clean first-pass rate, average tokens, and average wall time from `X-LOCAILITY-Task` |
 | Model performance | `usage` rows per model: node badges, requests, tokens per second, and time to first token (`ttft_ms`) |
+| Bandit & failover routing | `usage.reason` time series and source breakdown (`bandit_primary`, `fallback_*`, `bandit_cloud_bypass`, and direct `pinned` local requests) |
 
 To prevent local fix-loop retries from inflating estimated cloud savings:
 

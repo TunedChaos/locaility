@@ -255,6 +255,20 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
       10000,
       '/admin/nodes host.scorecards.router.cost_profile restored to balanced',
     );
+
+    // 4. Overview Bandit & failover routing history card (#routing-sources / #ch-routing).
+    const histCheck = await fetchJson(origin + '/admin/history?range=1h');
+    assert(
+      histCheck.ok && histCheck.body?.routing && Array.isArray(histCheck.body.routing.bandit_primary),
+      'expected GET /admin/history routing slice: ' + JSON.stringify(histCheck.body?.routing),
+    );
+    await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-section-id="routing-sources"] #ch-routing', { timeout: 15000 });
+    const routingLegend = await page.locator('#lg-routing').innerText();
+    for (const lbl of ['bandit primary', 'fallback', 'cloud bypass', 'pinned']) {
+      assert(routingLegend.includes(lbl), 'missing routing legend item ' + lbl + ': ' + routingLegend);
+    }
+    await assertNoOverflow(page, 'overview_routing_history_1440');
   } finally {
     await context.close();
   }
