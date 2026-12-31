@@ -336,6 +336,7 @@ pub fn compute_top_model_challenger(
             .filter_map(|s| s.source.as_ref().map(|r| r.to_ascii_lowercase()))
             .collect();
 
+        let trusted_orgs = &cfg.router.discovery.trusted_hf_orgs;
         for entry in bundle.models.values() {
             if entry.retracted {
                 continue;
@@ -343,6 +344,12 @@ pub fn compute_top_model_challenger(
             let Some(ref hf_repo) = entry.hf_repo_id else {
                 continue;
             };
+            if !trusted_orgs.is_empty() {
+                let org = hf_repo.split('/').next().unwrap_or("").trim();
+                if !trusted_orgs.iter().any(|t| t.eq_ignore_ascii_case(org)) {
+                    continue;
+                }
+            }
             if configured_repos.contains(&hf_repo.to_ascii_lowercase()) {
                 continue;
             }

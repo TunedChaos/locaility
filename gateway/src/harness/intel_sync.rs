@@ -29,7 +29,9 @@ use crate::profiles::model_intel_sources::{
     merge_hf_sizing_json, merge_llm_value_rankings_json, merge_openrouter_json,
 };
 
-use super::{detect_all, load_catalog, GraveyardEntry};
+use super::detect_all;
+pub use super::intel_parse::build_harness_intel_from_upstream;
+use super::GraveyardEntry;
 
 #[cfg(test)]
 #[path = "intel_sync_tests.rs"]
@@ -42,12 +44,12 @@ pub const WEEKLY_TTL_SECS: u64 = 7 * 24 * 3600;
 const LOCK_STALE_SECS: u64 = 300;
 
 pub const UPSTREAM_HARNESS_ATTR: &str = "RyanAlberts/best-of-Agent-Harnesses (CC-BY-SA-4.0 dataset metadata; https://github.com/RyanAlberts/best-of-Agent-Harnesses)";
-const DEFAULT_HARNESS_INTEL_URL: &str =
-    "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/data/harnesses.json";
-const DEFAULT_HARNESS_CHANGES_URL: &str =
-    "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/data/changes.json";
-const DEFAULT_HARNESS_QUEUE_URL: &str =
-    "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/data/curation-queue.json";
+pub const DEFAULT_HARNESS_INTEL_URL: &str =
+    "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/harnesses.json";
+pub const DEFAULT_HARNESS_CHANGES_URL: &str =
+    "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/changes.json";
+pub const DEFAULT_HARNESS_QUEUE_URL: &str =
+    "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/curation-queue.json";
 const DEFAULT_VALUE_RANKINGS_URL: &str =
     "https://raw.githubusercontent.com/yyh-001/llm-value-rankings/main/data/models.json";
 const DEFAULT_AI_MODEL_DIR_URL: &str =
@@ -217,205 +219,6 @@ pub fn load_verified_harness_intel(state_dir: &Path) -> Option<HarnessIntelBundl
     Some(parsed)
 }
 
-pub fn build_harness_intel_from_upstream(
-    harnesses_json: &Value,
-    changes_json: Option<&Value>,
-    curation_queue_json: Option<&Value>,
-    state_dir: &Path,
-    installed_ids: &[String],
-    now_epoch: u64,
-) -> HarnessIntelBundle {
-    let catalog = load_catalog(state_dir).unwrap_or_default();
-    let mut remote_scores = BTreeMap::new();
-    let mut graveyard_updates = Vec::new();
-
-    if let Some(arr) = harnesses_json
-        .get("projects")
-        .or_else(|| harnesses_json.get("harnesses"))
-        .and_then(Value::as_array)
-        .or_else(|| harnesses_json.as_array())
-    {
-        for item in arr {
-            let gh = item
-                .get("github_id")
-                .or_else(|| item.get("repo"))
-                .and_then(Value::as_str)
-                .map(str::trim);
-            let raw_id = item
-                .get("id")
-                .or_else(|| item.get("slug"))
-                .and_then(Value::as_str)
-                .map(str::trim);
-            let resolved_id = raw_id
-                .and_then(|rid| {
-                    catalog
-                        .harnesses
-                        .iter()
-                        .find(|h| h.id.eq_ignore_ascii_case(rid))
-                        .map(|h| h.id.clone())
-                        .or_else(|| Some(rid.to_ascii_lowercase()))
-                })
-                .or_else(|| {
-                    gh.and_then(|g| {
-                        catalog
-                            .harnesses
-                            .iter()
-                            .find(|h| {
-                                h.source_repo
-                                    .as_deref()
-                                    .is_some_and(|sr| sr.eq_ignore_ascii_case(g))
-                            })
-                            .map(|h| h.id.clone())
-                    })
-                });
-            let flagged = item
-                .get("flagged")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || item
-                    .get("archived")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                || item.get("status").and_then(Value::as_str).is_some_and(|s| {
-                    matches!(
-                        s,
-                        "flagged" | "integrity_flagged" | "archived" | "archived_upstream"
-                    )
-                });
-            if flagged {
-                if let Some(ref hid) = resolved_id {
-                    let status = if item.get("archived").and_then(Value::as_bool) == Some(true) {
-                        "archived_upstream"
-                    } else {
-                        "integrity_flagged"
-                    };
-                    let reason = item
-                        .get("flag_reason")
-                        .or_else(|| item.get("reason"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Flagged or archived in upstream harness intelligence feed")
-                        .to_string();
-                    graveyard_updates.push(GraveyardEntry {
-                        id: hid.clone(),
-                        aliases: Vec::new(),
-                        github_id: gh.map(str::to_string),
-                        status: status.to_string(),
-                        reason,
-                        replacement_id: Some("opencode".to_string()),
-                    });
-                }
-                continue;
-            }
-            if let (Some(hid), Some(sc)) = (
-                resolved_id,
-                item.get("score")
-                    .or_else(|| item.get("rating"))
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v > 0.0),
-            ) {
-                let norm = if sc <= 1.0 { sc * 100.0 } else { sc }.clamp(0.0, 100.0);
-                remote_scores.insert(hid, norm);
-            }
-        }
-    }
-
-    let mut recent_changes = Vec::new();
-    if let Some(ch_arr) = changes_json.and_then(|c| {
-        c.get("changes")
-            .and_then(Value::as_array)
-            .or_else(|| c.as_array())
-    }) {
-        for ch in ch_arr.iter().take(20) {
-            if let Some(s) = ch
-                .get("summary")
-                .or_else(|| ch.get("title"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                recent_changes.push(s.to_string());
-            }
-        }
-    }
-
-    let mut curation_queue = Vec::new();
-    if let Some(q_arr) = curation_queue_json.and_then(|q| {
-        q.get("items")
-            .or_else(|| q.get("queue"))
-            .and_then(Value::as_array)
-            .or_else(|| q.as_array())
-    }) {
-        for q in q_arr.iter().take(50) {
-            if let Some(id) = q
-                .get("id")
-                .or_else(|| q.get("github_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                curation_queue.push(UnvettedQueueItem {
-                    id: id.to_string(),
-                    github_id: q
-                        .get("github_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    unvetted: true,
-                });
-            }
-        }
-    }
-
-    let mut all_graveyard = catalog.graveyard.clone();
-    all_graveyard.extend(graveyard_updates.clone());
-
-    let newly_graveyard_installed: Vec<String> = installed_ids
-        .iter()
-        .filter(|id| all_graveyard.iter().any(|g| g.matches_query(id)))
-        .cloned()
-        .collect();
-
-    let best_installed_score = installed_ids
-        .iter()
-        .filter(|id| !newly_graveyard_installed.contains(id))
-        .filter_map(|id| remote_scores.get(id).copied())
-        .fold(0.0_f64, f64::max);
-
-    let top_uninstalled_upgrade = catalog
-        .harnesses
-        .iter()
-        .filter(|h| {
-            !installed_ids.contains(&h.id)
-                && !all_graveyard.iter().any(|g| g.matches_query(&h.id))
-                && h.install_cmd.is_some()
-        })
-        .filter_map(|h| {
-            let sc = remote_scores.get(&h.id).copied()?;
-            (sc >= best_installed_score + 5.0).then_some((sc, h))
-        })
-        .max_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(score, h)| HarnessUpgradeNotice {
-            id: h.id.clone(),
-            name: h.display_name().to_string(),
-            score,
-            fit: h.fit.clone(),
-            preview_cmd: format!("locaility harness select {} --dry-run", h.id),
-        });
-
-    HarnessIntelBundle {
-        schema_version: 1,
-        fetched_at_epoch: now_epoch,
-        attribution: UPSTREAM_HARNESS_ATTR.to_string(),
-        source_url: DEFAULT_HARNESS_INTEL_URL.to_string(),
-        snapshot_ref: None,
-        remote_scores,
-        graveyard_updates,
-        recent_changes,
-        curation_queue,
-        newly_graveyard_installed,
-        top_uninstalled_upgrade,
-    }
-}
-
 pub fn sync_weekly_intel_with_fetcher<F>(
     state_dir: &Path,
     force: bool,
@@ -445,12 +248,23 @@ where
         });
     }
     let parsed_cfg = Config::from_value(&raw_cfg).unwrap_or_default();
+    let custom_or_override = std::env::var("LOCAILITY_OPENROUTER_API")
+        .ok()
+        .is_some_and(|u| {
+            let t = u.trim();
+            !t.is_empty() && !t.eq_ignore_ascii_case(DEFAULT_OPENROUTER_API)
+        });
+    let using_custom_mirror =
+        !parsed_cfg.router.discovery.allowed_mirror_hosts.is_empty() || custom_or_override;
     let allow_unattested =
         allow_unattested_cli || parsed_cfg.router.discovery.allow_unattested_intel_feeds;
-    if attestation::is_attestation_required(state_dir, false) && !allow_unattested {
+    if using_custom_mirror
+        && attestation::is_attestation_required(state_dir, false)
+        && !allow_unattested
+    {
         return Ok(WeeklySyncOutcome {
             synced: false,
-            skipped_reason: Some("attestation_required_for_third_party_feeds".to_string()),
+            skipped_reason: Some("attestation_required_for_custom_intel_mirror".to_string()),
             harness_entries: 0,
             model_entries: 0,
         });

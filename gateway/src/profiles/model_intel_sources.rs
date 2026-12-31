@@ -152,6 +152,34 @@ pub fn merge_llm_value_rankings_json(bundle: &mut ModelIntelBundle, val: &Value,
         let Some(entry) = upsert_entry(bundle, id) else {
             continue;
         };
+        if let Some(hf) = item
+            .get("hf_repo")
+            .or_else(|| item.get("hugging_face_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.contains('/'))
+        {
+            if entry.hf_repo_id.is_none() {
+                entry.hf_repo_id = Some(hf.to_string());
+            }
+        }
+        if entry.context_length.is_none() {
+            if let Some(ctx) = item.get("context_length").and_then(Value::as_u64) {
+                if ctx > 0 {
+                    entry.context_length = Some(ctx as usize);
+                }
+            }
+        }
+        if entry.prompt_price_per_mtok.is_none() {
+            if let Some(p) = parse_num(item.pointer("/pricing/prompt")).filter(|v| *v > 0.0) {
+                entry.prompt_price_per_mtok = Some(p);
+            }
+        }
+        if entry.completion_price_per_mtok.is_none() {
+            if let Some(c) = parse_num(item.pointer("/pricing/completion")).filter(|v| *v > 0.0) {
+                entry.completion_price_per_mtok = Some(c);
+            }
+        }
         if let Some(v) = clamp_quality(
             parse_num(item.get("coding_index"))
                 .or_else(|| parse_num(item.get("quality_coding")))
@@ -168,22 +196,33 @@ pub fn merge_llm_value_rankings_json(bundle: &mut ModelIntelBundle, val: &Value,
         }
         if let Some(v) = clamp_quality(
             parse_num(item.get("intelligence_index"))
+                .or_else(|| parse_num(item.get("intelligence_score")))
                 .or_else(|| parse_num(item.get("quality_intelligence")))
                 .or_else(|| parse_num(item.get("quality_score"))),
         ) {
             entry.quality_intelligence = Some(v);
         }
         if let Some(tps) = parse_num(item.get("median_tps"))
+            .or_else(|| parse_num(item.get("speed")))
             .or_else(|| parse_num(item.get("output_tokens_per_second")))
             .filter(|v| *v > 0.0)
         {
             entry.median_tps = Some(tps);
         }
-        if let Some(ttft) = parse_num(item.get("ttft_ms"))
+        if let Some(ttft_ms) = parse_num(item.get("ttft_ms"))
             .or_else(|| parse_num(item.get("time_to_first_token_ms")))
             .filter(|v| *v > 0.0)
+            .or_else(|| {
+                parse_num(item.get("ttft")).filter(|v| *v > 0.0).map(|s| {
+                    if s < 120.0 {
+                        s * 1000.0
+                    } else {
+                        s
+                    }
+                })
+            })
         {
-            entry.ttft_ms = Some(ttft);
+            entry.ttft_ms = Some(ttft_ms);
         }
     }
 }
@@ -275,6 +314,86 @@ pub fn merge_hf_sizing_json(bundle: &mut ModelIntelBundle, val: &Value, now_epoc
     }
 }
 
+fn merge_directory_item(
+    bundle: &mut ModelIntelBundle,
+    provider_prefix: Option<&str>,
+    fallback_key: Option<&str>,
+    item: &Value,
+    added: &mut usize,
+    max_entries: usize,
+) {
+    if *added >= max_entries {
+        return;
+    }
+    let raw_id = item
+        .get("id")
+        .or_else(|| item.get("model"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(fallback_key);
+    let Some(rid) = raw_id else {
+        return;
+    };
+    let full_id = match provider_prefix {
+        Some(p) if !p.is_empty() && !rid.contains('/') => format!("{p}/{rid}"),
+        _ => rid.to_string(),
+    };
+    let key = canonicalize_model_key(&full_id);
+    let already = bundle.models.contains_key(&key);
+    let Some(entry) = upsert_entry(bundle, &full_id) else {
+        return;
+    };
+    if !already {
+        *added += 1;
+    }
+    if entry.context_length.is_none() {
+        if let Some(ctx) = item
+            .get("context_length")
+            .or_else(|| item.pointer("/limit/context"))
+            .and_then(Value::as_u64)
+        {
+            if ctx > 0 {
+                entry.context_length = Some(ctx as usize);
+            }
+        }
+    }
+    if entry.prompt_price_per_mtok.is_none() {
+        if let Some(p) = parse_num(item.get("input_cost_per_1m"))
+            .or_else(|| parse_num(item.pointer("/pricing/input")))
+            .filter(|v| *v > 0.0)
+        {
+            entry.prompt_price_per_mtok = Some(p);
+        }
+    }
+    if entry.completion_price_per_mtok.is_none() {
+        if let Some(c) = parse_num(item.get("output_cost_per_1m"))
+            .or_else(|| parse_num(item.pointer("/pricing/output")))
+            .filter(|v| *v > 0.0)
+        {
+            entry.completion_price_per_mtok = Some(c);
+        }
+    }
+    if item.pointer("/features/tool_call").and_then(Value::as_bool) == Some(true)
+        && !entry.supported_parameters.iter().any(|p| p == "tools")
+    {
+        entry.supported_parameters.push("tools".to_string());
+    }
+    if item
+        .pointer("/features/structured_output")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && !entry
+            .supported_parameters
+            .iter()
+            .any(|p| p == "structured_outputs")
+    {
+        entry
+            .supported_parameters
+            .push("structured_outputs".to_string());
+    }
+}
+
 pub fn merge_ai_model_directory_compacted(
     bundle: &mut ModelIntelBundle,
     val: &Value,
@@ -288,50 +407,46 @@ pub fn merge_ai_model_directory_compacted(
         "MIT",
         now_epoch,
     );
-    let Some(arr) = val
+    let mut added = 0usize;
+    if let Some(arr) = val
         .get("models")
         .and_then(Value::as_array)
         .or_else(|| val.as_array())
-    else {
+    {
+        for item in arr {
+            if added >= max_entries {
+                break;
+            }
+            merge_directory_item(bundle, None, None, item, &mut added, max_entries);
+        }
         return;
-    };
-    let mut added = 0usize;
-    for item in arr {
-        if added >= max_entries {
-            break;
-        }
-        let Some(id) = item
-            .get("id")
-            .or_else(|| item.get("model"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let key = canonicalize_model_key(id);
-        let already = bundle.models.contains_key(&key);
-        let Some(entry) = upsert_entry(bundle, id) else {
-            continue;
-        };
-        if !already {
-            added += 1;
-        }
-        if entry.context_length.is_none() {
-            if let Some(ctx) = item.get("context_length").and_then(Value::as_u64) {
-                if ctx > 0 {
-                    entry.context_length = Some(ctx as usize);
+    }
+    if let Some(providers) = val.as_object() {
+        for (prov_key, prov_obj) in providers {
+            if added >= max_entries {
+                break;
+            }
+            let Some(models_obj) = prov_obj.get("models").and_then(Value::as_object) else {
+                continue;
+            };
+            let prov_id = prov_obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(prov_key.as_str());
+            for (m_key, item) in models_obj {
+                if added >= max_entries {
+                    break;
                 }
-            }
-        }
-        if entry.prompt_price_per_mtok.is_none() {
-            if let Some(p) = parse_num(item.get("input_cost_per_1m")).filter(|v| *v > 0.0) {
-                entry.prompt_price_per_mtok = Some(p);
-            }
-        }
-        if entry.completion_price_per_mtok.is_none() {
-            if let Some(c) = parse_num(item.get("output_cost_per_1m")).filter(|v| *v > 0.0) {
-                entry.completion_price_per_mtok = Some(c);
+                merge_directory_item(
+                    bundle,
+                    Some(prov_id),
+                    Some(m_key.as_str()),
+                    item,
+                    &mut added,
+                    max_entries,
+                );
             }
         }
     }
@@ -369,6 +484,46 @@ pub fn merge_free_ai_models_json(bundle: &mut ModelIntelBundle, val: &Value, now
         };
         if let Some(entry) = upsert_entry(bundle, &free_id) {
             entry.is_free_tier = true;
+            if entry.context_length.is_none() {
+                if let Some(ctx) = item
+                    .get("context_window")
+                    .or_else(|| item.get("context_length"))
+                    .and_then(Value::as_u64)
+                    .filter(|&c| c > 0)
+                {
+                    entry.context_length = Some(ctx as usize);
+                }
+            }
+            if item.get("supports_tools").and_then(Value::as_bool) == Some(true)
+                && !entry.supported_parameters.iter().any(|p| p == "tools")
+            {
+                entry.supported_parameters.push("tools".to_string());
+            }
+            if item
+                .get("supports_structured_outputs")
+                .and_then(Value::as_bool)
+                == Some(true)
+                && !entry
+                    .supported_parameters
+                    .iter()
+                    .any(|p| p == "structured_outputs")
+            {
+                entry
+                    .supported_parameters
+                    .push("structured_outputs".to_string());
+            }
+            if entry.quality_intelligence.is_none() {
+                if let Some(q) = clamp_quality(
+                    parse_num(item.get("quality")).or_else(|| parse_num(item.get("score"))),
+                ) {
+                    entry.quality_intelligence = Some(q);
+                }
+            }
+            if entry.param_count_b.is_none() {
+                if let Some(pb) = parse_num(item.pointer("/hf/paramsB")).filter(|v| *v > 0.0) {
+                    entry.param_count_b = Some(pb);
+                }
+            }
         }
     }
 }
