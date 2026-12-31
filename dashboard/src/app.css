@@ -98,6 +98,34 @@
 	display: none !important;
 }
 
+@layer base {
+	a[href]:not([aria-disabled='true']),
+	summary:not([aria-disabled='true']),
+	button:not(:disabled):not([aria-disabled='true']),
+	input:is([type='button'], [type='submit'], [type='reset']):not(:disabled):not([aria-disabled='true']),
+	[role='button']:not(:disabled):not([aria-disabled='true']),
+	[role='tab']:not(:disabled):not([aria-disabled='true']),
+	[role='menuitem']:not(:disabled):not([aria-disabled='true']),
+	[role='option']:not(:disabled):not([aria-disabled='true']) {
+		cursor: pointer;
+	}
+
+	a[aria-disabled='true'],
+	summary[aria-disabled='true'],
+	button:is(:disabled, [aria-disabled='true']),
+	input:is([type='button'], [type='submit'], [type='reset']):is(:disabled, [aria-disabled='true']),
+	[role='button']:is(:disabled, [aria-disabled='true']),
+	[role='tab']:is(:disabled, [aria-disabled='true']),
+	[role='menuitem']:is(:disabled, [aria-disabled='true']),
+	[role='option']:is(:disabled, [aria-disabled='true']) {
+		cursor: default;
+	}
+}
+
+.btn:is(.btn-disabled, :disabled, [disabled], [aria-disabled='true']) {
+	cursor: default;
+}
+
 html {
 	overflow-x: clip;
 	scroll-padding-top: calc(var(--sticky-top-offset, 3.25rem) + var(--ctrl-bar-h, 0px) + 0.75rem);
