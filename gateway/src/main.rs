@@ -15,6 +15,7 @@ mod app_guard;
 mod app_guard_tests;
 mod app_identity;
 mod bandit;
+mod bandit_joint;
 mod bandit_priors;
 mod bandit_rightsize;
 mod bench;

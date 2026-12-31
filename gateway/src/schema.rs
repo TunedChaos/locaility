@@ -26,7 +26,7 @@ use crate::state::AppState;
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
 /// Current frozen `locaility.db` SQLite schema version.
-pub const USAGE_DB_SCHEMA_VERSION: i64 = 3;
+pub const USAGE_DB_SCHEMA_VERSION: i64 = 4;
 
 /// Current frozen `queue.db` SQLite schema version.
 pub const QUEUE_DB_SCHEMA_VERSION: i64 = 1;
@@ -202,6 +202,7 @@ pub fn migrate_usage_db(conn: &Connection) -> Result<i64, String> {
     crate::monitor::migrate(conn)?;
     crate::energy::migrate(conn)?;
     crate::scorecard::store::migrate(conn)?;
+    crate::scorecard::harness_store::migrate(conn)?;
     conn.execute_batch(crate::bench::store::BENCHMARKS_SCHEMA)
         .map_err(|e| format!("benchmarks migration failed: {e}"))?;
     conn.execute_batch(crate::bench::speed_store::SPEED_BENCHMARKS_SCHEMA)
@@ -220,6 +221,10 @@ pub fn migrate_usage_db(conn: &Connection) -> Result<i64, String> {
         (
             3_i64,
             "frozen v1 interface schema: task_holds, task_queue, monitor, energy, benchmarks, downloads, and schema_migrations",
+        ),
+        (
+            4_i64,
+            "joint model-harness scorecards table for dynamic auto-harness routing",
         ),
     ] {
         conn.execute(

@@ -155,6 +155,21 @@ pub struct PickResult {
     /// Effective 4-tier execution mode selected ('gpu', 'hybrid', 'cpu', 'nvme').
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_mode: Option<String>,
+    /// Selected coding harness ID when dynamic or pinned harness resolution is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Harness selection mode ("auto" or "pinned").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_mode: Option<String>,
+    /// Suggested CLI invocation template for the chosen `(model, harness)` pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_cmd_hint: Option<String>,
+    /// Recommended cloud model slug when Tier-3 `cloud_bypass` triggers (zero keys stored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_cloud_model: Option<String>,
+    /// Structured fallback reason code when primary constraints degrade or escalate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 /// Parse `"auto"` or `"auto:<task-or-tier>"`. Returns `None` for explicit model names.

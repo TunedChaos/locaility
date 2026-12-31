@@ -3,6 +3,7 @@
 //! integrity registry, custom drop-in overlays, `auto` selection config, and
 //! two-stage prerequisite/installer wiring.
 
+pub mod auto_select;
 mod cli;
 pub mod custom;
 mod docs;

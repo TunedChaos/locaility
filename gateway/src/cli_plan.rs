@@ -52,6 +52,13 @@ pub(crate) async fn cmd_pick(
             return 2;
         }
     };
+    let harness_opt = match take_opt(&mut argv, "--harness") {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("llm-use: {e}");
+            return 2;
+        }
+    };
     let min_ctx = match take_opt(&mut argv, "--ctx") {
         Ok(Some(raw)) => match raw.parse::<usize>() {
             Ok(n) => Some(n),
@@ -196,7 +203,14 @@ pub(crate) async fn cmd_pick(
             optimize,
         };
         return match select_plan(cfg, &snaps, &runtime::is_downloaded, &req) {
-            Ok(plan) => {
+            Ok(mut plan) => {
+                crate::harness::auto_select::enrich_plan_steps(
+                    &mut plan,
+                    cfg,
+                    &snaps,
+                    state_dir,
+                    harness_opt.as_deref(),
+                );
                 if json_out {
                     println!("{}", serde_json::to_string(&plan).unwrap_or_default());
                 } else {
@@ -211,8 +225,13 @@ pub(crate) async fn cmd_pick(
                         plan.estimated_latency_s
                     );
                     for s in &plan.steps {
+                        let h_tag = s
+                            .harness
+                            .as_deref()
+                            .map(|h| format!(", harness={h}"))
+                            .unwrap_or_default();
                         println!(
-                            "  - {}: {} (slot={}, node={}, device={}) {}",
+                            "  - {}: {} (slot={}, node={}, device={}{h_tag}) {}",
                             s.role,
                             s.model,
                             s.slot.as_deref().unwrap_or("none"),
@@ -249,7 +268,17 @@ pub(crate) async fn cmd_pick(
         ..selector::BanditContext::default()
     };
     match selector::select_model_with_bandit(cfg, &snaps, &runtime::is_downloaded, &req, &bctx) {
-        Ok(pick) => {
+        Ok(mut pick) => {
+            crate::harness::auto_select::attach_harness_to_pick(
+                &mut pick,
+                cfg,
+                &snaps,
+                state_dir,
+                harness_opt.as_deref(),
+                req.task.as_deref(),
+                None,
+                false,
+            );
             if json_out {
                 println!("{}", serde_json::to_string(&pick).unwrap_or_default());
             } else {

@@ -137,6 +137,11 @@ pub(crate) fn finish_pick_with_telemetry(
         direct_cloud_cost_usd,
         cloud_bypass,
         execution_mode,
+        harness: None,
+        harness_mode: None,
+        harness_cmd_hint: None,
+        recommended_cloud_model: None,
+        fallback_reason: None,
     }
 }
 

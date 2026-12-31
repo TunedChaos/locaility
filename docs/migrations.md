@@ -18,7 +18,7 @@ CI by `scripts/check-interface-freeze.sh` and `gateway/tests/interface_freeze.rs
 | Contract | Key | Current Version | Scope |
 | --- | --- | --- | --- |
 | Config schema | `config_schema_version` | `1` | `config.json` and `config.toml` |
-| Usage database | `usage_db_schema_version` | `3` | `<state_dir>/locaility.db` |
+| Usage database | `usage_db_schema_version` | `4` | `<state_dir>/locaility.db` |
 | Queue database | `queue_db_schema_version` | `1` | `<state_dir>/queue.db` |
 | Admin HTTP API | `admin_api_version` | `1` | `/admin/*` endpoints and `X-LOCAILITY-API-Version` |
 | CLI contract | `cli_contract_version` | `1` | Multi-call binaries, subcommands, and flags |
@@ -100,22 +100,24 @@ locaility doctor
 LocAIlity stores runtime state in two SQLite WAL databases under
 `${LOCAILITY_STATE:-~/.local/state/locaility}`:
 
-- `locaility.db` (`usage_db_schema_version = 3`): usage metrics, cloud usage,
+- `locaility.db` (`usage_db_schema_version = 4`): usage metrics, cloud usage,
   persistent task holds and FIFO task queue, dashboard history samples,
-  monitor samples and crash events, energy readings, benchmarks, and downloads.
+  monitor samples and crash events, energy readings, benchmarks, downloads,
+  `model_scorecards`, and joint `harness_scorecards`.
 - `queue.db` (`queue_db_schema_version = 1`, mode `0600`): crash-durable
   pending and interrupted prompt metadata for the Live Upcoming panel and
   non-retryable cancel flow.
 
-### Automatic Upgrade Path (`0.x` to Frozen `v3`)
+### Automatic Upgrade Path (`0.x` to `v4`)
 
 | Source State | What Happens on Startup |
 | --- | --- |
 | Legacy `usage.jsonl` only (`0.1.x`) | Imported once into `locaility.db` and renamed to `usage.jsonl.imported`. |
-| `locaility.db` v0 (no `schema_version` table, pre-`task_id` `usage` table) | Missing columns (`agent`, `ttft_ms`, `rounds`, `task_id`, `clean_first_pass`, `cached_prompt_tokens`, `is_retry`) are added via `ALTER TABLE`, indexes and subsystem tables are created, `schema_migrations` records v1..v3, and `schema_version` advances to `3`. All existing rows are preserved. |
-| `locaility.db` v1 (`0.2.x` to `0.5.x`) | Additive history, cloud usage, task holds, monitor, energy, benchmarks, and downloads tables are created and `schema_version` advances to `3`. |
-| `locaility.db` v2 (`0.6.x` to `0.8.4`) | Ensures `benchmarks`, `downloads`, and `schema_migrations` exist and advances `schema_version` to `3`. |
-| `locaility.db` > v3 or `queue.db` > v1 | Startup fails closed with an error naming the observed and supported schema versions so an older binary never corrupts newer data. |
+| `locaility.db` v0 (no `schema_version` table, pre-`task_id` `usage` table) | Missing columns (`agent`, `ttft_ms`, `rounds`, `task_id`, `clean_first_pass`, `cached_prompt_tokens`, `is_retry`) are added via `ALTER TABLE`, indexes and subsystem tables are created, `schema_migrations` records v1..v4, and `schema_version` advances to `4`. All existing rows are preserved. |
+| `locaility.db` v1 (`0.2.x` to `0.5.x`) | Additive history, cloud usage, task holds, monitor, energy, benchmarks, downloads, and scorecards tables are created and `schema_version` advances to `4`. |
+| `locaility.db` v2 (`0.6.x` to `0.8.4`) | Ensures `benchmarks`, `downloads`, `schema_migrations`, and scorecards tables exist and advances `schema_version` to `4`. |
+| `locaility.db` v3 (`0.8.5` to `0.21.3`) | Adds the `harness_scorecards` table keyed by `(node_id, hardware_fingerprint, model_id, harness_id, task_tier)` while keeping `model_scorecards` completely untouched, records v4 in `schema_migrations`, and advances `schema_version` to `4`. |
+| `locaility.db` > v4 or `queue.db` > v1 | Startup fails closed with an error naming the observed and supported schema versions so an older binary never corrupts newer data. |
 
 ### Backing Up and Restoring Before Major Upgrades
 

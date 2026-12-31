@@ -21,7 +21,7 @@ use crate::node_staging;
 use crate::profiles::attestation;
 use crate::profiles::model_intel::{
     compute_top_model_challenger, load_verified_model_intel, read_model_intel_meta,
-    write_verified_model_intel, IntelSidecarMeta, ModelIntelBundle, MAX_COMPACTED_INTEL_BYTES,
+    write_verified_model_intel, IntelSidecarMeta, MAX_COMPACTED_INTEL_BYTES,
     MAX_RAW_DIRECTORY_BYTES,
 };
 use crate::profiles::model_intel_sources::{
