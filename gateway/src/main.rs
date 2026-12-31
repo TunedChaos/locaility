@@ -87,6 +87,9 @@ mod model_display;
 mod monitor;
 mod node;
 mod node_auth;
+mod node_control;
+#[cfg(test)]
+mod node_control_tests;
 mod node_discovery;
 mod node_energy;
 mod node_failover;
