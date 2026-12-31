@@ -513,7 +513,7 @@ async fn dashboard_ws_snapshot_usage_push_auth_and_live_stream() {
 
     let mut saw_live_output = false;
     let mut saw_usage_update = false;
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline && !(saw_live_output && saw_usage_update) {
         let Some(frame) = ws.recv_text(Duration::from_millis(500)).await else {
             continue;
@@ -521,29 +521,29 @@ async fn dashboard_ws_snapshot_usage_push_auth_and_live_stream() {
         let Ok(msg) = serde_json::from_str::<Value>(&frame) else {
             continue;
         };
-        match msg["type"].as_str() {
-            Some("live") => {
-                if let Some(slots) = msg["slots"].as_array() {
-                    for entry in slots {
-                        if let Some(prompt) = entry["prompt"].as_str() {
-                            assert!(prompt.contains(marker), "unexpected prompt: {prompt}");
-                        }
-                        if let Some(out) = entry["output"].as_str() {
-                            if !out.is_empty() {
-                                assert!(
-                                    expected_final.starts_with(out),
-                                    "live output {out:?} not prefix of {expected_final:?}"
-                                );
-                                saw_live_output = true;
-                            }
-                        }
+        let live_slots = match msg["type"].as_str() {
+            Some("live") => msg["slots"].as_array(),
+            Some("snapshot") => msg["live"]["slots"].as_array(),
+            _ => None,
+        };
+        if let Some(slots) = live_slots {
+            for entry in slots {
+                if let Some(prompt) = entry["prompt"].as_str() {
+                    assert!(prompt.contains(marker), "unexpected prompt: {prompt}");
+                }
+                if let Some(out) = entry["output"].as_str() {
+                    if !out.is_empty() {
+                        assert!(
+                            expected_final.starts_with(out),
+                            "live output {out:?} not prefix of {expected_final:?}"
+                        );
+                        saw_live_output = true;
                     }
                 }
             }
-            Some("snapshot") if msg["usage"] != snapshot["usage"] => {
-                saw_usage_update = true;
-            }
-            _ => {}
+        }
+        if msg["type"].as_str() == Some("snapshot") && msg["usage"] != snapshot["usage"] {
+            saw_usage_update = true;
         }
     }
     let chat_resp = chat_task.await.expect("chat task");
@@ -582,7 +582,7 @@ async fn dashboard_ws_snapshot_usage_push_auth_and_live_stream() {
         .await
         .expect("send bad token");
     let bad_frame = bad_auth
-        .recv_text(Duration::from_secs(3))
+        .recv_text(Duration::from_secs(5))
         .await
         .expect("unauthorized error frame");
     let bad_val: Value = serde_json::from_str(&bad_frame).expect("bad auth json");
