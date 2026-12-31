@@ -7,9 +7,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+#[path = "system_harness_pty.rs"]
+mod pty_actions;
+
 use crate::cli_kit;
+use crate::config::Config;
 use crate::control::staged::backup_and_write_config;
-use crate::harness::auto_select::resolve_auto_harness_pool;
+use crate::harness::auto_select::{resolve_auto_harness_pool, AutoHarnessIntent};
 use crate::harness::intel_sync::{
     load_verified_harness_intel, read_harness_intel_meta, sync_weekly_intel_live,
 };
@@ -17,14 +21,18 @@ use crate::harness::portability::audit_project_portability;
 use crate::harness::prereqs::{
     check_prereqs, execute_headless_zero_sudo, run_cmd_with_augmented_path,
 };
+use crate::harness::pty_session::global_session_manager;
 use crate::harness::recommend::{
     compare_harnesses, recommend_harness, walk_away_score, RecommendReq,
 };
+use crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade;
 use crate::harness::{
     detect_all, find_graveyard_match, is_valid_auto_selector, load_catalog,
     load_harness_config_block, load_harnesses, wire, AutonomyTier,
 };
 use crate::profiles::model_intel::{load_verified_model_intel, read_model_intel_meta};
+use crate::secrets_store::{detect_backends, list_secret_names};
+use crate::selector::Tier;
 
 fn str_field(args: &Value, key: &str) -> Option<String> {
     args.get(key)
@@ -94,6 +102,9 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
             let cmd_sudo = e
                 .effective_install_cmd()
                 .is_some_and(|c| c.contains("sudo "));
+            let third_party_score = h_intel
+                .as_ref()
+                .and_then(|hi| hi.remote_scores.get(&e.id).copied());
             json!({
                 "id": e.id,
                 "name": e.display_name(),
@@ -111,6 +122,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
                 "fit": e.fit,
                 "footprint": e.footprint,
                 "walk_away_score": walk_away_score(e),
+                "third_party_score": third_party_score,
                 "edit_format": e.pairing_hints.edit_format,
                 "capabilities": e.capabilities,
                 "rubric": e.rubric,
@@ -120,11 +132,30 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
 
     let active_raw = cfg.pointer("/harness/id").cloned().unwrap_or(Value::Null);
     let mode = if h_block.is_auto() { "auto" } else { "pinned" };
+    let parsed_cfg = Config::from_value(cfg).unwrap_or_default();
+    let recommended_install = evaluate_uninstalled_upgrade(
+        state_dir,
+        cfg,
+        &parsed_cfg,
+        &[],
+        &pool.eligible,
+        parsed_cfg.default_model.as_deref(),
+        AutoHarnessIntent::General,
+        Tier::Medium,
+        None,
+    );
 
     json!({
         "active": active_raw,
         "mode": mode,
         "exclude": h_block.exclude,
+        "dismissed_recommendations": h_block.dismissed_recommendations,
+        "recommended_install": recommended_install,
+        "active_pty_sessions": global_session_manager().list_active(),
+        "secrets": {
+            "backends": detect_backends(state_dir),
+            "items": list_secret_names(state_dir),
+        },
         "auto_sync_installed": h_block.auto_sync_installed,
         "auto_pool": pool_ids,
         "sidelined_graveyard": pool.sidelined_graveyard,
@@ -183,8 +214,14 @@ fn exec_harness_select_or_sync(
             "exclude": exclude,
             "auto_sync_installed": true,
         });
+        if !existing.dismissed_recommendations.is_empty() {
+            h_obj["dismissed_recommendations"] = json!(existing.dismissed_recommendations);
+        }
         if !existing.custom.is_empty() {
             h_obj["custom"] = serde_json::to_value(&existing.custom).unwrap_or_else(|_| json!([]));
+        }
+        if !existing.dismissed_recommendations.is_empty() {
+            h_obj["dismissed_recommendations"] = json!(existing.dismissed_recommendations);
         }
         if let Some(obj) = next.as_object_mut() {
             obj.insert("harness".into(), h_obj);
@@ -246,6 +283,9 @@ fn exec_harness_select_or_sync(
         });
         if !existing.custom.is_empty() {
             h_obj["custom"] = serde_json::to_value(&existing.custom).unwrap_or_else(|_| json!([]));
+        }
+        if !existing.dismissed_recommendations.is_empty() {
+            h_obj["dismissed_recommendations"] = json!(existing.dismissed_recommendations);
         }
         if let Some(obj) = next.as_object_mut() {
             obj.insert("harness".into(), h_obj);
@@ -376,6 +416,9 @@ pub fn handle_system_harness_post(
     state_dir: &Path,
     dry_run: bool,
 ) -> Option<Result<(Value, bool), String>> {
+    if let Some(res) = pty_actions::handle_pty_and_secrets_post(action, req, state_dir, dry_run) {
+        return Some(res);
+    }
     match action {
         "harness_select" => Some(exec_harness_select_or_sync(
             cfg_path, state_dir, req, dry_run, true,

@@ -417,3 +417,123 @@ async fn admin_system_api_supports_auto_mode_exclude_recommend_compare_audit_and
         .unwrap()
         .contains("locaility harness select sudo-bound-cli"));
 }
+
+#[tokio::test]
+async fn admin_system_api_exposes_blind_secrets_pty_install_dismiss_and_auto_default_model() {
+    let fx = start_fixture(
+        "harness-pty-secrets-api",
+        Some(json!({
+            "gateway": {
+                "host": "127.0.0.1",
+                "port": 29881,
+                "admin_token_env": "LOCAILITY_TEST_PTY_SECRETS_UNSET_TOKEN"
+            },
+            "default_model": "auto",
+            "models": {"qwen4": {"context": 32768}},
+            "harness": {"id": "auto", "exclude": []}
+        })),
+        None,
+    )
+    .await;
+
+    // 1. Write-only secret_set / secret_list / secret_delete over /admin/control/system
+    let (bad_st, _) = post_sys(
+        &fx.base_url,
+        &json!({"action": "secret_set", "name": "SUDO_PASSWORD", "value": "nope", "dry_run": false}),
+    )
+    .await;
+    assert!(bad_st >= 400, "SUDO_PASSWORD must be rejected");
+
+    let secret_raw = "hf_ui_vault_secret_88776655";
+    let (set_st, set_body) = post_sys(
+        &fx.base_url,
+        &json!({"action": "secret_set", "name": "HF_TOKEN", "value": secret_raw, "dry_run": false}),
+    )
+    .await;
+    assert_eq!(set_st, 200, "secret_set failed: {set_body}");
+    assert!(!set_body.to_string().contains(secret_raw));
+
+    let (sys_st, sys_snap) = get_sys(&fx.base_url).await;
+    assert_eq!(sys_st, 200);
+    assert!(!sys_snap.to_string().contains(secret_raw));
+    let sec_items = sys_snap["harnesses"]["secrets"]["items"]
+        .as_array()
+        .expect("expected harnesses.secrets.items array");
+    assert!(sec_items.iter().any(|i| i["name"] == "HF_TOKEN"));
+
+    // 2. Dismiss recommendation endpoint persists and exposes dismissed_recommendations
+    let (dis_st, dis_body) = post_sys(
+        &fx.base_url,
+        &json!({"action": "harness_dismiss_recommendation", "harness": "aider", "dry_run": false}),
+    )
+    .await;
+    assert_eq!(dis_st, 200, "dismiss failed: {dis_body}");
+    assert_eq!(dis_body["dismissed_recommendations"], json!(["aider"]));
+
+    // 3. default_model = "auto" promotes "auto" to index 0 when wiring a harness
+    let env_out = fx.dir.join("auto-default.env");
+    let dropins = fx.dir.join("harnesses.d");
+    fs::create_dir_all(&dropins).unwrap();
+    let script_path = fx.dir.join("quick-pty-install.sh");
+    fs::write(&script_path, "#!/bin/sh\nprintf 'installing mock-ui-cli\\n'\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        dropins.join("ui_pty.json"),
+        serde_json::to_string_pretty(&json!({
+            "harnesses": [{
+                "id": "mock-ui-cli",
+                "name": "Mock UI CLI",
+                "tier": "verified",
+                "footprint": "tiny",
+                "fit": "ui pty test",
+                "binaries": ["sh"],
+                "prereqs": [],
+                "install_cmd": script_path.to_str().unwrap(),
+                "config_path": env_out.to_str().unwrap(),
+                "wire_strategy": "env_profile",
+                "run_template": "sh -c {prompt}",
+                "capabilities": {"multi_model": true, "non_interactive": true, "read_only_agent": false, "rules": false, "skills": false, "mcp": false, "custom_agents": false, "weak_tool_call_fallback": false}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (pty_st, pty_body) = post_sys(
+        &fx.base_url,
+        &json!({"action": "harness_pty_start", "harness": "mock-ui-cli", "install_prereqs": false, "dry_run": false}),
+    )
+    .await;
+    assert_eq!(pty_st, 200, "harness_pty_start failed: {pty_body}");
+    let sid = pty_body["session_id"].as_str().unwrap().to_string();
+
+    for _ in 0..40 {
+        let (st_code, st_body) = post_sys(
+            &fx.base_url,
+            &json!({"action": "harness_pty_status", "session_id": sid, "since_seq": 0, "dry_run": true}),
+        )
+        .await;
+        assert_eq!(st_code, 200);
+        if st_body["status"] == "succeeded" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let wired_env = fs::read_to_string(&env_out).expect("expected auto-wired env file");
+    assert!(
+        wired_env.contains("OPENAI_MODEL=\"auto\"") || wired_env.contains("MODEL=\"auto\""),
+        "expected default_model='auto' to wire 'auto' as primary model, got:\n{wired_env}"
+    );
+
+    let (del_st, _) = post_sys(
+        &fx.base_url,
+        &json!({"action": "secret_delete", "name": "HF_TOKEN", "dry_run": false}),
+    )
+    .await;
+    assert_eq!(del_st, 200);
+}
