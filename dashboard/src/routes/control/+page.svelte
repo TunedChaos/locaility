@@ -1,6 +1,9 @@
 <!-- dashboard/src/routes/control/+page.svelte -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import EnergyUpsControlPanel from '$lib/components/control/EnergyUpsControlPanel.svelte';
 	import GatewaySecurityPanel from '$lib/components/control/GatewaySecurityPanel.svelte';
 	import ModelsCleanupPanel from '$lib/components/control/ModelsCleanupPanel.svelte';
@@ -8,21 +11,23 @@
 	import PreferencesPanel from '$lib/components/control/PreferencesPanel.svelte';
 	import SystemRulesServicesPanel from '$lib/components/control/SystemRulesServicesPanel.svelte';
 	import LockBadge from '$lib/components/shell/LockBadge.svelte';
+	import PageSectionsBar from '$lib/components/shell/PageSectionsBar.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
+	import {
+		CONTROL_TABS,
+		CONTROL_TAB_SECTIONS,
+		countDirtyByControlTab,
+		resolveControlTabFromUrl,
+		type ControlTabDef,
+		type ControlTabId
+	} from '$lib/utils/nav_catalog';
+	import { focusAndScrollSection } from '$lib/utils/section_jump';
 
-	type ControlTabId = 'preferences' | 'gateway' | 'nodes' | 'models' | 'energy' | 'system';
-
-	const TABS: ReadonlyArray<{ id: ControlTabId; label: string }> = [
-		{ id: 'preferences', label: 'Preferences & Setup' },
-		{ id: 'gateway', label: 'Gateway, Routing & Reserves' },
-		{ id: 'nodes', label: 'Nodes, Discovery & SSH' },
-		{ id: 'models', label: 'Models, Runtime & Cleanup' },
-		{ id: 'energy', label: 'Energy & UPS Protection' },
-		{ id: 'system', label: 'Rules, Webhooks, Services & Doctor' }
-	];
-
-	let activeTab = $state<ControlTabId>('preferences');
+	const initialResolved = resolveControlTabFromUrl(page.url.search, page.url.hash);
+	let activeTab = $state<ControlTabId>(initialResolved.tab);
+	let ctrlBarHeight = $state(88);
+	let lastHandledTargetKey = '';
 
 	const unseenOptionsCount = $derived(
 		(controlStore.serverState?.setup_options ?? []).filter((o) => !o.seen).length +
@@ -30,10 +35,53 @@
 	);
 	const stagedCount = $derived(gatewayStore.control.staged.length);
 	const backupsCount = $derived(controlStore.serverState?.backups?.length ?? 0);
+	const dirtyByTab = $derived(
+		countDirtyByControlTab(
+			controlStore.dirtyPaths,
+			controlStore.draftSetup,
+			controlStore.draftPrefs
+		)
+	);
 
 	onMount(() => {
 		void controlStore.loadState();
 	});
+
+	$effect(() => {
+		const search = page.url.search;
+		const hash = page.url.hash;
+		const resolved = resolveControlTabFromUrl(search, hash);
+		if (search.includes('tab=') || resolved.sectionId !== null) {
+			activeTab = resolved.tab;
+		}
+		if (resolved.sectionId) {
+			const targetKey = `${search}|${hash}`;
+			if (targetKey !== lastHandledTargetKey) {
+				lastHandledTargetKey = targetKey;
+				void focusAndScrollSection(resolved.sectionId);
+			}
+		}
+	});
+
+	function selectTab(nextTab: ControlTabId): void {
+		activeTab = nextTab;
+		lastHandledTargetKey = '';
+		void goto(`${resolve('/control')}?tab=${encodeURIComponent(nextTab)}`, {
+			replace: true,
+			reset: false
+		});
+	}
+
+	function mobileOptionLabel(tab: ControlTabDef): string {
+		const dirty = dirtyByTab[tab.id];
+		if (dirty > 0) {
+			return `${tab.label} (${dirty} unsaved)`;
+		}
+		if (tab.id === 'preferences' && unseenOptionsCount > 0) {
+			return `${tab.label} (${unseenOptionsCount} new)`;
+		}
+		return tab.label;
+	}
 
 	function openBackupsAndStaged(): void {
 		controlStore.openDrawer(stagedCount > 0 ? 'staged' : 'backups');
@@ -53,10 +101,15 @@
 	}
 </script>
 
-<div class="flex min-w-0 flex-col gap-4">
-	<section class="card border border-base-300 bg-base-200/90 shadow-xs">
-		<div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-base-300/80 px-4 py-3">
-			<div class="flex min-w-0 flex-wrap items-center gap-2">
+<div style="--ctrl-bar-h: {ctrlBarHeight}px;" class="flex min-w-0 flex-col gap-4">
+	<section
+		bind:clientHeight={ctrlBarHeight}
+		data-testid="control-sticky-bar"
+		style="top: var(--sticky-top-offset, 48px);"
+		class="card sticky z-20 border border-base-300 bg-base-200/95 shadow-sm backdrop-blur-xs"
+	>
+		<div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/80 px-3 py-2 sm:px-4 sm:py-2.5">
+			<div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
 				<h2 class="text-xs font-semibold tracking-wider text-base-content/85 uppercase">
 					Control Panel
 				</h2>
@@ -81,14 +134,16 @@
 					class="btn btn-outline btn-xs"
 					onclick={() => void controlStore.loadState()}
 				>
-					{controlStore.loading ? 'Refreshing...' : 'Refresh State'}
+					<span class="sm:hidden">{controlStore.loading ? '...' : 'Refresh'}</span>
+					<span class="hidden sm:inline">{controlStore.loading ? 'Refreshing...' : 'Refresh State'}</span>
 				</button>
 				<button
 					type="button"
 					class="btn btn-outline btn-xs"
 					onclick={openBackupsAndStaged}
 				>
-					Backups &amp; Staged Queue
+					<span class="sm:hidden">Backups</span>
+					<span class="hidden sm:inline">Backups &amp; Staged Queue</span>
 					{#if stagedCount > 0}
 						<span class="badge badge-warning badge-xs font-mono">{stagedCount} staged</span>
 					{:else if backupsCount > 0}
@@ -98,30 +153,62 @@
 			</div>
 		</div>
 
+		<div class="px-3 py-2 sm:hidden">
+			<label class="flex items-center gap-2 text-xs">
+				<span class="shrink-0 text-[11px] font-semibold text-base-content/65 uppercase">Domain</span>
+				<select
+					data-testid="control-domain-select"
+					aria-label="Control Panel domain"
+					class="select select-bordered select-xs min-w-0 flex-1 bg-base-100 text-xs font-medium"
+					value={activeTab}
+					onchange={(e) => selectTab(e.currentTarget.value as ControlTabId)}
+				>
+					{#each CONTROL_TABS as tab (tab.id)}
+						<option value={tab.id}>{mobileOptionLabel(tab)}</option>
+					{/each}
+				</select>
+			</label>
+		</div>
+
 		<div
 			role="tablist"
 			aria-label="Control Panel domains"
-			class="tabs tabs-border flex-wrap gap-1 px-3 pt-2"
+			class="no-scrollbar hidden items-center gap-1 overflow-x-auto px-3 py-1.5 sm:flex"
 		>
-			{#each TABS as tab (tab.id)}
+			{#each CONTROL_TABS as tab (tab.id)}
 				<button
 					type="button"
 					role="tab"
 					data-control-tab={tab.id}
 					aria-selected={activeTab === tab.id}
-					class="tab text-xs font-medium {activeTab === tab.id
-						? 'tab-active font-semibold text-primary'
-						: 'text-base-content/70 hover:text-base-content'}"
-					onclick={() => (activeTab = tab.id)}
+					class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors {activeTab ===
+					tab.id
+						? 'bg-primary/15 font-semibold text-primary ring-1 ring-primary/35'
+						: 'text-base-content/75 hover:bg-base-300/60 hover:text-base-content'}"
+					onclick={() => selectTab(tab.id)}
 				>
-					<span>{tab.label}</span>
+					<span class="xl:hidden">{tab.shortLabel}</span>
+					<span class="hidden xl:inline">{tab.label}</span>
+					{#if dirtyByTab[tab.id] > 0}
+						<span
+							data-testid="control-tab-dirty-{tab.id}"
+							title="{dirtyByTab[tab.id]} unsaved draft edit(s)"
+							class="badge badge-warning badge-xs font-mono tabular-nums"
+						>
+							{dirtyByTab[tab.id]}
+						</span>
+					{/if}
 					{#if tab.id === 'preferences' && unseenOptionsCount > 0}
-						<span class="badge badge-accent badge-xs ml-1.5 font-mono">{unseenOptionsCount}</span>
+						<span class="badge badge-accent badge-xs font-mono tabular-nums">
+							{unseenOptionsCount}
+						</span>
 					{/if}
 				</button>
 			{/each}
 		</div>
 	</section>
+
+	<PageSectionsBar sections={CONTROL_TAB_SECTIONS[activeTab]} label="Cards" />
 
 	{#if controlStore.lastMessage}
 		<div

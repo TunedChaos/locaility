@@ -193,3 +193,17 @@ test('PageSectionsBar, QuickJumpModal, BackToTopButton, and cross-page Configure
 	assert.match(nodesPage, /\?tab=nodes#ctrl-nodes-discovery/);
 	assert.match(livePage, /\?tab=gateway#ctrl-gw-tunables/);
 });
+
+test('Control Panel domain navigation is sticky, responsive across mobile/tablet/desktop, badges dirty tabs, and syncs ?tab=', () => {
+	const ctrlPage = readSrc('routes/control/+page.svelte');
+	assert.match(ctrlPage, /data-testid="control-sticky-bar"/);
+	assert.match(ctrlPage, /data-testid="control-domain-select"/);
+	assert.match(ctrlPage, /role="tablist"/);
+	assert.match(ctrlPage, /aria-label="Control Panel domains"/);
+	assert.match(ctrlPage, /data-control-tab=/);
+	assert.match(ctrlPage, /--sticky-top-offset/);
+	assert.match(ctrlPage, /--ctrl-bar-h/);
+	assert.match(ctrlPage, /resolveControlTabFromUrl/);
+	assert.match(ctrlPage, /countDirtyByControlTab/);
+	assert.match(ctrlPage, /PageSectionsBar/);
+});
