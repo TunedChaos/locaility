@@ -275,8 +275,12 @@ pub fn plan_prune_with_scorecards(
         .iter()
         .map(|(n, m)| (n.clone(), model_tags(m)))
         .collect();
-    let sc_evals =
-        crate::finder::prune_scorecard::evaluate_prune_scorecards(&model_roles_list, scorecards);
+    let parsed_cfg = crate::config::Config::from_value(cfg).ok();
+    let sc_evals = crate::finder::prune_scorecard::evaluate_prune_scorecards_with_specs(
+        parsed_cfg.as_ref(),
+        &model_roles_list,
+        scorecards,
+    );
     let has_any_sc = scorecards.iter().any(|c| c.is_seeded || c.total_runs > 0);
     let no_history = usage.is_empty() && !has_any_sc;
 
@@ -287,7 +291,19 @@ pub fn plan_prune_with_scorecards(
         let size_gib = m
             .get("size_gib")
             .and_then(Value::as_f64)
-            .or_else(|| m.get("memory_gib").and_then(Value::as_f64))
+            .filter(|&v| v > 0.0)
+            .or_else(|| {
+                m.get("memory_gib")
+                    .and_then(Value::as_f64)
+                    .filter(|&v| v > 0.0)
+            })
+            .or_else(|| {
+                parsed_cfg
+                    .as_ref()
+                    .and_then(|c| c.models.get(name))
+                    .and_then(crate::runtime::probe_cached_model_size_gib)
+                    .map(|v| (v * 100.0).round() / 100.0)
+            })
             .unwrap_or(0.0);
         let roles = model_tags(m);
         let (requests, last_used) = usage.get(name).cloned().unwrap_or((0, None));

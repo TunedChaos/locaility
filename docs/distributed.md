@@ -108,7 +108,8 @@ In the coordinator's `config.json`:
       "url": "http://198.51.100.20:18770",
       "token_env": "LOCAILITY_NODE_TOKEN",
       "timeout_s": 900,
-      "allow_plaintext": true
+      "allow_plaintext": true,
+      "models": ["llama-70b"]
     }
   },
   "slots": [
@@ -159,6 +160,7 @@ LOCAILITY_NODE_ID=worker-a
 - `token_env`: the worker reads its accepted token(s) from this variable on the worker machine; the coordinator reads the outgoing token from the same variable name on the coordinator machine. The worker accepts a comma-separated list, which enables rotation (below).
 - `node_id`: optional. When set, the worker echoes the id back in every JSON response body (`"node_id"`) and in the `X-Locaility-Node-Id` response header. The coordinator compares it in constant time and rejects the worker on mismatch with a clear error on stderr, so a rogue machine cannot impersonate a configured worker. On the worker, set the id with `--node-id ID` or the `LOCAILITY_NODE_ID` environment variable.
 - `allow_plaintext`, `ca_cert`, `signing_key_env`: transport-security opt-ins documented in section 6 (TLS CA bundle, plaintext http opt-in, and a dedicated HMAC signing-key variable).
+- `models`: optional list of model aliases staged or installed on the worker. `POST /admin/plan` (`llm-use plan-task`) probes live worker `GET /models` first and merges `nodes.<name>.models` as an offline or LAN-staged inventory fallback when assigning unloaded remote slots.
 
 Authentication failures return a clear JSON error (`{"error": {"message": "...", "code": "unauthorized"}}`) and are logged to stderr on both sides with the request path and reason only. Token values are never logged or shown on the dashboard.
 

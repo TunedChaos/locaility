@@ -95,6 +95,57 @@ fn attach_node(mut body: Value, node_name: &str) -> Value {
     body
 }
 
+/// Probe a remote worker's `GET /models` endpoint with a bounded timeout and
+/// return verified `installed == true` inventory entries for placement planning.
+pub(crate) async fn fetch_worker_installed_inventory(
+    node_name: &str,
+    node: &NodeConfig,
+    timeout_s: f64,
+) -> Option<Vec<crate::placement::ModelInventoryEntry>> {
+    let (status, body) = forward_worker(node_name, node, "GET", "/models", Vec::new(), timeout_s)
+        .await
+        .ok()?;
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    let items = body.get("models")?.as_array()?;
+    let mut out = Vec::new();
+    for item in items {
+        if item.get("installed").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(name) = item.get("name").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let mem = item
+            .get("memory_gib")
+            .and_then(Value::as_f64)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(0.0);
+        let size = item
+            .get("size_gib")
+            .and_then(Value::as_f64)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(mem);
+        let sha = item
+            .get("sha256")
+            .or_else(|| item.get("staged_sha256"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        out.push(crate::placement::ModelInventoryEntry {
+            name: name.to_string(),
+            installed: true,
+            size_gib: size,
+            memory_gib: mem,
+            checksum_sha256: sha,
+        });
+    }
+    Some(out)
+}
+
 /// `GET /admin/nodes/{name}/models`
 pub(crate) async fn node_models(
     State(state): State<AppState>,

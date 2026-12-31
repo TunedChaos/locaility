@@ -32,6 +32,9 @@ pub struct NodeConfig {
     /// Free-form labels used by tag pins ("tag:<tag>" in a model pin).
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Optional declared list of models installed or LAN-staged on this remote worker.
+    #[serde(default)]
+    pub models: Vec<String>,
     /// Relative capacity share for weighted dispatch. 1.0 is neutral; 0 is
     /// treated as 1.0 so a missing value never starves a node.
     #[serde(default = "default_node_weight")]

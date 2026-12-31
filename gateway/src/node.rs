@@ -253,6 +253,9 @@ pub(crate) struct NodeState {
     pub(crate) restart_required: Arc<AtomicBool>,
     /// Worker-wide single-download lock so only one download runs at a time (issue #59).
     pub(crate) download_gate: Arc<Mutex<()>>,
+    /// Per-slot async locks so distinct slots (`worker-gpu` + `worker-cpu`) can
+    /// load and unload concurrently without holding `rt` across multi-second I/O.
+    pub(crate) slot_locks: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>>,
     /// Worker-local energy sensors and UPS battery state machine.
     pub(crate) energy: Arc<crate::node_energy::NodeEnergyState>,
 }
@@ -260,6 +263,35 @@ pub(crate) struct NodeState {
 impl NodeState {
     pub(crate) fn node_id_opt(&self) -> Option<String> {
         self.node_id.clone()
+    }
+
+    pub(crate) fn slot_lock(&self, slot: &str) -> Arc<Mutex<()>> {
+        let mut map = self.slot_locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(slot.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub(crate) fn lock_key_for_slot(cfg: &crate::config::Config, slot: &str) -> String {
+        let is_isolated = crate::runtime::slots_or_default(cfg)
+            .iter()
+            .find(|s| s.name == slot)
+            .is_some_and(crate::device::isolated_slot);
+        if is_isolated {
+            format!("slot:{slot}")
+        } else {
+            "__shared_gpu_router__".to_string()
+        }
+    }
+
+    pub(crate) fn all_slot_locks_sorted(&self) -> Vec<Arc<Mutex<()>>> {
+        let mut map = self.slot_locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry("__shared_gpu_router__".to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())));
+        let mut entries: Vec<(String, Arc<Mutex<()>>)> =
+            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.into_iter().map(|(_, v)| v).collect()
     }
 }
 
@@ -328,6 +360,7 @@ pub(crate) fn test_state_with_control_opts(
         allow_remote_host_priv,
         restart_required: Arc::new(AtomicBool::new(false)),
         download_gate: Arc::new(Mutex::new(())),
+        slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
     }
 }
@@ -610,6 +643,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         allow_remote_host_priv,
         restart_required: Arc::new(AtomicBool::new(false)),
         download_gate: Arc::new(Mutex::new(())),
+        slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
     };
     let energy_task = crate::node_energy::spawn_worker_energy_loop(state.clone());

@@ -30,9 +30,11 @@ use crate::http_client;
 
 pub use builders::{
     expand_home, hf_hub_dir, is_downloaded, llamacpp_argv, llamacpp_cpu_env, llamacpp_gpu_env,
-    mlx_argv, render_models_ini, render_slot_models_ini, sglang_argv, slot_gpu_env,
-    slots_or_default, vllm_argv,
+    mlx_argv, probe_cached_model_size_gib, render_models_ini, render_slot_models_ini, sglang_argv,
+    slot_gpu_env, slots_or_default, vllm_argv,
 };
+#[cfg(test)]
+pub(crate) use cpu_slot::isolated_slot_port_offset;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeTarget {
@@ -95,6 +97,11 @@ pub fn effective_load_memory_gib(model_name: &str, m: &crate::config::ModelSpec)
     if let Some(size) = m.size_gib {
         if size.is_finite() && size > 0.0 {
             return Some(size);
+        }
+    }
+    if let Some(probed) = probe_cached_model_size_gib(m) {
+        if probed.is_finite() && probed > 0.0 {
+            return Some(probed);
         }
     }
     eprintln!(
