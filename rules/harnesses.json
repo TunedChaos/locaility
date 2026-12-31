@@ -898,7 +898,7 @@
       "extra_dirs": ["~/.hermes/bin", "~/.local/bin"],
       "prereqs": ["curl"],
       "config_path": "~/.config/locaility/harnesses/hermes.env",
-      "install_cmd": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
+      "install_cmd": "curl -fsSL https://hermesagent.com/install.sh | bash",
       "install_cmd_windows": "uv tool install --force hermes-agent",
       "run_template": "hermes chat -m {model} -q {prompt}",
       "read_only_template": null,

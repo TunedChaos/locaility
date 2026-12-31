@@ -122,6 +122,12 @@ fn aider_is_promoted_to_verified_with_uv_and_git_prereqs() {
         .unwrap_or_default()
         .contains("aaif-goose/goose"));
 
+    let hermes = entries.iter().find(|e| e.id == "hermes").expect("hermes");
+    assert_eq!(
+        hermes.install_cmd.as_deref(),
+        Some("curl -fsSL https://hermesagent.com/install.sh | bash")
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
