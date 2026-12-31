@@ -694,6 +694,6 @@ pub fn missing_prereqs_for_entries(entries: &[super::HarnessEntry]) -> Vec<Strin
     check_prereqs(None, &all_prereqs).missing
 }
 
-fn entry_prereqs(_entry: &super::HarnessEntry) -> &[String] {
-    &[]
+fn entry_prereqs(entry: &super::HarnessEntry) -> &[String] {
+    &entry.prereqs
 }

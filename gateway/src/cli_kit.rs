@@ -71,6 +71,8 @@ pub(crate) struct PlatformEntry {
     pub(crate) truncation_bytes: Option<usize>,
     #[serde(default)]
     pub(crate) default_role: Option<String>,
+    #[serde(default)]
+    pub(crate) harness_id: Option<String>,
 }
 
 fn default_fmt() -> String {
