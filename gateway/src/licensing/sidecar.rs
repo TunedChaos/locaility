@@ -79,6 +79,84 @@ pub fn read_weight_sidecar(weight_path: &Path) -> Option<WeightLicenseSidecar> {
     serde_json::from_str::<WeightLicenseSidecar>(&raw).ok()
 }
 
+/// Locate a cached `.gguf` or `.safetensors` file inside the local Hugging Face Hub
+/// snapshot cache (`models--<org>--<repo>/snapshots/<rev>/`) for a config entry
+/// whose `source` uses `"org/repo"` or `"org/repo:quant"` notation.
+pub fn resolve_hf_cached_weight_file(entry: &serde_json::Value) -> Option<PathBuf> {
+    let trimmed = entry
+        .get("source")
+        .and_then(serde_json::Value::as_str)?
+        .trim();
+    let (repo_part, quant_opt) = match trimmed.split_once(':') {
+        Some((r, q)) => (r.trim(), Some(q.trim().to_ascii_lowercase())),
+        None => (trimmed, None),
+    };
+    if !repo_part.contains('/') || repo_part.contains("..") {
+        return None;
+    }
+    let slug = format!("models--{}", repo_part.replace('/', "--"));
+    let snaps_dir = crate::runtime::hf_hub_dir().join(slug).join("snapshots");
+    let mut snap_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(rev) = entry
+        .get("pinned_revision")
+        .and_then(serde_json::Value::as_str)
+    {
+        let pinned = snaps_dir.join(rev.trim());
+        if pinned.is_dir() {
+            snap_dirs.push(pinned);
+        }
+    }
+    if let Ok(rd) = fs::read_dir(&snaps_dir) {
+        for d in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            if !snap_dirs.contains(&d) {
+                snap_dirs.push(d);
+            }
+        }
+    }
+    if let Some(digests) = entry
+        .get("sha256_digests")
+        .and_then(serde_json::Value::as_object)
+    {
+        for rel in digests.keys() {
+            for snap in &snap_dirs {
+                let cand = snap.join(rel);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for snap in &snap_dirs {
+        if let Ok(rd) = fs::read_dir(snap) {
+            let mut files: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|f| {
+                    f.is_file()
+                        && f.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                            let low = n.to_ascii_lowercase();
+                            low.ends_with(".gguf") || low.ends_with(".safetensors")
+                        })
+                })
+                .collect();
+            files.sort();
+            if let Some(ref q) = quant_opt {
+                if let Some(hit) = files.iter().find(|f| {
+                    f.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.to_ascii_lowercase().contains(q))
+                }) {
+                    return Some(hit.clone());
+                }
+            }
+            if let Some(first) = files.into_iter().next() {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn b64_encode(data: &[u8]) -> String {
@@ -163,6 +241,11 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+pub(crate) fn encode_raw_b64_for_test(bytes: &[u8]) -> String {
+    b64_encode(bytes)
+}
+
 pub fn encode_sidecar_header_b64(sidecar: &WeightLicenseSidecar) -> Result<String, String> {
     let json_bytes = serde_json::to_vec(sidecar).map_err(|e| format!("encode sidecar: {e}"))?;
     let encoded = b64_encode(&json_bytes);
@@ -179,8 +262,28 @@ pub fn decode_sidecar_header_b64(header_val: &str) -> Result<WeightLicenseSideca
     let decoded = b64_decode(header_val)?;
     let parsed: WeightLicenseSidecar = serde_json::from_slice(&decoded)
         .map_err(|e| format!("invalid license sidecar JSON: {e}"))?;
-    if parsed.schema_version != 1 || parsed.model_name.trim().is_empty() {
+    if parsed.schema_version != 1
+        || parsed.model_name.trim().is_empty()
+        || parsed.model_name.len() > 128
+    {
         return Err("unsupported or empty license sidecar payload".to_string());
+    }
+    if parsed
+        .source_repo
+        .as_deref()
+        .is_some_and(|s| s.len() > 160 || s.chars().any(char::is_control))
+    {
+        return Err("invalid source_repo in license sidecar".to_string());
+    }
+    if parsed
+        .weight_sha256
+        .as_deref()
+        .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("invalid weight_sha256 in license sidecar".to_string());
+    }
+    if !super::registry::is_valid_resolved_license(&parsed.license) {
+        return Err("unrecognized or non-canonical license metadata in sidecar".to_string());
     }
     Ok(parsed)
 }

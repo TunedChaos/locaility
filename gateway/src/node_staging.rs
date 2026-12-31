@@ -37,9 +37,10 @@ pub const HEADER_STAGE_SIZE: &str = "x-locaility-size-bytes";
 pub const HEADER_STAGE_LICENSE_B64: &str = "x-locaility-license-b64";
 
 /// Resolve a configured model entry to an existing local file on disk.
-/// Never accepts caller-supplied paths; only inspects the worker's own config.
+/// Never accepts caller-supplied paths; only inspects the worker's own config
+/// and local Hugging Face Hub snapshot cache (`models--<org>--<repo>/snapshots/<rev>/`).
 pub(crate) fn resolve_configured_model_file(entry: &Value) -> Option<PathBuf> {
-    for key in ["path", "gguf", "file"] {
+    for key in ["path", "gguf", "file", "source"] {
         if let Some(raw) = entry.get(key).and_then(Value::as_str) {
             let p = runtime::expand_home(raw.trim());
             if p.is_file() {
@@ -47,13 +48,7 @@ pub(crate) fn resolve_configured_model_file(entry: &Value) -> Option<PathBuf> {
             }
         }
     }
-    if let Some(src) = entry.get("source").and_then(Value::as_str) {
-        let p = runtime::expand_home(src.trim());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    crate::licensing::sidecar::resolve_hf_cached_weight_file(entry)
 }
 
 /// Compute streaming SHA-256 digest of a file on disk with O(1) memory.
@@ -382,21 +377,85 @@ pub(crate) async fn stage_model(State(state): State<NodeState>, req: Request<Bod
     }
     let memory_gib = params.get("memory_gib").and_then(|s| s.parse::<f64>().ok());
     let context = params.get("context").and_then(|s| s.parse::<usize>().ok());
+    let same_entity_cluster = params
+        .get("same_entity_cluster")
+        .is_some_and(|v| matches!(v.trim(), "1" | "true"));
+    let signed_license_sha = params
+        .get("license_sha256")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if let Some(ref lsha) = signed_license_sha {
+        if !is_valid_sha256_hex(lsha) {
+            return reply(
+                &state,
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"message": "invalid license_sha256 query digest", "code": "invalid_license_sidecar"}}),
+            );
+        }
+    }
 
-    let parsed_sidecar = match headers
+    let raw_lic_hdr = headers
         .get(HEADER_STAGE_LICENSE_B64)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    if headers.contains_key(crate::node_transport::HEADER_SIGNATURE)
+        && raw_lic_hdr.is_some()
+        && signed_license_sha.is_none()
     {
+        return reply(
+            &state,
+            StatusCode::UNAUTHORIZED,
+            json!({"error": {"message": "x-locaility-license-b64 requires HMAC-signed license_sha256 query parameter", "code": "unsigned_license_sidecar"}}),
+        );
+    }
+    if let Some(ref want_lsha) = signed_license_sha {
+        let Some(raw_b64) = raw_lic_hdr else {
+            return reply(
+                &state,
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"message": "missing x-locaility-license-b64 header matching signed license_sha256", "code": "invalid_license_sidecar"}}),
+            );
+        };
+        if sha256_hex(raw_b64.as_bytes()) != *want_lsha {
+            return reply(
+                &state,
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"message": "x-locaility-license-b64 digest mismatch against signed license_sha256", "code": "invalid_license_sidecar"}}),
+            );
+        }
+    }
+
+    let parsed_sidecar = match raw_lic_hdr {
         Some(raw_b64) => match crate::licensing::decode_sidecar_header_b64(raw_b64) {
             Ok(sc) => {
-                if sc.license.redistribution == crate::licensing::RedistributionPosture::Prohibited
+                if sc
+                    .weight_sha256
+                    .as_deref()
+                    .is_some_and(|w| !w.eq_ignore_ascii_case(&expected_sha))
                 {
                     return reply(
                         &state,
-                        StatusCode::FORBIDDEN,
-                        json!({"error": {"message": format!("model '{}' ({}) prohibits LAN weight redistribution", model_name, sc.license.display_name), "code": "redistribution_prohibited"}}),
+                        StatusCode::BAD_REQUEST,
+                        json!({"error": {"message": "license sidecar weight_sha256 does not match staged payload sha256", "code": "invalid_license_sidecar"}}),
+                    );
+                }
+                if let Err(err) = crate::licensing::ensure_lan_staging_consent(
+                    &state.state_dir,
+                    &model_name,
+                    &sc.license,
+                    same_entity_cluster,
+                    crate::licensing::ConsentMethod::ApiConfirmation,
+                ) {
+                    let st = if err.code == "redistribution_prohibited" {
+                        StatusCode::FORBIDDEN
+                    } else {
+                        StatusCode::PRECONDITION_REQUIRED
+                    };
+                    return reply(
+                        &state,
+                        st,
+                        json!({"error": {"message": err.message, "code": err.code}}),
                     );
                 }
                 Some(sc)
@@ -597,7 +656,13 @@ pub(crate) async fn stage_model(State(state): State<NodeState>, req: Request<Bod
     }
 
     let staged_license_id = if let Some(ref sc) = parsed_sidecar {
-        let _ = crate::licensing::write_weight_sidecar(&final_path, sc);
+        if let Err(e) = crate::licensing::write_weight_sidecar(&final_path, sc) {
+            return reply(
+                &state,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": {"message": format!("failed to persist license sidecar: {e}"), "code": "sidecar_write_failed"}}),
+            );
+        }
         Some(sc.license.license_id.clone())
     } else {
         None

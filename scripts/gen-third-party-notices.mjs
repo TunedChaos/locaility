@@ -260,20 +260,35 @@ export function renderThirdPartyNotices(rootDir = ROOT) {
     lines.push(`| \`${sanitizeCell(p.name)}\` | \`${sanitizeCell(p.version)}\` | \`${sanitizeCell(p.license)}\` |`);
   }
 
+  const spdxDir = path.join(rootDir, 'scripts', 'spdx-templates');
+  const offlineTemplates = [
+    ['MIT', 'MIT.txt'],
+    ['BSD-2-Clause', 'BSD-2-Clause.txt'],
+    ['BSD-3-Clause', 'BSD-3-Clause.txt'],
+    ['ISC', 'ISC.txt'],
+    ['Zlib', 'Zlib.txt'],
+    ['Unicode-3.0', 'Unicode-3.0.txt'],
+    ['BSL-1.0', 'BSL-1.0.txt'],
+    ['Unlicense', 'Unlicense.txt'],
+  ];
+
   lines.push(
     '',
-    '## 5. Standard Permissive License References',
+    '## 5. Offline Permissive License Texts & References',
     '',
-    '- **Apache-2.0 / Apache-2.0 WITH LLVM-exception:** Full text included in [LICENSE-APACHE](LICENSE-APACHE) and [https://spdx.org/licenses/Apache-2.0.html](https://spdx.org/licenses/Apache-2.0.html) ([LLVM-exception](https://spdx.org/licenses/LLVM-exception.html)).',
-    '- **MIT:** [https://spdx.org/licenses/MIT.html](https://spdx.org/licenses/MIT.html) (provided "AS IS" without warranty of any kind; upstream copyright notices preserved per crate/package repository above).',
-    '- **BSD-2-Clause & BSD-3-Clause:** [https://spdx.org/licenses/BSD-2-Clause.html](https://spdx.org/licenses/BSD-2-Clause.html) and [https://spdx.org/licenses/BSD-3-Clause.html](https://spdx.org/licenses/BSD-3-Clause.html).',
-    '- **ISC & 0BSD:** [https://spdx.org/licenses/ISC.html](https://spdx.org/licenses/ISC.html) and [https://spdx.org/licenses/0BSD.html](https://spdx.org/licenses/0BSD.html).',
-    '- **Zlib:** [https://spdx.org/licenses/Zlib.html](https://spdx.org/licenses/Zlib.html).',
-    '- **Unicode-3.0:** [https://spdx.org/licenses/Unicode-3.0.html](https://spdx.org/licenses/Unicode-3.0.html).',
-    '- **BSL-1.0:** [https://spdx.org/licenses/BSL-1.0.html](https://spdx.org/licenses/BSL-1.0.html).',
-    '- **Unlicense:** [https://spdx.org/licenses/Unlicense.html](https://spdx.org/licenses/Unlicense.html).',
+    '- **Apache-2.0 / Apache-2.0 WITH LLVM-exception:** Full text is bundled offline in [LICENSE-APACHE](LICENSE-APACHE) ([LLVM-exception](https://spdx.org/licenses/LLVM-exception.html)).',
+    '- **0BSD (Zero-Clause BSD, build-time lockfile only):** Public-equivalent permissive grant requiring zero notice reproduction ([https://spdx.org/licenses/0BSD.html](https://spdx.org/licenses/0BSD.html)).',
     '',
   );
+
+  for (const [label, fileName] of offlineTemplates) {
+    const tplPath = path.join(spdxDir, fileName);
+    if (!fs.existsSync(tplPath)) {
+      throw new Error(`missing offline SPDX template: ${tplPath}`);
+    }
+    const tplBody = fs.readFileSync(tplPath, 'utf8').trim();
+    lines.push(`### ${label}`, '', '```text', tplBody, '```', '');
+  }
 
   return lines.join('\n');
 }

@@ -56,10 +56,33 @@ impl Catalog {
             ),
             None => kit::EMBEDDED_MODEL_PROFILES_JSON.to_string(),
         };
+        let builtin = Self::from_json_str(kit::EMBEDDED_MODEL_PROFILES_JSON);
         let mut catalog = Self::from_json_str(&raw);
+        for (pat, bspec) in &builtin.entries {
+            if let Some(cspec) = catalog.entries.get_mut(pat) {
+                if cspec.licensing.is_none() {
+                    cspec.licensing = bspec.licensing.clone();
+                }
+                if cspec.harness_hints.is_none() {
+                    cspec.harness_hints = bspec.harness_hints.clone();
+                }
+            }
+        }
         if let Some(dir) = state_dir {
             let remote = super::sync::load_verified_cache(dir);
-            for (pat, spec) in remote {
+            for (pat, mut spec) in remote {
+                if let Some(base) = catalog
+                    .entries
+                    .get(&pat)
+                    .or_else(|| builtin.entries.get(&pat))
+                {
+                    if spec.licensing.is_none() {
+                        spec.licensing = base.licensing.clone();
+                    }
+                    if spec.harness_hints.is_none() {
+                        spec.harness_hints = base.harness_hints.clone();
+                    }
+                }
                 catalog.entries.insert(pat, spec);
             }
         }

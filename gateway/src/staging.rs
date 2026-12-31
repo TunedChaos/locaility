@@ -321,13 +321,28 @@ pub(crate) async fn stage_model_to_node(
         );
     }
 
+    let encoded_sidecar = match crate::licensing::encode_sidecar_header_b64(&sidecar) {
+        Ok(b64) => b64,
+        Err(e) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": {"message": e, "code": "sidecar_encode_failed"}}),
+            );
+        }
+    };
+    let license_sha256 = crate::node_transport::sha256_hex(encoded_sidecar.as_bytes());
+
     let mut stage_url = format!(
-        "{}/models/stage?model={}&filename={}&sha256={}",
+        "{}/models/stage?model={}&filename={}&sha256={}&license_sha256={}",
         target_cfg.url.trim_end_matches('/'),
         url_encode_component(model_name),
         url_encode_component(&filename),
         url_encode_component(&digest),
+        url_encode_component(&license_sha256),
     );
+    if same_entity_cluster {
+        stage_url.push_str("&same_entity_cluster=1");
+    }
     if let Some(m) = mem_gib {
         stage_url.push_str(&format!("&memory_gib={m:.2}"));
     }
@@ -342,9 +357,7 @@ pub(crate) async fn stage_model_to_node(
         &digest,
     );
     hdrs.push((HEADER_STAGE_SHA256.to_string(), digest.clone()));
-    if let Ok(b64) = crate::licensing::encode_sidecar_header_b64(&sidecar) {
-        hdrs.push((HEADER_STAGE_LICENSE_B64.to_string(), b64));
-    }
+    hdrs.push((HEADER_STAGE_LICENSE_B64.to_string(), encoded_sidecar));
     let timeout = target_cfg.timeout_s.max(300.0);
     let size_bytes = bytes.len() as u64;
     let (status, resp_bytes, _resp_hdrs) = match http_client::http_raw_ca(

@@ -185,5 +185,41 @@ fn sidecar_write_read_and_header_base64_roundtrip() {
     assert_eq!(decoded, sc);
     assert!(decode_sidecar_header_b64("not-valid-b64!").is_err());
 
+    let mut forged = serde_json::to_value(&sc).unwrap();
+    forged["license"]["license_id"] = serde_json::json!("forged-unknown-lic");
+    let forged_b64 =
+        crate::licensing::sidecar::encode_raw_b64_for_test(&serde_json::to_vec(&forged).unwrap());
+    assert!(
+        decode_sidecar_header_b64(&forged_b64).is_err(),
+        "sidecar decoder must reject unknown license_id"
+    );
+
+    let mut forged_url = serde_json::to_value(&sc).unwrap();
+    forged_url["license"]["official_url"] = serde_json::json!("http://evil.example/lic");
+    let forged_url_b64 = crate::licensing::sidecar::encode_raw_b64_for_test(
+        &serde_json::to_vec(&forged_url).unwrap(),
+    );
+    assert!(
+        decode_sidecar_header_b64(&forged_url_b64).is_err(),
+        "sidecar decoder must reject non-canonical or non-https official_url"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn coherelabs_aya_expanse_base_model_prevents_mit_wrapper_laundering() {
+    let resolved = intersect_model_licenses(
+        "bartowski/aya-wrapper-GGUF",
+        None,
+        Some("mit"),
+        &[
+            "license:mit".to_string(),
+            "base_model:quantized:CohereLabs/aya-expanse-32b".to_string(),
+        ],
+        false,
+    );
+    assert_eq!(resolved.license_id, "cc-by-nc-4.0");
+    assert_eq!(resolved.commercial_use, CommercialUsePosture::NonCommercial);
+    assert!(resolved.requires_explicit_consent);
 }

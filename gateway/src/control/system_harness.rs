@@ -344,20 +344,6 @@ fn exec_harness_install(
         .iter()
         .find(|e| e.id == hid)
         .ok_or_else(|| format!("unknown harness '{hid}'"))?;
-    let accept_lic = req
-        .get("accept_license")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !dry_run {
-        crate::licensing::ensure_harness_consent(
-            state_dir,
-            entry,
-            accept_lic,
-            crate::licensing::ConsentMethod::ApiConfirmation,
-            false,
-        )
-        .map_err(|e| e.message)?;
-    }
 
     let prereq_rep = check_prereqs(Some(&entry.id), &entry.prereqs);
     let install_cmd = entry
@@ -427,7 +413,7 @@ fn exec_harness_install(
         crate::licensing::ConsentMethod::ApiConfirmation,
         false,
     )
-    .map_err(|e| e.message)?;
+    .map_err(|e| format!("{}: {}", e.code, e.message))?;
 
     let allow_prereqs = req
         .get("install_prereqs")

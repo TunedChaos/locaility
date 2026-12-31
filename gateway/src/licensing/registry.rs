@@ -495,12 +495,25 @@ pub fn infer_family_license_from_text(text: &str) -> Option<&'static str> {
     let low = text.to_ascii_lowercase();
     if low.contains("c4ai-command-r")
         || low.contains("cohereforai/aya")
+        || low.contains("coherelabs/aya")
+        || low.contains("aya-expanse")
+        || low.contains("aya-23")
         || low.contains("command-a")
     {
         return Some("cc-by-nc-4.0");
     }
-    if low.contains("mistral-large") || low.contains("codestral-22b") {
+    if low.contains("mistral-large")
+        || low.contains("codestral-22b")
+        || low.contains("ministral-3b")
+        || low.contains("pixtral-large")
+    {
         return Some("mistral-research");
+    }
+    if low.contains("deepseek-v3")
+        || low.contains("deepseek-r1-0528")
+        || low.contains("deepseek-ai/deepseek-v")
+    {
+        return Some("deepseek");
     }
     if low.contains("llama-4") || low.contains("llama4") {
         return Some("llama4");
@@ -530,6 +543,37 @@ pub fn infer_family_license_from_text(text: &str) -> Option<&'static str> {
     None
 }
 
+/// Extract the upstream repository slug from a Hugging Face `base_model:*` tag
+/// (stripping optional relation qualifiers like `quantized:`, `finetune:`, `adapter:`, `merge:`).
+pub fn strip_base_model_tag(tag: &str) -> Option<&str> {
+    let mut rest = tag.trim().strip_prefix("base_model:")?;
+    for rel in ["quantized:", "finetune:", "adapter:", "merge:"] {
+        if let Some(after) = rest.strip_prefix(rel) {
+            rest = after;
+            break;
+        }
+    }
+    let clean = rest.trim();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Validate a deserialized `ResolvedModelLicense` (from an HTTP header or disk sidecar)
+/// against the compiled-in allowlist and canonical `https://` official URLs.
+pub fn is_valid_resolved_license(lic: &ResolvedModelLicense) -> bool {
+    let id_ok =
+        lic.license_id == "unlisted" || ALLOWED_LICENSE_IDS.contains(&lic.license_id.as_str());
+    if !id_ok {
+        return false;
+    }
+    let canonical = canonical_license_meta(&lic.license_id);
+    lic.official_url == canonical.official_url
+        && lic.official_url.starts_with("https://")
+        && !lic.display_name.trim().is_empty()
+        && lic.display_name.len() <= 160
+        && lic.summary.len() <= 320
+        && lic.provenance_sources.len() <= 16
+}
+
 /// Intersect profile `licensing`, Hugging Face `cardData.license`, HF `tags`
 /// (`license:*` and `base_model:*`), repo name lineage, and `gated` status,
 /// choosing the **most restrictive** posture so quantized GGUFs never launder
@@ -541,10 +585,21 @@ pub fn intersect_model_licenses(
     hf_tags: &[String],
     hf_gated: bool,
 ) -> ResolvedModelLicense {
+    let slice: Vec<&ModelLicensing> = profile_lic.into_iter().collect();
+    intersect_model_licenses_multi(repo_or_name, &slice, hf_card_license, hf_tags, hf_gated)
+}
+
+pub fn intersect_model_licenses_multi(
+    repo_or_name: &str,
+    profile_lics: &[&ModelLicensing],
+    hf_card_license: Option<&str>,
+    hf_tags: &[String],
+    hf_gated: bool,
+) -> ResolvedModelLicense {
     let mut candidates: Vec<(CanonicalLicenseMeta, String)> = Vec::new();
     let mut seen_sources = BTreeSet::new();
 
-    if let Some(plic) = profile_lic {
+    for plic in profile_lics {
         let mut meta = canonical_license_meta(&plic.license_id);
         if plic.commercial_use > meta.commercial_use {
             meta.commercial_use = plic.commercial_use;
@@ -556,8 +611,9 @@ pub fn intersect_model_licenses(
             meta.attribution_required = true;
         }
         let src = format!("profile:{}", meta.id);
-        seen_sources.insert(src.clone());
-        candidates.push((meta, src));
+        if seen_sources.insert(src.clone()) {
+            candidates.push((meta, src));
+        }
     }
 
     if let Some(raw_card) = hf_card_license.filter(|s| !s.trim().is_empty()) {

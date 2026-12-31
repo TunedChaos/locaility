@@ -488,16 +488,24 @@ pub(crate) async fn download_model(
                     .model(get_req.name.clone()),
                 json!({"repo": get_req.repo, "error": e.msg, "exit_code": e.code}),
             );
-            let status = if e.code == 4 {
+            let is_consent = e.msg.starts_with("license_consent_required:");
+            let status = if is_consent {
+                StatusCode::PRECONDITION_REQUIRED
+            } else if e.code == 4 {
                 StatusCode::CONFLICT
             } else if e.code == 2 || e.code == 8 {
                 StatusCode::BAD_REQUEST
             } else {
                 StatusCode::BAD_GATEWAY
             };
+            let err_code = if is_consent {
+                "license_consent_required"
+            } else {
+                "download_failed"
+            };
             json_reply(
                 status,
-                json!({"error": {"message": e.msg, "code": "download_failed", "exit_code": e.code}}),
+                json!({"error": {"message": e.msg, "code": err_code, "exit_code": e.code}}),
             )
         }
     }

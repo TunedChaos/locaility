@@ -250,6 +250,17 @@ pub fn load_catalog_with_dropins(
     );
     let mut catalog: HarnessesCatalog =
         serde_json::from_str(&raw).map_err(|e| format!("bad harnesses.json: {e}"))?;
+    if let Ok(embedded) = serde_json::from_str::<HarnessesCatalog>(kit::EMBEDDED_HARNESSES_JSON) {
+        for entry in &mut catalog.harnesses {
+            if entry.licensing.is_none() {
+                entry.licensing = embedded
+                    .harnesses
+                    .iter()
+                    .find(|b| b.id == entry.id)
+                    .and_then(|b| b.licensing.clone());
+            }
+        }
+    }
 
     let cfg = load_config_json(state_dir);
     let cfg_block = load_harness_config_block(&cfg);

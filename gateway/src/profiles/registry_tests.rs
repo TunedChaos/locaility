@@ -615,6 +615,13 @@ fn contribute_helpers_and_cli_enforce_privacy_and_skip_covered_models() {
         "gpu-24g",
         "2026-12-28",
     );
+    assert!(
+        bad.get("licensing")
+            .and_then(|l| l.get("license_id"))
+            .and_then(Value::as_str)
+            .is_some(),
+        "synthesize_family_doc must include schema-valid licensing block"
+    );
     bad["family"] = json!("my-secret-workstation");
     assert!(validate_family_submission(&bad, Some("my-secret-workstation"), &[]).is_err());
 }

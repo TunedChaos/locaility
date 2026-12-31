@@ -274,9 +274,23 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
     let matched_prof_spec = prof_cat
         .lookup(&name, None, Some(&req.repo))
         .map(|(_, s, _)| s);
-    let resolved_license = crate::licensing::intersect_model_licenses(
+    let mut profile_lics: Vec<&crate::licensing::ModelLicensing> = Vec::new();
+    if let Some(lic) = matched_prof_spec.and_then(|s| s.licensing.as_ref()) {
+        profile_lics.push(lic);
+    }
+    for tag in &hf_tags {
+        if let Some(base_repo) = crate::licensing::registry::strip_base_model_tag(tag) {
+            if let Some(lic) = prof_cat
+                .lookup(base_repo, None, Some(base_repo))
+                .and_then(|(_, s, _)| s.licensing.as_ref())
+            {
+                profile_lics.push(lic);
+            }
+        }
+    }
+    let resolved_license = crate::licensing::registry::intersect_model_licenses_multi(
         &req.repo,
-        matched_prof_spec.and_then(|s| s.licensing.as_ref()),
+        &profile_lics,
         hf_card_lic,
         &hf_tags,
         false,
@@ -548,7 +562,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         crate::licensing::ConsentMethod::CliFlag,
         false,
     ) {
-        return Err(FindError::new(err.message, 8));
+        return Err(FindError::new(format!("{}: {}", err.code, err.message), 8));
     }
 
     let _lock = acquire_download_lock(state_dir)?;
@@ -583,10 +597,29 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             &expected_sha256,
             trust_cfg.inspect_gguf_templates,
         )?;
-        let hub_repo_dir = runtime::hf_hub_dir().join(repo_slug(&req.repo));
+        let snaps_dir = runtime::hf_hub_dir()
+            .join(repo_slug(&req.repo))
+            .join("snapshots");
+        let mut snap_dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(ref rev) = pinned_revision {
+            let p = snaps_dir.join(rev);
+            if p.is_dir() {
+                snap_dirs.push(p);
+            }
+        }
+        if let Ok(rd) = std::fs::read_dir(&snaps_dir) {
+            for d in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+                if !snap_dirs.contains(&d) {
+                    snap_dirs.push(d);
+                }
+            }
+        }
         for (rel, sha) in &verified_digests {
-            let weight_file = hub_repo_dir.join(rel);
-            if weight_file.is_file() {
+            if let Some(weight_file) = snap_dirs
+                .iter()
+                .map(|snap| snap.join(rel))
+                .find(|p| p.is_file())
+            {
                 let sc = crate::licensing::WeightLicenseSidecar::new(
                     &name,
                     Some(req.repo.clone()),
@@ -594,7 +627,8 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
                     Some(sha.clone()),
                     resolved_license.clone(),
                 );
-                let _ = crate::licensing::write_weight_sidecar(&weight_file, &sc);
+                crate::licensing::write_weight_sidecar(&weight_file, &sc)
+                    .map_err(|e| FindError::new(format!("license sidecar write failed: {e}"), 9))?;
             }
         }
         register_gguf(

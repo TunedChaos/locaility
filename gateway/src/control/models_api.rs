@@ -289,7 +289,16 @@ async fn handle_download_or_plan(
                 let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
                 json_response(code, &val)
             }
-            Err(e) => GatewayError::invalid_request(e.msg).into_response(),
+            Err(e) => {
+                if e.msg.starts_with("license_consent_required:") {
+                    json_response(
+                        StatusCode::PRECONDITION_REQUIRED,
+                        &json!({"error": {"code": "license_consent_required", "message": e.msg}}),
+                    )
+                } else {
+                    GatewayError::invalid_request(e.msg).into_response()
+                }
+            }
         };
     }
     match execute_get_json(get_req, state_dir).await {
@@ -312,7 +321,16 @@ async fn handle_download_or_plan(
             };
             json_response(status, &val)
         }
-        Err(e) => GatewayError::invalid_request(e.msg).into_response(),
+        Err(e) => {
+            if e.msg.starts_with("license_consent_required:") {
+                json_response(
+                    StatusCode::PRECONDITION_REQUIRED,
+                    &json!({"error": {"code": "license_consent_required", "message": e.msg}}),
+                )
+            } else {
+                GatewayError::invalid_request(e.msg).into_response()
+            }
+        }
     }
 }
 
