@@ -88,6 +88,26 @@ export async function responsiveNavigationSuite(browser, sink, url, helpers) {
       });
       await assertNoOverflow(page, 'mobile_390_drawer_open');
 
+      const mobileCursors = await page.evaluate(() => ({
+        backdrop: getComputedStyle(document.querySelector('[data-testid="mobile-nav-backdrop"]')).cursor,
+        navLink: getComputedStyle(document.querySelector('[data-testid="mobile-nav-link-control"]')).cursor,
+        quickJumpBtn: getComputedStyle(document.querySelector('[data-testid="mobile-quick-jump-btn"]')).cursor,
+        themeSelect: getComputedStyle(document.querySelector('[data-testid="mobile-theme-picker"]')).cursor,
+      }));
+      assert(
+        mobileCursors.backdrop === 'default',
+        'mobile drawer backdrop expected cursor default, got ' + mobileCursors.backdrop,
+      );
+      assert(
+        mobileCursors.navLink === 'pointer' && mobileCursors.quickJumpBtn === 'pointer',
+        'mobile drawer nav link and quick jump button expected cursor pointer, got ' +
+          JSON.stringify(mobileCursors),
+      );
+      assert(
+        mobileCursors.themeSelect === 'default',
+        'mobile theme <select> expected cursor default, got ' + mobileCursors.themeSelect,
+      );
+
       // Switch theme inside mobile drawer and restore default.
       await page.selectOption('[data-testid="mobile-theme-picker"]', 'nord');
       assert(
@@ -102,6 +122,12 @@ export async function responsiveNavigationSuite(browser, sink, url, helpers) {
         state: 'visible',
         timeout: 15000,
       });
+      assert(
+        (await page.evaluate(
+          () => getComputedStyle(document.querySelector('[data-testid="control-domain-select"]')).cursor,
+        )) === 'default',
+        'mobile Control Panel domain <select> expected cursor default',
+      );
       const drawerStillOpen = await page
         .locator('[role="dialog"][aria-label="Mobile navigation"]')
         .isVisible();
@@ -332,6 +358,60 @@ export async function responsiveNavigationSuite(browser, sink, url, helpers) {
       await page.waitForSelector('#diff-backup-drawer-title', { state: 'visible', timeout: 10000 });
       await page.keyboard.press('Control+k');
       await page.waitForSelector('[data-testid="quick-jump-modal"]', { state: 'visible', timeout: 10000 });
+
+      const desktopCursors = await page.evaluate(() => {
+        const cursorOf = (sel) => {
+          const el = document.querySelector(sel);
+          return el ? getComputedStyle(el).cursor : null;
+        };
+        const refreshBtn = document.querySelector('[data-testid="control-sticky-bar"] button.btn');
+        let disabledBtnCursor = null;
+        if (refreshBtn) {
+          const prev = refreshBtn.disabled;
+          refreshBtn.disabled = true;
+          disabledBtnCursor = getComputedStyle(refreshBtn).cursor;
+          refreshBtn.disabled = prev;
+        }
+        const ctrlTab = document.querySelector('[data-control-tab="gateway"]');
+        let disabledTabCursor = null;
+        if (ctrlTab) {
+          const prev = ctrlTab.disabled;
+          ctrlTab.disabled = true;
+          disabledTabCursor = getComputedStyle(ctrlTab).cursor;
+          ctrlTab.disabled = prev;
+        }
+        return {
+          mainNav: cursorOf('nav[aria-label="Dashboard sections"] a'),
+          ctrlTabActive: cursorOf('[data-control-tab="preferences"]'),
+          ctrlTabInactive: cursorOf('[data-control-tab="gateway"]'),
+          drawerTab: cursorOf('[aria-labelledby="diff-backup-drawer-title"] [role="tab"]'),
+          drawerBackdrop: cursorOf('button[aria-label="Close drawer backdrop"]'),
+          quickJumpOption: cursorOf('[data-testid="quick-jump-modal"] [role="option"]'),
+          quickJumpBackdrop: cursorOf('[data-testid="quick-jump-backdrop"]'),
+          themeSelect: cursorOf('[data-testid="theme-picker"]'),
+          disabledBtnCursor,
+          disabledTabCursor,
+        };
+      });
+      assert(
+        desktopCursors.mainNav === 'pointer' &&
+          desktopCursors.ctrlTabActive === 'pointer' &&
+          desktopCursors.ctrlTabInactive === 'pointer' &&
+          desktopCursors.drawerTab === 'pointer' &&
+          desktopCursors.quickJumpOption === 'pointer',
+        'desktop nav, Control Panel sub-nav tabs, drawer tabs, and quick-jump options must compute cursor pointer, got ' +
+          JSON.stringify(desktopCursors),
+      );
+      assert(
+        desktopCursors.drawerBackdrop === 'default' &&
+          desktopCursors.quickJumpBackdrop === 'default' &&
+          desktopCursors.themeSelect === 'default' &&
+          desktopCursors.disabledBtnCursor === 'default' &&
+          desktopCursors.disabledTabCursor === 'default',
+        'modal/drawer backdrops, <select> dropdowns, and disabled buttons/tabs must compute cursor default, got ' +
+          JSON.stringify(desktopCursors),
+      );
+
       await page.keyboard.press('Escape');
       await waitUntil(
         async () => !(await page.locator('[data-testid="quick-jump-modal"]').isVisible()),
@@ -376,6 +456,25 @@ export async function responsiveNavigationSuite(browser, sink, url, helpers) {
         'nested savings jump expands both history and savings cards',
       );
       await page.evaluate(() => localStorage.removeItem('locaility.dashboard.collapsed'));
+
+      const overviewCursors = await page.evaluate(() => ({
+        rangePill: document.querySelector('#ranges button')
+          ? getComputedStyle(document.querySelector('#ranges button')).cursor
+          : null,
+        rangeSummary: document.querySelector('#rangepop > summary')
+          ? getComputedStyle(document.querySelector('#rangepop > summary')).cursor
+          : null,
+        sectionJump: document.querySelector('[data-jump-section]')
+          ? getComputedStyle(document.querySelector('[data-jump-section]')).cursor
+          : null,
+      }));
+      assert(
+        overviewCursors.rangePill === 'pointer' &&
+          overviewCursors.rangeSummary === 'pointer' &&
+          overviewCursors.sectionJump === 'pointer',
+        'Overview segmented range pills, summary disclosure, and section jump buttons must compute cursor pointer, got ' +
+          JSON.stringify(overviewCursors),
+      );
     } finally {
       await context.close();
     }

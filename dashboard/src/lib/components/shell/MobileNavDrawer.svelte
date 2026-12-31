@@ -123,7 +123,7 @@
 			tabindex="-1"
 			aria-label="Close navigation drawer"
 			data-testid="mobile-nav-backdrop"
-			class="fixed inset-0 bg-black/55 backdrop-blur-[1px]"
+			class="fixed inset-0 cursor-default bg-black/55 backdrop-blur-[1px]"
 			onclick={dismissAndRestoreFocus}
 		></button>
 
