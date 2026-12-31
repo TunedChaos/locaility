@@ -175,6 +175,7 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
             prior_source: None,
         };
         let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+        super::cache::invalidate_state_dir(state_dir);
         return;
     }
 
@@ -182,6 +183,7 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     let is_retry = record.is_retry.unwrap_or(i64::from(rounds > 1)) != 0 || rounds > 1;
     if is_retry {
         record_petition_or_retry(conn, &key, latency_ms, tok_s, measured_wh, &cfg);
+        super::cache::invalidate_state_dir(state_dir);
         return;
     }
 
@@ -197,6 +199,7 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
         prior_source: None,
     };
     let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+    super::cache::invalidate_state_dir(state_dir);
 }
 
 /// Passive hook invoked whenever a `CloudUsageRecord` is logged in `usage.rs`.
@@ -237,4 +240,5 @@ pub fn on_cloud_usage_recorded(
     let tier = infer_record_tier(&cfg, &model_id, tag.as_deref().or(record.tag.as_deref()));
     let key = ScorecardKey::new(node_id, fp, model_id, tier);
     let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);
+    super::cache::invalidate_state_dir(state_dir);
 }

@@ -155,6 +155,14 @@ impl NodeHealth {
         nodes.retain(|name, _| keep.iter().any(|k| k == name));
     }
 
+    /// Clear cached remote worker scorecard summaries after a cluster DB reset.
+    pub fn clear_scorecard_summaries(&self) {
+        let mut nodes = self.lock();
+        for entry in nodes.values_mut() {
+            entry.scorecard_summaries.clear();
+        }
+    }
+
     /// Sync the monitor with the current config (issue #2): register every
     /// configured remote node so it shows up right away, and drop entries
     /// for nodes that are no longer configured. Called after /admin/reload
@@ -465,6 +473,7 @@ pub fn spawn_with_usage(
                             {
                                 if !report.scorecard_summaries.is_empty() {
                                     let conn_arc = usage_db.conn_handle();
+                                    let sdir = usage_db.state_dir().to_path_buf();
                                     let node_name = name.clone();
                                     let summaries = report.scorecard_summaries.clone();
                                     let _ = tokio::task::spawn_blocking(move || {
@@ -474,6 +483,7 @@ pub fn spawn_with_usage(
                                             crate::scorecard::store::merge_remote_worker_summaries(
                                                 &conn, &node_name, &fp, &summaries,
                                             );
+                                        crate::scorecard::cache::invalidate_state_dir(&sdir);
                                     })
                                     .await;
                                 }

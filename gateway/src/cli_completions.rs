@@ -18,6 +18,7 @@ const LOCAILITY_CMDS: &[&str] = &[
     "bench",
     "completions",
     "configure",
+    "db",
     "detect",
     "doctor",
     "energy",

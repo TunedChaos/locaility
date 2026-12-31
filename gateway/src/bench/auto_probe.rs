@@ -19,8 +19,8 @@ use crate::config::Config;
 use crate::finder::challengers::{discover_challengers, ChallengerCandidate, ChallengerOpts};
 use crate::optimization::resolve_optimization_policy;
 use crate::runtime::NativeRuntime;
+use crate::scorecard::cache::snapshot_cached;
 use crate::scorecard::fingerprint::local_hardware_fingerprint;
-use crate::scorecard::store::{get_scorecard, open_readonly};
 use crate::scorecard::ScorecardKey;
 use crate::selector::rank::slot_fits_model;
 use crate::selector::{infer_tier, SlotSnapshot, Tier};
@@ -182,7 +182,7 @@ pub fn find_uncalibrated_arms(
         }
     }
 
-    let conn = open_readonly(state_dir).ok().flatten();
+    let sc_snap = snapshot_cached(state_dir).ok().flatten();
     let hw_fp = local_hardware_fingerprint(cfg, slots);
     let mut calibrated = 0usize;
     let mut total = 0usize;
@@ -206,9 +206,9 @@ pub fn find_uncalibrated_arms(
             total += 1;
             let node = crate::bench::energy_window::resolve_target_node(cfg, model);
             let key = ScorecardKey::new(&node, &hw_fp, model, tier);
-            let is_cal = conn
+            let is_cal = sc_snap
                 .as_ref()
-                .and_then(|c| get_scorecard(c, &key).ok().flatten())
+                .and_then(|s| s.get_model(&key))
                 .is_some_and(|card| card.is_seeded || card.total_runs > 0);
             if is_cal {
                 calibrated += 1;
@@ -278,11 +278,11 @@ pub fn detect_pain_signals(
         }
     }
 
-    if let Some(conn) = open_readonly(state_dir).ok().flatten() {
+    if let Some(snap) = snapshot_cached(state_dir).ok().flatten() {
+        let all_local = snap.list_for_node("local", "");
         let hw_fp = local_hardware_fingerprint(cfg, slots);
         let fp_prefix = format!("{hw_fp}:");
-        let local_cards = crate::scorecard::store::list_for_node_fingerprint(&conn, "local", "")
-            .unwrap_or_default()
+        let local_cards = all_local
             .into_iter()
             .filter(|c| {
                 c.is_valid()

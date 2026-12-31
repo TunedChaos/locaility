@@ -45,19 +45,12 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
             _ => loaded_slots,
         }
     };
-    let state_dir = state.state_dir.clone();
-    let fp_for_db = hw_fp.clone();
-    let summaries = tokio::task::spawn_blocking(move || {
-        crate::scorecard::store::open_readonly(&state_dir)
-            .ok()
-            .flatten()
-            .and_then(|conn| {
-                crate::scorecard::store::top_summaries_for_node(&conn, "local", &fp_for_db, 3).ok()
-            })
-            .unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default();
+    let summaries = crate::scorecard::cache::top_summaries_for_node_cached(
+        &state.state_dir,
+        "local",
+        &hw_fp,
+        3,
+    );
 
     let mut payload = json!({
         "status": "ok",

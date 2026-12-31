@@ -21,6 +21,7 @@ mod bandit_rightsize;
 mod bench;
 mod cli_ask;
 mod cli_completions;
+mod cli_db;
 mod cli_entry;
 mod cli_install;
 pub(crate) mod cli_install_win;
@@ -47,6 +48,9 @@ mod controller;
 mod cpu_slot_tests;
 mod dashboard;
 mod dashboard_ws;
+mod db_maint;
+mod db_ops;
+mod db_pragmas;
 mod device;
 mod doctor;
 mod energy;
@@ -84,6 +88,7 @@ mod kit;
 mod lb;
 mod live;
 mod mcp;
+mod mem_diet;
 mod mode_display;
 mod model_display;
 mod monitor;
@@ -292,6 +297,10 @@ pub fn router(state: state::AppState) -> Router {
             post(control::config_api::update_config),
         )
         .route(
+            "/admin/control/db",
+            get(control::db_api::get_db).post(control::db_api::post_db),
+        )
+        .route(
             "/admin/control/staged/{id}/cancel",
             post(control::config_api::cancel_staged),
         )
@@ -333,6 +342,7 @@ pub fn router(state: state::AppState) -> Router {
 }
 
 fn main() {
+    let _ = mem_diet::init_allocator_bounds();
     cli_pipe::install_broken_pipe_handler();
     let mut raw_args = std::env::args();
     let argv0 = raw_args.next().unwrap_or_default();
@@ -365,6 +375,7 @@ fn main() {
     let rt = if matches!(mode, "gateway" | "node") {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(gateway_worker_threads())
+            .max_blocking_threads(16)
             .enable_all()
             .build()
     } else {
@@ -589,6 +600,7 @@ async fn run_gateway(args_vec: Vec<String>) {
     history::spawn_sampler(app_state.clone());
     monitor::spawn_sampler(app_state.clone());
     energy::spawn_sampler(app_state.clone());
+    db_maint::spawn_maintenance_loop(app_state.clone());
     let control_worker = app_state.control.spawn_idle_worker(app_state.clone());
     // Event bus fan-out (issue #34): webhook dispatcher, optional NDJSON unix
     // socket, and the worker-mode pusher when coordinator_event_url is set.
