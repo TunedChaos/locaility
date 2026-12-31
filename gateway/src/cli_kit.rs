@@ -27,10 +27,12 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility hook <event>                         native agent lifecycle hook handler (stdin -> stdout JSON)
   locaility hooks install | check | remove       wire native lifecycle hooks into agent platforms
   locaility harness list | select | sync-models | migrate   local agent harness catalog
+  locaility secret list | set | delete | backends  OS-keyring-first write-only blind secrets store
   locaility node list | status | add | edit | remove | rotate-token | update | service
                                                 manage and provision distributed worker nodes
   locaility service install | remove | restart | status  run the gateway or node as a service
   locaility doctor [--json]                      deterministic health checks for this install
+  locaility db status|backup|compact|reset       inspect, back up, compact, or reset SQLite databases
   locaility setup [--status|--json] [--reconfigure] [--dry-run] [--mark ID=STATUS]
                                                 configure unconfigured features, one at a time
   locaility configure [--show|--json] [--set KEY=VALUE] [--keep-defaults]
@@ -46,6 +48,8 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
   locaility monitor around|events|status       crash forensics: samples and OOM events
   locaility energy [status|history] [--range R] [--json]
                                                 power draw, generation, and surplus hints
+  locaility tui [--once] [--interval N] [--tab slots|models|harnesses]
+                                                interactive terminal UI (alias: locaility top)
   locaility completions <bash|zsh|fish|powershell>
                                                 generate shell completion script
   locaility release-notes --repo OWNER/REPO --tag TAG [--prev-tag PREV] [--out PATH]
@@ -445,11 +449,13 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "hook" => crate::hooks::cmd_hook(&argv[1..], &state_dir),
         "hooks" => crate::hooks::cmd_hooks(&argv[1..], &state_dir),
         "harness" => crate::harness::cmd_harness(&argv[1..], &state_dir),
+        "secret" => crate::secrets_store::cli::cmd_secret(&argv[1..], &state_dir),
         "install" => crate::cli_install::cmd_install(&argv[1..], &state_dir, false),
         "update" => crate::cli_install::cmd_install(&argv[1..], &state_dir, true),
         "node" => crate::node::cli::cmd_node(&argv[1..], &state_dir),
         "service" => crate::service::cmd_service(&argv[1..], &state_dir),
         "doctor" => crate::doctor::run(&argv[1..], &state_dir),
+        "db" => crate::cli_db::cmd_db(&argv[1..], &state_dir),
         "configure" => crate::setup::cmd_configure(&argv[1..], &state_dir),
         "setup" => crate::setup::cmd_setup(&argv[1..], &state_dir),
         "bench" => crate::bench::cmd_bench(argv[1..].to_vec(), state_dir.clone()),
@@ -457,6 +463,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "review-packet" => crate::cli_review::cmd_review_packet(&argv[1..], &state_dir),
         "monitor" => crate::monitor::cmd_monitor(&argv[1..], &state_dir),
         "energy" => crate::energy::cmd_energy(&argv[1..], &state_dir),
+        "tui" | "top" => crate::tui::cmd_tui_sync(&argv[1..], &state_dir),
         "completions" => crate::cli_completions::cmd_completions(&argv[1..]),
         "release-notes" => crate::release_notes::cmd_release_notes(&argv[1..]),
         other => {

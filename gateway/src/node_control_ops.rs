@@ -344,3 +344,139 @@ pub(crate) async fn control_get_system(
         }
     }
 }
+
+pub(crate) async fn control_get_db(State(state): State<NodeState>, req: Request<Body>) -> Response {
+    if let Err(resp) = auth_and_read(&state, req, "/control/db", false).await {
+        return resp;
+    }
+    let state_dir = state.state_dir.clone();
+    let res = tokio::task::spawn_blocking(move || crate::db_ops::inspect_status(&state_dir)).await;
+    match res {
+        Ok(Ok(status)) => scrubbed_reply(
+            &state,
+            StatusCode::OK,
+            json!({ "scope": "worker", "status": status }),
+        ),
+        Ok(Err(e)) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": e } }),
+        ),
+        Err(e) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": format!("worker db inspect failed: {e}") } }),
+        ),
+    }
+}
+
+pub(crate) async fn control_post_db(
+    State(state): State<NodeState>,
+    req: Request<Body>,
+) -> Response {
+    let (_, body) = match auth_and_read(&state, req, "/control/db", true).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let req_json = match parse_json_object(&body, false) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(action) = req_json
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    else {
+        return GatewayError::invalid_request("missing 'action' field").into_response();
+    };
+    if !matches!(action, "backup" | "compact" | "reset") {
+        return GatewayError::invalid_request(format!(
+            "unsupported worker db action '{action}' (expected 'backup', 'compact', or 'reset')"
+        ))
+        .into_response();
+    }
+    let dry_run = if matches!(action, "backup" | "compact")
+        && req_json.get("dry_run").is_none()
+        && req_json.get("apply").is_none()
+    {
+        false
+    } else {
+        resolve_dry_run(&req_json)
+    };
+    let locks = compute_worker_locks(&state).await;
+    if dry_run {
+        return scrubbed_reply(
+            &state,
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "dry_run": true,
+                "scope": "worker",
+                "action": action,
+                "blocking_locks": locks,
+            }),
+        );
+    }
+    if action == "reset" && !locks.is_empty() {
+        return execution_locked_response(&locks, None);
+    }
+    if action == "reset" {
+        state.rt.lock().await.down();
+        state.energy.clear_ups_gate();
+    }
+
+    let state_dir = state.state_dir.clone();
+    let cfg_path = state.config_path.clone();
+    let act_owned = action.to_string();
+    let backup_flag = req_json
+        .get("backup")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let seed_priors = req_json
+        .get("seed_priors")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let include_queue = req_json
+        .get("include_queue")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let cfg = crate::config::Config::load(&cfg_path).unwrap_or_default();
+        match act_owned.as_str() {
+            "backup" => {
+                let receipt = crate::db_ops::backup_databases(&state_dir, None)?;
+                Ok(json!({ "ok": true, "applied": true, "action": "backup", "receipt": receipt }))
+            }
+            "compact" => {
+                let status = crate::db_ops::compact_databases(&state_dir, &cfg.storage, None)?;
+                Ok(json!({ "ok": true, "applied": true, "action": "compact", "status": status }))
+            }
+            "reset" => {
+                let opts = crate::db_ops::DbResetOptions {
+                    backup: backup_flag,
+                    seed_priors,
+                    include_queue,
+                };
+                let report = crate::db_ops::reset_databases(&state_dir, &opts, Some(&cfg), None)?;
+                Ok(json!({ "ok": true, "applied": true, "action": "reset", "report": report }))
+            }
+            _ => unreachable!(),
+        }
+    })
+    .await;
+
+    match outcome {
+        Ok(Ok(val)) => scrubbed_reply(&state, StatusCode::OK, val),
+        Ok(Err(e)) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": e } }),
+        ),
+        Err(e) => scrubbed_reply(
+            &state,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": { "code": "internal_error", "type": "gateway", "message": format!("worker db action failed: {e}") } }),
+        ),
+    }
+}

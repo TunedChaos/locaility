@@ -87,20 +87,7 @@ pub fn open_readwrite(state_dir: &Path) -> Result<Connection, String> {
     let path = state_dir.join("locaility.db");
     let conn =
         Connection::open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let mode: String = conn
-        .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get(0))
-        .map_err(|e| format!("pragma journal_mode failed: {e}"))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return Err(format!("journal_mode is {mode} after requesting wal"));
-    }
-    conn.execute_batch(
-        "PRAGMA synchronous = NORMAL;
-         PRAGMA cache_size = -2000;
-         PRAGMA mmap_size = 0;
-         PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
-    )
-    .map_err(|e| format!("pragma batch failed: {e}"))?;
+    crate::db_pragmas::apply_lean_pragmas(&conn)?;
     migrate(&conn)?;
     super::harness_store::migrate(&conn)?;
     Ok(conn)
@@ -122,8 +109,7 @@ pub fn open_readonly(state_dir: &Path) -> Result<Option<Connection>, String> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    conn.execute_batch("PRAGMA busy_timeout = 2000; PRAGMA mmap_size = 0;")
-        .map_err(|e| format!("readonly pragma failed: {e}"))?;
+    crate::db_pragmas::apply_readonly_pragmas(&conn)?;
     // Probe sqlite_master immediately so corrupt files surface as StoreError.
     let _: i64 = conn
         .query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get(0))

@@ -18,6 +18,7 @@ const LOCAILITY_CMDS: &[&str] = &[
     "bench",
     "completions",
     "configure",
+    "db",
     "detect",
     "doctor",
     "energy",
@@ -32,8 +33,11 @@ const LOCAILITY_CMDS: &[&str] = &[
     "release-notes",
     "review-packet",
     "rules",
+    "secret",
     "service",
     "setup",
+    "top",
+    "tui",
     "update",
     "update-check",
     "version",
@@ -51,6 +55,7 @@ const LLM_USE_CMDS: &[&str] = &[
     "run",
     "status",
     "top",
+    "tui",
     "unload",
     "up",
     "wait",
@@ -191,13 +196,19 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "install check remove --platform --project --all --out --dry-run --json" -- "$cur") )
             ;;
         harness)
-            COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss mcp migrate" -- "$cur") )
+            ;;
+        secret)
+            COMPREPLY=( $(compgen -W "list set delete backends --stdin --json" -- "$cur") )
             ;;
         monitor)
             COMPREPLY=( $(compgen -W "around events status" -- "$cur") )
             ;;
         energy)
             COMPREPLY=( $(compgen -W "status history --range --json" -- "$cur") )
+            ;;
+        tui|top)
+            COMPREPLY=( $(compgen -W "--once --interval --tab slots models harnesses" -- "$cur") )
             ;;
         setup)
             COMPREPLY=( $(compgen -W "--status --json --reconfigure --dry-run --mark --pending-options" -- "$cur") )
@@ -311,8 +322,12 @@ _locaility_dispatch() {{
                     _describe 'hooks action' cmds
                     ;;
                 harness)
-                    cmds=(list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate)
+                    cmds=(list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss mcp migrate)
                     _describe 'harness action' cmds
+                    ;;
+                secret)
+                    cmds=(list set delete backends --stdin --json)
+                    _describe 'secret action' cmds
                     ;;
                 monitor)
                     cmds=(around events status)
@@ -321,6 +336,10 @@ _locaility_dispatch() {{
                 energy)
                     cmds=(status history --range --json)
                     _describe 'energy option' cmds
+                    ;;
+                tui|top)
+                    cmds=(--once --interval --tab slots models harnesses)
+                    _describe 'tui option' cmds
                     ;;
             esac
             ;;
@@ -405,7 +424,10 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from hooks' -a 'install check remove'\n",
     );
     out.push_str(
-        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate'\n",
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss mcp migrate'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from secret' -a 'list set delete backends'\n",
     );
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from monitor' -a 'around events status'\n",
@@ -476,7 +498,9 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
     }} elseif ($tokens[1].Value -eq 'profile') {{
         @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--require-attestation', '--no-pr')
     }} elseif ($tokens[1].Value -eq 'harness') {{
-        @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'mcp', 'migrate', '--json', '--dry-run')
+        @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'dismiss', 'mcp', 'migrate', '--json', '--dry-run')
+    }} elseif ($tokens[1].Value -eq 'secret') {{
+        @('list', 'set', 'delete', 'backends', '--stdin', '--json')
     }} else {{
         @('--help', '--json', '--dry-run')
     }}

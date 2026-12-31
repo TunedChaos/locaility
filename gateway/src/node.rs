@@ -398,6 +398,11 @@ pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
             "/control/system",
             get(crate::node_control_ops::control_get_system),
         )
+        .route(
+            "/control/db",
+            get(crate::node_control_ops::control_get_db)
+                .post(crate::node_control_ops::control_post_db),
+        )
         .route("/load", post(load_slot))
         .route("/unload", post(unload_slot))
         .route("/down", post(down_all))

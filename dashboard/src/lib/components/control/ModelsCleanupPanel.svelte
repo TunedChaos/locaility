@@ -149,29 +149,40 @@
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
 				<span class="flex flex-wrap items-center justify-between gap-1">
-					<span class="font-medium text-base-content/85">Default Model</span>
+					<span class="flex items-center gap-1.5 font-medium text-base-content/85">
+						<span>Default Model</span>
+						<span
+							title="Auto finds the ideal model for each task at hand using empirical local scorecards, hardware fit, and third-party benchmarks."
+							class="badge badge-ghost badge-xs cursor-help font-mono"
+						>
+							?
+						</span>
+					</span>
 					<FieldTierBadge path="default_model" />
 				</span>
-				{#if configuredModelNames.length > 0}
-					<select
-						value={defaultModel}
-						onchange={(e) => controlStore.setPatch('default_model', e.currentTarget.value || null, null)}
-						class="select select-bordered select-xs font-mono text-xs"
+				<select
+					data-testid="default-model-select"
+					title="Auto finds the ideal model for each task at hand using empirical local scorecards, hardware fit, and third-party benchmarks."
+					value={defaultModel}
+					onchange={(e) => controlStore.setPatch('default_model', e.currentTarget.value || null, null)}
+					class="select select-bordered select-xs w-full min-w-0 font-mono text-xs"
+				>
+					<option
+						value="auto"
+						title="Finds the ideal model for each task at hand using empirical local scorecards, hardware fit, and third-party benchmarks."
 					>
-						<option value="">(none)</option>
-						{#each configuredModelNames as mName (mName)}
+						Auto (finds the ideal model for each task at hand)
+					</option>
+					<option value="">(none)</option>
+					{#each configuredModelNames as mName (mName)}
+						{#if mName !== 'auto'}
 							<option value={mName}>{mName}</option>
-						{/each}
-					</select>
-				{:else}
-					<input
-						type="text"
-						placeholder="qwen4"
-						value={defaultModel}
-						oninput={(e) => controlStore.setPatch('default_model', e.currentTarget.value.trim() || null, null)}
-						class="input input-bordered input-xs font-mono text-xs"
-					/>
-				{/if}
+						{/if}
+					{/each}
+					{#if defaultModel && defaultModel !== 'auto' && !configuredModelNames.includes(defaultModel)}
+						<option value={defaultModel}>{defaultModel}</option>
+					{/if}
+				</select>
 			</label>
 
 			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">

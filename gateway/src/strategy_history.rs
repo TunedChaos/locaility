@@ -197,7 +197,10 @@ pub fn load_model_perf_from_state_dir(state_dir: &Path) -> BTreeMap<String, Mode
         &db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) {
-        Ok(conn) => load_model_perf_stats(&conn),
+        Ok(conn) => {
+            let _ = crate::db_pragmas::apply_readonly_pragmas(&conn);
+            load_model_perf_stats(&conn)
+        }
         Err(_) => BTreeMap::new(),
     }
 }

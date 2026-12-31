@@ -246,9 +246,11 @@ mod store;
 pub mod ups;
 pub mod ups_setup;
 
+#[cfg(test)]
+pub(crate) use report::summarize;
 pub use report::{build_payload, cmd_energy, power_cost_for_window};
 #[cfg(test)]
-use report::{local_day_start, range_start, scheduling_hint, summarize};
+use report::{local_day_start, range_start, scheduling_hint};
 #[cfg(test)]
 use sensors::{
     cpu_budget_w, estimate_cpu_watts, gpu_power_w, parse_generation_value, rapl_delta,
@@ -325,6 +327,7 @@ pub fn spawn_sampler(state: crate::state::AppState) {
         let mut prev: Option<(i64, EnergyReading, WhState)> = None;
         let mut remote_prev = std::collections::BTreeMap::new();
         let mut last_prune = 0i64;
+        let mut seen_reset_gen = ENERGY_RESET_GEN.load(std::sync::atomic::Ordering::Acquire);
         loop {
             let cfg = load_config(Some(&cfg_path));
             if !cfg.enabled {
@@ -333,6 +336,12 @@ pub fn spawn_sampler(state: crate::state::AppState) {
             }
             let interval = cfg.interval_s.max(1);
             tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+            let cur_reset_gen = ENERGY_RESET_GEN.load(std::sync::atomic::Ordering::Acquire);
+            if cur_reset_gen != seen_reset_gen {
+                seen_reset_gen = cur_reset_gen;
+                prev = None;
+                remote_prev.clear();
+            }
             let now = now_epoch();
             let mut reading = read_reading(&cfg, &mut rapl, now).await;
             let ups_reading = if cfg.ups.enabled {
@@ -425,6 +434,17 @@ pub fn spawn_sampler(state: crate::state::AppState) {
 /// Latest sampled generation and net watts, published by the sampler.
 type LatestNet = (i64, Option<f64>, Option<f64>);
 static LATEST_NET: std::sync::Mutex<Option<LatestNet>> = std::sync::Mutex::new(None);
+static ENERGY_RESET_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Reset live in-memory integrated `WhState` accumulators and cached energy snapshots
+/// when `locaility db reset` clears `energy_samples` and `node_energy_samples`.
+pub fn reset_runtime_baselines() {
+    ENERGY_RESET_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+    if let Ok(mut g) = LATEST_NET.lock() {
+        *g = None;
+    }
+    fleet::clear_runtime_snapshots();
+}
 
 fn publish_latest(s: &EnergySample) {
     let mut g = LATEST_NET.lock().unwrap_or_else(|e| e.into_inner());

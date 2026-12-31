@@ -87,20 +87,7 @@ impl TaskHolds {
         let conn = Connection::open(db_path)
             .map_err(|e| format!("cannot open {}: {}", db_path.display(), e))?;
         {
-            let mode: String = conn
-                .pragma_update_and_check(None, "journal_mode", "wal", |row| row.get(0))
-                .map_err(|e| format!("pragma journal_mode failed: {}", e))?;
-            if !mode.eq_ignore_ascii_case("wal") {
-                return Err(format!("journal_mode is {mode} after requesting wal"));
-            }
-            conn.execute_batch(
-                "PRAGMA synchronous = NORMAL;
-                 PRAGMA cache_size = -2000;
-                 PRAGMA mmap_size = 0;
-                 PRAGMA foreign_keys = ON;
-                 PRAGMA busy_timeout = 5000;",
-            )
-            .map_err(|e| format!("pragma batch failed: {}", e))?;
+            crate::db_pragmas::apply_lean_pragmas(&conn)?;
             conn.execute_batch(TASK_TABLE_DDL)
                 .map_err(|e| format!("task schema failed: {}", e))?;
         }

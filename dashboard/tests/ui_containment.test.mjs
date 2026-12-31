@@ -85,3 +85,43 @@ test('Control Panel exposes unified RouterControlCard (including ewma_alpha, min
 	assert.match(routerCard, /router\.default_urgency/);
 	assert.match(routerCard, /router\.interactive_max_latency_s/);
 });
+
+test('app.css enforces pointer cursor on enabled interactive buttons/links/tabs/options/disclosures while modal backdrops keep cursor-default', () => {
+	const appCss = readSrc('app.css');
+	assert.match(
+		appCss,
+		/@layer\s+base\s*\{[\s\S]*?a\[href\]:not\(\[aria-disabled='true'\]\)[\s\S]*?summary:not\(\[aria-disabled='true'\]\)[\s\S]*?button:not\(:disabled\):not\(\[aria-disabled='true'\]\)[\s\S]*?\[role='button'\]:not\(:disabled\):not\(\[aria-disabled='true'\]\)[\s\S]*?\[role='tab'\]:not\(:disabled\):not\(\[aria-disabled='true'\]\)[\s\S]*?\[role='menuitem'\]:not\(:disabled\):not\(\[aria-disabled='true'\]\)[\s\S]*?\[role='option'\]:not\(:disabled\):not\(\[aria-disabled='true'\]\)[\s\S]*?cursor:\s*pointer;/,
+		'app.css must declare an @layer base cursor: pointer rule for enabled buttons, links, tabs, options, menu items, and disclosures'
+	);
+	assert.match(
+		appCss,
+		/button:is\(:disabled,\s*\[aria-disabled='true'\]\)[\s\S]*?cursor:\s*default;/,
+		'app.css must declare cursor: default for disabled buttons and interactive roles'
+	);
+	assert.match(
+		appCss,
+		/\.btn:is\(\.btn-disabled,\s*:disabled,\s*\[disabled\],\s*\[aria-disabled='true'\]\)\s*\{\s*cursor:\s*default;\s*\}/,
+		'app.css must normalize disabled DaisyUI .btn computed cursor to default'
+	);
+
+	const quickJump = readSrc('lib/components/shell/QuickJumpModal.svelte');
+	assert.match(
+		quickJump,
+		/data-testid="quick-jump-backdrop"[\s\S]{0,120}\bcursor-default\b/,
+		'QuickJumpModal dimmed backdrop button must declare cursor-default'
+	);
+
+	const mobileDrawer = readSrc('lib/components/shell/MobileNavDrawer.svelte');
+	assert.match(
+		mobileDrawer,
+		/data-testid="mobile-nav-backdrop"[\s\S]{0,120}\bcursor-default\b/,
+		'MobileNavDrawer dimmed backdrop button must declare cursor-default'
+	);
+
+	const diffDrawer = readSrc('lib/components/control/DiffBackupDrawer.svelte');
+	assert.match(
+		diffDrawer,
+		/aria-label="Close drawer backdrop"[\s\S]{0,120}\bcursor-default\b/,
+		'DiffBackupDrawer dimmed backdrop button must declare cursor-default'
+	);
+});

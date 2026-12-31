@@ -328,13 +328,35 @@ fn curl_json_feed(
     if url.starts_with("https://") {
         cmd.arg("--proto").arg("=https").arg("--tlsv1.2");
     }
-    if let Some(tok) = bearer_token.filter(|s| !s.trim().is_empty()) {
-        cmd.arg("-H").arg(format!("x-api-key: {}", tok.trim()));
+    let stdin_cfg = bearer_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|tok| {
+            let escaped = tok.replace('\\', "\\\\").replace('"', "\\\"");
+            if url.contains("huggingface.co") {
+                format!("header = \"Authorization: Bearer {escaped}\"\n")
+            } else {
+                format!("header = \"x-api-key: {escaped}\"\n")
+            }
+        });
+    if stdin_cfg.is_some() {
+        cmd.arg("--config").arg("-");
+        cmd.stdin(std::process::Stdio::piped());
     }
-    cmd.arg(url);
-    let out = cmd
-        .output()
+    cmd.arg(url)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("failed to invoke curl for {url}: {e}"))?;
+    if let Some(cfg_line) = stdin_cfg {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(cfg_line.as_bytes());
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("failed waiting on curl for {url}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "HTTP fetch failed for {url}: {}",
@@ -378,7 +400,9 @@ where
         merge_llm_value_rankings_json(&mut m_bundle, &val, ts);
         model_feed_ok = true;
     }
-    if let Ok(aa_key) = std::env::var("ARTIFICIAL_ANALYSIS_API_KEY") {
+    if let Some(aa_key) =
+        crate::secrets_store::resolve_env_or_secret(sd, "ARTIFICIAL_ANALYSIS_API_KEY")
+    {
         if !aa_key.trim().is_empty() {
             if let Ok(val) = read_feed(DEFAULT_AA_API_URL, std_cap * 2, Some(&aa_key), trust) {
                 merge_artificial_analysis_json(&mut m_bundle, &val, ts);
@@ -433,9 +457,10 @@ where
             }
         }
     }
+    let hf_token = crate::secrets_store::resolve_env_or_secret(sd, "HF_TOKEN");
     for repo in hf_repos {
         let hf_url = format!("https://huggingface.co/api/models/{repo}");
-        if let Ok(val) = read_feed(&hf_url, std_cap, None, trust) {
+        if let Ok(val) = read_feed(&hf_url, std_cap, hf_token.as_deref(), trust) {
             merge_hf_sizing_json(&mut m_bundle, &val, ts);
             model_feed_ok = true;
         }

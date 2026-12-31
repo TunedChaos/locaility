@@ -122,6 +122,45 @@ fn aider_is_promoted_to_verified_with_uv_and_git_prereqs() {
         .unwrap_or_default()
         .contains("aaif-goose/goose"));
 
+    let hermes = entries.iter().find(|e| e.id == "hermes").expect("hermes");
+    assert_eq!(
+        hermes.install_cmd.as_deref(),
+        Some("curl -fsSL https://hermesagent.com/install.sh | bash")
+    );
+
+    let openhands = entries
+        .iter()
+        .find(|e| e.id == "openhands")
+        .expect("openhands");
+    assert_eq!(
+        openhands.install_cmd.as_deref(),
+        Some("uv tool install --force --python 3.12 openhands")
+    );
+
+    let rpi = entries.iter().find(|e| e.id == "rpi").expect("rpi");
+    assert_eq!(
+        rpi.install_cmd.as_deref(),
+        Some("cargo install --git https://github.com/bigfish1913/pi-rust rpi-cli --locked")
+    );
+
+    let dsh = entries
+        .iter()
+        .find(|e| e.id == "deepseek-harness")
+        .expect("deepseek-harness");
+    assert_eq!(
+        dsh.install_cmd.as_deref(),
+        Some("npm install -g @deepseek-ai/dsh")
+    );
+
+    let forge = entries
+        .iter()
+        .find(|e| e.id == "forgecode")
+        .expect("forgecode");
+    assert_eq!(
+        forge.install_cmd.as_deref(),
+        Some("npm install -g forgecode")
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

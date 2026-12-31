@@ -417,7 +417,12 @@ impl NativeRuntime {
             if self.running() {
                 return Ok(());
             }
-            let Some(default) = self.cfg.default_model.as_deref() else {
+            let Some(default) = self
+                .cfg
+                .default_model
+                .as_deref()
+                .filter(|m| crate::selector::parse_auto_target(m).is_none())
+            else {
                 return Err(
                     "this runtime serves one model per process; run: llm-use load NAME".into(),
                 );

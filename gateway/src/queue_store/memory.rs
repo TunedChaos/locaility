@@ -135,6 +135,13 @@ impl QueueStoreBackend for MemoryBackend {
         Ok(false)
     }
 
+    fn reset_all(&self) -> Result<usize, QueueStoreError> {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let n = map.len();
+        map.clear();
+        Ok(n)
+    }
+
     fn backend_name(&self) -> &'static str {
         "memory"
     }

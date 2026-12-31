@@ -14,6 +14,7 @@ mod tests;
 mod tools;
 pub(crate) mod tools_config;
 mod tools_doctor;
+pub(crate) mod tools_harness;
 mod tools_node;
 mod tools_plan;
 mod tools_profile;
@@ -79,6 +80,7 @@ fn all_definitions(always_load_meta: bool) -> Value {
             finder_tools::definitions(),
             tools_doctor::definitions(),
             tools_config::definitions(),
+            tools_harness::definitions(),
             tools_node::definitions(),
             tools_rules::definitions(),
             tools_telemetry::definitions(),
@@ -106,6 +108,9 @@ fn all_definitions(always_load_meta: bool) -> Value {
 
 fn is_mutating_admin_or_download(name: &str, args: &Value) -> bool {
     if name == "locaility_find_get" && args.get("download").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if name == "locaility_harness" && tools_harness::is_mutating_call(args) {
         return true;
     }
     matches!(
@@ -153,6 +158,9 @@ async fn call_tool(
         return res;
     }
     if let Some(res) = tools_config::call(name, args, state_dir).await {
+        return res;
+    }
+    if let Some(res) = tools_harness::call(name, args, state_dir).await {
         return res;
     }
     if let Some(res) = tools_node::call(name, args, state_dir).await {

@@ -3,6 +3,8 @@
 //! hardware_fingerprint, model_id, harness_id, task_tier)` Beta posteriors
 //! and EWMA telemetry across local and remote LAN worker nodes.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +106,38 @@ fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<HarnessScorecard> {
         last_used_at: row.get(12)?,
         updated_at: row.get(13)?,
     })
+}
+
+pub(super) fn load_all_harness_scorecards(
+    conn: &Connection,
+) -> Result<BTreeMap<HarnessScorecardKey, HarnessScorecard>, String> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'harness_scorecards'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if has_table == 0 {
+        return Ok(BTreeMap::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT node_id, hardware_fingerprint, model_id, harness_id, task_tier,
+                    alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh,
+                    total_runs, escalations, last_used_at, updated_at
+             FROM harness_scorecards",
+        )
+        .map_err(|e| format!("prepare harness_scorecards failed: {e}"))?;
+    let rows = stmt
+        .query_map([], row_to_card)
+        .map_err(|e| format!("query harness_scorecards failed: {e}"))?;
+    let mut out = BTreeMap::new();
+    for item in rows {
+        let card = item.map_err(|e| format!("decode harness_scorecards failed: {e}"))?;
+        out.insert(card.key.clone(), card);
+    }
+    Ok(out)
 }
 
 pub fn get_harness_scorecard(

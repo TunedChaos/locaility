@@ -170,6 +170,9 @@ pub struct PickResult {
     /// Structured fallback reason code when primary constraints degrade or escalate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
+    /// Cloud/third-party-backed prompt when an uninstalled vetted harness clearly outperforms installed ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_harness_install: Option<crate::harness::upgrade_advisor::HarnessInstallPrompt>,
 }
 
 /// Parse `"auto"` or `"auto:<task-or-tier>"`. Returns `None` for explicit model names.

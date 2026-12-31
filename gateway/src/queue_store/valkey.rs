@@ -555,4 +555,19 @@ impl QueueStoreBackend for ValkeyQueueStore {
     fn backend_name(&self) -> &'static str {
         "valkey"
     }
+
+    fn reset_all(&self) -> Result<usize, QueueStoreError> {
+        let mut removed = 0usize;
+        for rec in self.list_upcoming()? {
+            if self.remove(&rec.request_id)? {
+                removed += 1;
+            }
+        }
+        for rec in self.list_interrupted()? {
+            if self.remove(&rec.request_id)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }

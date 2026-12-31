@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::config::{
     CostProfile, DiscoveryTrustConfig, ModelSpec, ProxyCloudBypassAction, RequestUrgency,
-    RouterConfig,
+    RouterConfig, StorageConfig,
 };
 
 /// The "dashboard" block (issue #17): presentation-only settings for
@@ -310,4 +310,32 @@ pub(crate) fn normalize_router_config(
         apply_router_overlay(&mut cfg, top);
     }
     cfg
+}
+
+/// Normalize optional top-level `storage` block, clamping windows to safe bounds.
+pub(crate) fn normalize_storage_config(raw: Option<&Value>) -> StorageConfig {
+    let mut out = StorageConfig::default();
+    let Some(obj) = raw.and_then(Value::as_object) else {
+        return out;
+    };
+    if let Some(h) = obj.get("raw_retention_hours").and_then(Value::as_u64) {
+        out.raw_retention_hours = (h as u32).clamp(1, 720);
+    }
+    if let Some(d) = obj.get("rollup_5m_days").and_then(Value::as_u64) {
+        out.rollup_5m_days = (d as u32).clamp(1, 365);
+    }
+    let min_rollup_days = out.raw_retention_hours.div_ceil(24).max(1);
+    if out.rollup_5m_days < min_rollup_days {
+        out.rollup_5m_days = min_rollup_days;
+    }
+    if let Some(d) = obj.get("retention_days").and_then(Value::as_u64) {
+        out.retention_days = (d as u32).clamp(1, 3650);
+    }
+    if out.retention_days < out.rollup_5m_days {
+        out.retention_days = out.rollup_5m_days;
+    }
+    if let Some(b) = obj.get("auto_compact").and_then(Value::as_bool) {
+        out.auto_compact = b;
+    }
+    out
 }

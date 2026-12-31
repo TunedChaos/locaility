@@ -15,10 +15,9 @@ use crate::clock;
 use crate::config::{Config, ExecutionMode, ModelSpec, OptimizationProfile, RequestUrgency};
 use crate::energy;
 use crate::hardware::HardwareInfo;
-use crate::scorecard::fingerprint::{
-    build_node_fingerprints, compute_arm_fingerprint, load_for_feasible_arms,
-};
-use crate::scorecard::store::{open_readonly, LoadScorecardsError};
+use crate::scorecard::cache::snapshot_cached;
+use crate::scorecard::fingerprint::{build_node_fingerprints, compute_arm_fingerprint};
+use crate::scorecard::store::LoadScorecardsError;
 use crate::scorecard::{ModelScorecard, RoutingSource, ScorecardKey};
 use crate::selector::{BanditContext, SlotSnapshot, Tier};
 use crate::usage::price_local_savings;
@@ -293,18 +292,6 @@ pub fn try_select_feasible_with_urgency(
         })
         .unwrap_or_else(crate::resources::state_dir);
 
-    let conn_opt = match open_readonly(&effective_state_dir) {
-        Ok(Some(c)) => Some(c),
-        Ok(None) => return BanditOutcome::Fallback(RoutingSource::FallbackColdStart),
-        Err(msg) => {
-            eprintln!("locaility-gateway: bandit scorecard open failed ({msg}); falling back");
-            return BanditOutcome::Fallback(RoutingSource::FallbackStoreError);
-        }
-    };
-    let Some(conn) = conn_opt else {
-        return BanditOutcome::Fallback(RoutingSource::FallbackColdStart);
-    };
-
     let node_fps = build_node_fingerprints(cfg, slots, bandit_ctx.remote_fingerprints.as_ref());
     let mut arm_triples: Vec<(String, String, String)> = Vec::new();
     let mut arm_meta: Vec<(String, String, ExecutionMode, String, Option<&ModelSpec>)> =
@@ -327,7 +314,22 @@ pub fn try_select_feasible_with_urgency(
         arm_meta.push((node, arm_fp, mode, eff_rt, spec));
     }
 
-    let loaded_cards = match load_for_feasible_arms(&conn, &node_fps, target_tier, &arm_triples) {
+    let snap = match snapshot_cached(&effective_state_dir) {
+        Ok(Some(s)) => s,
+        Ok(None) => return BanditOutcome::Fallback(RoutingSource::FallbackColdStart),
+        Err(LoadScorecardsError::StoreError(msg)) => {
+            eprintln!("locaility-gateway: bandit scorecard lookup failed ({msg}); falling back");
+            return BanditOutcome::Fallback(RoutingSource::FallbackStoreError);
+        }
+        Err(LoadScorecardsError::InvalidPosterior(msg)) => {
+            eprintln!("locaility-gateway: {msg}; falling back to legacy selector");
+            return BanditOutcome::Fallback(RoutingSource::FallbackInvalidPosterior);
+        }
+        Err(LoadScorecardsError::StaleHardware) => {
+            return BanditOutcome::Fallback(RoutingSource::FallbackStaleHardware);
+        }
+    };
+    let loaded_cards = match snap.match_arms(&node_fps, target_tier, &arm_triples) {
         Ok(m) => m,
         Err(LoadScorecardsError::StaleHardware) => {
             return BanditOutcome::Fallback(RoutingSource::FallbackStaleHardware);
@@ -337,7 +339,7 @@ pub fn try_select_feasible_with_urgency(
             return BanditOutcome::Fallback(RoutingSource::FallbackInvalidPosterior);
         }
         Err(LoadScorecardsError::StoreError(msg)) => {
-            eprintln!("locaility-gateway: {msg}; falling back to legacy selector");
+            eprintln!("locaility-gateway: bandit scorecard lookup failed ({msg}); falling back");
             return BanditOutcome::Fallback(RoutingSource::FallbackStoreError);
         }
     };
@@ -509,8 +511,7 @@ pub fn try_select_feasible_with_urgency(
         let wh = if card.ewma_wh > 0.0 {
             card.ewma_wh
         } else {
-            let dev = arm.slot.map_or("gpu", |s| s.device.as_str());
-            crate::bandit_rightsize::live_node_watts(Some(&conn), node, dev)
+            snap.live_watts(node)
                 .map(|w| (w * (t_run / 3600.0)).max(0.0))
                 .unwrap_or(0.0)
         };

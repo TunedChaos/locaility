@@ -102,16 +102,19 @@ pub fn collect_model_entries(cfg: &Value) -> Vec<(String, usize)> {
         }
         _ => {}
     }
+    for alias in AUTO_MODELS {
+        out.push(((*alias).to_string(), DEFAULT_CONTEXT as usize));
+    }
     if let Some(def) = cfg.get("default_model").and_then(Value::as_str) {
-        if let Some(pos) = out.iter().position(|(n, _)| n == def) {
+        if let Some(pos) = out
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(def.trim()))
+        {
             if pos > 0 {
                 let item = out.remove(pos);
                 out.insert(0, item);
             }
         }
-    }
-    for alias in AUTO_MODELS {
-        out.push(((*alias).to_string(), DEFAULT_CONTEXT as usize));
     }
     out
 }

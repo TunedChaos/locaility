@@ -47,6 +47,7 @@ pub(crate) const HOT_RELOAD_PREFIXES: &[&str] = &[
     "bench",
     "discovery",
     "router",
+    "storage",
     "gateway.router",
     "gateway.load_balancing",
     "gateway.allowed_hosts",

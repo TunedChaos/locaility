@@ -13,14 +13,16 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub use crate::config_normalize::{is_loopback_host, DashboardConfig};
-use crate::config_normalize::{normalize_models, normalize_router_config, serde_value_from};
+use crate::config_normalize::{
+    normalize_models, normalize_router_config, normalize_storage_config, serde_value_from,
+};
 
 #[path = "config_types.rs"]
 mod types;
 pub use types::{
     BenchConfig, BenchSpeedConfig, CostProfile, DiscoveryConfig, DiscoveryTrustConfig,
     ExecutionMode, GatewayConfig, NodeConfig, OptimizationProfile, ProxyCloudBypassAction,
-    RequestUrgency, RouterConfig, StoragePoolConfig, WebhookConfig,
+    RequestUrgency, RouterConfig, StorageConfig, StoragePoolConfig, WebhookConfig,
 };
 
 fn default_replica_policy() -> String {
@@ -75,6 +77,8 @@ pub struct Config {
     pub bench: BenchConfig,
     /// Probabilistic bandit + expected-cost router configuration.
     pub router: RouterConfig,
+    /// Multi-tier telemetry downsampling, retention, and SQLite compaction settings.
+    pub storage: StorageConfig,
     /// Named fast-NVMe / storage pools for drive-streamed or isolated models.
     pub storage_pools: BTreeMap<String, StoragePoolConfig>,
     /// Path the config was read from, kept for /admin/reload.
@@ -117,6 +121,7 @@ impl Default for Config {
             profile_posture: None,
             bench: BenchConfig::default(),
             router: RouterConfig::default(),
+            storage: StorageConfig::default(),
             storage_pools: BTreeMap::new(),
             source_path: None,
         }
@@ -476,6 +481,8 @@ struct RawConfig {
     #[serde(default)]
     router: Option<Value>,
     #[serde(default)]
+    storage: Option<Value>,
+    #[serde(default)]
     storage_pools: BTreeMap<String, StoragePoolConfig>,
 }
 
@@ -523,6 +530,7 @@ impl Config {
         let gateway = raw.gateway.unwrap_or_default();
         gateway.load_balancing.validate()?;
         let router = normalize_router_config(raw.router.as_ref(), gateway.router.as_ref());
+        let storage = normalize_storage_config(raw.storage.as_ref());
         let dashboard = raw.dashboard.unwrap_or_default();
         let discovery = raw.discovery.unwrap_or_default();
         let slots = raw.slots.unwrap_or_default();
@@ -567,6 +575,7 @@ impl Config {
             }),
             bench: raw.bench.unwrap_or_default(),
             router,
+            storage,
             storage_pools: raw.storage_pools,
             source_path,
         })

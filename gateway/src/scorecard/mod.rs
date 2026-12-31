@@ -6,6 +6,7 @@
 //! posteriors (`alpha`, `beta`) for local completion without cloud escalation,
 //! plus EWMA latency, throughput, energy (Wh), and cloud review counts.
 
+pub mod cache;
 pub mod community_priors;
 pub mod feedback;
 pub mod fingerprint;
