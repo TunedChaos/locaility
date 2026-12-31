@@ -116,7 +116,9 @@ locaility energy ups setup --nominal-watts 810 --tare-w 45          # dry-run pl
 locaility energy ups setup --nominal-watts 810 --tare-w 45 --apply  # interactive TTY + sudo
 ```
 
-`locaility doctor` also runs a `ups_health` check when `config.json` exists and either `energy.ups.enabled` is true or a USB HID UPS is detected on the host.
+When `--apply` is confirmed in an interactive terminal, `locaility energy ups setup` writes `/etc/nut/{nut.conf,ups.conf,upsd.conf}` with `root:nut` (`0640`) permissions so the `nut` daemon user can read them, activates `nut-driver-enumerator.service`, `nut-driver.target`, and `nut-server.service` (including `multi-user.target` reboot persistence without pulling in unconfigured `nut-monitor.service`), updates `config.json`, and waits for the initial USB HID handshake (`WAIT` -> `OL`) before returning.
+
+`locaility doctor` also runs a `ups_health` check when `config.json` exists and either `energy.ups.enabled` is true or a USB HID UPS is detected on the host, pointing directly to `locaility energy ups setup --apply` whenever wall wattage is missing.
 
 ### Setting your utility `$/kWh` rate and net-of-electricity ROI
 

@@ -112,6 +112,11 @@ fn ups_health_check_verifies_watts_and_warns_when_missing() {
         );
         let chk = ups_health_check(&dir).expect("ups_health warn without watts");
         assert_eq!(chk.status, "warn", "{}", chk.detail);
+        assert!(
+            chk.detail.contains("locaility energy ups setup --apply"),
+            "expected actionable setup --apply hint, got: {}",
+            chk.detail
+        );
     }
     std::fs::remove_dir_all(&dir).ok();
 }

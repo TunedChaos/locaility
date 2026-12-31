@@ -79,7 +79,7 @@ fn ups_setup_renders_loopback_nut_and_detects_sysfs_cyberpower() {
     fs::write(dev.join("idProduct"), "0601\n").unwrap();
     fs::write(dev.join("manufacturer"), "CPS\n").unwrap();
     fs::write(dev.join("product"), "CST135UC\n").unwrap();
-    fs::write(dev.join("serial"), "CYALQ2001252\n").unwrap();
+    fs::write(dev.join("serial"), "TESTSERIAL0001\n").unwrap();
 
     let found = ups_setup::detect_usb_ups_in_sysfs(&dir);
     assert_eq!(found.len(), 1);
@@ -87,7 +87,7 @@ fn ups_setup_renders_loopback_nut_and_detects_sysfs_cyberpower() {
     assert_eq!(found[0].product_id, "0601");
     assert_eq!(found[0].vendor_label, "CyberPower");
     let found_json = serde_json::to_string(&found).unwrap();
-    assert!(!found_json.contains("CYALQ2001252"));
+    assert!(!found_json.contains("TESTSERIAL0001"));
 
     // Reject negative or non-finite --tare-w in ups CLI even in dry-run/render mode.
     let rc_neg = ups_setup::cmd_energy_ups(
@@ -275,5 +275,122 @@ fn setup_float_option_and_net_after_power_roi() {
         .expect("electricity cost emitted");
     assert!((elec - 0.08).abs() < 0.002, "expected ~0.08, got {elec}");
     assert!(rep.get("est_net_after_power_usd").is_some());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ups_setup_handles_nut_group_systemd_boot_wait_handshake_and_detect_hints() {
+    use std::time::Duration;
+
+    // 1. Group ownership before 0640 prevents root:root Permission denied for nut daemon user.
+    let with_group = ups_setup::nut_permission_commands(true);
+    assert_eq!(
+        with_group[0],
+        vec![
+            "chgrp",
+            "nut",
+            "/etc/nut/nut.conf",
+            "/etc/nut/ups.conf",
+            "/etc/nut/upsd.conf"
+        ]
+    );
+    assert_eq!(
+        with_group[1],
+        vec![
+            "chmod",
+            "0640",
+            "/etc/nut/nut.conf",
+            "/etc/nut/ups.conf",
+            "/etc/nut/upsd.conf"
+        ]
+    );
+    let without_group = ups_setup::nut_permission_commands(false);
+    assert_eq!(
+        without_group,
+        vec![vec![
+            "chmod",
+            "0644",
+            "/etc/nut/nut.conf",
+            "/etc/nut/ups.conf",
+            "/etc/nut/upsd.conf"
+        ]]
+    );
+
+    // 2. Arch / NUT 2.8.x systemd sequence enables units, wires multi-user.target boot wants,
+    // and restarts enumerator + driver target + server without pulling nut-monitor.service.
+    let sys_cmds = ups_setup::nut_systemd_commands();
+    assert_eq!(sys_cmds.len(), 3);
+    assert_eq!(
+        sys_cmds[0],
+        vec![
+            "systemctl",
+            "enable",
+            "--now",
+            "nut-driver-enumerator.service",
+            "nut-driver.target",
+            "nut-server.service",
+        ]
+    );
+    assert_eq!(
+        sys_cmds[1],
+        vec![
+            "systemctl",
+            "add-wants",
+            "multi-user.target",
+            "nut-driver-enumerator.service",
+            "nut-driver.target",
+            "nut-server.service",
+        ]
+    );
+    assert_eq!(
+        sys_cmds[2],
+        vec![
+            "systemctl",
+            "restart",
+            "nut-driver-enumerator.service",
+            "nut-driver.target",
+            "nut-server.service",
+        ]
+    );
+
+    // 3. Initial USB HID handshake ('WAIT' / Unknown without watts) polls until OL + watts ready.
+    let mut attempts = 0usize;
+    let ready = ups_setup::wait_for_nut_ready_with(
+        Duration::from_millis(80),
+        Duration::from_millis(5),
+        || {
+            attempts += 1;
+            if attempts < 3 {
+                None
+            } else {
+                ups::parse_upsc_output("ups.status: OL\nups.realpower: 443\n", None)
+            }
+        },
+    );
+    assert!(ready);
+    assert_eq!(attempts, 3);
+
+    let timed_out = ups_setup::wait_for_nut_ready_with(
+        Duration::from_millis(20),
+        Duration::from_millis(5),
+        || ups::parse_upsc_output("WAIT\n", None),
+    );
+    assert!(!timed_out);
+
+    // 4. Bare 'detect' hint guides unconfigured / upower hosts to 'setup --apply' and confirms NUT when active.
+    let dir = unique_temp_dir("ups-detect-hint");
+    let unconfigured_hint = ups_setup::detect_next_step_hint(&dir);
+    assert!(
+        unconfigured_hint.contains("locaility energy ups setup")
+            && unconfigured_hint.contains("--apply"),
+        "got: {unconfigured_hint}"
+    );
+    fs::write(
+        dir.join("config.json"),
+        r#"{"energy":{"ups":{"enabled":true,"provider":"nut","target":"ups@127.0.0.1"}}}"#,
+    )
+    .unwrap();
+    let active_hint = ups_setup::detect_next_step_hint(&dir);
+    assert!(active_hint.contains("ups@127.0.0.1"), "got: {active_hint}");
     let _ = fs::remove_dir_all(&dir);
 }

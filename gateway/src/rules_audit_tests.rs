@@ -386,3 +386,83 @@ fn audit_validates_antigravity_frontmatter_standalone_files_and_token_budget() {
     let _ = std::fs::remove_dir_all(&state);
     let _ = std::fs::remove_dir_all(&proj);
 }
+
+#[test]
+fn default_orchestrator_managed_block_fits_windsurf_budget_with_personal_rules() {
+    let _lock = lock_env();
+    let home = unique_temp_dir("locaility-windsurf-budget-home");
+    let state = unique_temp_dir("locaility-windsurf-budget-state");
+    let _h = EnvGuard::set("HOME", &home);
+
+    std::fs::write(
+        state.join("config.json"),
+        json!({"runtime": "static"}).to_string(),
+    )
+    .unwrap();
+
+    let mut rendered = rules::render_level(
+        crate::kit::EMBEDDED_RULES_MD,
+        rules::DEFAULT_LEVEL,
+        rules::DEFAULT_MAX_ROUNDS,
+        rules::DEFAULT_MAX_SEND_BACKS,
+    )
+    .expect("renders default iterate rules");
+    rendered.push_str(&crate::setup::enforce::rules_preferences_section(&state));
+    let block = rules::render_block(&rendered);
+
+    assert!(
+        block.len() <= 5_000,
+        "managed orchestrator block is {} bytes (> 5000 budget)",
+        block.len()
+    );
+    assert!(!block.contains('\u{2014}') && !block.contains('\u{2013}'));
+    for required in [
+        "# Local-First AI Rules",
+        "## Delegation boundary",
+        "## Local iteration level",
+        "## Routing and workflow",
+        "## Heavy jobs and lifecycle",
+        "## Exceptions and guardrails",
+        "## Saved preferences",
+        "locaility_pick",
+        "locaility_run",
+        "locaility review-packet",
+        "X-LOCAILITY-Do-Not-Retry",
+        "llm-use down",
+        "llm-ask skip",
+    ] {
+        assert!(block.contains(required), "missing '{required}' in block");
+    }
+
+    // Combined with ~4.4 KB of personal rules on Windsurf (12,000-byte limit, 9,600-byte warn_at),
+    // audit_rules must report 0 warnings (no false-positive near_truncation).
+    let ws_dir = home.join(".codeium").join("windsurf").join("memories");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let personal = format!(
+        "# Global Engineering Rules\n{}",
+        "- Keep code modular, tested, and warning-free across repositories.\n".repeat(65)
+    );
+    assert!(personal.len() >= 4_350);
+    std::fs::write(
+        ws_dir.join("global_rules.md"),
+        format!("{personal}\n{block}"),
+    )
+    .unwrap();
+
+    let rep = audit_rules(
+        &state,
+        &AuditOpts {
+            platforms: vec!["windsurf".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep.ok,
+        "expected 0 windsurf warnings with 4.4KB personal rules + managed block, got: {:?}",
+        rep.findings
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&state);
+}

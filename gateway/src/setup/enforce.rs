@@ -321,7 +321,7 @@ pub fn rules_preferences_section(state_dir: &Path) -> String {
         _ => "ask the user when first working in a project or repository workspace that has no LocAIlity rule",
     };
     format!(
-        "\n## Saved preferences\n\nThese come from the saved LocAIlity preferences (change them with locaility configure).\n\n- Cloud fallback: {cloud}.\n- Individual agent / bot scope (persistent, scheduled, or orchestrated agents and bots with their own identity or memory, such as Grok Bot, OpenClaw, Letta, Hermes Agent, or Antigravity Orchestrator / automations; short-lived helper subagents inside a task inherit the active session scope): {agents}.\n- Project scope (coding tools and hybrid orchestrators working inside a project folder or repository): {projects}.\n"
+        "\n## Saved preferences (`locaility configure`)\n\n- Cloud fallback: {cloud}.\n- Individual agent / bot scope (persistent/scheduled/orchestrated agents; task subagents inherit session scope): {agents}.\n- Project scope: {projects}.\n"
     )
 }
 
