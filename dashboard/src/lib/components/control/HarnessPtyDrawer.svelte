@@ -59,7 +59,21 @@
 		}
 	}
 
-	onDestroy(() => clearPoll());
+	function cancelBackendSessionFireAndForget(sid: string): void {
+		if (!sid) return;
+		void apiPost('/admin/control/system', {
+			action: 'harness_pty_cancel',
+			session_id: sid,
+			dry_run: false
+		});
+	}
+
+	onDestroy(() => {
+		clearPoll();
+		if (sessionId && (status === 'running' || status === 'awaiting_input')) {
+			cancelBackendSessionFireAndForget(sessionId);
+		}
+	});
 
 	function applySnapshot(snap: PtySnapshot): void {
 		sessionId = snap.session_id;
@@ -131,10 +145,17 @@
 		const id = target?.id ?? '';
 		if (!id) {
 			clearPoll();
+			if (sessionId && (status === 'running' || status === 'awaiting_input')) {
+				cancelBackendSessionFireAndForget(sessionId);
+			}
+			sessionId = '';
 			launchedForId = '';
 			return;
 		}
 		if (id !== launchedForId) {
+			if (sessionId && (status === 'running' || status === 'awaiting_input')) {
+				cancelBackendSessionFireAndForget(sessionId);
+			}
 			launchedForId = id;
 			sessionId = '';
 			transcript = '';
@@ -184,6 +205,14 @@
 		});
 		status = 'cancelled';
 	}
+	function handleClose(): void {
+		if (sessionId && (status === 'running' || status === 'awaiting_input')) {
+			cancelBackendSessionFireAndForget(sessionId);
+		}
+		clearPoll();
+		sessionId = '';
+		onClose();
+	}
 </script>
 
 {#if target}
@@ -211,7 +240,7 @@
 						Cancel Install
 					</button>
 				{/if}
-				<button type="button" class="btn btn-ghost btn-xs" onclick={onClose}>Close</button>
+				<button type="button" class="btn btn-ghost btn-xs" onclick={handleClose}>Close</button>
 			</div>
 		</div>
 

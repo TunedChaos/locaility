@@ -5,15 +5,21 @@
 //! `PreToolUse` `force_ask` gating on `locaility_harness` `install_start`.
 
 use std::fs;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::super::pty_prompts::{classify_installer_prompt, InputSource, InstallerPromptState};
+#[cfg(unix)]
+use super::super::pty_prompts::InputSource;
+use super::super::pty_prompts::{classify_installer_prompt, InstallerPromptState};
+#[cfg(unix)]
 use super::{InstallSessionManager, SendInputReq, SessionStatus, StartSessionOpts};
 use crate::hooks::guards::needs_user_approval;
 use crate::kit::test_env::unique_temp_dir;
-use crate::secrets_store::{list_secret_names, set_secret_with_provider, KeyringProvider};
+#[cfg(unix)]
+use crate::secrets_store::list_secret_names;
+use crate::secrets_store::{set_secret_with_provider, KeyringProvider};
 
 struct LocalOnlyKeyring;
 impl KeyringProvider for LocalOnlyKeyring {
@@ -58,8 +64,10 @@ fn prompt_classifier_distinguishes_sudo_secret_routine_and_user_choice() {
         other => panic!("expected SecretToken, got {other:?}"),
     }
 
-    let telem_p =
-        classify_installer_prompt("Enable anonymous telemetry and usage analytics? [y/N] ", false);
+    let telem_p = classify_installer_prompt(
+        "Enable anonymous telemetry and usage analytics? [y/N] ",
+        false,
+    );
     match telem_p {
         InstallerPromptState::RoutineSafe {
             suggested_reply, ..
@@ -95,7 +103,8 @@ fn pre_tool_use_requires_approval_on_install_start_and_allows_install_status() {
         "locaility_harness install_start must trigger PreToolUse approval prompt"
     );
 
-    let approved = needs_user_approval("locaility_harness", &start_args, &json!({"approved": true}));
+    let approved =
+        needs_user_approval("locaility_harness", &start_args, &json!({"approved": true}));
     assert!(approved.is_none());
 
     let status_args = json!({
@@ -252,7 +261,10 @@ fn unix_pty_interactive_session_injects_blind_secret_scrubs_echo_and_autowires()
     assert_eq!(snap.status, SessionStatus::Succeeded, "snap: {snap:?}");
     assert_eq!(snap.exit_code, Some(0));
     assert!(out_marker.is_file(), "mock installer marker missing");
-    assert!(cfg_target.is_file(), "auto-wired env_profile config missing");
+    assert!(
+        cfg_target.is_file(),
+        "auto-wired env_profile config missing"
+    );
 
     let transcript: String = snap.chunks.iter().map(|c| c.text.as_str()).collect();
     assert!(
@@ -338,7 +350,10 @@ fn unix_pty_ephemeral_sudo_blocks_agent_and_allows_human_without_persisting() {
     let mut saw_sudo = false;
     while Instant::now() < deadline {
         let snap = mgr.status(&started.session_id, 0).unwrap();
-        if matches!(snap.prompt_state, InstallerPromptState::EphemeralSudo { .. }) {
+        if matches!(
+            snap.prompt_state,
+            InstallerPromptState::EphemeralSudo { .. }
+        ) {
             saw_sudo = true;
             break;
         }

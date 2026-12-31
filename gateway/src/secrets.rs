@@ -32,7 +32,7 @@ fn scan_string(s: &str) -> Vec<Span> {
     while i < bytes.len() {
         let b = bytes[i];
         // Cheap gate: every pattern starts with one of these bytes.
-        if matches!(b, b's' | b'g' | b'A' | b'x' | b'-') {
+        if matches!(b, b's' | b'g' | b'h' | b'A' | b'x' | b'-') {
             if let Some(span) = match_at(bytes, i) {
                 spans.push(span);
                 i = span.end;
@@ -93,6 +93,16 @@ fn match_at(bytes: &[u8], i: usize) -> Option<Span> {
             Tail::AlnumUnderscore,
             20,
             "GITHUB_TOKEN",
+        );
+    }
+    if prefix_at(bytes, i, b"hf_") {
+        return token_tail(
+            bytes,
+            i,
+            i + b"hf_".len(),
+            Tail::AlnumUnderscore,
+            20,
+            "HF_TOKEN",
         );
     }
     if prefix_at(bytes, i, b"AKIA") {

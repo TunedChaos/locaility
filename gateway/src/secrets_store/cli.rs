@@ -200,11 +200,7 @@ pub fn cmd_secret(argv: &[String], state_dir: &Path) -> i32 {
                                 .unwrap_or_default()
                         );
                     } else {
-                        println!(
-                            "stored secret '{}' in {}",
-                            meta.name,
-                            meta.backend.as_str()
-                        );
+                        println!("stored secret '{}' in {}", meta.name, meta.backend.as_str());
                     }
                     0
                 }

@@ -49,8 +49,13 @@ fn sample_data(dir: &std::path::Path) -> TuiData {
         .unwrap(),
     )
     .unwrap();
-    set_secret_with_provider(dir, "HF_TOKEN", "hf_tui_secret_never_leak_123", &LocalVaultOnly)
-        .unwrap();
+    set_secret_with_provider(
+        dir,
+        "HF_TOKEN",
+        "hf_tui_secret_never_leak_123",
+        &LocalVaultOnly,
+    )
+    .unwrap();
 
     let top = Snapshot {
         health: Some(json!({"status": "ok", "version": "0.24.0", "queued": 1})),

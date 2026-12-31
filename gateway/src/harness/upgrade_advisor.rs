@@ -15,7 +15,9 @@ use serde_json::{json, Value};
 use crate::cli_kit::load_config_json;
 use crate::config::Config;
 use crate::kit;
-use crate::profiles::model_intel::{load_verified_model_intel, lookup_model_intel, ModelIntelBundle};
+use crate::profiles::model_intel::{
+    load_verified_model_intel, lookup_model_intel, ModelIntelBundle,
+};
 use crate::selector::{parse_params_b_from_text, SlotSnapshot, Tier};
 use crate::version;
 
@@ -77,22 +79,31 @@ fn build_eval_context(
         .or(parsed_cfg.profile.as_deref())
         .unwrap_or("auto");
 
-    let model_spec = selected_model.and_then(|m| parsed_cfg.models.get(m));
-    let intel_entry = selected_model.and_then(|m| {
+    let resolved_auto_model = match selected_model {
+        Some(m) if crate::selector::parse_auto_target(m).is_none() => Some(m.to_string()),
+        _ => crate::selector::select_model(
+            parsed_cfg,
+            slots,
+            &|_| true,
+            &crate::selector::PickRequest::default(),
+        )
+        .ok()
+        .map(|p| p.model)
+        .or_else(|| parsed_cfg.models.keys().next().cloned()),
+    };
+    let effective_model = resolved_auto_model.as_deref();
+
+    let model_spec = effective_model.and_then(|m| parsed_cfg.models.get(m));
+    let intel_entry = effective_model.and_then(|m| {
         m_intel.and_then(|b| {
-            lookup_model_intel(
-                b,
-                m,
-                model_spec.and_then(|s| s.source.as_deref()),
-                None,
-            )
+            lookup_model_intel(b, m, model_spec.and_then(|s| s.source.as_deref()), None)
         })
     });
 
     let params_b = model_spec
         .and_then(|s| s.params_b)
         .or_else(|| intel_entry.and_then(|e| e.param_count_b))
-        .or_else(|| selected_model.and_then(parse_params_b_from_text))
+        .or_else(|| effective_model.and_then(parse_params_b_from_text))
         .unwrap_or(match tier {
             Tier::Small => 8.0,
             Tier::Medium => 14.0,
@@ -109,12 +120,15 @@ fn build_eval_context(
         .unwrap_or(params_b >= 14.0);
 
     let active_slot_cpu = slots.iter().any(|s| {
-        selected_model.is_some_and(|m| s.model.as_deref() == Some(m))
+        effective_model.is_some_and(|m| s.model.as_deref() == Some(m))
             && s.device.eq_ignore_ascii_case("cpu")
-    }) || (!slots.is_empty() && slots.iter().all(|s| s.device.eq_ignore_ascii_case("cpu")));
+    }) || (!slots.is_empty()
+        && slots.iter().all(|s| s.device.eq_ignore_ascii_case("cpu")));
 
-    let needs_edit_diff =
-        profile.eq_ignore_ascii_case("cpu") || active_slot_cpu || params_b <= 12.0 || !supports_tools;
+    let needs_edit_diff = profile.eq_ignore_ascii_case("cpu")
+        || active_slot_cpu
+        || params_b <= 12.0
+        || !supports_tools;
     let task_low = task_hint.unwrap_or("").to_ascii_lowercase();
     let needs_sandbox_unattended = intent == AutoHarnessIntent::Unattended
         || task_low.contains("sandbox")
@@ -492,10 +506,7 @@ pub fn cmd_dismiss(argv: &[String], state_dir: &Path) -> i32 {
     match dismiss_harness_recommendation(state_dir, target, reset) {
         Ok(list) => {
             if as_json {
-                println!(
-                    "{}",
-                    json!({"ok": true, "dismissed_recommendations": list})
-                );
+                println!("{}", json!({"ok": true, "dismissed_recommendations": list}));
             } else if reset {
                 println!("cleared dismissed harness recommendations");
             } else {

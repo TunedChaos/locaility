@@ -10,7 +10,9 @@ use crate::harness::auto_select::resolve_auto_harness_pool;
 use crate::harness::intel_sync::{
     load_verified_harness_intel, maybe_trigger_weekly_intel_background,
 };
-use crate::harness::{is_valid_auto_selector, load_harnesses};
+use crate::harness::{
+    detect_all, is_valid_auto_selector, load_harness_config_block, load_harnesses,
+};
 use crate::profiles::model_intel::load_verified_model_intel;
 
 const NON_EXEC_SUBCOMMANDS: &[&str] = &[
@@ -121,6 +123,9 @@ pub fn match_harness_pass_cmd(cmd: &str, state_dir: &Path) -> Option<String> {
 /// opt-in top harness/model upgrade notices without blocking on network I/O.
 pub fn build_session_start_radar_notice(state_dir: &Path) -> Option<String> {
     maybe_trigger_weekly_intel_background(state_dir);
+    let raw_cfg = load_config_json(state_dir);
+    let h_block = load_harness_config_block(&raw_cfg);
+    let detected = detect_all(state_dir);
     let mut parts: Vec<String> = Vec::new();
     if let Some(hi) = load_verified_harness_intel(state_dir) {
         if !hi.newly_graveyard_installed.is_empty() {
@@ -129,7 +134,13 @@ pub fn build_session_start_radar_notice(state_dir: &Path) -> Option<String> {
                 hi.newly_graveyard_installed.join(", ")
             ));
         }
-        if let Some(up) = hi.top_uninstalled_upgrade {
+        if let Some(up) = hi.top_uninstalled_upgrade.filter(|u| {
+            !h_block
+                .dismissed_recommendations
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(&u.id))
+                && !detected.iter().any(|d| d.id == u.id && d.installed)
+        }) {
             parts.push(format!(
                 "Harness radar: '{}' ({}, score {:.1}) is top-rated for your hardware; preview with `{}` (ask user before installing).",
                 up.id, up.name, up.score, up.preview_cmd
@@ -169,21 +180,50 @@ pub fn session_harness_cmd_hint(state_dir: &Path) -> String {
     }
 }
 
-/// Returns `Some(reason)` when an MCP tool call attempts to start a third-party
-/// harness or prerequisite installation (`locaility_harness` `install_start`)
-/// without explicit user approval.
-pub fn harness_install_approval_needed(tool: &str, input: &serde_json::Value) -> Option<String> {
-    if tool != "locaility_harness"
-        || input.get("action").and_then(serde_json::Value::as_str) != Some("install_start")
-        || std::env::var("LOCAILITY_HARNESS_INSTALL_APPROVED").as_deref() == Ok("1")
-    {
+/// Returns `Some(reason)` when an MCP tool call or shell command attempts to
+/// start a third-party harness or prerequisite installation without explicit user approval.
+pub fn harness_install_approval_needed(
+    tool: &str,
+    input: &serde_json::Value,
+    payload: &serde_json::Value,
+) -> Option<String> {
+    if std::env::var("LOCAILITY_HARNESS_INSTALL_APPROVED").as_deref() == Ok("1") {
         return None;
     }
-    let hid = input
-        .get("harness")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("unknown");
-    Some(format!(
-        "LocAIlity rule: locaility_harness install_start for '{hid}' requires explicit user approval before running third-party installer commands."
-    ))
+    if tool == "locaility_harness"
+        && input.get("action").and_then(serde_json::Value::as_str) == Some("install_start")
+    {
+        let hid = input
+            .get("harness")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        return Some(format!(
+            "LocAIlity rule: locaility_harness install_start for '{hid}' requires explicit user approval before running third-party installer commands."
+        ));
+    }
+    if let Some(cmd) = super::guards::extract_shell_command_any(tool, input, payload) {
+        let lower = cmd.to_ascii_lowercase();
+        for seg in lower.split(&[';', '\n', '|', '&'][..]) {
+            let raw_tokens: Vec<&str> = seg.split_whitespace().collect();
+            let tokens = strip_env_and_wrappers(&raw_tokens);
+            let Some(&first) = tokens.first() else {
+                continue;
+            };
+            let bin = first.rsplit('/').next().unwrap_or(first);
+            if bin == "locaility" && tokens.get(1) == Some(&"harness") {
+                let has_dry = tokens.contains(&"--dry-run") || tokens.contains(&"--help");
+                let installs = tokens
+                    .iter()
+                    .any(|t| matches!(*t, "--install" | "--install-harness" | "--install-prereqs"))
+                    || (tokens.get(2) == Some(&"skills") && tokens.get(3) == Some(&"install"));
+                if installs && !has_dry {
+                    return Some(
+                        "LocAIlity rule: installing a third-party coding harness, prerequisite runtime, or external skill requires explicit user approval first."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+    None
 }

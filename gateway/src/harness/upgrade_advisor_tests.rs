@@ -8,9 +8,7 @@ use std::fs;
 
 use serde_json::json;
 
-use super::{
-    dismiss_harness_recommendation, evaluate_uninstalled_upgrade_with_detected,
-};
+use super::{dismiss_harness_recommendation, evaluate_uninstalled_upgrade_with_detected};
 use crate::cli_kit::load_config_json;
 use crate::config::Config;
 use crate::harness::auto_select::{resolve_auto_harness_pool_with_detected, AutoHarnessIntent};
@@ -166,7 +164,11 @@ fn high_third_party_score_margin_recommends_upgrade_and_respects_dismissal() {
         "graveyard entry must never be recommended"
     );
     assert_ne!(prompt.id, "poisoned-cli");
-    assert!(prompt.score_delta >= 8.0, "expected >= 8.0 delta, got {}", prompt.score_delta);
+    assert!(
+        prompt.score_delta >= 8.0,
+        "expected >= 8.0 delta, got {}",
+        prompt.score_delta
+    );
     let target_id = prompt.id.clone();
 
     // Dismissing suppresses future prompts for that harness until reset.

@@ -19,6 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::kit;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::runtime;
 
 const VAULT_FILE: &str = "secrets.vault.json";
@@ -357,6 +358,11 @@ pub fn set_secret_with_provider(
     let trimmed_val = value.trim_end_matches(&['\r', '\n'][..]);
     if trimmed_val.trim().is_empty() {
         return Err("secret value must not be empty".to_string());
+    }
+    if trimmed_val.contains('\n') || trimmed_val.contains('\r') {
+        return Err(
+            "secret value must be a single line (internal newlines are not allowed)".to_string(),
+        );
     }
 
     let backend = if provider.is_available() && provider.store(&clean_name, trimmed_val).is_ok() {

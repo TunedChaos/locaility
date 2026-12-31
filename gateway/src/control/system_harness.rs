@@ -168,7 +168,16 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
             "harness_meta": h_meta,
             "model_meta": m_meta,
             "newly_graveyard_installed": h_intel.as_ref().map(|b| &b.newly_graveyard_installed),
-            "top_uninstalled_upgrade": h_intel.as_ref().and_then(|b| b.top_uninstalled_upgrade.as_ref()),
+            "top_uninstalled_upgrade": h_intel
+                .as_ref()
+                .and_then(|b| b.top_uninstalled_upgrade.as_ref())
+                .filter(|u| {
+                    !h_block
+                        .dismissed_recommendations
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(&u.id))
+                        && !detected.iter().any(|d| d.id == u.id && d.installed)
+                }),
             "top_model_challenger": m_intel.as_ref().and_then(|b| b.top_model_challenger.as_ref()),
             "recent_changes": h_intel.as_ref().map(|b| &b.recent_changes),
             "attribution": h_intel.as_ref().map(|b| &b.attribution),
@@ -219,9 +228,6 @@ fn exec_harness_select_or_sync(
         }
         if !existing.custom.is_empty() {
             h_obj["custom"] = serde_json::to_value(&existing.custom).unwrap_or_else(|_| json!([]));
-        }
-        if !existing.dismissed_recommendations.is_empty() {
-            h_obj["dismissed_recommendations"] = json!(existing.dismissed_recommendations);
         }
         if let Some(obj) = next.as_object_mut() {
             obj.insert("harness".into(), h_obj);

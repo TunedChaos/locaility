@@ -510,7 +510,9 @@ pub fn needs_user_approval(tool: &str, input: &Value, payload: &Value) -> Option
     if is_unapproved_download(tool, input, payload) {
         return Some(download_reason(tool));
     }
-    if let Some(reason) = super::harness_match::harness_install_approval_needed(tool, input) {
+    if let Some(reason) =
+        super::harness_match::harness_install_approval_needed(tool, input, payload)
+    {
         return Some(reason);
     }
     admin_approval_needed(tool, input)
@@ -721,8 +723,19 @@ pub fn safe_locaility_auto_approve(tool: &str, input: &Value, payload: &Value) -
         }
         let bin = tokens[0].rsplit('/').next().unwrap_or(tokens[0]);
         let sub = tokens.get(1).copied().unwrap_or("");
+        let sub2 = tokens.get(2).copied().unwrap_or("");
+        let is_once_or_help = tokens
+            .iter()
+            .any(|t| matches!(*t, "--once" | "--help" | "-h"));
         match bin {
+            "llm-use" if matches!(sub, "top" | "tui") && !is_once_or_help => return None,
             "llm-use" | "llm-ask" => saw_locaility = true,
+            "locaility" if matches!(sub, "tui" | "top") && !is_once_or_help => return None,
+            "locaility"
+                if sub == "secret" && matches!(sub2, "set" | "delete" | "rm" | "remove") =>
+            {
+                return None;
+            }
             "locaility" if !matches!(sub, "update" | "install" | "service" | "node") => {
                 saw_locaility = true;
             }

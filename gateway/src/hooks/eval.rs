@@ -233,7 +233,12 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
             let upgrade_suf = pick
                 .recommended_harness_install
                 .as_ref()
-                .map(|p| format!(" {}", crate::harness::upgrade_advisor::format_agent_upgrade_prompt(p)))
+                .map(|p| {
+                    format!(
+                        " {}",
+                        crate::harness::upgrade_advisor::format_agent_upgrade_prompt(p)
+                    )
+                })
                 .unwrap_or_default();
             let hint = format!(
                 "LocAIlity routing hint: tier={} pick={}{} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}{}",

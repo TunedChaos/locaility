@@ -1,7 +1,8 @@
 // gateway/src/harness/pty_session.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Managed interactive PTY installer session engine with blind `secret_ref`
-//! injection, rolling transcript secret redaction, and auto-wiring on exit 0.
+//! injection, multi-chunk prefix-holdback transcript redaction, live `!ECHO`
+//! fail-closed agent guard, and auto-wiring on exit 0.
 
 #[cfg(test)]
 #[path = "pty_session_tests.rs"]
@@ -10,7 +11,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -21,8 +22,10 @@ use crate::cli_kit::load_config_json;
 use crate::secrets_store::resolve_secret_value;
 
 use super::intel_sync::load_verified_harness_intel;
-use super::prereqs::{augmented_user_path, check_prereqs, current_home_dir};
 use super::pty_prompts::{classify_installer_prompt, InputSource, InstallerPromptState};
+#[cfg(unix)]
+use super::pty_spawn::is_fd_echo_disabled;
+use super::pty_spawn::{build_combined_install_script, spawn_interactive_process};
 use super::{find_graveyard_match, load_catalog, wire, HarnessEntry};
 
 static NEXT_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -90,8 +93,11 @@ struct SessionInner {
     chunks: Vec<OutputChunk>,
     next_seq: u64,
     rolling_tail: String,
+    pending_raw: String,
     redacted_secrets: Vec<String>,
     writer: Option<Box<dyn Write + Send>>,
+    #[cfg(unix)]
+    inspect_fd: Option<std::os::fd::OwnedFd>,
     child_pid: Option<u32>,
     auto_answers: usize,
     last_auto_prompt: Option<String>,
@@ -123,47 +129,80 @@ impl SessionInner {
         }
     }
 
-    fn scrub_str(&self, raw: &str) -> String {
-        let mut out = raw.to_string();
-        for sec in &self.redacted_secrets {
-            if !sec.is_empty() && out.contains(sec) {
-                out = out.replace(sec, "[REDACTED:SECRET]");
-            }
+    fn is_live_echo_disabled(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            self.inspect_fd
+                .as_ref()
+                .is_some_and(|fd| is_fd_echo_disabled(fd.as_raw_fd()))
         }
-        let mut val = Value::String(out);
-        let _ = crate::secrets::scan_and_apply(&mut val, "redact");
-        match val {
-            Value::String(s) => s,
-            _ => String::new(),
+        #[cfg(not(unix))]
+        {
+            false
         }
     }
 
-    fn push_output(&mut self, raw: &str) {
-        if raw.is_empty() {
+    fn compute_secret_prefix_holdback(&self, s: &str) -> usize {
+        if self.redacted_secrets.is_empty() || s.is_empty() {
+            return 0;
+        }
+        let max_hold = self
+            .redacted_secrets
+            .iter()
+            .map(|sec| sec.len().saturating_sub(1))
+            .max()
+            .unwrap_or(0)
+            .min(s.len());
+        if max_hold == 0 {
+            return 0;
+        }
+        let min_idx = s.len() - max_hold;
+        for (idx, _) in s.char_indices() {
+            if idx < min_idx {
+                continue;
+            }
+            let suffix = &s[idx..];
+            if self
+                .redacted_secrets
+                .iter()
+                .any(|sec| suffix.len() < sec.len() && sec.starts_with(suffix))
+            {
+                return s.len() - idx;
+            }
+        }
+        0
+    }
+
+    fn push_output_chunk(&mut self, raw: &str, flush_all: bool) {
+        if !raw.is_empty() {
+            self.pending_raw.push_str(raw);
+        }
+        if self.pending_raw.is_empty() {
             return;
         }
-        let scrubbed = self.scrub_str(raw);
-        // Also guard against a secret echoed across the boundary with the previous chunk.
-        let boundary_rescrub = self.chunks.last().and_then(|prev| {
-            let combined = format!("{}{}", prev.text, scrubbed);
-            let rescrubbed = self.scrub_str(&combined);
-            (rescrubbed != combined).then_some(rescrubbed)
-        });
-        if let Some(rescrubbed) = boundary_rescrub {
-            if let Some(prev) = self.chunks.last_mut() {
-                prev.text = rescrubbed;
+        for sec in &self.redacted_secrets {
+            if !sec.is_empty() && self.pending_raw.contains(sec) {
+                self.pending_raw = self.pending_raw.replace(sec, "[REDACTED:SECRET]");
             }
-            self.rolling_tail.push_str("[REDACTED:SECRET]");
-            if self.rolling_tail.len() > 1024 {
-                let keep_from = self.rolling_tail.len() - 1024;
-                let boundary = self
-                    .rolling_tail
-                    .char_indices()
-                    .map(|(i, _)| i)
-                    .find(|&i| i >= keep_from)
-                    .unwrap_or(0);
-                self.rolling_tail.drain(..boundary);
-            }
+        }
+        let hold = if flush_all {
+            0
+        } else {
+            self.compute_secret_prefix_holdback(&self.pending_raw)
+        };
+        let emit_len = self.pending_raw.len().saturating_sub(hold);
+        if emit_len == 0 {
+            return;
+        }
+        let ready: String = self.pending_raw.drain(..emit_len).collect();
+        let mut val = Value::String(ready);
+        let _ = crate::secrets::scan_and_apply(&mut val, "redact");
+        let scrubbed = match val {
+            Value::String(s) => s,
+            _ => String::new(),
+        };
+        if scrubbed.is_empty() {
             return;
         }
         self.next_seq += 1;
@@ -190,161 +229,10 @@ pub struct InstallSessionManager {
     sessions: Mutex<BTreeMap<String, Arc<Mutex<SessionInner>>>>,
 }
 
-#[cfg(unix)]
-fn is_fd_echo_disabled(fd: i32) -> bool {
-    // SAFETY: zeroed termios populated by tcgetattr on open PTY master fd.
-    let mut term: libc::termios = unsafe { std::mem::zeroed() };
-    // SAFETY: tcgetattr queries terminal attributes on PTY master fd.
-    if unsafe { libc::tcgetattr(fd, &mut term) } == 0 {
-        (term.c_lflag & libc::ECHO) == 0
-    } else {
-        false
-    }
-}
-
-struct SpawnedPty {
-    child: Child,
-    reader: Box<dyn Read + Send>,
-    writer: Box<dyn Write + Send>,
-    inspect_fd: Option<i32>,
-}
-
-#[cfg(unix)]
-fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, String> {
-    use std::fs::File;
-    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-    use std::os::unix::process::CommandExt;
-
-    let mut master_raw: libc::c_int = -1;
-    let mut slave_raw: libc::c_int = -1;
-    let ws = libc::winsize {
-        ws_row: 24,
-        ws_col: 80,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: openpty allocates a fresh master/slave pseudo-terminal pair.
-    if unsafe {
-        libc::openpty(
-            &mut master_raw,
-            &mut slave_raw,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &ws,
-        )
-    } != 0
-    {
-        return Err(format!(
-            "openpty failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: openpty succeeded so master_raw and slave_raw are valid owned fds.
-    let master_fd = unsafe { OwnedFd::from_raw_fd(master_raw) };
-    // SAFETY: slave_raw is a valid owned fd from openpty.
-    let slave_fd = unsafe { OwnedFd::from_raw_fd(slave_raw) };
-
-    let slave_in = slave_fd
-        .try_clone()
-        .map_err(|e| format!("dup slave in: {e}"))?;
-    let slave_out = slave_fd
-        .try_clone()
-        .map_err(|e| format!("dup slave out: {e}"))?;
-    let slave_err = slave_fd;
-
-    let master_writer_fd = master_fd
-        .try_clone()
-        .map_err(|e| format!("dup master writer: {e}"))?;
-    let raw_inspect_fd = master_raw;
-
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(script)
-        .env("PATH", augmented_user_path(current_home_dir().as_deref()))
-        .env("TERM", "xterm-256color")
-        .stdin(Stdio::from(slave_in))
-        .stdout(Stdio::from(slave_out))
-        .stderr(Stdio::from(slave_err));
-    // SAFETY: setsid creates a new session in the forked child before exec (async-signal-safe).
-    unsafe {
-        cmd.pre_exec(|| {
-            let _ = libc::setsid();
-            Ok(())
-        });
-    }
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn PTY installer: {e}"))?;
-
-    // SAFETY: OwnedFd transfers exclusive ownership to std::fs::File.
-    let reader_file = unsafe { File::from_raw_fd(master_fd.into_raw_fd()) };
-    // SAFETY: OwnedFd transfers exclusive ownership to std::fs::File.
-    let writer_file = unsafe { File::from_raw_fd(master_writer_fd.into_raw_fd()) };
-    Ok(SpawnedPty {
-        child,
-        reader: Box::new(reader_file),
-        writer: Box::new(writer_file),
-        inspect_fd: Some(raw_inspect_fd),
-    })
-}
-
-#[cfg(not(unix))]
-fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, String> {
-    let mut cmd = Command::new("cmd.exe");
-    cmd.args(["/C", script])
-        .env("PATH", augmented_user_path(current_home_dir().as_deref()))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn installer: {e}"))?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "missing piped stdin".to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "missing piped stdout".to_string())?;
-    Ok(SpawnedPty {
-        child,
-        reader: Box::new(stdout),
-        writer: Box::new(stdin),
-        inspect_fd: None,
-    })
-}
-
-fn build_combined_install_script(
-    entry: &HarnessEntry,
-    install_prereqs: bool,
-) -> Result<(String, String), String> {
-    let prereq_rep = check_prereqs(Some(&entry.id), &entry.prereqs);
-    if !prereq_rep.missing.is_empty() && !install_prereqs {
-        return Err(format!(
-            "missing prerequisite(s) [{}] for '{}'; confirm stage 1 with install_prereqs: true first",
-            prereq_rep.missing.join(", "),
-            entry.id
-        ));
-    }
-    let install_cmd = entry
-        .effective_install_cmd()
-        .ok_or_else(|| format!("'{}' has no automated install command", entry.id))?;
-    if !prereq_rep.steps.is_empty() && install_prereqs {
-        let mut parts: Vec<String> = prereq_rep.steps.into_iter().map(|s| s.cmd).collect();
-        parts.push(install_cmd.to_string());
-        Ok(("prereqs".to_string(), parts.join(" && ")))
-    } else {
-        Ok(("install".to_string(), install_cmd.to_string()))
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn drive_reader_loop(
     session: Arc<Mutex<SessionInner>>,
     mut child: Child,
     mut reader: Box<dyn Read + Send>,
-    inspect_fd: Option<i32>,
     entry: HarnessEntry,
     state_dir: PathBuf,
     auto_answer_routine: bool,
@@ -355,15 +243,9 @@ fn drive_reader_loop(
             Ok(0) => break,
             Ok(n) => {
                 let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                #[cfg(unix)]
-                let echo_disabled = inspect_fd.is_some_and(is_fd_echo_disabled);
-                #[cfg(not(unix))]
-                let echo_disabled = {
-                    let _ = inspect_fd;
-                    false
-                };
                 let mut guard = session.lock().unwrap_or_else(|e| e.into_inner());
-                guard.push_output(&text);
+                guard.push_output_chunk(&text, false);
+                let echo_disabled = guard.is_live_echo_disabled();
                 let classified = classify_installer_prompt(&guard.rolling_tail, echo_disabled);
                 if let InstallerPromptState::RoutineSafe {
                     ref prompt_line,
@@ -389,7 +271,10 @@ fn drive_reader_loop(
                             guard.rolling_tail.clear();
                             guard.prompt_state = InstallerPromptState::None;
                             guard.status = SessionStatus::Running;
-                            guard.push_output("\n[locaility-pty: auto-answered routine prompt]\n");
+                            guard.push_output_chunk(
+                                "\n[locaility-pty: auto-answered routine prompt]\n",
+                                false,
+                            );
                             continue;
                         }
                     }
@@ -402,7 +287,6 @@ fn drive_reader_loop(
                 guard.prompt_state = classified;
             }
             Err(e) => {
-                // On Linux PTYs, EIO (raw_os_error == 5) signals normal slave EOF on child exit.
                 if e.raw_os_error() != Some(5) {
                     let mut guard = session.lock().unwrap_or_else(|x| x.into_inner());
                     guard.error = Some(format!("PTY read error: {e}"));
@@ -414,7 +298,12 @@ fn drive_reader_loop(
 
     let exit_code = child.wait().ok().and_then(|s| s.code());
     let mut guard = session.lock().unwrap_or_else(|e| e.into_inner());
+    guard.push_output_chunk("", true);
     guard.writer = None;
+    #[cfg(unix)]
+    {
+        guard.inspect_fd = None;
+    }
     guard.exit_code = exit_code;
     guard.prompt_state = InstallerPromptState::None;
     guard.redacted_secrets.clear();
@@ -482,8 +371,7 @@ impl InstallSessionManager {
             .find(|e| e.id == opts.harness_id)
             .ok_or_else(|| format!("unknown harness '{}'", opts.harness_id))?;
 
-        let (initial_stage, script) =
-            build_combined_install_script(&entry, opts.install_prereqs)?;
+        let (initial_stage, script) = build_combined_install_script(&entry, opts.install_prereqs)?;
 
         let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let active_count = map
@@ -517,13 +405,8 @@ impl InstallSessionManager {
             }
         }
 
-        let SpawnedPty {
-            child,
-            reader,
-            writer,
-            inspect_fd,
-        } = spawn_interactive_process(&script)?;
-        let pid = child.id();
+        let spawned = spawn_interactive_process(&script)?;
+        let pid = spawned.child.id();
         let seq_id = NEXT_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
         let session_id = format!("pty-{}-{seq_id}", std::process::id());
 
@@ -536,8 +419,11 @@ impl InstallSessionManager {
             chunks: Vec::new(),
             next_seq: 0,
             rolling_tail: String::new(),
+            pending_raw: String::new(),
             redacted_secrets: Vec::new(),
-            writer: Some(writer),
+            writer: Some(spawned.writer),
+            #[cfg(unix)]
+            inspect_fd: spawned.inspect_fd,
             child_pid: Some(pid),
             auto_answers: 0,
             last_auto_prompt: None,
@@ -552,10 +438,12 @@ impl InstallSessionManager {
 
         let sd = state_dir.to_path_buf();
         let auto_ans = opts.auto_answer_routine;
+        let child = spawned.child;
+        let reader = spawned.reader;
         let _ = std::thread::Builder::new()
             .name(format!("locaility-{session_id}"))
             .spawn(move || {
-                drive_reader_loop(inner, child, reader, inspect_fd, entry, sd, auto_ans);
+                drive_reader_loop(inner, child, reader, entry, sd, auto_ans);
             });
 
         Ok(snap)
@@ -600,14 +488,20 @@ impl InstallSessionManager {
             ));
         }
 
+        let live_echo_disabled = guard.is_live_echo_disabled();
         if req.source == InputSource::Agent {
+            let allowed_blind_token =
+                matches!(guard.prompt_state, InstallerPromptState::SecretToken { .. })
+                    && req.secret_ref.is_some();
+
             if matches!(
                 guard.prompt_state,
                 InstallerPromptState::EphemeralSudo { .. }
             ) || req.ephemeral_secret
+                || (live_echo_disabled && !allowed_blind_token)
             {
                 return Err(
-                    "OS sudo/root password prompts cannot be answered by AI agents; enter your one-time password directly in the LocAIlity UI or terminal"
+                    "OS sudo/hidden password prompts cannot be answered by AI agents; enter your one-time password directly in the LocAIlity UI or terminal"
                         .to_string(),
                 );
             }
@@ -639,7 +533,7 @@ impl InstallSessionManager {
         } else {
             let txt = req.text.unwrap_or_default();
             let clean = txt.trim_end_matches(&['\r', '\n'][..]).to_string();
-            if req.ephemeral_secret
+            if (req.ephemeral_secret || live_echo_disabled)
                 && clean.len() >= 4
                 && !guard.redacted_secrets.contains(&clean)
             {
@@ -676,12 +570,27 @@ impl InstallSessionManager {
         guard.status = SessionStatus::Cancelled;
         guard.prompt_state = InstallerPromptState::None;
         guard.writer = None;
-        guard.redacted_secrets.clear();
         #[cfg(unix)]
+        {
+            guard.inspect_fd = None;
+        }
+        guard.pending_raw.clear();
+        guard.redacted_secrets.clear();
         if let Some(pid) = guard.child_pid {
-            // SAFETY: sends SIGTERM to the child's process group created by setsid().
-            unsafe {
-                let _ = libc::kill(-(pid as i32), libc::SIGTERM);
+            #[cfg(unix)]
+            {
+                // SAFETY: sends SIGTERM to the child's process group created by setsid().
+                unsafe {
+                    let _ = libc::kill(-(pid as i32), libc::SIGTERM);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
             }
         }
         Ok(guard.snapshot(0))
@@ -691,4 +600,40 @@ impl InstallSessionManager {
 pub fn global_session_manager() -> &'static InstallSessionManager {
     static MGR: OnceLock<InstallSessionManager> = OnceLock::new();
     MGR.get_or_init(InstallSessionManager::new)
+}
+
+#[cfg(test)]
+pub(crate) fn scrub_chunk_stream_for_test(secrets: &[String], chunks: &[&str]) -> (String, String) {
+    let mut inner = SessionInner {
+        session_id: "test".to_string(),
+        harness_id: "test".to_string(),
+        stage: "install".to_string(),
+        status: SessionStatus::Running,
+        prompt_state: InstallerPromptState::None,
+        chunks: Vec::new(),
+        next_seq: 0,
+        rolling_tail: String::new(),
+        pending_raw: String::new(),
+        redacted_secrets: secrets.to_vec(),
+        writer: None,
+        #[cfg(unix)]
+        inspect_fd: None,
+        child_pid: None,
+        auto_answers: 0,
+        last_auto_prompt: None,
+        exit_code: None,
+        wire_action: None,
+        error: None,
+        cancelled: false,
+    };
+    let mut after_first = String::new();
+    for (idx, c) in chunks.iter().enumerate() {
+        inner.push_output_chunk(c, false);
+        if idx == 0 {
+            after_first = inner.chunks.iter().map(|x| x.text.as_str()).collect();
+        }
+    }
+    inner.push_output_chunk("", true);
+    let all = inner.chunks.iter().map(|x| x.text.as_str()).collect();
+    (after_first, all)
 }

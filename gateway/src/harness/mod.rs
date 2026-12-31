@@ -23,6 +23,7 @@ pub mod portability;
 pub mod prereqs;
 pub mod pty_prompts;
 pub mod pty_session;
+mod pty_spawn;
 pub mod recommend;
 pub mod rubric;
 pub mod runner;
@@ -32,6 +33,8 @@ pub mod wire;
 
 pub use rubric::*;
 
+#[cfg(test)]
+mod review_v024_tests;
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;

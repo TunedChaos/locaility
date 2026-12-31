@@ -40,7 +40,11 @@ pub fn render_frame(state: &TuiState, data: &TuiData, max_cols: usize) -> String
         }
         None => "DOWN (local config view)".to_string(),
     };
-    push_clipped(&mut out, &format!("LocAIlity TUI | Gateway: {gw_badge}"), cols);
+    push_clipped(
+        &mut out,
+        &format!("LocAIlity TUI | Gateway: {gw_badge}"),
+        cols,
+    );
 
     let t1 = if state.tab == TuiTab::Slots {
         "*[1:Slots & Queue]"
@@ -99,13 +103,19 @@ fn render_slots_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: us
                 let idle = s.get("idle_for_s").and_then(Value::as_i64).unwrap_or(0);
                 push_clipped(
                     out,
-                    &format!("{mark} {name:<10} model={model:<22} state={st:<8} run={inf} idle={idle}s"),
+                    &format!(
+                        "{mark} {name:<10} model={model:<22} state={st:<8} run={inf} idle={idle}s"
+                    ),
                     cols,
                 );
             }
         }
     } else {
-        push_clipped(out, "  (gateway slots unreachable; start with: llm-use up)", cols);
+        push_clipped(
+            out,
+            "  (gateway slots unreachable; start with: llm-use up)",
+            cols,
+        );
     }
 
     push_clipped(out, "", cols);
@@ -152,14 +162,22 @@ fn render_models_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: u
     } else {
         data.default_model.as_str()
     };
-    push_clipped(out, &format!("Default Model: {def_label}  (press [a] for Auto)"), cols);
+    push_clipped(
+        out,
+        &format!("Default Model: {def_label}  (press [a] for Auto)"),
+        cols,
+    );
     if let Some(ref ch) = data.top_model_challenger {
         push_clipped(out, &format!("Radar Challenger: {ch}"), cols);
     }
     push_clipped(out, "", cols);
     push_clipped(out, "CONFIGURED LOCAL MODELS", cols);
     if data.configured_models.is_empty() {
-        push_clipped(out, "  (no local models configured; try: llm-find need code)", cols);
+        push_clipped(
+            out,
+            "  (no local models configured; try: llm-find need code)",
+            cols,
+        );
     } else {
         for (idx, (name, tier, mem)) in data.configured_models.iter().enumerate() {
             let mark = if idx == state.cursor { ">" } else { " " };
@@ -174,7 +192,10 @@ fn render_models_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: u
 
 fn render_harnesses_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: usize) {
     let def_h = if data.default_harness.eq_ignore_ascii_case("auto")
-        || data.default_harness.to_ascii_lowercase().starts_with("auto:")
+        || data
+            .default_harness
+            .to_ascii_lowercase()
+            .starts_with("auto:")
     {
         format!(
             "{} (finds ideal harness per task; pool={})",
@@ -230,5 +251,9 @@ fn render_harnesses_tab(out: &mut String, state: &TuiState, data: &TuiData, cols
             .collect::<Vec<_>>()
             .join(", ")
     };
-    push_clipped(out, &format!("Blind Secrets (names only): {sec_summary}"), cols);
+    push_clipped(
+        out,
+        &format!("Blind Secrets (names only): {sec_summary}"),
+        cols,
+    );
 }

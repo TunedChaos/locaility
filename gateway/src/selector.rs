@@ -172,8 +172,7 @@ pub struct PickResult {
     pub fallback_reason: Option<String>,
     /// Cloud/third-party-backed prompt when an uninstalled vetted harness clearly outperforms installed ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recommended_harness_install:
-        Option<crate::harness::upgrade_advisor::HarnessInstallPrompt>,
+    pub recommended_harness_install: Option<crate::harness::upgrade_advisor::HarnessInstallPrompt>,
 }
 
 /// Parse `"auto"` or `"auto:<task-or-tier>"`. Returns `None` for explicit model names.

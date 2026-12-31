@@ -99,39 +99,65 @@ fn looks_like_question_or_prompt(trimmed: &str, lower: &str) -> bool {
 
 pub fn classify_installer_prompt(recent_tail: &str, echo_disabled: bool) -> InstallerPromptState {
     let clean = strip_ansi(recent_tail);
-    let Some(last_raw) = clean.lines().rev().find(|l| !l.trim().is_empty()) else {
+    let last_opt = clean.lines().rev().find(|l| !l.trim().is_empty());
+    let Some(last_raw) = last_opt else {
+        if echo_disabled {
+            return InstallerPromptState::EphemeralSudo {
+                prompt_line: "(hidden terminal password prompt)".to_string(),
+                agent_input_allowed: false,
+            };
+        }
         return InstallerPromptState::None;
     };
     let trimmed = last_raw.trim();
     if trimmed.len() > 240 {
-        return InstallerPromptState::None;
+        return if echo_disabled {
+            InstallerPromptState::EphemeralSudo {
+                prompt_line: "(hidden terminal password prompt)".to_string(),
+                agent_input_allowed: false,
+            }
+        } else {
+            InstallerPromptState::None
+        };
     }
     let lower = trimmed.to_ascii_lowercase();
 
-    // 1. OS sudo / root password prompt (strictly human-only, never stored).
-    if lower.contains("[sudo]")
-        || lower.contains("password for ")
-        || lower.contains("sudo password")
-        || (echo_disabled && lower.contains("password"))
-    {
+    // 1. Explicit OS sudo / doas / pkexec / localized password prompts.
+    let explicit_sudo = [
+        "[sudo]",
+        "password for ",
+        "sudo password",
+        "[doas]",
+        "doas (",
+        "pkexec",
+        "passwort",
+        "mot de passe",
+        "contrase",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat));
+    if explicit_sudo || (echo_disabled && lower.contains("password")) {
         return InstallerPromptState::EphemeralSudo {
             prompt_line: trimmed.to_string(),
             agent_input_allowed: false,
         };
     }
 
-    // 2. API key / token / credential prompt (blind secret_ref required for agents).
+    // 2. API key / token / credential prompts (blind secret_ref required for agents).
     let mentions_secret = [
         "api key",
         "api_key",
         "api token",
         "access token",
         "auth token",
+        "github token",
         "hf_token",
         "secret key",
         "enter token",
         "enter your token",
         "paste your key",
+        "token:",
+        "passphrase",
     ]
     .iter()
     .any(|pat| lower.contains(pat));
@@ -140,6 +166,15 @@ pub fn classify_installer_prompt(recent_tail: &str, echo_disabled: bool) -> Inst
             prompt_line: trimmed.to_string(),
             suggested_secret_ref: infer_suggested_secret_ref(&lower),
             agent_raw_input_allowed: false,
+        };
+    }
+
+    // Fail-closed rule: ANY remaining echo-disabled (!ECHO) TTY prompt is treated
+    // as a human-only password prompt so AI agents can never inject into hidden prompts.
+    if echo_disabled {
+        return InstallerPromptState::EphemeralSudo {
+            prompt_line: trimmed.to_string(),
+            agent_input_allowed: false,
         };
     }
 

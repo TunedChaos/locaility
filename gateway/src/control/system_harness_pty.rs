@@ -7,11 +7,11 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::harness::load_harnesses;
 use crate::harness::prereqs::check_prereqs;
 use crate::harness::pty_prompts::InputSource;
 use crate::harness::pty_session::{global_session_manager, SendInputReq, StartSessionOpts};
 use crate::harness::upgrade_advisor::dismiss_harness_recommendation;
-use crate::harness::load_harnesses;
 use crate::secrets_store::{
     delete_secret, detect_backends, list_secret_names, set_secret, validate_secret_name,
 };
@@ -101,10 +101,7 @@ pub(super) fn handle_pty_and_secrets_post(
                 Some("agent") => InputSource::Agent,
                 _ => InputSource::HumanUi,
             };
-            let text = req
-                .get("input")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            let text = req.get("input").and_then(Value::as_str).map(str::to_string);
             let secret_ref = str_field(req, "secret_ref");
             let ephemeral_secret = req
                 .get("ephemeral_secret")

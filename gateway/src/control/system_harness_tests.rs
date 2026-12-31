@@ -475,7 +475,11 @@ async fn admin_system_api_exposes_blind_secrets_pty_install_dismiss_and_auto_def
     let dropins = fx.dir.join("harnesses.d");
     fs::create_dir_all(&dropins).unwrap();
     let script_path = fx.dir.join("quick-pty-install.sh");
-    fs::write(&script_path, "#!/bin/sh\nprintf 'installing mock-ui-cli\\n'\nexit 0\n").unwrap();
+    fs::write(
+        &script_path,
+        "#!/bin/sh\nprintf 'installing mock-ui-cli\\n'\nexit 0\n",
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -493,6 +497,7 @@ async fn admin_system_api_exposes_blind_secrets_pty_install_dismiss_and_auto_def
                 "binaries": ["sh"],
                 "prereqs": [],
                 "install_cmd": script_path.to_str().unwrap(),
+                "install_cmd_windows": "echo installing mock-ui-cli",
                 "config_path": env_out.to_str().unwrap(),
                 "wire_strategy": "env_profile",
                 "run_template": "sh -c {prompt}",

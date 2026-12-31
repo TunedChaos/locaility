@@ -1,35 +1,51 @@
 // gateway/src/tui/mod.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Interactive keyboard-driven terminal UI (`locaility tui`, `locaility top`,
-//! `llm-use tui`, `llm-use top`) with RAII raw-mode terminal restoration and
-//! `--once` / non-TTY snapshot fallback.
+//! `llm-use tui`, `llm-use top`) with RAII raw-mode terminal restoration,
+//! `ISIG` + panic-hook safety, and `--once` / non-TTY snapshot fallback.
 
 pub mod render;
 #[cfg(test)]
 mod tests;
 
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal};
+#[cfg(unix)]
+use std::io::{Read, Write};
 use std::path::Path;
+#[cfg(unix)]
+use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
 
 use crate::cli_kit::load_config_json;
 use crate::cli_top::{poll_snapshot, render_top, Snapshot};
 use crate::cli_use::{admin_headers, gateway_url};
 use crate::config::Config;
 use crate::harness::auto_select::{resolve_auto_harness_pool, AutoHarnessIntent};
+#[cfg(unix)]
+use crate::harness::intel_sync::load_verified_harness_intel;
+#[cfg(unix)]
 use crate::harness::prereqs::{ensure_prereqs_cli, run_cmd_with_augmented_path};
 use crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade;
-use crate::harness::{detect_all, load_catalog, save_auto_selection, wire};
+use crate::harness::{detect_all, load_catalog, wire};
+#[cfg(unix)]
+use crate::harness::{find_graveyard_match, save_auto_selection};
+#[cfg(unix)]
 use crate::http_client;
+#[cfg(unix)]
 use crate::kit;
 use crate::profiles::model_intel::load_verified_model_intel;
 use crate::secrets_store::list_secret_names;
 use crate::selector::Tier;
+#[cfg(unix)]
 use crate::version;
 
-const TUI_USAGE: &str = "usage: locaility tui [--once] [--interval N] [--tab slots|models|harnesses]
+const TUI_USAGE: &str =
+    "usage: locaility tui [--once] [--interval N] [--tab slots|models|harnesses]
        locaility top [--once] [--interval N] [--tab slots|models|harnesses]
        llm-use tui   [--once] [--interval N] [--tab slots|models|harnesses]
        llm-use top   [--once] [--interval N] [--tab slots|models|harnesses]
@@ -227,7 +243,12 @@ pub fn collect_local_tui_data(state_dir: &Path, top: Snapshot) -> TuiData {
 
     let top_model_challenger = load_verified_model_intel(state_dir)
         .and_then(|b| b.top_model_challenger)
-        .map(|c| format!("{} ({}, {:.1} pts)", c.candidate_id, c.role, c.candidate_score));
+        .map(|c| {
+            format!(
+                "{} ({}, {:.1} pts)",
+                c.candidate_id, c.role, c.candidate_score
+            )
+        });
 
     let default_harness = raw_cfg
         .pointer("/harness/id")
@@ -288,6 +309,30 @@ pub fn collect_local_tui_data(state_dir: &Path, top: Snapshot) -> TuiData {
 }
 
 #[cfg(unix)]
+fn saved_termios_slot() -> &'static Mutex<Option<(i32, libc::termios)>> {
+    static SAVED: OnceLock<Mutex<Option<(i32, libc::termios)>>> = OnceLock::new();
+    static HOOK_INIT: OnceLock<()> = OnceLock::new();
+    let slot = SAVED.get_or_init(|| Mutex::new(None));
+    HOOK_INIT.get_or_init(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Ok(mut guard) = slot.lock() {
+                if let Some((fd, orig)) = guard.take() {
+                    let _ = io::stdout().write_all(b"\x1b[?25h\x1b[?1049l");
+                    let _ = io::stdout().flush();
+                    // SAFETY: restores saved terminal attributes before panic abort.
+                    unsafe {
+                        let _ = libc::tcsetattr(fd, libc::TCSANOW, &orig);
+                    }
+                }
+            }
+            prev(info);
+        }));
+    });
+    slot
+}
+
+#[cfg(unix)]
 struct TerminalGuard {
     fd: i32,
     orig: libc::termios,
@@ -305,12 +350,16 @@ impl TerminalGuard {
             return None;
         }
         let mut raw = orig;
-        raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+        // Clear ICANON, ECHO, and ISIG so Ctrl-C arrives as byte 0x03 and exits via Drop.
+        raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
         raw.c_cc[libc::VMIN] = 0;
         raw.c_cc[libc::VTIME] = 1;
         // SAFETY: applies non-canonical no-echo terminal mode with 100ms VTIME timeout.
         if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
             return None;
+        }
+        if let Ok(mut slot) = saved_termios_slot().lock() {
+            *slot = Some((fd, orig));
         }
         print!("\x1b[?1049h\x1b[?25l");
         let _ = io::stdout().flush();
@@ -326,6 +375,9 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if self.active {
+            if let Ok(mut slot) = saved_termios_slot().lock() {
+                *slot = None;
+            }
             print!("\x1b[?25h\x1b[?1049l");
             let _ = io::stdout().flush();
             // SAFETY: restores saved termios attributes on exit or panic.
@@ -349,11 +401,7 @@ fn terminal_cols() -> usize {
     }
 }
 
-#[cfg(not(unix))]
-fn terminal_cols() -> usize {
-    80
-}
-
+#[cfg(unix)]
 fn poll_key_input() -> Option<KeyInput> {
     let mut buf = [0u8; 4];
     let n = io::stdin().read(&mut buf).ok()?;
@@ -380,6 +428,7 @@ fn poll_key_input() -> Option<KeyInput> {
     }
 }
 
+#[cfg(unix)]
 fn set_default_model_auto(state_dir: &Path) -> Result<(), String> {
     let path = state_dir.join("config.json");
     let mut cfg = load_config_json(state_dir);
@@ -399,17 +448,32 @@ fn set_default_model_auto(state_dir: &Path) -> Result<(), String> {
     )
 }
 
+#[cfg(unix)]
 fn run_interactive_install_in_cooked_tty(state_dir: &Path, hid: &str) -> String {
     let Ok(catalog) = load_catalog(state_dir) else {
         return "failed loading harness catalog".to_string();
     };
+    let mut all_g = catalog.graveyard;
+    if let Some(hi) = load_verified_harness_intel(state_dir) {
+        all_g.extend(hi.graveyard_updates);
+    }
+    if let Some(g) = find_graveyard_match(&all_g, hid) {
+        return format!(
+            "'{}' is blocked by the harness graveyard ({}): {}",
+            g.id, g.status, g.reason
+        );
+    }
     let Some(entry) = catalog.harnesses.into_iter().find(|e| e.id == hid) else {
         return format!("unknown harness '{hid}'");
     };
     let Some(cmd) = entry.effective_install_cmd() else {
         return format!("'{hid}' has no install command");
     };
-    println!("== Interactive Harness Install: {} ({})", entry.display_name(), entry.id);
+    println!(
+        "== Interactive Harness Install: {} ({})",
+        entry.display_name(),
+        entry.id
+    );
     if let Err(e) = ensure_prereqs_cli(Some(&entry.id), &entry.prereqs, false, false) {
         return format!("prerequisite step skipped/failed: {e}");
     }
@@ -502,6 +566,7 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
 
     #[cfg(not(unix))]
     {
+        let _ = interval_s;
         let snap = poll_snapshot(&base, &headers).await;
         let data = collect_local_tui_data(state_dir, snap);
         let st = TuiState {
@@ -537,10 +602,8 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
                     TuiAction::None => {}
                     TuiAction::Quit => break,
                     TuiAction::Refresh => {
-                        data = collect_local_tui_data(
-                            state_dir,
-                            poll_snapshot(&base, &headers).await,
-                        );
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                         last_poll = Instant::now();
                     }
                     TuiAction::SetAutoModel => {
@@ -548,22 +611,17 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
                             Ok(()) => "Default Model set to Auto".to_string(),
                             Err(e) => format!("Failed setting Auto model: {e}"),
                         });
-                        data = collect_local_tui_data(
-                            state_dir,
-                            poll_snapshot(&base, &headers).await,
-                        );
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                     }
                     TuiAction::SetAutoHarness => {
-                        state.status_msg = Some(
-                            match save_auto_selection(state_dir, "auto", None, false) {
+                        state.status_msg =
+                            Some(match save_auto_selection(state_dir, "auto", None, false) {
                                 Ok(()) => "Default Harness set to Auto".to_string(),
                                 Err(e) => format!("Failed setting Auto harness: {e}"),
-                            },
-                        );
-                        data = collect_local_tui_data(
-                            state_dir,
-                            poll_snapshot(&base, &headers).await,
-                        );
+                            });
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                     }
                     TuiAction::WireSelectedHarness(hid) => {
                         if let Ok(cat) = load_catalog(state_dir) {
@@ -576,36 +634,31 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
                                     });
                             }
                         }
-                        data = collect_local_tui_data(
-                            state_dir,
-                            poll_snapshot(&base, &headers).await,
-                        );
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                     }
                     TuiAction::InstallSelectedHarness(hid) => {
                         drop(guard.take());
                         let msg = run_interactive_install_in_cooked_tty(state_dir, &hid);
                         guard = TerminalGuard::enter();
                         state.status_msg = Some(msg);
-                        data = collect_local_tui_data(
-                            state_dir,
-                            poll_snapshot(&base, &headers).await,
-                        );
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                         last_poll = Instant::now();
                     }
                     TuiAction::UnloadAllSlots => {
                         let url = format!("{base}/admin/unload");
-                        let ok = http_client::post_json(&url, &headers, &json!({"all": true}), 15.0)
-                            .await
-                            .is_ok_and(|(code, _)| (200..=299).contains(&code));
+                        let ok =
+                            http_client::post_json(&url, &headers, &json!({"all": true}), 15.0)
+                                .await
+                                .is_ok_and(|(code, _)| (200..=299).contains(&code));
                         state.status_msg = Some(if ok {
                             "Unloaded all active slots".to_string()
                         } else {
                             "Gateway unload call failed".to_string()
                         });
-                        data = collect_local_tui_data(
-                            state_dir,
-                            poll_snapshot(&base, &headers).await,
-                        );
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                         last_poll = Instant::now();
                     }
                 }
