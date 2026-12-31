@@ -1,6 +1,7 @@
 <!-- dashboard/src/lib/components/control/GatewaySecurityPanel.svelte -->
 <script lang="ts">
 	import FieldTierBadge from '$lib/components/control/FieldTierBadge.svelte';
+	import RouterControlCard from '$lib/components/control/RouterControlCard.svelte';
 	import TagListField from '$lib/components/control/TagListField.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
@@ -91,6 +92,8 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-4 text-xs">
+	<RouterControlCard />
+
 	<CollapsibleCard id="ctrl-gw-tunables" title="Queue, Task Holds &amp; Loop Tunables">
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 			{#each TUNABLE_NUMBERS as field (field.path)}

@@ -9,6 +9,7 @@
 pub mod feedback;
 pub mod fingerprint;
 pub mod store;
+pub mod view;
 
 #[cfg(test)]
 mod tests;

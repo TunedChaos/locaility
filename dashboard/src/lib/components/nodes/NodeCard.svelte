@@ -6,6 +6,11 @@
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { HostNodeSummary, WorkerNodeEntry } from '$lib/types/gateway';
 	import { cleanVersion, fmtFixed } from '$lib/utils/format';
+	import {
+		posteriorMeanPct,
+		shortFingerprint,
+		type TierScorecardSummary
+	} from '$lib/utils/scorecard_helpers';
 	import { dedupeSlots, formatHardwareSummary, locksForNode } from '$lib/utils/view_helpers';
 
 	let {
@@ -122,6 +127,21 @@
 	const weightVal = $derived(worker?.weight ?? 1);
 	const priorityVal = $derived(worker?.priority ?? 0);
 	const fails = $derived(worker?.consecutive_failures ?? 0);
+
+	const fullFp = $derived(
+		(kind === 'host' ? host?.hardware_fingerprint : worker?.hardware_fingerprint) || ''
+	);
+	const shortFp = $derived(shortFingerprint(fullFp));
+	const topTierSummaries = $derived.by((): TierScorecardSummary[] => {
+		const summaries = kind === 'host' ? host?.scorecard_summaries : worker?.scorecard_summaries;
+		if (!summaries || summaries.length === 0) return [];
+		const out: TierScorecardSummary[] = [];
+		for (const tier of ['large', 'medium', 'small']) {
+			const sc = summaries.find((s) => s.task_tier === tier);
+			if (sc) out.push(sc);
+		}
+		return out;
+	});
 
 	async function runWorkerAction(
 		action: 'edit' | 'remove' | 'rotate_token' | 'update',
@@ -330,6 +350,23 @@
 				</span>
 			{/if}
 		{/if}
+		{#if shortFp}
+			<span
+				data-testid="node-hw-fp"
+				title={`Hardware fingerprint: ${fullFp}`}
+				class="pill empty badge badge-sm border-base-300 bg-base-200 font-mono text-[11px] text-base-content/75"
+			>
+				{shortFp}
+			</span>
+		{/if}
+		{#each topTierSummaries as sc (sc.task_tier)}
+			<span
+				data-testid="node-tier-scorecard"
+				class="pill sec badge badge-sm max-w-full break-words border-accent/40 bg-accent/15 font-mono text-[11px] text-accent"
+			>
+				{sc.task_tier}: {sc.model_id} {posteriorMeanPct(sc.alpha, sc.beta)}%
+			</span>
+		{/each}
 	</div>
 
 	{#if kind === 'worker' && worker && pendingOp}

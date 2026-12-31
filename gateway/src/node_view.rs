@@ -171,16 +171,17 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
             crate::scorecard::fingerprint::local_hardware_fingerprint(&cfg, &[])
         };
+        host_entry["hardware_fingerprint"] = json!(local_fp);
         if let Ok(conn) = state.usage.conn.lock() {
             if let Ok(summaries) =
                 crate::scorecard::store::top_summaries_for_node(&conn, "local", &local_fp, 3)
             {
                 if !summaries.is_empty() {
-                    host_entry["hardware_fingerprint"] = json!(local_fp);
                     host_entry["scorecard_summaries"] = json!(summaries);
                 }
             }
         }
+        host_entry["scorecards"] = crate::scorecard::view::build_scorecards_snapshot(state);
     }
     let ups_snap = crate::energy::latest_ups_snapshot();
     if let Some(loc_e) = crate::energy::fleet::latest_local_sample() {

@@ -1,0 +1,243 @@
+<!-- dashboard/src/lib/components/control/RouterControlCard.svelte -->
+<script lang="ts">
+	import FieldTierBadge from '$lib/components/control/FieldTierBadge.svelte';
+	import TagListField from '$lib/components/control/TagListField.svelte';
+	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import { controlStore } from '$lib/stores/control.svelte';
+	import { DEFAULT_TRUSTED_HF_ORGS } from '$lib/utils/scorecard_helpers';
+
+	const routerEnabled = $derived(Boolean(controlStore.getEffective('router.enabled', true)));
+	const costProfile = $derived(controlStore.getEffective<string>('router.cost_profile', 'balanced'));
+	const cloudBypassEnabled = $derived(Boolean(controlStore.getEffective('router.cloud_bypass_enabled', true)));
+	const proxyBypassAction = $derived(controlStore.getEffective<string>('router.proxy_cloud_bypass_action', 'headers_only'));
+	const explorationMaxTier = $derived(controlStore.getEffective<string>('router.exploration_max_tier', 'medium'));
+	const explorationBudgetRatio = $derived(controlStore.getEffective<number>('router.exploration_budget_ratio', 0.1));
+	const minBypassSamples = $derived(controlStore.getEffective<number>('router.min_bypass_samples', 5));
+	const priorStrength = $derived(controlStore.getEffective<number>('router.prior_strength', 5.0));
+	const maxEffectiveSamples = $derived(controlStore.getEffective<number>('router.max_effective_samples', 100.0));
+	const defaultKwhUsd = $derived(controlStore.getEffective<number>('router.default_kwh_usd', 0.16));
+	const requirePinnedRevision = $derived(Boolean(controlStore.getEffective('router.discovery.require_pinned_revision', true)));
+	const inspectGgufTemplates = $derived(Boolean(controlStore.getEffective('router.discovery.inspect_gguf_templates', true)));
+	const strictStageGgufHeader = $derived(Boolean(controlStore.getEffective('router.discovery.strict_stage_gguf_header', false)));
+
+	function setNumeric(path: string, raw: string, fallback: number, integer = true): void {
+		const trimmed = raw.trim();
+		const parsed = Number(trimmed);
+		if (!trimmed || !Number.isFinite(parsed)) return;
+		controlStore.setPatch(path, integer ? Math.round(parsed) : parsed, fallback);
+	}
+</script>
+
+<CollapsibleCard id="ctrl-gw-router" title="Probabilistic Bandit Router &amp; Supply-Chain Trust">
+		<div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex flex-col gap-0.5">
+					<span class="font-medium text-base-content/85">Router Enabled</span>
+					<FieldTierBadge path="router.enabled" />
+				</div>
+				<input
+					type="checkbox"
+					data-testid="router-enabled-toggle"
+					class="toggle toggle-primary toggle-xs"
+					checked={routerEnabled}
+					onchange={(e) => controlStore.setPatch('router.enabled', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Cost Profile</span>
+					<FieldTierBadge path="router.cost_profile" />
+				</span>
+				<select
+					data-testid="router-cost-profile"
+					value={costProfile}
+					onchange={(e) => controlStore.setPatch('router.cost_profile', e.currentTarget.value, 'balanced')}
+					class="select select-bordered select-xs font-mono text-xs"
+				>
+					<option value="cheapest">cheapest (minimize $/token)</option>
+					<option value="balanced">balanced (cost + latency)</option>
+					<option value="fastest">fastest (minimize latency)</option>
+				</select>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex flex-col gap-0.5">
+					<span class="font-medium text-base-content/85">Cloud Bypass Enabled</span>
+					<FieldTierBadge path="router.cloud_bypass_enabled" />
+				</div>
+				<input
+					type="checkbox"
+					class="toggle toggle-primary toggle-xs"
+					checked={cloudBypassEnabled}
+					onchange={(e) => controlStore.setPatch('router.cloud_bypass_enabled', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Proxy Bypass Action</span>
+					<FieldTierBadge path="router.proxy_cloud_bypass_action" />
+				</span>
+				<select
+					value={proxyBypassAction}
+					onchange={(e) => controlStore.setPatch('router.proxy_cloud_bypass_action', e.currentTarget.value, 'headers_only')}
+					class="select select-bordered select-xs font-mono text-xs"
+				>
+					<option value="headers_only">headers_only (annotate, still serve)</option>
+					<option value="reject">reject (503 on bypass)</option>
+				</select>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Exploration Max Tier</span>
+					<FieldTierBadge path="router.exploration_max_tier" />
+				</span>
+				<select
+					value={explorationMaxTier}
+					onchange={(e) => controlStore.setPatch('router.exploration_max_tier', e.currentTarget.value, 'medium')}
+					class="select select-bordered select-xs font-mono text-xs"
+				>
+					<option value="small">small</option>
+					<option value="medium">medium</option>
+					<option value="large">large</option>
+				</select>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Exploration Budget Ratio</span>
+					<FieldTierBadge path="router.exploration_budget_ratio" />
+				</span>
+				<input
+					type="number"
+					min="0"
+					max="1"
+					step="0.01"
+					value={explorationBudgetRatio}
+					oninput={(e) => setNumeric('router.exploration_budget_ratio', e.currentTarget.value, 0.1, false)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Min Bypass Samples</span>
+					<FieldTierBadge path="router.min_bypass_samples" />
+				</span>
+				<input
+					type="number"
+					min="1"
+					step="1"
+					value={minBypassSamples}
+					oninput={(e) => setNumeric('router.min_bypass_samples', e.currentTarget.value, 5, true)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Prior Strength</span>
+					<FieldTierBadge path="router.prior_strength" />
+				</span>
+				<input
+					type="number"
+					min="1"
+					step="0.5"
+					value={priorStrength}
+					oninput={(e) => setNumeric('router.prior_strength', e.currentTarget.value, 5.0, false)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Max Effective Samples</span>
+					<FieldTierBadge path="router.max_effective_samples" />
+				</span>
+				<input
+					type="number"
+					min="2"
+					step="1"
+					value={maxEffectiveSamples}
+					oninput={(e) => setNumeric('router.max_effective_samples', e.currentTarget.value, 100.0, true)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Default $/kWh</span>
+					<FieldTierBadge path="router.default_kwh_usd" />
+				</span>
+				<input
+					type="number"
+					min="0"
+					step="0.01"
+					value={defaultKwhUsd}
+					oninput={(e) => setNumeric('router.default_kwh_usd', e.currentTarget.value, 0.16, false)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+		</div>
+
+		<div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex flex-col gap-0.5">
+					<span class="font-medium text-base-content/85">Require Pinned Revision</span>
+					<FieldTierBadge path="router.discovery.require_pinned_revision" />
+				</div>
+				<input
+					type="checkbox"
+					class="toggle toggle-primary toggle-xs"
+					checked={requirePinnedRevision}
+					onchange={(e) => controlStore.setPatch('router.discovery.require_pinned_revision', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex flex-col gap-0.5">
+					<span class="font-medium text-base-content/85">Inspect GGUF Templates</span>
+					<FieldTierBadge path="router.discovery.inspect_gguf_templates" />
+				</div>
+				<input
+					type="checkbox"
+					class="toggle toggle-primary toggle-xs"
+					checked={inspectGgufTemplates}
+					onchange={(e) => controlStore.setPatch('router.discovery.inspect_gguf_templates', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex flex-col gap-0.5">
+					<span class="font-medium text-base-content/85">Strict Stage GGUF Header</span>
+					<FieldTierBadge path="router.discovery.strict_stage_gguf_header" />
+				</div>
+				<input
+					type="checkbox"
+					class="toggle toggle-warning toggle-xs"
+					checked={strictStageGgufHeader}
+					onchange={(e) => controlStore.setPatch('router.discovery.strict_stage_gguf_header', e.currentTarget.checked, false)}
+				/>
+			</label>
+		</div>
+
+		<div class="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+			<TagListField
+				path="router.discovery.trusted_hf_orgs"
+				label="Trusted HF Orgs (router.discovery.trusted_hf_orgs)"
+				placeholder="Qwen, meta-llama"
+				addLabel="Add Org"
+				emptyText="No trusted orgs configured"
+				fallback={[...DEFAULT_TRUSTED_HF_ORGS]}
+			/>
+			<TagListField
+				path="router.discovery.allowed_mirror_hosts"
+				label="Allowed Mirror Hosts (router.discovery.allowed_mirror_hosts)"
+				placeholder="mirror.internal, hf-mirror.example.com"
+				addLabel="Add Host"
+				emptyText="Official upstreams only (default)"
+			/>
+		</div>
+	</CollapsibleCard>
