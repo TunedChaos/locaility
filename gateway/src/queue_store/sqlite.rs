@@ -54,11 +54,7 @@ impl SqliteQueueStore {
         ensure_private_file(&path)?;
         let conn = Connection::open(&path)?;
         set_mode(&path, 0o600);
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL;
-             PRAGMA busy_timeout=5000;",
-        )?;
+        crate::db_pragmas::apply_lean_pragmas(&conn).map_err(QueueStoreError::Config)?;
         conn.execute_batch(SQL_SCHEMA)?;
         crate::schema::migrate_queue_db(&conn).map_err(QueueStoreError::Config)?;
         // Restrict companion WAL/SHM files if already present.

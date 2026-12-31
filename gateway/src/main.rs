@@ -47,6 +47,7 @@ mod controller;
 mod cpu_slot_tests;
 mod dashboard;
 mod dashboard_ws;
+mod db_pragmas;
 mod device;
 mod doctor;
 mod energy;
@@ -84,6 +85,7 @@ mod kit;
 mod lb;
 mod live;
 mod mcp;
+mod mem_diet;
 mod mode_display;
 mod model_display;
 mod monitor;
@@ -333,6 +335,7 @@ pub fn router(state: state::AppState) -> Router {
 }
 
 fn main() {
+    let _ = mem_diet::init_allocator_bounds();
     cli_pipe::install_broken_pipe_handler();
     let mut raw_args = std::env::args();
     let argv0 = raw_args.next().unwrap_or_default();
@@ -365,6 +368,7 @@ fn main() {
     let rt = if matches!(mode, "gateway" | "node") {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(gateway_worker_threads())
+            .max_blocking_threads(16)
             .enable_all()
             .build()
     } else {

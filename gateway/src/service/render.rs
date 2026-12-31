@@ -176,6 +176,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 {user_line}ExecStart={bin} --state-dir {state_dir}
+Environment=\"MALLOC_ARENA_MAX=2\"
 EnvironmentFile={env_file}
 Restart=on-failure
 RestartSec=3
@@ -240,6 +241,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 {user_line}ExecStart={exec_args}
+Environment=\"MALLOC_ARENA_MAX=2\"
 EnvironmentFile={env_file}
 Restart=always
 RestartSec=5
