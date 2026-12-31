@@ -129,15 +129,15 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_log_errors` | Failure tail from a captured heavy-job log. |
 | `locaility_wait` | Blocking wait (returns a structured timeout notice on expiry). |
 | `locaility_need` | Workload to capabilities and fitting candidates (optional `node` for remote workers). |
-| `locaility_find_get` | Dry-run plan or approved download and registration (optional `node` for remote workers). |
+| `locaility_find_get` | Dry-run plan or approved download and registration (optional `node`, pinned `revision`, and `allow_unverified_org`). |
 | `locaility_challengers` | External challenger discovery vs installed incumbents and local bench scores. |
 | `locaility_find_manage` | Finder status, installed inventory, capability catalog, pending downloads, unused-model prune, and model removal (`apply` dry-run default). |
 | `locaility_doctor` | Install health checks (`doctor`), live hardware `detect`, `version`, and `update_check`. |
-| `locaility_config` | Progressive setup, user preferences, profile overrides/sync, and `/admin/reload` (`apply` dry-run default). |
+| `locaility_config` | Progressive setup (`router_enabled`, `router_cost_profile`, `inspect_gguf_templates`, etc.), user preferences, profile overrides/sync, bandit router policy (`router_show` / `router_set`), and `/admin/reload` (`apply` dry-run default). |
 | `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system service units and `loginctl` linger inspection (`apply` dry-run default). |
 | `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, zero-downtime token rotation, and busy-safe updates (`apply` dry-run default). |
-| `locaility_rules` | Agent platform rules, native lifecycle hooks, and local harness selection/sync (`apply` dry-run default). |
-| `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git `review_packet`, and `bench_history`. |
+| `locaility_rules` | Agent platform rules, 5-platform native lifecycle hooks (`hooks_audit`), 7-platform MCP client visibility (`--acp`), and local harness selection/sync (`apply` dry-run default). |
+| `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git `review_packet`, `bench_history`, and empirical bandit `scorecards`. |
 
 ## Gateway HTTP API
 
@@ -168,7 +168,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /admin/webhooks`, `POST /admin/webhooks`, `DELETE /admin/webhooks/{id}` | List, register, and remove runtime event webhooks (subject to `gateway.webhook_allowed_hosts`). |
 | `POST /admin/tasks/{id}/hold`, `POST /admin/tasks/{id}/release`, `POST /admin/tasks/{id}/heartbeat`, `POST /admin/tasks/release-all` | Task hold control (explicit idle-slot hold, release, heartbeat, release-all). |
 | `GET /admin/control/state`, `POST /admin/control/config`, `POST /admin/control/staged/{id}/cancel`, `POST /admin/control/backups/restore` | Dashboard control-plane state, dry-run leaf diff & `409 execution_in_progress` / `stage_when_idle` config updates, staged mutation cancel, and backup restore. |
-| `POST /admin/control/nodes`, `GET /admin/control/models`, `POST /admin/control/models`, `GET /admin/control/system`, `POST /admin/control/system` | Secret-free node & SSH lifecycle, model inventory/finder/confirmed downloads/lock-guarded prune, and host-privileged (`403 control_host_forbidden`) rules, hooks, harnesses, services, and doctor checks. |
+| `POST /admin/control/nodes`, `GET /admin/control/models`, `POST /admin/control/models`, `GET /admin/control/system`, `POST /admin/control/system` | Secret-free node & SSH lifecycle, model inventory/finder/confirmed downloads/lock-guarded prune, and host-privileged (`403 control_host_forbidden`) rules, 5-platform lifecycle hooks, 7-platform MCP client configs, harnesses, services, and doctor checks. |
 
 Optional headers: `X-LOCAILITY-Agent`, `X-LOCAILITY-Tag`, `X-LOCAILITY-Session` (explicit KV-prefix affinity key), `X-LOCAILITY-Profile` (`off` or `<posture>[:<policy>]`), `X-LOCAILITY-Task-Kind`, `X-LOCAILITY-Task`, `X-LOCAILITY-Task-Pid`, `X-LOCAILITY-Task-Steps`, `X-LOCAILITY-Task-Step`, and `X-LOCAILITY-API-Version: 1` (optional `/admin/*` contract pin; unsupported values return `400 unsupported_api_version`). Response headers add `X-LOCAILITY-Slot`, `X-LOCAILITY-Queue-Ms`, `X-LOCAILITY-Profile` (applied pattern, posture, policy, and injected fields), `X-LOCAILITY-Route` (`single-slot`, `weighted`, `adaptive`, `affinity`, or `pool-overflow`), optional `X-LOCAILITY-Pool` and `X-LOCAILITY-Resolved-Model`, `X-LOCAILITY-Failover`, and `X-LOCAILITY-API-Version: 1` on `/admin/*`. `llm-use list`, `llm-use status`, and `llm-use top` also display configured virtual pools, slot EWMA `tok/s` and predicted wait times, and load-balancing counters. Admin routes require `Authorization: Bearer <token>` when the env var named by `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set.
 

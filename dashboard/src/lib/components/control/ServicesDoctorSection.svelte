@@ -228,7 +228,7 @@
 						<tr>
 							<td class="font-mono font-medium">{chk.id}</td>
 							<td><span class="badge badge-xs border font-mono {doctorPillClass(chk.status)}">{chk.status}</span></td>
-							<td class="font-mono text-[11px] text-base-content/80">{chk.detail}</td>
+							<td class="font-mono text-[11px] text-base-content/80 [overflow-wrap:anywhere]">{chk.detail}</td>
 						</tr>
 					{/each}
 				</tbody>

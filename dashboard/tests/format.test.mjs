@@ -130,9 +130,13 @@ test('classifyConfigPath and locksForConfigPath match gateway control locks sema
 
 	assert.equal(classifyConfigPath('gateway.idle_timeout_s').tier, 'hot_reload');
 	assert.equal(classifyConfigPath('energy.enabled').tier, 'hot_reload');
+	assert.equal(classifyConfigPath('router.cost_profile').tier, 'hot_reload');
+	assert.equal(classifyConfigPath('router.discovery.trusted_hf_orgs').tier, 'hot_reload');
+	assert.equal(classifyConfigPath('gateway.router.enabled').tier, 'hot_reload');
 	assert.deepEqual(locksForConfigPath('gateway.idle_timeout_s', activeLocks), []);
 	assert.deepEqual(locksForConfigPath('energy.enabled', activeLocks), []);
 	assert.deepEqual(locksForConfigPath('energy.ups.nominal_watts', activeLocks), []);
+	assert.deepEqual(locksForConfigPath('router.cost_profile', activeLocks), []);
 
 	assert.equal(classifyConfigPath('gateway.port').tier, 'restart_required');
 	assert.equal(locksForConfigPath('gateway.port', activeLocks).length, 1);

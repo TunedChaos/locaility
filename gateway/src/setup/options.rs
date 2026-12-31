@@ -125,6 +125,39 @@ pub const SCHEMA_OPTIONS: &[SchemaOption] = &[
         default_value: "0.16",
         introduced_in: "0.11.10",
     },
+    SchemaOption {
+        id: "router_enabled",
+        path: "router.enabled",
+        label: "Probabilistic bandit router",
+        description: "Enable closed-loop expected-cost Thompson Sampling routing across \
+                      installed local models and empirical hardware scorecards.",
+        kind: "bool",
+        choices: &["true", "false"],
+        default_value: "true",
+        introduced_in: "0.13.0",
+    },
+    SchemaOption {
+        id: "router_cost_profile",
+        path: "router.cost_profile",
+        label: "Bandit router cost profile",
+        description: "Tradeoff between electricity/cloud savings and latency when the \
+                      probabilistic router picks a model: cheapest, balanced, or fastest.",
+        kind: "enum",
+        choices: &["cheapest", "balanced", "fastest"],
+        default_value: "balanced",
+        introduced_in: "0.13.0",
+    },
+    SchemaOption {
+        id: "inspect_gguf_templates",
+        path: "router.discovery.inspect_gguf_templates",
+        label: "Inspect GGUF chat templates",
+        description: "Validate GGUF header metadata and embedded chat templates during \
+                      discovery and staging to catch broken or unsafe artifacts.",
+        kind: "bool",
+        choices: &["true", "false"],
+        default_value: "true",
+        introduced_in: "0.13.0",
+    },
 ];
 
 /// File that remembers which options the user has already been shown.
@@ -559,5 +592,28 @@ mod tests {
         assert_eq!(payload["dry_run"], json!(true));
         assert!(!dir.join(STATE_FILE).exists());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn router_v013_setup_options_apply_and_appear_in_prompt_payload() {
+        let mut cfg = json!({});
+        let enabled = apply_option_setting(&mut cfg, "router_enabled", "false").expect("enabled");
+        assert_eq!(enabled, json!(false));
+        assert_eq!(cfg.pointer("/router/enabled"), Some(&json!(false)));
+
+        let profile =
+            apply_option_setting(&mut cfg, "router_cost_profile", "CHEAPEST").expect("profile");
+        assert_eq!(profile, json!("cheapest"));
+        assert_eq!(
+            cfg.pointer("/router/cost_profile"),
+            Some(&json!("cheapest"))
+        );
+
+        let gguf = apply_option_setting(&mut cfg, "inspect_gguf_templates", "true").expect("gguf");
+        assert_eq!(gguf, json!(true));
+        assert_eq!(
+            cfg.pointer("/router/discovery/inspect_gguf_templates"),
+            Some(&json!(true))
+        );
     }
 }

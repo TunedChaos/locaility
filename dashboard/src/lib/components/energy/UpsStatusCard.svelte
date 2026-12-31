@@ -45,10 +45,10 @@
 			</div>
 		</div>
 	{:else}
-		<div class="flex flex-col gap-3">
+		<div class="flex min-w-0 flex-col gap-3">
 			{#if ups?.block_reason}
 				<div
-					class="rounded-md border border-error/50 bg-error/15 px-3 py-2 text-xs font-medium text-error"
+					class="min-w-0 rounded-md border border-error/50 bg-error/15 px-3 py-2 text-xs font-medium text-error [overflow-wrap:anywhere]"
 					role="alert"
 				>
 					UPS Protection Active: {ups.block_reason}
@@ -56,9 +56,9 @@
 			{/if}
 
 			<div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-				<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+				<div class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
 					<div
-						class="font-mono text-base font-semibold tabular-nums {onBattery
+						class="font-mono text-base font-semibold tabular-nums [overflow-wrap:anywhere] {onBattery
 							? 'text-error'
 							: 'text-success'}"
 					>
@@ -67,36 +67,36 @@
 					<div class="text-[11px] text-base-content/60">line state</div>
 				</div>
 
-				<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+				<div class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
 					<div class="font-mono text-base font-semibold tabular-nums">
 						{reading?.battery_pct != null ? `${Math.round(reading.battery_pct)}%` : '-'}
 					</div>
 					<div class="text-[11px] text-base-content/60">battery charge</div>
 				</div>
 
-				<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+				<div class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
 					<div class="font-mono text-base font-semibold tabular-nums">
 						{reading?.load_pct != null ? `${Math.round(reading.load_pct)}%` : '-'}
 					</div>
 					<div class="text-[11px] text-base-content/60">UPS load</div>
 				</div>
 
-				<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+				<div class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
 					<div class="font-mono text-base font-semibold tabular-nums">
 						{fmtDurationS(reading?.runtime_s)}
 					</div>
 					<div class="text-[11px] text-base-content/60">runtime remaining</div>
 				</div>
 
-				<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+				<div class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
 					<div class="font-mono text-base font-semibold text-accent tabular-nums">
 						{fmtFixed(reading?.wall_w, 0, ' W')}
 					</div>
 					<div class="text-[11px] text-base-content/60">net host wall draw</div>
 				</div>
 
-				<div class="rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
-					<div class="font-mono text-xs font-semibold">
+				<div class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/75 px-3 py-2">
+					<div class="font-mono text-xs font-semibold [overflow-wrap:anywhere]">
 						{reading?.provider || upsCfg?.provider || 'auto'}{reading?.target
 							? ` (${reading.target})`
 							: ''}

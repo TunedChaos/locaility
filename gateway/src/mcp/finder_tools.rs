@@ -51,7 +51,9 @@ pub(super) fn definitions() -> Value {
                     "pip": {"type": "string", "description": "Tool recipe: pip packages (default from the capability recipe)."},
                     "python": {"type": "string", "description": "Tool recipe: Python version (default python3; the recipe value when uv is available)."},
                     "run": {"type": "string", "description": "Tool recipe: run command recorded in the config entry."},
-                    "include": {"type": "array", "items": {"type": "string"}, "description": "Tool recipe: exact repo files to download (default: weight files)."}
+                    "include": {"type": "array", "items": {"type": "string"}, "description": "Tool recipe: exact repo files to download (default: weight files)."},
+                    "revision": {"type": "string", "description": "Optional pinned git commit SHA or tag on Hugging Face (recommended when router.discovery.require_pinned_revision is enabled)."},
+                    "allow_unverified_org": {"type": "boolean", "description": "Explicitly allow downloading from a Hugging Face namespace outside router.discovery.trusted_hf_orgs after user approval (default false)."}
                 },
                 "required": ["repo", "capability"],
                 "additionalProperties": false

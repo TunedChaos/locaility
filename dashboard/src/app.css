@@ -108,6 +108,22 @@ body {
 	overflow-x: clip;
 }
 
+.card,
+.card-body,
+.card-head {
+	min-width: 0;
+}
+
+select.select {
+	padding-inline-end: 2rem;
+	text-overflow: ellipsis;
+}
+
+.wrap-anywhere {
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
 .tabular-nums {
 	font-variant-numeric: tabular-nums;
 }

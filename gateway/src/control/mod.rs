@@ -15,6 +15,8 @@ pub mod system_api;
 #[cfg(test)]
 mod api_tests;
 #[cfg(test)]
+mod router_mcp_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::VecDeque;

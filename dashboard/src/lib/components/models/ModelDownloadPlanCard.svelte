@@ -32,9 +32,9 @@
 	} = $props();
 </script>
 
-<div class="mt-2.5 rounded-lg border border-info/45 bg-info/10 p-3">
-	<div class="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-		<span class="font-semibold text-info">Dry-Run Fit Check: {plan.repo}</span>
+<div class="mt-2.5 min-w-0 rounded-lg border border-info/45 bg-info/10 p-3">
+	<div class="mb-1.5 flex min-w-0 flex-wrap items-center justify-between gap-2">
+		<span class="min-w-0 font-semibold text-info [overflow-wrap:anywhere]">Dry-Run Fit Check: {plan.repo}</span>
 		<span
 			class="badge badge-sm font-mono {plan.fits !== false
 				? 'border-success/45 bg-success/15 text-success'
@@ -45,23 +45,23 @@
 	</div>
 
 	<div class="grid grid-cols-2 gap-2 font-mono text-xs sm:grid-cols-4">
-		<div>
+		<div class="min-w-0">
 			<div class="text-[11px] text-base-content/60">target node</div>
-			<div class="font-semibold">{plan.node || targetNode}</div>
+			<div class="font-semibold [overflow-wrap:anywhere]">{plan.node || targetNode}</div>
 		</div>
-		<div>
+		<div class="min-w-0">
 			<div class="text-[11px] text-base-content/60">download size</div>
 			<div class="font-semibold tabular-nums">
 				{(plan.download_size_gib ?? plan.size_gib ?? 0).toFixed(2)} GiB
 			</div>
 		</div>
-		<div>
+		<div class="min-w-0">
 			<div class="text-[11px] text-base-content/60">est. mem vs budget</div>
 			<div class="font-semibold tabular-nums">
 				{(plan.memory_estimate_gib ?? 0).toFixed(2)} / {(plan.slot_budget_gib ?? 0).toFixed(2)} GiB
 			</div>
 		</div>
-		<div>
+		<div class="min-w-0">
 			<div class="text-[11px] text-base-content/60">free disk space</div>
 			<div class="font-semibold tabular-nums">
 				{(plan.disk_free_before_gib ?? 0).toFixed(2)} GiB
@@ -70,9 +70,9 @@
 	</div>
 
 	{#if (plan.blocked ?? []).length > 0}
-		<ul class="mt-2 list-disc pl-4 text-xs text-error">
+		<ul class="mt-2 list-disc pl-4 text-xs text-error [overflow-wrap:anywhere]">
 			{#each plan.blocked ?? [] as b, idx (idx)}
-				<li>{b.message || b.reason || b.code || 'blocked'}</li>
+				<li class="[overflow-wrap:anywhere]">{b.message || b.reason || b.code || 'blocked'}</li>
 			{/each}
 		</ul>
 	{/if}

@@ -41,6 +41,12 @@
 	const liveContent = $derived(
 		Boolean(controlStore.getEffective('dashboard.live_content', defaultLiveContent))
 	);
+	const liveMaxLines = $derived(
+		controlStore.getEffective<number>('dashboard.live_max_lines', 500)
+	);
+	const forwardAuth = $derived(
+		Boolean(controlStore.getEffective('gateway.forward_auth', false))
+	);
 	const cloudInUsd = $derived(controlStore.getEffective<number>('gateway.cloud_input_usd_per_1m', 3.0));
 	const cloudOutUsd = $derived(controlStore.getEffective<number>('gateway.cloud_output_usd_per_1m', 15.0));
 
@@ -166,6 +172,22 @@
 							<FieldTierBadge path="gateway.cloud_output_usd_per_1m" />
 						</span>
 						<input type="number" min="0" step="0.01" value={cloudOutUsd} oninput={(e) => setNumeric('gateway.cloud_output_usd_per_1m', e.currentTarget.value, 15.0, false)} class="input input-bordered input-xs font-mono text-xs tabular-nums" />
+					</label>
+
+					<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+						<div class="flex flex-col gap-0.5">
+							<span class="font-medium text-base-content/85">Forward Upstream Auth</span>
+							<FieldTierBadge path="gateway.forward_auth" />
+						</div>
+						<input type="checkbox" class="toggle toggle-primary toggle-xs" checked={forwardAuth} onchange={(e) => controlStore.setPatch('gateway.forward_auth', e.currentTarget.checked, false)} />
+					</label>
+
+					<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+						<span class="flex flex-wrap items-center justify-between gap-1">
+							<span class="font-medium text-base-content/85">Live Buffer Max Lines</span>
+							<FieldTierBadge path="dashboard.live_max_lines" />
+						</span>
+						<input type="number" min="20" max="20000" step="10" value={liveMaxLines} oninput={(e) => setNumeric('dashboard.live_max_lines', e.currentTarget.value, 500, true)} class="input input-bordered input-xs font-mono text-xs tabular-nums" />
 					</label>
 				</div>
 			</div>

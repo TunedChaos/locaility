@@ -64,6 +64,7 @@ const HOST_PRIVILEGE_PREFIXES: &[&str] = &[
     "webhooks",
     "discovery",
     "router.discovery",
+    "gateway.router.discovery",
     "gateway.admin_token",
     "gateway.admin_token_env",
     "gateway.allow_insecure_lan",
@@ -94,6 +95,17 @@ fn extract_opt_obj(v: Option<&Value>) -> Result<Option<&Map<String, Value>>, ()>
     match v {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(map)) => Ok(Some(map)),
+        Some(_) => Err(()),
+    }
+}
+
+fn extract_router_discovery_priv(router_val: Option<&Value>) -> Result<Option<Value>, ()> {
+    let Some(router_map) = extract_opt_obj(router_val)? else {
+        return Ok(None);
+    };
+    match router_map.get("discovery") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v @ Value::Object(_)) => Ok(Some(v.clone())),
         Some(_) => Err(()),
     }
 }
@@ -187,6 +199,26 @@ pub fn configs_differ_on_host_privilege(old_cfg: &Value, next_cfg: &Value) -> bo
         }
     }
 
+    let (Ok(old_rdisc), Ok(next_rdisc)) = (
+        extract_router_discovery_priv(old_obj.get("router")),
+        extract_router_discovery_priv(next_obj.get("router")),
+    ) else {
+        return true;
+    };
+    if old_rdisc != next_rdisc {
+        return true;
+    }
+
+    let (Ok(old_gwrdisc), Ok(next_gwrdisc)) = (
+        extract_router_discovery_priv(old_gw.and_then(|g| g.get("router"))),
+        extract_router_discovery_priv(next_gw.and_then(|g| g.get("router"))),
+    ) else {
+        return true;
+    };
+    if old_gwrdisc != next_gwrdisc {
+        return true;
+    }
+
     let (Ok(old_qs), Ok(next_qs)) = (
         extract_opt_obj(old_obj.get("queue_store")),
         extract_opt_obj(next_obj.get("queue_store")),
@@ -197,18 +229,6 @@ pub fn configs_differ_on_host_privilege(old_cfg: &Value, next_cfg: &Value) -> bo
         if norm(old_qs.and_then(|q| q.get(*k))) != norm(next_qs.and_then(|q| q.get(*k))) {
             return true;
         }
-    }
-
-    let (Ok(old_rt), Ok(next_rt)) = (
-        extract_opt_obj(old_obj.get("router")),
-        extract_opt_obj(next_obj.get("router")),
-    ) else {
-        return true;
-    };
-    if norm(old_rt.and_then(|r| r.get("discovery")))
-        != norm(next_rt.and_then(|r| r.get("discovery")))
-    {
-        return true;
     }
 
     let (Ok(old_models), Ok(next_models)) = (
@@ -287,10 +307,18 @@ pub(crate) fn delta_touches_host_privilege(delta: &ConfigMutationDelta) -> bool 
         }
         match k {
             "gateway" => {
-                if val
-                    .as_object()
-                    .is_none_or(|o| obj_has_any_key(o, GATEWAY_PRIV_KEYS))
-                {
+                if val.as_object().is_none_or(|o| {
+                    obj_has_any_key(o, GATEWAY_PRIV_KEYS)
+                        || o.get("router").is_some_and(|rv| {
+                            !rv.is_null()
+                                && rv.as_object().is_none_or(|ro| ro.contains_key("discovery"))
+                        })
+                }) {
+                    return true;
+                }
+            }
+            "router" | "gateway.router" => {
+                if val.as_object().is_none_or(|o| o.contains_key("discovery")) {
                     return true;
                 }
             }
@@ -299,11 +327,6 @@ pub(crate) fn delta_touches_host_privilege(delta: &ConfigMutationDelta) -> bool 
                     .as_object()
                     .is_none_or(|o| obj_has_any_key(o, QUEUE_STORE_PRIV_KEYS))
                 {
-                    return true;
-                }
-            }
-            "router" => {
-                if val.as_object().is_none_or(|o| o.contains_key("discovery")) {
                     return true;
                 }
             }

@@ -33,6 +33,7 @@ pub fn definitions() -> Value {
                             "hooks_check",
                             "hooks_install",
                             "hooks_remove",
+                            "hooks_audit",
                             "mcp_check",
                             "mcp_install",
                             "mcp_remove",
@@ -53,6 +54,10 @@ pub fn definitions() -> Value {
                     "harness": {
                         "type": "string",
                         "description": "Harness id (required for harness_select and harness_sync_models)."
+                    },
+                    "acp": {
+                        "type": "boolean",
+                        "description": "Optional ACP-safe MCP entry flag for mcp_install or mcp_check (default false)."
                     },
                     "apply": {
                         "type": "boolean",
@@ -94,6 +99,7 @@ fn call_rules(args: &Value, state_dir: &Path) -> Value {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let acp = args.get("acp").and_then(Value::as_bool).unwrap_or(false);
     match action {
         "rules_list" => rules_list(state_dir),
         "rules_check" => rules_check(state_dir),
@@ -103,9 +109,10 @@ fn call_rules(args: &Value, state_dir: &Path) -> Value {
         "hooks_check" => hooks_action(platform, project.as_deref(), "check", apply),
         "hooks_install" => hooks_action(platform, project.as_deref(), "install", apply),
         "hooks_remove" => hooks_action(platform, project.as_deref(), "remove", apply),
-        "mcp_check" => mcp_action(platform, project.as_deref(), "check", apply),
-        "mcp_install" => mcp_action(platform, project.as_deref(), "install", apply),
-        "mcp_remove" => mcp_action(platform, project.as_deref(), "remove", apply),
+        "hooks_audit" => hooks_mcp_audit(project.as_deref()),
+        "mcp_check" => mcp_action(platform, project.as_deref(), "check", acp, apply),
+        "mcp_install" => mcp_action(platform, project.as_deref(), "install", acp, apply),
+        "mcp_remove" => mcp_action(platform, project.as_deref(), "remove", acp, apply),
         "harness_list" => harness_list(state_dir),
         "harness_select" => harness_action(state_dir, args, apply, true),
         "harness_sync_models" => harness_action(state_dir, args, apply, false),
@@ -265,7 +272,23 @@ fn hooks_action(platform: Option<&str>, project: Option<&Path>, act: &str, apply
     )
 }
 
-fn mcp_action(platform: Option<&str>, project: Option<&Path>, act: &str, apply: bool) -> Value {
+fn hooks_mcp_audit(project: Option<&Path>) -> Value {
+    let home = runtime::expand_home("~");
+    let cursor_cli = runtime::which("cursor-agent").is_some() || runtime::which("cursor").is_some();
+    let rep = crate::hooks::audit::audit_hooks_and_mcp(&home, project, cursor_cli);
+    match serde_json::to_value(&rep) {
+        Ok(v) => tool_ok(v.to_string()),
+        Err(e) => tool_err(format!("hooks audit serialization failed: {e}")),
+    }
+}
+
+fn mcp_action(
+    platform: Option<&str>,
+    project: Option<&Path>,
+    act: &str,
+    acp: bool,
+    apply: bool,
+) -> Value {
     let home = runtime::expand_home("~");
     let selected: Vec<McpClientPlatform> = match platform {
         Some(raw) => match McpClientPlatform::parse(raw) {
@@ -282,7 +305,7 @@ fn mcp_action(platform: Option<&str>, project: Option<&Path>, act: &str, apply: 
     let mut results = Vec::new();
     let mut ok = true;
     for p in selected {
-        match run_mcp_client_action(p, &home, project, act, false, dry_run) {
+        match run_mcp_client_action(p, &home, project, act, acp, dry_run) {
             Ok(res) => {
                 if act == "check" && res["status"].as_str() != Some("ok") {
                     ok = false;

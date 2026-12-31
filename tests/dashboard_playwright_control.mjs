@@ -352,6 +352,105 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
     await page.keyboard.press('Escape');
     await drawer.waitFor({ state: 'hidden', timeout: 10000 });
 
+    // 4b. Collapse full-width regression + new Bandit Router, Discovery Trust, and Hooks/MCP cards
+    await page.click('[data-control-tab="preferences"]');
+    const setupCard = page.locator('[data-section-id="ctrl-setup-options"]');
+    await setupCard.waitFor({ state: 'visible', timeout: 10000 });
+    const expandedWidth = await setupCard.evaluate((el) => el.getBoundingClientRect().width);
+    assert(expandedWidth > 600, 'expected full desktop width on ctrl-setup-options, got ' + expandedWidth);
+    const collapseBtn = setupCard.locator('.card-head button[aria-controls="body-ctrl-setup-options"]');
+    await collapseBtn.click();
+    assert((await collapseBtn.getAttribute('aria-expanded')) === 'false', 'expected aria-expanded=false when collapsed');
+    const collapsedWidth = await setupCard.evaluate((el) => el.getBoundingClientRect().width);
+    assert(
+      Math.abs(collapsedWidth - expandedWidth) <= 2,
+      'collapsed ctrl-setup-options shrunk horizontally from ' + expandedWidth + 'px to ' + collapsedWidth + 'px',
+    );
+    await collapseBtn.click();
+    assert((await collapseBtn.getAttribute('aria-expanded')) === 'true', 'expected aria-expanded=true when expanded');
+
+    await page.click('[data-control-tab="gateway"]');
+    await page.locator('[data-section-id="ctrl-gw-router"]').waitFor({ state: 'visible', timeout: 10000 });
+    const routerCardText = await page.locator('[data-section-id="ctrl-gw-router"]').innerText();
+    assert(
+      routerCardText.includes('Cost Profile') &&
+        routerCardText.includes('router.discovery.trusted_hf_orgs'),
+      'RouterControlCard missing Cost Profile or router.discovery.trusted_hf_orgs: ' + routerCardText,
+    );
+
+    await page.click('[data-control-tab="system"]');
+    await page.locator('[data-section-id="ctrl-sys-hooks-mcp"]').waitFor({ state: 'visible', timeout: 10000 });
+    const hooksMcpText = await page.locator('[data-section-id="ctrl-sys-hooks-mcp"]').innerText();
+    for (const expectedPlat of ['gemini', 'generic', 'codex', 'opencode', 'copilot']) {
+      assert(
+        hooksMcpText.includes(expectedPlat),
+        'HooksMcpControlCard missing platform ' + expectedPlat + ': ' + hooksMcpText,
+      );
+    }
+
+    // 4c. Long UPower device target containment inside UpsStatusCard (/org/freedesktop/UPower/devices/ups_hiddev4)
+    const upowerRouteHandler = async (route) => {
+      const upstream = await route.fetch();
+      const json = await upstream.json();
+      json.ups = {
+        enabled: true,
+        on_battery_active: false,
+        reading: {
+          state: 'OL',
+          battery_pct: 100,
+          load_pct: 18,
+          runtime_s: 2450,
+          wall_w: 142,
+          provider: 'upower',
+          target: '/org/freedesktop/UPower/devices/ups_hiddev4',
+        },
+      };
+      if (json.config) {
+        json.config.ups = {
+          ...(json.config.ups || {}),
+          enabled: true,
+          provider: 'upower',
+          unload_on_battery: true,
+          on_battery_grace_s: 15,
+          low_battery_pct: 25,
+        };
+      }
+      await route.fulfill({ response: upstream, json });
+    };
+    await page.route('**/admin/energy*', upowerRouteHandler);
+    try {
+      await page.goto(base + '/energy', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-section-id="ups-status"]')
+            ?.innerText.includes('/org/freedesktop/UPower/devices/ups_hiddev4'),
+        null,
+        { timeout: 15000 },
+      );
+      const upsTileOverflow = await page.evaluate(() => {
+        const card = document.querySelector('[data-section-id="ups-status"]');
+        if (!card) return ['missing ups-status card'];
+        const bad = [];
+        for (const tile of card.querySelectorAll('#body-ups-status .grid > div')) {
+          if (tile.scrollWidth > tile.clientWidth + 1) {
+            bad.push({
+              text: tile.textContent.trim(),
+              scrollWidth: tile.scrollWidth,
+              clientWidth: tile.clientWidth,
+            });
+          }
+        }
+        return bad;
+      });
+      assert(
+        upsTileOverflow.length === 0,
+        'UpsStatusCard tile overflowed horizontally: ' + JSON.stringify(upsTileOverflow),
+      );
+    } finally {
+      await page.unroute('**/admin/energy*', upowerRouteHandler);
+    }
+
     // 5. Zero horizontal overflow across all 6 views at desktop, tablet, and mobile
     for (const [vpLabel, width, height] of VIEWPORTS) {
       await page.setViewportSize({ width, height });

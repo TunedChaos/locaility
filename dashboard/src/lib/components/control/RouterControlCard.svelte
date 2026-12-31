@@ -15,6 +15,8 @@
 	const minBypassSamples = $derived(controlStore.getEffective<number>('router.min_bypass_samples', 5));
 	const priorStrength = $derived(controlStore.getEffective<number>('router.prior_strength', 5.0));
 	const maxEffectiveSamples = $derived(controlStore.getEffective<number>('router.max_effective_samples', 100.0));
+	const ewmaAlpha = $derived(controlStore.getEffective<number>('router.ewma_alpha', 0.2));
+	const minMatureSamples = $derived(controlStore.getEffective<number>('router.min_mature_samples', 10.0));
 	const defaultKwhUsd = $derived(controlStore.getEffective<number>('router.default_kwh_usd', 0.16));
 	const requirePinnedRevision = $derived(Boolean(controlStore.getEffective('router.discovery.require_pinned_revision', true)));
 	const inspectGgufTemplates = $derived(Boolean(controlStore.getEffective('router.discovery.inspect_gguf_templates', true)));
@@ -168,6 +170,38 @@
 
 			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
 				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Telemetry EWMA Alpha</span>
+					<FieldTierBadge path="router.ewma_alpha" />
+				</span>
+				<input
+					type="number"
+					min="0.01"
+					max="1"
+					step="0.01"
+					value={ewmaAlpha}
+					oninput={(e) => setNumeric('router.ewma_alpha', e.currentTarget.value, 0.2, false)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85">Min Mature Samples</span>
+					<FieldTierBadge path="router.min_mature_samples" />
+				</span>
+				<input
+					type="number"
+					min="5"
+					max="100"
+					step="1"
+					value={minMatureSamples}
+					oninput={(e) => setNumeric('router.min_mature_samples', e.currentTarget.value, 10.0, false)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
 					<span class="font-medium text-base-content/85">Default $/kWh</span>
 					<FieldTierBadge path="router.default_kwh_usd" />
 				</span>
@@ -231,6 +265,7 @@
 				addLabel="Add Org"
 				emptyText="No trusted orgs configured"
 				fallback={[...DEFAULT_TRUSTED_HF_ORGS]}
+				resetLabel="Reset to 23 Vetted Orgs"
 			/>
 			<TagListField
 				path="router.discovery.allowed_mirror_hosts"
