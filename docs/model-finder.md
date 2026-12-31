@@ -42,7 +42,7 @@ For GGUF repos, the finder picks the most preferred quant (Q4_K_M first) whose e
 score = 0.40 fit + 0.30 capability + 0.20 recency + 0.10 popularity
 
 - fit: 1.0 fits a slot whose role matches the capability, 0.8 fits another slot, 0.4 only with expert offload, 0.3 size unknown, 0 does not fit;
-- capability: 1.0 when the pipeline tag matches and the name or tags contain a catalog keyword, 0.7 pipeline match only, 0.3 otherwise;
+- capability: 1.0 when the pipeline tag matches and the name or tags contain a catalog keyword, 0.7 pipeline match only, 0.3 otherwise, blended with hierarchical capability facet affinity harvested from Hugging Face `pipeline_tag`, `tags`, `library_name` (`peft`/`lora`), and `cardData`;
 - recency: 1.0 if updated within 90 days, falling to 0 at two years, 0.3 if unknown;
 - popularity: log-scaled downloads (80 percent) and likes (20 percent).
 
@@ -68,7 +68,7 @@ Config, all optional:
 
 ## Registration
 
-- Text models (GGUF) are added to `models` in the kit config with `added_by: llm-find`, an estimated `memory_gib`, their capability as role, and `pin` when `--slot` is given. The config is backed up once per run.
+- Text and multimodal GGUF models are added to `models` in the kit config with `added_by: llm-find`, an estimated `memory_gib`, their capability (or canonical/custom hierarchical `domain/subdomain/specialty` facet path passed via `--capability`) as role, `pin` when `--slot` is given, and automatically harvested `facets`, `modalities`, and `base_model` / `adapter_of` provenance extracted from the Hugging Face model card and streaming O(1)-memory GGUF KV header (`general.architecture`, `general.name`, `general.finetune`, `general.tags`, `general.languages`, `general.base_model.0.name`). The config is backed up once per run.
 - Other model kinds (speech, image, audio tools) get a virtual environment under the state directory's `tools/` folder (uv when available, else `python -m venv`) and an entry under `tools`. Install recipes (Python version, packages, run template) are data in `rules/capabilities.json` under `recipes`; `--pip` and `--run` override them.
 - If the gateway is running, the finder calls `POST /admin/reload`, so the new model is usable without a restart. With llama.cpp, the router picks up a new model the next time no other model is loaded (the kit restarts the router with the new presets automatically at that point).
 

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{try_select_feasible_with_urgency, ArmPlacement, BanditOutcome, FeasibleArm};
+use super::{try_select_feasible_with_facets, ArmPlacement, BanditOutcome, FeasibleArm};
 use crate::config::Config;
 use crate::scorecard::RoutingSource;
 use crate::selector::rank::{
@@ -178,7 +178,7 @@ pub(crate) fn evaluate_candidates<'a>(
         }
     }
 
-    match try_select_feasible_with_urgency(
+    match try_select_feasible_with_facets(
         cfg,
         slots,
         &arms,
@@ -186,6 +186,8 @@ pub(crate) fn evaluate_candidates<'a>(
         req.urgency,
         req.max_latency_s,
         req.task.as_deref(),
+        req.facet.as_deref(),
+        &req.required_modalities,
         req.optimize,
         req.disable_downtier,
         bandit_ctx,

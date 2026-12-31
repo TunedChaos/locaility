@@ -169,10 +169,39 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
 
     let (caps, recipes) = load_catalog(state_dir)?;
     let cap = req.capability.as_str();
+    let synth_spec: Option<Value> = if caps.iter().any(|(k, _)| k == cap) {
+        None
+    } else if cap.contains('/') {
+        crate::facets::resolve_freeform_facet(cap).and_then(|(fp, seed)| {
+            (fp.as_str() != "general").then(|| {
+                let pipe = seed.map_or("text-generation", |s| s.hf_pipeline);
+                let kind_val = if matches!(
+                    pipe,
+                    "text-generation"
+                        | "image-text-to-text"
+                        | "feature-extraction"
+                        | "text-ranking"
+                        | "translation"
+                ) {
+                    "gguf"
+                } else {
+                    "tool"
+                };
+                json!({
+                    "kind": kind_val,
+                    "pipeline": pipe,
+                    "desc": format!("hierarchical facet {}", fp.as_str()),
+                })
+            })
+        })
+    } else {
+        None
+    };
     let spec = caps
         .iter()
         .find(|(k, _)| k == cap)
         .map(|(_, v)| v)
+        .or(synth_spec.as_ref())
         .ok_or_else(|| {
             let known: Vec<&str> = caps.iter().map(|(k, _)| k.as_str()).collect();
             FindError::new(
@@ -509,6 +538,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
                 params_b: params.total_b,
                 pinned_revision: pinned_revision.as_deref(),
                 sha256_digests: &verified_digests,
+                hf_detail: Some(&detail),
             },
         )?;
         out.registered = true;

@@ -245,7 +245,7 @@ pub fn try_select_feasible(
     target_tier: Tier,
     bandit_ctx: &BanditContext,
 ) -> BanditOutcome {
-    try_select_feasible_with_urgency(
+    try_select_feasible_with_facets(
         cfg,
         slots,
         arms,
@@ -254,14 +254,16 @@ pub fn try_select_feasible(
         None,
         None,
         None,
+        &[],
+        None,
         false,
         bandit_ctx,
     )
 }
 
-/// Evaluate Tier 2 probabilistic routing with optional per-request urgency, optimization profile, and SLA ceiling.
+/// Evaluate Tier 2 probabilistic routing with hierarchical capability facet shrinkage and modality awareness.
 #[allow(clippy::too_many_arguments)]
-pub fn try_select_feasible_with_urgency(
+pub fn try_select_feasible_with_facets(
     cfg: &Config,
     slots: &[SlotSnapshot],
     arms: &[FeasibleArm<'_>],
@@ -269,6 +271,8 @@ pub fn try_select_feasible_with_urgency(
     urgency_override: Option<RequestUrgency>,
     max_latency_s: Option<f64>,
     role_hint: Option<&str>,
+    facet_hint: Option<&str>,
+    required_modalities: &[crate::facets::Modality],
     optimize_override: Option<OptimizationProfile>,
     disable_downtier: bool,
     bandit_ctx: &BanditContext,
@@ -396,6 +400,7 @@ pub fn try_select_feasible_with_urgency(
             && (cfg.router.exploration_budget_ratio <= 0.0
                 || rng.next_f64_open01() >= cfg.router.exploration_budget_ratio));
 
+    let target_facet = crate::bandit_facets::resolve_target_facet(facet_hint, role_hint);
     let now_iso = clock::utc_now_iso();
     let mut sampled_probs: BTreeMap<(String, String, String), (f64, ModelScorecard)> =
         BTreeMap::new();
@@ -410,12 +415,22 @@ pub fn try_select_feasible_with_urgency(
                     &now_iso,
                 )
             });
-        let card = crate::bandit_joint::fuse_model_external_prior(
+        let model_spec = cfg.models.get(model);
+        let ext_card = crate::bandit_joint::fuse_model_external_prior(
             &base_card,
             model,
-            cfg.models.get(model),
+            model_spec,
             role_hint,
             model_intel.as_ref(),
+        );
+        let card = crate::bandit_facets::fuse_hierarchical_facet_posterior(
+            &ext_card,
+            &snap,
+            model,
+            model_spec,
+            target_facet.as_ref(),
+            required_modalities,
+            target_tier,
         );
         let is_mature = card.is_seeded || card.effective_samples() >= cfg.router.min_mature_samples;
         let p_draw = if policy.rank_by_lcb || (restrict_exploration && !is_mature) {

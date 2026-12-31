@@ -403,6 +403,20 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         max_latency_s,
         optimize,
         disable_downtier: false,
+        facet: prompt_sig
+            .as_ref()
+            .map(|s| s.inferred_facet.clone())
+            .filter(|f| f != "general"),
+        required_modalities: prompt_sig
+            .as_ref()
+            .map(|s| {
+                s.required_modalities
+                    .iter()
+                    .filter_map(|m| crate::facets::Modality::parse(m))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        strict_modality_gate: prompt_sig.as_ref().is_some_and(|s| s.strict_modality_gate),
     };
     let bctx = selector::BanditContext {
         state_dir: Some(state_dir.to_path_buf()),

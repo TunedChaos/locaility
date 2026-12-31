@@ -164,7 +164,7 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
 
     if !ok {
         let outcome = TaskOutcome {
-            key,
+            key: key.clone(),
             local_passed: false,
             cloud_reviews: 0,
             escalated_to_cloud: false,
@@ -175,6 +175,20 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
             prior_source: None,
         };
         let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+        let _ = super::facet_store::record_facet_lineage_outcome(
+            conn,
+            &key.node_id,
+            &key.hardware_fingerprint,
+            &key.model_id,
+            record.tag.as_deref(),
+            tier,
+            false,
+            false,
+            latency_ms,
+            tok_s,
+            measured_wh,
+            &cfg.router,
+        );
         super::cache::invalidate_state_dir(state_dir);
         return;
     }
@@ -188,7 +202,7 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     }
 
     let outcome = TaskOutcome {
-        key,
+        key: key.clone(),
         local_passed: true,
         cloud_reviews: 0,
         escalated_to_cloud: false,
@@ -199,6 +213,20 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
         prior_source: None,
     };
     let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+    let _ = super::facet_store::record_facet_lineage_outcome(
+        conn,
+        &key.node_id,
+        &key.hardware_fingerprint,
+        &key.model_id,
+        record.tag.as_deref(),
+        tier,
+        true,
+        false,
+        latency_ms,
+        tok_s,
+        measured_wh,
+        &cfg.router,
+    );
     super::cache::invalidate_state_dir(state_dir);
 }
 
@@ -237,8 +265,19 @@ pub fn on_cloud_usage_recorded(
     let cfg = load_cfg_best_effort(state_dir);
     let (node_id, fp) =
         resolve_slot_node_and_fingerprint(&cfg, slot.as_deref(), Some(model_id.as_str()));
-    let tier = infer_record_tier(&cfg, &model_id, tag.as_deref().or(record.tag.as_deref()));
+    let effective_tag = tag.as_deref().or(record.tag.as_deref());
+    let tier = infer_record_tier(&cfg, &model_id, effective_tag);
     let key = ScorecardKey::new(node_id, fp, model_id, tier);
     let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);
+    let _ = super::facet_store::record_retroactive_facet_escalation(
+        conn,
+        &key.node_id,
+        &key.hardware_fingerprint,
+        &key.model_id,
+        effective_tag,
+        tier,
+        is_escalation,
+        &cfg.router,
+    );
     super::cache::invalidate_state_dir(state_dir);
 }

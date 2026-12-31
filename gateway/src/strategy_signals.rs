@@ -30,6 +30,12 @@ pub struct PromptSignalAnalysis {
     pub inferred_tier: Tier,
     pub step: Option<i64>,
     pub steps_declared: Option<i64>,
+    #[serde(default)]
+    pub inferred_facet: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_modalities: Vec<String>,
+    #[serde(default)]
+    pub strict_modality_gate: bool,
 }
 
 impl PromptSignalAnalysis {
@@ -288,14 +294,31 @@ pub fn analyze_prompt(
         Tier::Small
     };
 
+    let facet_info = crate::facets::extract_prompt_facets(prompt, system, task_hint);
+    let mut final_task = inferred_task.to_string();
+    let mut final_tier = inferred_tier;
+    if final_task == "general" && facet_info.primary_facet.as_str() != "general" {
+        final_task = facet_info.primary_facet.as_str().to_string();
+        if let Some(ft) = facet_info.suggested_tier {
+            final_tier = final_tier.max(ft);
+        }
+    }
+
     PromptSignalAnalysis {
         input_tokens,
         min_context_tokens,
         signals,
-        inferred_task: inferred_task.to_string(),
-        inferred_tier,
+        inferred_task: final_task,
+        inferred_tier: final_tier,
         step,
         steps_declared,
+        inferred_facet: facet_info.primary_facet.as_str().to_string(),
+        required_modalities: facet_info
+            .required_modalities
+            .iter()
+            .map(|m| m.as_str().to_string())
+            .collect(),
+        strict_modality_gate: facet_info.strict_modality_gate,
     }
 }
 
@@ -362,14 +385,30 @@ pub fn analyze_request_body(
         .or_else(|| body.get("max_completion_tokens"))
         .and_then(Value::as_u64)
         .map(|v| v as usize);
-    analyze_prompt(
+    let mut base = analyze_prompt(
         &text,
         system.as_deref(),
         task_hint,
         step,
         steps_declared,
         max_tokens,
-    )
+    );
+    let req_facets =
+        crate::facets::extract_request_facets(body, &text, system.as_deref(), task_hint);
+    base.inferred_facet = req_facets.primary_facet.as_str().to_string();
+    base.required_modalities = req_facets
+        .required_modalities
+        .iter()
+        .map(|m| m.as_str().to_string())
+        .collect();
+    base.strict_modality_gate = req_facets.strict_modality_gate;
+    if base.inferred_task == "general" && base.inferred_facet != "general" {
+        base.inferred_task = base.inferred_facet.clone();
+        if let Some(ft) = req_facets.suggested_tier {
+            base.inferred_tier = base.inferred_tier.max(ft);
+        }
+    }
+    base
 }
 
 #[cfg(test)]

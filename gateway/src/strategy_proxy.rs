@@ -43,11 +43,17 @@ pub(crate) fn resolve_auto_target_for_request(
     let mut routing_source = None;
     let mut cloud_bypass = false;
     if let Some((explicit_task, explicit_tier)) = selector::parse_auto_target(&model) {
+        let header_facet = headers
+            .get("X-LOCAILITY-Facet")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let hint = header_facet.as_deref().or(explicit_task.as_deref());
         let task_req = crate::proxy::extract_task_request(headers);
         let step = task_req.as_ref().and_then(|t| t.step);
         let steps_declared = task_req.as_ref().and_then(|t| t.steps_declared);
-        let analysis =
-            analyze_request_body(body_json, explicit_task.as_deref(), step, steps_declared);
+        let analysis = analyze_request_body(body_json, hint, step, steps_declared);
         let history = state
             .usage
             .conn
@@ -56,7 +62,17 @@ pub(crate) fn resolve_auto_target_for_request(
             .map(|c| load_model_perf_stats(&c))
             .filter(|m| !m.is_empty());
 
-        let effective_task = explicit_task.or_else(|| Some(analysis.inferred_task.clone()));
+        let effective_task = explicit_task
+            .or_else(|| header_facet.clone())
+            .or_else(|| Some(analysis.inferred_task.clone()));
+        let effective_facet = header_facet.or_else(|| {
+            (analysis.inferred_facet != "general").then(|| analysis.inferred_facet.clone())
+        });
+        let parsed_modalities: Vec<crate::facets::Modality> = analysis
+            .required_modalities
+            .iter()
+            .filter_map(|m| crate::facets::Modality::parse(m))
+            .collect();
         let mut effective_tier = explicit_tier.or(Some(analysis.inferred_tier));
         let mut min_tier = effective_tier.unwrap_or(Tier::Medium);
         let min_context =
@@ -88,7 +104,7 @@ pub(crate) fn resolve_auto_target_for_request(
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
             let slots = state.scheduler.slot_snapshots();
             let mut disable_downtier = false;
-            if target_node.is_none() && target_slot.is_none() {
+            if target_node.is_none() && target_slot.is_none() && !analysis.strict_modality_gate {
                 let held_snap = task_req.as_ref().and_then(|tr| {
                     state.task_holds.held_snapshot_sync(&tr.id).or_else(|| {
                         let sname = state.scheduler.held_slot_for_task(&tr.id)?;
@@ -135,6 +151,9 @@ pub(crate) fn resolve_auto_target_for_request(
                 max_latency_s,
                 optimize,
                 disable_downtier,
+                facet: effective_facet,
+                required_modalities: parsed_modalities,
+                strict_modality_gate: analysis.strict_modality_gate,
             };
             let bctx = BanditContext {
                 state_dir: Some(state.usage.state_dir.clone()),

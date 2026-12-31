@@ -8,8 +8,8 @@ use super::rank::{
     PlacementKind,
 };
 use super::{
-    capability_score, infer_tier, task_target_tier, BanditContext, PickRequest, PickResult,
-    SlotSnapshot, Tier,
+    capability_score_for_model, infer_tier, task_target_tier, BanditContext, PickRequest,
+    PickResult, SlotSnapshot, Tier,
 };
 use crate::config::{Config, ModelSpec};
 
@@ -155,9 +155,67 @@ pub fn select_model_with_bandit(
         Some(task) => task_target_tier(task),
         None => (Tier::Medium, Vec::new()),
     };
+    let resolved_facet =
+        crate::bandit_facets::resolve_target_facet(req.facet.as_deref(), req.task.as_deref());
+    let mut eff_modalities = req.required_modalities.clone();
+    if let Some(ref fp) = resolved_facet {
+        if let Some(seed) = crate::facets::lookup_seed_facet(fp.as_str()) {
+            if req.task.is_none() && req.tier.is_none() {
+                target_tier = seed.default_tier;
+            }
+            for &m in seed.required_modalities {
+                if !eff_modalities.contains(&m) {
+                    eff_modalities.push(m);
+                }
+            }
+        }
+    }
     if let Some(explicit) = req.tier {
         target_tier = explicit;
     }
+
+    // Tier-1 Modality Gate: filter out models lacking required non-text media inputs/outputs.
+    let needs_media_gate = eff_modalities
+        .iter()
+        .copied()
+        .any(|m| m.is_hard_media_gate() || m == crate::facets::Modality::GuiGrounding);
+    let pool: Vec<(&String, &ModelSpec)> = if needs_media_gate {
+        let mod_matching: Vec<(&String, &ModelSpec)> = pool
+            .iter()
+            .copied()
+            .filter(|(name, spec)| {
+                let model_mods = crate::facets::effective_model_modalities(name, spec);
+                crate::facets::model_satisfies_modalities(&model_mods, &eff_modalities)
+            })
+            .collect();
+        if mod_matching.is_empty() {
+            if req.strict_modality_gate {
+                let needed: Vec<&str> = eff_modalities.iter().map(|m| m.as_str()).collect();
+                return Err(format!(
+                    "no configured model satisfies required modalities [{}]",
+                    needed.join(", ")
+                ));
+            }
+            pool
+        } else {
+            mod_matching
+        }
+    } else {
+        pool
+    };
+
+    let stamp_facet_meta = |mut res: PickResult| -> PickResult {
+        if let Some(ref fp) = resolved_facet {
+            res.facet = Some(fp.as_str().to_string());
+        }
+        if !eff_modalities.is_empty() {
+            res.required_modalities = eff_modalities
+                .iter()
+                .map(|m| m.as_str().to_string())
+                .collect();
+        }
+        res
+    };
 
     let all_candidates: Vec<Candidate<'_>> = pool
         .into_iter()
@@ -228,7 +286,12 @@ pub fn select_model_with_bandit(
                 name: name.as_str(),
                 tier: infer_tier(name, spec),
                 spec,
-                cap_score: capability_score(spec, &keywords),
+                cap_score: capability_score_for_model(
+                    name,
+                    spec,
+                    &keywords,
+                    resolved_facet.as_ref(),
+                ),
                 history_score,
                 history_tok_s: hist_entry.map(|s| s.avg_tok_s).filter(|&v| v > 0.0),
                 history_ttft_ms: hist_entry.map(|s| s.avg_ttft_ms).filter(|&v| v > 0.0),
@@ -264,7 +327,7 @@ pub fn select_model_with_bandit(
         app_note.as_deref(),
         bandit_ctx,
     ) {
-        Ok(picked) => return Ok(picked),
+        Ok(picked) => return Ok(stamp_facet_meta(picked)),
         Err(source) => source,
     };
 
@@ -309,7 +372,7 @@ pub fn select_model_with_bandit(
         app_note.as_deref(),
     )?;
     legacy.routing_source = Some(fallback_source);
-    Ok(legacy)
+    Ok(stamp_facet_meta(legacy))
 }
 
 fn select_tier3_legacy(

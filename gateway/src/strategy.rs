@@ -217,6 +217,14 @@ pub fn select_plan(
                     max_latency_s: req.max_latency_s,
                     optimize: req.optimize,
                     disable_downtier: false,
+                    facet: (sub_analysis.inferred_facet != "general")
+                        .then(|| sub_analysis.inferred_facet.clone()),
+                    required_modalities: sub_analysis
+                        .required_modalities
+                        .iter()
+                        .filter_map(|m| crate::facets::Modality::parse(m))
+                        .collect(),
+                    strict_modality_gate: sub_analysis.strict_modality_gate,
                 };
                 if let Ok(pick) =
                     selector::select_model(cfg, &single_slot, is_downloaded, &pick_req)
@@ -293,6 +301,13 @@ pub fn select_plan(
         max_latency_s: req.max_latency_s,
         optimize: req.optimize,
         disable_downtier: false,
+        facet: (analysis.inferred_facet != "general").then(|| analysis.inferred_facet.clone()),
+        required_modalities: analysis
+            .required_modalities
+            .iter()
+            .filter_map(|m| crate::facets::Modality::parse(m))
+            .collect(),
+        strict_modality_gate: analysis.strict_modality_gate,
     };
     let primary_bctx = BanditContext {
         state_dir: cfg

@@ -144,6 +144,55 @@
       "pipeline": "time-series-forecasting",
       "desc": "forecasting",
       "keywords": ["forecast", "time series", "prediction"]
+    },
+    "gui-control": {
+      "kind": "gguf",
+      "pipeline": "image-text-to-text",
+      "search": "ui-tars|gui|vl",
+      "desc": "system, desktop, Wayland, and browser GUI grounding and action control",
+      "keywords": ["gui control", "computer use", "desktop control", "wayland", "kwin", "ui grounding"]
+    },
+    "openusd-3d": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "3d|blender|usd|coder",
+      "desc": "OpenUSD scene assembly, Blender MCP scripting, parametric CAD, rigging, and animation",
+      "keywords": ["openusd", "usda", "blender", "geometry nodes", "openscad", "rigging", "keyframe"]
+    },
+    "vector-2d": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "svg|coder",
+      "desc": "2D vector SVG, iconography, Mermaid/Graphviz technical diagrams, and UI layout",
+      "keywords": ["svg", "vector art", "mermaid", "graphviz", "diagram"]
+    },
+    "pixel-art": {
+      "kind": "tool",
+      "pipeline": "text-to-image",
+      "search": "pixel-art|spritesheet",
+      "desc": "2D pixel art, game spritesheets, and tileable game textures",
+      "keywords": ["pixel art", "pixel-art", "spritesheet", "tileset", "pbr texture"]
+    },
+    "analytics": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "analytics|data|sql",
+      "desc": "statistical analysis, anomaly detection, cohort SQL, and BI analytics",
+      "keywords": ["analytics", "statistics", "hypothesis test", "cohort", "regression", "anomaly"]
+    },
+    "accounting": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "finance|accounting",
+      "desc": "double-entry accounting, GAAP/IFRS treatment, ledger reconciliation, and financial modeling",
+      "keywords": ["accounting", "bookkeeping", "double-entry", "gaap", "ifrs", "reconciliation", "ledger"]
+    },
+    "research": {
+      "kind": "gguf",
+      "pipeline": "text-generation",
+      "search": "research|reasoning",
+      "desc": "deep literature synthesis, citation verification, and domain scientific research",
+      "keywords": ["literature review", "deep research", "citation", "prior art", "cheminformatics", "bioinformatics"]
     }
   },
   "recipes": {

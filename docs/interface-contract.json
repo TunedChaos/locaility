@@ -127,6 +127,22 @@
           "wall_w",
           "wall_wh"
         ],
+        "facet_scorecards": [
+          "node_id",
+          "hardware_fingerprint",
+          "model_id",
+          "facet",
+          "task_tier",
+          "alpha",
+          "beta",
+          "ewma_latency_ms",
+          "ewma_tok_s",
+          "ewma_wh",
+          "total_runs",
+          "escalations",
+          "last_used_at",
+          "updated_at"
+        ],
         "harness_scorecards": [
           "node_id",
           "hardware_fingerprint",
