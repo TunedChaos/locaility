@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { controlAndEnergySuite } from './dashboard_playwright_control.mjs';
 import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
 import { placementDeviceCards } from './dashboard_playwright_placement.mjs';
+import { responsiveNavigationSuite } from './dashboard_playwright_navigation.mjs';
 import { scorecardsSuite } from './dashboard_playwright_scorecards.mjs';
 import { speedBenchCard } from './dashboard_playwright_speed.mjs';
 import { liveUpcomingCard } from './dashboard_playwright_upcoming.mjs';
@@ -15,11 +16,15 @@ const HOME = os.homedir();
 const RANGE_IDS = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'];
 const KNOWN_OVERVIEW_SELECTORS = [
   'header a[href]',
+  '[data-testid="mobile-nav-toggle"]',
+  '[data-testid="quick-jump-trigger"]',
   '[data-testid="theme-picker"]',
   '[data-testid="token-toggle"]',
   '#token',
   '#save',
   'nav[aria-label="Dashboard sections"] a[href]',
+  '[data-testid="page-sections-bar"] button',
+  '[data-testid="back-to-top"]',
   '.card-head a[href]',
   '.card-head button[aria-controls]',
   'button.node-live-jump',
@@ -614,6 +619,7 @@ async function main() {
     ['speed_bench_card_measured_and_sample', () => speedBenchCard(browser, sink, args.url, helpers)],
     ['control_panel_and_energy_e2e', () => controlAndEnergySuite(browser, sink, args.url, helpers)],
     ['bandit_scorecards_and_router_controls', () => scorecardsSuite(browser, sink, args.url, helpers)],
+    ['responsive_navigation_and_quick_jump', () => responsiveNavigationSuite(browser, sink, args.url, helpers)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);
   for (const [name, fn] of steps) await runSuite(name, browser, sink, fn);

@@ -2,9 +2,16 @@
 
 `GET /dashboard` (also reachable via `GET /`, which responds with `307 Temporary Redirect` to `/dashboard`) and `GET /dashboard/{*path}` serve a self-contained SvelteKit 2 + Svelte 5 + Tailwind CSS v4 + DaisyUI v5 single-page application embedded directly inside the `locaility-gateway` Rust binary (zero external CDN, zero runtime Node.js requirement). During source builds, `gateway/build.rs` compiles `dashboard/` into static assets, verifies the zero-CDN invariant across all emitted HTML/JS/CSS bundles, and embeds `200.html` plus immutable hashed `_app/immutable/*` assets into `gateway/src/dashboard.rs`.
 
-## Six-view architecture, theming, and collapse persistence
+## Six-view architecture, responsive sticky navigation, theming, and collapse persistence
 
-The left navigation rail (collapsible top bar on mobile and tablet viewports) organizes operational telemetry and administration across six routes:
+Primary navigation adapts across three viewport tiers so section switching remains pinned and reachable while scrolling at every screen size:
+
+- **Wide (`>= 1024px`):** sticky top `AppHeader` plus sticky left sidebar `AppNav`.
+- **Medium / split-screen (`640-1023px`):** sticky top `AppHeader` plus a flush sticky horizontal `AppNav` bar directly underneath.
+- **Mobile (`< 640px`):** compact single-row sticky `AppHeader` (showing hamburger button, active view badge, connection status, quick-jump button, and token toggle) paired with a slide-over `MobileNavDrawer` containing all six routes with live badges, fleet telemetry chips, and the mobile theme selector.
+- **In-page & cross-page navigation (`PageSectionsBar`, `QuickJumpModal`, `BackToTopButton`):** every multi-card page and Control Panel tab includes a compact section-jump strip (auto-expanding collapsed target cards on jump) with `Collapse all` / `Expand all`, contextual `"Configure"` links from telemetry cards straight into `/dashboard/control?tab=<domain>#<card-id>`, a scroll-triggered floating `Top` button that clears `UnsavedChangesBar`, and a zero-dependency `Ctrl+K` (`Cmd+K`) Quick Jump modal searching views, Control Panel domains, cards, and setting keywords.
+
+The six primary routes organize operational telemetry and administration:
 
 | Route | View | Primary responsibilities |
 | --- | --- | --- |
