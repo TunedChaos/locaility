@@ -103,6 +103,10 @@ pub struct PickRequest {
     /// Optional historical usage/benchmark performance map for tie-breaking (issue #30).
     pub history:
         Option<std::collections::BTreeMap<String, crate::strategy_history::ModelPerfStats>>,
+    /// Optional per-request urgency override ('interactive', 'normal', 'background').
+    pub urgency: Option<crate::config::RequestUrgency>,
+    /// Optional explicit SLA latency ceiling in seconds.
+    pub max_latency_s: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -144,6 +148,9 @@ pub struct PickResult {
     /// True when confidence-gated cloud bypass recommends routing directly to cloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_bypass: Option<bool>,
+    /// Effective 4-tier execution mode selected ('gpu', 'hybrid', 'cpu', 'nvme').
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<String>,
 }
 
 /// Parse `"auto"` or `"auto:<task-or-tier>"`. Returns `None` for explicit model names.

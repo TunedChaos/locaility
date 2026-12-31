@@ -5,6 +5,7 @@
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
+	import RoutingHistoryCard from '$lib/components/overview/RoutingHistoryCard.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { fmtNum, fmtUsd } from '$lib/utils/format';
 
@@ -331,6 +332,8 @@
 					{/if}
 				</div>
 			</CollapsibleCard>
+
+			<RoutingHistoryCard />
 		</div>
 	</div>
 </CollapsibleCard>

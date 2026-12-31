@@ -151,20 +151,6 @@ pub fn select_model_with_bandit(
         None => pool,
     };
 
-    // Exclude disk-offload models unless no RAM/VRAM-resident model qualifies.
-    let pool: Vec<(&String, &ModelSpec)> = {
-        let resident: Vec<(&String, &ModelSpec)> = pool
-            .iter()
-            .copied()
-            .filter(|(_, m)| !m.allow_disk_offload)
-            .collect();
-        if resident.is_empty() {
-            pool
-        } else {
-            resident
-        }
-    };
-
     let (mut target_tier, keywords) = match req.task.as_deref() {
         Some(task) => task_target_tier(task),
         None => (Tier::Medium, Vec::new()),
@@ -209,7 +195,7 @@ pub fn select_model_with_bandit(
                 .iter()
                 .copied()
                 .filter(|s| {
-                    s.device.eq_ignore_ascii_case("cpu")
+                    !s.device.eq_ignore_ascii_case("gpu")
                         && s.ready
                         && s.model.as_deref() == Some(name.as_str())
                         && !s.is_busy()
@@ -220,7 +206,7 @@ pub fn select_model_with_bandit(
                     .iter()
                     .copied()
                     .filter(|s| {
-                        s.device.eq_ignore_ascii_case("cpu") && s.model.is_none() && !s.is_busy()
+                        !s.device.eq_ignore_ascii_case("gpu") && s.model.is_none() && !s.is_busy()
                     })
                     .min_by(|a, b| slot_order(a, b, target_tier))
             } else {
@@ -257,29 +243,62 @@ pub fn select_model_with_bandit(
         })
         .collect();
 
-    let cap_matched: Vec<&Candidate<'_>> =
+    // Tier 2: Probabilistic bandit evaluates ALL 4 tiers (GPU, Hybrid, CPU, NVMe)
+    // using physics cold-start priors, urgency latency weights, and SLA caps.
+    let bandit_cap: Vec<&Candidate<'_>> =
         all_candidates.iter().filter(|c| c.cap_score > 0).collect();
-    let active: Vec<&Candidate<'_>> = if cap_matched.is_empty() {
+    let bandit_active: Vec<&Candidate<'_>> = if bandit_cap.is_empty() {
         all_candidates.iter().collect()
     } else {
-        cap_matched
+        bandit_cap
     };
 
-    // Tier 2: Probabilistic bandit + expected-cost selector over strictly feasible arms.
     let fallback_source = match crate::bandit::evaluate_candidates(
         cfg,
         slots,
-        &active,
+        &bandit_active,
         has_slots,
         target_tier,
         req.allow_swap,
         req.min_context,
         app_budget,
         app_note.as_deref(),
+        req.urgency,
+        req.max_latency_s,
         bandit_ctx,
     ) {
         Ok(picked) => return Ok(picked),
         Err(source) => source,
+    };
+
+    // Tier 3 legacy fallback: exclude disk-offload models unless Background urgency
+    // was explicitly requested or no RAM/VRAM-resident candidate qualifies.
+    let legacy_pool: Vec<&Candidate<'_>> =
+        if req.urgency == Some(crate::config::RequestUrgency::Background) {
+            all_candidates.iter().collect()
+        } else {
+            let resident: Vec<&Candidate<'_>> = all_candidates
+                .iter()
+                .filter(|c| {
+                    !c.spec.allow_disk_offload
+                        && c.spec.effective_execution_mode() != crate::config::ExecutionMode::Nvme
+                })
+                .collect();
+            if resident.is_empty() {
+                all_candidates.iter().collect()
+            } else {
+                resident
+            }
+        };
+    let cap_matched: Vec<&Candidate<'_>> = legacy_pool
+        .iter()
+        .copied()
+        .filter(|c| c.cap_score > 0)
+        .collect();
+    let active: Vec<&Candidate<'_>> = if cap_matched.is_empty() {
+        legacy_pool
+    } else {
+        cap_matched
     };
 
     // Tier 3: Automatic failover to legacy deterministic benchmark/heuristic selector.

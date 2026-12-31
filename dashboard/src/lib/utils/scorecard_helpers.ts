@@ -137,7 +137,36 @@ export function scorecardSourceBadge(row: Pick<ScorecardRow, 'is_seeded' | 'tota
 	if (row.total_runs >= 5) return { label: 'empirical', tone: 'success' };
 	if (row.is_seeded) return { label: 'calibrated', tone: 'info' };
 	if (row.total_runs > 0) return { label: 'warming', tone: 'info' };
+	if (row.prior_source === 'community_leaderboard_matched') {
+		return { label: 'community (hw)', tone: 'info' };
+	}
+	if (row.prior_source === 'community_leaderboard_cross_bracket') {
+		return { label: 'community', tone: 'info' };
+	}
 	return { label: 'weak prior', tone: 'warning' };
+}
+
+export function priorSourceLabel(priorSource?: string | null): string {
+	const raw = (priorSource || '').trim();
+	switch (raw) {
+		case 'community_leaderboard_matched':
+			return 'community benchmark (matched GPU bracket)';
+		case 'community_leaderboard_cross_bracket':
+			return 'community benchmark (cross-bracket)';
+		case 'challengers_weak_prior':
+			return 'challenger catalog weak prior';
+		case 'calibrate':
+			return 'local bench calibrate';
+		case 'worker_sync':
+		case 'worker_heartbeat':
+			return 'remote worker heartbeat';
+		case 'ephemeral_neutral':
+		case 'none':
+		case '':
+			return 'neutral prior';
+		default:
+			return raw;
+	}
 }
 
 export function escalationTone(

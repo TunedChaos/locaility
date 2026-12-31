@@ -248,7 +248,11 @@ pub fn load_local_scorecards_for_prune(state_dir: &Path, cfg_val: &Value) -> Vec
     let mut parsed = Config::from_value(cfg_val).unwrap_or_default();
     parsed.source_path = Some(state_dir.join("config.json"));
     let fp = local_hardware_fingerprint(&parsed, &[]);
-    list_for_node_fingerprint(&conn, "local", &fp).unwrap_or_default()
+    let cards = list_for_node_fingerprint(&conn, "local", &fp).unwrap_or_default();
+    if !cards.is_empty() {
+        return cards;
+    }
+    list_for_node_fingerprint(&conn, "local", "").unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -408,6 +412,7 @@ mod tests {
 
     #[test]
     fn cmd_prune_reads_sqlite_scorecards_and_enforces_yes_consent() {
+        let _env = crate::kit::test_env::lock_env();
         let dir = unique_temp_dir("locaility-prune-scorecard-cli");
         let cfg_val = json!({
             "runtime": "static",

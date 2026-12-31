@@ -267,6 +267,24 @@ impl ModelPricing {
     }
 }
 
+/// Architecture and tier hints from a model family profile (`execution_hints`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExecutionHints {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_params_b: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_params_b: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recommended_modes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moe_expert_tensor_pattern: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preferred_cpu_quants: Vec<String>,
+}
+
 /// One profile entry in `rules/model_profiles.json` or user `config.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -297,6 +315,8 @@ pub struct ModelProfileSpec {
     pub pricing: Option<ModelPricing>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub avoid_tasks: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_hints: Option<ExecutionHints>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }

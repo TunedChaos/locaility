@@ -30,7 +30,9 @@ This writes `"resources": {"preset": "dedicated"}` and keeps any other keys in t
     "reserved_ram": "20%",
     "reserved_vram": {"fraction": 0.1, "min_gib": 1},
     "reserved_disk": "25 GiB",
-    "reserved_cpu_threads": 4
+    "reserved_cpu_threads": 4,
+    "cgroup_sandbox": true,
+    "max_swap_delta_gib": 2.0
   }
 }
 ```
@@ -70,7 +72,7 @@ Hardware capability is checked live rather than frozen at install time:
 - **Cross-platform live memory probes**: Linux reads `/proc/meminfo` plus NVIDIA/AMD VRAM probes; macOS reads `sysctl hw.memsize` / `vm_stat` plus Apple Silicon unified memory; Windows reads `GlobalMemoryStatusEx` plus existing GPU VRAM probes. When a platform metric cannot be determined, the gateway logs an explicit warning to stderr instead of silently skipping the check.
 - **Physical capacity vs transient contention**: loads that cannot physically fit (`need > live_total - reserve`) abort immediately with HTTP `413` (`hardware_capacity_exceeded`) so the coordinator can fail over to another healthy node instead of stalling for `queue_timeout_s`. Loads blocked only by temporary memory usage (`need <= live_total - reserve` and `free < need + reserve`) still queue in FIFO order.
 - **Short-TTL hardware profile refresh**: `hardware::cached_profile()` refreshes on a 15-second TTL instead of a process-lifetime lock, so GPU hot-plug, eGPU attach/detach, and GPU resets take effect without restarting the gateway.
-- **Install, update, and doctor drift checks**: `locaility install`, `locaility update`, and `locaility doctor` probe live hardware for the local host and every configured remote node, reporting clear upgrade, downgrade, profile-drift, or unverified-capability warnings against configured `slots[].memory_gib` and `profile` without silently rewriting `config.json`. Plain `locaility update` preserves user-pinned slot budgets and configured remote worker slots unless `--reconfigure` (or an explicit `--layout` / `--profile`) is passed.
+- **Install, update, and doctor drift checks**: `locaility install`, `locaility update`, and `locaility doctor` probe live hardware for the local host and every configured remote node, reporting clear upgrade, downgrade (distinguishing reserve-preset headroom reductions from physical hardware loss), profile-drift, or unverified-capability warnings against configured `slots[].memory_gib` and `profile` without silently rewriting `config.json`. Plain `locaility update` preserves user-pinned slot budgets and configured remote worker slots unless `--reconfigure` (or an explicit `--layout`, `--profile`, or `--resources`) is passed.
 
 The dashboard shows current waiters in the Slots and Queue cards when the list is non-empty, and GET `/admin/queue` (and the WebSocket snapshot) reports them as `reserve_waiting`: a list of `{model, waited_s, reason}` merged across both device lanes in arrival order.
 
@@ -91,9 +93,10 @@ Slots and models can target a device class directly (issue #27), which pairs wit
 }
 ```
 
-- `slots[].device`: `"gpu"` or `"cpu"`. When unset, the slot follows the hardware profile: GPU profiles default to `"gpu"`, the `cpu` profile defaults to `"cpu"`. An explicit `"cpu"` slot runs on its own isolated CPU-only llama-server process with GPU visibility disabled; it is the only trigger for that isolation.
-- `models.<name>.device`: `"any"` (default), `"cpu"`, or `"gpu"`. The model only loads into slots whose effective device matches. An invalid value drops the model from the config.
-- `pin`: `"device:cpu"` or `"device:gpu"` pins a model to a device class the same way (alongside the existing `slot<N>` and `node:<name>` pins).
+- `slots[].device`: `"gpu"`, `"hybrid"`, `"cpu"`, or `"nvme"`. When unset, the slot follows the hardware profile: GPU profiles default to `"gpu"`, the `cpu` profile defaults to `"cpu"`. Explicit `"cpu"`, `"hybrid"`, and `"nvme"` slots run on isolated backend processes (`server-<slot>`) with split VRAM + RAM reserve accounting (`vram_budget_gib` / `ram_budget_gib`) and optional per-slot `runtime` (`llamacpp`, `ik_llamacpp`, `bitnet`, `ktransformers`, `airllm`), `server_bin`, and `storage_pool` bindings.
+- `storage_pools`: top-level named storage pools (`{"nvme_fast": {"path": "/mnt/nvme0/models", "allow_rotational": false, "max_concurrent_streams": 1, "min_read_mb_s": 1500}}`) enforcing physical drive I/O lane serialization (1 active streamer per physical disk by default), rotational HDD refusal, opportunistic Linux user cgroups v2 sandboxing (`resources.cgroup_sandbox: true`, `MemoryHigh` + `MemorySwapMax=0` + `ionice -c2 -n7`), and live monitor swap-spike eviction (`resources.max_swap_delta_gib`, default `2.0` GiB).
+- `models.<name>.device` / `execution_mode`: `"any"` (default), `"gpu"`, `"hybrid"`, `"cpu"`, or `"nvme"`, with optional `vram_need_gib`, `ram_need_gib`, `active_params_b`, `runtime`, `server_bin`, and `storage_pool`.
+- `pin`: `"device:cpu"`, `"device:gpu"`, `"device:hybrid"`, or `"device:nvme"` pins a model to a device class the same way (alongside the existing `slot<N>` and `node:<name>` pins).
 - `slots[].keep_warm`: `true` keeps the slot loaded forever; the idle reaper never unloads it, regardless of any timeout.
 - `slots[].idle_timeout_s`: per-slot idle unload timeout in seconds. It overrides `gateway.idle_timeout_s` (default 900) for that slot, and `0` disables reaping for the slot. `keep_warm` wins over both.
 

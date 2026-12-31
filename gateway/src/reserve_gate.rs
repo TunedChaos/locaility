@@ -16,14 +16,14 @@
 //! VRAM waiters (and vice versa). `waiting()` merges both lanes ordered by
 //! arrival so the admin queue snapshot stays a single list.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::resources;
+use crate::resources::{self, ResourceNeed};
 
 /// How often the head ticket re-runs the reserve check.
 const POLL: Duration = Duration::from_secs(1);
@@ -38,10 +38,12 @@ struct Entry {
     reason: Option<String>,
 }
 
-/// Map a device name to its queue index: 0 = GPU, 1 = CPU (issue #27).
+/// Map a device name to its queue index: 0 = GPU/Hybrid, 1 = CPU, 2 = NVMe.
 fn device_idx(device: &str) -> usize {
     if device.eq_ignore_ascii_case("cpu") {
         1
+    } else if device.eq_ignore_ascii_case("nvme") {
+        2
     } else {
         0
     }
@@ -67,9 +69,13 @@ impl Drop for QueueGuard<'_> {
 /// index 1 is CPU. Each lane is an independent FIFO, so a CPU load never waits
 /// behind GPU VRAM waiters. One process-wide instance serves the gateway
 /// scheduler, admin loads and the CLI paths; tests build their own.
+/// Per-drive active stream counter (`slot_key -> drive_id`) enforcing 1 active
+/// NVMe stream per physical drive (`max_concurrent_streams`) while allowing
+/// GPU, CPU, and separate NVMe drives to run simultaneously.
 #[derive(Default)]
 pub struct ReserveGate {
-    queues: [Mutex<VecDeque<Entry>>; 2],
+    queues: [Mutex<VecDeque<Entry>>; 3],
+    drive_holders: Mutex<BTreeMap<String, String>>,
 }
 
 impl ReserveGate {
@@ -222,12 +228,78 @@ impl ReserveGate {
             })
             .collect()
     }
+    /// Claim or check a per-drive NVMe I/O stream lease for `slot_key`.
+    pub fn check_or_claim_drive_slot(
+        &self,
+        slot_key: &str,
+        drive_id: &str,
+        max_streams: usize,
+    ) -> Result<(), resources::LoadCheckError> {
+        let cap = max_streams.max(1);
+        let mut holders = self.drive_holders.lock().unwrap_or_else(|e| e.into_inner());
+        let active_others = holders
+            .iter()
+            .filter(|(k, d)| k.as_str() != slot_key && d.as_str() == drive_id)
+            .count();
+        if active_others >= cap {
+            return Err(resources::LoadCheckError::TransientContention(format!(
+                "nvme I/O lane '{drive_id}' busy ({active_others}/{cap} active drive-streamers)"
+            )));
+        }
+        holders.insert(slot_key.to_string(), drive_id.to_string());
+        Ok(())
+    }
+
+    /// Release a slot's per-drive NVMe I/O stream lease on unload or shutdown.
+    pub fn release_drive_slot(&self, slot_key: &str) {
+        let mut holders = self.drive_holders.lock().unwrap_or_else(|e| e.into_inner());
+        holders.remove(slot_key);
+    }
+
+    /// Snapshot active per-drive NVMe leases (`slot -> drive_id`).
+    pub fn active_drive_leases(&self) -> BTreeMap<String, String> {
+        self.drive_holders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 static GATE: OnceLock<ReserveGate> = OnceLock::new();
 
 fn global() -> &'static ReserveGate {
     GATE.get_or_init(ReserveGate::new)
+}
+
+/// Release any active per-drive NVMe lease held by `slot_key`.
+pub fn release_drive_slot(slot_key: &str) {
+    global().release_drive_slot(slot_key);
+}
+
+/// Active per-drive NVMe leases (`slot -> drive_id`).
+pub fn active_drive_leases() -> BTreeMap<String, String> {
+    global().active_drive_leases()
+}
+
+/// Wait for split 4-tier resource reserves (VRAM, RAM, and optional per-drive NVMe I/O lane).
+pub async fn acquire_for_need(
+    state_dir: &std::path::Path,
+    model: &str,
+    slot_key: &str,
+    need: &ResourceNeed,
+    default_timeout_s: f64,
+) -> Result<(), resources::LoadCheckError> {
+    resources::check_split_physical_capacity(state_dir, need)
+        .map_err(resources::LoadCheckError::HardwareCapacity)?;
+    let device = need.device.as_str();
+    acquire_with_check(state_dir, model, default_timeout_s, POLL, device, || {
+        resources::check_split_load_classified(state_dir, need)?;
+        if let Some(ref drive_id) = need.drive_id {
+            global().check_or_claim_drive_slot(slot_key, drive_id, need.max_drive_streams)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Wait for the resource reserve before loading a model of `need_gib`, then
@@ -561,5 +633,26 @@ mod tests {
         );
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert!(gate.waiting().is_empty(), "ticket must be dropped at once");
+    }
+
+    #[tokio::test]
+    async fn nvme_drive_lane_serializes_same_disk_and_allows_distinct_disks() {
+        let gate = ReserveGate::new();
+        assert!(gate
+            .check_or_claim_drive_slot("slot-nvme1", "nvme0n1", 1)
+            .is_ok());
+        assert!(gate
+            .check_or_claim_drive_slot("slot-nvme1", "nvme0n1", 1)
+            .is_ok());
+        assert!(gate
+            .check_or_claim_drive_slot("slot-nvme2", "nvme0n1", 1)
+            .is_err());
+        assert!(gate
+            .check_or_claim_drive_slot("slot-nvme2", "nvme1n1", 1)
+            .is_ok());
+        gate.release_drive_slot("slot-nvme1");
+        assert!(gate
+            .check_or_claim_drive_slot("slot-nvme3", "nvme0n1", 1)
+            .is_ok());
     }
 }

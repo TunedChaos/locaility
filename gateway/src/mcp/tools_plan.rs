@@ -145,6 +145,14 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
             steps_declared: None,
             memory_budget_gib: None,
             history: (!history.is_empty()).then_some(history),
+            urgency: args
+                .get("urgency")
+                .and_then(Value::as_str)
+                .and_then(crate::config::RequestUrgency::parse),
+            max_latency_s: args
+                .get("max_latency_s")
+                .and_then(Value::as_f64)
+                .filter(|&v| v.is_finite() && v > 0.0),
         };
         return match select_plan(&cfg, &snaps, &runtime::is_downloaded, &req) {
             Ok(plan) => {
@@ -191,5 +199,82 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
             tool_ok(serde_json::to_string(&plan).unwrap_or_default())
         }
         Err(e) => tool_err(e),
+    }
+}
+
+/// Block on GET /events/wait until a matching event arrives or the server-side
+/// wait times out (issue #34). Returns the matched event JSON, or a timeout
+/// notice. Replaces client-side polling for task completion.
+pub(super) async fn call_wait(args: &Value, state_dir: &Path) -> Value {
+    let cfg = match Config::load(&state_dir.join("config.json")) {
+        Ok(c) => c,
+        Err(e) => return tool_err(e),
+    };
+    if !gateway_is_up(&cfg).await {
+        return tool_err("gateway is not up; start it with llm-use".to_string());
+    }
+    let mut types: Vec<String> = Vec::new();
+    for key in ["for", "types"] {
+        match args.get(key) {
+            Some(Value::Array(items)) => {
+                types.extend(items.iter().filter_map(Value::as_str).map(str::to_string))
+            }
+            Some(Value::String(s)) => types.extend(
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string),
+            ),
+            _ => {}
+        }
+    }
+    let mut query: Vec<String> = Vec::new();
+    if !types.is_empty() {
+        query.push(format!(
+            "types={}",
+            http_client::url_encode_component(&types.join(","))
+        ));
+    }
+    for (key, val) in [
+        ("model", args.get("model")),
+        ("slot", args.get("slot")),
+        ("node", args.get("node")),
+        ("task_id", args.get("task_id")),
+    ] {
+        if let Some(v) = val.and_then(Value::as_str) {
+            query.push(format!("{key}={}", http_client::url_encode_component(v)));
+        }
+    }
+    if let Some(seq) = args.get("since").and_then(Value::as_u64) {
+        query.push(format!("since={seq}"));
+    }
+    let timeout = args
+        .get("timeout_s")
+        .and_then(Value::as_f64)
+        .unwrap_or(60.0);
+    query.push(format!("timeout_s={timeout}"));
+    let immediate = args
+        .get("immediate")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    query.push(format!("immediate={immediate}"));
+    let url = format!("{}/events/wait?{}", gateway_url(&cfg), query.join("&"));
+    match http_client::get_json(&url, &admin_headers(&cfg), timeout + 10.0).await {
+        Ok((code, mut body)) if (200..300).contains(&code) => {
+            if body.pointer("/event/type").and_then(Value::as_str)
+                == Some(crate::events::TASK_CANCELLED)
+            {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("do_not_resubmit".to_string(), json!(true));
+                    obj.insert(
+                        "notice".to_string(),
+                        json!(crate::error::CANCELLED_PROMPT_MESSAGE),
+                    );
+                }
+            }
+            tool_ok(body.to_string())
+        }
+        Ok((code, _)) => tool_err(format!("gateway wait returned HTTP {code}")),
+        Err(e) => tool_err(format!("wait failed: {e}")),
     }
 }

@@ -6,6 +6,7 @@
 	import type { LiveSlotEntry } from '$lib/types/gateway';
 	import {
 		computeStreamDelta,
+		formatTierBadge,
 		isScrolledAboveBottom,
 		parseBatchTaskId,
 		trimTextLines
@@ -30,7 +31,7 @@
 	let renderedPrompt = '';
 	let renderedOutput = '';
 
-	const device = $derived((slot.device || 'gpu').toLowerCase() === 'cpu' ? 'cpu' : 'gpu');
+	const tierBadge = $derived(formatTierBadge(slot.device));
 	const isProcessing = $derived(slot.phase === 'processing');
 	const parsedTask = $derived(parseBatchTaskId(slot.task));
 	const stepLabel = $derived(
@@ -145,11 +146,9 @@
 	<div class="live-head flex min-w-0 flex-wrap items-center gap-2 text-xs">
 		<NodeBadge node={slot.node || 'local'} />
 		<span
-			class="pill badge badge-sm live-device font-mono text-[11px] font-semibold {device === 'cpu'
-				? 'dev-cpu border-warning/40 bg-warning/15 text-warning'
-				: 'dev-gpu border-success/40 bg-success/15 text-success'}"
+			class="pill badge badge-sm live-device font-mono text-[11px] font-semibold {tierBadge.classes}"
 		>
-			{device.toUpperCase()}
+			{tierBadge.label}
 		</span>
 		<div class="live-model min-w-0">
 			<ModelCell alias={slot.model} detail={slot.model_detail} />

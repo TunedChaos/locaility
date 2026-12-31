@@ -8,10 +8,14 @@
 
 use std::collections::BTreeMap;
 
+use rusqlite::{params, Connection};
+
+use super::store::{row_to_scorecard, table_exists, LoadScorecardsError};
+use super::ModelScorecard;
 use crate::config::Config;
 use crate::hardware::{HardwareInfo, GIB};
 use crate::node_transport::Sha256Hasher;
-use crate::selector::SlotSnapshot;
+use crate::selector::{SlotSnapshot, Tier};
 
 /// Compute a compact deterministic fingerprint (`fp_<16hex>`) from runtime and
 /// either verified `HardwareInfo` or configured slot topology.
@@ -144,6 +148,91 @@ pub fn build_node_fingerprints(
     map
 }
 
+/// Derive a per-arm scorecard fingerprint that preserves exact `base_node_fp`
+/// backward compatibility for standard `Gpu` arms on the node's default runtime,
+/// while isolating `Hybrid`, `Cpu`, `Nvme`, and specialized runtime overrides
+/// (`ik_llamacpp`, `bitnet`, `ktransformers`, `airllm`) into distinct rows.
+pub fn compute_arm_fingerprint(
+    base_node_fp: &str,
+    mode: crate::config::ExecutionMode,
+    effective_runtime: &str,
+    default_runtime: &str,
+) -> String {
+    let norm_eff = effective_runtime.trim().to_ascii_lowercase();
+    let norm_def = default_runtime.trim().to_ascii_lowercase();
+    let is_default_gpu = matches!(
+        mode,
+        crate::config::ExecutionMode::Auto | crate::config::ExecutionMode::Gpu
+    ) && (norm_eff.is_empty() || norm_eff == norm_def);
+    if is_default_gpu {
+        return base_node_fp.to_string();
+    }
+    if norm_eff.is_empty() || norm_eff == norm_def {
+        format!("{base_node_fp}:{}", mode.as_str())
+    } else {
+        format!("{base_node_fp}:{}:{norm_eff}", mode.as_str())
+    }
+}
+
+/// Load scorecards matching exact `(node_id, arm_fingerprint, model_id)` triples for `tier`.
+/// Preserves stale-hardware detection across the base node fingerprint prefix.
+pub fn load_for_feasible_arms(
+    conn: &Connection,
+    node_base_fps: &BTreeMap<String, String>,
+    tier: Tier,
+    arm_triples: &[(String, String, String)],
+) -> Result<BTreeMap<(String, String, String), ModelScorecard>, LoadScorecardsError> {
+    if arm_triples.is_empty() || !table_exists(conn).map_err(LoadScorecardsError::StoreError)? {
+        return Ok(BTreeMap::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT node_id, hardware_fingerprint, model_id, task_tier,
+                    alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh, ewma_cloud_reviews,
+                    total_runs, escalations, is_seeded, prior_source, last_used_at, updated_at
+             FROM model_scorecards
+             WHERE task_tier = ?1",
+        )
+        .map_err(|e| LoadScorecardsError::StoreError(format!("prepare scorecards failed: {e}")))?;
+    let rows = stmt
+        .query_map(params![tier.as_str()], row_to_scorecard)
+        .map_err(|e| LoadScorecardsError::StoreError(format!("query scorecards failed: {e}")))?;
+
+    let mut matched = BTreeMap::new();
+    let mut saw_stale = false;
+    for item in rows {
+        let card =
+            item.map_err(|e| LoadScorecardsError::StoreError(format!("row decode failed: {e}")))?;
+        let triple = (
+            card.key.node_id.clone(),
+            card.key.hardware_fingerprint.clone(),
+            card.key.model_id.clone(),
+        );
+        if arm_triples.iter().any(|t| t == &triple) {
+            if !card.is_valid() {
+                return Err(LoadScorecardsError::InvalidPosterior(format!(
+                    "invalid posterior on ({}, {}): alpha={}, beta={}",
+                    card.key.node_id, card.key.model_id, card.alpha, card.beta
+                )));
+            }
+            matched.insert(triple, card);
+        } else if arm_triples
+            .iter()
+            .any(|(n, _, m)| n == &card.key.node_id && m == &card.key.model_id)
+        {
+            if let Some(base_fp) = node_base_fps.get(&card.key.node_id) {
+                if !card.key.hardware_fingerprint.starts_with(base_fp) {
+                    saw_stale = true;
+                }
+            }
+        }
+    }
+    if matched.is_empty() && saw_stale {
+        return Err(LoadScorecardsError::StaleHardware);
+    }
+    Ok(matched)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -232,6 +321,7 @@ mod tests {
 
     #[test]
     fn build_node_fingerprints_remote_overrides_take_precedence() {
+        let _env = crate::kit::test_env::lock_env();
         let cfg = Config::default();
         let slots = vec![
             SlotSnapshot {

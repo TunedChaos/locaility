@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { apiPost } from '$lib/api/client';
 	import FieldTierBadge from '$lib/components/control/FieldTierBadge.svelte';
+	import StorageEnginesControlPanel from '$lib/components/control/StorageEnginesControlPanel.svelte';
 	import ModelPrunePanel, {
 		type PruneReport
 	} from '$lib/components/models/ModelPrunePanel.svelte';
@@ -173,7 +174,12 @@
 					class="select select-bordered select-xs font-mono text-xs"
 				>
 					<option value="llama.cpp">llama.cpp</option>
+					<option value="ik_llamacpp">ik_llamacpp (SIMD / MoE fork)</option>
+					<option value="bitnet">bitnet (1.58-bit ternary CPU)</option>
+					<option value="ktransformers">ktransformers (Hybrid MoE)</option>
+					<option value="airllm">airllm (NVMe layer streamer)</option>
 					<option value="vllm">vllm</option>
+					<option value="sglang">sglang</option>
 					<option value="mlx">mlx</option>
 					<option value="static">static</option>
 				</select>
@@ -316,4 +322,6 @@
 			<ModelPrunePanel loading={pruneLoading} busy={pruneBusy} report={pruneReport} onApply={(mode) => void applyPrune(mode)} />
 		{/if}
 	</CollapsibleCard>
+
+	<StorageEnginesControlPanel />
 </div>

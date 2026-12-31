@@ -115,6 +115,7 @@ fn marsaglia_tsang_beta_sampler_matches_analytical_moments_and_rejects_bad_param
 
 #[test]
 fn seeded_beta_convergence_challenger_overtakes_overhyped_baseline_and_never_picks_infeasible() {
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("locaility-bandit-converge");
     let slots = base_slots();
     let cfg = two_model_config(&dir, true, "balanced");
@@ -224,6 +225,7 @@ fn seeded_beta_convergence_challenger_overtakes_overhyped_baseline_and_never_pic
 
 #[test]
 fn warm_vram_swap_preference_missing_energy_fallback_and_mixed_unscored_prior() {
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("locaility-bandit-warm");
     let mut slots = base_slots();
     slots[0].model = Some("hyped-baseline".into());
@@ -322,6 +324,7 @@ fn warm_vram_swap_preference_missing_energy_fallback_and_mixed_unscored_prior() 
 
 #[test]
 fn decoupled_cloud_bypass_requires_min_samples_and_uses_posterior_mean() {
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("locaility-bandit-bypass");
     let slots = base_slots();
     let val = json!({
@@ -409,6 +412,7 @@ fn decoupled_cloud_bypass_requires_min_samples_and_uses_posterior_mean() {
 
 #[test]
 fn every_failover_trigger_degrades_cleanly_to_legacy_benchmark_selector() {
+    let _env = crate::kit::test_env::lock_env();
     let slots = base_slots();
     let req = PickRequest {
         task: Some("coding".into()),
@@ -505,6 +509,7 @@ fn multinode_bandit_routes_to_synced_remote_worker_and_preserves_coordinator_esc
     use crate::scorecard::TierScorecardSummary;
     use std::collections::BTreeMap;
 
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("locaility-bandit-multinode");
     let val = json!({
         "runtime": "static",
@@ -672,6 +677,7 @@ fn multinode_bandit_routes_to_synced_remote_worker_and_preserves_coordinator_esc
 
 #[test]
 fn cost_profile_fastest_prefers_fast_lean_warm_model_cheapest_prefers_certain_slow() {
+    let _env = crate::kit::test_env::lock_env();
     let dir = unique_temp_dir("locaility-bandit-profile");
     let slots = base_slots();
     let mut cfg = Config::from_value(&json!({

@@ -100,12 +100,26 @@
 
 html {
 	overflow-x: clip;
-	scroll-padding-top: 4.5rem;
+	scroll-padding-top: calc(var(--sticky-top-offset, 3.25rem) + var(--ctrl-bar-h, 0px) + 0.75rem);
 	scroll-padding-bottom: 5.5rem;
 }
 
 body {
 	overflow-x: clip;
+}
+
+.scroll-mt-sticky {
+	scroll-margin-top: 0;
+}
+
+.card-jump-highlight {
+	outline: 2px solid var(--color-primary);
+	outline-offset: 2px;
+	transition: outline-color 0.3s ease;
+}
+
+.no-scrollbar {
+	scrollbar-width: thin;
 }
 
 .card,

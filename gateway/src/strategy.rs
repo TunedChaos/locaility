@@ -98,6 +98,8 @@ pub struct PlanRequest {
     pub steps_declared: Option<i64>,
     pub memory_budget_gib: Option<f64>,
     pub history: Option<BTreeMap<String, ModelPerfStats>>,
+    pub urgency: Option<crate::config::RequestUrgency>,
+    pub max_latency_s: Option<f64>,
 }
 
 fn slot_device_for(slots: &[SlotSnapshot], slot_name: Option<&str>) -> Option<String> {
@@ -202,6 +204,8 @@ pub fn select_plan(
                     memory_budget_gib: req.memory_budget_gib,
                     min_context: (min_context > 0).then_some(min_context),
                     history: (!history.is_empty()).then(|| history.clone()),
+                    urgency: req.urgency,
+                    max_latency_s: req.max_latency_s,
                 };
                 if let Ok(pick) =
                     selector::select_model(cfg, &single_slot, is_downloaded, &pick_req)
@@ -270,6 +274,8 @@ pub fn select_plan(
         memory_budget_gib: req.memory_budget_gib,
         min_context: (min_context > 0).then_some(min_context),
         history: (!history.is_empty()).then(|| history.clone()),
+        urgency: req.urgency,
+        max_latency_s: req.max_latency_s,
     };
     let primary_bctx = BanditContext {
         state_dir: cfg
@@ -545,6 +551,16 @@ pub(crate) fn resolve_auto_target_for_request(
             .get("X-LOCAILITY-Allow-Tier-Downgrade")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
+        let urgency = headers
+            .get("X-LOCAILITY-Urgency")
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::config::RequestUrgency::parse);
+        let max_latency_s = headers
+            .get("X-LOCAILITY-Max-Latency-Ms")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|&ms| ms.is_finite() && ms > 0.0)
+            .map(|ms| ms / 1000.0);
 
         let (pick, bypass_action) = {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
@@ -557,6 +573,8 @@ pub(crate) fn resolve_auto_target_for_request(
                 memory_budget_gib: None,
                 min_context,
                 history,
+                urgency,
+                max_latency_s,
             };
             let bctx = BanditContext {
                 state_dir: Some(state.usage.state_dir.clone()),

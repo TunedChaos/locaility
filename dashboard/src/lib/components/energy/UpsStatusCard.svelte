@@ -1,5 +1,6 @@
 <!-- dashboard/src/lib/components/energy/UpsStatusCard.svelte -->
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { fmtDurationS, fmtFixed } from '$lib/utils/format';
@@ -14,6 +15,13 @@
 
 <CollapsibleCard id="ups-status" title="USB HID UPS Telemetry & Protection" class="h-full">
 	{#snippet headerActions()}
+		<a
+			href="{resolve('/control')}?tab=energy#ctrl-energy-ups-policy"
+			data-testid="configure-ups-policy-link"
+			class="btn btn-ghost btn-xs text-xs text-info no-underline"
+		>
+			UPS Policy
+		</a>
 		{#if enabled}
 			<span
 				class="pill badge badge-sm font-mono text-[11px] font-semibold {onBattery

@@ -8,6 +8,7 @@
 //! challenger is written into config.json and the gateway is reloaded.
 
 pub mod calibrate;
+pub mod calibrate_fleet;
 pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
@@ -49,7 +50,9 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
 
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench -- speed CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
-  locaility bench calibrate [--role ROLE] [--models M1,M2] [--max-challengers 1..3] [--now] [--dry-run] [--json]
+  locaility bench calibrate [--role ROLE] [--models M1,M2] [--nodes all|N1,N2] [--modes gpu,hybrid,cpu,nvme]
+                            [--max-challengers 1..3] [--now] [--dry-run] [--json]
+  locaility bench sync-priors [--file PATH] [--force] [--dry-run] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
   locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr] [--out PATH]
@@ -128,6 +131,9 @@ fn parse_args(argv: &[String]) -> Result<Opts, String> {
 pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     if argv.first().map(String::as_str) == Some("calibrate") {
         return calibrate::cmd_bench_calibrate(&argv[1..], state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("sync-priors") {
+        return crate::scorecard::community_priors::cmd_bench_sync_priors(&argv[1..], state_dir);
     }
     if argv.first().map(String::as_str) == Some("speed") {
         return speed::cmd_bench_speed(&argv[1..], state_dir);

@@ -373,6 +373,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             if let Some(tk) = &opts.task {
                 hdrs.push(("X-LOCAILITY-Task-Kind", tk.clone()));
             }
+            if let Some(urg) = opts.urgency {
+                hdrs.push(("X-LOCAILITY-Urgency", urg.as_str().to_string()));
+            }
             if gw {
                 hdrs.extend(task_headers(&task_id, steps.len(), i + 1));
                 if let Some(n) = &opts.node {

@@ -450,20 +450,20 @@ pub async fn probe_remote_hardware(
     parse_hardware_payload(name, &body)
 }
 
-/// Live budget in GiB a node can serve on `device`, after reserves. None means
-/// "unknown": keep using the configured budget.
-pub fn node_live_device_budget_gib(
+/// Live total and reserve in GiB on `device` before subtracting the reserve.
+/// None means "unknown": keep using the configured budget.
+fn device_total_and_reserve_gib(
     info: &HardwareInfo,
     device: &str,
     reserves: &Reserves,
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
     if device.eq_ignore_ascii_case("cpu") {
         if info.ram_total_bytes == 0 {
             return None;
         }
         let total = info.ram_total_bytes as f64 / GIB as f64;
         let reserve = reserves.ram.gib(total).min(total);
-        Some((total - reserve).max(0.0))
+        Some((total, reserve))
     } else {
         let total: f64 = info
             .gpus
@@ -473,14 +473,25 @@ pub fn node_live_device_budget_gib(
             .sum();
         if total > 0.0 {
             let reserve = reserves.vram.gib(total).min(total);
-            Some((total - reserve).max(0.0))
+            Some((total, reserve))
         } else if info.profile == "cpu" {
             // GPU lost or downgraded to CPU-only: the GPU budget is zero.
-            Some(0.0)
+            Some((0.0, 0.0))
         } else {
             None
         }
     }
+}
+
+/// Live budget in GiB a node can serve on `device`, after reserves. None means
+/// "unknown": keep using the configured budget.
+pub fn node_live_device_budget_gib(
+    info: &HardwareInfo,
+    device: &str,
+    reserves: &Reserves,
+) -> Option<f64> {
+    device_total_and_reserve_gib(info, device, reserves)
+        .map(|(total, reserve)| (total - reserve).max(0.0))
 }
 
 /// Compare configured slot budgets against the node's live capability and
@@ -549,9 +560,12 @@ pub fn evaluate_node_drift(
             continue;
         }
         let configured_sum: f64 = bucket.iter().map(|s| s.memory_gib).sum();
-        let Some(live) = node_live_device_budget_gib(&cap.info, device, reserves) else {
+        let Some((raw_total, reserve_gib)) =
+            device_total_and_reserve_gib(&cap.info, device, reserves)
+        else {
             continue;
         };
+        let live = (raw_total - reserve_gib).max(0.0);
         let slot_label = (bucket.len() == 1).then(|| bucket[0].name.clone());
         if live > configured_sum + 0.5 {
             warnings.push(DriftWarning {
@@ -571,6 +585,16 @@ pub fn evaluate_node_drift(
                 ),
             });
         } else if configured_sum > live + 0.5 {
+            let preset_name = reserves.preset.as_str();
+            let message = if raw_total + 1e-9 >= configured_sum {
+                format!(
+                    "node '{node_name}': {device} budget downgrade: slots configured for {configured_sum:.1} GiB but live budget is {live:.1} GiB ({raw_total:.1} GiB total minus {reserve_gib:.1} GiB '{preset_name}' reserve); models above the live cap will fail fast until you lower slots[].memory_gib or adjust resources.preset"
+                )
+            } else {
+                format!(
+                    "node '{node_name}': {device} capacity downgrade: slots configured for {configured_sum:.1} GiB but live hardware serves only {live:.1} GiB ({raw_total:.1} GiB total minus {reserve_gib:.1} GiB '{preset_name}' reserve); models above the live cap will fail fast until you lower slots[].memory_gib or restore the hardware"
+                )
+            };
             warnings.push(DriftWarning {
                 kind: DriftKind::Downgrade,
                 node: node_name.to_string(),
@@ -579,9 +603,7 @@ pub fn evaluate_node_drift(
                 live_budget_gib: Some(live),
                 configured_profile: None,
                 live_profile: Some(cap.info.profile.clone()),
-                message: format!(
-                    "node '{node_name}': {device} capacity downgrade: slots configured for {configured_sum:.1} GiB but live hardware serves only {live:.1} GiB; models above the live cap will fail fast until you lower slots[].memory_gib or restore the hardware"
-                ),
+                message,
             });
         }
     }

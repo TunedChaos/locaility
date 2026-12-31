@@ -72,6 +72,36 @@ pub(crate) async fn cmd_pick(
             return 2;
         }
     };
+    let urgency = match take_opt(&mut argv, "--urgency") {
+        Ok(Some(raw)) => match crate::config::RequestUrgency::parse(&raw) {
+            Some(u) => Some(u),
+            None => {
+                eprintln!(
+                    "llm-use: invalid --urgency '{raw}' (use interactive, normal, or background)"
+                );
+                return 2;
+            }
+        },
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("llm-use: {e}");
+            return 2;
+        }
+    };
+    let max_latency_s = match take_opt(&mut argv, "--max-latency-s") {
+        Ok(Some(raw)) => match raw.parse::<f64>() {
+            Ok(v) if v.is_finite() && v > 0.0 => Some(v),
+            _ => {
+                eprintln!("llm-use: invalid --max-latency-s '{raw}'");
+                return 2;
+            }
+        },
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("llm-use: {e}");
+            return 2;
+        }
+    };
     let subtasks: Vec<String> = subtasks_raw
         .map(|raw| {
             raw.split(',')
@@ -100,6 +130,8 @@ pub(crate) async fn cmd_pick(
             steps_declared: None,
             memory_budget_gib: None,
             history: (!history.is_empty()).then_some(history),
+            urgency,
+            max_latency_s,
         };
         return match select_plan(cfg, &snaps, &runtime::is_downloaded, &req) {
             Ok(plan) => {
@@ -145,6 +177,8 @@ pub(crate) async fn cmd_pick(
         memory_budget_gib: None,
         min_context: min_ctx,
         history: (!history.is_empty()).then_some(history),
+        urgency,
+        max_latency_s,
     };
     let bctx = selector::BanditContext {
         state_dir: Some(state_dir.to_path_buf()),

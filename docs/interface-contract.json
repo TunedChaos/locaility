@@ -42,6 +42,7 @@
       "server_bin",
       "slots",
       "start_timeout",
+      "storage_pools",
       "tensor_split",
       "threads",
       "webhooks"
@@ -141,7 +142,8 @@
           "is_seeded",
           "prior_source",
           "last_used_at",
-          "updated_at"
+          "updated_at",
+          "execution_mode"
         ],
         "monitor_events": [
           "id",
@@ -304,6 +306,7 @@
     "version": 1,
     "version_header": "X-LOCAILITY-API-Version",
     "endpoints": [
+      { "path": "/admin/bench/calibrate", "methods": ["GET", "POST"] },
       { "path": "/admin/bench/speed", "methods": ["GET"] },
       { "path": "/admin/control/backups/restore", "methods": ["POST"] },
       { "path": "/admin/control/config", "methods": ["POST"] },
@@ -314,6 +317,7 @@
       { "path": "/admin/control/system", "methods": ["GET", "POST"] },
       { "path": "/admin/energy", "methods": ["GET", "POST"] },
       { "path": "/admin/energy/sample", "methods": ["GET"] },
+      { "path": "/admin/find/fit", "methods": ["GET", "POST"] },
       { "path": "/admin/history", "methods": ["GET"] },
       { "path": "/admin/live", "methods": ["GET"] },
       { "path": "/admin/load", "methods": ["POST"] },
@@ -408,6 +412,7 @@
     "llm_find_commands": [
       "caps",
       "challengers",
+      "fit",
       "get",
       "installed",
       "need",
