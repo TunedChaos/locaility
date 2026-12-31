@@ -200,6 +200,21 @@ fn apply_router_overlay(out: &mut RouterConfig, raw: &Value) {
         0.0,
         5.0,
     );
+    if let Some(b) = obj.get("allow_verified_downtier").and_then(Value::as_bool) {
+        out.allow_verified_downtier = b;
+    }
+    out.max_downtier_quality_drop = clamp_finite(
+        obj.get("max_downtier_quality_drop").and_then(Value::as_f64),
+        out.max_downtier_quality_drop,
+        0.0,
+        0.25,
+    );
+    if let Some(b) = obj
+        .get("prefer_minimal_sufficient")
+        .and_then(Value::as_bool)
+    {
+        out.prefer_minimal_sufficient = b;
+    }
     if let Some(disc) = obj.get("discovery").and_then(Value::as_object) {
         apply_discovery_trust_overlay(&mut out.discovery, disc);
     }

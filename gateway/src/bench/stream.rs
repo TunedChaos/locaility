@@ -408,6 +408,7 @@ mod tests {
             id: "t1".to_string(),
             prompt: "ping".to_string(),
             verifier: serde_json::from_value(json!({"type": "exact", "expected": "x"})).unwrap(),
+            tier: None,
         };
         let res = run_case(&client, "http://127.0.0.1:1", "m", &case).await;
         assert!(!res.passed);

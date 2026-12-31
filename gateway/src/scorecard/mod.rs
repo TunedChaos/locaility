@@ -119,6 +119,11 @@ impl ModelScorecard {
         }
     }
 
+    /// Lower 1-sigma posterior confidence bound `(mean - std)` clamped to `[0.0, 1.0]`.
+    pub fn posterior_lcb(&self) -> f64 {
+        (self.posterior_mean() - self.posterior_std()).clamp(0.0, 1.0)
+    }
+
     /// Effective sample size `alpha + beta`.
     pub fn effective_samples(&self) -> f64 {
         let sum = self.alpha + self.beta;

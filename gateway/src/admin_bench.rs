@@ -207,6 +207,173 @@ pub async fn calibrate_post(
     json_response(StatusCode::OK, &payload)
 }
 
+/// `GET /admin/find/challengers`: discover efficiency, tier-gap, and quality challengers per role.
+pub async fn find_challengers_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<std::collections::BTreeMap<String, String>>,
+) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let role = params
+        .get("role")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let source = params
+        .get("source")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "leaderboard".to_string());
+    let node = params
+        .get("node")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| (1..=20).contains(&n))
+        .unwrap_or(5);
+    let opts = crate::finder::challengers::ChallengerOpts {
+        role,
+        source,
+        node,
+        limit,
+        max_gb: None,
+        seed_priors: false,
+    };
+    let state_dir = state.usage.state_dir.clone();
+    match crate::finder::challengers::discover_challengers(&opts, &state_dir).await {
+        Ok(rep) => json_response(
+            StatusCode::OK,
+            &serde_json::to_value(rep).unwrap_or_default(),
+        ),
+        Err(e) => GatewayError::invalid_request(e.msg).into_response(),
+    }
+}
+
+/// `POST /admin/bench/challenge`: run or dry-run the ascending quick-bench verification ladder.
+pub async fn challenge_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let role = body
+        .get("role")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "all".to_string());
+    let cases = body
+        .get("cases")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 16))
+        .or(Some(3));
+    let dry_run = body.get("dry_run").and_then(Value::as_bool).unwrap_or(true);
+    let promote = body
+        .get("promote")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let full = body.get("full").and_then(Value::as_bool).unwrap_or(false);
+    let quality_floor = body
+        .get("quality_floor")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.50..=1.0).contains(v))
+        .unwrap_or(0.90);
+    let opts = crate::bench::ladder::ChallengeOpts {
+        role,
+        max_cases: cases,
+        full,
+        promote,
+        now: true,
+        dry_run,
+        json_out: true,
+        quality_floor,
+    };
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let state_dir = state.usage.state_dir.clone();
+    match crate::bench::ladder::run_challenge_ladder(&opts, &state_dir, &cfg).await {
+        Ok(rep) => {
+            if rep.roles.iter().any(|r| r.promoted) {
+                if let Ok(reloaded) = crate::config::Config::load(&state_dir.join("config.json")) {
+                    if let Ok(mut guard) = state.config.write() {
+                        *guard = reloaded;
+                    }
+                }
+            }
+            json_response(
+                StatusCode::OK,
+                &serde_json::to_value(rep).unwrap_or_default(),
+            )
+        }
+        Err(msg) => GatewayError::invalid_request(msg).into_response(),
+    }
+}
+
+/// `POST /admin/router/decide`: dry-run prompt/task routing decision simulator.
+pub async fn router_decide_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !crate::admin::authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let prompt = body
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let task = body
+        .get("task")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let tier = body
+        .get("tier")
+        .and_then(Value::as_str)
+        .and_then(crate::selector::Tier::parse);
+    let urgency = body
+        .get("urgency")
+        .and_then(Value::as_str)
+        .and_then(crate::config::RequestUrgency::parse);
+    let allow_swap = body
+        .get("allow_swap")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let slots = state.scheduler.slot_snapshots();
+    let state_dir = state.usage.state_dir.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        let exp = crate::bandit_rightsize::explain_decision(
+            &cfg,
+            &slots,
+            &state_dir,
+            &prompt,
+            task.as_deref(),
+            tier,
+            urgency,
+            allow_swap,
+        );
+        serde_json::to_value(exp).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "arms": [] }));
+    json_response(StatusCode::OK, &payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -307,6 +307,7 @@
     "version_header": "X-LOCAILITY-API-Version",
     "endpoints": [
       { "path": "/admin/bench/calibrate", "methods": ["GET", "POST"] },
+      { "path": "/admin/bench/challenge", "methods": ["POST"] },
       { "path": "/admin/bench/speed", "methods": ["GET"] },
       { "path": "/admin/control/backups/restore", "methods": ["POST"] },
       { "path": "/admin/control/config", "methods": ["POST"] },
@@ -317,6 +318,7 @@
       { "path": "/admin/control/system", "methods": ["GET", "POST"] },
       { "path": "/admin/energy", "methods": ["GET", "POST"] },
       { "path": "/admin/energy/sample", "methods": ["GET"] },
+      { "path": "/admin/find/challengers", "methods": ["GET"] },
       { "path": "/admin/find/fit", "methods": ["GET", "POST"] },
       { "path": "/admin/history", "methods": ["GET"] },
       { "path": "/admin/live", "methods": ["GET"] },
@@ -337,6 +339,7 @@
       { "path": "/admin/queue/{request_id}/dismiss", "methods": ["POST"] },
       { "path": "/admin/reload", "methods": ["POST"] },
       { "path": "/admin/resources", "methods": ["GET"] },
+      { "path": "/admin/router/decide", "methods": ["POST"] },
       { "path": "/admin/slots", "methods": ["GET"] },
       { "path": "/admin/tasks/release-all", "methods": ["POST"] },
       { "path": "/admin/tasks/{id}/heartbeat", "methods": ["POST"] },

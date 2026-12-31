@@ -78,23 +78,90 @@ pub fn analyze_prompt(
         }
     };
 
-    if prompt.contains("```")
-        || contains_any(
-            &lower,
-            &[
-                "fn ",
-                "def ",
-                "class ",
-                "impl ",
-                "struct ",
-                "interface ",
-                "refactor",
-                "compile error",
-                "segfault",
-            ],
-        )
+    let has_code_keywords = contains_any(
+        &lower,
+        &[
+            "fn ",
+            "def ",
+            "class ",
+            "impl ",
+            "struct ",
+            "interface ",
+            "refactor",
+            "compile error",
+            "segfault",
+        ],
+    );
+    let has_code_lang_fence = contains_any(
+        &lower,
+        &[
+            "```rust",
+            "```python",
+            "```py\n",
+            "```py\r",
+            "```typescript",
+            "```ts\n",
+            "```ts\r",
+            "```javascript",
+            "```js\n",
+            "```js\r",
+            "```go\n",
+            "```go\r",
+            "```cpp",
+            "```c++",
+            "```c\n",
+            "```c\r",
+            "```java\n",
+            "```java\r",
+            "```sql",
+            "```sh\n",
+            "```sh\r",
+            "```bash",
+            "```svelte",
+        ],
+    );
+    let has_data_or_doc_fence = contains_any(
+        &lower,
+        &[
+            "```json",
+            "```yaml",
+            "```yml",
+            "```toml",
+            "```xml",
+            "```csv",
+            "```log",
+            "```txt",
+            "```text",
+            "```md",
+            "```markdown",
+        ],
+    );
+    let is_light_fence_only = prompt.contains("```")
+        && input_tokens < 1200
+        && !has_code_keywords
+        && !has_code_lang_fence
+        && (has_data_or_doc_fence
+            || contains_any(
+                &lower,
+                &[
+                    "triage",
+                    "classify",
+                    "extract ",
+                    "format json",
+                    "summarize",
+                    "label ",
+                    "docstring",
+                    "write ",
+                    "draft ",
+                    "documentation",
+                    "readme",
+                ],
+            ));
+    if has_code_keywords || has_code_lang_fence || (prompt.contains("```") && !is_light_fence_only)
     {
         push("code");
+    } else if prompt.contains("```") {
+        push("structured_snippet");
     }
     if contains_any(&lower, &["@@ -", "diff --git", "+++ b/", "--- a/"]) {
         push("diff");
@@ -212,7 +279,10 @@ pub fn analyze_prompt(
         Tier::Large
     } else if inferred_task == "triage" && input_tokens < LONG_CONTEXT_TOKENS {
         Tier::Small
-    } else if inferred_task == "writing" || input_tokens >= LONG_CONTEXT_TOKENS {
+    } else if inferred_task == "writing"
+        || input_tokens >= LONG_CONTEXT_TOKENS
+        || signals.iter().any(|s| s == "structured_snippet")
+    {
         Tier::Medium
     } else {
         Tier::Small
@@ -300,4 +370,44 @@ pub fn analyze_request_body(
         steps_declared,
         max_tokens,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_json_and_markdown_fences_do_not_jump_to_large_tier() {
+        let triage = analyze_prompt(
+            "Extract the category from this snippet:\n```json\n{\"status\": 200}\n```",
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(triage.inferred_task, "triage");
+        assert_eq!(triage.inferred_tier, Tier::Small);
+
+        let snippet = analyze_prompt(
+            "Format this config block:\n```yaml\nport: 8080\n```",
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(snippet.inferred_tier, Tier::Medium);
+
+        let rust_code = analyze_prompt(
+            "Implement parser:\n```rust\nfn parse() {}\n```",
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(rust_code.inferred_task, "coding");
+        assert_eq!(rust_code.inferred_tier, Tier::Large);
+    }
 }

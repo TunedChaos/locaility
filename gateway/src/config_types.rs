@@ -572,6 +572,9 @@ pub struct RouterConfig {
     pub exploration_max_tier: String,
     pub exploration_budget_ratio: f64,
     pub default_kwh_usd: f64,
+    pub allow_verified_downtier: bool,
+    pub max_downtier_quality_drop: f64,
+    pub prefer_minimal_sufficient: bool,
     pub discovery: DiscoveryTrustConfig,
 }
 
@@ -592,6 +595,9 @@ impl Default for RouterConfig {
             exploration_max_tier: "medium".to_string(),
             exploration_budget_ratio: 0.10,
             default_kwh_usd: 0.16,
+            allow_verified_downtier: true,
+            max_downtier_quality_drop: 0.02,
+            prefer_minimal_sufficient: true,
             discovery: DiscoveryTrustConfig::default(),
         }
     }

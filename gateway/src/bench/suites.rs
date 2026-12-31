@@ -19,6 +19,8 @@ pub struct BenchCase {
     pub id: String,
     pub prompt: String,
     pub verifier: Verifier,
+    #[serde(default)]
+    pub tier: Option<crate::selector::Tier>,
 }
 
 /// The suite file: role name -> case list.
@@ -106,7 +108,16 @@ mod tests {
         assert_eq!(roles, vec!["code", "reasoning", "triage", "writing"]);
         for role in &roles {
             let cases = file.cases_for(role).unwrap();
-            assert!(cases.len() >= 3 && cases.len() <= 4, "role {role} size");
+            assert!(cases.len() >= 3 && cases.len() <= 8, "role {role} size");
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| c.tier == Some(crate::selector::Tier::Small))
+                    && cases
+                        .iter()
+                        .any(|c| c.tier == Some(crate::selector::Tier::Large)),
+                "role {role} stratified tiers"
+            );
         }
     }
 

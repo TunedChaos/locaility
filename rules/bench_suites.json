@@ -1,92 +1,144 @@
 {
-  "_comment": "Built-in challenger benchmark suites for locaility bench. Each role holds deterministic compact cases, run at temperature 0. Verifier types: json_keys (strip code fences, parse a JSON object, check top-level keys), exact (trimmed compare; case_sensitive defaults to true), contains_all (substring checks, case-insensitive unless case_sensitive is true; optional not_contains and max_words), max_words (non-empty word count at or below the limit; optional not_contains). Replace an installed model for a role only after a challenger wins here on this hardware.",
+  "_comment": "Built-in challenger benchmark suites for locaility bench. Each role holds deterministic compact cases stratified across small, medium, and large difficulty tiers, run at temperature 0.",
   "roles": {
     "triage": [
       {
         "id": "triage-json-ticket",
+        "tier": "small",
         "prompt": "Classify this support ticket as exactly one category: bug, billing, or question. Reply with only a JSON object with the keys \"category\" and \"confidence\". Ticket: The printer shows a light but never prints anything.",
         "verifier": { "type": "json_keys", "keys": ["category", "confidence"] }
       },
       {
         "id": "triage-json-intent",
+        "tier": "small",
         "prompt": "Extract the intent from this request. Reply with only a JSON object with the keys \"intent\" and \"entities\". Request: Please book a meeting with Sam tomorrow at 3pm.",
         "verifier": { "type": "json_keys", "keys": ["intent", "entities"] }
       },
       {
         "id": "triage-json-log",
+        "tier": "medium",
         "prompt": "Decide how to treat this log line. Reply with only a JSON object with the keys \"level\" and \"page\". Log line: WARN disk usage at 81 percent on /var",
         "verifier": { "type": "json_keys", "keys": ["level", "page"] }
       },
       {
         "id": "triage-json-sentiment",
+        "tier": "medium",
         "prompt": "Classify the sentiment of this review. Reply with only a JSON object with the keys \"sentiment\" and \"reason\". Review: The delivery was late but the support team fixed it fast.",
         "verifier": { "type": "json_keys", "keys": ["sentiment", "reason"] }
+      },
+      {
+        "id": "triage-json-incident",
+        "tier": "large",
+        "prompt": "Triage this multi-service alert. Reply with only a JSON object containing the exact top-level keys \"severity\", \"service\", \"action\", and \"escalate\". Alert: auth-gateway 502 error rate jumped from 0.1% to 18.4% after release v2.4.1 while db-primary CPU stays at 14%.",
+        "verifier": { "type": "json_keys", "keys": ["severity", "service", "action", "escalate"] }
       }
     ],
     "code": [
       {
         "id": "code-python-sum",
+        "tier": "small",
         "prompt": "Write one Python expression that returns the sum of a list named nums. Reply with only the expression, nothing else.",
         "verifier": { "type": "exact", "expected": "sum(nums)", "case_sensitive": true }
       },
       {
         "id": "code-rust-keyword",
+        "tier": "small",
         "prompt": "In Rust, which keyword declares an immutable variable binding? Reply with only the keyword.",
         "verifier": { "type": "exact", "expected": "let", "case_sensitive": true }
       },
       {
         "id": "code-json-sort",
+        "tier": "medium",
         "prompt": "Sort the list [3, 1, 2]. Reply with only a JSON object with the key \"sorted\" whose value is the sorted list.",
         "verifier": { "type": "json_keys", "keys": ["sorted"] }
       },
       {
         "id": "code-bash-count",
+        "tier": "medium",
         "prompt": "Write one bash command that counts the files in the current directory. Reply with only the command.",
         "verifier": { "type": "contains_all", "contains": ["|", "wc"], "case_sensitive": false }
+      },
+      {
+        "id": "code-rust-checked-div",
+        "tier": "large",
+        "prompt": "Write a compact Rust function `fn safe_div(a: i64, b: i64) -> Option<i64>` that returns `None` on division by zero or overflow using checked arithmetic. Reply with only the Rust function.",
+        "verifier": { "type": "contains_all", "contains": ["fn safe_div", "Option<i64>", "checked_div"], "case_sensitive": true }
+      },
+      {
+        "id": "code-sql-top-spend",
+        "tier": "large",
+        "prompt": "Write one SQL query selecting `customer_id` and `SUM(amount)` as `total` from `orders` where `status = 'paid'`, grouped by `customer_id`, having `SUM(amount) > 100`, ordered by `total DESC` limit 5. Reply with only the SQL query.",
+        "verifier": { "type": "contains_all", "contains": ["SELECT", "SUM(amount)", "GROUP BY", "HAVING", "LIMIT 5"], "case_sensitive": false }
       }
     ],
     "writing": [
       {
         "id": "writing-welcome",
+        "tier": "small",
         "prompt": "Write one welcoming sentence for a new teammate. Use at most 12 words.",
         "verifier": { "type": "max_words", "max_words": 12 }
       },
       {
         "id": "writing-subject",
+        "tier": "small",
         "prompt": "Write a one-line email subject announcing a Friday demo. Use at most 10 words.",
         "verifier": { "type": "max_words", "max_words": 10 }
       },
       {
         "id": "writing-polite",
+        "tier": "medium",
         "prompt": "Rewrite this as a polite one-line reply using at most 20 words: this is broken fix it now",
         "verifier": { "type": "max_words", "max_words": 20, "not_contains": ["fix it now"] }
       },
       {
         "id": "writing-haiku",
+        "tier": "medium",
         "prompt": "Write a haiku about a passing build. Reply with only the three lines.",
         "verifier": { "type": "max_words", "max_words": 20 }
+      },
+      {
+        "id": "writing-changelog-entry",
+        "tier": "large",
+        "prompt": "Write a single-sentence release changelog bullet (at most 24 words) explaining that SQLite WAL busy timeouts were raised to 5000ms to prevent lock errors without using the word 'broken'.",
+        "verifier": { "type": "contains_all", "contains": ["WAL", "5000"], "not_contains": ["broken"], "max_words": 24, "case_sensitive": false }
       }
     ],
     "reasoning": [
       {
-        "id": "reason-bat-ball",
-        "prompt": "A bat and a ball cost 1.10 in total. The bat costs 1.00 more than the ball. How many cents does the ball cost? Reply with only the number.",
-        "verifier": { "type": "exact", "expected": "5", "case_sensitive": true }
-      },
-      {
-        "id": "reason-syllogism",
-        "prompt": "All rooks are blots. Some blots are jots. Does it follow that some rooks are jots? Reply with only yes or no.",
-        "verifier": { "type": "exact", "expected": "no", "case_sensitive": false }
-      },
-      {
         "id": "reason-mod",
+        "tier": "small",
         "prompt": "What is 17 modulo 5? Reply with only the number.",
         "verifier": { "type": "exact", "expected": "2", "case_sensitive": true }
       },
       {
         "id": "reason-weight",
+        "tier": "small",
         "prompt": "Which weighs more: one kilogram of feathers or one kilogram of steel? Reply with only one of: feathers, steel, equal.",
         "verifier": { "type": "exact", "expected": "equal", "case_sensitive": false }
+      },
+      {
+        "id": "reason-bat-ball",
+        "tier": "medium",
+        "prompt": "A bat and a ball cost 1.10 in total. The bat costs 1.00 more than the ball. How many cents does the ball cost? Reply with only the number.",
+        "verifier": { "type": "exact", "expected": "5", "case_sensitive": true }
+      },
+      {
+        "id": "reason-syllogism",
+        "tier": "medium",
+        "prompt": "All rooks are blots. Some blots are jots. Does it follow that some rooks are jots? Reply with only yes or no.",
+        "verifier": { "type": "exact", "expected": "no", "case_sensitive": false }
+      },
+      {
+        "id": "reason-rate-widgets",
+        "tier": "large",
+        "prompt": "If 5 machines take 5 minutes to make 5 widgets, how many minutes would it take 100 machines to make 100 widgets? Reply with only the number.",
+        "verifier": { "type": "exact", "expected": "5", "case_sensitive": true }
+      },
+      {
+        "id": "reason-pigeonhole-socks",
+        "tier": "large",
+        "prompt": "A dark drawer holds 10 black socks, 12 navy socks, and 8 gray socks. What is the minimum number of socks you must draw to guarantee at least one matching pair? Reply with only the number.",
+        "verifier": { "type": "exact", "expected": "4", "case_sensitive": true }
       }
     ]
   }

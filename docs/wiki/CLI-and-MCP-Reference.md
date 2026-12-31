@@ -39,6 +39,7 @@ locaility setup              # guided setup (--pending-options, --set ID=VALUE, 
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
 locaility bench calibrate [--nodes all|N1,N2 --modes gpu,hybrid,cpu,nvme --seed-priors] # bootstrap 4-tier fleet scorecards
+locaility bench challenge [--role all|ROLE --cases N --promote] # smallest-to-largest quick-bench verification ladder
 locaility bench sync-priors  # sync SHA256-verified community benchmark priors from TunedChaos/locaility-benchmarks
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
 locaility harness            # local agent harness catalog and client MCP wiring (list|select|sync-models|mcp|migrate)
@@ -165,7 +166,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `POST /admin/nodes/{name}/stage` | Authenticated + HMAC-signed LAN model staging with streaming SHA-256 verification (never internet downloads). |
 | `POST /admin/load`, `POST /admin/unload`, `POST /admin/reload` | Slot control and config reload. |
 | `GET /admin/nodes/{name}/models`, `POST /admin/nodes/{name}/download/plan`, `POST /admin/nodes/{name}/download` | Remote worker inventory, dry-run download plan, and opt-in approved remote download. |
-| `GET /admin/bench/speed`, `GET/POST /admin/bench/calibrate`, `GET/POST /admin/find/fit` | Latest stored `speed_benchmarks` rows, multi-node x 4-tier (`gpu`, `hybrid`, `cpu`, `nvme`) calibration matrix and physics prior seeding, and dry-run 4-tier fleet fit evaluation + curated non-GPU catalog. |
+| `GET /admin/bench/speed`, `GET/POST /admin/bench/calibrate`, `POST /admin/bench/challenge`, `GET /admin/find/challengers`, `GET/POST /admin/find/fit`, `POST /admin/router/decide` | Latest stored `speed_benchmarks` rows, multi-node x 4-tier (`gpu`, `hybrid`, `cpu`, `nvme`) calibration matrix and physics prior seeding, ascending smallest-to-largest quick-bench tournament, Pareto/tier-gap challenger discovery, dry-run 4-tier fleet fit evaluation, and dry-run prompt routing decision explanation. |
 | `GET /admin/usage`, `POST /admin/usage/skip`, `POST /admin/usage/cloud` | Usage report (transparent ROI breakdown: first-pass vs retry churn vs escalations), skip records, and cloud spend records. |
 | `GET /admin/webhooks`, `POST /admin/webhooks`, `DELETE /admin/webhooks/{id}` | List, register, and remove runtime event webhooks (subject to `gateway.webhook_allowed_hosts`). |
 | `POST /admin/tasks/{id}/hold`, `POST /admin/tasks/{id}/release`, `POST /admin/tasks/{id}/heartbeat`, `POST /admin/tasks/release-all` | Task hold control (explicit idle-slot hold, release, heartbeat, release-all). |
