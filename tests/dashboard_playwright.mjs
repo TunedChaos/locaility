@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { controlAndEnergySuite } from './dashboard_playwright_control.mjs';
 import { assertSingleMachineHostScopesHidden, multinodeCards } from './dashboard_playwright_multinode.mjs';
 import { placementDeviceCards } from './dashboard_playwright_placement.mjs';
+import { scorecardsSuite } from './dashboard_playwright_scorecards.mjs';
 import { speedBenchCard } from './dashboard_playwright_speed.mjs';
 import { liveUpcomingCard } from './dashboard_playwright_upcoming.mjs';
 
@@ -612,6 +613,7 @@ async function main() {
     ['placement_device_and_hardware_cards', () => placementDeviceCards(browser, sink, args.url, helpers)],
     ['speed_bench_card_measured_and_sample', () => speedBenchCard(browser, sink, args.url, helpers)],
     ['control_panel_and_energy_e2e', () => controlAndEnergySuite(browser, sink, args.url, helpers)],
+    ['bandit_scorecards_and_router_controls', () => scorecardsSuite(browser, sink, args.url, helpers)],
   ];
   if (args.authUrl && args.token) steps.push(['admin_token_auth', () => adminTokenAuth(browser, sink, args)]);
   for (const [name, fn] of steps) await runSuite(name, browser, sink, fn);

@@ -46,6 +46,7 @@ pub(crate) const HOT_RELOAD_PREFIXES: &[&str] = &[
     "webhooks",
     "bench",
     "discovery",
+    "router",
     "gateway.load_balancing",
     "gateway.allowed_hosts",
     "gateway.webhook_allowed_hosts",

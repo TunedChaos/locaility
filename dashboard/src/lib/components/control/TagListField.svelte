@@ -9,23 +9,25 @@
 		label,
 		placeholder = '',
 		addLabel = 'Add',
-		emptyText = 'None configured'
+		emptyText = 'None configured',
+		fallback = []
 	}: {
 		path: string;
 		label: string;
 		placeholder?: string;
 		addLabel?: string;
 		emptyText?: string;
+		fallback?: string[];
 	} = $props();
 
 	let rawInput = $state('');
-	const items = $derived(controlStore.getEffective<string[]>(path, []));
+	const items = $derived(controlStore.getEffective<string[]>(path, fallback));
 
 	function handleAdd(): void {
 		const incoming = parseTagList(rawInput);
 		if (incoming.length === 0) return;
 		const merged = Array.from(new Set([...items, ...incoming]));
-		controlStore.setPatch(path, merged, []);
+		controlStore.setPatch(path, merged, fallback);
 		rawInput = '';
 	}
 
@@ -33,7 +35,7 @@
 		controlStore.setPatch(
 			path,
 			items.filter((x) => x !== target),
-			[]
+			fallback
 		);
 	}
 </script>

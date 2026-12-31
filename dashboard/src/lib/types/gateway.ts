@@ -1,5 +1,13 @@
 // dashboard/src/lib/types/gateway.ts
 import type { ControlWsSlice } from './control';
+import type {
+	RouterSummarySlice,
+	ScorecardRow,
+	ScorecardsSnapshot,
+	TierScorecardSummary
+} from '../utils/scorecard_helpers';
+
+export type { RouterSummarySlice, ScorecardRow, ScorecardsSnapshot, TierScorecardSummary };
 
 export type HistoryRange = '1m' | '5m' | '15m' | '30m' | '1h' | '24h' | '7d' | '30d';
 
@@ -138,6 +146,9 @@ export interface HostNodeSummary {
 	admin_auth?: boolean;
 	discovery_mode?: string | null;
 	hardware?: NodeHardware | null;
+	hardware_fingerprint?: string | null;
+	scorecard_summaries?: TierScorecardSummary[];
+	scorecards?: ScorecardsSnapshot | null;
 	energy?: NodeEnergySlice | null;
 	wall_w?: number | null;
 	ups_state?: string | null;
@@ -166,6 +177,8 @@ export interface WorkerNodeEntry {
 	identity_pinned?: boolean;
 	ca_verified?: boolean;
 	hardware?: NodeHardware | null;
+	hardware_fingerprint?: string | null;
+	scorecard_summaries?: TierScorecardSummary[];
 	ssh_target?: string | null;
 	ssh_port?: number | null;
 	service_scope?: string | null;
@@ -426,6 +439,7 @@ export interface WsSnapshotMessage {
 	queue: QueuePayload;
 	host: HostNodeSummary | null;
 	nodes: WorkerNodeEntry[];
+	scorecards?: ScorecardsSnapshot | null;
 	holds?: TaskHoldEntry[];
 	task_queue?: TaskQueueEntry[];
 	usage: UsagePayload;

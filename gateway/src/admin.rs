@@ -536,6 +536,7 @@ pub fn diff_configs(old: &Config, new: &Config) -> Value {
         .collect();
     let profiles_changed =
         old.model_profiles != new.model_profiles || old.profile_posture != new.profile_posture;
+    let router_changed = old.router != new.router;
     let slot_key = |c: &Config| -> Vec<(String, f64)> {
         c.slots
             .iter()
@@ -545,7 +546,7 @@ pub fn diff_configs(old: &Config, new: &Config) -> Value {
     let restart_needed = slot_key(old) != slot_key(new)
         || old.gateway.port != new.gateway.port
         || old.gateway.host != new.gateway.host;
-    json!({"added": added, "removed": removed, "changed": changed, "profiles_changed": profiles_changed, "restart_needed": restart_needed})
+    json!({"added": added, "removed": removed, "changed": changed, "profiles_changed": profiles_changed, "router_changed": router_changed, "restart_needed": restart_needed})
 }
 
 /// Reload the config from disk, apply it to live state, and re-sync the
@@ -579,6 +580,7 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.webhooks = new.webhooks;
         cfg.resources = new.resources;
         cfg.bench = new.bench;
+        cfg.router = new.router;
         cfg.gateway.queue_timeout_s = new.gateway.queue_timeout_s;
         cfg.gateway.max_queue = new.gateway.max_queue;
         cfg.gateway.load_timeout_s = new.gateway.load_timeout_s;

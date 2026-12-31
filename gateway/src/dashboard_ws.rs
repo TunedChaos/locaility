@@ -71,6 +71,10 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
     // Node topology (issue #33): the local host summary plus enriched worker
     // entries, in the same shape as GET /admin/nodes.
     let (host, nodes) = crate::node_view::build_nodes_payload(state);
+    let scorecards = host
+        .get("scorecards")
+        .cloned()
+        .unwrap_or_else(|| crate::scorecard::view::build_scorecards_snapshot(state));
     let mut snap_slots = state.scheduler.snapshot_slots();
     crate::model_display::attach_model_details(&mut snap_slots, &model_details);
     let locks = crate::control::locks::compute_locks(state).await;
@@ -90,6 +94,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         "queue": state.scheduler.snapshot_queue(),
         "host": host,
         "nodes": nodes,
+        "scorecards": scorecards,
         "holds": holds,
         "task_queue": task_queue,
         "usage": usage,

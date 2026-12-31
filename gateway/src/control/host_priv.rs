@@ -63,6 +63,7 @@ const HOST_PRIVILEGE_PREFIXES: &[&str] = &[
     "harness",
     "webhooks",
     "discovery",
+    "router.discovery",
     "gateway.admin_token",
     "gateway.admin_token_env",
     "gateway.allow_insecure_lan",
@@ -198,6 +199,18 @@ pub fn configs_differ_on_host_privilege(old_cfg: &Value, next_cfg: &Value) -> bo
         }
     }
 
+    let (Ok(old_rt), Ok(next_rt)) = (
+        extract_opt_obj(old_obj.get("router")),
+        extract_opt_obj(next_obj.get("router")),
+    ) else {
+        return true;
+    };
+    if norm(old_rt.and_then(|r| r.get("discovery")))
+        != norm(next_rt.and_then(|r| r.get("discovery")))
+    {
+        return true;
+    }
+
     let (Ok(old_models), Ok(next_models)) = (
         extract_models_priv_map(old_obj.get("models")),
         extract_models_priv_map(next_obj.get("models")),
@@ -286,6 +299,11 @@ pub(crate) fn delta_touches_host_privilege(delta: &ConfigMutationDelta) -> bool 
                     .as_object()
                     .is_none_or(|o| obj_has_any_key(o, QUEUE_STORE_PRIV_KEYS))
                 {
+                    return true;
+                }
+            }
+            "router" => {
+                if val.as_object().is_none_or(|o| o.contains_key("discovery")) {
                     return true;
                 }
             }

@@ -15,6 +15,7 @@ import type {
 	ProfilesPayload,
 	QueuePayload,
 	ResourcesPayload,
+	ScorecardsSnapshot,
 	SlotsPayload,
 	SpeedBenchPayload,
 	TaskHoldEntry,
@@ -92,6 +93,8 @@ class GatewayStore {
 
 	speedBench = $state<SpeedBenchPayload | null>(null);
 	speedBenchError = $state<string | null>(null);
+
+	scorecards = $state<ScorecardsSnapshot | null>(null);
 
 	liveNodeFilter = $state<string>('all');
 
@@ -398,6 +401,9 @@ class GatewayStore {
 		if (nodesRes.ok) {
 			this.host = nodesRes.data.host ?? null;
 			this.nodes = nodesRes.data.nodes ?? [];
+			if (nodesRes.data.host?.scorecards) {
+				this.scorecards = nodesRes.data.host.scorecards;
+			}
 			this.reconcileLiveFilter();
 		}
 		if (usageRes.ok) this.usage = usageRes.data;
@@ -521,6 +527,9 @@ class GatewayStore {
 		if (msg.queue) this.queue = { ...msg.queue, holds, task_queue: taskQueue };
 		this.host = msg.host ?? null;
 		this.nodes = msg.nodes ?? [];
+		if (msg.scorecards ?? msg.host?.scorecards) {
+			this.scorecards = msg.scorecards ?? msg.host?.scorecards ?? null;
+		}
 		this.usage = msg.usage ?? this.usage;
 		if (msg.live) {
 			this.live = msg.live;

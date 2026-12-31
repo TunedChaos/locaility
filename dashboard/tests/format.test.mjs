@@ -174,6 +174,11 @@ test('resolveEffectiveLocks clears stale server locks when live controlLoaded sl
 	assert.deepEqual(resolveEffectiveLocks(false, [], staleServerLocks), staleServerLocks);
 	assert.deepEqual(resolveEffectiveLocks(true, [], staleServerLocks), []);
 	assert.deepEqual(resolveEffectiveLocks(true, staleServerLocks, []), staleServerLocks);
+	assert.deepEqual(classifyConfigPath('router.enabled'), { tier: 'hot_reload', scopes: [] });
+	assert.deepEqual(classifyConfigPath('router.discovery.trusted_hf_orgs'), {
+		tier: 'hot_reload',
+		scopes: []
+	});
 });
 
 test('effectiveQueuedCount avoids double counting and preserves count when live upcoming is restricted', () => {

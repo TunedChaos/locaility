@@ -430,7 +430,7 @@ pub fn default_trusted_hf_orgs() -> Vec<String> {
 }
 
 /// Supply-chain trust and artifact hygiene settings under `router.discovery`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DiscoveryTrustConfig {
     pub trusted_hf_orgs: Vec<String>,
@@ -453,7 +453,7 @@ impl Default for DiscoveryTrustConfig {
 }
 
 /// Top-level `router` configuration block controlling the probabilistic bandit selector.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RouterConfig {
     pub enabled: bool,
