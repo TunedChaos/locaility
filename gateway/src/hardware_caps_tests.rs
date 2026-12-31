@@ -392,3 +392,25 @@ fn summary_json_reports_capability_and_drift() {
     assert_eq!(summary["drift"].as_array().map(Vec::len), Some(1));
     assert_eq!(summary["drift"][0]["kind"], json!("upgrade"));
 }
+
+#[test]
+fn downgrade_drift_caused_by_reserve_preset_explains_reserve_instead_of_hardware_loss() {
+    // 8 GiB VRAM minus the 4.0 GiB 'light' reserve = 4.0 GiB live; configured 6.0.
+    let cap = verified_cap(vec![gpu(8 * 1024)], "llamacpp-single", 32);
+    let s = slot("worker-gpu", Some("gpu"), 6.0);
+    let light = preset("light").expect("light preset exists");
+    let warnings = evaluate_node_drift("node1", Some("llamacpp-single"), &[&s], &cap, &light);
+    assert_eq!(warnings.len(), 1);
+    let w = &warnings[0];
+    assert_eq!(w.kind, DriftKind::Downgrade);
+    assert_eq!(w.live_budget_gib, Some(4.0));
+    assert!(w.message.contains("8.0 GiB total"), "{}", w.message);
+    assert!(w.message.contains("4.0 GiB"), "{}", w.message);
+    assert!(w.message.contains("'light' reserve"), "{}", w.message);
+    assert!(w.message.contains("resources.preset"), "{}", w.message);
+    assert!(
+        !w.message.contains("restore the hardware"),
+        "reserve-driven downgrade must not blame hardware: {}",
+        w.message
+    );
+}

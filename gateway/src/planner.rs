@@ -222,10 +222,47 @@ fn slot_counts(profile: &str, gpu_count: usize) -> Vec<usize> {
     }
 }
 
+/// Apply an optional `--resources <preset>` override to `cfg_val` and return
+/// the resolved [`crate::resources::Reserves`] for layout planning.
+pub fn apply_resources_preset(
+    cfg_val: &mut serde_json::Value,
+    preset_arg: Option<&str>,
+) -> crate::resources::Reserves {
+    if let Some(preset) = preset_arg {
+        if !cfg_val.is_object() {
+            *cfg_val = serde_json::json!({});
+        }
+        let resources = cfg_val
+            .as_object_mut()
+            .expect("cfg_val normalized to an object")
+            .entry("resources".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !resources.is_object() {
+            *resources = serde_json::json!({});
+        }
+        resources["preset"] = serde_json::json!(preset);
+    }
+    crate::resources::from_config(cfg_val)
+}
+
+#[cfg(test)]
 pub fn plan_layouts(
     info: &HardwareInfo,
     profile_opt: Option<&str>,
     context: usize,
+) -> Vec<LayoutOption> {
+    let reserves = crate::resources::load(&crate::resources::state_dir());
+    plan_layouts_with_reserves(info, profile_opt, context, &reserves)
+}
+
+/// Plan slot layouts against caller-supplied [`crate::resources::Reserves`] so
+/// `locaility install --resources <preset>` and explicit `--state-dir` runs
+/// size slots using the active reserve preset before writing `config.json`.
+pub fn plan_layouts_with_reserves(
+    info: &HardwareInfo,
+    profile_opt: Option<&str>,
+    context: usize,
+    reserves: &crate::resources::Reserves,
 ) -> Vec<LayoutOption> {
     let chosen;
     let profile = match profile_opt {
@@ -235,8 +272,7 @@ pub fn plan_layouts(
             &chosen
         }
     };
-    let reserves = crate::resources::load(&crate::resources::state_dir());
-    let bud = budgets_with(info, profile, &reserves);
+    let bud = budgets_with(info, profile, reserves);
     let runtime = profile_runtime(profile);
     let kvf = kv_factor(runtime);
     let conc = concurrency(runtime);
@@ -297,7 +333,7 @@ pub fn plan_layouts(
             cpu_slot_memory_gib: None,
         });
     }
-    if let Some(hybrid) = hybrid_option(info, profile, context, &bud, &reserves) {
+    if let Some(hybrid) = hybrid_option(info, profile, context, &bud, reserves) {
         options.push(hybrid);
     }
     options

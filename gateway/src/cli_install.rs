@@ -314,8 +314,10 @@ pub(crate) fn cmd_install_with_info(
             }
         },
     };
+    let mut cfg_val = load_config_json(state_dir);
+    let reserves = planner::apply_resources_preset(&mut cfg_val, resources_arg.as_deref());
     let profile = profile_arg.unwrap_or_else(|| info.profile.clone());
-    let options = planner::plan_layouts(&info, Some(&profile), context);
+    let options = planner::plan_layouts_with_reserves(&info, Some(&profile), context, &reserves);
     if options.is_empty() {
         println!("no layout fits this machine; see profiles/{profile}.md");
         return 3;
@@ -327,7 +329,6 @@ pub(crate) fn cmd_install_with_info(
     println!("\n== Layouts that fit, with headroom\n");
     print!("{}", planner::format_options(&options));
 
-    let mut cfg_val = load_config_json(state_dir);
     let interactive_role =
         !yes && !dry_run && (!is_update || reconfigure) && io::stdin().is_terminal();
     let machine_role = match role::resolve_role(role_arg.as_deref(), &cfg_val, interactive_role) {
@@ -449,6 +450,7 @@ pub(crate) fn cmd_install_with_info(
         && !reconfigure
         && !layout_arg_present
         && !profile_arg_present
+        && resources_arg.is_none()
         && !existing_slots.is_empty();
     let obj = cfg_val.as_object_mut().unwrap();
     if preserve_existing_slots {
@@ -642,18 +644,6 @@ pub(crate) fn cmd_install_with_info(
     }
 
     if let Some(preset) = resources_arg.as_deref() {
-        if !cfg_val.is_object() {
-            cfg_val = serde_json::json!({});
-        }
-        let res = cfg_val
-            .as_object_mut()
-            .unwrap()
-            .entry("resources")
-            .or_insert_with(|| serde_json::json!({}));
-        if !res.is_object() {
-            *res = serde_json::json!({});
-        }
-        res["preset"] = serde_json::json!(preset);
         println!(
             "== Resources: preset {preset}{}",
             if dry_run { " (dry run)" } else { "" }

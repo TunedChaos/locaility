@@ -347,7 +347,7 @@ fn cmd_detect(argv: &[String]) -> i32 {
     0
 }
 
-fn cmd_plan(argv: &[String]) -> i32 {
+fn cmd_plan(argv: &[String], state_dir: &Path) -> i32 {
     let mut profile: Option<String> = None;
     let mut context = DEFAULT_CONTEXT;
     let mut as_json = false;
@@ -389,7 +389,8 @@ fn cmd_plan(argv: &[String]) -> i32 {
         }
     };
     let effective = profile.unwrap_or_else(|| info.profile.clone());
-    let options = planner::plan_layouts(&info, Some(&effective), context);
+    let reserves = crate::resources::load(state_dir);
+    let options = planner::plan_layouts_with_reserves(&info, Some(&effective), context, &reserves);
     if as_json {
         println!(
             "{}",
@@ -437,7 +438,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
             0
         }
         "detect" => cmd_detect(&argv[1..]),
-        "plan" => cmd_plan(&argv[1..]),
+        "plan" => cmd_plan(&argv[1..], &state_dir),
         "rules" => crate::cli_rules::cmd_rules(&argv[1..], &state_dir),
         "hook" => crate::hooks::cmd_hook(&argv[1..], &state_dir),
         "hooks" => crate::hooks::cmd_hooks(&argv[1..], &state_dir),
