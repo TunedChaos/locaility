@@ -171,8 +171,51 @@ pub fn compute_arm_fingerprint(
     }
 }
 
+pub(super) fn match_feasible_arms<'a>(
+    cards: impl IntoIterator<Item = &'a ModelScorecard>,
+    node_base_fps: &BTreeMap<String, String>,
+    tier: Tier,
+    arm_triples: &[(String, String, String)],
+) -> Result<BTreeMap<(String, String, String), ModelScorecard>, LoadScorecardsError> {
+    let mut matched = BTreeMap::new();
+    let mut saw_stale = false;
+    for card in cards {
+        if card.key.task_tier != tier {
+            continue;
+        }
+        let triple = (
+            card.key.node_id.clone(),
+            card.key.hardware_fingerprint.clone(),
+            card.key.model_id.clone(),
+        );
+        if arm_triples.iter().any(|t| t == &triple) {
+            if !card.is_valid() {
+                return Err(LoadScorecardsError::InvalidPosterior(format!(
+                    "invalid posterior on ({}, {}): alpha={}, beta={}",
+                    card.key.node_id, card.key.model_id, card.alpha, card.beta
+                )));
+            }
+            matched.insert(triple, card.clone());
+        } else if arm_triples
+            .iter()
+            .any(|(n, _, m)| n == &card.key.node_id && m == &card.key.model_id)
+        {
+            if let Some(base_fp) = node_base_fps.get(&card.key.node_id) {
+                if !card.key.hardware_fingerprint.starts_with(base_fp) {
+                    saw_stale = true;
+                }
+            }
+        }
+    }
+    if matched.is_empty() && saw_stale {
+        return Err(LoadScorecardsError::StaleHardware);
+    }
+    Ok(matched)
+}
+
 /// Load scorecards matching exact `(node_id, arm_fingerprint, model_id)` triples for `tier`.
 /// Preserves stale-hardware detection across the base node fingerprint prefix.
+#[allow(dead_code)]
 pub fn load_for_feasible_arms(
     conn: &Connection,
     node_base_fps: &BTreeMap<String, String>,
@@ -194,40 +237,13 @@ pub fn load_for_feasible_arms(
     let rows = stmt
         .query_map(params![tier.as_str()], row_to_scorecard)
         .map_err(|e| LoadScorecardsError::StoreError(format!("query scorecards failed: {e}")))?;
-
-    let mut matched = BTreeMap::new();
-    let mut saw_stale = false;
+    let mut decoded = Vec::new();
     for item in rows {
-        let card =
-            item.map_err(|e| LoadScorecardsError::StoreError(format!("row decode failed: {e}")))?;
-        let triple = (
-            card.key.node_id.clone(),
-            card.key.hardware_fingerprint.clone(),
-            card.key.model_id.clone(),
+        decoded.push(
+            item.map_err(|e| LoadScorecardsError::StoreError(format!("row decode failed: {e}")))?,
         );
-        if arm_triples.iter().any(|t| t == &triple) {
-            if !card.is_valid() {
-                return Err(LoadScorecardsError::InvalidPosterior(format!(
-                    "invalid posterior on ({}, {}): alpha={}, beta={}",
-                    card.key.node_id, card.key.model_id, card.alpha, card.beta
-                )));
-            }
-            matched.insert(triple, card);
-        } else if arm_triples
-            .iter()
-            .any(|(n, _, m)| n == &card.key.node_id && m == &card.key.model_id)
-        {
-            if let Some(base_fp) = node_base_fps.get(&card.key.node_id) {
-                if !card.key.hardware_fingerprint.starts_with(base_fp) {
-                    saw_stale = true;
-                }
-            }
-        }
     }
-    if matched.is_empty() && saw_stale {
-        return Err(LoadScorecardsError::StaleHardware);
-    }
-    Ok(matched)
+    match_feasible_arms(&decoded, node_base_fps, tier, arm_triples)
 }
 
 #[cfg(test)]

@@ -8,8 +8,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::{Config, ModelSpec, RequestUrgency, RouterConfig};
+use crate::scorecard::cache::get_scorecard_cached;
 use crate::scorecard::fingerprint::{build_node_fingerprints, compute_arm_fingerprint};
-use crate::scorecard::store::open_readonly;
 use crate::scorecard::ModelScorecard;
 use crate::selector::{
     capability_score, infer_tier, parse_params_b_from_text, task_target_tier, BanditContext,
@@ -191,6 +191,7 @@ pub fn check_tier_qualification(
 }
 
 /// Query latest live or sampled wattage for `node_id` from `locaility.db`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn live_node_watts(
     conn: Option<&rusqlite::Connection>,
     node_id: &str,
@@ -380,7 +381,6 @@ pub fn explain_decision(
     let pick_res =
         crate::selector::select_model_with_bandit(cfg, slots, &|_| true, &req, &bctx).ok();
 
-    let conn = open_readonly(state_dir).ok().flatten();
     let node_fps = build_node_fingerprints(cfg, slots, None);
     let any_meets_tier = cfg
         .models
@@ -408,29 +408,27 @@ pub fn explain_decision(
     let mut best_inc_mean = 0.0_f64;
     let mut stored_by_model: std::collections::BTreeMap<(String, String), ModelScorecard> =
         std::collections::BTreeMap::new();
-    if let Some(ref c) = conn {
-        for (m_name, spec) in &cfg.models {
-            let slot_opt = pick_explain_slot(m_name, spec);
-            let node = slot_opt
-                .map_or("local", SlotSnapshot::norm_node)
-                .to_string();
-            let base_fp = node_fps
-                .get(&node)
-                .cloned()
-                .unwrap_or_else(|| "fp_default".to_string());
-            let slot_dev = slot_opt.map_or("gpu", |s| s.device.as_str());
-            let mode = crate::device::resolve_arm_mode(spec, slot_dev);
-            let slot_cfg = slot_opt.and_then(|sn| cfg.slots.iter().find(|s| s.name == sn.name));
-            let (eff_rt, _) =
-                crate::runtime::engines::resolve_effective_runtime(cfg, slot_cfg, spec);
-            let arm_fp = compute_arm_fingerprint(&base_fp, mode, &eff_rt, &cfg.runtime);
-            let key = crate::scorecard::ScorecardKey::new(&node, &arm_fp, m_name, target_tier);
-            if let Ok(Some(card)) = crate::scorecard::store::get_scorecard(c, &key) {
-                if infer_tier(m_name, spec) >= target_tier {
-                    best_inc_mean = best_inc_mean.max(card.posterior_mean());
-                }
-                stored_by_model.insert((node, m_name.clone()), card);
+    for (m_name, spec) in &cfg.models {
+        let slot_opt = pick_explain_slot(m_name, spec);
+        let node = slot_opt
+            .map_or("local", SlotSnapshot::norm_node)
+            .to_string();
+        let base_fp = node_fps
+            .get(&node)
+            .cloned()
+            .unwrap_or_else(|| "fp_default".to_string());
+        let slot_dev = slot_opt.map_or("gpu", |s| s.device.as_str());
+        let mode = crate::device::resolve_arm_mode(spec, slot_dev);
+        let slot_cfg = slot_opt.and_then(|sn| cfg.slots.iter().find(|s| s.name == sn.name));
+        let (eff_rt, _) =
+            crate::runtime::engines::resolve_effective_runtime(cfg, slot_cfg, spec);
+        let arm_fp = compute_arm_fingerprint(&base_fp, mode, &eff_rt, &cfg.runtime);
+        let key = crate::scorecard::ScorecardKey::new(&node, &arm_fp, m_name, target_tier);
+        if let Ok(Some(card)) = get_scorecard_cached(state_dir, &key) {
+            if infer_tier(m_name, spec) >= target_tier {
+                best_inc_mean = best_inc_mean.max(card.posterior_mean());
             }
+            stored_by_model.insert((node, m_name.clone()), card);
         }
     }
     let policy = crate::optimization::resolve_optimization_policy(
