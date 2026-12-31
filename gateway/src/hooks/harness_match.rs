@@ -168,3 +168,22 @@ pub fn session_harness_cmd_hint(state_dir: &Path) -> String {
         format!("locaility harness run --harness {hid} \"<prompt>\"")
     }
 }
+
+/// Returns `Some(reason)` when an MCP tool call attempts to start a third-party
+/// harness or prerequisite installation (`locaility_harness` `install_start`)
+/// without explicit user approval.
+pub fn harness_install_approval_needed(tool: &str, input: &serde_json::Value) -> Option<String> {
+    if tool != "locaility_harness"
+        || input.get("action").and_then(serde_json::Value::as_str) != Some("install_start")
+        || std::env::var("LOCAILITY_HARNESS_INSTALL_APPROVED").as_deref() == Ok("1")
+    {
+        return None;
+    }
+    let hid = input
+        .get("harness")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    Some(format!(
+        "LocAIlity rule: locaility_harness install_start for '{hid}' requires explicit user approval before running third-party installer commands."
+    ))
+}

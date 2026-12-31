@@ -73,6 +73,8 @@ pub struct AppState {
     pub lb: Arc<crate::lb::LoadBalancer>,
     /// Execution-phase lock coordinator and staged-for-idle mutation queue.
     pub control: Arc<crate::control::ControlCoordinator>,
+    /// Managed interactive PTY harness installer session manager.
+    pub install_sessions: &'static crate::harness::pty_session::InstallSessionManager,
 }
 
 impl AppState {
@@ -119,6 +121,7 @@ impl AppState {
             placement_leases: Arc::new(crate::placement::PlacementLeaseTracker::new()),
             lb,
             control: crate::control::ControlCoordinator::new(),
+            install_sessions: crate::harness::pty_session::global_session_manager(),
         }
     }
 

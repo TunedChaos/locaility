@@ -500,7 +500,8 @@ fn admin_approval_needed(tool: &str, input: &Value) -> Option<String> {
 }
 
 /// Returns `Some(reason)` when the tool call requires explicit user approval:
-/// unapproved model downloads or mutating MCP admin tools with `apply: true`.
+/// unapproved model downloads, interactive harness installations, or mutating
+/// MCP admin tools with `apply: true`.
 /// Bypassed by `payload["approved"] == true` or the matching approval env var.
 pub fn needs_user_approval(tool: &str, input: &Value, payload: &Value) -> Option<String> {
     if payload.get("approved").and_then(Value::as_bool) == Some(true) {
@@ -508,6 +509,9 @@ pub fn needs_user_approval(tool: &str, input: &Value, payload: &Value) -> Option
     }
     if is_unapproved_download(tool, input, payload) {
         return Some(download_reason(tool));
+    }
+    if let Some(reason) = super::harness_match::harness_install_approval_needed(tool, input) {
+        return Some(reason);
     }
     admin_approval_needed(tool, input)
 }

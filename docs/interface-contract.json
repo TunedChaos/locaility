@@ -498,6 +498,7 @@
       "locaility_doctor",
       "locaility_find_get",
       "locaility_find_manage",
+      "locaility_harness",
       "locaility_list",
       "locaility_log_errors",
       "locaility_need",

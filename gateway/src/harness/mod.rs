@@ -21,6 +21,8 @@ pub(crate) mod migrate_scan;
 mod migrate_sources;
 pub mod portability;
 pub mod prereqs;
+pub mod pty_prompts;
+pub mod pty_session;
 pub mod recommend;
 pub mod rubric;
 pub mod runner;
