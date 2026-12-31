@@ -94,6 +94,7 @@ export const CONTROL_TABS: readonly ControlTabDef[] = [
 			'model_profiles',
 			'profiles',
 			'profile_posture',
+			'storage_pools',
 			'default_model',
 			'threads',
 			'nice',
@@ -212,6 +213,12 @@ function classifyDirtyPathToTab(path: string): ControlTabId {
 	}
 	if (path === 'rules.max_send_backs') {
 		return 'gateway';
+	}
+	if (
+		path === 'resources.cgroup_sandbox' ||
+		path === 'resources.max_swap_delta_gib'
+	) {
+		return 'models';
 	}
 	const top = (path.split('.')[0] ?? '').trim();
 	const matched = CONTROL_TABS.find((t) => t.pathPrefixes.includes(top));

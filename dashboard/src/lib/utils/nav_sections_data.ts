@@ -133,6 +133,24 @@ export const NODES_SECTIONS: readonly SectionEntry[] = [
 
 export const MODELS_SECTIONS: readonly SectionEntry[] = [
 	{
+		id: 'models-4tier-fit',
+		label: '4-Tier Fleet Fit Planner & Calibration Matrix',
+		shortLabel: '4-Tier Fit',
+		route: '/models',
+		keywords: [
+			'4-tier',
+			'fit',
+			'planner',
+			'calibration',
+			'matrix',
+			'nvme',
+			'hybrid',
+			'cpu',
+			'gpu',
+			'priors'
+		]
+	},
+	{
 		id: 'models-inventory',
 		label: 'Configured Models, Prune & Finder',
 		shortLabel: 'Inventory & Finder',
@@ -234,7 +252,11 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 				'bandit',
 				'prior_strength',
 				'cost_profile',
-				'exploration'
+				'exploration',
+				'urgency',
+				'default_urgency',
+				'interactive_max_latency_s',
+				'sla'
 			]
 		},
 		{
@@ -312,6 +334,28 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 			route: '/control',
 			controlTab: 'models',
 			keywords: ['cleanup', 'prune', 'prune_unused', 'models_cleanup', 'disk']
+		},
+		{
+			id: 'ctrl-models-storage-engines',
+			label: '4-Tier Thrash Guard, NVMe Storage Pools & Specialized Engines',
+			shortLabel: 'Storage & Engines',
+			route: '/control',
+			controlTab: 'models',
+			keywords: [
+				'storage',
+				'storage_pools',
+				'nvme',
+				'thrash',
+				'cgroup',
+				'cgroup_sandbox',
+				'max_swap_delta_gib',
+				'engines',
+				'ik_llamacpp',
+				'bitnet',
+				'ktransformers',
+				'airllm',
+				'sglang'
+			]
 		}
 	],
 	energy: [

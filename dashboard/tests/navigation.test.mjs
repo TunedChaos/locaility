@@ -219,6 +219,9 @@ test('countDirtyByControlTab maps all top-level and cross-namespace Control Pane
 			'no_gpu_pinning',
 			'profile_posture',
 			'model_profiles.qwen4.temperature',
+			'storage_pools',
+			'resources.cgroup_sandbox',
+			'resources.max_swap_delta_gib',
 			'gateway.node_health_interval_s',
 			'gateway.node_health_timeout_s',
 			'gateway.node_failure_threshold',
@@ -233,7 +236,7 @@ test('countDirtyByControlTab maps all top-level and cross-namespace Control Pane
 		preferences: 0,
 		gateway: 3,
 		nodes: 3,
-		models: 8,
+		models: 11,
 		energy: 0,
 		system: 0
 	});
