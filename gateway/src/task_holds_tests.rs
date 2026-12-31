@@ -4,10 +4,8 @@
 use super::*;
 
 fn temp_db(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("locaility-gateway-taskholds-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("locaility.db")
+    crate::kit::test_env::unique_temp_dir(&format!("locaility-gateway-taskholds-{name}"))
+        .join("locaility.db")
 }
 
 fn holds(path: &std::path::Path) -> TaskHolds {
