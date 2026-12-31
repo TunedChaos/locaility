@@ -248,7 +248,11 @@ pub fn load_local_scorecards_for_prune(state_dir: &Path, cfg_val: &Value) -> Vec
     let mut parsed = Config::from_value(cfg_val).unwrap_or_default();
     parsed.source_path = Some(state_dir.join("config.json"));
     let fp = local_hardware_fingerprint(&parsed, &[]);
-    list_for_node_fingerprint(&conn, "local", &fp).unwrap_or_default()
+    let cards = list_for_node_fingerprint(&conn, "local", &fp).unwrap_or_default();
+    if !cards.is_empty() {
+        return cards;
+    }
+    list_for_node_fingerprint(&conn, "local", "").unwrap_or_default()
 }
 
 #[cfg(test)]

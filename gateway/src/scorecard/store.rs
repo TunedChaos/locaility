@@ -695,6 +695,7 @@ pub fn merge_remote_worker_summaries(
 }
 
 /// Load all valid scorecards for `node_id` and `hardware_fingerprint` (used by `finder/prune.rs`).
+/// When `hardware_fingerprint` is empty, matches all valid scorecards for `node_id`.
 pub fn list_for_node_fingerprint(
     conn: &Connection,
     node_id: &str,
@@ -703,17 +704,34 @@ pub fn list_for_node_fingerprint(
     if !table_exists(conn)? {
         return Ok(Vec::new());
     }
-    let mut stmt = conn
-        .prepare(
-            "SELECT node_id, hardware_fingerprint, model_id, task_tier,
-                    alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh, ewma_cloud_reviews,
-                    total_runs, escalations, is_seeded, prior_source, last_used_at, updated_at
-             FROM model_scorecards
-             WHERE node_id = ?1 AND hardware_fingerprint = ?2",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![node_id, hardware_fingerprint], row_to_scorecard)
-        .map_err(|e| e.to_string())?;
-    Ok(rows.flatten().filter(ModelScorecard::is_valid).collect())
+    let fp = hardware_fingerprint.trim();
+    if fp.is_empty() {
+        let mut stmt = conn
+            .prepare(
+                "SELECT node_id, hardware_fingerprint, model_id, task_tier,
+                        alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh, ewma_cloud_reviews,
+                        total_runs, escalations, is_seeded, prior_source, last_used_at, updated_at
+                 FROM model_scorecards
+                 WHERE node_id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![node_id], row_to_scorecard)
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().filter(ModelScorecard::is_valid).collect())
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT node_id, hardware_fingerprint, model_id, task_tier,
+                        alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh, ewma_cloud_reviews,
+                        total_runs, escalations, is_seeded, prior_source, last_used_at, updated_at
+                 FROM model_scorecards
+                 WHERE node_id = ?1 AND hardware_fingerprint = ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![node_id, fp], row_to_scorecard)
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().filter(ModelScorecard::is_valid).collect())
+    }
 }
