@@ -251,3 +251,25 @@ fn replica_unknown_policy_falls_back_to_spread() {
     assert_eq!(spread, unknown);
     assert_eq!(spread, std::cmp::Ordering::Greater);
 }
+
+#[test]
+fn replica_rank_prefers_gpu_and_cpu_over_smaller_nvme_slot() {
+    let mut s_nvme = slot("local-nvme", "local", 0, 20);
+    s_nvme.device = "nvme".to_string();
+    let mut s_cpu = slot("local-cpu", "local", 0, 26);
+    s_cpu.device = "cpu".to_string();
+    let mut s_gpu = slot("slot1", "local", 0, 20);
+    s_gpu.device = "gpu".to_string();
+
+    let st = state(vec![s_nvme, s_cpu, s_gpu]);
+    assert_eq!(
+        replica_rank(&st, "spread", "m", &st.slots[2], &st.slots[0]),
+        std::cmp::Ordering::Less,
+        "GPU slot1 must outrank NVMe local-nvme"
+    );
+    assert_eq!(
+        replica_rank(&st, "spread", "m", &st.slots[1], &st.slots[0]),
+        std::cmp::Ordering::Less,
+        "CPU local-cpu (26G) must outrank NVMe local-nvme (20G) despite larger memory budget"
+    );
+}

@@ -200,6 +200,10 @@ pub(crate) fn replica_rank(st: &State, policy: &str, model: &str, a: &Slot, b: &
     key.1
         .cmp(&key.0)
         .then_with(|| load_ratio(st, &a.node).total_cmp(&load_ratio(st, &b.node)))
+        .then_with(|| {
+            crate::device::device_tier_rank(&a.device)
+                .cmp(&crate::device::device_tier_rank(&b.device))
+        })
         .then_with(|| a.memory_gib.total_cmp(&b.memory_gib))
 }
 

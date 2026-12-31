@@ -320,7 +320,10 @@ pub fn rank_joint_arms(
             .find(|s| s.ready && s.model.as_deref() == Some(name.as_str()) && !s.is_busy())
         {
             model_placements.push((name.as_str(), spec, Some(warm), true));
-        } else if let Some(best_slot) = compat.into_iter().min_by_key(|s| s.in_flight) {
+        } else if let Some(best_slot) = compat
+            .into_iter()
+            .min_by(|a, b| crate::selector::rank::slot_order(a, b, target_tier))
+        {
             let is_warm = best_slot.ready && best_slot.model.as_deref() == Some(name.as_str());
             model_placements.push((name.as_str(), spec, Some(best_slot), is_warm));
         }

@@ -405,3 +405,90 @@ fn five_node_heterogeneous_fleet_water_fills_six_subtasks() {
         "local" | "worker-a"
     ));
 }
+
+#[test]
+fn compute_placement_prefers_gpu_and_cpu_over_nvme_and_honors_preferred_slot() {
+    let cfg = Config::from_value(&serde_json::json!({
+        "runtime": "llamacpp",
+        "models": {
+            "m-small": {"source": "org/m-small:Q8_0", "size_gib": 0.6, "memory_gib": 2.6, "tier": "small", "roles": ["triage"]},
+            "m-large": {"source": "org/m-large:Q4_K_M", "size_gib": 15.4, "memory_gib": 18.0, "tier": "large", "roles": ["code"]}
+        }
+    }))
+    .unwrap();
+    let slots = vec![
+        SlotSnapshot {
+            name: "local-nvme".into(),
+            node: "local".into(),
+            device: "nvme".into(),
+            memory_gib: 20.4,
+            node_healthy: true,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "local-cpu".into(),
+            node: "local".into(),
+            device: "cpu".into(),
+            memory_gib: 25.7,
+            node_healthy: true,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "slot1".into(),
+            node: "local".into(),
+            device: "gpu".into(),
+            memory_gib: 20.4,
+            node_healthy: true,
+            max_concurrency: 1,
+            ..SlotSnapshot::default()
+        },
+    ];
+
+    // 1. Unpinned parallel batch: large code -> slot1 (gpu), small triage -> local-cpu (cpu), NEVER local-nvme!
+    let unpinned_req = PlacementRequest {
+        subtasks: vec![
+            SubtaskSpec {
+                id: "code-1".into(),
+                role: "code".into(),
+                ..SubtaskSpec::default()
+            },
+            SubtaskSpec {
+                id: "triage-1".into(),
+                role: "triage".into(),
+                ..SubtaskSpec::default()
+            },
+        ],
+        ..PlacementRequest::default()
+    };
+    let unpinned = compute_placement(&cfg, &slots, &[], &unpinned_req).unwrap();
+    assert_eq!(unpinned.assignments[0].slot, "slot1");
+    assert_eq!(unpinned.assignments[1].slot, "local-cpu");
+
+    // 2. Explicit preferred_slot pins must bind exact slots without spilling onto local-nvme.
+    let pinned_req = PlacementRequest {
+        subtasks: vec![
+            SubtaskSpec {
+                id: "pin-cpu".into(),
+                role: "triage".into(),
+                model: Some("m-small".into()),
+                preferred_node: Some("local".into()),
+                preferred_slot: Some("local-cpu".into()),
+                ..SubtaskSpec::default()
+            },
+            SubtaskSpec {
+                id: "pin-gpu".into(),
+                role: "triage".into(),
+                model: Some("m-small".into()),
+                preferred_node: Some("local".into()),
+                preferred_slot: Some("slot1".into()),
+                ..SubtaskSpec::default()
+            },
+        ],
+        ..PlacementRequest::default()
+    };
+    let pinned = compute_placement(&cfg, &slots, &[], &pinned_req).unwrap();
+    assert_eq!(pinned.assignments[0].slot, "local-cpu");
+    assert_eq!(pinned.assignments[1].slot, "slot1");
+}

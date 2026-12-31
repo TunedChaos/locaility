@@ -361,10 +361,16 @@ pub(super) fn pick_best_for_subtask(
                     4
                 };
 
-                let dev_rank: u8 = if heavy {
-                    u8::from(s.device.eq_ignore_ascii_case("cpu"))
-                } else if preferred_device == Some("cpu") {
-                    u8::from(!s.device.eq_ignore_ascii_case("cpu"))
+                let is_nvme_slot = matches!(
+                    s.device.trim().to_ascii_lowercase().as_str(),
+                    "nvme" | "disk"
+                );
+                let dev_rank: u8 = if let Some(pd) = preferred_device {
+                    u8::from(!s.device.eq_ignore_ascii_case(pd))
+                } else if is_nvme_slot {
+                    3
+                } else if heavy {
+                    crate::device::device_tier_rank(&s.device)
                 } else {
                     0
                 };
@@ -443,6 +449,31 @@ pub(super) fn pick_best_for_subtask(
         .collect();
 
     let mut scoped_indices = all_active_indices.clone();
+    if let Some(ps) = sub
+        .preferred_slot
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let matching: Vec<usize> = scoped_indices
+            .iter()
+            .copied()
+            .filter(|&i| slots[i].name == ps)
+            .collect();
+        let test_cands = build_for_slots(&matching);
+        let has_valid = test_cands
+            .iter()
+            .any(|c| allow_tier_downgrade || c.tier_qualified);
+        if matching.is_empty() || !has_valid {
+            warnings.push(format!(
+                "subtask '{}' cannot fit at required '{}' tier on preferred_slot '{ps}'; falling back to best available slot",
+                sub.id,
+                min_tier.as_str()
+            ));
+        } else {
+            scoped_indices = matching;
+        }
+    }
     if let Some(pn) = preferred_node {
         let matching: Vec<usize> = scoped_indices
             .iter()
