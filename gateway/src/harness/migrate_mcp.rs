@@ -14,7 +14,7 @@ use crate::runtime;
 
 use super::migrate_apply::{commit, load_json_object, ApplyOptions, ApplyReport};
 use super::migrate_scan::{strip_marked_block, MigratedMcp, ScanInventory};
-use super::HarnessEntry;
+use super::{HarnessEntry, McpFormat};
 
 /// Markers of the goose YAML migrated-mcp block.
 pub const MIGRATED_MCP_BEGIN: &str = "# BEGIN locaility migrated-mcp";
@@ -175,8 +175,94 @@ fn append_yaml_mcp(
     )
 }
 
-/// Merge every scanned server into the target harness's MCP config, or record
-/// a warning when the harness has no MCP migration path.
+fn merge_toml_mcp(
+    inv: &ScanInventory,
+    path: &Path,
+    opts: &ApplyOptions,
+    report: &mut ApplyReport,
+) -> Result<(), String> {
+    let existed = path.is_file();
+    let mut root: toml::Table = if existed {
+        let raw =
+            fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if raw.trim().is_empty() {
+            toml::Table::new()
+        } else {
+            toml::from_str(&raw)
+                .map_err(|e| format!("cannot parse {} as TOML: {e}", path.display()))?
+        }
+    } else {
+        toml::Table::new()
+    };
+
+    let servers = root
+        .entry("mcp_servers")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| format!("{}: mcp_servers is not a TOML table", path.display()))?;
+
+    let mut added = 0usize;
+    for m in &inv.mcp {
+        if servers.contains_key(&m.name) {
+            report.actions.push(format!(
+                "skipped MCP server '{}': already configured in {}",
+                m.name,
+                path.display()
+            ));
+            continue;
+        }
+        let mut srv = toml::Table::new();
+        if let Some(url) = &m.url {
+            srv.insert("url".into(), toml::Value::String(url.clone()));
+        } else {
+            if let Some(c) = &m.command {
+                srv.insert("command".into(), toml::Value::String(c.clone()));
+            }
+            if !m.args.is_empty() {
+                srv.insert(
+                    "args".into(),
+                    toml::Value::Array(
+                        m.args
+                            .iter()
+                            .map(|a| toml::Value::String(a.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+        }
+        let mut env_tbl = toml::Table::new();
+        for (k, v) in &m.env {
+            env_tbl.insert(k.clone(), toml::Value::String(v.clone()));
+        }
+        for k in &m.secret_env {
+            env_tbl.insert(k.clone(), toml::Value::String(format!("${{{k}}}")));
+        }
+        if !env_tbl.is_empty() {
+            srv.insert("env".into(), toml::Value::Table(env_tbl));
+        }
+        servers.insert(m.name.clone(), toml::Value::Table(srv));
+        added += 1;
+    }
+
+    if added == 0 {
+        report
+            .actions
+            .push(format!("MCP: nothing new to merge into {}", path.display()));
+        return Ok(());
+    }
+    let content = toml::to_string_pretty(&root).map_err(|e| format!("cannot encode TOML: {e}"))?;
+    commit(
+        path,
+        &content,
+        existed,
+        opts.dry_run,
+        &format!("{added} MCP server(s) into {}", path.display()),
+        report,
+    )
+}
+
+/// Merge every scanned server into the target harness's MCP config using its
+/// declarative `McpFormat`, or record a warning when unsupported.
 pub(super) fn apply_mcp(
     inv: &ScanInventory,
     entry: &HarnessEntry,
@@ -190,15 +276,20 @@ pub(super) fn apply_mcp(
         return Ok(());
     };
     let path = runtime::expand_home(raw);
-    match entry.id.as_str() {
-        "opencode" => merge_json_mcp(inv, &path, "mcp", "environment", true, opts, report),
-        "crush" => merge_json_mcp(inv, &path, "mcpServers", "env", false, opts, report),
-        "cecli" => merge_json_mcp(inv, &path, "mcpServers", "env", false, opts, report),
-        "goose" => append_yaml_mcp(inv, &path, opts, report),
-        other => {
-            report
-                .warnings
-                .push(format!("no MCP migration available for harness '{other}'"));
+    match entry.effective_mcp_format() {
+        Some(McpFormat::JsonOpencode) => {
+            merge_json_mcp(inv, &path, "mcp", "environment", true, opts, report)
+        }
+        Some(McpFormat::JsonMcpServers) => {
+            merge_json_mcp(inv, &path, "mcpServers", "env", false, opts, report)
+        }
+        Some(McpFormat::TomlMcpServers) => merge_toml_mcp(inv, &path, opts, report),
+        Some(McpFormat::YamlGoose) => append_yaml_mcp(inv, &path, opts, report),
+        None => {
+            report.warnings.push(format!(
+                "no MCP migration available for harness '{}'",
+                entry.id
+            ));
             Ok(())
         }
     }

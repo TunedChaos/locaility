@@ -9,6 +9,7 @@
 pub mod community_priors;
 pub mod feedback;
 pub mod fingerprint;
+pub mod harness_store;
 pub mod store;
 pub mod view;
 

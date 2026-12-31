@@ -166,11 +166,18 @@ fn ag_session_start(state_dir: &Path) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("skipped");
     let detail = res.get("message").and_then(Value::as_str).unwrap_or("");
-    let mut msg = "LocAIlity local-first enforcement active: consult MCP 'locaility_pick' / 'locaility_plan' (or 'llm-use pick <task>') before delegatable code or test edits, delegate first passes via 'locaility_ask' / 'llm-ask' / 'opencode run', wrap builds/tests/linters in 'llm-use run --errors-only -- <cmd>' (or 'locaility_run'), review with 'locaility review-packet', run 'llm-use down' when done, and ask before any model download.".to_string();
+    let h_hint = super::harness_match::session_harness_cmd_hint(state_dir);
+    let mut msg = format!(
+        "LocAIlity local-first enforcement active: consult MCP 'locaility_pick' / 'locaility_plan' (or 'llm-use pick <task>') before delegatable code or test edits, delegate first passes via 'locaility_ask' / 'llm-ask' / '{h_hint}', wrap builds/tests/linters in 'llm-use run --errors-only -- <cmd>' (or 'locaility_run'), review with 'locaility review-packet', run 'llm-use down' when done, and ask before any model download."
+    );
     if status == "update-available" {
         msg.push_str(&format!(
             " Notice: {detail}. Ask the user before running any update."
         ));
+    }
+    if let Some(radar) = super::harness_match::build_session_start_radar_notice(state_dir) {
+        msg.push(' ');
+        msg.push_str(&radar);
     }
     register_ci_webhook();
     json!({
@@ -241,17 +248,35 @@ fn routing_hint(prompt: &str, state_dir: &Path) -> String {
         .map(|f| f.hint_suffix)
         .unwrap_or_default();
     match selector::select_model(&cfg, &slots, &|_| true, &req) {
-        Ok(pick) => format!(
-            "LocAIlity routing hint: tier={} pick={} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
-            pick.tier.as_str(),
-            pick.model,
-            pick.node.as_deref().unwrap_or("local"),
-            pick.slot.as_deref().unwrap_or("none"),
-            pick.busy,
-            pick.parallel_ready,
-            gateway_online,
-            fleet_suffix
-        ),
+        Ok(mut pick) => {
+            crate::harness::auto_select::attach_harness_to_pick(
+                &mut pick,
+                &cfg,
+                &slots,
+                state_dir,
+                None,
+                Some(prompt),
+                Some(prompt),
+                false,
+            );
+            let h_suf = pick
+                .harness
+                .as_deref()
+                .map(|h| format!(", harness={h}"))
+                .unwrap_or_default();
+            format!(
+                "LocAIlity routing hint: tier={} pick={}{} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
+                pick.tier.as_str(),
+                pick.model,
+                h_suf,
+                pick.node.as_deref().unwrap_or("local"),
+                pick.slot.as_deref().unwrap_or("none"),
+                pick.busy,
+                pick.parallel_ready,
+                gateway_online,
+                fleet_suffix
+            )
+        }
         Err(reason) => format!(
             "LocAIlity routing hint: tier={tier_s} (no local fit: {reason}; gateway_online={gateway_online}).{fleet_suffix}"
         ),
@@ -406,7 +431,13 @@ fn ag_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
     }
 
     if let Some(cmd) = guards::extract_shell_command_any(tool, input, payload) {
-        let (pick_ran, pass_ran, loaded_change) = classify_shell_pass(cmd);
+        let (mut pick_ran, mut pass_ran, mut loaded_change) = classify_shell_pass(cmd);
+        let matched_h = super::harness_match::match_harness_pass_cmd(cmd, state_dir);
+        if matched_h.is_some() {
+            pick_ran = true;
+            pass_ran = true;
+            loaded_change.get_or_insert(true);
+        }
         if pick_ran {
             state.pick_consulted = true;
             changed = true;
@@ -415,7 +446,7 @@ fn ag_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
             state.local_pass_ran = true;
             changed = true;
         }
-        if cmd.to_ascii_lowercase().contains("opencode run") {
+        if matched_h.is_some() || cmd.to_ascii_lowercase().contains("opencode run") {
             state.local_exec_attempts = state.local_exec_attempts.saturating_add(1);
             changed = true;
         }

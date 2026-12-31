@@ -11,6 +11,8 @@ pub mod calibrate;
 pub mod catalog;
 pub mod cli;
 pub mod contribute;
+pub mod model_intel;
+pub mod model_intel_sources;
 pub mod resolve;
 pub mod sanitize;
 mod sanitize_schema;

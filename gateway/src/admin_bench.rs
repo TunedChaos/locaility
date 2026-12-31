@@ -353,6 +353,10 @@ pub async fn router_decide_post(
         .get("allow_swap")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let harness_req = body
+        .get("harness")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let cfg = state
         .config
         .read()
@@ -372,7 +376,74 @@ pub async fn router_decide_post(
             optimize,
             allow_swap,
         );
-        serde_json::to_value(exp).unwrap_or_default()
+        let mut out = serde_json::to_value(&exp).unwrap_or_default();
+        let raw_cfg = crate::cli_kit::load_config_json(&state_dir);
+        let eff_sel = harness_req
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                raw_cfg
+                    .pointer("/harness/id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "auto".to_string());
+
+        if crate::harness::is_valid_auto_selector(&eff_sel) {
+            let pool = crate::harness::auto_select::resolve_auto_harness_pool(&state_dir, &raw_cfg);
+            let intent = crate::harness::auto_select::parse_auto_intent(
+                Some(&eff_sel),
+                task.as_deref(),
+                Some(&prompt),
+                false,
+            )
+            .unwrap_or(crate::harness::auto_select::AutoHarnessIntent::General);
+            let eff_tier = crate::selector::Tier::parse(&exp.inferred_tier)
+                .unwrap_or(crate::selector::Tier::Medium);
+            let joint = crate::bandit_joint::rank_joint_arms(
+                &cfg,
+                &slots,
+                &pool.eligible,
+                &state_dir,
+                intent,
+                eff_tier,
+                task.as_deref(),
+                false,
+                Some(0x5eed_cafe),
+            );
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(top) = joint.first() {
+                    obj.insert("harness".into(), json!(top.harness));
+                    obj.insert("harness_mode".into(), json!("auto"));
+                    obj.insert("harness_cmd_hint".into(), json!(top.cmd_hint));
+                }
+                obj.insert(
+                    "joint_arms".into(),
+                    serde_json::to_value(joint.into_iter().take(6).collect::<Vec<_>>())
+                        .unwrap_or_else(|_| json!([])),
+                );
+            }
+        } else if let Ok(entries) = crate::harness::load_harnesses(&state_dir) {
+            if let Some(entry) = entries.iter().find(|e| e.id == eff_sel) {
+                let chosen_m = out
+                    .get("chosen_model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("auto:code")
+                    .to_string();
+                let cmd_hint =
+                    crate::harness::auto_select::format_harness_cmd_hint(entry, &chosen_m, false);
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("harness".into(), json!(entry.id));
+                    obj.insert("harness_mode".into(), json!("pinned"));
+                    obj.insert("harness_cmd_hint".into(), json!(cmd_hint));
+                }
+            }
+        }
+        out
     })
     .await
     .unwrap_or_else(|_| json!({ "arms": [] }));

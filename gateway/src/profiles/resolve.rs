@@ -289,7 +289,29 @@ pub fn resolve_pricing(
     let Some(name) = model.map(str::trim).filter(|s| !s.is_empty()) else {
         return (fallback_in, fallback_out, fallback_in * 0.1);
     };
-    let resolved = resolve_for_config(cfg, state_dir, name, None, None, None);
+    let mut resolved = resolve_for_config(cfg, state_dir, name, None, None, None);
+    if resolved.pricing.input_usd_per_1m.is_none() || resolved.pricing.output_usd_per_1m.is_none() {
+        if let Some(bundle) = state_dir.and_then(super::model_intel::load_verified_model_intel) {
+            let spec = cfg.models.get(name);
+            if let Some(intel) = super::model_intel::lookup_model_intel(
+                &bundle,
+                name,
+                spec.and_then(|s| s.api_model.as_deref()),
+                spec.and_then(|s| s.source.as_deref()),
+            ) {
+                if resolved.pricing.input_usd_per_1m.is_none() {
+                    resolved.pricing.input_usd_per_1m = intel
+                        .prompt_price_per_mtok
+                        .filter(|v| v.is_finite() && *v > 0.0);
+                }
+                if resolved.pricing.output_usd_per_1m.is_none() {
+                    resolved.pricing.output_usd_per_1m = intel
+                        .completion_price_per_mtok
+                        .filter(|v| v.is_finite() && *v > 0.0);
+                }
+            }
+        }
+    }
     resolved.pricing.resolved_rates(fallback_in, fallback_out)
 }
 

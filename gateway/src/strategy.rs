@@ -64,6 +64,12 @@ pub struct PlanStep {
     pub rationale: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_hint: Option<crate::profiles::ProfilePlanHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_cmd_hint: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -236,6 +242,9 @@ pub fn select_plan(
                         would_swap: pick.would_swap,
                         rationale: pick.reason,
                         profile_hint,
+                        harness: None,
+                        harness_mode: None,
+                        harness_cmd_hint: None,
                     });
                 }
             }
@@ -405,6 +414,9 @@ pub fn select_plan(
                             would_swap: primary.would_swap,
                             rationale: primary.reason.clone(),
                             profile_hint: primary_hint.clone(),
+                            harness: None,
+                            harness_mode: None,
+                            harness_cmd_hint: None,
                         },
                         PlanStep {
                             role: "critique".to_string(),
@@ -423,6 +435,9 @@ pub fn select_plan(
                                     .to_string()
                             },
                             profile_hint: critic_hint,
+                            harness: None,
+                            harness_mode: None,
+                            harness_cmd_hint: None,
                         },
                     ];
                     let mut total_s = primary_swap + primary_gen + critic_swap + critic_gen;
@@ -438,6 +453,9 @@ pub fn select_plan(
                             would_swap: critic_slot.is_none(),
                             rationale: "primary model incorporates critique feedback".to_string(),
                             profile_hint: primary_hint,
+                            harness: None,
+                            harness_mode: None,
+                            harness_cmd_hint: None,
                         });
                         total_s += primary_gen
                             + if critic_slot.is_none() {
@@ -498,6 +516,9 @@ pub fn select_plan(
             would_swap: primary.would_swap,
             rationale: primary.reason.clone(),
             profile_hint,
+            harness: None,
+            harness_mode: None,
+            harness_cmd_hint: None,
         }],
         estimated_latency_s: round_1(primary_swap + primary_gen),
         rationale: primary.reason,

@@ -255,6 +255,7 @@ pub fn cmd_setup(argv: &[String], state_dir: &Path) -> i32 {
         reconfigure,
         harness_arg: None,
         install_harness: false,
+        install_prereqs: false,
     };
     if let Err(e) = run_progressive(state_dir, &mut cfg, &profile, &opts) {
         eprintln!("locaility: {e}");

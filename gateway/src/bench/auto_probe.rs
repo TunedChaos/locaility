@@ -367,6 +367,9 @@ pub async fn run_one_micro_probe(
     cases_budget: usize,
     quiet_hours: bool,
 ) -> Result<Option<AutoProbeSummary>, String> {
+    if !cfg!(test) {
+        crate::harness::intel_sync::maybe_trigger_weekly_intel_background(state_dir);
+    }
     let (_, _, uncal) = find_uncalibrated_arms(cfg, slots, state_dir);
     let Some((model, role, tier)) = uncal.first().cloned() else {
         return Ok(None);

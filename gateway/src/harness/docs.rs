@@ -51,6 +51,7 @@ fn action_for(existed: bool, changed: bool) -> String {
 /// opencode: merge `provider.locaility` into the existing config, preserving
 /// every other key (`mcp`, `$schema`, other providers, options).
 pub(super) fn opencode_doc(
+    agent_id: &str,
     path: &Path,
     gw_base: &str,
     models: &[(String, usize)],
@@ -68,8 +69,8 @@ pub(super) fn opencode_doc(
         "options": {
             "baseURL": gw_base,
             "apiKey": "locaility",
-            // Tag every request from opencode as the calling agent (issue #19).
-            "headers": {"X-LOCAILITY-Agent": "opencode"},
+            // Tag every request from the harness as the calling agent (issue #19).
+            "headers": {"X-LOCAILITY-Agent": agent_id},
         },
         "models": Value::Object(model_map(models)),
     });

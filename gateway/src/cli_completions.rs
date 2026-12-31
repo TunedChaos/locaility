@@ -179,7 +179,7 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "--self --version --bin-dir --dry-run --offline --yes --reconfigure --from-source --no-build --no-rules --no-link --resources --layout --profile --runtime" -- "$cur") )
             ;;
         install)
-            COMPREPLY=( $(compgen -W "--layout --profile --resources --runtime --context --platform --worker-platform --exclude-platform --bin-dir --iteration-level --max-rounds --max-send-backs --prune-unused --from-source --no-build --harness --install-harness --no-rules --no-link --yes --dry-run --offline" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--layout --profile --resources --runtime --context --platform --worker-platform --exclude-platform --bin-dir --iteration-level --max-rounds --max-send-backs --prune-unused --from-source --no-build --harness --install-harness --install-prereqs --no-rules --no-link --yes --dry-run --offline" -- "$cur") )
             ;;
         doctor|detect|version)
             COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
@@ -191,7 +191,7 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "install check remove --platform --project --all --out --dry-run --json" -- "$cur") )
             ;;
         harness)
-            COMPREPLY=( $(compgen -W "list select sync-models mcp migrate" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate" -- "$cur") )
             ;;
         monitor)
             COMPREPLY=( $(compgen -W "around events status" -- "$cur") )
@@ -311,7 +311,7 @@ _locaility_dispatch() {{
                     _describe 'hooks action' cmds
                     ;;
                 harness)
-                    cmds=(list select sync-models mcp migrate)
+                    cmds=(list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate)
                     _describe 'harness action' cmds
                     ;;
                 monitor)
@@ -405,7 +405,7 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from hooks' -a 'install check remove'\n",
     );
     out.push_str(
-        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list select sync-models mcp migrate'\n",
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit skills intel mcp migrate'\n",
     );
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from monitor' -a 'around events status'\n",
@@ -475,6 +475,8 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
         @('--self', '--version', '--bin-dir', '--dry-run', '--offline', '--yes', '--reconfigure', '--from-source', '--no-build', '--no-rules')
     }} elseif ($tokens[1].Value -eq 'profile') {{
         @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--require-attestation', '--no-pr')
+    }} elseif ($tokens[1].Value -eq 'harness') {{
+        @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'mcp', 'migrate', '--json', '--dry-run')
     }} else {{
         @('--help', '--json', '--dry-run')
     }}

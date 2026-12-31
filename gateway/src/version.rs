@@ -107,6 +107,9 @@ pub fn update_check(state_dir: &Path, today: Option<&str>, force: bool) -> Value
     }
 
     let _ = fs::create_dir_all(state_dir);
+    if !cfg!(test) {
+        crate::harness::intel_sync::maybe_trigger_weekly_intel_background(state_dir);
+    }
     let _ = kit::atomic_write(
         &check_path,
         serde_json::to_string_pretty(&json!({"date": today_s}))

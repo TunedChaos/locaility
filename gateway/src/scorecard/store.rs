@@ -102,6 +102,7 @@ pub fn open_readwrite(state_dir: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| format!("pragma batch failed: {e}"))?;
     migrate(&conn)?;
+    super::harness_store::migrate(&conn)?;
     Ok(conn)
 }
 

@@ -104,7 +104,7 @@ To prevent local fix-loop retries from inflating estimated cloud savings:
 
 ## Database migration and security defaults
 
-On start, the gateway runs forward-only schema migrations automatically for `locaility.db` (frozen at schema version `3`, covering `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `monitor_samples`, `monitor_events`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `speed_benchmarks`, and `model_scorecards`) and `queue.db` (schema version `1`), rejecting newer-than-supported schema versions fail-closed; see [docs/migrations.md](migrations.md).
+On start, the gateway runs forward-only schema migrations automatically for `locaility.db` (frozen at schema version `4`, covering `usage`, `cloud_usage`, `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `monitor_samples`, `monitor_events`, `downloads`, `task_holds`, `task_queue`, `benchmarks`, `speed_benchmarks`, `model_scorecards`, and `harness_scorecards`) and `queue.db` (schema version `1`), rejecting newer-than-supported schema versions fail-closed; see [docs/migrations.md](migrations.md) and [docs/harnesses.md](harnesses.md).
 
 By default, `locaility-gateway` binds to `127.0.0.1` (loopback) and requires no admin token on localhost. Non-loopback binds refuse to start unless `gateway.admin_token_env` (default `LOCAILITY_ADMIN_TOKEN`) is set in the environment (minimum 16 characters; `openssl rand -base64 32` recommended) or `--allow-insecure-lan` is explicitly passed. Tokens are sent via `Authorization: Bearer <token>` on REST calls and as the first JSON message on `/dashboard/ws` (never in URLs), and all requests pass `gateway.allowed_hosts` plus CSRF and JSON `Content-Type` checks.
 

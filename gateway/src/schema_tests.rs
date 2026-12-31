@@ -78,7 +78,7 @@ fn migrate_usage_db_upgrades_minimal_v0_and_preserves_rows() {
 
     let v = migrate_usage_db(&conn).unwrap();
     assert_eq!(v, USAGE_DB_SCHEMA_VERSION);
-    assert_eq!(read_db_schema_version(&conn).unwrap(), 3);
+    assert_eq!(read_db_schema_version(&conn).unwrap(), 4);
 
     // Existing row survived intact.
     let count: i64 = conn
@@ -101,6 +101,7 @@ fn migrate_usage_db_upgrades_minimal_v0_and_preserves_rows() {
         "monitor_samples",
         "monitor_events",
         "energy_samples",
+        "harness_scorecards",
         "benchmarks",
         "downloads",
     ] {
@@ -114,11 +115,11 @@ fn migrate_usage_db_upgrades_minimal_v0_and_preserves_rows() {
         assert_eq!(exists, 1, "missing migrated table {table}");
     }
 
-    // Migration audit log has versions 1, 2, and 3.
+    // Migration audit log has versions 1, 2, 3, and 4.
     let mig_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(mig_count, 3);
+    assert_eq!(mig_count, 4);
 
     // Running again is idempotent.
     assert_eq!(migrate_usage_db(&conn).unwrap(), USAGE_DB_SCHEMA_VERSION);
@@ -135,8 +136,8 @@ fn migrate_usage_db_upgrades_v1_and_v2_and_rejects_future_v99() {
              CREATE TABLE usage (id INTEGER PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL);",
         )
         .unwrap();
-    assert_eq!(migrate_usage_db(&conn1).unwrap(), 3);
-    assert_eq!(read_db_schema_version(&conn1).unwrap(), 3);
+    assert_eq!(migrate_usage_db(&conn1).unwrap(), 4);
+    assert_eq!(read_db_schema_version(&conn1).unwrap(), 4);
 
     // v2 fixture
     let conn2 = Connection::open_in_memory().unwrap();
@@ -146,8 +147,8 @@ fn migrate_usage_db_upgrades_v1_and_v2_and_rejects_future_v99() {
              INSERT INTO schema_version (version) VALUES (2);",
         )
         .unwrap();
-    assert_eq!(migrate_usage_db(&conn2).unwrap(), 3);
-    assert_eq!(read_db_schema_version(&conn2).unwrap(), 3);
+    assert_eq!(migrate_usage_db(&conn2).unwrap(), 4);
+    assert_eq!(read_db_schema_version(&conn2).unwrap(), 4);
 
     // Future v99 must fail safely without mutating the database.
     let conn99 = Connection::open_in_memory().unwrap();

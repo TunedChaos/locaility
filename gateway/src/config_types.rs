@@ -474,6 +474,9 @@ pub struct DiscoveryTrustConfig {
     pub require_pinned_revision: bool,
     pub inspect_gguf_templates: bool,
     pub strict_stage_gguf_header: bool,
+    pub allow_unattested_intel_feeds: bool,
+    pub enable_ai_model_directory: bool,
+    pub enable_free_ai_models: bool,
 }
 
 impl Default for DiscoveryTrustConfig {
@@ -484,6 +487,9 @@ impl Default for DiscoveryTrustConfig {
             require_pinned_revision: true,
             inspect_gguf_templates: true,
             strict_stage_gguf_header: false,
+            allow_unattested_intel_feeds: false,
+            enable_ai_model_directory: false,
+            enable_free_ai_models: false,
         }
     }
 }

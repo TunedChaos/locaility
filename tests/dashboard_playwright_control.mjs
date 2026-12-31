@@ -451,6 +451,55 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
       await page.unroute('**/admin/energy*', upowerRouteHandler);
     }
 
+    // 4b. Coding Harnesses 44-CLI Auto-Pool Card + Advisor & Two-Stage Install Modal
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(base + '/control?tab=system', { waitUntil: 'domcontentloaded' });
+    const harnessCard = page.locator('#card-ctrl-sys-harnesses');
+    await harnessCard.waitFor({ state: 'visible', timeout: 15000 });
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('#card-ctrl-sys-harnesses');
+        return el && el.innerText.includes('Dynamic Joint Router Mode') && el.innerText.includes('opencode');
+      },
+      null,
+      { timeout: 15000 },
+    );
+
+    await page.click('[data-testid="open-harness-advisor"]');
+    const advisorDlg = page.locator('[role="dialog"][aria-labelledby="harness-advisor-title"]');
+    await advisorDlg.waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForFunction(
+      () => {
+        const dlg = document.querySelector('[role="dialog"][aria-labelledby="harness-advisor-title"]');
+        return dlg && dlg.innerText.includes('Top Pick:');
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await advisorDlg.getByRole('button', { name: /Two-Stage Install/i }).click();
+    await advisorDlg.locator('input[placeholder*="Harness ID"]').fill('aider');
+    await advisorDlg.getByRole('button', { name: /Check Prerequisites/i }).click();
+    await page.waitForFunction(
+      () => {
+        const dlg = document.querySelector('[role="dialog"][aria-labelledby="harness-advisor-title"]');
+        return dlg && dlg.innerText.includes('Stage 1: Runtime Prerequisites') && dlg.innerText.includes('aider-chat');
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await advisorDlg.getByRole('button', { name: 'Close' }).click();
+    await advisorDlg.waitFor({ state: 'hidden', timeout: 10000 });
+
+    // Unwired harnesses in the isolated E2E state (0 wired) must NOT show active green Auto-Pool toggles!
+    const checkedUnwiredToggles = await page.evaluate(() => {
+      const toggles = Array.from(document.querySelectorAll('#card-ctrl-sys-harnesses input[data-testid^="auto-pool-toggle-"]'));
+      return toggles.filter((el) => el.checked).length;
+    });
+    assert(
+      checkedUnwiredToggles === 0,
+      'expected 0 checked Auto-Pool toggles when 0 harnesses are wired to isolated test gateway, got ' + checkedUnwiredToggles,
+    );
+
     // 5. Zero horizontal overflow across all 6 views at desktop, tablet, and mobile
     for (const [vpLabel, width, height] of VIEWPORTS) {
       await page.setViewportSize({ width, height });
