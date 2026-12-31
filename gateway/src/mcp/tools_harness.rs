@@ -57,6 +57,10 @@ pub fn definitions() -> Value {
                         "type": "boolean",
                         "description": "Automatically answer safe routine installer prompts (telemetry=no, user-space PATH=yes, skip post-install cloud login; default: true)."
                     },
+                    "accept_license": {
+                        "type": "boolean",
+                        "description": "Acknowledge and accept restricted/proprietary third-party harness license and Terms of Service for action=install_start (default: false)."
+                    },
                     "session_id": {
                         "type": "string",
                         "description": "Active PTY session ID for install_status, install_input, or install_cancel."
@@ -136,6 +140,8 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
                 .map(|e| {
                     let installed = detected.iter().any(|d| d.id == e.id && d.installed);
                     let prereqs = check_prereqs(Some(&e.id), &e.prereqs);
+                    let req_consent =
+                        crate::licensing::consent::harness_requires_explicit_consent(e);
                     json!({
                         "id": e.id,
                         "name": e.display_name(),
@@ -146,6 +152,8 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
                         "missing_prereqs": prereqs.missing,
                         "any_requires_sudo": prereqs.any_requires_sudo,
                         "installable": e.effective_install_cmd().is_some(),
+                        "licensing": e.licensing,
+                        "requires_explicit_consent": req_consent,
                     })
                 })
                 .collect();
@@ -203,12 +211,17 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
                 .get("auto_answer_routine")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            let accept_license = args_owned
+                .get("accept_license")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let snap = global_session_manager().start_session(
                 &sd,
                 StartSessionOpts {
                     harness_id: hid.to_string(),
                     install_prereqs,
                     auto_answer_routine,
+                    accept_license,
                 },
             )?;
             serde_json::to_value(snap).map_err(|e| e.to_string())

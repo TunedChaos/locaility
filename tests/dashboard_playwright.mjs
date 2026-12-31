@@ -26,6 +26,7 @@ const KNOWN_OVERVIEW_SELECTORS = [
   'nav[aria-label="Dashboard sections"] a[href]',
   '[data-testid="page-sections-bar"] button',
   '[data-testid="back-to-top"]',
+  '[data-testid="open-licenses-modal"]',
   '.card-head a[href]',
   '.card-head button[aria-controls]',
   'button.node-live-jump',
@@ -589,7 +590,7 @@ async function adminTokenAuth(browser, _sink, opts) {
 
 async function licensesModalAndOverflowSuite(browser, sink, base, helpers) {
   for (const vp of [{ width: 1440, height: 900 }, { width: 375, height: 812 }]) {
-    const { context, page } = await helpers.newPage(browser, sink, vp.width, vp.height);
+    const { context, page } = await helpers.newPage(browser, sink, vp);
     await page.goto(base, { waitUntil: 'domcontentloaded' });
     await waitGatewayConnected(page);
     await page.waitForSelector('[data-testid="open-licenses-modal"]', { state: 'visible', timeout: 15000 });
@@ -597,16 +598,16 @@ async function licensesModalAndOverflowSuite(browser, sink, base, helpers) {
     await page.click('[data-testid="open-licenses-modal"]');
     await page.waitForSelector('[data-testid="licenses-modal"]', { state: 'visible', timeout: 15000 });
     await helpers.assertNoOverflow(page, `licenses_overview_${vp.width}`);
-    await helpers.clickButtonByText(page, 'Datasets & Feeds');
+    await helpers.clickButtonByText(page, '[data-testid="licenses-modal"] button', 'Datasets & Feeds');
     await page.waitForFunction(
       () => document.body.innerText.includes('RyanAlberts/best-of-Agent-Harnesses'),
       null,
       { timeout: 10000 }
     );
     await helpers.assertNoOverflow(page, `licenses_datasets_${vp.width}`);
-    await helpers.clickButtonByText(page, 'Models & Harnesses');
+    await helpers.clickButtonByText(page, '[data-testid="licenses-modal"] button', 'Models & Harnesses');
     await helpers.assertNoOverflow(page, `licenses_models_${vp.width}`);
-    await helpers.clickButtonByText(page, 'Compiled Notices');
+    await helpers.clickButtonByText(page, '[data-testid="licenses-modal"] button', 'Compiled Notices');
     await page.waitForFunction(
       () => document.body.innerText.includes('SQLite'),
       null,
