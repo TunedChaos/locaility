@@ -256,7 +256,6 @@ pub fn plan_four_tier_fits(
         est_tok_s: eff_nvme_tok,
         recommended_runtime: "llamacpp".to_string(),
         preset: BTreeMap::from([
-            ("mmap".to_string(), json!(true)),
             ("parallel".to_string(), json!(1)),
             ("no-warmup".to_string(), json!(true)),
             ("ubatch-size".to_string(), json!(256)),

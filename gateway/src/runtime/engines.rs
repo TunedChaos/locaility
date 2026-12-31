@@ -28,7 +28,7 @@ const CPU_STRIP_KEYS: &[&str] = &[
     "tensor-split",
     "split-mode",
 ];
-const NVME_STRIP_KEYS: &[&str] = &["no-mmap", "mlock"];
+const NVME_STRIP_KEYS: &[&str] = &["no-mmap", "mlock", "mmap"];
 
 /// Canonicalize common runtime aliases while returning `None` for unknown strings.
 pub fn canonical_runtime(raw: &str) -> Option<&'static str> {
@@ -183,7 +183,7 @@ pub fn render_isolated_models_ini(
         lines.push(format!("ctx-size = {ctx}"));
     }
 
-    let mut has_mmap = false;
+    let mut has_no_mmap = false;
     let mut has_no_warmup = false;
     let mut has_ubatch = false;
     for (k, v) in &m.preset {
@@ -193,12 +193,15 @@ pub fn render_isolated_models_ini(
         if nvme_stream && NVME_STRIP_KEYS.contains(&k.as_str()) {
             continue;
         }
+        if k == "no-mmap" {
+            has_no_mmap = true;
+        }
         if k == "mmap" {
-            has_mmap = true;
-            if nvme_stream {
-                lines.push("mmap = true".to_string());
-                continue;
+            if v == &Value::Bool(false) && !has_no_mmap {
+                has_no_mmap = true;
+                lines.push("no-mmap = true".to_string());
             }
+            continue;
         }
         if k == "no-warmup" {
             has_no_warmup = true;
@@ -213,9 +216,6 @@ pub fn render_isolated_models_ini(
         lines.push(format!("{k} = {}", fmt_ini(v)));
     }
     if nvme_stream {
-        if !has_mmap {
-            lines.push("mmap = true".to_string());
-        }
         if !has_no_warmup {
             lines.push("no-warmup = true".to_string());
         }
@@ -477,7 +477,10 @@ mod tests {
         assert!(!cpu.contains("Vulkan0"), "{cpu}");
 
         let nvme = render_isolated_models_ini(&cfg, "moe", ExecutionMode::Nvme, None);
-        assert!(nvme.contains("mmap = true"), "{nvme}");
+        assert!(
+            !nvme.contains("\nmmap ="),
+            "must not emit unrecognized mmap preset key: {nvme}"
+        );
         assert!(nvme.contains("parallel = 1"), "{nvme}");
         assert!(nvme.contains("no-warmup = true"), "{nvme}");
         assert!(!nvme.contains("mlock"), "{nvme}");

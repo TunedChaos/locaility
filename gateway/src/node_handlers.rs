@@ -195,27 +195,14 @@ pub(crate) async fn load_slot(
         );
     };
     let mut guard = state.rt.lock().await;
-    if let Some(slot_val) = payload.get("slot_spec").filter(|v| v.is_object()) {
-        if !guard.cfg.slots.iter().any(|s| s.name == slot) {
-            if let Ok(mut spec) = serde_json::from_value::<SlotConfig>(slot_val.clone()) {
-                spec.name = slot.to_string();
-                guard.cfg.slots.push(spec);
-            }
-        }
+    if apply_load_slot_spec(&mut guard.cfg, slot, &payload) {
+        let _ = guard.unload_slot(None, slot).await;
     }
-    if let Some(model_val) = payload.get("model_spec").filter(|v| v.is_object()) {
-        if !guard.cfg.models.contains_key(model) {
-            if let Ok(mut spec) = serde_json::from_value::<ModelSpec>(model_val.clone()) {
-                spec.raw = model_val.clone();
-                guard.cfg.models.insert(model.to_string(), spec);
-            }
-        }
-    }
+    apply_load_model_spec(&mut guard.cfg, &state.state_dir, model, &payload);
     let slot_is_cpu = runtime::slots_or_default(&guard.cfg)
         .iter()
         .find(|s| s.name == slot)
-        .and_then(|s| s.device.as_deref())
-        .is_some_and(|d| d.eq_ignore_ascii_case("cpu"));
+        .is_some_and(crate::device::explicit_cpu);
     if !slot_is_cpu {
         if let Some(reason) = crate::node_energy::load_block_reason(&state) {
             return json_reply(
@@ -336,4 +323,134 @@ pub(crate) async fn down_all(
     let guard = state.rt.lock().await;
     guard.down();
     reply(&state, StatusCode::OK, json!({"ok": true}))
+}
+
+/// Upsert `slot_spec` from a coordinator `/load` payload into the worker's
+/// live config. Returns `true` when an existing slot switched between shared
+/// and isolated process mode so any stale assignment should be unloaded first.
+fn apply_load_slot_spec(cfg: &mut crate::config::Config, slot: &str, payload: &Value) -> bool {
+    let Some(slot_val) = payload.get("slot_spec").filter(|v| v.is_object()) else {
+        return false;
+    };
+    let Ok(mut spec) = serde_json::from_value::<SlotConfig>(slot_val.clone()) else {
+        return false;
+    };
+    spec.name = slot.to_string();
+    if let Some(idx) = cfg.slots.iter().position(|s| s.name == slot) {
+        let switched =
+            crate::device::isolated_slot(&cfg.slots[idx]) != crate::device::isolated_slot(&spec);
+        cfg.slots[idx] = spec;
+        switched
+    } else {
+        cfg.slots.push(spec);
+        false
+    }
+}
+
+/// Upsert `model_spec` from a coordinator `/load` payload while preserving
+/// worker-local or LAN-staged `.gguf` files when the coordinator's `source`
+/// path points to a coordinator-only filesystem location.
+fn apply_load_model_spec(
+    cfg: &mut crate::config::Config,
+    state_dir: &std::path::Path,
+    model: &str,
+    payload: &Value,
+) {
+    let Some(model_val) = payload.get("model_spec").filter(|v| v.is_object()) else {
+        return;
+    };
+    let Ok(mut spec) = serde_json::from_value::<ModelSpec>(model_val.clone()) else {
+        return;
+    };
+    spec.raw = model_val.clone();
+    if !runtime::is_downloaded(&spec) {
+        let existing_local = cfg
+            .models
+            .get(model)
+            .filter(|m| runtime::is_downloaded(m))
+            .and_then(|m| m.source.clone());
+        let disk_local = existing_local.or_else(|| {
+            crate::config::Config::load(&state_dir.join("config.json"))
+                .ok()
+                .and_then(|mut c| c.models.remove(model))
+                .filter(runtime::is_downloaded)
+                .and_then(|m| m.source)
+        });
+        let staged_fallback = disk_local.or_else(|| {
+            let base = spec
+                .source
+                .as_deref()
+                .and_then(|s| std::path::Path::new(s).file_name())
+                .and_then(|f| f.to_str())
+                .filter(|f| f.ends_with(".gguf"))?;
+            let cand = state_dir.join("models").join("staged").join(base);
+            cand.is_file().then(|| cand.display().to_string())
+        });
+        if let Some(local_src) = staged_fallback {
+            spec.source = Some(local_src.clone());
+            if let Some(obj) = spec.raw.as_object_mut() {
+                obj.insert("source".to_string(), json!(local_src));
+            }
+        }
+    }
+    cfg.models.insert(model.to_string(), spec);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, ExecutionMode};
+
+    #[test]
+    fn load_payload_upserts_cpu_slot_and_resolves_staged_gguf() {
+        let dir = crate::kit::test_env::unique_temp_dir("node-load-staged");
+        let staged_dir = dir.join("models").join("staged");
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        let staged_gguf = staged_dir.join("Qwen3-14B-Q4_K_M.gguf");
+        std::fs::write(&staged_gguf, b"GGUF").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.slots.push(SlotConfig {
+            name: "worker-cpu".into(),
+            role: "general".into(),
+            memory_gib: 14.0,
+            ..SlotConfig::default()
+        });
+
+        let payload = json!({
+            "model": "qwen3-14b",
+            "slot": "worker-cpu",
+            "slot_spec": {
+                "name": "worker-cpu",
+                "role": "general",
+                "device": "cpu",
+                "execution_mode": "cpu",
+                "memory_gib": 26.6,
+                "max_concurrency": 1
+            },
+            "model_spec": {
+                "source": "/coordinator/only/cache/Qwen3-14B-Q4_K_M.gguf",
+                "size_gib": 8.38,
+                "memory_gib": 11.58
+            }
+        });
+
+        let switched = apply_load_slot_spec(&mut cfg, "worker-cpu", &payload);
+        assert!(
+            switched,
+            "switching shared slot to isolated CPU must report true"
+        );
+        assert_eq!(cfg.slots[0].device.as_deref(), Some("cpu"));
+        assert_eq!(cfg.slots[0].execution_mode, Some(ExecutionMode::Cpu));
+        assert!(crate::device::explicit_cpu(&cfg.slots[0]));
+
+        apply_load_model_spec(&mut cfg, &dir, "qwen3-14b", &payload);
+        let resolved = cfg.models.get("qwen3-14b").expect("model inserted");
+        assert_eq!(
+            resolved.source.as_deref(),
+            Some(staged_gguf.to_string_lossy().as_ref())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

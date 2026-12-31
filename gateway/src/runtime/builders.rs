@@ -115,8 +115,9 @@ const CPU_STRIP_INI_KEYS: &[&str] = &[
 ];
 
 /// INI keys stripped when `allow_disk_offload = true` so llama.cpp keeps
-/// memory-mapped streaming enabled instead of pinning the full model in RAM.
-const DISK_OFFLOAD_STRIP_INI_KEYS: &[&str] = &["no-mmap", "mlock"];
+/// its default memory-mapped streaming (`use_mmap = true`) enabled instead of
+/// pinning the full model in RAM or emitting an unrecognized `mmap` preset key.
+const DISK_OFFLOAD_STRIP_INI_KEYS: &[&str] = &["no-mmap", "mlock", "mmap"];
 
 /// The INI block for one model in a models preset (shared by the full preset
 /// and the per-slot CPU preset, issue #27).
@@ -137,7 +138,7 @@ fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
     if let Some(ctx) = m.context {
         lines.push(format!("ctx-size = {ctx}"));
     }
-    let mut has_mmap = false;
+    let mut has_no_mmap = false;
     for (k, v) in &m.preset {
         if cpu_only && CPU_STRIP_INI_KEYS.contains(&k.as_str()) {
             continue;
@@ -145,17 +146,19 @@ fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
         if m.allow_disk_offload && DISK_OFFLOAD_STRIP_INI_KEYS.contains(&k.as_str()) {
             continue;
         }
+        if k == "no-mmap" {
+            has_no_mmap = true;
+        }
         if k == "mmap" {
-            has_mmap = true;
-            if m.allow_disk_offload {
-                lines.push("mmap = true".to_string());
-                continue;
+            // llama-server presets enable mmap by default and reject `mmap = ...`;
+            // only translate explicit `mmap = false` into `no-mmap = true`.
+            if v == &Value::Bool(false) && !has_no_mmap {
+                has_no_mmap = true;
+                lines.push("no-mmap = true".to_string());
             }
+            continue;
         }
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
-    }
-    if m.allow_disk_offload && !has_mmap {
-        lines.push("mmap = true".to_string());
     }
     lines
 }
