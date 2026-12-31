@@ -39,6 +39,17 @@ pub enum StagedAction {
     ModelRemove {
         models: Vec<String>,
     },
+    RemoteNodeConfig {
+        node: String,
+        delta: ConfigMutationDelta,
+    },
+    RemoteNodeRestoreBackup {
+        node: String,
+        backup_name: String,
+    },
+    RemoteNodeServiceRestart {
+        node: String,
+    },
 }
 
 impl StagedAction {
@@ -48,7 +59,23 @@ impl StagedAction {
             Self::RestoreBackup { .. } => "restore_backup",
             Self::NodeMutation { .. } => "node_mutation",
             Self::ModelRemove { .. } => "model_remove",
+            Self::RemoteNodeConfig { .. } => "remote_node_config",
+            Self::RemoteNodeRestoreBackup { .. } => "remote_node_restore_backup",
+            Self::RemoteNodeServiceRestart { .. } => "remote_node_service_restart",
         }
+    }
+
+    pub fn target_node(&self) -> Option<&str> {
+        match self {
+            Self::RemoteNodeConfig { node, .. }
+            | Self::RemoteNodeRestoreBackup { node, .. }
+            | Self::RemoteNodeServiceRestart { node } => Some(node.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn affects_local_coordinator(&self) -> bool {
+        self.target_node().is_none()
     }
 }
 
@@ -60,6 +87,8 @@ pub struct StagedItemSummary {
     pub summary: String,
     pub scopes: Vec<LockScope>,
     pub restart_needed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -70,6 +99,8 @@ pub struct AppliedRecord {
     pub ok: bool,
     pub restart_needed: bool,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node: Option<String>,
 }
 
 pub(crate) struct StagedItem {
@@ -259,6 +290,28 @@ async fn reload_and_check_restart(state: &AppState) -> Result<bool, String> {
 }
 
 pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Result<bool, String> {
+    match action {
+        StagedAction::RemoteNodeConfig { node, delta } => {
+            crate::control::remote_node_exec::execute_remote_staged_config(state, node, delta)
+                .await?;
+            return Ok(false);
+        }
+        StagedAction::RemoteNodeRestoreBackup { node, backup_name } => {
+            crate::control::remote_node_exec::execute_remote_staged_restore(
+                state,
+                node,
+                backup_name,
+            )
+            .await?;
+            return Ok(false);
+        }
+        StagedAction::RemoteNodeServiceRestart { node } => {
+            crate::control::remote_node_exec::execute_remote_staged_restart(state, node).await?;
+            return Ok(false);
+        }
+        _ => {}
+    }
+
     let (cfg_path, state_dir) = resolve_config_and_state_dir(state)?;
 
     match action {
@@ -318,5 +371,8 @@ pub async fn apply_staged_action(state: &AppState, action: &StagedAction) -> Res
             backup_and_write_config(&cfg_path, &state_dir, cfg_val)?;
             reload_and_check_restart(state).await
         }
+        StagedAction::RemoteNodeConfig { .. }
+        | StagedAction::RemoteNodeRestoreBackup { .. }
+        | StagedAction::RemoteNodeServiceRestart { .. } => unreachable!(),
     }
 }

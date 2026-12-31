@@ -37,9 +37,15 @@ pub fn definitions() -> Value {
                             "profile_sync",
                             "router_show",
                             "router_set",
+                            "node_show",
+                            "node_set",
                             "reload"
                         ],
                         "description": "Operation to perform (default: show)."
+                    },
+                    "node": {
+                        "type": "string",
+                        "description": "Optional remote worker node name for action='node_show', 'node_set', or 'show' (omit or 'local' for coordinator)."
                     },
                     "key": {
                         "type": "string",
@@ -121,11 +127,46 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
     let state = state_dir.to_path_buf();
     let args_owned = args.clone();
     match name {
-        "locaility_config" => Some(
-            tokio::task::spawn_blocking(move || call_config(&args_owned, &state))
-                .await
-                .unwrap_or_else(|e| tool_err(format!("config task failed: {e}"))),
-        ),
+        "locaility_config" => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("show");
+            let remote_node = str_arg(args, "node").filter(|n| *n != "local");
+            if action == "node_show" || (action == "show" && remote_node.is_some()) {
+                let Some(node_name) = remote_node else {
+                    return Some(tool_err(
+                        "action='node_show' requires a non-empty remote 'node' name".to_string(),
+                    ));
+                };
+                let res =
+                    crate::control::remote_node_exec::mcp_node_show(state_dir, node_name).await;
+                return Some(match res {
+                    Ok(v) => ok_json(v),
+                    Err(e) => tool_err(e),
+                });
+            }
+            if action == "node_set" {
+                let Some(node_name) = remote_node else {
+                    return Some(tool_err(
+                        "action='node_set' requires a non-empty remote 'node' name".to_string(),
+                    ));
+                };
+                let key_opt = str_arg(args, "key");
+                let raw_val = args.get("value").and_then(Value::as_str).unwrap_or("");
+                let apply = flag(args, "apply");
+                let res = crate::control::remote_node_exec::mcp_node_set(
+                    state_dir, node_name, key_opt, raw_val, apply,
+                )
+                .await;
+                return Some(match res {
+                    Ok(v) => ok_json(v),
+                    Err(e) => tool_err(e),
+                });
+            }
+            Some(
+                tokio::task::spawn_blocking(move || call_config(&args_owned, &state))
+                    .await
+                    .unwrap_or_else(|e| tool_err(format!("config task failed: {e}"))),
+            )
+        }
         "locaility_service" => Some(
             tokio::task::spawn_blocking(move || call_service(&args_owned, &state))
                 .await

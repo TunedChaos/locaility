@@ -12,7 +12,7 @@ mod finder_tools;
 #[cfg(test)]
 mod tests;
 mod tools;
-mod tools_config;
+pub(crate) mod tools_config;
 mod tools_doctor;
 mod tools_node;
 mod tools_plan;
