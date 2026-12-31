@@ -262,6 +262,18 @@ pub struct ModelSpec {
     pub tags: Vec<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Optional hierarchical capability facets (e.g. `["code/systems/rust", "spatial-3d/scene/openusd"]`).
+    #[serde(default)]
+    pub facets: Vec<String>,
+    /// Optional supported modalities and protocols (e.g. `["text", "image_in", "tool_calling"]`).
+    #[serde(default)]
+    pub modalities: Vec<String>,
+    /// Optional upstream base model identifier harvested from Hugging Face or GGUF metadata.
+    #[serde(default)]
+    pub base_model: Option<String>,
+    /// Optional local base model name when this entry is a specialist LoRA or fine-tune adapter.
+    #[serde(default)]
+    pub adapter_of: Option<String>,
     #[serde(default)]
     pub tier: Option<String>,
     #[serde(default)]
@@ -340,6 +352,10 @@ impl Default for ModelSpec {
             roles: Vec::new(),
             tags: Vec::new(),
             capabilities: Vec::new(),
+            facets: Vec::new(),
+            modalities: Vec::new(),
+            base_model: None,
+            adapter_of: None,
             tier: None,
             params_b: None,
             active_params_b: None,

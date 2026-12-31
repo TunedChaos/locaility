@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::SystemTime;
 
+use super::facet_store::{load_all_facet_scorecards, FacetScorecard, FacetScorecardKey};
 use super::fingerprint::match_feasible_arms;
 use super::harness_store::{load_all_harness_scorecards, HarnessScorecard, HarnessScorecardKey};
 use super::store::{open_readonly, row_to_scorecard, table_exists, LoadScorecardsError};
@@ -51,6 +52,7 @@ pub struct CachedScorecards {
     stamp: DbFileStamp,
     model_cards: BTreeMap<ScorecardKey, ModelScorecard>,
     harness_cards: BTreeMap<HarnessScorecardKey, HarnessScorecard>,
+    facet_cards: BTreeMap<FacetScorecardKey, FacetScorecard>,
     latest_node_watts: BTreeMap<String, f64>,
 }
 
@@ -61,6 +63,14 @@ impl CachedScorecards {
 
     pub fn get_harness(&self, key: &HarnessScorecardKey) -> Option<&HarnessScorecard> {
         self.harness_cards.get(key)
+    }
+
+    pub fn get_facet(&self, key: &FacetScorecardKey) -> Option<&FacetScorecard> {
+        self.facet_cards.get(key)
+    }
+
+    pub fn facet_cards(&self) -> &BTreeMap<FacetScorecardKey, FacetScorecard> {
+        &self.facet_cards
     }
 
     pub fn live_watts(&self, node_id: &str) -> Option<f64> {
@@ -271,12 +281,14 @@ pub fn snapshot_cached(
     let model_cards = load_all_model_scorecards(&conn).map_err(LoadScorecardsError::StoreError)?;
     let harness_cards =
         load_all_harness_scorecards(&conn).map_err(LoadScorecardsError::StoreError)?;
+    let facet_cards = load_all_facet_scorecards(&conn).map_err(LoadScorecardsError::StoreError)?;
     let latest_node_watts = load_latest_node_watts(&conn);
     let final_stamp = probe_db_stamp(&key)?.unwrap_or(stamp);
     let snap = Arc::new(CachedScorecards {
         stamp: final_stamp,
         model_cards,
         harness_cards,
+        facet_cards,
         latest_node_watts,
     });
 

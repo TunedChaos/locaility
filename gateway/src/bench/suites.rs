@@ -105,7 +105,20 @@ mod tests {
             serde_json::from_str(kit::EMBEDDED_BENCH_SUITES_JSON).expect("embedded suites parse");
         file.validate().expect("embedded suites valid");
         let roles = file.role_names();
-        assert_eq!(roles, vec!["code", "reasoning", "triage", "writing"]);
+        assert_eq!(
+            roles,
+            vec![
+                "accounting",
+                "analytics",
+                "code",
+                "gui-control",
+                "openusd-3d",
+                "reasoning",
+                "triage",
+                "vector-2d",
+                "writing",
+            ]
+        );
         for role in &roles {
             let cases = file.cases_for(role).unwrap();
             assert!(cases.len() >= 3 && cases.len() <= 8, "role {role} size");

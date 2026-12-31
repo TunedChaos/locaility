@@ -90,6 +90,7 @@ pub fn open_readwrite(state_dir: &Path) -> Result<Connection, String> {
     crate::db_pragmas::apply_lean_pragmas(&conn)?;
     migrate(&conn)?;
     super::harness_store::migrate(&conn)?;
+    super::facet_store::migrate(&conn)?;
     Ok(conn)
 }
 

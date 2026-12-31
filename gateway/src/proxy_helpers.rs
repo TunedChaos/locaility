@@ -366,7 +366,8 @@ pub(crate) fn init_usage_record(
     stream: bool,
 ) -> UsageRecord {
     let agent = extract_agent(headers, body_json);
-    let tag = header_str(headers, "X-LOCAILITY-Tag");
+    let tag =
+        header_str(headers, "X-LOCAILITY-Tag").or_else(|| header_str(headers, "X-LOCAILITY-Facet"));
     UsageRecord {
         ts: Some(clock::utc_now_iso()),
         kind: "local".to_string(),

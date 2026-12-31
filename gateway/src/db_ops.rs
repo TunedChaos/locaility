@@ -36,6 +36,7 @@ const RESETTABLE_USAGE_TABLES: &[&str] = &[
     "monitor_samples",
     "monitor_events",
     "model_scorecards",
+    "facet_scorecards",
     "harness_scorecards",
     "benchmarks",
     "speed_benchmarks",

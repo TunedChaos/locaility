@@ -140,6 +140,106 @@
         "prompt": "A dark drawer holds 10 black socks, 12 navy socks, and 8 gray socks. What is the minimum number of socks you must draw to guarantee at least one matching pair? Reply with only the number.",
         "verifier": { "type": "exact", "expected": "4", "case_sensitive": true }
       }
+    ],
+    "openusd-3d": [
+      {
+        "id": "usd-stage-header",
+        "tier": "small",
+        "prompt": "Write the exact first-line ASCII magic header of an OpenUSD version 1.0 `.usda` file. Reply with only that single line.",
+        "verifier": { "type": "exact", "expected": "#usda 1.0", "case_sensitive": true }
+      },
+      {
+        "id": "blender-bpy-bevel",
+        "tier": "medium",
+        "prompt": "Write a short Python snippet using `bpy` that adds a `'BEVEL'` modifier to `obj`. Reply with only the Python code.",
+        "verifier": { "type": "contains_all", "contains": ["modifiers.new", "BEVEL"], "case_sensitive": false }
+      },
+      {
+        "id": "usd-xform-sphere-prim",
+        "tier": "large",
+        "prompt": "Write a minimal valid `#usda 1.0` stage defining `def Xform \"World\"` containing a child `def Sphere \"Ball\"` with `double radius = 2.0`. Reply with only the `.usda` text.",
+        "verifier": { "type": "contains_all", "contains": ["#usda 1.0", "def Xform", "def Sphere", "radius"], "case_sensitive": true }
+      }
+    ],
+    "gui-control": [
+      {
+        "id": "gui-click-action-json",
+        "tier": "small",
+        "prompt": "Format a GUI click action at pixel (420, 180) as a JSON object with exact keys \"action\", \"x\", and \"y\". Reply with only the JSON object.",
+        "verifier": { "type": "json_keys", "keys": ["action", "x", "y"] }
+      },
+      {
+        "id": "gui-bbox-center",
+        "tier": "medium",
+        "prompt": "A button bounding box has top-left (100, 200) and bottom-right (260, 240). Reply with only a JSON object containing keys \"x\" and \"y\" for its exact center pixel.",
+        "verifier": { "type": "contains_all", "contains": ["180", "220"], "case_sensitive": false }
+      },
+      {
+        "id": "gui-wayland-shortcut-plan",
+        "tier": "large",
+        "prompt": "Return a JSON object with exact top-level keys \"window_target\", \"action\", \"keys\", and \"verify_after\" to focus window \"Blender\" and send Ctrl+S. Reply with only JSON.",
+        "verifier": { "type": "json_keys", "keys": ["window_target", "action", "keys", "verify_after"] }
+      }
+    ],
+    "vector-2d": [
+      {
+        "id": "svg-circle-icon",
+        "tier": "small",
+        "prompt": "Write a minimal inline `<svg>` element with `viewBox=\"0 0 24 24\"` containing one `<circle>` element. Reply with only the SVG markup.",
+        "verifier": { "type": "contains_all", "contains": ["<svg", "viewBox", "<circle"], "case_sensitive": false }
+      },
+      {
+        "id": "mermaid-flowchart-lr",
+        "tier": "medium",
+        "prompt": "Write a two-node Mermaid diagram starting with `flowchart LR` connecting node `A` to node `B`. Reply with only the Mermaid source.",
+        "verifier": { "type": "contains_all", "contains": ["flowchart LR", "-->"], "case_sensitive": true }
+      },
+      {
+        "id": "svg-accessible-badge",
+        "tier": "large",
+        "prompt": "Write a valid `<svg>` badge with `viewBox`, `<title>`, `<rect>`, and `<text>` elements and no `<script>` tag. Reply with only the SVG markup.",
+        "verifier": { "type": "contains_all", "contains": ["<svg", "viewBox", "<title>", "<rect", "<text"], "not_contains": ["<script"], "case_sensitive": false }
+      }
+    ],
+    "analytics": [
+      {
+        "id": "analytics-median-outlier",
+        "tier": "small",
+        "prompt": "What is the median of the sample [12, 15, 14, 19, 900]? Reply with only the number.",
+        "verifier": { "type": "exact", "expected": "15", "case_sensitive": true }
+      },
+      {
+        "id": "analytics-yoy-growth",
+        "tier": "medium",
+        "prompt": "Revenue grew from 80 to 100 year-over-year. What is the percentage growth? Reply with only the integer number without a percent sign.",
+        "verifier": { "type": "exact", "expected": "25", "case_sensitive": true }
+      },
+      {
+        "id": "analytics-window-sql",
+        "tier": "large",
+        "prompt": "Write one SQL query computing a 7-day rolling sum of `revenue` ordered by `day` over `daily_sales` using `OVER` and `ROWS BETWEEN 6 PRECEDING AND CURRENT ROW`. Reply with only SQL.",
+        "verifier": { "type": "contains_all", "contains": ["SUM(revenue)", "OVER", "6 PRECEDING", "CURRENT ROW"], "case_sensitive": false }
+      }
+    ],
+    "accounting": [
+      {
+        "id": "acct-accounting-equation",
+        "tier": "small",
+        "prompt": "Assets equal 250000 and Liabilities equal 90000. What is Equity? Reply with only the integer number.",
+        "verifier": { "type": "exact", "expected": "160000", "case_sensitive": true }
+      },
+      {
+        "id": "acct-deferred-revenue-json",
+        "tier": "medium",
+        "prompt": "A SaaS company receives 12000 cash upfront for an annual contract not yet delivered under accrual GAAP. Reply with only a JSON object with keys \"debit_account\", \"credit_account\", and \"amount\".",
+        "verifier": { "type": "json_keys", "keys": ["debit_account", "credit_account", "amount"] }
+      },
+      {
+        "id": "acct-reconcile-bank-balance",
+        "tier": "large",
+        "prompt": "Bank statement ending balance is 18500. Deposits in transit are 2400 and outstanding checks are 1900. What is the adjusted bank balance? Reply with only the integer number.",
+        "verifier": { "type": "exact", "expected": "19000", "case_sensitive": true }
+      }
     ]
   }
 }

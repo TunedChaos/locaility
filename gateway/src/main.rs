@@ -15,6 +15,7 @@ mod app_guard;
 mod app_guard_tests;
 mod app_identity;
 mod bandit;
+mod bandit_facets;
 mod bandit_joint;
 mod bandit_priors;
 mod bandit_rightsize;
@@ -65,6 +66,7 @@ mod events_sched;
 #[cfg(test)]
 #[path = "events_tests.rs"]
 mod events_tests;
+mod facets;
 mod finder;
 mod gateway_boot;
 mod hardware;

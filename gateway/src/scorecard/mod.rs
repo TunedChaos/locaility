@@ -8,6 +8,7 @@
 
 pub mod cache;
 pub mod community_priors;
+pub mod facet_store;
 pub mod feedback;
 pub mod fingerprint;
 pub mod harness_store;

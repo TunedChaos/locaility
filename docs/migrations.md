@@ -103,7 +103,7 @@ LocAIlity stores runtime state in two SQLite WAL databases under
 - `locaility.db` (`usage_db_schema_version = 4`): usage metrics, cloud usage,
   persistent task holds and FIFO task queue, dashboard history samples,
   monitor samples and crash events, energy readings, benchmarks, downloads,
-  `model_scorecards`, and joint `harness_scorecards`.
+  `model_scorecards`, hierarchical `facet_scorecards`, and joint `harness_scorecards`.
 - `queue.db` (`queue_db_schema_version = 1`, mode `0600`): crash-durable
   pending and interrupted prompt metadata for the Live Upcoming panel and
   non-retryable cancel flow.
