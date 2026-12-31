@@ -6,6 +6,7 @@
 mod cli;
 pub mod custom;
 mod docs;
+pub mod intel_sync;
 pub mod mcp_clients;
 mod migrate;
 mod migrate_apply;

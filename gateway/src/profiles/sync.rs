@@ -458,15 +458,17 @@ pub fn cmd_sync(argv: &[String], state_dir: &Path) -> i32 {
     let mut offline = false;
     let mut cli_require_attest = false;
     let mut json_out = false;
+    let mut allow_unattested_intel = false;
     for arg in argv {
         match arg.as_str() {
             "--force" => force = true,
             "--offline" => offline = true,
             "--require-attestation" => cli_require_attest = true,
+            "--allow-unattested-intel" => allow_unattested_intel = true,
             "--json" => json_out = true,
             "-h" | "--help" | "help" => {
                 println!(
-                    "usage: locaility profile sync [--force] [--offline] [--require-attestation] [--json]"
+                    "usage: locaility profile sync [--force] [--offline] [--require-attestation] [--allow-unattested-intel] [--json]"
                 );
                 return 0;
             }
@@ -477,6 +479,13 @@ pub fn cmd_sync(argv: &[String], state_dir: &Path) -> i32 {
         }
     }
     let require_attest = attestation::is_attestation_required(state_dir, cli_require_attest);
+    let intel_res = crate::harness::intel_sync::sync_weekly_intel_live(
+        state_dir,
+        force,
+        offline,
+        allow_unattested_intel,
+    )
+    .ok();
     match sync_if_due_with_base_opts(state_dir, force, offline, None, require_attest) {
         Ok(res) => {
             if json_out {
@@ -492,6 +501,7 @@ pub fn cmd_sync(argv: &[String], state_dir: &Path) -> i32 {
                         "attestation_verified": res.attestation_verified,
                         "attestation_skipped_reason": res.attestation_skipped_reason,
                         "cache_path": res.cache_path,
+                        "weekly_intel": intel_res,
                     }))
                     .unwrap_or_default()
                 );
