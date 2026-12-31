@@ -48,6 +48,7 @@ mod cpu_slot_tests;
 mod dashboard;
 mod dashboard_ws;
 mod db_maint;
+mod db_ops;
 mod db_pragmas;
 mod device;
 mod doctor;

@@ -393,6 +393,14 @@ pub trait QueueStoreBackend: Send + Sync {
     fn list_interrupted(&self) -> Result<Vec<QueuedPromptRecord>, QueueStoreError>;
     fn recover_interrupted(&self) -> Result<usize, QueueStoreError>;
     fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError>;
+    fn compact(&self) -> Result<(), QueueStoreError> {
+        Ok(())
+    }
+    fn reset_all(&self) -> Result<usize, QueueStoreError>;
+    fn backup_sqlite_to(&self, dest: &Path) -> Result<bool, QueueStoreError> {
+        let _ = dest;
+        Ok(false)
+    }
     fn backend_name(&self) -> &'static str;
 }
 
@@ -538,6 +546,27 @@ impl QueueStore {
             self.notify();
         }
         Ok(n)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn compact(&self) -> Result<(), QueueStoreError> {
+        self.backend.compact()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn reset_all(&self) -> Result<usize, QueueStoreError> {
+        self.urgencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let n = self.backend.reset_all()?;
+        self.notify();
+        Ok(n)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn backup_sqlite_to(&self, dest: &Path) -> Result<bool, QueueStoreError> {
+        self.backend.backup_sqlite_to(dest)
     }
 
     /// Snapshot upcoming and interrupted records formatted for GET /admin/live and /dashboard/ws.

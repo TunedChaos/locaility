@@ -302,6 +302,35 @@ impl QueueStoreBackend for SqliteQueueStore {
         Ok(rows > 0)
     }
 
+    fn compact(&self) -> Result<(), QueueStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.prune_expired_locked(&conn)?;
+        crate::db_pragmas::promote_incremental_vacuum(&conn).map_err(QueueStoreError::Backend)?;
+        let _ = crate::db_pragmas::incremental_compact(&conn, 0, true)
+            .map_err(QueueStoreError::Backend)?;
+        Ok(())
+    }
+
+    fn reset_all(&self) -> Result<usize, QueueStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let deleted = conn.execute("DELETE FROM queue_entries", [])?;
+        crate::db_pragmas::promote_incremental_vacuum(&conn).map_err(QueueStoreError::Backend)?;
+        let _ = crate::db_pragmas::incremental_compact(&conn, 0, true)
+            .map_err(QueueStoreError::Backend)?;
+        Ok(deleted)
+    }
+
+    fn backup_sqlite_to(&self, dest: &Path) -> Result<bool, QueueStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if dest.exists() {
+            std::fs::remove_file(dest)?;
+        }
+        let dest_str = dest.to_string_lossy();
+        conn.execute("VACUUM INTO ?1", params![dest_str.as_ref()])?;
+        set_mode(dest, 0o600);
+        Ok(true)
+    }
+
     fn backend_name(&self) -> &'static str {
         "sqlite"
     }

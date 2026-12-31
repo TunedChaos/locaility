@@ -155,6 +155,15 @@ impl NodeHealth {
         nodes.retain(|name, _| keep.iter().any(|k| k == name));
     }
 
+    /// Clear cached remote worker scorecard summaries after a cluster DB reset.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn clear_scorecard_summaries(&self) {
+        let mut nodes = self.lock();
+        for entry in nodes.values_mut() {
+            entry.scorecard_summaries.clear();
+        }
+    }
+
     /// Sync the monitor with the current config (issue #2): register every
     /// configured remote node so it shows up right away, and drop entries
     /// for nodes that are no longer configured. Called after /admin/reload
