@@ -133,6 +133,22 @@ export const NODES_SECTIONS: readonly SectionEntry[] = [
 
 export const MODELS_SECTIONS: readonly SectionEntry[] = [
 	{
+		id: 'models-challenger-ladder',
+		label: 'Efficiency Challengers, Decision Tester & Ascending Quick-Bench',
+		shortLabel: 'Challengers',
+		route: '/models',
+		keywords: [
+			'challengers',
+			'pareto',
+			'ladder',
+			'quick-bench',
+			'decide',
+			'decision',
+			'right-sizing',
+			'downtier'
+		]
+	},
+	{
 		id: 'models-4tier-fit',
 		label: '4-Tier Fleet Fit Planner & Calibration Matrix',
 		shortLabel: '4-Tier Fit',
@@ -256,7 +272,10 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 				'urgency',
 				'default_urgency',
 				'interactive_max_latency_s',
-				'sla'
+				'sla',
+				'downtier',
+				'allow_verified_downtier',
+				'prefer_minimal_sufficient'
 			]
 		},
 		{
