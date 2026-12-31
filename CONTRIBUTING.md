@@ -26,20 +26,30 @@ Thanks for your interest in improving LocAIlity!
 - Update `README.md` and the relevant `docs/` files in the same PR as any behavior or flag change.
 - GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; edit them there and verify with `./scripts/sync-wiki.sh --dry-run`.
 
-## Tests
+## Local compiles and tests
 
-Run the full suite before opening a pull request:
+Always wrap compiles, linters, and test runs in `llm-use run --errors-only -- <cmd>` when LocAIlity is installed so active local inference drains and idle local-host model servers unload cleanly before Cargo or Vite runs.
+
+1. **After each major code change** (finishing a feature, module, or multi-file refactor), run incremental compile and tests for the touched stack:
 
 ```sh
-cargo fmt --manifest-path gateway/Cargo.toml --check
-cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
-cargo test --manifest-path gateway/Cargo.toml --locked
-./scripts/check-interface-freeze.sh
-./scripts/check-docs-sync.sh
-./scripts/sync-wiki.sh --dry-run
-./scripts/check-no-python.sh
-./scripts/check-file-size.sh
-./scripts/scrub-check.sh
+# Rust gateway changes:
+llm-use run --errors-only -- sh -c "cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings && cargo test --manifest-path gateway/Cargo.toml --locked"
+
+# Dashboard changes:
+llm-use run --errors-only -- sh -c "node --test dashboard/tests/*.test.mjs && npm --prefix dashboard run check"
+```
+
+2. **Before pushing or opening/updating a pull request**, run the full CI-parity preflight suite on the final code tree (includes `cargo build --release --locked`, `cargo test --locked`, dashboard build/tests, and automatic Playwright verification when `dashboard/` changed):
+
+```sh
+llm-use run --errors-only -- ./scripts/release-preflight.sh --base origin/main
+```
+
+You can also install the native Git `pre-push` verification hook in your clone so pushes automatically verify a fresh preflight receipt (or run preflight via `llm-use run` if stale):
+
+```sh
+locaility hooks install --platform git --project .
 ```
 
 ## Contributor License Agreement (CLA)

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Runs every automatable LocAIlity release gate in one deterministic pass
-# (zero Python). Use before opening a release PR or tagging a 1.x release.
+# (zero Python). Use before opening or updating a PR or tagging a release.
 
 set -euo pipefail
 
@@ -12,19 +12,23 @@ cd "$ROOT"
 
 BASE_REF=""
 WITH_PLAYWRIGHT=0
+SKIP_PLAYWRIGHT=0
 SKIP_CARGO_TEST=0
+SKIP_RELEASE_BUILD=0
 
 usage() {
   cat <<'EOF'
 Usage: scripts/release-preflight.sh [options]
 
 Options:
-  --base <ref>         Compare version bump and interface freeze against git ref
-                       (e.g. origin/main)
-  --with-playwright    Also run scripts/run-dashboard-playwright.sh after tests
-  --skip-cargo-test    Skip cargo test (still runs fmt, clippy, cargo-deny, and
-                       all policy checks)
-  -h, --help           Show this help
+  --base <ref>           Compare version bump, interface freeze, and dashboard
+                         diff against git ref (e.g. origin/main)
+  --with-playwright      Force running scripts/run-dashboard-playwright.sh
+  --skip-playwright      Disable automatic Playwright run even if dashboard/ changed
+  --skip-cargo-test      Skip cargo test (dev-only; does not stamp preflight receipt)
+  --skip-release-build   Skip cargo build --release --locked (dev-only; does not
+                         stamp preflight receipt)
+  -h, --help             Show this help
 EOF
 }
 
@@ -38,8 +42,16 @@ while [ $# -gt 0 ]; do
       WITH_PLAYWRIGHT=1
       shift
       ;;
+    --skip-playwright)
+      SKIP_PLAYWRIGHT=1
+      shift
+      ;;
     --skip-cargo-test)
       SKIP_CARGO_TEST=1
+      shift
+      ;;
+    --skip-release-build)
+      SKIP_RELEASE_BUILD=1
       shift
       ;;
     -h|--help)
@@ -57,6 +69,35 @@ done
 step() {
   printf '\n==> %s\n' "$1"
 }
+
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/gateway/target}"
+
+# Drain active local inference and unload idle local-host models when run directly
+# outside 'llm-use run', freeing RAM/VRAM/CPU before Cargo and Vite compile.
+if [ "${LOCAILITY_IN_RUN:-0}" != "1" ]; then
+  export LOCAILITY_IN_RUN=1
+  if command -v locaility >/dev/null 2>&1; then
+    locaility hook drain-local >/dev/null 2>&1 || true
+  elif [ -x "$TARGET_DIR/release/locaility-gateway" ]; then
+    "$TARGET_DIR/release/locaility-gateway" hook drain-local >/dev/null 2>&1 || true
+  fi
+fi
+
+# Auto-enable Playwright when dashboard/ changed against --base or in working tree.
+if [ "$WITH_PLAYWRIGHT" -eq 0 ] && [ "$SKIP_PLAYWRIGHT" -eq 0 ]; then
+  DASH_DIRTY=0
+  if [ -n "$BASE_REF" ] && git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
+    if ! git diff --quiet "$BASE_REF"...HEAD -- dashboard/ 2>/dev/null; then
+      DASH_DIRTY=1
+    fi
+  fi
+  if [ -n "$(git status --porcelain -- dashboard/ 2>/dev/null || true)" ]; then
+    DASH_DIRTY=1
+  fi
+  if [ "$DASH_DIRTY" -eq 1 ]; then
+    WITH_PLAYWRIGHT=1
+  fi
+fi
 
 step "Version alignment check"
 ./scripts/bump-version --check
@@ -99,6 +140,11 @@ else
   exit 1
 fi
 
+if [ "$SKIP_RELEASE_BUILD" -eq 0 ]; then
+  step "Rust release compile check (CI parity)"
+  LOCAILITY_SKIP_DASHBOARD_BUILD=1 cargo build --manifest-path gateway/Cargo.toml --release --locked
+fi
+
 if [ "$SKIP_CARGO_TEST" -eq 0 ]; then
   step "Full Rust unit, integration, and chaos test suite"
   LOCAILITY_SKIP_DASHBOARD_BUILD=1 cargo test --manifest-path gateway/Cargo.toml --locked
@@ -106,8 +152,19 @@ fi
 
 if [ "$WITH_PLAYWRIGHT" -eq 1 ]; then
   step "Dashboard Playwright verification"
-  LOCAILITY_SKIP_DASHBOARD_BUILD=1 cargo build --manifest-path gateway/Cargo.toml --locked
-  ./scripts/run-dashboard-playwright.sh --bin "$ROOT/gateway/target/debug/locaility-gateway"
+  PW_BIN="$TARGET_DIR/release/locaility-gateway"
+  if [ "$SKIP_RELEASE_BUILD" -ne 0 ] || [ ! -x "$PW_BIN" ]; then
+    LOCAILITY_SKIP_DASHBOARD_BUILD=1 cargo build --manifest-path gateway/Cargo.toml --locked
+    PW_BIN="$TARGET_DIR/debug/locaility-gateway"
+  fi
+  ./scripts/run-dashboard-playwright.sh --bin "$PW_BIN"
+fi
+
+if [ "$SKIP_CARGO_TEST" -eq 0 ] && [ "$SKIP_RELEASE_BUILD" -eq 0 ]; then
+  REC_BIN="$TARGET_DIR/release/locaility-gateway"
+  if [ -x "$REC_BIN" ]; then
+    "$REC_BIN" hook record-verify --tier full-preflight --project "$ROOT" >/dev/null 2>&1 || true
+  fi
 fi
 
 printf '\nrelease-preflight: ALL GATES PASSED (version %s)\n' "$(tr -d '[:space:]' < VERSION)"

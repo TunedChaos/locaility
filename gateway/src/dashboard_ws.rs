@@ -249,13 +249,16 @@ async fn serve(
         return;
     }
     let mut tick = tokio::time::interval(CHECK_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick.tick().await;
     let mut live_tick = tokio::time::interval(LIVE_THROTTLE);
+    live_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     live_tick.tick().await;
     // Event bus wake (issue #34): task lifecycle and slot events push the
     // snapshot immediately instead of waiting for the next 1s tick.
     let mut bus_rx = state.events.subscribe();
     let mut bus_tick = tokio::time::interval(BUS_THROTTLE);
+    bus_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     bus_tick.tick().await;
     let mut bus_dirty = false;
     let mut since_beat = Duration::ZERO;

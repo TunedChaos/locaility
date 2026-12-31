@@ -60,7 +60,8 @@ them before editing anything.
 - ASCII punctuation only. Never use em-dashes or en-dashes in code, docs, UI
   strings, or commit messages. Use hyphens only for hyphenated words.
 
-## Before pushing
+## Local compile and test verification (after major changes and before PRs)
 
-- Run `./scripts/release-preflight.sh --base origin/main` and make every gate
-  pass. For dashboard changes also run `./scripts/run-dashboard-playwright.sh`.
+- Wrap all local compiles, linters, and test executions in `llm-use run --errors-only -- <cmd>` (or MCP `locaility_run`). `llm-use run` drains active local inference and cleanly unloads idle local-host model servers first so RAM, VRAM, and CPU are available for builds and tests.
+- **After each major code change** (completing a module, multi-file refactor, schema/config change, or plan step): run incremental compile and unit/integration tests for the touched stack via `llm-use run --errors-only -- <cmd>` (for example `cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings && cargo test --manifest-path gateway/Cargo.toml --locked` for Rust, or `node --test dashboard/tests/*.test.mjs && npm --prefix dashboard run check` for the dashboard).
+- **Before `git push` or opening/updating a pull request:** run full CI-parity preflight on the final code tree via `llm-use run --errors-only -- ./scripts/release-preflight.sh --base origin/main` and make every gate pass (Playwright runs automatically when `dashboard/` changed against `--base`, or pass `--with-playwright` explicitly).

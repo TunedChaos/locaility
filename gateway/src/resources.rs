@@ -505,7 +505,7 @@ pub fn snapshot(state_dir: &std::path::Path) -> Value {
     let ram_total = crate::hardware::live_ram_gib().map(|(total, _)| total);
     let ram_reserve_gib = ram_total.map(|t| (r.ram.gib(t) * 100.0).round() / 100.0);
     let mut vram_reserve_gib = None;
-    if let Ok(info) = crate::hardware::detect_info() {
+    if let Ok(info) = crate::hardware::cached_detect_info() {
         if info.profile != "cpu" {
             let total: f64 = info
                 .gpus

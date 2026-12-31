@@ -484,6 +484,12 @@ async fn call_run(
             .get("on_done")
             .and_then(Value::as_str)
             .map(str::to_string),
+        cwd: args
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(runtime::expand_home),
         cmd,
     };
     match execute_run(&opts, state_dir, progress_tx).await {

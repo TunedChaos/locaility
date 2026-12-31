@@ -432,7 +432,7 @@ pub fn try_select_feasible_with_urgency(
 
     let local_hw =
         if cfg.runtime != "static" || std::env::var_os("LOCAILITY_HARDWARE_JSON").is_some() {
-            crate::hardware::detect_info().ok()
+            crate::hardware::cached_detect_info().ok()
         } else {
             None
         };

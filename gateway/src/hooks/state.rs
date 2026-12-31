@@ -36,6 +36,12 @@ pub struct SessionState {
     #[serde(default)]
     pub warned_rules: Vec<String>,
     #[serde(default)]
+    pub dirty_code_files: Vec<String>,
+    #[serde(default)]
+    pub dirty_code_lines: usize,
+    #[serde(default)]
+    pub reminded_major_change: bool,
+    #[serde(default)]
     pub updated_at: u64,
 }
 
