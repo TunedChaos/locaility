@@ -47,8 +47,8 @@ pub(crate) use parse::parse_ask_args;
 #[cfg(not(test))]
 use parse::parse_ask_args;
 use parse::{
-    new_task_id, read_prompt, read_text, resolve_agent, resolve_step_model, system_text,
-    task_headers,
+    new_task_id, read_prompt, read_text, resolve_agent, resolve_step_model,
+    resolve_step_model_pair, system_text, task_headers,
 };
 pub use parse::{split_think, strip_json_fence};
 
@@ -289,7 +289,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     break 'run 2;
                 }
             };
-            let resolved_model = match resolve_step_model(
+            let (resolved_model, gw_model) = match resolve_step_model_pair(
                 &cfg,
                 &rt,
                 gw,
@@ -300,7 +300,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             )
             .await
             {
-                Ok(m) => m,
+                Ok(pair) => pair,
                 Err(e) => {
                     eprintln!("llm-ask: {e}");
                     break 'run 3;
@@ -308,7 +308,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             };
             last_model = resolved_model.clone();
             let (endpoint, api_model) = if gw {
-                (cli_use::gateway_url(&cfg), resolved_model.clone())
+                (cli_use::gateway_url(&cfg), gw_model)
             } else {
                 let slot = cfg
                     .slots

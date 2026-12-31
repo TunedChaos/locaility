@@ -1,5 +1,6 @@
 <!-- dashboard/src/routes/models/+page.svelte -->
 <script lang="ts">
+	import ChallengerLadderCard from '$lib/components/models/ChallengerLadderCard.svelte';
 	import FleetFitCalibratePanel from '$lib/components/models/FleetFitCalibratePanel.svelte';
 	import ModelsInventory from '$lib/components/models/ModelsInventory.svelte';
 	import ProfilesEditor from '$lib/components/models/ProfilesEditor.svelte';
@@ -11,6 +12,7 @@
 
 <div class="flex min-w-0 flex-col gap-4">
 	<PageSectionsBar sections={PAGE_SECTIONS.models} />
+	<ChallengerLadderCard />
 	<FleetFitCalibratePanel />
 	<ModelsInventory />
 	<ScorecardsTable />

@@ -16,6 +16,7 @@ mod app_guard_tests;
 mod app_identity;
 mod bandit;
 mod bandit_priors;
+mod bandit_rightsize;
 mod bench;
 mod cli_ask;
 mod cli_completions;
@@ -213,9 +214,18 @@ pub fn router(state: state::AppState) -> Router {
             "/admin/bench/calibrate",
             get(admin_bench::calibrate_get).post(admin_bench::calibrate_post),
         )
+        .route("/admin/bench/challenge", post(admin_bench::challenge_post))
+        .route(
+            "/admin/find/challengers",
+            get(admin_bench::find_challengers_get),
+        )
         .route(
             "/admin/find/fit",
             get(admin_bench::find_fit_get).post(admin_bench::find_fit_post),
+        )
+        .route(
+            "/admin/router/decide",
+            post(admin_bench::router_decide_post),
         )
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))

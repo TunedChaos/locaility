@@ -226,6 +226,30 @@ export async function scorecardsSuite(browser, sink, url, helpers) {
     assert((await profileSelect.inputValue()) === 'balanced', 'expected initial router.cost_profile balanced');
     assert((await page.locator('[data-testid="router-default-urgency"]').inputValue()) === 'normal', 'expected initial router.default_urgency normal');
     assert(await page.locator('[data-testid="router-enabled-toggle"]').isChecked(), 'expected router.enabled checked');
+    assert(await page.locator('[data-testid="router-allow-downtier-toggle"]').isChecked(), 'expected router.allow_verified_downtier checked');
+    assert(await page.locator('[data-testid="router-prefer-minimal-toggle"]').isChecked(), 'expected router.prefer_minimal_sufficient checked');
+
+    // Verify Phase 3 ChallengerLadderCard on live /models (decision tester + repo challengers + dry-run ladder + collapsed w-full).
+    await page.goto(base + '/models', { waitUntil: 'domcontentloaded' });
+    const ladderCard = page.locator('[data-testid="challenger-ladder-card"]');
+    await ladderCard.waitFor({ state: 'visible', timeout: 15000 });
+    await page.fill('[data-testid="decide-prompt-input"]', 'Extract fields from ```json\n{"ok":true}\n```');
+    await page.click('[data-testid="router-decide-btn"]');
+    await page.waitForSelector('[data-testid="decide-arms-table"]', { timeout: 15000 });
+    const decideText = await ladderCard.innerText();
+    assert(decideText.includes('tier=small'), 'expected short fenced json prompt to classify as tier=small, got: ' + decideText);
+    await page.click('[data-testid="query-challengers-btn"]');
+    await waitUntil(
+      async () => (await page.locator('[data-testid="challengers-results"]').innerText()).includes('llm-find get'),
+      15000,
+      'efficiency challengers dry-run commands rendered',
+    );
+    await assertNoOverflow(page, 'models_challenger_ladder_1440');
+
+    await page.goto(base + '/control', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-control-tab="gateway"]', { timeout: 20000 });
+    await page.click('[data-control-tab="gateway"]');
+    await profileSelect.waitFor({ state: 'visible', timeout: 15000 });
 
     await page.click('[data-control-tab="models"]');
     await page.waitForSelector('[data-section-id="ctrl-models-storage-engines"]', { timeout: 15000 });

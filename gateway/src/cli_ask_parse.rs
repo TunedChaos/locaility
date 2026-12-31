@@ -315,13 +315,28 @@ pub(super) async fn resolve_step_model(
     tier: Option<Tier>,
     allow_swap: bool,
 ) -> Result<String, String> {
+    resolve_step_model_pair(cfg, rt, gw, target, task, tier, allow_swap)
+        .await
+        .map(|(m, _)| m)
+}
+
+pub(super) async fn resolve_step_model_pair(
+    cfg: &Config,
+    rt: &NativeRuntime,
+    gw: bool,
+    target: &str,
+    task: Option<&str>,
+    tier: Option<Tier>,
+    allow_swap: bool,
+) -> Result<(String, String), String> {
     let Some((inline_task, inline_tier)) = selector::parse_auto_target(target) else {
-        return Ok(target.to_string());
+        return Ok((target.to_string(), target.to_string()));
     };
     let snaps = cli_use::collect_slot_snapshots(cfg, rt, gw).await;
+    let eff_tier = tier.or(inline_tier);
     let req = PickRequest {
         task: task.map(str::to_string).or(inline_task),
-        tier: tier.or(inline_tier),
+        tier: eff_tier,
         allow_swap,
         require_downloaded: true,
         memory_budget_gib: None,
@@ -334,5 +349,15 @@ pub(super) async fn resolve_step_model(
         pick.tier.as_str(),
         pick.reason
     );
-    Ok(pick.model)
+    let gw_api_model = if gw && !allow_swap {
+        match eff_tier {
+            Some(t) if target.trim().eq_ignore_ascii_case("auto") => {
+                format!("auto:{}", t.as_str())
+            }
+            _ => target.trim().to_string(),
+        }
+    } else {
+        pick.model.clone()
+    };
+    Ok((pick.model, gw_api_model))
 }

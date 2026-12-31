@@ -12,6 +12,7 @@ pub mod calibrate_fleet;
 pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
+pub mod ladder;
 mod promote;
 mod report;
 mod speed;
@@ -52,6 +53,7 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
   locaility bench -- speed CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
   locaility bench calibrate [--role ROLE] [--models M1,M2] [--nodes all|N1,N2] [--modes gpu,hybrid,cpu,nvme]
                             [--max-challengers 1..3] [--now] [--dry-run] [--json]
+  locaility bench challenge [--role all|ROLE] [--cases N] [--quality-floor 0..1] [--full] [--promote] [--now] [--dry-run] [--json]
   locaility bench sync-priors [--file PATH] [--force] [--dry-run] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
@@ -131,6 +133,9 @@ fn parse_args(argv: &[String]) -> Result<Opts, String> {
 pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     if argv.first().map(String::as_str) == Some("calibrate") {
         return calibrate::cmd_bench_calibrate(&argv[1..], state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("challenge") {
+        return ladder::cmd_bench_challenge(&argv[1..], state_dir);
     }
     if argv.first().map(String::as_str) == Some("sync-priors") {
         return crate::scorecard::community_priors::cmd_bench_sync_priors(&argv[1..], state_dir);

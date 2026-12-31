@@ -24,6 +24,15 @@
 	const ewmaAlpha = $derived(controlStore.getEffective<number>('router.ewma_alpha', 0.2));
 	const minMatureSamples = $derived(controlStore.getEffective<number>('router.min_mature_samples', 10.0));
 	const defaultKwhUsd = $derived(controlStore.getEffective<number>('router.default_kwh_usd', 0.16));
+	const allowVerifiedDowntier = $derived(
+		Boolean(controlStore.getEffective('router.allow_verified_downtier', true))
+	);
+	const preferMinimalSufficient = $derived(
+		Boolean(controlStore.getEffective('router.prefer_minimal_sufficient', true))
+	);
+	const maxDowntierQualityDrop = $derived(
+		controlStore.getEffective<number>('router.max_downtier_quality_drop', 0.02)
+	);
 	const requirePinnedRevision = $derived(Boolean(controlStore.getEffective('router.discovery.require_pinned_revision', true)));
 	const inspectGgufTemplates = $derived(Boolean(controlStore.getEffective('router.discovery.inspect_gguf_templates', true)));
 	const strictStageGgufHeader = $derived(Boolean(controlStore.getEffective('router.discovery.strict_stage_gguf_header', false)));
@@ -252,6 +261,53 @@
 					step="0.01"
 					value={defaultKwhUsd}
 					oninput={(e) => setNumeric('router.default_kwh_usd', e.currentTarget.value, 0.16, false)}
+					class="input input-bordered input-xs font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex min-w-0 flex-col gap-0.5">
+					<span class="font-medium text-base-content/85 [overflow-wrap:anywhere]">Verified Down-Tiering</span>
+					<FieldTierBadge path="router.allow_verified_downtier" />
+				</div>
+				<input
+					type="checkbox"
+					data-testid="router-allow-downtier-toggle"
+					class="toggle toggle-primary toggle-xs"
+					checked={allowVerifiedDowntier}
+					onchange={(e) =>
+						controlStore.setPatch('router.allow_verified_downtier', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex min-w-0 flex-col gap-0.5">
+					<span class="font-medium text-base-content/85 [overflow-wrap:anywhere]">Prefer Minimal-Sufficient</span>
+					<FieldTierBadge path="router.prefer_minimal_sufficient" />
+				</div>
+				<input
+					type="checkbox"
+					data-testid="router-prefer-minimal-toggle"
+					class="toggle toggle-primary toggle-xs"
+					checked={preferMinimalSufficient}
+					onchange={(e) =>
+						controlStore.setPatch('router.prefer_minimal_sufficient', e.currentTarget.checked, true)}
+				/>
+			</label>
+
+			<label class="flex flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="flex flex-wrap items-center justify-between gap-1">
+					<span class="font-medium text-base-content/85 [overflow-wrap:anywhere]">Max Down-Tier Quality Drop</span>
+					<FieldTierBadge path="router.max_downtier_quality_drop" />
+				</span>
+				<input
+					type="number"
+					min="0"
+					max="0.25"
+					step="0.01"
+					value={maxDowntierQualityDrop}
+					oninput={(e) =>
+						setNumeric('router.max_downtier_quality_drop', e.currentTarget.value, 0.02, false)}
 					class="input input-bordered input-xs font-mono text-xs tabular-nums"
 				/>
 			</label>
