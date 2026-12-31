@@ -7,7 +7,9 @@ use std::path::Path;
 
 use rusqlite::{params, Connection};
 
-use super::fingerprint::{compute_hardware_fingerprint, local_hardware_fingerprint};
+use super::fingerprint::{
+    compute_arm_fingerprint, compute_hardware_fingerprint, local_hardware_fingerprint,
+};
 use super::store::{apply_task_outcome, record_retroactive_cloud_feedback, record_retry_telemetry};
 use super::{ScorecardKey, TaskOutcome};
 use crate::config::Config;
@@ -30,31 +32,45 @@ fn load_cfg_best_effort(state_dir: &Path) -> Config {
     Config::load(&path).unwrap_or_default()
 }
 
-fn resolve_slot_node_and_fingerprint(cfg: &Config, slot_name: Option<&str>) -> (String, String) {
-    let node_id = slot_name
-        .and_then(|sn| cfg.slots.iter().find(|s| s.name == sn))
+fn resolve_slot_node_and_fingerprint(
+    cfg: &Config,
+    slot_name: Option<&str>,
+    model_name: Option<&str>,
+) -> (String, String) {
+    let slot_cfg = slot_name.and_then(|sn| cfg.slots.iter().find(|s| s.name == sn));
+    let node_id = slot_cfg
         .and_then(|s| s.node.as_deref())
         .filter(|n| !n.trim().is_empty())
         .unwrap_or("local")
         .to_string();
 
-    if node_id == "local" {
-        return ("local".to_string(), local_hardware_fingerprint(cfg, &[]));
-    }
-    let remote_slots: Vec<SlotSnapshot> = cfg
-        .slots
-        .iter()
-        .filter(|s| s.node.as_deref() == Some(node_id.as_str()))
-        .map(|s| SlotSnapshot {
-            name: s.name.clone(),
-            memory_gib: s.memory_gib,
-            device: s.device.clone().unwrap_or_else(|| "gpu".to_string()),
-            node: node_id.clone(),
-            ..SlotSnapshot::default()
-        })
-        .collect();
-    let refs: Vec<&SlotSnapshot> = remote_slots.iter().collect();
-    let fp = compute_hardware_fingerprint(&cfg.runtime, None, &refs);
+    let base_fp = if node_id == "local" {
+        local_hardware_fingerprint(cfg, &[])
+    } else {
+        let remote_slots: Vec<SlotSnapshot> = cfg
+            .slots
+            .iter()
+            .filter(|s| s.node.as_deref() == Some(node_id.as_str()))
+            .map(|s| SlotSnapshot {
+                name: s.name.clone(),
+                memory_gib: s.memory_gib,
+                device: s.device.clone().unwrap_or_else(|| "gpu".to_string()),
+                node: node_id.clone(),
+                ..SlotSnapshot::default()
+            })
+            .collect();
+        let refs: Vec<&SlotSnapshot> = remote_slots.iter().collect();
+        compute_hardware_fingerprint(&cfg.runtime, None, &refs)
+    };
+    let Some(spec) = model_name.and_then(|m| cfg.models.get(m)) else {
+        return (node_id, base_fp);
+    };
+    let slot_dev = slot_cfg
+        .map(|s| crate::device::effective_device(s, cfg.profile.as_deref().unwrap_or("gpu")))
+        .unwrap_or("gpu");
+    let arm_mode = crate::device::resolve_arm_mode(spec, slot_dev);
+    let (eff_rt, _) = crate::runtime::engines::resolve_effective_runtime(cfg, slot_cfg, spec);
+    let fp = compute_arm_fingerprint(&base_fp, arm_mode, &eff_rt, &cfg.runtime);
     (node_id, fp)
 }
 
@@ -133,7 +149,8 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     }
 
     let cfg = load_cfg_best_effort(state_dir);
-    let (node_id, fp) = resolve_slot_node_and_fingerprint(&cfg, record.slot.as_deref());
+    let (node_id, fp) =
+        resolve_slot_node_and_fingerprint(&cfg, record.slot.as_deref(), Some(model_id));
     let tier = infer_record_tier(&cfg, model_id, record.tag.as_deref());
     let key = ScorecardKey::new(node_id.clone(), fp, model_id, tier);
 
@@ -215,7 +232,8 @@ pub fn on_cloud_usage_recorded(
         return;
     }
     let cfg = load_cfg_best_effort(state_dir);
-    let (node_id, fp) = resolve_slot_node_and_fingerprint(&cfg, slot.as_deref());
+    let (node_id, fp) =
+        resolve_slot_node_and_fingerprint(&cfg, slot.as_deref(), Some(model_id.as_str()));
     let tier = infer_record_tier(&cfg, &model_id, tag.as_deref().or(record.tag.as_deref()));
     let key = ScorecardKey::new(node_id, fp, model_id, tier);
     let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);

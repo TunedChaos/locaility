@@ -157,6 +157,32 @@ test('classifyConfigPath and locksForConfigPath match gateway control locks sema
 	const localHostLocks = locksForConfigPath('energy.ups.unload_on_battery', activeLocks);
 	assert.equal(localHostLocks.length, 1);
 	assert.equal(localHostLocks[0].scope, 'local_host');
+
+	// 4-tier storage_pools & model execution fields match gateway control/locks.rs 1:1
+	assert.deepEqual(classifyConfigPath('storage_pools'), {
+		tier: 'execution_locked',
+		scopes: [{ scope: 'local_host' }]
+	});
+	assert.deepEqual(classifyConfigPath('storage_pools.nvme_fast.path'), {
+		tier: 'execution_locked',
+		scopes: [{ scope: 'local_host' }]
+	});
+	assert.deepEqual(classifyConfigPath('models.qwen4.gguf.execution_mode'), {
+		tier: 'execution_locked',
+		scopes: [{ scope: 'model', target: 'qwen4.gguf' }]
+	});
+	assert.deepEqual(classifyConfigPath('models.qwen4.gguf.storage_pool'), {
+		tier: 'execution_locked',
+		scopes: [{ scope: 'model', target: 'qwen4.gguf' }]
+	});
+	assert.deepEqual(classifyConfigPath('router.default_urgency'), {
+		tier: 'hot_reload',
+		scopes: []
+	});
+	assert.deepEqual(classifyConfigPath('router.interactive_max_latency_s'), {
+		tier: 'hot_reload',
+		scopes: []
+	});
 });
 
 test('stagedCancelPath builds POST /admin/control/staged/{id}/cancel path with URI encoding', () => {

@@ -68,4 +68,20 @@ test('Control Panel exposes unified RouterControlCard (including ewma_alpha, min
 
 	const sysPanel = readSrc('lib/components/control/SystemRulesServicesPanel.svelte');
 	assert.match(sysPanel, /HooksMcpControlCard/);
+
+	const fitPanel = readSrc('lib/components/models/FleetFitCalibratePanel.svelte');
+	assert.match(fitPanel, /\[overflow-wrap:anywhere\]/);
+	assert.match(fitPanel, /\bmin-w-0\b/);
+	assert.match(fitPanel, /\/admin\/find\/fit/);
+	assert.match(fitPanel, /\/admin\/bench\/calibrate/);
+
+	const storagePanel = readSrc('lib/components/control/StorageEnginesControlPanel.svelte');
+	assert.match(storagePanel, /\[overflow-wrap:anywhere\]/);
+	assert.match(storagePanel, /\bmin-w-0\b/);
+	assert.match(storagePanel, /storage_pools/);
+	assert.match(storagePanel, /resources\.cgroup_sandbox/);
+	assert.match(storagePanel, /resources\.max_swap_delta_gib/);
+
+	assert.match(routerCard, /router\.default_urgency/);
+	assert.match(routerCard, /router\.interactive_max_latency_s/);
 });

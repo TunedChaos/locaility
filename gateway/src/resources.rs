@@ -69,6 +69,18 @@ pub struct Reserves {
     pub disk_fraction: f64,
     pub disk_min_gib: f64,
     pub cpu_threads: usize,
+    pub cgroup_sandbox: bool,
+    pub max_swap_delta_gib: f64,
+}
+
+/// Split resource requirements for 4-tier loads (`gpu`, `hybrid`, `cpu`, `nvme`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResourceNeed {
+    pub vram_gib: Option<f64>,
+    pub ram_gib: Option<f64>,
+    pub drive_id: Option<String>,
+    pub max_drive_streams: usize,
+    pub device: String,
 }
 
 impl Reserves {
@@ -91,6 +103,8 @@ pub fn preset(name: &str) -> Option<Reserves> {
         disk_fraction: dfrac,
         disk_min_gib: dmin,
         cpu_threads: cpu,
+        cgroup_sandbox: true,
+        max_swap_delta_gib: 2.0,
     };
     match name {
         "dedicated" => Some(make("dedicated", 0.05, 0.5, 0.02, 5.0, 0)),
@@ -198,6 +212,16 @@ pub fn from_config(cfg: &Value) -> Reserves {
     }
     if let Some(c) = res.get("reserved_cpu_threads").and_then(Value::as_u64) {
         out.cpu_threads = c as usize;
+    }
+    if let Some(b) = res.get("cgroup_sandbox").and_then(Value::as_bool) {
+        out.cgroup_sandbox = b;
+    }
+    if let Some(d) = res
+        .get("max_swap_delta_gib")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        out.max_swap_delta_gib = d;
     }
     out
 }
@@ -332,6 +356,43 @@ pub fn check_load_classified(
     need_gib: Option<f64>,
     device: &str,
 ) -> Result<(), LoadCheckError> {
+    let split = if device.eq_ignore_ascii_case("cpu") || device.eq_ignore_ascii_case("nvme") {
+        ResourceNeed {
+            vram_gib: None,
+            ram_gib: need_gib,
+            drive_id: None,
+            max_drive_streams: 1,
+            device: device.to_string(),
+        }
+    } else {
+        ResourceNeed {
+            vram_gib: need_gib,
+            ram_gib: need_gib,
+            drive_id: None,
+            max_drive_streams: 1,
+            device: device.to_string(),
+        }
+    };
+    check_split_load_classified(state_dir, &split)
+}
+
+/// 4-tier split pre-load capacity check (permanent failure only).
+pub fn check_split_physical_capacity(
+    state_dir: &std::path::Path,
+    need: &ResourceNeed,
+) -> Result<(), HardwareCapacityError> {
+    match check_split_load_classified(state_dir, need) {
+        Ok(()) => Ok(()),
+        Err(LoadCheckError::HardwareCapacity(cap)) => Err(cap),
+        Err(LoadCheckError::TransientContention(_)) => Ok(()),
+    }
+}
+
+/// 4-tier split pre-load reserve check supporting independent VRAM and RAM needs.
+pub fn check_split_load_classified(
+    state_dir: &std::path::Path,
+    split: &ResourceNeed,
+) -> Result<(), LoadCheckError> {
     if std::env::var_os("LOCAILITY_SKIP_RESERVE_CHECK").is_some() {
         return Ok(());
     }
@@ -344,11 +405,12 @@ pub fn check_load_classified(
         .as_deref()
         .map(|reason| format!("; app guard: {reason}"))
         .unwrap_or_default();
-    let need = need_gib.unwrap_or(0.0);
+    let device = split.device.as_str();
+    let ram_need = split.ram_gib.unwrap_or(0.0);
     if let Some((total, free)) = crate::hardware::live_ram_gib() {
         let reserve = r.ram.gib(total);
         classify_memory_check(
-            need,
+            ram_need,
             extra_ram,
             total,
             free,
@@ -359,9 +421,12 @@ pub fn check_load_classified(
             device,
         )?;
     }
-    if device == "cpu" {
+    if device.eq_ignore_ascii_case("cpu")
+        || (device.eq_ignore_ascii_case("nvme") && split.vram_gib.is_none())
+    {
         return Ok(());
     }
+    let vram_need = split.vram_gib.unwrap_or(0.0);
     if let Ok(info) = crate::hardware::detect_info() {
         if info.profile != "cpu" {
             let accel: Vec<_> = info
@@ -376,7 +441,7 @@ pub fn check_load_classified(
                 let mem_label = if unified { "unified memory" } else { "VRAM" };
                 let reserve = r.vram.gib(total);
                 classify_memory_check(
-                    need,
+                    vram_need,
                     extra_vram,
                     total,
                     free,

@@ -17,17 +17,26 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::{
-    llamacpp_cpu_argv, llamacpp_cpu_env, render_slot_models_ini, slots_or_default, NativeRuntime,
-    RuntimeTarget,
+    engines::{
+        airllm_argv, is_llamacpp_family, isolated_llamacpp_argv, ktransformers_argv,
+        render_isolated_models_ini, resolve_effective_runtime, resolve_storage_pool, RT_AIRLLM,
+        RT_KTRANSFORMERS, RT_MLX, RT_SGLANG, RT_VLLM,
+    },
+    llamacpp_cpu_env, mlx_argv, render_slot_models_ini, sglang_argv, slot_gpu_env,
+    slots_or_default, thrash_guard, vllm_argv, NativeRuntime, RuntimeTarget,
 };
+use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;
 
 impl NativeRuntime {
-    /// Slot names that run on a dedicated CPU llama-server (issue #27).
+    /// Slot names that run on an isolated per-slot server process (`cpu`, `hybrid`,
+    /// `nvme`, or per-slot runtime/binary override).
     pub(super) fn cpu_slot_names(&self) -> BTreeSet<String> {
         slots_or_default(&self.cfg)
             .into_iter()
-            .filter(crate::device::explicit_cpu)
+            .filter(|s| {
+                crate::device::isolated_slot(s) || self.proc_running(&format!("server-{}", s.name))
+            })
             .map(|s| s.name)
             .collect()
     }
@@ -100,13 +109,13 @@ impl NativeRuntime {
     /// counts as running for the llamacpp runtime.
     pub(super) fn llamacpp_running(&self) -> bool {
         self.proc_running("server")
-            || slots_or_default(&self.cfg).iter().any(|s| {
-                crate::device::explicit_cpu(s) && self.proc_running(&format!("server-{}", s.name))
-            })
+            || slots_or_default(&self.cfg)
+                .iter()
+                .any(|s| self.proc_running(&format!("server-{}", s.name)))
     }
 
     /// Health for the llamacpp runtime: the GPU router, or when it is not
-    /// running, any dedicated CPU slot server (issue #27).
+    /// running, any dedicated isolated slot server.
     pub(super) async fn llamacpp_healthy(&self) -> bool {
         if self.proc_running("server") {
             let Some(port) = self.proc_port("server") else {
@@ -122,9 +131,6 @@ impl NativeRuntime {
             );
         }
         for s in slots_or_default(&self.cfg) {
-            if !crate::device::explicit_cpu(&s) {
-                continue;
-            }
             let key = format!("server-{}", s.name);
             if !self.proc_running(&key) {
                 continue;
@@ -132,7 +138,13 @@ impl NativeRuntime {
             let Some(p) = self.proc_port(&key) else {
                 continue;
             };
-            let url = format!("http://{}:{p}/models", self.cfg.host);
+            let health_path = self
+                .proc_state(&key)
+                .get("health_path")
+                .and_then(Value::as_str)
+                .unwrap_or("/models")
+                .to_string();
+            let url = format!("http://{}:{p}{health_path}", self.cfg.host);
             if matches!(
                 http_client::get_json(&url, &[], 3.0).await,
                 Ok((200..=299, _))
@@ -199,22 +211,33 @@ impl NativeRuntime {
         out
     }
 
-    /// Ensure a dedicated CPU llama-server is up for a `device: "cpu"` slot,
-    /// load the model into it, and return its target (issue #27). The server
-    /// runs with no GPU layers and no visible GPU devices on a port derived
-    /// from the slot index, niced like every other backend.
-    pub(super) async fn load_cpu_slot(
+    /// Launch an isolated 4-tier slot server (`cpu`, `hybrid`, `nvme`, or a
+    /// specialized engine such as `ik_llamacpp`, `bitnet`, `ktransformers`, or `airllm`).
+    pub(super) async fn load_isolated_slot(
         &self,
         model_name: &str,
         slot_name: &str,
         idx: usize,
+        slot: &SlotConfig,
+        mode: ExecutionMode,
     ) -> Result<RuntimeTarget, String> {
+        let Some(model) = self.cfg.models.get(model_name) else {
+            return Err(format!("unknown model '{model_name}'"));
+        };
+        let (eff_rt, eff_bin) = resolve_effective_runtime(&self.cfg, Some(slot), model);
         let key = format!("server-{slot_name}");
-        let port = self.cfg.backend_port + idx as u16;
+        // Keep shared GPU router on `backend_port` free if a non-isolated slot 0
+        // launches a per-model engine override alongside other slots.
+        let port_offset = if idx == 0 && !crate::device::isolated_slot(slot) {
+            50
+        } else {
+            idx as u16
+        };
+        let port = self.cfg.backend_port + port_offset;
         let url = format!("http://{}:{port}", self.cfg.host);
-        // Already serving this model: just verify it answers.
         if self.proc_running(&key)
             && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(model_name)
+            && self.proc_port(&key) == Some(port)
         {
             let probe = format!("{url}/v1/models");
             if matches!(
@@ -223,40 +246,111 @@ impl NativeRuntime {
             ) {
                 return Ok(RuntimeTarget {
                     url,
-                    api_model: Some(self.api_model(model_name)),
+                    api_model: Some(self.api_model_for(&eff_rt, model_name)),
                 });
             }
         }
         self.stop_proc(&key);
-        let ini_path = self.state_dir.join(format!("models-{slot_name}.ini"));
-        fs::write(&ini_path, render_slot_models_ini(&self.cfg, model_name))
-            .map_err(|e| format!("write {}: {e}", ini_path.display()))?;
-        let mut argv = llamacpp_cpu_argv(&self.cfg, &ini_path, port);
-        // Cap CPU threads from the resource reserves unless the user set them.
-        if !crate::resources::threads_set(&self.cfg.server_args) {
-            let reserved = crate::resources::load(&self.state_dir).cpu_threads;
-            let cpus = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(0);
-            if let Some(t) = crate::resources::thread_limit(cpus, reserved) {
-                argv.push("--threads".to_string());
-                argv.push(t.to_string());
+        let storage_dir =
+            resolve_storage_pool(&self.cfg, Some(slot), model).map(|(_, _, path)| path);
+        let reserved = crate::resources::load(&self.state_dir).cpu_threads;
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0);
+        let thread_cap = if !crate::resources::threads_set(&self.cfg.server_args) {
+            crate::resources::thread_limit(cpus, reserved).or(self.cfg.threads)
+        } else {
+            self.cfg.threads
+        };
+
+        let (mut argv, health_path, needs_llamacpp_load) = if is_llamacpp_family(&eff_rt) {
+            let ini_path = self.state_dir.join(format!("models-{slot_name}.ini"));
+            let ini = if mode == ExecutionMode::Cpu && storage_dir.is_none() {
+                render_slot_models_ini(&self.cfg, model_name)
+            } else {
+                render_isolated_models_ini(&self.cfg, model_name, mode, storage_dir.as_deref())
+            };
+            fs::write(&ini_path, ini).map_err(|e| format!("write {}: {e}", ini_path.display()))?;
+            let mut a =
+                isolated_llamacpp_argv(&self.cfg, eff_bin.as_deref(), &ini_path, port, mode);
+            if !crate::resources::threads_set(&self.cfg.server_args) {
+                if let Some(t) = crate::resources::thread_limit(cpus, reserved) {
+                    a.push("--threads".to_string());
+                    a.push(t.to_string());
+                }
             }
+            (a, "/models", true)
+        } else {
+            let a = match eff_rt.as_str() {
+                RT_KTRANSFORMERS => ktransformers_argv(
+                    &self.cfg,
+                    &self.state_dir,
+                    model_name,
+                    model,
+                    port,
+                    thread_cap,
+                ),
+                RT_AIRLLM => airllm_argv(
+                    &self.cfg,
+                    &self.state_dir,
+                    model_name,
+                    model,
+                    slot,
+                    port,
+                    storage_dir.as_deref(),
+                ),
+                RT_VLLM => vllm_argv(&self.cfg, model_name, model, port, slot),
+                RT_SGLANG => sglang_argv(&self.cfg, model_name, model, port, slot),
+                RT_MLX => mlx_argv(&self.cfg, model, port),
+                other => return Err(format!("unknown runtime '{other}'")),
+            };
+            (a, "/v1/models", false)
+        };
+
+        if mode == ExecutionMode::Nvme || model.allow_disk_offload {
+            argv = thrash_guard::wrap_nvme_argv_live(argv, &self.state_dir);
         }
+        let env_extra = if mode == ExecutionMode::Cpu {
+            llamacpp_cpu_env()
+        } else {
+            slot_gpu_env(&self.cfg, idx, slot)
+        };
+        let dev_str = mode.as_str();
         self.spawn_proc(
             &key,
             argv,
             port,
-            "/models",
-            json!({"model": model_name, "slot": slot_name, "device": "cpu"}),
-            llamacpp_cpu_env(),
+            health_path,
+            json!({
+                "model": model_name,
+                "slot": slot_name,
+                "device": dev_str,
+                "execution_mode": dev_str,
+                "runtime": eff_rt,
+                "health_path": health_path,
+            }),
+            env_extra,
         )
         .await?;
-        self.wait_llamacpp_loaded(&url, model_name, &key).await?;
+        if needs_llamacpp_load {
+            self.wait_llamacpp_loaded(&url, model_name, &key).await?;
+        }
         Ok(RuntimeTarget {
             url,
-            api_model: Some(self.api_model(model_name)),
+            api_model: Some(self.api_model_for(&eff_rt, model_name)),
         })
+    }
+
+    pub(super) fn api_model_for(&self, runtime: &str, name: &str) -> String {
+        if runtime == RT_MLX {
+            return self
+                .cfg
+                .models
+                .get(name)
+                .and_then(|m| m.source.clone())
+                .unwrap_or_else(|| name.to_string());
+        }
+        name.to_string()
     }
 
     /// Count configured local GPU slots that share the single llamacpp GPU router.
@@ -268,7 +362,7 @@ impl NativeRuntime {
                     .node
                     .as_deref()
                     .is_none_or(|n| n.trim().is_empty() || n.eq_ignore_ascii_case("local"));
-                is_local && !crate::device::explicit_cpu(s)
+                is_local && !crate::device::isolated_slot(s)
             })
             .count()
     }

@@ -5,6 +5,8 @@ For machines without a usable GPU. Models run on the CPU through llama.cpp, usin
 ## Install the runtime
 
 - Build llama.cpp with its default CPU backend, or install a release binary: https://github.com/ggml-org/llama.cpp
+- Optional specialized CPU engines: set `"runtime": "ik_llamacpp"` (SIMD-tuned GGUF fork for `IQ4_NL` / `Q4_0` CPU kernels) or `"runtime": "bitnet"` (`bitnet.cpp` 1.58-bit ternary CPU inference for ultra-low-RAM laptops and edge machines), with optional `"server_bin"` pointing at the compiled server binary.
+- `locaility detect` and `llm-find fit` automatically inspect CPU SIMD extensions (`AVX-512 VNNI/BF16`, `AMX`, `AVX2`, `ARM NEON/dotprod/i8mm`), NUMA topology, and estimated DDR bandwidth to predict cold-start `tok/s` priors.
 - The installer sets `threads` to your thread count minus two so the machine stays usable; lower it if needed.
 
 ## Sizing

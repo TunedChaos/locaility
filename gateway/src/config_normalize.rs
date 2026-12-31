@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::config::{
-    CostProfile, DiscoveryTrustConfig, ModelSpec, ProxyCloudBypassAction, RouterConfig,
+    CostProfile, DiscoveryTrustConfig, ModelSpec, ProxyCloudBypassAction, RequestUrgency,
+    RouterConfig,
 };
 
 /// The "dashboard" block (issue #17): presentation-only settings for
@@ -43,7 +44,14 @@ pub(crate) fn normalize_models(models: Option<&Value>) -> BTreeMap<String, Model
         Value::Object(map) => {
             for (name, spec) in map {
                 if let Ok(mut model) = serde_value_from::<ModelSpec>(spec) {
-                    if !matches!(model.device.as_str(), "any" | "cpu" | "gpu") {
+                    model.device = model.device.trim().to_ascii_lowercase();
+                    if model.device.is_empty() {
+                        model.device = "any".to_string();
+                    }
+                    if !matches!(
+                        model.device.as_str(),
+                        "any" | "cpu" | "gpu" | "hybrid" | "nvme"
+                    ) {
                         continue;
                     }
                     model.raw = spec.clone();
@@ -60,7 +68,14 @@ pub(crate) fn normalize_models(models: Option<&Value>) -> BTreeMap<String, Model
                     continue;
                 };
                 if let Ok(mut model) = serde_value_from::<ModelSpec>(item) {
-                    if !matches!(model.device.as_str(), "any" | "cpu" | "gpu") {
+                    model.device = model.device.trim().to_ascii_lowercase();
+                    if model.device.is_empty() {
+                        model.device = "any".to_string();
+                    }
+                    if !matches!(
+                        model.device.as_str(),
+                        "any" | "cpu" | "gpu" | "hybrid" | "nvme"
+                    ) {
                         continue;
                     }
                     model.raw = item.clone();
@@ -118,6 +133,19 @@ fn apply_router_overlay(out: &mut RouterConfig, raw: &Value) {
     {
         out.cost_profile = cp;
     }
+    if let Some(urg) = obj
+        .get("default_urgency")
+        .and_then(Value::as_str)
+        .and_then(RequestUrgency::parse)
+    {
+        out.default_urgency = urg;
+    }
+    out.interactive_max_latency_s = clamp_finite(
+        obj.get("interactive_max_latency_s").and_then(Value::as_f64),
+        out.interactive_max_latency_s,
+        0.0,
+        3_600.0,
+    );
     out.prior_strength = clamp_finite(
         obj.get("prior_strength").and_then(Value::as_f64),
         out.prior_strength,

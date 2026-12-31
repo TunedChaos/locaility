@@ -1,22 +1,37 @@
 // gateway/src/device.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Device targeting helpers for issue #27: resolving each slot's effective
-//! device ("gpu" or "cpu"), checking model/slot device compatibility, and
-//! matching "device:cpu"/"device:gpu" pins.
+//! Device and 4-tier execution-mode targeting helpers: resolving each slot's
+//! effective device ("gpu", "hybrid", "cpu", or "nvme"), checking model/slot
+//! device compatibility, and matching "device:<tier>" pins.
 
-use crate::config::SlotConfig;
+use crate::config::{ExecutionMode, ModelSpec, SlotConfig};
 
-/// Resolve a configured slot's effective device. The slot's explicit `device`
-/// override ("gpu" or "cpu") wins; otherwise a CPU-only hardware profile
-/// defaults slots to "cpu" and every other profile to "gpu". Unknown or
-/// missing profiles are treated as GPU-capable.
+/// Resolve a configured slot's effective device tier ("gpu", "hybrid", "cpu", or "nvme").
+/// An explicit `execution_mode` (when not `Auto`) or `device` override wins;
+/// otherwise a CPU-only hardware profile defaults slots to "cpu" and every
+/// other profile to "gpu".
 pub fn effective_device(slot: &SlotConfig, hardware_profile: &str) -> &'static str {
+    if let Some(mode) = slot.execution_mode {
+        match mode {
+            ExecutionMode::Gpu => return "gpu",
+            ExecutionMode::Hybrid => return "hybrid",
+            ExecutionMode::Cpu => return "cpu",
+            ExecutionMode::Nvme => return "nvme",
+            ExecutionMode::Auto => {}
+        }
+    }
     if let Some(dev) = slot.device.as_deref().map(str::trim) {
         if dev.eq_ignore_ascii_case("cpu") {
             return "cpu";
         }
         if dev.eq_ignore_ascii_case("gpu") {
             return "gpu";
+        }
+        if dev.eq_ignore_ascii_case("hybrid") {
+            return "hybrid";
+        }
+        if dev.eq_ignore_ascii_case("nvme") || dev.eq_ignore_ascii_case("disk") {
+            return "nvme";
         }
     }
     if hardware_profile.eq_ignore_ascii_case("cpu") {
@@ -26,17 +41,28 @@ pub fn effective_device(slot: &SlotConfig, hardware_profile: &str) -> &'static s
     }
 }
 
-/// Whether a model's target device ("any", "cpu", or "gpu") is compatible
-/// with a slot's effective device. "any" (or an empty value) fits everywhere.
-pub fn model_fits_device(model_device: &str, slot_device: &str) -> bool {
-    match model_device.trim().to_ascii_lowercase().as_str() {
-        "" | "any" => true,
-        dev => dev == slot_device,
+/// Resolve the effective 4-tier [`ExecutionMode`] for a `(ModelSpec, slot_device)` pair.
+pub fn resolve_arm_mode(spec: &ModelSpec, slot_device: &str) -> ExecutionMode {
+    match spec.effective_execution_mode() {
+        ExecutionMode::Auto => ExecutionMode::parse(slot_device).unwrap_or(ExecutionMode::Gpu),
+        explicit => explicit,
     }
 }
 
-/// Whether a pin like "device:cpu" or "device:gpu" targets the slot's
-/// effective device (issue #27). Any other pin string never matches here.
+/// Whether a model's target device ("any", "gpu", "hybrid", "cpu", or "nvme")
+/// is compatible with a slot's effective device.
+pub fn model_fits_device(model_device: &str, slot_device: &str) -> bool {
+    let slot_norm = slot_device.trim().to_ascii_lowercase();
+    match model_device.trim().to_ascii_lowercase().as_str() {
+        "" | "any" => true,
+        "hybrid" => matches!(slot_norm.as_str(), "hybrid" | "gpu"),
+        "nvme" | "disk" => true,
+        dev => dev == slot_norm,
+    }
+}
+
+/// Whether a pin like "device:cpu", "device:gpu", "device:hybrid", or "device:nvme"
+/// targets the slot's effective device.
 pub fn pin_targets_device(pin: &str, slot_device: &str) -> bool {
     match pin.strip_prefix("device:") {
         Some(dev) => dev.eq_ignore_ascii_case(slot_device),
@@ -44,12 +70,62 @@ pub fn pin_targets_device(pin: &str, slot_device: &str) -> bool {
     }
 }
 
-/// Whether the slot explicitly targets the CPU (`device: "cpu"`). Those slots
-/// run on a dedicated per-slot CPU llama-server process (issue #27); slots
-/// without an explicit device follow the hardware profile and stay on the
-/// shared router.
+/// Whether the slot explicitly targets pure CPU execution (`device: "cpu"` or
+/// `execution_mode: "cpu"`).
 pub fn explicit_cpu(slot: &SlotConfig) -> bool {
-    slot.device
-        .as_deref()
-        .is_some_and(|d| d.trim().eq_ignore_ascii_case("cpu"))
+    slot.execution_mode == Some(ExecutionMode::Cpu)
+        || slot
+            .device
+            .as_deref()
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("cpu"))
+}
+
+/// Whether a slot runs in its own isolated backend process (`cpu`, `hybrid`, `nvme`,
+/// or a per-slot `runtime` / `server_bin` override) instead of sharing the single
+/// GPU `llama-server` router.
+pub fn isolated_slot(slot: &SlotConfig) -> bool {
+    explicit_cpu(slot)
+        || matches!(
+            slot.execution_mode,
+            Some(ExecutionMode::Hybrid | ExecutionMode::Nvme)
+        )
+        || slot.device.as_deref().is_some_and(|d| {
+            let t = d.trim();
+            t.eq_ignore_ascii_case("hybrid")
+                || t.eq_ignore_ascii_case("nvme")
+                || t.eq_ignore_ascii_case("disk")
+        })
+        || slot
+            .runtime
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || slot
+            .server_bin
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_four_tier_slot_devices_and_compatibility() {
+        let mut s = SlotConfig::default();
+        assert_eq!(effective_device(&s, "llamacpp-single"), "gpu");
+        assert_eq!(effective_device(&s, "cpu"), "cpu");
+
+        s.device = Some("hybrid".into());
+        assert_eq!(effective_device(&s, "llamacpp-single"), "hybrid");
+        assert!(isolated_slot(&s));
+        assert!(model_fits_device("hybrid", "hybrid"));
+        assert!(model_fits_device("hybrid", "gpu"));
+        assert!(!model_fits_device("hybrid", "cpu"));
+
+        s.execution_mode = Some(ExecutionMode::Nvme);
+        assert_eq!(effective_device(&s, "llamacpp-single"), "nvme");
+        assert!(pin_targets_device("device:nvme", "nvme"));
+        assert!(model_fits_device("nvme", "gpu"));
+        assert!(model_fits_device("nvme", "nvme"));
+    }
 }

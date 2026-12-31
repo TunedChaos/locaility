@@ -50,6 +50,7 @@ fn sample_hw(vram_gib: u64, profile: &str) -> HardwareInfo {
         profile: profile.into(),
         reasons: vec!["test fixture".into()],
         probed_at_ms: 1_730_000_000_000,
+        ..Default::default()
     }
 }
 

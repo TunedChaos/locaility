@@ -7,7 +7,7 @@
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { SlotEntry } from '$lib/types/gateway';
-	import { locksForSlot } from '$lib/utils/view_helpers';
+	import { formatTierBadge, locksForSlot } from '$lib/utils/view_helpers';
 
 	let selectedModel = $state('');
 	let targetSlot = $state('');
@@ -19,7 +19,7 @@
 	const slotRows = $derived(
 		slots.map((s) => ({
 			s,
-			dev: (s.device || 'gpu').toLowerCase() === 'cpu' ? 'cpu' : 'gpu',
+			tierBadge: formatTierBadge(s.execution_mode || s.device),
 			slotLocks: locksForSlot(s.name, s.node, s.model, gatewayStore.control.locks)
 		}))
 	);
@@ -244,18 +244,21 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each slotRows as { s, dev, slotLocks } (s.name)}
+						{#each slotRows as { s, tierBadge, slotLocks } (s.name)}
 							<tr>
 								<td>
 									<div class="cell-nodes flex flex-wrap items-center gap-1.5">
 										<span class="font-mono text-xs font-medium">{s.name}</span>
 										<span
-											class="pill badge badge-xs font-mono text-[10px] {dev === 'cpu'
-												? 'dev-cpu border-warning/45 bg-warning/15 text-warning'
-												: 'dev-gpu border-success/45 bg-success/15 text-success'}"
+											class="pill badge badge-xs font-mono text-[10px] {tierBadge.classes}"
 										>
-											{dev.toUpperCase()}
+											{tierBadge.label}
 										</span>
+										{#if s.runtime && s.runtime !== 'llamacpp' && s.runtime !== 'llama.cpp'}
+											<span class="pill badge badge-xs border-base-300 bg-base-200 font-mono text-[10px] text-base-content/70">
+												{s.runtime}
+											</span>
+										{/if}
 									</div>
 								</td>
 								<td>

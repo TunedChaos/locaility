@@ -15,7 +15,9 @@ use super::sanitize::{
     validate_glob_pattern, ALLOWED_AVOID_TASKS, ALLOWED_BRACKETS, ALLOWED_EFFORTS,
     ALLOWED_POSTURES, ALLOWED_PROVIDERS, ALLOWED_QUIRKS, ALLOWED_TASKS,
 };
-use super::{ModelPricing, ModelProfileSpec, ParamBounds, ParamValues, ProfilePolicy};
+use super::{
+    ExecutionHints, ModelPricing, ModelProfileSpec, ParamBounds, ParamValues, ProfilePolicy,
+};
 
 const REMOTE_ENTRY_KEYS: &[&str] = &[
     "family",
@@ -30,6 +32,7 @@ const REMOTE_ENTRY_KEYS: &[&str] = &[
     "pricing",
     "quirks",
     "avoid_tasks",
+    "execution_hints",
     "hardware_brackets",
     "evidence",
 ];
@@ -50,6 +53,7 @@ const SUBMISSION_TOP_KEYS: &[&str] = &[
     "pricing",
     "quirks",
     "avoid_tasks",
+    "execution_hints",
     "hardware_brackets",
     "variants",
     "evidence",
@@ -306,6 +310,121 @@ fn parse_enum_list(
     Ok(out)
 }
 
+fn parse_execution_hints(val: &Value, where_path: &str) -> Result<ExecutionHints, String> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| format!("{where_path}: expected object"))?;
+    check_allowed_keys(
+        obj,
+        &[
+            "architecture",
+            "active_params_b",
+            "total_params_b",
+            "recommended_modes",
+            "moe_expert_tensor_pattern",
+            "preferred_cpu_quants",
+        ],
+        where_path,
+    )?;
+    let mut out = ExecutionHints::default();
+    if let Some(v) = obj.get("architecture") {
+        let arch = v
+            .as_str()
+            .filter(|a| matches!(*a, "dense" | "moe" | "ternary"))
+            .ok_or_else(|| format!("{where_path}.architecture: expected dense, moe, or ternary"))?;
+        out.architecture = Some(arch.to_string());
+    }
+    if let Some(v) = obj.get("active_params_b") {
+        out.active_params_b = Some(parse_f64_range(
+            v,
+            0.05,
+            2000.0,
+            &format!("{where_path}.active_params_b"),
+        )?);
+    }
+    if let Some(v) = obj.get("total_params_b") {
+        out.total_params_b = Some(parse_f64_range(
+            v,
+            0.05,
+            5000.0,
+            &format!("{where_path}.total_params_b"),
+        )?);
+    }
+    if let (Some(a), Some(t)) = (out.active_params_b, out.total_params_b) {
+        if a > t {
+            return Err(format!("{where_path}: active_params_b > total_params_b"));
+        }
+    }
+    if let Some(v) = obj.get("recommended_modes") {
+        let modes = parse_enum_list(
+            v,
+            &["gpu", "hybrid", "cpu", "nvme"],
+            4,
+            &format!("{where_path}.recommended_modes"),
+        )?;
+        if modes.is_empty() {
+            return Err(format!(
+                "{where_path}.recommended_modes: non-empty array (1..=4) required"
+            ));
+        }
+        out.recommended_modes = modes;
+    }
+    if let Some(v) = obj.get("moe_expert_tensor_pattern") {
+        let pat = v
+            .as_str()
+            .ok_or_else(|| format!("{where_path}.moe_expert_tensor_pattern: string required"))?;
+        let valid_chars = (3..=64).contains(&pat.len())
+            && !pat.contains("..")
+            && pat.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'.' | b'_' | b'*' | b'+' | b'^' | b'(' | b')' | b'\\' | b'[' | b']' | b'-'
+                    )
+            });
+        if !valid_chars {
+            return Err(format!(
+                "{where_path}.moe_expert_tensor_pattern: invalid safe tensor pattern"
+            ));
+        }
+        out.moe_expert_tensor_pattern = Some(pat.to_string());
+    }
+    if let Some(v) = obj.get("preferred_cpu_quants") {
+        let arr = v
+            .as_array()
+            .ok_or_else(|| format!("{where_path}.preferred_cpu_quants: expected array"))?;
+        if arr.is_empty() || arr.len() > 8 {
+            return Err(format!(
+                "{where_path}.preferred_cpu_quants: non-empty array (1..=8) required"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for item in arr {
+            let tok = item.as_str().ok_or_else(|| {
+                format!("{where_path}.preferred_cpu_quants: entries must be strings")
+            })?;
+            let ok = (2..=24).contains(&tok.len())
+                && !tok.contains("..")
+                && tok.as_bytes()[0].is_ascii_alphanumeric()
+                && tok
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            if !ok {
+                return Err(format!(
+                    "{where_path}.preferred_cpu_quants: invalid quant token '{tok}'"
+                ));
+            }
+            if !seen.insert(tok) {
+                return Err(format!(
+                    "{where_path}.preferred_cpu_quants: duplicate token '{tok}'"
+                ));
+            }
+            out.preferred_cpu_quants.push(tok.to_string());
+        }
+    }
+    Ok(out)
+}
+
 fn validate_hardware_brackets(val: &Value, where_path: &str) -> Result<(), String> {
     let obj = val
         .as_object()
@@ -518,6 +637,19 @@ pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileS
         None => Vec::new(),
     };
 
+    let execution_hints = match obj.get("execution_hints") {
+        Some(_) if is_cloud => {
+            return Err(format!(
+                "{pattern}.execution_hints: only valid on local profiles"
+            ))
+        }
+        Some(v) => Some(parse_execution_hints(
+            v,
+            &format!("{pattern}.execution_hints"),
+        )?),
+        None => None,
+    };
+
     if let Some(v) = obj.get("hardware_brackets") {
         if is_cloud {
             return Err(format!(
@@ -544,6 +676,7 @@ pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileS
         by_posture,
         pricing,
         avoid_tasks,
+        execution_hints,
         notes,
     })
 }

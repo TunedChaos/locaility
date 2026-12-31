@@ -20,6 +20,7 @@ const TOP_PRIV_KEYS: &[&str] = &[
     "harness",
     "webhooks",
     "discovery",
+    "storage_pools",
 ];
 
 const GATEWAY_PRIV_KEYS: &[&str] = &[
@@ -41,7 +42,9 @@ const QUEUE_STORE_PRIV_KEYS: &[&str] = &[
     "allow_plaintext",
 ];
 
-const MODEL_PRIV_KEYS: &[&str] = &["args", "source", "run", "pip", "python"];
+const MODEL_PRIV_KEYS: &[&str] = &["args", "source", "run", "pip", "python", "server_bin"];
+
+const SLOT_PRIV_KEYS: &[&str] = &["server_bin"];
 
 const NODE_PRIV_KEYS: &[&str] = &[
     "url",
@@ -63,6 +66,7 @@ const HOST_PRIVILEGE_PREFIXES: &[&str] = &[
     "harness",
     "webhooks",
     "discovery",
+    "storage_pools",
     "router.discovery",
     "gateway.router.discovery",
     "gateway.admin_token",
@@ -135,6 +139,36 @@ fn extract_models_priv_map(
                     continue;
                 };
                 let privs = extract_priv_tuple(obj, MODEL_PRIV_KEYS);
+                let Some(name) = obj.get("name").and_then(Value::as_str) else {
+                    if privs.iter().any(Option::is_some) {
+                        return Err(());
+                    }
+                    continue;
+                };
+                if let Some(prev) = out.insert(name.to_string(), privs.clone()) {
+                    if prev != privs {
+                        return Err(());
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn extract_slots_priv_map(
+    slots_val: Option<&Value>,
+) -> Result<BTreeMap<String, Vec<Option<Value>>>, ()> {
+    let mut out = BTreeMap::new();
+    match slots_val {
+        None | Some(Value::Null) => Ok(out),
+        Some(Value::Array(items)) => {
+            for item in items {
+                let Some(obj) = item.as_object() else {
+                    return Err(());
+                };
+                let privs = extract_priv_tuple(obj, SLOT_PRIV_KEYS);
                 let Some(name) = obj.get("name").and_then(Value::as_str) else {
                     if privs.iter().any(Option::is_some) {
                         return Err(());
@@ -241,6 +275,16 @@ pub fn configs_differ_on_host_privilege(old_cfg: &Value, next_cfg: &Value) -> bo
         return true;
     }
 
+    let (Ok(old_slots), Ok(next_slots)) = (
+        extract_slots_priv_map(old_obj.get("slots")),
+        extract_slots_priv_map(next_obj.get("slots")),
+    ) else {
+        return true;
+    };
+    if old_slots != next_slots {
+        return true;
+    }
+
     let (Ok(old_nodes), Ok(next_nodes)) = (
         extract_nodes_priv_map(old_obj.get("nodes")),
         extract_nodes_priv_map(next_obj.get("nodes")),
@@ -272,6 +316,15 @@ pub(crate) fn is_host_privilege_config_path(dotted_path: &str) -> bool {
             if MODEL_PRIV_KEYS.contains(&field) {
                 return true;
             }
+        }
+    }
+    if let Some(rest) = path.strip_prefix("slots.") {
+        if rest
+            .split('.')
+            .skip(1)
+            .any(|seg| SLOT_PRIV_KEYS.contains(&seg))
+        {
+            return true;
         }
     }
     if let Some(rest) = path.strip_prefix("nodes.") {
@@ -349,6 +402,17 @@ pub(crate) fn delta_touches_host_privilege(delta: &ConfigMutationDelta) -> bool 
                 }
                 _ => return true,
             },
+            "slots" => match val {
+                Value::Array(items) => {
+                    if items.iter().any(|i| {
+                        i.as_object()
+                            .is_none_or(|o| obj_has_any_key(o, SLOT_PRIV_KEYS))
+                    }) {
+                        return true;
+                    }
+                }
+                _ => return true,
+            },
             "nodes" => match val {
                 Value::Object(map) => {
                     if map.values().any(|s| {
@@ -365,6 +429,13 @@ pub(crate) fn delta_touches_host_privilege(delta: &ConfigMutationDelta) -> bool 
                     && val
                         .as_object()
                         .is_some_and(|o| obj_has_any_key(o, MODEL_PRIV_KEYS))
+                {
+                    return true;
+                }
+                if k.starts_with("slots.")
+                    && val
+                        .as_object()
+                        .is_some_and(|o| obj_has_any_key(o, SLOT_PRIV_KEYS))
                 {
                     return true;
                 }
