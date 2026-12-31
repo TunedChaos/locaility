@@ -35,6 +35,8 @@ export function sanitizeCell(raw) {
   const s = String(raw ?? '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[<>]/g, '')
+    .replace(/\\/g, '\\\\')
     .replace(/\|/g, '\\|')
     .replace(/\s+/g, ' ')
     .trim();
@@ -47,7 +49,11 @@ export function sanitizeCell(raw) {
 function stripAuthorEmails(authors) {
   if (!Array.isArray(authors) || authors.length === 0) return '-';
   const cleaned = authors
-    .map((a) => String(a).replace(/<[^>]*>/g, '').trim())
+    .map((a) => {
+      const str = String(a);
+      const lt = str.indexOf('<');
+      return (lt >= 0 ? str.slice(0, lt) : str).replace(/[<>]/g, '').trim();
+    })
     .filter(Boolean)
     .slice(0, 3);
   if (cleaned.length === 0) return '-';
