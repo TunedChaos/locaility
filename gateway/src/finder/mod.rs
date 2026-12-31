@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod challengers;
+pub mod challengers_intel;
 pub mod commands;
 pub mod commands_write;
 pub mod estimate;

@@ -322,7 +322,7 @@ Prompt and response text is never stored.
 | Queued prompt inspection and crash recovery | Separate `queue.db` table `queue_entries` (mode `0600`, or optional Valkey, or memory-only when `queue_store.persist_queued_prompts: false`) | Dashboard Upcoming view and post-crash copy/dismiss without auto-replay (rule 9). |
 | Task holds and blocked-task queue | `locaility.db` tables `task_holds` and `task_queue` | A task keeps its slot claim across requests, restarts, and crashes (section 5, Task holds). |
 | Finished request records, cloud spend, effort, and queue/resource history | `locaility.db` tables `usage`, `cloud_usage`, `effort_events`, `resource_samples` | Counts-only ROI reports and `/dashboard` history charts. |
-| Host telemetry, OOM forensics, energy, benchmarks, throughput speed runs, scorecards, and downloads | `locaility.db` tables `monitor_samples`, `monitor_events`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `model_scorecards`, `downloads` | Survives restarts for forensics, coordinator and remote worker energy integration, challenger history, throughput history, per-node empirical bandit posteriors, and download tracking. |
+| Host telemetry, OOM forensics, energy, benchmarks, throughput speed runs, scorecards, and downloads | `locaility.db` tables `monitor_samples`, `monitor_events`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `model_scorecards`, `harness_scorecards`, `downloads` | Survives restarts for forensics, coordinator and remote worker energy integration, challenger history, throughput history, per-node empirical model and joint `(model, harness)` bandit posteriors, and download tracking. |
 
 ### 7.2 Engine and settings
 
@@ -450,7 +450,7 @@ CREATE TABLE queue_entries (
 );
 ```
 
-See `docs/interface-contract.json` for the complete column definitions of `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `model_scorecards`, `monitor_samples`, and `monitor_events`.
+See `docs/interface-contract.json` for the complete column definitions of `effort_events`, `resource_samples`, `energy_samples`, `node_energy_samples`, `benchmarks`, `speed_benchmarks`, `model_scorecards`, `harness_scorecards`, `monitor_samples`, and `monitor_events`.
 
 Retention: usage rows are kept; a user command can prune by age. The database stays small (a usage row is well under 200 bytes, so a million requests is roughly 150 MB at most, and typical home use is a few MB per year).
 

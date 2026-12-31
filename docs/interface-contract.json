@@ -2,7 +2,7 @@
   "description": "Frozen public interface contract for LocAIlity (issue #13). Additive changes within a major interface version must update this manifest; breaking removals or renames require bumping the corresponding contract version and documenting the upgrade path in docs/migrations.md.",
   "contract_versions": {
     "config_schema_version": 1,
-    "usage_db_schema_version": 3,
+    "usage_db_schema_version": 4,
     "queue_db_schema_version": 1,
     "admin_api_version": 1,
     "cli_contract_version": 1,
@@ -59,7 +59,7 @@
   },
   "databases": {
     "locaility.db": {
-      "schema_version": 3,
+      "schema_version": 4,
       "tables": {
         "benchmarks": [
           "id",
@@ -125,6 +125,22 @@
           "cpu_estimated",
           "wall_w",
           "wall_wh"
+        ],
+        "harness_scorecards": [
+          "node_id",
+          "hardware_fingerprint",
+          "model_id",
+          "harness_id",
+          "task_tier",
+          "alpha",
+          "beta",
+          "ewma_latency_ms",
+          "ewma_tok_s",
+          "ewma_wh",
+          "total_runs",
+          "escalations",
+          "last_used_at",
+          "updated_at"
         ],
         "model_scorecards": [
           "node_id",

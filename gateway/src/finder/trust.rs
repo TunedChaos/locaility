@@ -29,6 +29,13 @@ pub const DISALLOWED_ARTIFACT_EXTENSIONS: &[&str] = &[
 ];
 
 const OPENROUTER_HOSTS: &[&str] = &["openrouter.ai"];
+const EXTERNAL_INTEL_HOSTS: &[&str] = &[
+    "openrouter.ai",
+    "raw.githubusercontent.com",
+    "github.com",
+    "api.artificialanalysis.ai",
+    "huggingface.co",
+];
 const LOCAL_WEIGHT_HOSTS: &[&str] = &[
     "ollama.com",
     "registry.ollama.ai",
@@ -44,6 +51,8 @@ pub enum DiscoveryRole {
     CloudMetadataAndPriors,
     /// Local weight downloads and local model catalogs (`ollama.com`, `huggingface.co`).
     LocalArtifactAndCatalog,
+    /// Weekly model and harness intelligence JSON feeds (metadata only, never weights).
+    ExternalIntelFeed,
 }
 
 /// Hugging Face namespace verification status against `router.discovery.trusted_hf_orgs`.
@@ -59,6 +68,10 @@ pub struct OpenRouterPrior {
     pub id: String,
     pub context_length: usize,
     pub supports_tools: bool,
+    #[serde(default)]
+    pub supported_parameters: Vec<String>,
+    #[serde(default)]
+    pub is_free_tier: bool,
     pub prompt_usd_per_1m: Option<f64>,
     pub completion_usd_per_1m: Option<f64>,
     pub weak_prior_score: f64,
@@ -149,6 +162,15 @@ pub fn validate_discovery_url(
             } else {
                 Err(format!(
                     "domain '{host}' is not in the local artifact allowlist (ollama.com, huggingface.co, or router.discovery.allowed_mirror_hosts)"
+                ))
+            }
+        }
+        DiscoveryRole::ExternalIntelFeed => {
+            if host_in_list(&host, EXTERNAL_INTEL_HOSTS) || mirror_ok {
+                Ok(host)
+            } else {
+                Err(format!(
+                    "domain '{host}' is not allowlisted for external intelligence feeds"
                 ))
             }
         }
@@ -349,32 +371,37 @@ fn parse_openrouter_models(val: &Value) -> Vec<OpenRouterPrior> {
             .get("context_length")
             .and_then(Value::as_u64)
             .unwrap_or(0) as usize;
-        let supports_tools = item
+        let supported_parameters: Vec<String> = item
             .get("supported_parameters")
             .and_then(Value::as_array)
-            .is_some_and(|params| {
+            .map(|params| {
                 params
                     .iter()
                     .filter_map(Value::as_str)
-                    .any(|p| p == "tools" || p == "tool_choice")
-            });
-        let prompt_usd_per_1m = item
-            .pointer("/pricing/prompt")
-            .and_then(|v| {
-                v.as_str()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .or_else(|| v.as_f64())
+                    .map(str::to_string)
+                    .collect()
             })
-            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or_default();
+        let supports_tools = supported_parameters
+            .iter()
+            .any(|p| p == "tools" || p == "tool_choice");
+        let raw_prompt = item.pointer("/pricing/prompt").and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| v.as_f64())
+        });
+        let raw_completion = item.pointer("/pricing/completion").and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| v.as_f64())
+        });
+        let is_free_tier = id.ends_with(":free")
+            || (raw_prompt.is_some_and(|v| v == 0.0) && raw_completion.is_some_and(|v| v == 0.0));
+        let prompt_usd_per_1m = raw_prompt
+            .filter(|v| v.is_finite() && *v > 0.0)
             .map(|per_tok| per_tok * 1_000_000.0);
-        let completion_usd_per_1m = item
-            .pointer("/pricing/completion")
-            .and_then(|v| {
-                v.as_str()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .or_else(|| v.as_f64())
-            })
-            .filter(|v| v.is_finite() && *v >= 0.0)
+        let completion_usd_per_1m = raw_completion
+            .filter(|v| v.is_finite() && *v > 0.0)
             .map(|per_tok| per_tok * 1_000_000.0);
         // Conservative weak prior signal in [0.45, 0.78] from context + tool support.
         let mut score: f64 = 55.0;
@@ -390,6 +417,8 @@ fn parse_openrouter_models(val: &Value) -> Vec<OpenRouterPrior> {
             id: id.to_string(),
             context_length,
             supports_tools,
+            supported_parameters,
+            is_free_tier,
             prompt_usd_per_1m,
             completion_usd_per_1m,
             weak_prior_score: score.clamp(45.0, 80.0),
@@ -566,5 +595,70 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out["good.gguf"], good);
         assert_eq!(out["upper.gguf"], good);
+    }
+
+    #[test]
+    fn openrouter_sentinel_and_zero_prices_are_filtered_from_paid_baselines_and_intel_allowlist_works(
+    ) {
+        let cfg = DiscoveryTrustConfig::default();
+        assert!(validate_discovery_url(
+            "https://raw.githubusercontent.com/RyanAlberts/best-of-Agent-Harnesses/main/data/harnesses.json",
+            DiscoveryRole::ExternalIntelFeed,
+            &cfg
+        )
+        .is_ok());
+        assert!(validate_discovery_url(
+            "https://api.artificialanalysis.ai/api/v2/data/llms/models",
+            DiscoveryRole::ExternalIntelFeed,
+            &cfg
+        )
+        .is_ok());
+        assert!(validate_discovery_url(
+            "https://evil-feed.example.com/intel.json",
+            DiscoveryRole::ExternalIntelFeed,
+            &cfg
+        )
+        .is_err());
+
+        let payload = serde_json::json!({
+            "data": [
+                {
+                    "id": "openrouter/auto",
+                    "context_length": 128000,
+                    "supported_parameters": ["tools"],
+                    "pricing": {"prompt": "-1", "completion": "-1"}
+                },
+                {
+                    "id": "qwen/qwen3-coder:free",
+                    "context_length": 65536,
+                    "supported_parameters": ["tools", "structured_outputs"],
+                    "pricing": {"prompt": "0", "completion": "0.0"}
+                },
+                {
+                    "id": "anthropic/claude-sonnet-4",
+                    "context_length": 200000,
+                    "supported_parameters": ["tools", "reasoning"],
+                    "pricing": {"prompt": "0.000003", "completion": "0.000015"}
+                }
+            ]
+        });
+        let parsed = parse_openrouter_models(&payload);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].prompt_usd_per_1m, None);
+        assert_eq!(parsed[0].completion_usd_per_1m, None);
+        assert!(!parsed[0].is_free_tier);
+
+        // ":free" / "0" must NOT set paid $0.00 baseline; it must be None + is_free_tier = true.
+        assert_eq!(parsed[1].prompt_usd_per_1m, None);
+        assert_eq!(parsed[1].completion_usd_per_1m, None);
+        assert!(parsed[1].is_free_tier);
+        assert_eq!(
+            parsed[1].supported_parameters,
+            vec!["tools".to_string(), "structured_outputs".to_string()]
+        );
+
+        assert_eq!(parsed[2].prompt_usd_per_1m, Some(3.0));
+        assert_eq!(parsed[2].completion_usd_per_1m, Some(15.0));
+        assert!(!parsed[2].is_free_tier);
     }
 }

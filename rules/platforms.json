@@ -35,7 +35,8 @@
         "~/.codex"
       ],
       "worker_capable": true,
-      "truncation_bytes": 32768
+      "truncation_bytes": 32768,
+      "harness_id": "codex"
     },
     {
       "id": "claude",
@@ -47,7 +48,8 @@
         "~/.claude"
       ],
       "worker_capable": true,
-      "truncation_bytes": 40000
+      "truncation_bytes": 40000,
+      "harness_id": "claude-code"
     },
     {
       "id": "antigravity",
@@ -80,7 +82,8 @@
       "format": "md",
       "detect": [
         "~/.qwen"
-      ]
+      ],
+      "harness_id": "qwen-code"
     },
     {
       "id": "opencode",
@@ -90,7 +93,8 @@
       "detect": [
         "~/.config/opencode"
       ],
-      "worker_capable": true
+      "worker_capable": true,
+      "harness_id": "opencode"
     },
     {
       "id": "kilo",
@@ -101,7 +105,8 @@
         "~/.config/kilo",
         "~/.kilocode"
       ],
-      "worker_capable": true
+      "worker_capable": true,
+      "harness_id": "kilocode"
     },
     {
       "id": "zed",
@@ -121,7 +126,8 @@
       "detect": [
         "~/.config/goose"
       ],
-      "worker_capable": true
+      "worker_capable": true,
+      "harness_id": "goose"
     },
     {
       "id": "copilot",
@@ -153,7 +159,8 @@
         "~/.clinerules"
       ],
       "auto_load_dir": true,
-      "worker_capable": true
+      "worker_capable": true,
+      "harness_id": "cline"
     },
     {
       "id": "roo",
@@ -164,7 +171,8 @@
         "~/.roo"
       ],
       "auto_load_dir": true,
-      "worker_capable": true
+      "worker_capable": true,
+      "notes": "Upstream RooCodeInc/Roo-Code is archived; consider migrating new CLI setups to kilo (Kilo Code)."
     },
     {
       "id": "continue",
@@ -174,7 +182,8 @@
       "detect": [
         "~/.continue"
       ],
-      "auto_load_dir": true
+      "auto_load_dir": true,
+      "harness_id": "continue"
     },
     {
       "id": "kiro",
@@ -224,6 +233,7 @@
       "detect": [
         "~/.deepagents"
       ],
+      "harness_id": "deepagents",
       "notes": "Verify the global path for your version."
     },
     {
@@ -235,6 +245,7 @@
         "~/.config/crush"
       ],
       "worker_capable": true,
+      "harness_id": "crush",
       "notes": "Verify global rules support for your version."
     },
     {
@@ -246,7 +257,109 @@
         "~/.aider.conf.yml"
       ],
       "worker_capable": true,
+      "harness_id": "aider",
       "notes": "Aider reads extra files listed under read: in ~/.aider.conf.yml. The installer writes the rules file and prints the line to add; it never edits the YAML."
+    },
+    {
+      "id": "cecli",
+      "name": "cecli",
+      "target": "~/.cecli/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.cecli.conf.yml",
+        "~/.cecli"
+      ],
+      "worker_capable": true,
+      "harness_id": "cecli"
+    },
+    {
+      "id": "kimi-code",
+      "name": "Kimi Code",
+      "target": "~/.kimi-code/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.kimi-code"
+      ],
+      "worker_capable": true,
+      "harness_id": "kimi-code"
+    },
+    {
+      "id": "mistral-vibe",
+      "name": "Mistral Vibe",
+      "target": "~/.vibe/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.vibe"
+      ],
+      "worker_capable": true,
+      "harness_id": "mistral-vibe"
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes Agent",
+      "target": "~/.hermes/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.hermes"
+      ],
+      "worker_capable": true,
+      "harness_id": "hermes"
+    },
+    {
+      "id": "oh-my-pi",
+      "name": "Oh My Pi",
+      "target": "~/.omp/agent/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.omp"
+      ],
+      "worker_capable": true,
+      "harness_id": "oh-my-pi"
+    },
+    {
+      "id": "pi",
+      "name": "Pi Agent",
+      "target": "~/.pi/agent/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.pi"
+      ],
+      "worker_capable": true,
+      "harness_id": "pi"
+    },
+    {
+      "id": "codewhale",
+      "name": "Codewhale",
+      "target": "~/.config/codewhale/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.config/codewhale",
+        "~/.codewhale"
+      ],
+      "worker_capable": true,
+      "harness_id": "codewhale"
+    },
+    {
+      "id": "letta-code",
+      "name": "Letta Code",
+      "target": "~/.letta/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.letta"
+      ],
+      "worker_capable": true,
+      "harness_id": "letta-code"
+    },
+    {
+      "id": "gptme",
+      "name": "gptme",
+      "target": "~/.config/gptme/AGENTS.md",
+      "format": "md",
+      "detect": [
+        "~/.config/gptme"
+      ],
+      "worker_capable": true,
+      "harness_id": "gptme"
     },
     {
       "id": "cursor",

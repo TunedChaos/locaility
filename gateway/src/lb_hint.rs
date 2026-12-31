@@ -25,6 +25,7 @@ pub struct RoutingHint {
     pub target_node: Option<String>,
     pub target_slot: Option<String>,
     pub strict_pin: bool,
+    pub calling_agent: Option<String>,
 }
 
 impl RoutingHint {
@@ -40,6 +41,7 @@ impl RoutingHint {
             target_node: None,
             target_slot: None,
             strict_pin: false,
+            calling_agent: self.calling_agent.clone(),
         }
     }
 }
@@ -125,11 +127,13 @@ pub fn extract_routing_hint(
     cfg: &LoadBalancingConfig,
 ) -> RoutingHint {
     let (target_node, target_slot, strict_pin) = extract_target_pin(headers);
+    let calling_agent = clean_header_token(headers, "X-LOCAILITY-Agent");
     if !cfg.prefix_affinity || cfg.prefix_bytes == 0 {
         return RoutingHint {
             target_node,
             target_slot,
             strict_pin,
+            calling_agent,
             ..RoutingHint::default()
         };
     }
@@ -223,6 +227,7 @@ pub fn extract_routing_hint(
             target_node,
             target_slot,
             strict_pin,
+            calling_agent,
         };
     }
 
@@ -232,6 +237,7 @@ pub fn extract_routing_hint(
             target_node,
             target_slot,
             strict_pin,
+            calling_agent,
             ..RoutingHint::default()
         };
     }
@@ -243,6 +249,7 @@ pub fn extract_routing_hint(
         target_node,
         target_slot,
         strict_pin,
+        calling_agent,
     }
 }
 

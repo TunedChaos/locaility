@@ -155,10 +155,18 @@ fn eval_session_start(state_dir: &Path) -> Value {
         "update_available": update_available,
         "update_check": res,
     });
+    let mut ctx_parts = Vec::new();
     if update_available {
-        out["additionalContext"] = json!(format!(
+        ctx_parts.push(format!(
             "LocAIlity update available: {message}. Ask the user before running any update."
         ));
+    }
+    if let Some(radar) = super::harness_match::build_session_start_radar_notice(state_dir) {
+        ctx_parts.push(radar);
+    }
+    out["harness_cmd_hint"] = json!(super::harness_match::session_harness_cmd_hint(state_dir));
+    if !ctx_parts.is_empty() {
+        out["additionalContext"] = json!(ctx_parts.join(" "));
     }
     out
 }
@@ -203,13 +211,28 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
     let fleet = super::fleet::summarize_fleet(&cfg, &slots);
     let fleet_suffix = fleet.as_ref().map(|f| f.hint_suffix.as_str()).unwrap_or("");
     match selector::select_model(&cfg, &slots, &|_| true, &req) {
-        Ok(pick) => {
+        Ok(mut pick) => {
+            crate::harness::auto_select::attach_harness_to_pick(
+                &mut pick,
+                &cfg,
+                &slots,
+                state_dir,
+                None,
+                Some(prompt),
+                Some(prompt),
+                false,
+            );
             let pick_tier_s = pick.tier.as_str();
             let slot_s = pick.slot.as_deref().unwrap_or("none");
             let node_s = pick.node.as_deref().unwrap_or("local");
+            let h_suf = pick
+                .harness
+                .as_deref()
+                .map(|h| format!(", harness={h}"))
+                .unwrap_or_default();
             let hint = format!(
-                "LocAIlity routing hint: tier={} pick={} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
-                pick_tier_s, pick.model, node_s, slot_s, pick.busy, pick.parallel_ready, gateway_online, fleet_suffix
+                "LocAIlity routing hint: tier={} pick={}{} (node={}, slot={}, busy={}, parallel_ready={}, gateway_online={}).{}",
+                pick_tier_s, pick.model, h_suf, node_s, slot_s, pick.busy, pick.parallel_ready, gateway_online, fleet_suffix
             );
             let mut resp = json!({
                 "event": HookEvent::PreInvocation.as_str(),
@@ -229,6 +252,9 @@ fn eval_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
                     "busy": pick.busy,
                     "parallel_ready": pick.parallel_ready,
                     "reason": pick.reason,
+                    "harness": pick.harness,
+                    "harness_mode": pick.harness_mode,
+                    "harness_cmd_hint": pick.harness_cmd_hint,
                 },
                 "additionalContext": hint,
             });
@@ -530,16 +556,10 @@ pub(crate) fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
             }
             changed = true;
         }
-        if lower.contains("opencode run")
-            || lower.contains("aider ")
-            || lower.starts_with("aider")
-            || lower.contains("goose run")
-            || lower.contains("cecli ")
-            || lower.contains("crush run")
-        {
+        if let Some(hid) = super::harness_match::match_harness_pass_cmd(cmd, state_dir) {
             entry.pick_consulted = true;
             entry.local_pass_ran = true;
-            entry.local_pass_kind = Some("local-harness".to_string());
+            entry.local_pass_kind = Some(format!("local-harness:{hid}"));
             entry.local_exec_attempts = entry.local_exec_attempts.saturating_add(1);
             changed = true;
         }

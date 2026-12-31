@@ -27,12 +27,13 @@ fn wire_harness(
     id: Option<&str>,
     yes: bool,
 ) -> Result<(), String> {
-    harness::install_step(
+    harness::install_step_with_prereqs(
         state_dir,
         cfg,
         profile,
         id,
         opts.install_harness,
+        opts.install_prereqs,
         yes,
         opts.dry_run,
     )?;

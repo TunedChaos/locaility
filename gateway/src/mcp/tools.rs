@@ -51,6 +51,7 @@ pub(super) fn definitions() -> Value {
                     "plan": {"type": "boolean", "description": "Return a full multi-step StrategyPlan (single_small, single_large, chain, or parallel)."},
                     "allow_chain": {"type": "boolean", "description": "Allow multi-model draft->critique->revise chain plans when swap cost is justified."},
                     "optimize": {"type": "string", "enum": ["accuracy", "speed", "cost", "balanced", "eco"], "description": "Optional optimization profile override (accuracy, speed, cost, balanced, eco)."},
+                    "harness": {"type": "string", "description": "Optional coding harness ID or 'auto' / 'auto:<edit|build|review|unattended|triage>' selector."},
                     "subtasks": {"type": "array", "items": {"type": "string"}, "description": "Optional independent subtask hints for parallel fan-out planning."}
                 }
             }
@@ -350,6 +351,7 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         .get("optimize")
         .and_then(Value::as_str)
         .and_then(crate::config::OptimizationProfile::parse);
+    let harness_req = args.get("harness").and_then(Value::as_str);
     if want_plan || allow_chain || !subtasks.is_empty() {
         let plan_req = PlanRequest {
             task,
@@ -367,7 +369,14 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
             ..PlanRequest::default()
         };
         return match strategy::select_plan(&cfg, &snaps, &runtime::is_downloaded, &plan_req) {
-            Ok(plan) => {
+            Ok(mut plan) => {
+                crate::harness::auto_select::enrich_plan_steps(
+                    &mut plan,
+                    &cfg,
+                    &snaps,
+                    state_dir,
+                    harness_req,
+                );
                 let serialized = serde_json::to_value(&plan).unwrap_or_default();
                 let bypass = serialized
                     .get("cloud_bypass")
@@ -395,8 +404,22 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
         optimize,
         disable_downtier: false,
     };
-    match selector::select_model(&cfg, &snaps, &runtime::is_downloaded, &req) {
-        Ok(pick) => {
+    let bctx = selector::BanditContext {
+        state_dir: Some(state_dir.to_path_buf()),
+        ..selector::BanditContext::default()
+    };
+    match selector::select_model_with_bandit(&cfg, &snaps, &runtime::is_downloaded, &req, &bctx) {
+        Ok(mut pick) => {
+            crate::harness::auto_select::attach_harness_to_pick(
+                &mut pick,
+                &cfg,
+                &snaps,
+                state_dir,
+                harness_req,
+                req.task.as_deref(),
+                prompt.as_deref(),
+                false,
+            );
             let serialized = serde_json::to_value(&pick).unwrap_or_default();
             let bypass = serialized
                 .get("cloud_bypass")

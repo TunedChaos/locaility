@@ -16,7 +16,6 @@ use serde_json::{json, Value};
 use crate::admin;
 use crate::cli_kit;
 use crate::control::locks::{compute_locks, matching_locks, LockScope};
-use crate::control::staged::backup_and_write_config;
 use crate::control::{
     config_and_state_dir_for, execution_locked_response, host_forbidden_response,
     is_host_privilege_allowed, parse_json_object, resolve_dry_run, scrub_home_paths, state_dir_for,
@@ -48,6 +47,7 @@ fn collect_system_snapshot(state_dir: &Path) -> Value {
                 json!({
                     "id": p.id,
                     "name": p.name,
+                    "harness_id": p.harness_id,
                     "detected": cli_kit::is_detected(p),
                     "target": p.target,
                     "format": p.format,
@@ -111,17 +111,7 @@ fn collect_system_snapshot(state_dir: &Path) -> Value {
     let hooks_mcp_audit =
         serde_json::to_value(audit_hooks_and_mcp(&home, None, cursor_cli)).unwrap_or_default();
 
-    let harnesses: Vec<Value> = crate::harness::detect_all(state_dir)
-        .iter()
-        .map(|d| {
-            json!({
-                "id": d.id,
-                "installed": d.installed,
-                "binary": d.binary.as_ref().map(|b| b.display().to_string()),
-            })
-        })
-        .collect();
-    let active_harness = cfg.pointer("/harness/id").cloned().unwrap_or(Value::Null);
+    let harnesses_snap = crate::control::system_harness::build_harnesses_snapshot(state_dir, &cfg);
 
     let services = execute_service_json(
         &ServiceJsonReq {
@@ -156,10 +146,7 @@ fn collect_system_snapshot(state_dir: &Path) -> Value {
         "hooks": hook_rows,
         "mcp_clients": mcp_rows,
         "hooks_mcp_audit": hooks_mcp_audit,
-        "harnesses": {
-            "active": active_harness,
-            "detected": harnesses,
-        },
+        "harnesses": harnesses_snap,
         "services": services,
         "doctor": doctor,
     })
@@ -338,50 +325,6 @@ fn exec_mcp_mutate(
     }))
 }
 
-fn exec_harness_action(
-    cfg_path: &Path,
-    state_dir: &Path,
-    harness_id: Option<&str>,
-    dry_run: bool,
-    save_selection: bool,
-) -> Result<(Value, bool), String> {
-    let cfg = cli_kit::load_config_json(state_dir);
-    let hid = harness_id.or_else(|| {
-        (!save_selection)
-            .then(|| cfg.pointer("/harness/id").and_then(Value::as_str))
-            .flatten()
-    });
-    let Some(hid) = hid else {
-        return Err("'harness' argument is required".to_string());
-    };
-    let entries = crate::harness::load_harnesses(state_dir)?;
-    let Some(entry) = entries.iter().find(|e| e.id == hid) else {
-        return Err(format!("unknown harness '{hid}'"));
-    };
-    let res = crate::harness::wire::sync_harness_config(entry, &cfg, dry_run)?;
-    let mut out = json!({
-        "dry_run": dry_run,
-        "harness": entry.id,
-        "action": res.action,
-        "path": res.path.display().to_string(),
-        "backup": res.backup.map(|b| b.display().to_string()),
-    });
-    let mut wrote_cfg = false;
-    if save_selection && !dry_run {
-        let mut next = cfg;
-        if let Some(obj) = next.as_object_mut() {
-            obj.insert(
-                "harness".into(),
-                json!({ "id": entry.id, "config_path": entry.config_path }),
-            );
-        }
-        backup_and_write_config(cfg_path, state_dir, next)?;
-        wrote_cfg = true;
-        out["saved"] = json!(true);
-    }
-    Ok((out, wrote_cfg))
-}
-
 pub async fn post_system(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -480,11 +423,20 @@ pub async fn post_system(
 
     let platform = str_field(&req, "platform");
     let project = str_field(&req, "project").map(PathBuf::from);
-    let harness_id = str_field(&req, "harness");
     let acp = req.get("acp").and_then(Value::as_bool).unwrap_or(false);
     let act_owned = action.to_string();
+    let req_clone = req.clone();
 
     let blocking_res = tokio::task::spawn_blocking(move || -> Result<(Value, bool), String> {
+        if let Some(res) = crate::control::system_harness::handle_system_harness_post(
+            &act_owned,
+            &req_clone,
+            &cfg_path,
+            &state_dir,
+            dry_run,
+        ) {
+            return res;
+        }
         match act_owned.as_str() {
             "rules_install" => exec_rules_mutate(
                 &state_dir,
@@ -550,14 +502,8 @@ pub async fn post_system(
                 dry_run,
             )
             .map(|v| (v, false)),
-            "harness_select" => {
-                exec_harness_action(&cfg_path, &state_dir, harness_id.as_deref(), dry_run, true)
-            }
-            "harness_sync_models" => {
-                exec_harness_action(&cfg_path, &state_dir, harness_id.as_deref(), dry_run, false)
-            }
             other => Err(format!(
-                "unknown system action '{other}' (expected rules_install, rules_remove, rules_audit, hooks_check, hooks_install, hooks_remove, hooks_audit, mcp_check, mcp_install, mcp_remove, harness_select, harness_sync_models, service)"
+                "unknown system action '{other}' (expected rules_install, rules_remove, rules_audit, hooks_check, hooks_install, hooks_remove, hooks_audit, mcp_check, mcp_install, mcp_remove, harness_select, harness_sync_models, harness_recommend, harness_compare, harness_prereqs, harness_install, harness_audit, harness_intel_status, harness_intel_sync, service)"
             )),
         }
     })

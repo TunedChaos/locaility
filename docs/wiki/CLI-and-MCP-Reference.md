@@ -43,7 +43,7 @@ locaility bench challenge [--role all|ROLE --cases N --promote] # smallest-to-la
 locaility bench radar [--probe] [--json] # active optimization profile, calibration coverage, pain signals, and Pareto recommendations
 locaility bench sync-priors  # sync SHA256-verified community benchmark priors from TunedChaos/locaility-benchmarks
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
-locaility harness            # local agent harness catalog and client MCP wiring (list|select|sync-models|mcp|migrate)
+locaility harness            # 44-harness catalog, auto-pool router, advisor, test-drive, audit & MCP (list|recommend|compare|prereqs|select|sync-models|run|test-drive|audit|skills|intel|mcp|migrate)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review
@@ -122,8 +122,8 @@ Registration is followed by a gateway config reload, so new models are usable at
 |---|---|
 | `locaility_status` | Gateway health: slots, queued, running, idle timeout, nodes. |
 | `locaility_list` | Configured models with loaded state and slot. |
-| `locaility_pick` | Best model or multi-step strategy (`plan`, `prompt`, `min_context`, `allow_chain`, `subtasks`) across healthy nodes/slots. |
-| `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, optional `apply` + `release`, LAN staging plans, and download-approval guardrails). |
+| `locaility_pick` | Best model and dynamic `auto` harness (`harness`, `harness_mode`, `harness_cmd_hint`) or multi-step strategy (`plan`, `prompt`, `min_context`, `allow_chain`, `subtasks`) across healthy nodes/slots. |
+| `locaility_plan` | Dynamic per-subtask GPU/CPU and multi-node placement (`POST /admin/plan`, per-step `harness` + `harness_cmd_hint`, optional `apply` + `release`, LAN staging plans, and download-approval guardrails). |
 | `locaility_profile` | Resolve or list per-model parameter profiles, bounds, per-model pricing, and `avoid_tasks` hints (`action`: `list` or `show`). |
 | `locaility_run` | Heavy task wrapper, equivalent to `llm-use run`. |
 | `locaility_ask` | One local pass or a concurrent multi-node `subtasks` DAG/batch (`node`, `slot`, `strict_pin`, `fail_fast`), equivalent to `llm-ask` and `llm-ask batch`. |

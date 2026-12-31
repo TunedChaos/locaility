@@ -648,7 +648,10 @@ pub(super) fn seed_installed_weak_priors(
     let now_iso = crate::clock::utc_now_iso();
     for (name, m) in models {
         let src = m.get("source").and_then(Value::as_str).unwrap_or("");
-        let Some(score_100) = super::match_external_score(name, src, pool) else {
+        let probe = if src.is_empty() { name.as_str() } else { src };
+        let Some(score_100) = super::match_external_score(name, src, pool).or_else(|| {
+            crate::finder::challengers_intel::lookup_cached_quality_score(state_dir, probe, "code")
+        }) else {
             continue;
         };
         let spec: crate::config::ModelSpec = serde_json::from_value(m.clone()).unwrap_or_default();

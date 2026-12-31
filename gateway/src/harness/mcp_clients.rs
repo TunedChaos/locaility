@@ -177,7 +177,7 @@ pub fn desired_entry(platform: McpClientPlatform, root_key: &str, acp_safe: bool
     }
 }
 
-fn is_toml(path: &Path) -> bool {
+pub(super) fn is_toml(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("toml")
 }
 
@@ -276,7 +276,7 @@ fn strip_trailing_commas(text: &str) -> String {
     out
 }
 
-fn read_json_doc(path: &Path) -> Result<Map<String, Value>, String> {
+pub(super) fn read_json_doc(path: &Path) -> Result<Map<String, Value>, String> {
     if !path.is_file() {
         return Ok(Map::new());
     }
@@ -293,7 +293,7 @@ fn read_json_doc(path: &Path) -> Result<Map<String, Value>, String> {
         .ok_or_else(|| format!("{} root must be a JSON object", path.display()))
 }
 
-fn read_toml_doc(path: &Path) -> Result<toml::map::Map<String, toml::Value>, String> {
+pub(super) fn read_toml_doc(path: &Path) -> Result<toml::map::Map<String, toml::Value>, String> {
     if !path.is_file() {
         return Ok(toml::map::Map::new());
     }
@@ -377,7 +377,7 @@ fn check_entry(
     }))
 }
 
-fn commit_text(
+pub(super) fn commit_text(
     path: &Path,
     rendered: &str,
     existed: bool,
@@ -562,6 +562,9 @@ pub fn run_mcp_client_action(
 }
 
 pub fn cmd_harness_mcp(argv: &[String]) -> i32 {
+    if argv.iter().any(|a| a == "--advisor") {
+        return super::mcp_advisor::cmd_harness_mcp_advisor(argv);
+    }
     if argv.is_empty() || matches!(argv[0].as_str(), "-h" | "--help" | "help") {
         println!("{MCP_CLI_USAGE}");
         return 0;

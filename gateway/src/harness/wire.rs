@@ -13,7 +13,8 @@ use crate::kit;
 use crate::runtime;
 
 use super::docs;
-use super::SyncResult;
+use super::docs_ext;
+use super::{SyncResult, WireStrategy};
 
 const DEFAULT_CONTEXT: u64 = 32768;
 const AUTO_MODELS: &[&str] = &[
@@ -24,8 +25,9 @@ const AUTO_MODELS: &[&str] = &[
     "auto:reasoning",
 ];
 
-/// OpenAI-compatible base URL of the local gateway (`http://<host>:<port>/v1`).
-pub fn gateway_base_url(cfg: &Value) -> String {
+/// Root HTTP URL of the local gateway (`http://<host>:<port>`), used by
+/// Anthropic-protocol harnesses (`ANTHROPIC_BASE_URL`).
+pub fn gateway_root_url(cfg: &Value) -> String {
     let host = cfg
         .pointer("/gateway/host")
         .and_then(Value::as_str)
@@ -35,7 +37,41 @@ pub fn gateway_base_url(cfg: &Value) -> String {
         .pointer("/gateway/port")
         .and_then(Value::as_u64)
         .unwrap_or(18765);
-    format!("http://{host}:{port}/v1")
+    format!("http://{host}:{port}")
+}
+
+/// OpenAI-compatible base URL of the local gateway (`http://<host>:<port>/v1`).
+pub fn gateway_base_url(cfg: &Value) -> String {
+    format!("{}/v1", gateway_root_url(cfg))
+}
+
+pub fn sync_installed_harnesses(
+    state_dir: &Path,
+    cfg: &Value,
+    dry_run: bool,
+) -> Result<Vec<SyncResult>, String> {
+    let entries = super::load_harnesses(state_dir)?;
+    let detected = super::detect_all(state_dir);
+    let gw_base = gateway_base_url(cfg);
+    let h_block = super::load_harness_config_block(cfg);
+    let pinned_id = (!h_block.is_auto()).then_some(h_block.id.as_str());
+
+    let mut out = Vec::new();
+    for entry in &entries {
+        if h_block
+            .exclude
+            .iter()
+            .any(|ex| ex.eq_ignore_ascii_case(&entry.id))
+        {
+            continue;
+        }
+        let is_inst = detected.iter().any(|d| d.id == entry.id && d.installed);
+        let is_pinned = pinned_id == Some(entry.id.as_str());
+        if (is_inst && is_wired(entry, &gw_base)) || is_pinned {
+            out.push(sync_harness_config(entry, cfg, dry_run)?);
+        }
+    }
+    Ok(out)
 }
 
 /// Model ids a harness can be pointed at: every configured model (map or list
@@ -66,49 +102,45 @@ pub fn collect_model_entries(cfg: &Value) -> Vec<(String, usize)> {
         }
         _ => {}
     }
+    if let Some(def) = cfg.get("default_model").and_then(Value::as_str) {
+        if let Some(pos) = out.iter().position(|(n, _)| n == def) {
+            if pos > 0 {
+                let item = out.remove(pos);
+                out.insert(0, item);
+            }
+        }
+    }
     for alias in AUTO_MODELS {
         out.push(((*alias).to_string(), DEFAULT_CONTEXT as usize));
     }
     out
 }
 
-/// True when the harness config already mentions the gateway base URL or a
-/// locaility provider block, so re-syncing would change nothing.
+/// True when the harness config already mentions the gateway base URL,
+/// proving the harness is explicitly wired to this gateway instance.
 pub fn is_wired(entry: &super::HarnessEntry, gw_base: &str) -> bool {
     let path = runtime::expand_home(&entry.config_path);
-    let Ok(text) = fs::read_to_string(&path) else {
-        return false;
-    };
-    if text.contains(gw_base) {
-        return true;
-    }
-    let Ok(v) = serde_json::from_str::<Value>(&text) else {
-        return false;
-    };
-    match entry.id.as_str() {
-        "opencode" => v.pointer("/provider/locaility").is_some(),
-        "crush" => v.pointer("/providers/locaility").is_some(),
-        _ => false,
-    }
+    fs::read_to_string(&path).is_ok_and(|text| text.contains(gw_base))
 }
 
-/// Create or update the harness config file for `entry`. Never touches keys it
-/// does not own; returns the action taken ("created", "updated", "unchanged",
-/// or the "would ..." forms under `dry_run`).
+/// Create or update the harness config file for `entry` across all 16 formats.
+/// Never touches keys it does not own; returns the action taken ("created",
+/// "updated", "unchanged", or the "would ..." forms under `dry_run`).
 pub fn sync_harness_config(
     entry: &super::HarnessEntry,
     cfg: &Value,
     dry_run: bool,
 ) -> Result<SyncResult, String> {
+    let gw_root = gateway_root_url(cfg);
     let gw_base = gateway_base_url(cfg);
     let models = collect_model_entries(cfg);
     let path = runtime::expand_home(&entry.config_path);
-    let (action, content) = match entry.id.as_str() {
-        "opencode" => docs::opencode_doc(&path, &gw_base, &models)?,
-        "goose" => docs::goose_doc(&path, &gw_base, &models)?,
-        "crush" => docs::crush_doc(&path, &gw_base, &models)?,
-        "cecli" | "aider" => docs::yaml_doc(&path, &gw_base, &models)?,
-        other => return Err(format!("no automatic wiring for harness '{other}'")),
+    let (action, content) = match entry.effective_wire_strategy() {
+        WireStrategy::JsonOpencode => docs::opencode_doc(&entry.id, &path, &gw_base, &models)?,
+        WireStrategy::JsonGoose => docs::goose_doc(&path, &gw_base, &models)?,
+        WireStrategy::JsonCrush => docs::crush_doc(&path, &gw_base, &models)?,
+        WireStrategy::YamlAider => docs::yaml_doc(&path, &gw_base, &models)?,
+        _ => docs_ext::build_ext_doc(entry, &path, &gw_base, &gw_root, &models)?,
     };
     commit(&path, &action, content.as_deref(), dry_run).map(|(action, backup)| SyncResult {
         id: entry.id.clone(),
@@ -157,10 +189,17 @@ pub fn sync_saved_harness(
     let Some(id) = cfg.pointer("/harness/id").and_then(Value::as_str) else {
         return Ok(None);
     };
+    if super::is_valid_auto_selector(id) {
+        let synced = sync_installed_harnesses(state_dir, cfg, dry_run)?;
+        return Ok((!synced.is_empty()).then(|| id.to_string()));
+    }
     let entries = super::load_harnesses(state_dir)?;
     let Some(entry) = entries.iter().find(|e| e.id == id) else {
         return Ok(None);
     };
+    if super::load_harness_config_block(cfg).auto_sync_installed {
+        let _ = sync_installed_harnesses(state_dir, cfg, dry_run);
+    }
     sync_harness_config(entry, cfg, dry_run)?;
     Ok(Some(entry.id.clone()))
 }

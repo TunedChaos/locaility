@@ -64,6 +64,7 @@ pub struct ProgressiveOpts<'a> {
     pub reconfigure: bool,
     pub harness_arg: Option<&'a str>,
     pub install_harness: bool,
+    pub install_prereqs: bool,
 }
 
 /// Status precedence: auto-detection wins, then a recorded "configured",

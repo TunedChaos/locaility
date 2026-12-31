@@ -338,7 +338,8 @@ pub fn try_select_feasible_with_urgency(
         }
     };
 
-    if loaded_cards.is_empty() {
+    let model_intel = crate::profiles::model_intel::load_verified_model_intel(&effective_state_dir);
+    if loaded_cards.is_empty() && model_intel.is_none() {
         return BanditOutcome::Fallback(RoutingSource::FallbackColdStart);
     }
 
@@ -393,7 +394,7 @@ pub fn try_select_feasible_with_urgency(
     let mut sampled_probs: BTreeMap<(String, String, String), (f64, ModelScorecard)> =
         BTreeMap::new();
     for (node, arm_fp, model) in &arm_triples {
-        let card = loaded_cards
+        let base_card = loaded_cards
             .get(&(node.clone(), arm_fp.clone(), model.clone()))
             .cloned()
             .unwrap_or_else(|| {
@@ -403,6 +404,13 @@ pub fn try_select_feasible_with_urgency(
                     &now_iso,
                 )
             });
+        let card = crate::bandit_joint::fuse_model_external_prior(
+            &base_card,
+            model,
+            cfg.models.get(model),
+            role_hint,
+            model_intel.as_ref(),
+        );
         let is_mature = card.is_seeded || card.effective_samples() >= cfg.router.min_mature_samples;
         let p_draw = if policy.rank_by_lcb || (restrict_exploration && !is_mature) {
             card.posterior_lcb().clamp(0.05, 0.99)

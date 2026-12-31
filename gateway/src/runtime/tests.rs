@@ -119,7 +119,10 @@ fn disk_offload_preset_enables_mmap_and_strips_conflicting_flags() {
     );
     let ini = super::render_models_ini(&cfg);
     assert!(ini.contains("[huge-moe]"), "missing offload section: {ini}");
-    assert!(ini.contains("mmap = true"), "mmap must be forced on: {ini}");
+    assert!(
+        !ini.contains("\nmmap ="),
+        "must not emit unrecognized mmap key into models.ini: {ini}"
+    );
     assert!(!ini.contains("no-mmap"), "no-mmap must be stripped: {ini}");
     assert!(!ini.contains("mlock"), "mlock must be stripped: {ini}");
     assert!(
@@ -131,7 +134,7 @@ fn disk_offload_preset_enables_mmap_and_strips_conflicting_flags() {
         "external URL models should report ready without local weight download"
     );
     let cpu_ini = super::render_slot_models_ini(&cfg, "huge-moe");
-    assert!(cpu_ini.contains("mmap = true"));
+    assert!(!cpu_ini.contains("\nmmap ="));
     assert!(!cpu_ini.contains("no-mmap"));
     assert!(super::render_slot_models_ini(&cfg, "ollama-ext").is_empty());
 }

@@ -178,18 +178,34 @@ impl Controller {
                         payload.insert("model_spec".into(), model.raw.clone());
                     }
                     if let Some(s) = slot_cfg {
-                        payload.insert(
-                            "slot_spec".into(),
-                            json!({
-                                "name": s.name,
-                                "role": s.role,
-                                "gpus": s.gpus,
-                                "memory_gib": s.memory_gib,
-                                "max_concurrency": s.max_concurrency,
-                                "tensor_parallel_size": s.tensor_parallel_size,
-                                "pipeline_parallel_size": s.pipeline_parallel_size,
-                            }),
+                        let mut slot_obj = serde_json::Map::new();
+                        slot_obj.insert("name".into(), json!(s.name));
+                        slot_obj.insert("role".into(), json!(s.role));
+                        slot_obj.insert("gpus".into(), json!(s.gpus));
+                        slot_obj.insert("memory_gib".into(), json!(s.memory_gib));
+                        slot_obj.insert("max_concurrency".into(), json!(s.max_concurrency));
+                        slot_obj
+                            .insert("tensor_parallel_size".into(), json!(s.tensor_parallel_size));
+                        slot_obj.insert(
+                            "pipeline_parallel_size".into(),
+                            json!(s.pipeline_parallel_size),
                         );
+                        if let Some(ref dev) = s.device {
+                            slot_obj.insert("device".into(), json!(dev));
+                        }
+                        if let Some(mode) = s.execution_mode {
+                            slot_obj.insert("execution_mode".into(), json!(mode));
+                        }
+                        if let Some(ref rt) = s.runtime {
+                            slot_obj.insert("runtime".into(), json!(rt));
+                        }
+                        if let Some(ref bin) = s.server_bin {
+                            slot_obj.insert("server_bin".into(), json!(bin));
+                        }
+                        if let Some(ref pool) = s.storage_pool {
+                            slot_obj.insert("storage_pool".into(), json!(pool));
+                        }
+                        payload.insert("slot_spec".into(), Value::Object(slot_obj));
                     }
                     let url = format!("{}/load", node.url.trim_end_matches('/'));
                     crate::node_transport::validate_node_transport_url(
