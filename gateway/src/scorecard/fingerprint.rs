@@ -321,6 +321,7 @@ mod tests {
 
     #[test]
     fn build_node_fingerprints_remote_overrides_take_precedence() {
+        let _env = crate::kit::test_env::lock_env();
         let cfg = Config::default();
         let slots = vec![
             SlotSnapshot {

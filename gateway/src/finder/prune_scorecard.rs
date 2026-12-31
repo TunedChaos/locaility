@@ -408,6 +408,7 @@ mod tests {
 
     #[test]
     fn cmd_prune_reads_sqlite_scorecards_and_enforces_yes_consent() {
+        let _env = crate::kit::test_env::lock_env();
         let dir = unique_temp_dir("locaility-prune-scorecard-cli");
         let cfg_val = json!({
             "runtime": "static",
