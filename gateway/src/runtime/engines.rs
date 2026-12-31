@@ -141,7 +141,7 @@ pub fn render_isolated_models_ini(
     if m.has_external_url() {
         return String::new();
     }
-    let cpu_only = mode == ExecutionMode::Cpu;
+    let cpu_only = matches!(mode, ExecutionMode::Cpu | ExecutionMode::Nvme);
     let nvme_stream = mode == ExecutionMode::Nvme || m.allow_disk_offload;
 
     let mut lines = vec![
@@ -247,7 +247,7 @@ pub fn isolated_llamacpp_argv(
         "--port".to_string(),
         port.to_string(),
     ];
-    if mode == ExecutionMode::Cpu {
+    if matches!(mode, ExecutionMode::Cpu | ExecutionMode::Nvme) {
         argv.push("--n-gpu-layers".to_string());
         argv.push("0".to_string());
     }
@@ -483,8 +483,20 @@ mod tests {
         );
         assert!(nvme.contains("parallel = 1"), "{nvme}");
         assert!(nvme.contains("no-warmup = true"), "{nvme}");
+        assert!(
+            nvme.contains("n-gpu-layers = 0") && !nvme.contains("Vulkan0"),
+            "isolated NVMe disk-streaming slot must strip GPU defaults so it never collides on VRAM with GPU slots: {nvme}"
+        );
         assert!(!nvme.contains("mlock"), "{nvme}");
         assert!(!nvme.contains("no-mmap"), "{nvme}");
+        let nvme_argv = isolated_llamacpp_argv(
+            &cfg,
+            None,
+            Path::new("/tmp/m.ini"),
+            18768,
+            ExecutionMode::Nvme,
+        );
+        assert!(nvme_argv.windows(2).any(|w| w == ["--n-gpu-layers", "0"]));
     }
 
     #[test]
