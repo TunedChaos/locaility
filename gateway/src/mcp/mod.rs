@@ -19,6 +19,8 @@ mod tools_plan;
 mod tools_profile;
 mod tools_rules;
 mod tools_telemetry;
+#[cfg(test)]
+mod v013_tests;
 
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};

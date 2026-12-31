@@ -127,10 +127,10 @@
 											</button>
 										</td>
 										<td class="font-mono text-xs">{ev.kind}</td>
-										<td class="font-mono text-xs">
+										<td class="font-mono text-xs [overflow-wrap:anywhere]">
 											{ev.process || '-'}{ev.pid ? ` (${ev.pid})` : ''}
 										</td>
-										<td class="text-xs text-base-content/70">{ev.summary}</td>
+										<td class="text-xs text-base-content/70 [overflow-wrap:anywhere]">{ev.summary}</td>
 									</tr>
 								{/each}
 							{/if}

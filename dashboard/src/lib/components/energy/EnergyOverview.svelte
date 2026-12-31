@@ -235,7 +235,7 @@
 
 		<div
 			id="energy-hint"
-			class="text-xs {hintObj?.defer_heavy_jobs || ups?.block_reason
+			class="min-w-0 text-xs [overflow-wrap:anywhere] {hintObj?.defer_heavy_jobs || ups?.block_reason
 				? 'rounded-md border border-warning/45 bg-warning/10 px-3 py-2 font-medium text-warning'
 				: 'text-base-content/70'}"
 		>

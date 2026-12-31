@@ -15,7 +15,7 @@ pub fn definitions() -> Value {
     json!([
         {
             "name": "locaility_telemetry",
-            "description": "Inspect energy power draw/generation/UPS status and history, crash/OOM monitor samples and events, compact markdown git review packets, and local benchmark run history.",
+            "description": "Inspect energy power draw/generation/UPS status and history, crash/OOM monitor samples and events, compact markdown git review packets, local benchmark run history, and empirical bandit model scorecards.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -28,7 +28,8 @@ pub fn definitions() -> Value {
                             "monitor_events",
                             "monitor_around",
                             "review_packet",
-                            "bench_history"
+                            "bench_history",
+                            "scorecards"
                         ],
                         "description": "Operation to run (default: 'energy_status')."
                     },
@@ -63,6 +64,18 @@ pub fn definitions() -> Value {
                     "role": {
                         "type": "string",
                         "description": "Optional role filter for bench_history."
+                    },
+                    "node": {
+                        "type": "string",
+                        "description": "Optional node_id filter for action='scorecards'."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model_id filter for action='scorecards'."
+                    },
+                    "tier": {
+                        "type": "string",
+                        "description": "Optional task_tier filter (small|medium|large) for action='scorecards'."
                     }
                 },
                 "additionalProperties": false
@@ -94,6 +107,7 @@ fn call_telemetry(args: &Value, state_dir: &Path) -> Value {
         "monitor_status" | "monitor_events" | "monitor_around" => monitor_payload(args, state_dir),
         "review_packet" => review_packet(args, state_dir),
         "bench_history" => bench_history(args, state_dir),
+        "scorecards" => scorecards_payload(args, state_dir),
         other => tool_err(format!("unknown action '{other}'")),
     }
 }
@@ -242,4 +256,79 @@ fn query_table_rows(
         Ok(rows) => rows.flatten().collect(),
         Err(_) => Vec::new(),
     }
+}
+
+fn scorecards_payload(args: &Value, state_dir: &Path) -> Value {
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 0)
+        .unwrap_or(50);
+    let node_filter = args
+        .get("node")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let model_filter = args
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tier_filter = args
+        .get("tier")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let conn_opt = match crate::scorecard::store::open_readonly(state_dir) {
+        Ok(c) => c,
+        Err(e) => return tool_err(e),
+    };
+    let mut rows = Vec::new();
+    if let Some(conn) = conn_opt {
+        for raw in query_table_rows(&conn, "model_scorecards", "updated_at", None, 500) {
+            if let Some(nf) = node_filter {
+                if raw.get("node_id").and_then(Value::as_str) != Some(nf) {
+                    continue;
+                }
+            }
+            if let Some(mf) = model_filter {
+                if raw.get("model_id").and_then(Value::as_str) != Some(mf) {
+                    continue;
+                }
+            }
+            if let Some(tf) = tier_filter {
+                if raw
+                    .get("task_tier")
+                    .and_then(Value::as_str)
+                    .is_none_or(|v| !v.eq_ignore_ascii_case(tf))
+                {
+                    continue;
+                }
+            }
+            let mut row = raw;
+            let alpha = row.get("alpha").and_then(Value::as_f64).unwrap_or(2.5);
+            let beta = row.get("beta").and_then(Value::as_f64).unwrap_or(2.5);
+            let sum = (alpha + beta).max(1e-6);
+            let total_runs = row.get("total_runs").and_then(Value::as_u64).unwrap_or(0);
+            let escalations = row.get("escalations").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("posterior_mean".to_string(), json!(alpha / sum));
+                obj.insert("effective_samples".to_string(), json!(sum));
+                obj.insert(
+                    "escalation_rate".to_string(),
+                    json!(if total_runs > 0 {
+                        (escalations as f64) / (total_runs as f64)
+                    } else {
+                        0.0
+                    }),
+                );
+            }
+            rows.push(row);
+            if rows.len() >= limit as usize {
+                break;
+            }
+        }
+    }
+    tool_ok(serde_json::to_string(&json!({ "scorecards": rows })).unwrap_or_default())
 }

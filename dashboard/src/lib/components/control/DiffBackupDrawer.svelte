@@ -203,11 +203,11 @@
 
 						{#if reloadSummary}
 							<div class="grid grid-cols-2 gap-2 rounded-lg border border-base-300 bg-base-100 p-3 sm:grid-cols-5">
-								<div><div class="text-[11px] text-base-content/60">Added</div><div class="font-mono font-semibold">{reloadSummary.added.join(', ') || '0'}</div></div>
-								<div><div class="text-[11px] text-base-content/60">Removed</div><div class="font-mono font-semibold">{reloadSummary.removed.join(', ') || '0'}</div></div>
-								<div><div class="text-[11px] text-base-content/60">Changed</div><div class="font-mono font-semibold">{reloadSummary.changed.join(', ') || '0'}</div></div>
-								<div><div class="text-[11px] text-base-content/60">Profiles</div><div class="font-mono font-semibold">{reloadSummary.profilesChanged ? 'changed' : 'same'}</div></div>
-								<div><div class="text-[11px] text-base-content/60">Restart</div><div class="font-mono font-semibold {reloadSummary.restartNeeded ? 'text-secondary' : ''}">{reloadSummary.restartNeeded ? 'needed' : 'no'}</div></div>
+								<div class="min-w-0"><div class="text-[11px] text-base-content/60">Added</div><div class="font-mono font-semibold [overflow-wrap:anywhere]">{reloadSummary.added.join(', ') || '0'}</div></div>
+								<div class="min-w-0"><div class="text-[11px] text-base-content/60">Removed</div><div class="font-mono font-semibold [overflow-wrap:anywhere]">{reloadSummary.removed.join(', ') || '0'}</div></div>
+								<div class="min-w-0"><div class="text-[11px] text-base-content/60">Changed</div><div class="font-mono font-semibold [overflow-wrap:anywhere]">{reloadSummary.changed.join(', ') || '0'}</div></div>
+								<div class="min-w-0"><div class="text-[11px] text-base-content/60">Profiles</div><div class="font-mono font-semibold">{reloadSummary.profilesChanged ? 'changed' : 'same'}</div></div>
+								<div class="min-w-0"><div class="text-[11px] text-base-content/60">Restart</div><div class="font-mono font-semibold {reloadSummary.restartNeeded ? 'text-secondary' : ''}">{reloadSummary.restartNeeded ? 'needed' : 'no'}</div></div>
 							</div>
 						{/if}
 
@@ -295,7 +295,7 @@
 												{/if}
 												<span class="ml-auto font-mono text-[11px] text-base-content/60">{rec.finished_at}</span>
 											</div>
-											{#if rec.error}<div class="font-mono text-[11px] text-error">{rec.error}</div>{/if}
+											{#if rec.error}<div class="font-mono text-[11px] text-error [overflow-wrap:anywhere]">{rec.error}</div>{/if}
 										</div>
 									{/each}
 								</div>

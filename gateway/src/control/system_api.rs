@@ -23,7 +23,10 @@ use crate::control::{
 };
 use crate::error::{json_response, unauthorized_response, GatewayError};
 use crate::events::GATEWAY_RELOADED;
+use crate::harness::mcp_clients::{run_mcp_client_action, target_path, McpClientPlatform};
+use crate::hooks::audit::audit_hooks_and_mcp;
 use crate::hooks::install::{run_platform_action, HookPlatform};
+use crate::runtime;
 use crate::service::{execute_service_json, ServiceJsonReq};
 use crate::state::AppState;
 
@@ -83,6 +86,31 @@ fn collect_system_snapshot(state_dir: &Path) -> Value {
         }));
     }
 
+    let home = runtime::expand_home("~");
+    let mut mcp_rows = Vec::new();
+    for p in McpClientPlatform::all().iter().copied() {
+        let detected = p.is_detected(&home);
+        let status = if detected {
+            run_mcp_client_action(p, &home, None, "check", false, true)
+                .unwrap_or_else(|e| json!({ "platform": p.id(), "status": "error", "error": e }))
+        } else {
+            let (target, _) = target_path(p, &home, None);
+            json!({
+                "platform": p.id(),
+                "path": target.display().to_string(),
+                "status": "not_detected",
+            })
+        };
+        mcp_rows.push(json!({
+            "platform": p.id(),
+            "detected": detected,
+            "check": status,
+        }));
+    }
+    let cursor_cli = runtime::which("cursor-agent").is_some() || runtime::which("cursor").is_some();
+    let hooks_mcp_audit =
+        serde_json::to_value(audit_hooks_and_mcp(&home, None, cursor_cli)).unwrap_or_default();
+
     let harnesses: Vec<Value> = crate::harness::detect_all(state_dir)
         .iter()
         .map(|d| {
@@ -126,6 +154,8 @@ fn collect_system_snapshot(state_dir: &Path) -> Value {
             "drift": drift,
         },
         "hooks": hook_rows,
+        "mcp_clients": mcp_rows,
+        "hooks_mcp_audit": hooks_mcp_audit,
         "harnesses": {
             "active": active_harness,
             "detected": harnesses,
@@ -219,8 +249,8 @@ fn exec_hooks_mutate(platform: Option<&str>, act: &str, dry_run: bool) -> Result
             Some(p) => vec![p],
             None => {
                 return Err(format!(
-                    "unknown hook platform '{raw}' (expected claude|antigravity|cursor|generic)"
-                ))
+                "unknown hook platform '{raw}' (expected claude|antigravity|cursor|gemini|generic)"
+            ))
             }
         },
         None => HookPlatform::all()
@@ -229,11 +259,12 @@ fn exec_hooks_mutate(platform: Option<&str>, act: &str, dry_run: bool) -> Result
             .filter(|p| p.is_detected())
             .collect(),
     };
+    let eff_dry_run = act == "check" || dry_run;
     let mut results = Vec::new();
     let mut ok = true;
     for p in selected {
         let target = p.default_target();
-        match run_platform_action(p, &target, act, dry_run) {
+        match run_platform_action(p, &target, act, eff_dry_run) {
             Ok(res) => results.push(res),
             Err(e) => {
                 ok = false;
@@ -249,7 +280,60 @@ fn exec_hooks_mutate(platform: Option<&str>, act: &str, dry_run: bool) -> Result
     Ok(json!({
         "ok": ok,
         "action": act,
-        "dry_run": dry_run,
+        "dry_run": eff_dry_run,
+        "results": results,
+    }))
+}
+
+fn exec_mcp_mutate(
+    platform: Option<&str>,
+    project: Option<&Path>,
+    act: &str,
+    acp: bool,
+    dry_run: bool,
+) -> Result<Value, String> {
+    let home = runtime::expand_home("~");
+    let selected: Vec<McpClientPlatform> = match platform {
+        Some(raw) => match McpClientPlatform::parse(raw) {
+            Some(p) => vec![p],
+            None => {
+                return Err(format!(
+                    "unknown MCP client platform '{raw}' (expected antigravity|claude|cursor|gemini|codex|opencode|copilot)"
+                ))
+            }
+        },
+        None => McpClientPlatform::all()
+            .iter()
+            .copied()
+            .filter(|p| project.is_some() || p.is_detected(&home))
+            .collect(),
+    };
+    let eff_dry_run = act == "check" || dry_run;
+    let mut results = Vec::new();
+    let mut ok = true;
+    for p in selected {
+        match run_mcp_client_action(p, &home, project, act, acp, eff_dry_run) {
+            Ok(res) => {
+                if act == "check" && res["status"].as_str() != Some("ok") {
+                    ok = false;
+                }
+                results.push(res);
+            }
+            Err(e) => {
+                ok = false;
+                results.push(json!({
+                    "platform": p.id(),
+                    "status": "error",
+                    "error": e,
+                }));
+            }
+        }
+    }
+    Ok(json!({
+        "ok": ok,
+        "action": act,
+        "acp": acp,
+        "dry_run": eff_dry_run,
         "results": results,
     }))
 }
@@ -397,6 +481,7 @@ pub async fn post_system(
     let platform = str_field(&req, "platform");
     let project = str_field(&req, "project").map(PathBuf::from);
     let harness_id = str_field(&req, "harness");
+    let acp = req.get("acp").and_then(Value::as_bool).unwrap_or(false);
     let act_owned = action.to_string();
 
     let blocking_res = tokio::task::spawn_blocking(move || -> Result<(Value, bool), String> {
@@ -423,12 +508,48 @@ pub async fn post_system(
                     .map_err(|e| format!("audit serialization failed: {e}"))?;
                 Ok((v, false))
             }
+            "hooks_check" => {
+                exec_hooks_mutate(platform.as_deref(), "check", true).map(|v| (v, false))
+            }
             "hooks_install" => {
                 exec_hooks_mutate(platform.as_deref(), "install", dry_run).map(|v| (v, false))
             }
             "hooks_remove" => {
                 exec_hooks_mutate(platform.as_deref(), "remove", dry_run).map(|v| (v, false))
             }
+            "hooks_audit" => {
+                let home = runtime::expand_home("~");
+                let cursor_cli =
+                    runtime::which("cursor-agent").is_some() || runtime::which("cursor").is_some();
+                let rep = audit_hooks_and_mcp(&home, project.as_deref(), cursor_cli);
+                let v = serde_json::to_value(&rep)
+                    .map_err(|e| format!("hooks audit serialization failed: {e}"))?;
+                Ok((v, false))
+            }
+            "mcp_check" => exec_mcp_mutate(
+                platform.as_deref(),
+                project.as_deref(),
+                "check",
+                acp,
+                true,
+            )
+            .map(|v| (v, false)),
+            "mcp_install" => exec_mcp_mutate(
+                platform.as_deref(),
+                project.as_deref(),
+                "install",
+                acp,
+                dry_run,
+            )
+            .map(|v| (v, false)),
+            "mcp_remove" => exec_mcp_mutate(
+                platform.as_deref(),
+                project.as_deref(),
+                "remove",
+                acp,
+                dry_run,
+            )
+            .map(|v| (v, false)),
             "harness_select" => {
                 exec_harness_action(&cfg_path, &state_dir, harness_id.as_deref(), dry_run, true)
             }
@@ -436,7 +557,7 @@ pub async fn post_system(
                 exec_harness_action(&cfg_path, &state_dir, harness_id.as_deref(), dry_run, false)
             }
             other => Err(format!(
-                "unknown system action '{other}' (expected rules_install, rules_remove, rules_audit, hooks_install, hooks_remove, harness_select, harness_sync_models, service)"
+                "unknown system action '{other}' (expected rules_install, rules_remove, rules_audit, hooks_check, hooks_install, hooks_remove, hooks_audit, mcp_check, mcp_install, mcp_remove, harness_select, harness_sync_models, service)"
             )),
         }
     })
