@@ -7,6 +7,8 @@
 //! `locaility.db` benchmark history while checking slot memory and disk
 //! budgets. Nothing is downloaded or promoted automatically.
 
+#[path = "challengers_pareto.rs"]
+pub mod pareto;
 #[path = "challengers_sources.rs"]
 mod sources;
 
@@ -29,7 +31,7 @@ use crate::cli_kit::take_opt_val;
 use crate::finder::actions::{derive_name, load_state_config};
 use crate::finder::estimate::SlotBudget;
 use crate::finder::hf::model_caps;
-use crate::finder::{fmt_gib, FindError};
+use crate::finder::FindError;
 
 const DEFAULT_ROLES: [&str; 4] = ["code", "triage", "writing", "reasoning"];
 
@@ -103,6 +105,12 @@ pub struct ChallengerCandidate {
     pub already_installed: bool,
     pub dry_run_command: String,
     pub bench_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenger_kind: Option<pareto::ChallengerKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tier: Option<crate::selector::Tier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_savings_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -469,6 +477,7 @@ pub async fn discover_challengers(
         });
         let inc_ext = primary_incumbent.and_then(|i| i.external_score);
         let inc_name = primary_incumbent.map(|i| i.name.as_str());
+        let pareto_base = pareto::build_incumbent_baseline(&incumbents, &env.models);
 
         let mut seen_ids: BTreeMap<String, ChallengerCandidate> = BTreeMap::new();
         for e in &pool {
@@ -503,6 +512,14 @@ pub async fn discover_challengers(
             }
             let bench_command =
                 inc_name.map(|inc| format!("locaility bench {inc} {name} --role {role} --promote"));
+            let cand_tier = pareto::infer_candidate_tier(e.params_b, est_memory_gib);
+            let (c_kind, mem_save) = pareto::classify_challenger(
+                external_score,
+                est_memory_gib,
+                cand_tier,
+                fits_memory,
+                &pareto_base,
+            );
 
             let dedup_key = normalize_family(repo_or_id);
             let cand = ChallengerCandidate {
@@ -532,6 +549,9 @@ pub async fn discover_challengers(
                 already_installed,
                 dry_run_command,
                 bench_command,
+                challenger_kind: Some(c_kind),
+                target_tier: Some(cand_tier),
+                memory_savings_pct: mem_save,
             };
             match seen_ids.get(&dedup_key) {
                 Some(prev) if prev.external_score >= cand.external_score => {}
@@ -626,102 +646,7 @@ pub async fn cmd_challengers(argv: &[String], state_dir: &Path) -> Result<i32, F
         );
         return Ok(0);
     }
-
-    println!(
-        "llm-find challengers (target: {}, sources: {}, memory budget: {} GiB, free disk: {} GiB / usable {} GiB)",
-        report.target_node,
-        report.sources.join(", "),
-        fmt_gib(report.memory_budget_gib),
-        fmt_gib(report.free_disk_gib),
-        fmt_gib(report.usable_disk_gib)
-    );
-    for r in &report.roles {
-        println!("\n== Role: {}", r.role);
-        if r.incumbents.is_empty() {
-            println!("  incumbents: none installed");
-        } else {
-            for inc in &r.incumbents {
-                let bench_s = match (inc.bench_pass_rate, inc.bench_tok_s) {
-                    (Some(p), Some(t)) => {
-                        format!(
-                            ", local bench {:.0}% ({:.1} tok/s, {} run(s))",
-                            p * 100.0,
-                            t,
-                            inc.bench_runs
-                        )
-                    }
-                    _ => ", no local bench recorded".to_string(),
-                };
-                let ext_s = inc
-                    .external_score
-                    .map(|s| format!(", ext {s:.1}"))
-                    .unwrap_or_default();
-                let mut speed_parts = Vec::new();
-                if let Some(t) = inc.speed_served_tok_s {
-                    speed_parts.push(format!("served {t:.1} tok/s"));
-                }
-                if let Some(t) = inc.speed_raw_tok_s {
-                    speed_parts.push(format!("raw {t:.1} tok/s"));
-                }
-                let speed_s = if speed_parts.is_empty() {
-                    String::new()
-                } else {
-                    let date = inc
-                        .speed_measured_at
-                        .as_deref()
-                        .and_then(|s| s.get(..10))
-                        .unwrap_or("");
-                    if date.is_empty() {
-                        format!(", speed {} [{}]", speed_parts.join(" / "), inc.speed_source)
-                    } else {
-                        format!(
-                            ", speed {} [{} {}]",
-                            speed_parts.join(" / "),
-                            inc.speed_source,
-                            date
-                        )
-                    }
-                };
-                println!("  incumbent: {}{ext_s}{bench_s}{speed_s}", inc.name);
-            }
-        }
-        if r.candidates.is_empty() {
-            println!("  challengers: none found");
-            continue;
-        }
-        for c in &r.candidates {
-            let delta = c
-                .score_delta
-                .map(|d| format!(" ({d:+.1})"))
-                .unwrap_or_default();
-            let fit = match (c.fits_memory, c.fits_disk) {
-                (true, true) => format!("FITS slot={}", c.fits_slot.as_deref().unwrap_or("?")),
-                (false, _) => "TOO BIG FOR SLOTS".to_string(),
-                (true, false) => "LOW DISK".to_string(),
-            };
-            println!(
-                "  [{}] {:<34} score {:>4.1}{}  dl {} GiB  est {} GiB  [{}]",
-                c.source,
-                c.hf_repo.as_deref().unwrap_or(&c.id),
-                c.external_score,
-                delta,
-                fmt_gib(c.download_gib),
-                fmt_gib(c.est_memory_gib),
-                fit
-            );
-            println!("      dry-run: {}", c.dry_run_command);
-            if let Some(ref b) = c.bench_command {
-                println!("      bench:   {b}");
-            }
-        }
-    }
-    if !report.source_errors.is_empty() {
-        println!("\nsource warnings:");
-        for err in &report.source_errors {
-            println!("  - {err}");
-        }
-    }
-    println!("\n{}", report.approval_notice);
+    pareto::print_challenger_report(&report);
     Ok(0)
 }
 

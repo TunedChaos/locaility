@@ -129,6 +129,42 @@ const LEADERBOARD_ENTRIES: &[LeaderboardEntry] = &[
         summary: "Lightweight model that follows structured output constraints cleanly.",
     },
     LeaderboardEntry {
+        id: "leaderboard/code-qwen25-coder-14b",
+        role: "code",
+        hf_repo: "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
+        quant: "Q4_K_M",
+        params_b: 14.7,
+        download_gib: 8.9,
+        est_memory_gib: 10.8,
+        external_score: 79.0,
+        benchmark_label: "LiveCodeBench + EvalPlus",
+        summary: "Mid-tier coding workhorse that fills the 10-12 GiB medium tier with near-32B pass rates.",
+    },
+    LeaderboardEntry {
+        id: "leaderboard/triage-qwen3-4b",
+        role: "triage",
+        hf_repo: "bartowski/Qwen3-4B-GGUF",
+        quant: "Q4_K_M",
+        params_b: 4.0,
+        download_gib: 2.5,
+        est_memory_gib: 3.4,
+        external_score: 70.0,
+        benchmark_label: "IFEval + MMLU-Pro",
+        summary: "Compact 4B instruction model that fits 4-6 GiB worker GPU slots cleanly.",
+    },
+    LeaderboardEntry {
+        id: "leaderboard/writing-qwen25-14b",
+        role: "writing",
+        hf_repo: "bartowski/Qwen2.5-14B-Instruct-GGUF",
+        quant: "Q4_K_M",
+        params_b: 14.7,
+        download_gib: 8.9,
+        est_memory_gib: 10.8,
+        external_score: 74.0,
+        benchmark_label: "IFEval + Arena Prose",
+        summary: "Efficient medium-tier drafting and summarization model for 12+ GiB slots.",
+    },
+    LeaderboardEntry {
         id: "leaderboard/writing-mistral-small-24b",
         role: "writing",
         hf_repo: "bartowski/Mistral-Small-24B-Instruct-2501-GGUF",
@@ -632,20 +668,26 @@ pub(super) fn compare_candidates(
     a: &super::ChallengerCandidate,
     b: &super::ChallengerCandidate,
 ) -> std::cmp::Ordering {
-    let tier1_a = a.source == "ollama";
-    let tier1_b = b.source == "ollama";
-    let close_score = (a.external_score - b.external_score).abs() <= 1.0;
     (b.fits_memory && b.fits_disk)
         .cmp(&(a.fits_memory && a.fits_disk))
         .then_with(|| b.fits_memory.cmp(&a.fits_memory))
         .then_with(|| b.beats_incumbent_claim.cmp(&a.beats_incumbent_claim))
         .then_with(|| {
-            if close_score && tier1_a != tier1_b {
-                tier1_b.cmp(&tier1_a)
-            } else {
-                b.external_score.total_cmp(&a.external_score)
-            }
+            super::pareto::compare_pareto(
+                a.challenger_kind
+                    .unwrap_or(super::pareto::ChallengerKind::Standard),
+                a.external_score,
+                a.est_memory_gib,
+                a.fits_memory,
+                a.source == "ollama",
+                &a.name,
+                b.challenger_kind
+                    .unwrap_or(super::pareto::ChallengerKind::Standard),
+                b.external_score,
+                b.est_memory_gib,
+                b.fits_memory,
+                b.source == "ollama",
+                &b.name,
+            )
         })
-        .then_with(|| tier1_b.cmp(&tier1_a))
-        .then_with(|| a.name.cmp(&b.name))
 }

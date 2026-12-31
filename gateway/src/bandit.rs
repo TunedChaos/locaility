@@ -442,6 +442,14 @@ pub fn try_select_feasible_with_urgency(
             None
         };
 
+    let (qualifies, active_gibs, q_floor) = crate::bandit_rightsize::evaluate_arm_qualifications(
+        arms,
+        &arm_meta,
+        &loaded_cards,
+        target_tier,
+        &cfg.router,
+    );
+
     // Evaluate SLA compliance first; only enforce SLA filtering when at least one arm passes.
     let timings: Vec<(f64, f64, bool)> = arms
         .iter()
@@ -463,12 +471,15 @@ pub fn try_select_feasible_with_urgency(
             (t_swap, t_run, breaches)
         })
         .collect();
-    let any_passes_sla = timings.iter().any(|(_, _, breaches)| !*breaches);
+    let any_passes_sla = timings
+        .iter()
+        .enumerate()
+        .any(|(i, (_, _, breaches))| qualifies[i] && !*breaches);
 
     let mut best: Option<(f64, usize, &FeasibleArm<'_>, &ModelScorecard, f64, f64)> = None;
     for (idx, arm) in arms.iter().enumerate() {
         let (t_swap, t_run, breaches_sla) = timings[idx];
-        if any_passes_sla && breaches_sla {
+        if !qualifies[idx] || (any_passes_sla && breaches_sla) {
             continue;
         }
         let (ref node, ref arm_fp, _, _, _) = arm_meta[idx];
@@ -504,6 +515,12 @@ pub fn try_select_feasible_with_urgency(
         if arm.cap_score >= 2 {
             sampled_cost = (sampled_cost - 1e-7).max(0.0);
         }
+        sampled_cost += crate::bandit_rightsize::minimal_sufficient_footprint_usd(
+            active_gibs[idx],
+            arm.mem_gib,
+            card.posterior_mean() >= q_floor,
+            &cfg.router,
+        );
 
         let mean_cost = compute_expected_cost_usd(
             card.posterior_mean(),
@@ -597,18 +614,20 @@ pub(crate) fn evaluate_candidates<'a>(
             }
         }
         let any_meets_tier = active.iter().any(|x| x.tier >= target_tier);
-        if any_meets_tier && c.tier < target_tier {
+        if !cfg.router.allow_verified_downtier && any_meets_tier && c.tier < target_tier {
             continue;
         }
 
         let mut push_arm = |slot: Option<&'a SlotSnapshot>, placement: ArmPlacement| {
+            let mem_gib =
+                crate::bandit_rightsize::estimate_arm_memory_gib(c.name, c.spec, c.tier, slot);
             arms.push(FeasibleArm {
                 cand_idx,
                 model_name: c.name,
                 cap_score: c.cap_score,
                 history_tok_s: c.history_tok_s,
                 history_ttft_ms: c.history_ttft_ms,
-                mem_gib: c.mem_key,
+                mem_gib,
                 slot,
                 placement,
             });

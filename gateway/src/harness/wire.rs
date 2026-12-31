@@ -16,7 +16,13 @@ use super::docs;
 use super::SyncResult;
 
 const DEFAULT_CONTEXT: u64 = 32768;
-const AUTO_MODELS: &[&str] = &["auto", "auto:code", "auto:triage", "auto:writing"];
+const AUTO_MODELS: &[&str] = &[
+    "auto",
+    "auto:code",
+    "auto:triage",
+    "auto:writing",
+    "auto:reasoning",
+];
 
 /// OpenAI-compatible base URL of the local gateway (`http://<host>:<port>/v1`).
 pub fn gateway_base_url(cfg: &Value) -> String {
@@ -227,12 +233,13 @@ mod tests {
                 ("auto:code".to_string(), 32768),
                 ("auto:triage".to_string(), 32768),
                 ("auto:writing".to_string(), 32768),
+                ("auto:reasoning".to_string(), 32768),
             ]
         );
         let list = json!({"models": [{"name": "alpha", "context": 8192}, {"nope": 1}]});
         let m = collect_model_entries(&list);
         assert_eq!(m[0], ("alpha".to_string(), 8192));
-        assert_eq!(m.len(), 5);
+        assert_eq!(m.len(), 6);
     }
 
     #[test]

@@ -28,6 +28,7 @@ pub(crate) async fn cmd_pick(
     let allow_swap = argv.iter().any(|a| a == "--allow-swap");
     let allow_chain = argv.iter().any(|a| a == "--allow-chain");
     let plan_mode = argv.iter().any(|a| a == "--plan");
+    let explain_mode = argv.iter().any(|a| a == "--explain");
     let json_out = argv.iter().any(|a| a == "--json");
 
     let tier_opt = match take_opt(&mut argv, "--tier") {
@@ -115,6 +116,49 @@ pub(crate) async fn cmd_pick(
     let task = argv.iter().skip(1).find(|a| !a.starts_with("--")).cloned();
     let snaps = collect_slot_snapshots(cfg, rt, gw).await;
     let history = load_model_perf_from_state_dir(state_dir);
+
+    if explain_mode {
+        let exp = crate::bandit_rightsize::explain_decision(
+            cfg,
+            &snaps,
+            state_dir,
+            prompt_opt.as_deref().unwrap_or(""),
+            task.as_deref(),
+            tier_opt,
+            urgency,
+            allow_swap,
+        );
+        if json_out {
+            println!("{}", serde_json::to_string_pretty(&exp).unwrap_or_default());
+        } else {
+            println!(
+                "decision: {} (task={}, tier={}, floor={:.0}%, source={})",
+                exp.selected_model.as_deref().unwrap_or("none"),
+                exp.inferred_task,
+                exp.inferred_tier,
+                exp.quality_floor * 100.0,
+                exp.routing_source
+            );
+            println!("  reason: {}", exp.reason);
+            for a in &exp.arms {
+                println!(
+                    "  - {:<16} node={:<12} tier={:<6} act={:>4.1}G  qual={:<20} mean={:.0}% lcb={:.0}% {:>5.1} tok/s swap={:.1}s cost=${:.4}{}",
+                    a.model,
+                    a.node,
+                    a.model_tier,
+                    a.active_compute_gib,
+                    if a.qualifies { "yes" } else { a.qualify_note.as_str() },
+                    a.posterior_mean * 100.0,
+                    a.posterior_lcb * 100.0,
+                    a.est_tok_s,
+                    a.t_swap_s,
+                    a.expected_cost_usd,
+                    if a.selected { " [SELECTED]" } else { "" }
+                );
+            }
+        }
+        return if exp.selected_model.is_some() { 0 } else { 2 };
+    }
 
     if plan_mode || allow_chain || !subtasks.is_empty() || prompt_opt.is_some() {
         let req = PlanRequest {

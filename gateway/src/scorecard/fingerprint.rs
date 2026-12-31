@@ -75,15 +75,12 @@ pub fn compute_hardware_fingerprint(
 }
 
 /// Resolve the active hardware fingerprint for the local host.
-/// Under `"static"` runtime (unless `LOCAILITY_HARDWARE_JSON` is set), derives
-/// the fingerprint from configured local slot topology so tests stay hermetic.
+/// Under `"static"` runtime, derives the fingerprint purely from configured
+/// local slot topology so parallel tests never race on `LOCAILITY_HARDWARE_JSON`.
 pub fn local_hardware_fingerprint(cfg: &Config, slots: &[SlotSnapshot]) -> String {
     let local_slots: Vec<&SlotSnapshot> =
         slots.iter().filter(|s| s.norm_node() == "local").collect();
-    let hw_env_set = std::env::var("LOCAILITY_HARDWARE_JSON")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
-    let hw_info = if cfg.runtime != "static" || hw_env_set {
+    let hw_info = if cfg.runtime != "static" {
         crate::hardware::detect_info().ok()
     } else {
         None
