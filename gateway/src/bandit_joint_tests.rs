@@ -153,7 +153,7 @@ fn auto_pool_includes_only_installed_wired_non_excluded_non_graveyard_harnesses(
     .unwrap();
 
     let cfg_json = json!({
-        "gateway": {"host": "127.0.0.1", "port": 18765},
+        "gateway": {"host": "127.0.0.1", "port": 29876},
         "harness": {"id": "auto", "exclude": ["aider"]},
         "models": {"qwen3-coder": {"context": 32768}}
     });
@@ -316,7 +316,7 @@ fn joint_router_fuses_decayed_remote_priors_with_empirical_scorecards_and_enrich
 
     let cfg_val = json!({
         "runtime": "static",
-        "gateway": {"host": "127.0.0.1", "port": 18765},
+        "gateway": {"host": "127.0.0.1", "port": 29876},
         "harness": {"id": "auto"},
         "models": {
             "qwen3-coder": {

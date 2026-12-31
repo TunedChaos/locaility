@@ -7,6 +7,7 @@ pub mod auto_select;
 mod cli;
 pub mod custom;
 mod docs;
+mod docs_ext;
 pub mod intel_sync;
 pub mod mcp_clients;
 mod migrate;
@@ -18,6 +19,7 @@ mod migrate_sources;
 pub mod prereqs;
 pub mod recommend;
 pub mod rubric;
+pub mod runner;
 pub mod wire;
 
 pub use rubric::*;
