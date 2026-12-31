@@ -327,5 +327,6 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             let _ = out.flush();
         }
     }
+    crate::harness::pty_session::global_session_manager().cancel_all_active();
     0
 }

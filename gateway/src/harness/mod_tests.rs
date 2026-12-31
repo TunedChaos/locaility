@@ -143,7 +143,69 @@ fn aider_is_promoted_to_verified_with_uv_and_git_prereqs() {
     let hermes = entries.iter().find(|e| e.id == "hermes").expect("hermes");
     assert_eq!(
         hermes.install_cmd.as_deref(),
-        Some("curl -fsSL https://hermesagent.com/install.sh | bash")
+        Some("curl -fsSL https://hermesagent.com/install.sh | bash -s -- --skip-setup")
+    );
+
+    let swe = entries
+        .iter()
+        .find(|e| e.id == "swe-agent")
+        .expect("swe-agent");
+    let swe_cmd = swe.install_cmd.as_deref().expect("swe-agent install_cmd");
+    assert!(
+        swe_cmd.contains("git clone") && swe_cmd.contains("--editable"),
+        "swe-agent must clone source and install --editable: {swe_cmd}"
+    );
+    let swe_win = swe
+        .install_cmd_windows
+        .as_deref()
+        .expect("swe-agent install_cmd_windows");
+    assert!(
+        swe_win.contains("git clone") && swe_win.contains("--editable"),
+        "swe-agent windows cmd must clone source and install --editable: {swe_win}"
+    );
+
+    let oi = entries
+        .iter()
+        .find(|e| e.id == "open-interpreter")
+        .expect("open-interpreter");
+    assert!(oi
+        .install_cmd
+        .as_deref()
+        .unwrap_or_default()
+        .contains("setuptools<81"));
+
+    let ante = entries.iter().find(|e| e.id == "ante").expect("ante");
+    assert!(
+        ante.extra_dirs.iter().any(|d| d == "~/.ante/bin"),
+        "ante extra_dirs must include ~/.ante/bin: {:?}",
+        ante.extra_dirs
+    );
+    assert!(ante.run_template.contains(" -p "));
+
+    let mimo = entries
+        .iter()
+        .find(|e| e.id == "mimo-code")
+        .expect("mimo-code");
+    assert!(
+        mimo.extra_dirs.iter().any(|d| d == "~/.mimocode/bin"),
+        "mimo-code extra_dirs must include ~/.mimocode/bin: {:?}",
+        mimo.extra_dirs
+    );
+
+    let pi = entries.iter().find(|e| e.id == "pi").expect("pi");
+    assert!(pi.prereqs.iter().any(|p| p == "npm"));
+    assert_eq!(
+        pi.install_cmd_windows.as_deref(),
+        Some("npm install -g @earendil-works/pi-coding-agent")
+    );
+
+    let omp = entries
+        .iter()
+        .find(|e| e.id == "oh-my-pi")
+        .expect("oh-my-pi");
+    assert_eq!(
+        omp.install_cmd_windows.as_deref(),
+        Some("npm install -g @oh-my-pi/pi-coding-agent")
     );
 
     let openhands = entries
@@ -152,8 +214,56 @@ fn aider_is_promoted_to_verified_with_uv_and_git_prereqs() {
         .expect("openhands");
     assert_eq!(
         openhands.install_cmd.as_deref(),
-        Some("uv tool install --force --python 3.12 openhands")
+        Some("uv tool install --force --python 3.12 --with authlib openhands")
     );
+    assert!(openhands.run_template.contains("--override-with-envs"));
+    assert_eq!(
+        openhands.env_vars.get("LLM_BASE_URL").map(String::as_str),
+        Some("{gw_base}")
+    );
+
+    let deepagents = entries
+        .iter()
+        .find(|e| e.id == "deepagents")
+        .expect("deepagents");
+    assert_eq!(
+        deepagents.install_cmd.as_deref(),
+        Some("uv tool install --force deepagents-code")
+    );
+    assert!(deepagents.binaries.iter().any(|b| b == "dcode"));
+
+    let codex = entries.iter().find(|e| e.id == "codex").expect("codex");
+    assert!(codex.run_template.contains("--approve-for-me"));
+    assert!(!codex.run_template.contains("--full-auto"));
+
+    let codewhale = entries
+        .iter()
+        .find(|e| e.id == "codewhale")
+        .expect("codewhale");
+    assert!(codewhale
+        .read_only_template
+        .as_deref()
+        .unwrap_or_default()
+        .contains("--permission-mode plan"));
+
+    let octofriend = entries
+        .iter()
+        .find(|e| e.id == "octofriend")
+        .expect("octofriend");
+    assert!(octofriend.run_template.starts_with("octofriend prompt "));
+
+    let vtcode = entries.iter().find(|e| e.id == "vtcode").expect("vtcode");
+    assert!(vtcode
+        .install_cmd
+        .as_deref()
+        .unwrap_or_default()
+        .contains("--without-desktop"));
+    assert!(vtcode.run_template.contains(" exec "));
+    assert!(vtcode
+        .read_only_template
+        .as_deref()
+        .unwrap_or_default()
+        .contains("--dry-run"));
 
     let rpi = entries.iter().find(|e| e.id == "rpi").expect("rpi");
     assert_eq!(
@@ -168,6 +278,12 @@ fn aider_is_promoted_to_verified_with_uv_and_git_prereqs() {
     assert_eq!(
         dsh.install_cmd.as_deref(),
         Some("npm install -g @deepseek-ai/dsh")
+    );
+    assert_eq!(dsh.protocol, "anthropic");
+    assert!(dsh.run_template.contains("--profile headless"));
+    assert_eq!(
+        dsh.env_vars.get("DEEPSEEK_BASE_URL").map(String::as_str),
+        Some("{gw_root}")
     );
 
     let forge = entries
