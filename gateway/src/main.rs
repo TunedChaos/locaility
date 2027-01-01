@@ -80,6 +80,7 @@ mod hardware_caps_sched_tests;
 #[path = "hardware_caps_tests.rs"]
 mod hardware_caps_tests;
 mod hardware_live;
+mod hardware_net;
 mod hardware_storage;
 mod harness;
 mod history;
@@ -119,6 +120,7 @@ mod openapi;
 mod optimization;
 mod placement;
 mod planner;
+mod planner_sharded;
 mod pools;
 mod profiles;
 mod protocols;

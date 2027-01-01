@@ -340,7 +340,11 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             return Err(FindError::new(format!("unknown slot '{want_slot}'"), 2));
         }
     }
-    let budget_gib = req.max_gb.unwrap_or(st.memory_budget_gib);
+    let budget_gib = req.max_gb.unwrap_or_else(|| {
+        st.pooled_vram_budget_gib
+            .unwrap_or(st.memory_budget_gib)
+            .max(st.memory_budget_gib)
+    });
     let siblings = detail
         .get("siblings")
         .and_then(Value::as_array)
@@ -438,7 +442,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             });
         }
     } else if let (Some(e), Some(fr)) = (&est, &fitres) {
-        if fr.fits != "slot" && fr.fits != "offload" {
+        if !matches!(fr.fits.as_str(), "slot" | "sharded" | "offload") {
             blocked.push(BlockedItem {
                 code: 6,
                 message: format!("estimated {} GiB fits no slot", fmt_gib(e.total_gib)),

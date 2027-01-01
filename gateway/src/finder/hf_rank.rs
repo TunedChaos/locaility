@@ -269,7 +269,7 @@ pub fn find_candidates(q: &CandidateQuery<'_>) -> Result<Vec<CandidateRow>, Find
         let size_known =
             size_bytes >= MIN_WEIGHT_BYTES || est.as_ref().is_some_and(|e| e.method == "params");
         let fits = if est.is_some() {
-            fitres.fits == "slot" || fitres.fits == "offload"
+            matches!(fitres.fits.as_str(), "slot" | "sharded" | "offload")
         } else {
             size_bytes <= q.budget_bytes
         };
@@ -290,6 +290,7 @@ pub fn find_candidates(q: &CandidateQuery<'_>) -> Result<Vec<CandidateRow>, Find
                     0.8
                 }
             }
+            "sharded" => 0.65,
             "offload" => 0.4,
             _ if !size_known => 0.3,
             _ => 0.0,

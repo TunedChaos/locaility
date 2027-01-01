@@ -57,6 +57,12 @@ pub struct HardwareInfo {
     /// Storage volumes backing the default models cache and any storage pools.
     #[serde(default)]
     pub storage: Vec<crate::hardware_storage::StorageVolumeInfo>,
+    /// Fastest active non-loopback network link speed in Mbps (Mode B sharding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_max_mbps: Option<u64>,
+    /// Active network link medium (`"ethernet"`, `"wifi"`, `"overlay"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -525,6 +531,7 @@ pub fn detect(models_dir: Option<&str>) -> HardwareInfo {
         .or_else(|| resolved_dir.as_deref().map(PathBuf::from))
         .unwrap_or_else(crate::runtime::hf_hub_dir);
     let storage = vec![crate::hardware_storage::probe_storage_volume(&probe_path)];
+    let (net_max_mbps, net_kind) = crate::hardware_net::probe_active_lan_link();
     let mut info = HardwareInfo {
         os,
         arch,
@@ -541,6 +548,8 @@ pub fn detect(models_dir: Option<&str>) -> HardwareInfo {
         probed_at_ms: now_ms(),
         cpu_caps,
         storage,
+        net_max_mbps,
+        net_kind,
     };
     let (profile, reasons) = choose_profile(&info);
     info.profile = profile;
@@ -563,6 +572,13 @@ pub fn detect_info() -> Result<HardwareInfo, String> {
             }
             if info.probed_at_ms == 0 {
                 info.probed_at_ms = now_ms();
+            }
+            if info.net_max_mbps.is_none() {
+                let (mbps, kind) = crate::hardware_net::probe_active_lan_link();
+                info.net_max_mbps = mbps;
+                if info.net_kind.is_none() {
+                    info.net_kind = kind;
+                }
             }
             return Ok(info);
         }

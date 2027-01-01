@@ -33,11 +33,32 @@ pub struct FitResult {
     pub fits: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SlotBudget {
     pub name: String,
     pub role: String,
     pub memory_gib: Option<f64>,
+    pub sharded: bool,
+}
+
+impl SlotBudget {
+    pub fn single(name: String, role: String, memory_gib: Option<f64>) -> Self {
+        Self {
+            name,
+            role,
+            memory_gib,
+            sharded: false,
+        }
+    }
+
+    pub fn sharded_pool(name: String, role: String, memory_gib: Option<f64>) -> Self {
+        Self {
+            name,
+            role,
+            memory_gib,
+            sharded: true,
+        }
+    }
 }
 
 pub fn bpw_for(label: &str) -> Option<f64> {
@@ -213,11 +234,11 @@ pub fn estimate(
 
 pub fn fit(est: &MemEstimate, slots: &[SlotBudget], ram_free_gib: f64) -> FitResult {
     let total = est.total_gib;
-    let fitting: Vec<&SlotBudget> = slots
+    let fitting_single: Vec<&SlotBudget> = slots
         .iter()
-        .filter(|s| s.memory_gib.is_none_or(|m| m >= total))
+        .filter(|s| !s.sharded && s.memory_gib.is_none_or(|m| m >= total))
         .collect();
-    if let Some(best) = fitting.into_iter().min_by(|a, b| {
+    if let Some(best) = fitting_single.into_iter().min_by(|a, b| {
         a.memory_gib
             .unwrap_or(0.0)
             .total_cmp(&b.memory_gib.unwrap_or(0.0))
@@ -228,11 +249,26 @@ pub fn fit(est: &MemEstimate, slots: &[SlotBudget], ram_free_gib: f64) -> FitRes
             fits: "slot".to_string(),
         };
     }
+    let fitting_sharded: Vec<&SlotBudget> = slots
+        .iter()
+        .filter(|s| s.sharded && s.memory_gib.is_none_or(|m| m >= total))
+        .collect();
+    if let Some(best) = fitting_sharded.into_iter().min_by(|a, b| {
+        a.memory_gib
+            .unwrap_or(0.0)
+            .total_cmp(&b.memory_gib.unwrap_or(0.0))
+    }) {
+        return FitResult {
+            slot: Some(best.name.clone()),
+            role: Some(best.role.clone()),
+            fits: "sharded".to_string(),
+        };
+    }
     let offload = est.offload_vram_gib;
     if offload > 0.0 && offload < total {
         let offload_slots: Vec<&SlotBudget> = slots
             .iter()
-            .filter(|s| s.memory_gib.is_none_or(|m| m >= offload))
+            .filter(|s| !s.sharded && s.memory_gib.is_none_or(|m| m >= offload))
             .collect();
         if !offload_slots.is_empty() && (total - offload) <= ram_free_gib.max(0.0) {
             let best = offload_slots
@@ -306,11 +342,11 @@ mod tests {
 
         let est = estimate(Some(35.0), 4.25, 32768, Some(3.0), 0.5, None).unwrap();
         assert!(est.offload_vram_gib < est.total_gib);
-        let slots = vec![SlotBudget {
-            name: "slot1".into(),
-            role: "general".into(),
-            memory_gib: Some(20.4),
-        }];
+        let slots = vec![SlotBudget::single(
+            "slot1".into(),
+            "general".into(),
+            Some(20.4),
+        )];
         let fr = fit(&est, &slots, 64.0);
         assert_eq!(fr.fits, "offload");
     }
