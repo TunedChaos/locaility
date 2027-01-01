@@ -554,6 +554,10 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
                 }),
             )
             .route(
+                "/admin/tasks/{id}/release",
+                post(|| async { Json(json!({"ok": true})) }),
+            )
+            .route(
                 "/admin/energy/sample",
                 get(|| async { Json(json!({"total_w": 95.0})) }),
             )
@@ -568,12 +572,10 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
                         .get("x-locaility-pin-mode")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
-                    if got_node != "worker-a" || got_pin != "strict" {
+                    if !matches!(got_node, "worker-a" | "local") || got_pin != "strict" {
                         return (
                             StatusCode::BAD_REQUEST,
-                            format!(
-                                "expected strict worker-a pin, got node={got_node} pin={got_pin}"
-                            ),
+                            format!("expected strict node pin, got node={got_node} pin={got_pin}"),
                         )
                             .into_response();
                     }
@@ -688,6 +690,75 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
         "expected remote worker-a facet scorecard under fp_worker_gtx1080, got: {worker_facets:?}"
     );
 
+    // Multi-node `--nodes worker-a,local` with a giant remote model listed before a small local
+    // model must size local `reserve_gate` against the first `"local"` work pair (not `worker-a`).
+    let prev_hw = std::env::var_os("LOCAILITY_HARDWARE_JSON");
+    std::env::set_var(
+        "LOCAILITY_HARDWARE_JSON",
+        r#"{"ram_total_gib":32.0,"ram_available_gib":16.0,"gpus":[{"vendor":"amd","name":"RX","vram_total_gib":12.0,"vram_free_gib":8.0,"unified":false}]}"#,
+    );
+    let multi_cfg = json!({
+        "runtime": "llamacpp",
+        "gateway": {"host": "127.0.0.1", "port": port},
+        "resources": {"preset": "shared", "reserved_vram": 2.0},
+        "nodes": {"worker-a": {"url": "https://worker-a.example.test:18770", "models": ["piper-test"]}},
+        "slots": [
+            {"name": "local-cpu", "node": "local", "device": "cpu", "memory_gib": 2.0},
+            {"name": "worker-gpu", "node": "worker-a", "device": "gpu", "memory_gib": 80.0}
+        ],
+        "models": {
+            "piper-test": {"runtime": "piper", "source": "rhasspy/remote-giant", "memory_gib": 64.0, "modalities": ["audio_out"]},
+            "local-piper": {"runtime": "piper", "url": format!("http://127.0.0.1:{port}"), "memory_gib": 0.5, "modalities": ["audio_out"]}
+        }
+    });
+    let multi_dir = unique_temp_dir("locaility-calibrate-multi-node-reserve");
+    fs::write(multi_dir.join("config.json"), multi_cfg.to_string()).unwrap();
+
+    assert!(
+        super::CALIBRATE_USAGE.contains("--nodes") && super::CALIBRATE_USAGE.contains("--modes"),
+        "CALIBRATE_USAGE must document --nodes and --modes flags"
+    );
+    let multi_rc = cmd_bench_calibrate(
+        &[
+            "--role".into(),
+            "audio-tts".into(),
+            "--nodes".into(),
+            "worker-a,local".into(),
+            "--suite".into(),
+            suite_path.display().to_string(),
+            "--now".into(),
+            "--json".into(),
+        ],
+        multi_dir.clone(),
+    );
+    assert_eq!(multi_rc, 0, "--nodes worker-a,local must size reserve_gate from first local model");
+    assert_eq!(local_holds_called.load(Ordering::SeqCst), 1);
+    let mut fps = std::collections::BTreeMap::new();
+    fps.insert("worker-a".into(), "fp_worker_gtx1080".into());
+    assert_eq!(
+        super::report_hardware_fingerprint(&["worker-a".into()], &fps, "fp_local"),
+        "fp_worker_gtx1080"
+    );
+    let line = super::format_calibrated_summary_line(&super::CalibratedModelSummary {
+        model: "piper-test".into(),
+        node: "worker-a".into(),
+        hardware_fingerprint: "fp_worker_gtx1080".into(),
+        task_tier: "small".into(),
+        cases_run: 3,
+        cases_passed: 3,
+        pass_rate: 1.0,
+        avg_latency_ms: 825.2,
+        tok_s: 56.6,
+        measured_wh: Some(0.01),
+        is_seeded: true,
+    });
+    assert!(line.contains("node=worker-a") && line.contains("fp=fp_worker_gtx1080"));
+
     srv.abort();
+    match prev_hw {
+        Some(v) => std::env::set_var("LOCAILITY_HARDWARE_JSON", v),
+        None => std::env::remove_var("LOCAILITY_HARDWARE_JSON"),
+    }
+    let _ = fs::remove_dir_all(&multi_dir);
     let _ = fs::remove_dir_all(&dir);
 }
