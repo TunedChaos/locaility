@@ -141,7 +141,21 @@ pub fn record_consent(
     Ok(rec)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_TTY_PROMPT_REPLY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_tty_prompt_reply(val: Option<bool>) {
+    TEST_TTY_PROMPT_REPLY.with(|c| c.set(val));
+}
+
 fn prompt_tty_accept(banner: &str) -> bool {
+    #[cfg(test)]
+    if let Some(sim) = TEST_TTY_PROMPT_REPLY.with(|c| c.get()) {
+        return sim;
+    }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return false;
     }

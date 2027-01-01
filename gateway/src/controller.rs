@@ -386,6 +386,31 @@ impl Controller {
         }
     }
 
+    /// Unload a model (or reap an orphaned isolated local backend when
+    /// `model_name` is `None`) for `slot_name`.
+    pub async fn unload_or_reap(&self, model_name: Option<&str>, slot_name: &str) {
+        if let Some(m) = model_name {
+            self.unload(m, slot_name).await;
+            return;
+        }
+        if let Self::Native { cfg, state_dir } = self {
+            let (cfg_snap, is_local) = {
+                let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
+                let is_local = guard
+                    .slots
+                    .iter()
+                    .find(|s| s.name == slot_name)
+                    .and_then(|s| s.node.as_deref())
+                    .is_none_or(|n| n.is_empty() || n == "local");
+                (guard.clone(), is_local)
+            };
+            if is_local {
+                let rt = runtime::NativeRuntime::new(cfg_snap, state_dir.clone());
+                let _ = rt.unload_slot(None, slot_name).await;
+            }
+        }
+    }
+
     /// Tell the runtime to forget everything (used after a config reload).
     pub async fn reset(&self) {
         if let Self::Hook {

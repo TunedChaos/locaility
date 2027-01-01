@@ -437,6 +437,36 @@ fn quantized_llama_gguf_surfaces_built_with_llama_and_requires_accept_license_on
         dl_err.msg
     );
 
+    // Interactive TTY prompt approval (allow_tty_prompt=true) records InteractivePrompt consent.
+    crate::licensing::consent::set_test_tty_prompt_reply(Some(true));
+    let tty_res = rt().block_on(execute_get(
+        &GetRequest {
+            repo: "bartowski/Llama-3.3-8B-Instruct-GGUF".to_string(),
+            capability: "code".to_string(),
+            max_gb: Some(1000.0),
+            download: true,
+            yes: true,
+            accept_license: false,
+            allow_tty_prompt: true,
+            ..Default::default()
+        },
+        &dir,
+    ));
+    crate::licensing::consent::set_test_tty_prompt_reply(None);
+    if let Err(ref e) = tty_res {
+        assert!(
+            !e.msg.contains("license_consent_required"),
+            "allow_tty_prompt=true must prompt and pass consent gate, got: {}",
+            e.msg
+        );
+    }
+    assert!(crate::licensing::has_consent(
+        &dir,
+        crate::licensing::ConsentSubjectKind::Model,
+        "bartowski/Llama-3.3-8B-Instruct-GGUF",
+        "llama3.3",
+    ));
+
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&fx);
 }

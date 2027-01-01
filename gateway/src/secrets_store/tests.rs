@@ -97,7 +97,12 @@ fn local_vault_0600_roundtrip_hides_values_and_leaves_config_untouched() {
     let listed_json = serde_json::to_string(&listed).unwrap();
     assert!(!listed_json.contains(secret_val));
     assert!(!listed_json.contains("aa_live"));
-    assert!(!listed_json.contains(&secret_val.len().to_string()));
+    let listed_val = serde_json::to_value(&listed[0]).unwrap();
+    let listed_obj = listed_val.as_object().expect("entry meta object");
+    assert_eq!(listed_obj.len(), 3);
+    assert!(listed_obj.contains_key("name"));
+    assert!(listed_obj.contains_key("backend"));
+    assert!(listed_obj.contains_key("updated_at_epoch"));
     let index_raw = fs::read_to_string(dir.join("secrets_index.json")).unwrap();
     assert!(!index_raw.contains(secret_val));
 

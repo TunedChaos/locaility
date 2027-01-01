@@ -630,6 +630,61 @@ async function licensesModalAndOverflowSuite(browser, sink, base, helpers) {
     await helpers.assertNoOverflow(page, `licenses_compiled_${vp.width}`);
     await page.click('[data-testid="licenses-modal-close"]');
     await page.waitForSelector('[data-testid="licenses-modal"]', { state: 'hidden', timeout: 10000 });
+    if (vp.width === 1440) {
+      // Verify live mid-session footer attribution refresh without page reload or modal open.
+      const addRes = await page.evaluate(async () => {
+        const r = await fetch('/admin/control/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            patch: {
+              models: {
+                'llama-3.3-live-footer': {
+                  url: 'http://127.0.0.1:19999/v1',
+                  source: 'meta-llama/Llama-3.3-8B-Instruct',
+                },
+              },
+            },
+            apply_mode: 'apply',
+            dry_run: false,
+          }),
+        });
+        return { status: r.status, body: await r.text() };
+      });
+      assert(addRes.status === 200, 'add llama-3.3-live-footer failed: ' + addRes.body);
+      await page.waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('[data-testid="footer-required-attribution"]')).some((el) =>
+            (el.textContent || '').includes('Built with Llama')
+          ),
+        null,
+        { timeout: 15000 }
+      );
+      await helpers.assertNoOverflow(page, 'footer_live_llama_added');
+
+      const rmRes = await page.evaluate(async () => {
+        const r = await fetch('/admin/control/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'remove',
+            name: 'llama-3.3-live-footer',
+            apply_mode: 'apply',
+            dry_run: false,
+          }),
+        });
+        return { status: r.status, body: await r.text() };
+      });
+      assert(rmRes.status === 200, 'remove llama-3.3-live-footer failed: ' + rmRes.body);
+      await page.waitForFunction(
+        () =>
+          !Array.from(document.querySelectorAll('[data-testid="footer-required-attribution"]')).some((el) =>
+            (el.textContent || '').includes('Built with Llama')
+          ),
+        null,
+        { timeout: 15000 }
+      );
+    }
     await context.close();
   }
 }

@@ -317,3 +317,154 @@ fn slot_models_ini_holds_exactly_one_model() {
     assert!(cpu_ini.contains("n-gpu-layers = 0"), "{cpu_ini}");
     assert!(cpu_ini.contains("flash-attn = on"), "{cpu_ini}");
 }
+
+#[test]
+fn failed_nvme_load_slot_releases_drive_lease() {
+    let _lock = crate::kit::test_env::lock_env();
+    let _slow = crate::kit::test_env::EnvGuard::set("LOCAILITY_ALLOW_SLOW_DISK", "1");
+    let _skip = crate::kit::test_env::EnvGuard::set("LOCAILITY_SKIP_RESERVE_CHECK", "1");
+    let dir = crate::kit::test_env::unique_temp_dir("nvme-lease-fail");
+    let fake_gguf = dir.join("fake.gguf");
+    std::fs::write(&fake_gguf, b"gguf").unwrap();
+    let slot_name = "nvme-lease-fail-slot";
+    crate::reserve_gate::release_drive_slot(slot_name);
+
+    let cfg = Config::from_value(&json!({
+        "runtime": "llamacpp",
+        "server_bin": dir.join("missing-llama-server").to_string_lossy(),
+        "backend_port": 58900,
+        "host": "127.0.0.1",
+        "models": {
+            "nvme-m": {
+                "source": fake_gguf.to_string_lossy(),
+                "memory_gib": 0.1,
+                "allow_disk_offload": true
+            }
+        },
+        "slots": [
+            {
+                "name": slot_name,
+                "node": "local",
+                "device": "cpu",
+                "execution_mode": "nvme",
+                "memory_gib": 8.0
+            }
+        ]
+    }))
+    .unwrap();
+
+    let rt_tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let rt = crate::runtime::NativeRuntime::new(cfg, dir.clone());
+    let res = rt_tokio.block_on(rt.load_slot("nvme-m", slot_name, false));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        res.is_err(),
+        "expected missing server_bin to fail load_slot"
+    );
+    let leaked = crate::reserve_gate::active_drive_leases().contains_key(slot_name);
+    crate::reserve_gate::release_drive_slot(slot_name);
+    assert!(
+        !leaked,
+        "failed load_slot leaked per-drive NVMe lease for '{slot_name}'"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn admin_unload_reaps_orphaned_isolated_process_on_empty_slot() {
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, RwLock};
+
+    let dir = crate::kit::test_env::unique_temp_dir("admin-unload-orphan");
+    let slot_name = "local-nvme-orphan";
+    let cfg = Config::from_value(&json!({
+        "runtime": "llamacpp",
+        "backend_port": 58920,
+        "host": "127.0.0.1",
+        "slots": [
+            {
+                "name": slot_name,
+                "node": "local",
+                "device": "cpu",
+                "execution_mode": "nvme",
+                "memory_gib": 8.0
+            }
+        ]
+    }))
+    .unwrap();
+    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let controller = crate::controller::Controller::Native {
+        cfg: Arc::clone(&shared_cfg),
+        state_dir: dir.clone(),
+    };
+    let scheduler = crate::scheduler::Scheduler::new(Arc::clone(&shared_cfg), controller);
+
+    let spawn_orphan = |state_json: &std::path::Path| -> i64 {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dummy orphan");
+        let pid = child.id() as i64;
+        std::fs::write(
+            state_json,
+            json!({
+                "pid": pid,
+                "port": 58970,
+                "slot": slot_name,
+                "device": "nvme",
+                "model": "wedged-model"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::runtime::track_child(child);
+        pid
+    };
+
+    let state_json = dir.join(format!("server-{slot_name}.json"));
+    let rt_tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt_tokio.block_on(async {
+        // Case 1: explicit slot admin_unload when scheduler thinks slot.model is None.
+        let pid1 = spawn_orphan(&state_json);
+        scheduler
+            .admin_unload(None, Some(slot_name), false)
+            .await
+            .unwrap();
+        let leaked1 = state_json.exists() || crate::runtime::pid_alive(pid1);
+        if leaked1 {
+            crate::runtime::stop_pid(pid1);
+            let _ = std::fs::remove_file(&state_json);
+        }
+        assert!(
+            !leaked1,
+            "admin_unload(slot) skipped empty scheduler slot and left orphaned server-{slot_name} running"
+        );
+
+        // Case 2: cooperative unload `all: true` (`llm-use down`) also reaps empty-slot orphans.
+        let pid2 = spawn_orphan(&state_json);
+        let caller = crate::contention::Caller::from_body(&json!({}));
+        scheduler
+            .admin_unload_cooperative(None, None, true, &caller)
+            .await
+            .unwrap();
+        let leaked2 = state_json.exists() || crate::runtime::pid_alive(pid2);
+        if leaked2 {
+            crate::runtime::stop_pid(pid2);
+            let _ = std::fs::remove_file(&state_json);
+        }
+        assert!(
+            !leaked2,
+            "admin_unload_cooperative(all=true) skipped empty scheduler slot and left orphaned server-{slot_name} running"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
