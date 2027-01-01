@@ -122,12 +122,19 @@ pub async fn get_models(
                     crate::admin_licenses::resolve_configured_model_licensing(
                         &prof_cat, &name, &spec,
                     );
+                let typed_spec: crate::config::ModelSpec =
+                    serde_json::from_value(spec.clone()).unwrap_or_default();
+                let harvested = crate::facets::harvest::harvest_from_model_spec(&name, &typed_spec);
+                let facets_persisted = !typed_spec.facets.is_empty();
                 let mut row = json!({
                     "name": name,
                     "source": spec.get("source"),
                     "memory_gib": spec.get("memory_gib"),
                     "downloaded": is_model_downloaded(&spec),
                     "capabilities": caps,
+                    "facets": harvested.facets,
+                    "modalities": harvested.modalities,
+                    "facets_persisted": facets_persisted,
                     "loaded": loaded,
                     "slot": slot,
                     "execution_mode": exec_mode,
@@ -136,6 +143,12 @@ pub async fn get_models(
                     "sidecar_present": sidecar_present,
                     "harness_hints": harness_hints,
                 });
+                if let Some(bm) = harvested.base_model {
+                    row["base_model"] = json!(bm);
+                }
+                if let Some(qq) = harvested.quant_quality {
+                    row["quant_quality"] = json!(qq);
+                }
                 if let Some(detail) = details.get(&name) {
                     row["model_detail"] = json!(detail);
                 }
@@ -520,6 +533,54 @@ pub async fn post_models(
         }
         "remove" => handle_remove_or_prune(&state, &req, &state_dir, false).await,
         "prune" => handle_remove_or_prune(&state, &req, &state_dir, true).await,
+        "harvest" => {
+            let dry_run = resolve_dry_run(&req);
+            if !dry_run && !is_host_privilege_allowed(&state, &headers, peer) {
+                return host_forbidden_response(
+                    "facet harvest config writes require a valid admin token or a loopback client",
+                );
+            }
+            let opts = crate::finder::harvest_cmd::HarvestOpts {
+                target_model: str_field(&req, "name"),
+                apply: false,
+                remote: req.get("remote").and_then(Value::as_bool).unwrap_or(false),
+            };
+            let dir = state_dir.clone();
+            let cfg_and_rep = tokio::task::spawn_blocking(move || {
+                let mut cfg_val = load_state_config(&dir);
+                let mut run_opts = opts;
+                run_opts.apply = !dry_run;
+                crate::finder::harvest_cmd::harvest_into_config_value(&mut cfg_val, &run_opts)
+                    .map(|rep| (cfg_val, rep))
+            })
+            .await;
+            let (cfg_val, report) = match cfg_and_rep {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(e)) => return GatewayError::invalid_request(e.msg).into_response(),
+                Err(e) => {
+                    return GatewayError::internal(format!("harvest task failed: {e}"))
+                        .into_response()
+                }
+            };
+            if !dry_run && report.changed_models > 0 {
+                if let Err(e) = backup_and_write_config(&cfg_path, &state_dir, cfg_val) {
+                    return GatewayError::internal(e).into_response();
+                }
+                if let Err(e) = admin::reload_from_disk(&state).await {
+                    return GatewayError::internal(e).into_response();
+                }
+                state.events.emit(
+                    GATEWAY_RELOADED,
+                    json!({
+                        "source": "control_models_harvest",
+                        "changed_models": report.changed_models,
+                    }),
+                );
+            }
+            let mut val = serde_json::to_value(&report).unwrap_or_default();
+            scrub_home_paths(&mut val);
+            json_response(StatusCode::OK, &val)
+        }
         "profile_sync" => {
             let dry_run = resolve_dry_run(&req);
             if dry_run {
@@ -609,7 +670,7 @@ pub async fn post_models(
             )
         }
         other => GatewayError::invalid_request(format!(
-            "unknown models action '{other}' (expected need, challengers, download_plan, download, remove, prune, profile_sync, profile_unset)"
+            "unknown models action '{other}' (expected need, challengers, download_plan, download, harvest, remove, prune, profile_sync, profile_unset)"
         ))
         .into_response(),
     }

@@ -13,6 +13,33 @@ use crate::model_display::sanitize_source_str;
 pub const CANONICAL_AB_TASKS_SHA256: &str =
     "7c137ebd0a95e339dcc0757461de4683777b26acd12c8e69229c97760f3612c8";
 
+/// Return `(tasks_sha256, default_facet)` for known deterministic benchmark suites.
+pub fn canonical_suite_meta(suite_version: &str) -> (&'static str, Option<&'static str>) {
+    match suite_version {
+        "openusd-3d-v1" => (
+            "1a0d541c6ef7a5c8bb5d28e23b9e0ca5306e846ae6e1707d72bc53dd31c081f4",
+            Some("spatial-3d/scene/openusd"),
+        ),
+        "gui-control-v1" => (
+            "76e68621962050486e45ba9adb6f411c7d23c4a2b32ad6eddaa322fe40634d51",
+            Some("control/gui/desktop"),
+        ),
+        "vector-2d-v1" => (
+            "cc4062bb2c7e2d45a0865a57cebf4b913f6b3eafa0140d75adf0a53f8e6dbf90",
+            Some("art-2d/vector/svg"),
+        ),
+        "analytics-v1" => (
+            "1684ab7852e7998e9522c18110a71303fc0fbce0616b1ba4c780ba9a5a6f02c8",
+            Some("analytics/data/statistics"),
+        ),
+        "accounting-v1" => (
+            "61a2e28b1fac9b5b38e4e438caa5d0b39362b099170df3e3a2edc7d03a47737c",
+            Some("business/accounting/reconciliation"),
+        ),
+        _ => (CANONICAL_AB_TASKS_SHA256, None),
+    }
+}
+
 const ALLOWED_PROVIDERS: &[&str] = &[
     "local",
     "anthropic",
@@ -348,13 +375,14 @@ pub fn build_scrubbed_run(
         .filter(|s| is_valid_semver(s))
         .unwrap_or(kit::VERSION);
 
+    let (default_sha, default_facet) = canonical_suite_meta(suite_version);
     let tasks_sha256 = raw
         .get("tasks_sha256")
         .or_else(|| entry.get("tasks_sha256"))
         .and_then(Value::as_str)
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| CANONICAL_AB_TASKS_SHA256.to_string());
+        .unwrap_or_else(|| default_sha.to_string());
 
     let raw_tasks = entry
         .get("tasks")
@@ -632,6 +660,25 @@ pub fn build_scrubbed_run(
         let clean_em = sanitize_model_id(em)?;
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("escalate_model_id".to_string(), json!(clean_em));
+        }
+    }
+
+    if let Some(f_raw) = entry
+        .get("facet")
+        .or_else(|| raw.get("facet"))
+        .and_then(Value::as_str)
+        .or(default_facet)
+    {
+        let fp = crate::facets::FacetPath::parse(f_raw)
+            .ok_or_else(|| format!("invalid facet path '{f_raw}'"))?;
+        if fp.as_str() != f_raw.trim() {
+            return Err(format!(
+                "facet '{f_raw}' must use canonical lowercase slug segments (e.g. '{}')",
+                fp.as_str()
+            ));
+        }
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("facet".to_string(), json!(fp.as_str()));
         }
     }
 

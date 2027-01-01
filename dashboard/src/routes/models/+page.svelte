@@ -2,6 +2,7 @@
 <script lang="ts">
 	import ChallengerLadderCard from '$lib/components/models/ChallengerLadderCard.svelte';
 	import ChallengerRadarBanner from '$lib/components/models/ChallengerRadarBanner.svelte';
+	import FacetLeaderboardCard from '$lib/components/models/FacetLeaderboardCard.svelte';
 	import FleetFitCalibratePanel from '$lib/components/models/FleetFitCalibratePanel.svelte';
 	import ModelsInventory from '$lib/components/models/ModelsInventory.svelte';
 	import ProfilesEditor from '$lib/components/models/ProfilesEditor.svelte';
@@ -18,6 +19,7 @@
 	<FleetFitCalibratePanel />
 	<ModelsInventory />
 	<ScorecardsTable />
+	<FacetLeaderboardCard />
 	<ProfilesEditor />
 	<SpeedBenchTable />
 </div>

@@ -110,6 +110,7 @@ llm-find caps          # capabilities the kit knows how to resolve
 llm-find need CODE [--node NAME] # map a workload to capabilities and fitting candidates (local or remote worker)
 llm-find challengers [--role R]  # external challengers (HF, Ollama, benchmarks) vs incumbents and local bench history
 llm-find fit [MODEL_OR_REPO] [--weight-gib X] [--moe E:K] [--json] # 4-tier (gpu, hybrid, cpu, nvme) fleet fit matrix & curated catalog
+llm-find harvest [MODEL] [--apply] [--remote] [--json] # dry-run or apply O(1)-memory local GGUF + registry facet/modality backfill
 llm-find get ORG/REPO --capability vision [--node NAME]         # dry run: what would be downloaded and registered
 llm-find get ORG/REPO --capability vision --download --now      # fetch now (after explicit user approval)
 llm-find get ORG/REPO --capability vision --download --schedule # wait for quiet hours
@@ -142,7 +143,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_need` | Workload to capabilities and fitting candidates (optional `node` for remote workers). |
 | `locaility_find_get` | Dry-run plan or approved download and registration (optional `node`, pinned `revision`, and `allow_unverified_org`). |
 | `locaility_challengers` | External challenger discovery vs installed incumbents and local bench scores. |
-| `locaility_find_manage` | Finder status, installed inventory, capability catalog, pending downloads, unused-model prune, and model removal (`apply` dry-run default). |
+| `locaility_find_manage` | Finder status, installed inventory, capability catalog, pending downloads, local GGUF/registry facet harvesting (`harvest`), unused-model prune, and model removal (`apply` dry-run default). |
 | `locaility_doctor` | Install health checks (`doctor`), live hardware `detect`, `version`, and `update_check`. |
 | `locaility_config` | Progressive setup (`router_enabled`, `router_cost_profile`, `inspect_gguf_templates`, etc.), user preferences, profile overrides/sync, bandit router policy (`router_show` / `router_set`), and `/admin/reload` (`apply` dry-run default). |
 | `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system service units and `loginctl` linger inspection (`apply` dry-run default). |
