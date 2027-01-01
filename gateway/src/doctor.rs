@@ -611,8 +611,13 @@ pub fn gateway_health_check(cfg: &Config) -> Check {
 /// code or None when the gateway is unreachable or speaks no HTTP.
 fn probe_health(host: &str, port: u16) -> Option<u16> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let timeout = if addr.ip().is_loopback() {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(2)
+    };
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
     let req = format!("GET /health HTTP/1.0\r\nHost: {host}:{port}\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut buf = [0_u8; 256];
