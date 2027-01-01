@@ -493,6 +493,7 @@
     ],
     "node_flags": [
       "--advertise-host",
+      "--allow-coordinator",
       "--allow-downloads",
       "--allow-insecure-lan",
       "--allow-plaintext",

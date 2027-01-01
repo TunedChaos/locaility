@@ -334,11 +334,15 @@ fn check_content_type(headers: &HeaderMap) -> Result<(), GatewayError> {
 /// True when this request must run the full CSRF + Content-Type gauntlet:
 /// mutating methods, and WebSocket upgrades (detected by the Upgrade header).
 fn is_mutating_or_upgrade(method: &Method, headers: &HeaderMap) -> bool {
-    // WebSocket upgrades always use GET, so check the Upgrade header first.
+    // WebSocket and Mode B RPC tunnel upgrades use GET, so check Upgrade first.
     if headers
         .get(UPGRADE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        .is_some_and(|v| {
+            let t = v.trim();
+            t.eq_ignore_ascii_case("websocket")
+                || t.eq_ignore_ascii_case(crate::rpc_tunnel::protocol::UPGRADE_PROTOCOL)
+        })
     {
         return true;
     }

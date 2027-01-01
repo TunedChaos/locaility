@@ -353,6 +353,10 @@ pub fn add_node_exec(state_dir: &Path, req: &NodeAddReq) -> Result<Value, String
     };
     upsert_remote_node_token(&token_env, &token, false)?;
 
+    let coord_uuid = Config::load(&cfg_path(state_dir))
+        .ok()
+        .map(|c| c.host_uuid())
+        .or_else(|| Some(crate::slot_identity::deterministic_uuid("host", "local")));
     let (mut slots, remote_info, discovered_worker_uuid) =
         if let Some(target) = ssh_target.as_deref() {
             let out = provision_remote_worker(&RemoteProvisionReq {
@@ -363,6 +367,7 @@ pub fn add_node_exec(state_dir: &Path, req: &NodeAddReq) -> Result<Value, String
                 },
                 node_id: name.clone(),
                 token,
+                coordinator_uuid: coord_uuid,
                 node_port: port,
                 advertise_host,
                 service_scope: req.service_scope.clone(),
