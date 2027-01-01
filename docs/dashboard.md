@@ -24,6 +24,7 @@ The six primary routes organize operational telemetry and administration:
 
 - **DaisyUI v5 theming**: the top header theme selector switches immediately across eight curated themes (`locaility-dark` default, `locaility-light`, `night`, `dracula`, `nord`, `corporate`, `dark`, `light`), setting `data-theme` on `<html>` and persisting per browser in `localStorage` (`locaility.dashboard.theme`).
 - **Collapsible cards**: every `CollapsibleCard` carries a `Collapse` / `Expand` toggle (`aria-expanded`, `aria-controls="body-<id>"`) whose state persists per browser in `localStorage` (`locaility.dashboard.collapsed`), preserving full row/column width (`w-full`) when collapsed while preventing vertical height stretching in multi-column CSS Grid rows. All stat tiles, dynamic paths, Hugging Face repo IDs, and tag badges enforce container word-wrap (`min-w-0`, `[overflow-wrap:anywhere]`) so unspaced strings never overflow their parent box.
+- **Footer attributions & `LicensesModal` (`GET /admin/licenses`):** the global footer dynamically renders required upstream model attribution badges (such as `"Built with Llama"` whenever a Meta Llama family model is configured) alongside a **Licenses, Attributions & Disclaimers** trigger opening `LicensesModal` (covering the dual-license split, `DISCLAIMER.md` liability shield, configured model/harness licenses, `RyanAlberts/best-of-Agent-Harnesses` and model-intel feeds, and `THIRD_PARTY_NOTICES.md`).
 
 ## Web Control Panel, execution-phase locking, and safe config lifecycle
 

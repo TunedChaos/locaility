@@ -123,6 +123,11 @@ jobs:
           arguments: --locked
           command: check
           command-arguments: advisories licenses sources
+      - name: Third-party notices and catalog licensing parity check
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: .
+        run: node ./scripts/gen-third-party-notices.mjs --check
       - name: cargo build
         shell: bash
         env:
@@ -175,8 +180,9 @@ jobs:
           ARCHIVE="locaility-v${VER}-${TRIPLE}.tar.gz"
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
-          mkdir -p "$WORK/archive" "$WORK/bin"
-          tar -czf "$WORK/archive/$ARCHIVE" -C gateway/target/release locaility-gateway
+          mkdir -p "$WORK/archive" "$WORK/bin" "$WORK/stage"
+          cp gateway/target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md "$WORK/stage/"
+          tar -czf "$WORK/archive/$ARCHIVE" -C "$WORK/stage" locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md
           if command -v sha256sum >/dev/null 2>&1; then
             (cd "$WORK/archive" && sha256sum "$ARCHIVE" > SHA256SUMS)
           else
@@ -215,8 +221,9 @@ jobs:
           ARCHIVE="locaility-v${VER}-${ARCH}-unknown-linux-gnu.tar.gz"
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
-          mkdir -p "$WORK/archive" "$WORK/home" "$WORK/cwd"
-          tar -czf "$WORK/archive/$ARCHIVE" -C gateway/target/release locaility-gateway
+          mkdir -p "$WORK/archive" "$WORK/home" "$WORK/cwd" "$WORK/stage"
+          cp gateway/target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md "$WORK/stage/"
+          tar -czf "$WORK/archive/$ARCHIVE" -C "$WORK/stage" locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md
           (cd "$WORK/archive" && sha256sum "$ARCHIVE" > SHA256SUMS)
           (
             cd "$WORK/cwd"
@@ -265,8 +272,11 @@ jobs:
           $binDir = Join-Path $work "bin"
           New-Item -ItemType Directory -Path $archDir, $binDir -Force | Out-Null
           try {
+            $stageDir = Join-Path $work "stage"
+            New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+            Copy-Item -LiteralPath "gateway\target\release\locaility-gateway.exe", "LICENSE", "LICENSE-APACHE", "NOTICE", "ATTRIBUTIONS.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md" -Destination $stageDir -Force
             $zipPath = Join-Path $archDir $archive
-            Compress-Archive -Path "gateway\target\release\locaility-gateway.exe" -DestinationPath $zipPath -Force
+            Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
             $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
             Set-Content -LiteralPath (Join-Path $archDir "SHA256SUMS") -Value "$hash  $archive" -Encoding ASCII
             $env:LOCAILITY_ARCHIVE_DIR = $archDir

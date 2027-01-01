@@ -53,7 +53,8 @@ pub(super) fn definitions() -> Value {
                     "run": {"type": "string", "description": "Tool recipe: run command recorded in the config entry."},
                     "include": {"type": "array", "items": {"type": "string"}, "description": "Tool recipe: exact repo files to download (default: weight files)."},
                     "revision": {"type": "string", "description": "Optional pinned git commit SHA or tag on Hugging Face (recommended when router.discovery.require_pinned_revision is enabled)."},
-                    "allow_unverified_org": {"type": "boolean", "description": "Explicitly allow downloading from a Hugging Face namespace outside router.discovery.trusted_hf_orgs after user approval (default false)."}
+                    "allow_unverified_org": {"type": "boolean", "description": "Explicitly allow downloading from a Hugging Face namespace outside router.discovery.trusted_hf_orgs after user approval (default false)."},
+                    "accept_license": {"type": "boolean", "description": "Acknowledge upstream model license, attribution duties, and user compliance responsibility for non-permissive/community-threshold/non-commercial models after user approval (default false)."}
                 },
                 "required": ["repo", "capability"],
                 "additionalProperties": false
@@ -228,6 +229,10 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .map(str::to_string),
         allow_unverified_org: args
             .get("allow_unverified_org")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        accept_license: args
+            .get("accept_license")
             .and_then(Value::as_bool)
             .unwrap_or(false),
     };

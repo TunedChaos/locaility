@@ -127,6 +127,7 @@ fn review_echo_off_blocks_unclassified_or_localized_password_prompts() {
                     harness_id: "de-sudo-cli".to_string(),
                     install_prereqs: false,
                     auto_answer_routine: false,
+                    accept_license: false,
                 },
             )
             .unwrap();

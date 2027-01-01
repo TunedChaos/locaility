@@ -93,7 +93,10 @@ flowchart LR
 | `scripts/install.ps1` | Deterministic Windows PowerShell installer with `SHA256SUMS` verification and multi-call symlink/hardlink/`.cmd` shims (`-FromSource` builds locally). |
 | `packaging/homebrew/locaility.rb` | Reference Homebrew formula template (each GitHub Release attaches a rendered `locaility.rb` with real `SHA256SUMS` digests via `scripts/render-homebrew-formula.sh`). |
 | `INSTALL.md` | Step-by-step install written so any agent can follow it, with or without shell access. |
-| `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers and how to request one. |
+| `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers (and third-party exclusions) and how to request one. |
+| `ATTRIBUTIONS.md` | Third-party dataset TASL notices (`RyanAlberts/best-of-Agent-Harnesses`), intelligence feeds, 44 external coding harnesses, inference runtimes, and open-weight model family notices. |
+| `DISCLAIMER.md` | Non-distributor boundary, user model/harness license and ToS compliance responsibilities, autonomous execution risk allocation, and warranty disclaimers. |
+| `THIRD_PARTY_NOTICES.md` | Deterministic inventory of compiled Rust crates, bundled SQLite C library, and embedded Dashboard frontend dependencies (`scripts/gen-third-party-notices.mjs --check`). |
 | `CONTRIBUTING.md` | How to contribute, quality standards, tests, and the Contributor License Agreement. |
 | `TRADEMARK.md` | Trademark policy for the "LocAIlity" name, logos, and branding, including fork rules. |
 
@@ -244,7 +247,7 @@ Usable for hardware detection, capacity planning, rule installation, model manag
 LocAIlity uses two licenses. See `NOTICE` for details.
 
 - **Code: AGPL-3.0-or-later.** The Rust gateway and CLIs, the SvelteKit dashboard frontend, the checkout wrappers, the installer and packaging scripts, the tests, and CI (`gateway/` except `gateway/README.md`, `dashboard/`, `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/`). Full text in `LICENSE`.
-- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`.
+- **Rules and docs: Apache-2.0.** The canonical rules and the documentation (`rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `ATTRIBUTIONS.md`, `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, `gateway/README.md`), so the rules can be embedded freely in other tools and configs. Full text in `LICENSE-APACHE`. See `ATTRIBUTIONS.md`, `THIRD_PARTY_NOTICES.md`, and `DISCLAIMER.md` (or run `locaility credits` / open the Dashboard **Licenses, Attributions & Disclaimers** modal) for third-party attributions and liability boundaries.
 
 ## Commercial Licensing and Contributions
 

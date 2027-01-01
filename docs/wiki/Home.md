@@ -54,4 +54,4 @@ This wiki is a task-oriented handbook. The canonical, always-current specificati
 
 ## License
 
-Code is AGPL-3.0-or-later. Rules and docs (including this wiki) are Apache-2.0. See [`NOTICE`](https://github.com/TunedChaos/locaility/blob/main/NOTICE).
+Code is AGPL-3.0-or-later. Rules and docs (including this wiki) are Apache-2.0. See [`NOTICE`](https://github.com/TunedChaos/locaility/blob/main/NOTICE), [`ATTRIBUTIONS.md`](https://github.com/TunedChaos/locaility/blob/main/ATTRIBUTIONS.md), [`THIRD_PARTY_NOTICES.md`](https://github.com/TunedChaos/locaility/blob/main/THIRD_PARTY_NOTICES.md), and [`DISCLAIMER.md`](https://github.com/TunedChaos/locaility/blob/main/DISCLAIMER.md).

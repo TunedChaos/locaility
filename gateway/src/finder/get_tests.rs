@@ -369,3 +369,159 @@ fn verify_files_and_hygiene_checks_sha256_and_quarantines_poisoned_gguf_template
 
     let _ = std::fs::remove_dir_all(&hub);
 }
+
+#[test]
+fn quantized_llama_gguf_surfaces_built_with_llama_and_requires_accept_license_on_download() {
+    let _lock = lock_env();
+    let fx = unique_temp_dir("locaility-get-test-lic-fx");
+    write_hf_fixtures(&fx);
+    std::fs::write(
+        fx.join("model_bartowski_Llama-3.3-8B-Instruct-GGUF.json"),
+        json!({
+            "id": "bartowski/Llama-3.3-8B-Instruct-GGUF",
+            "sha": "abcdef0123456789abcdef0123456789abcdef01",
+            "gated": false,
+            "cardData": {"license": "mit"},
+            "tags": ["license:mit", "base_model:meta-llama/Llama-3.3-8B-Instruct"],
+            "downloads": 500,
+            "siblings": [{"rfilename": "Llama-3.3-8B-Q4_K_M.gguf", "size": 104857600}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _fixtures = EnvGuard::set("LOCAILITY_HF_FIXTURES", &fx);
+    let hw = write_hardware_json(&fx, 500u64 * 1024 * 1024 * 1024);
+    let _hardware = EnvGuard::set("LOCAILITY_HARDWARE_JSON", &hw);
+    let dir = state_dir(
+        "locaility-get-test-lic",
+        json!({"disk_margin_gib": 0.0, "large_download_gib": 1000.0}),
+    );
+
+    // Dry-run resolves effective upstream Llama 3.3 license despite wrapper "mit" tag.
+    let dry_out = rt()
+        .block_on(execute_get(
+            &GetRequest {
+                repo: "bartowski/Llama-3.3-8B-Instruct-GGUF".to_string(),
+                capability: "code".to_string(),
+                max_gb: Some(1000.0),
+                ..Default::default()
+            },
+            &dir,
+        ))
+        .unwrap();
+    let lic = dry_out.resolved_license.as_ref().expect("resolved license");
+    assert_eq!(lic.license_id, "llama3.3");
+    assert_eq!(lic.required_ui_badge.as_deref(), Some("Built with Llama"));
+    assert!(lic.requires_explicit_consent);
+
+    // Download without --accept-license blocks cleanly with exit code 8.
+    let dl_err = rt()
+        .block_on(execute_get(
+            &GetRequest {
+                repo: "bartowski/Llama-3.3-8B-Instruct-GGUF".to_string(),
+                capability: "code".to_string(),
+                max_gb: Some(1000.0),
+                download: true,
+                yes: true,
+                accept_license: false,
+                ..Default::default()
+            },
+            &dir,
+        ))
+        .unwrap_err();
+    assert_eq!(dl_err.code, 8);
+    assert!(dl_err.msg.contains("--accept-license"));
+    assert!(
+        dl_err.msg.contains("license_consent_required"),
+        "expected license_consent_required marker, got: {}",
+        dl_err.msg
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&fx);
+}
+
+#[cfg(unix)]
+#[test]
+fn execute_get_download_writes_snapshot_sidecar_and_resolves_configured_hf_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = lock_env();
+    let fx = unique_temp_dir("locaility-get-dl-sidecar-fx");
+    let hub = unique_temp_dir("locaility-get-dl-sidecar-hub");
+    let bin_dir = unique_temp_dir("locaility-get-dl-sidecar-bin");
+    let clean_bytes =
+        build_minimal_gguf_v3(&[("tokenizer.chat_template", "{{ messages[0]['content'] }}")]);
+    let rev = "abcdef0123456789abcdef0123456789abcdef01";
+    let snap_dir = hub
+        .join("models--bartowski--clean-coder-gguf")
+        .join("snapshots")
+        .join(rev);
+    std::fs::create_dir_all(&snap_dir).unwrap();
+    let gguf_path = snap_dir.join("clean-coder-Q4_K_M.gguf");
+    std::fs::write(&gguf_path, &clean_bytes).unwrap();
+
+    std::fs::write(
+        fx.join("model_bartowski_clean-coder-gguf.json"),
+        json!({
+            "id": "bartowski/clean-coder-gguf",
+            "sha": rev,
+            "gated": false,
+            "cardData": {"license": "apache-2.0"},
+            "tags": ["license:apache-2.0"],
+            "downloads": 100,
+            "siblings": [{"rfilename": "clean-coder-Q4_K_M.gguf", "size": clean_bytes.len()}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let fake_hf = bin_dir.join("hf");
+    std::fs::write(&fake_hf, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake_hf, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let new_path = format!("{}:{}", bin_dir.display(), orig_path);
+
+    let _path_guard = EnvGuard::set("PATH", new_path);
+    let _hub_guard = EnvGuard::set("HF_HUB_CACHE", &hub);
+    let _fixtures = EnvGuard::set("LOCAILITY_HF_FIXTURES", &fx);
+    let hw = write_hardware_json(&fx, 500u64 * 1024 * 1024 * 1024);
+    let _hardware = EnvGuard::set("LOCAILITY_HARDWARE_JSON", &hw);
+    let dir = state_dir(
+        "locaility-get-dl-sidecar-state",
+        json!({"disk_margin_gib": 0.0, "large_download_gib": 1000.0}),
+    );
+
+    let out = rt()
+        .block_on(execute_get(
+            &GetRequest {
+                repo: "bartowski/clean-coder-gguf".to_string(),
+                capability: "code".to_string(),
+                max_gb: Some(1000.0),
+                download: true,
+                yes: true,
+                ..Default::default()
+            },
+            &dir,
+        ))
+        .unwrap();
+    assert!(out.downloaded && out.registered);
+
+    let sidecar_path = crate::licensing::sidecar::sidecar_path_for_weight(&gguf_path);
+    assert!(
+        sidecar_path.is_file(),
+        "expected snapshot sidecar at {}",
+        sidecar_path.display()
+    );
+
+    let cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+    let entry = &cfg["models"][&out.name];
+    let resolved_file = crate::node_staging::resolve_configured_model_file(entry);
+    assert_eq!(resolved_file.as_deref(), Some(gguf_path.as_path()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&fx);
+    let _ = std::fs::remove_dir_all(&hub);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+}

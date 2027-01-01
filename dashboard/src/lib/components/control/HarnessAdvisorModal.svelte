@@ -47,6 +47,14 @@
 		prereq_steps?: Array<{ id: string; cmd: string; requires_sudo: boolean; method: string }>;
 		install_cmd?: string;
 		cli_fallback_cmd?: string;
+		requires_explicit_consent?: boolean;
+		consent_recorded?: boolean;
+		licensing?: {
+			spdx_id: string;
+			copyright_owner: string;
+			license_url?: string | null;
+			tos_notice?: string | null;
+		} | null;
 	}
 
 	let {
@@ -82,10 +90,14 @@
 	let installPreview = $state<InstallPreviewPayload | null>(null);
 	let stage1Approved = $state(false);
 	let stage2Approved = $state(false);
+	let licenseApproved = $state(false);
 	let installBusy = $state(false);
 	let installNotice = $state('');
 	const topRec = $derived(recData?.recommendation ?? null);
 	const autoPair = $derived(recData?.complementary_auto_pair ?? null);
+	const needsHarnessLicenseConsent = $derived(
+		Boolean(installPreview?.requires_explicit_consent && !installPreview?.consent_recorded)
+	);
 
 	$effect(() => {
 		if (open) {
@@ -146,6 +158,7 @@
 		installNotice = '';
 		stage1Approved = false;
 		stage2Approved = false;
+		licenseApproved = false;
 		const res = await apiPost<InstallPreviewPayload>('/admin/control/system', {
 			action: 'harness_install',
 			harness: id,
@@ -164,6 +177,7 @@
 			action: 'harness_install',
 			harness: targetHarness,
 			install_prereqs: stage1Approved,
+			accept_license: licenseApproved || undefined,
 			dry_run: false
 		});
 		installBusy = false;
@@ -328,6 +342,14 @@
 
 								<div class="mt-1 font-semibold">Stage 2: Harness Installer Command</div>
 								<pre class="m-0 rounded bg-base-300/70 p-2 font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]">{installPreview.install_cmd ?? 'manual install'}</pre>
+								{#if installPreview.licensing}
+									<div class="rounded border border-base-300 bg-base-100 p-2 text-[11px] [overflow-wrap:anywhere]">
+										<strong>Upstream License:</strong> <span class="font-mono">{installPreview.licensing.spdx_id}</span> ({installPreview.licensing.copyright_owner}; user-fetched subprocess, not bundled by Tuned Chaos LLC)
+										{#if installPreview.licensing.tos_notice}
+											<div class="mt-0.5 text-warning">{installPreview.licensing.tos_notice}</div>
+										{/if}
+									</div>
+								{/if}
 
 								{#if installPreview.requires_sudo}
 									<div role="alert" class="mt-1 rounded border border-warning/50 bg-warning/15 p-2.5 text-warning [overflow-wrap:anywhere]">
@@ -346,9 +368,15 @@
 										<input type="checkbox" bind:checked={stage2Approved} class="checkbox checkbox-xs mt-0.5" />
 										<span class="[overflow-wrap:anywhere]">Stage 2 consent: run the installer for {installPreview.harness} and wire it to LocAIlity</span>
 									</label>
+									{#if needsHarnessLicenseConsent}
+										<label class="flex min-w-0 items-start gap-2 text-warning">
+											<input type="checkbox" bind:checked={licenseApproved} class="checkbox checkbox-xs mt-0.5" />
+											<span class="[overflow-wrap:anywhere]">Upstream license &amp; Terms of Service consent: I acknowledge {installPreview.licensing?.spdx_id ?? 'upstream'} terms ({installPreview.licensing?.copyright_owner ?? 'publisher'}) and sole user compliance responsibility.</span>
+										</label>
+									{/if}
 									<button
 										type="button"
-										disabled={installBusy || !stage2Approved || ((installPreview.missing_prereqs?.length ?? 0) > 0 && !stage1Approved)}
+										disabled={installBusy || !stage2Approved || ((installPreview.missing_prereqs?.length ?? 0) > 0 && !stage1Approved) || (needsHarnessLicenseConsent && !licenseApproved)}
 										class="btn btn-primary btn-xs self-end"
 										onclick={() => void executeInstall()}
 									>
