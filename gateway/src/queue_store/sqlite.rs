@@ -57,6 +57,7 @@ pub struct SqliteQueueStore {
     max_entries: usize,
     max_prompt_bytes: usize,
     interrupted_ttl_s: u64,
+    completed_ttl_s: u64,
 }
 
 impl SqliteQueueStore {
@@ -78,22 +79,29 @@ impl SqliteQueueStore {
             max_entries: cfg.max_entries,
             max_prompt_bytes: cfg.max_prompt_bytes,
             interrupted_ttl_s: cfg.interrupted_ttl_s,
+            completed_ttl_s: cfg.effective_completed_ttl_s(),
         };
         store.prune_expired()?;
         Ok(store)
     }
 
     fn prune_expired_locked(&self, conn: &Connection) -> Result<usize, QueueStoreError> {
-        if self.interrupted_ttl_s == 0 {
-            return Ok(0);
+        let now = now_ms();
+        let mut deleted = 0usize;
+        if self.interrupted_ttl_s > 0 {
+            let cutoff = now.saturating_sub((self.interrupted_ttl_s.saturating_mul(1_000)) as i64);
+            deleted += conn.execute(
+                "DELETE FROM queue_entries WHERE status = 'interrupted' AND updated_at_ms < ?1",
+                params![cutoff],
+            )?;
         }
-        let cutoff = now_ms().saturating_sub((self.interrupted_ttl_s * 1000) as i64);
-        let deleted = conn.execute(
-            "DELETE FROM queue_entries
-             WHERE status IN ('interrupted', 'interrupted_complete')
-               AND updated_at_ms < ?1",
-            params![cutoff],
-        )?;
+        if self.completed_ttl_s > 0 {
+            let cutoff = now.saturating_sub((self.completed_ttl_s.saturating_mul(1_000)) as i64);
+            deleted += conn.execute(
+                "DELETE FROM queue_entries WHERE status = 'interrupted_complete' AND updated_at_ms < ?1",
+                params![cutoff],
+            )?;
+        }
         Ok(deleted)
     }
 
@@ -467,14 +475,16 @@ impl QueueStoreBackend for SqliteQueueStore {
         let bounded_out = output
             .filter(|s| !s.is_empty())
             .map(|s| truncate_utf8(s, self.max_prompt_bytes));
+        let now = now_ms();
         let mut count = 0usize;
         for id in request_ids {
             let rows = conn.execute(
                 "UPDATE queue_entries
                  SET status = 'interrupted_complete',
-                     retry_output = COALESCE(?2, retry_output)
+                     retry_output = COALESCE(?2, retry_output),
+                     updated_at_ms = ?3
                  WHERE request_id = ?1 AND status = 'interrupted'",
-                params![id, bounded_out],
+                params![id, bounded_out, now],
             )?;
             count += rows;
         }
@@ -484,6 +494,7 @@ impl QueueStoreBackend for SqliteQueueStore {
     fn claim_for_forced_retry(
         &self,
         request_id: &str,
+        model_override: Option<&str>,
     ) -> Result<ClaimRetryOutcome, QueueStoreError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let Some(mut rec) = load_by_id(&conn, request_id)? else {
@@ -496,6 +507,9 @@ impl QueueStoreBackend for SqliteQueueStore {
                 if !is_endpoint_replayable(&rec.endpoint, rec.replay_body.is_some()) {
                     return Ok(ClaimRetryOutcome::NonReplayable);
                 }
+                if let Some(m) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
+                    rec.model = m.to_string();
+                }
                 rec.status = PromptStatus::InterruptedRetrying;
                 rec.retry_count = rec.retry_count.saturating_add(1);
                 rec.updated_at_ms = now_ms();
@@ -504,13 +518,15 @@ impl QueueStoreBackend for SqliteQueueStore {
                      SET status = 'interrupted_retrying',
                          retry_count = ?2,
                          updated_at_ms = ?3,
-                         prompt_uuid = ?4
+                         prompt_uuid = ?4,
+                         model = ?5
                      WHERE request_id = ?1",
                     params![
                         request_id,
                         i64::from(rec.retry_count),
                         rec.updated_at_ms,
                         rec.prompt_uuid,
+                        rec.model,
                     ],
                 )?;
                 Ok(ClaimRetryOutcome::Claimed(Box::new(rec)))

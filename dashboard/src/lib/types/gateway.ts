@@ -340,6 +340,7 @@ export interface InterruptedEntry {
 	retry_output?: string | null;
 	model: string;
 	model_detail?: string | null;
+	endpoint?: string | null;
 	slot?: string | null;
 	node?: string | null;
 	execution_mode?: string | null;
@@ -347,6 +348,10 @@ export interface InterruptedEntry {
 	urgency?: string | null;
 	agent?: string | null;
 	task?: string | null;
+	step?: number | null;
+	steps_declared?: number | null;
+	enqueued_at_ms?: number | null;
+	updated_at_ms?: number | null;
 	prompt_preview?: string;
 	prompt?: string;
 	interrupted_at?: string;

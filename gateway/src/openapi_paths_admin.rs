@@ -134,7 +134,7 @@ const ADMIN_OPS: &[AdminOpSpec] = &[
         method: "post",
         tag: "Queue, Tasks & Placement",
         summary: "Batch-retry selected or all incomplete crash-recovered prompts",
-        description: "Claims eligible incomplete entries into `retrying` and replays them asynchronously (`{\"request_ids\": [...]}` or `{\"all_incomplete\": true}`).",
+        description: "Claims eligible incomplete entries into `retrying` and replays them asynchronously (`{\"request_ids\": [...]}` or `{\"all_incomplete\": true}`, optional `\"model\"` override).",
         has_body: true,
     },
     AdminOpSpec {
@@ -158,7 +158,7 @@ const ADMIN_OPS: &[AdminOpSpec] = &[
         method: "post",
         tag: "Queue, Tasks & Placement",
         summary: "Force-retry one incomplete crash-recovered prompt",
-        description: "Claims an incomplete crash-recovered prompt into `retrying`, replays it asynchronously through the gateway, and stores bounded `retry_output` on completion.",
+        description: "Claims an incomplete crash-recovered prompt into `retrying`, optionally overrides `\"model\"` (such as `\"auto\"`), replays it asynchronously through the gateway, and stores bounded `retry_output` on completion.",
         has_body: true,
     },
     AdminOpSpec {

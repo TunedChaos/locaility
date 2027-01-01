@@ -7,8 +7,8 @@ use std::sync::Mutex;
 
 use super::completion::{
     apply_attach_retry, claim_retry_in_map, collapse_duplicate_interrupted, dismiss_batch_in_map,
-    dismiss_single_in_map, ensure_record_uuid, finish_retry_in_map, BulkDismissResult,
-    BulkDismissTarget, ClaimRetryOutcome, DismissSingleOutcome,
+    dismiss_single_in_map, ensure_record_uuid, finish_retry_in_map, is_record_ttl_expired,
+    BulkDismissResult, BulkDismissTarget, ClaimRetryOutcome, DismissSingleOutcome,
 };
 use super::{
     now_ms, truncate_utf8, PromptStatus, QueueStoreBackend, QueueStoreConfig, QueueStoreError,
@@ -29,17 +29,17 @@ impl MemoryBackend {
     }
 
     fn prune_locked(&self, map: &mut HashMap<String, QueuedPromptRecord>) {
-        if self.cfg.interrupted_ttl_s > 0 {
-            let cutoff = now_ms().saturating_sub((self.cfg.interrupted_ttl_s * 1000) as i64);
+        let now = now_ms();
+        let completed_ttl_s = self.cfg.effective_completed_ttl_s();
+        if self.cfg.interrupted_ttl_s > 0 || completed_ttl_s > 0 {
             map.retain(|_, r| {
-                if matches!(
+                !is_record_ttl_expired(
                     r.status,
-                    PromptStatus::Interrupted | PromptStatus::InterruptedComplete
-                ) {
-                    r.updated_at_ms >= cutoff
-                } else {
-                    true
-                }
+                    r.updated_at_ms,
+                    now,
+                    self.cfg.interrupted_ttl_s,
+                    completed_ttl_s,
+                )
             });
         }
         for is_interrupted in [false, true] {
@@ -221,11 +221,13 @@ impl QueueStoreBackend for MemoryBackend {
         let bounded_out = output
             .filter(|s| !s.is_empty())
             .map(|s| truncate_utf8(s, self.cfg.max_prompt_bytes));
+        let now = now_ms();
         let mut count = 0usize;
         for id in request_ids {
             if let Some(rec) = map.get_mut(id) {
                 if rec.status == PromptStatus::Interrupted {
                     rec.status = PromptStatus::InterruptedComplete;
+                    rec.updated_at_ms = now;
                     if bounded_out.is_some() {
                         rec.retry_output = bounded_out.clone();
                     }
@@ -239,9 +241,15 @@ impl QueueStoreBackend for MemoryBackend {
     fn claim_for_forced_retry(
         &self,
         request_id: &str,
+        model_override: Option<&str>,
     ) -> Result<ClaimRetryOutcome, QueueStoreError> {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(claim_retry_in_map(&mut map, request_id, now_ms()))
+        Ok(claim_retry_in_map(
+            &mut map,
+            request_id,
+            model_override,
+            now_ms(),
+        ))
     }
 
     fn finish_interrupted_retry(

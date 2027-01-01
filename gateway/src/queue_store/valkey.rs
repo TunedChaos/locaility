@@ -14,7 +14,8 @@ use std::sync::Mutex;
 
 use super::completion::{
     apply_attach_retry, collapse_duplicate_interrupted, ensure_record_uuid, is_endpoint_replayable,
-    BulkDismissResult, BulkDismissTarget, ClaimRetryOutcome, DismissSingleOutcome,
+    is_record_ttl_expired, BulkDismissResult, BulkDismissTarget, ClaimRetryOutcome,
+    DismissSingleOutcome,
 };
 use super::{
     now_ms, truncate_utf8, PromptStatus, QueueStoreBackend, QueueStoreConfig, QueueStoreError,
@@ -76,11 +77,7 @@ impl ValkeyQueueStore {
         let flat = conn.cmd(&[b"HGETALL", key.as_bytes()])?.into_array()?;
         let mut iter = flat.into_iter();
         let now = now_ms();
-        let cutoff = if self.cfg.interrupted_ttl_s > 0 {
-            Some(now.saturating_sub((self.cfg.interrupted_ttl_s * 1000) as i64))
-        } else {
-            None
-        };
+        let completed_ttl_s = self.cfg.effective_completed_ttl_s();
         let mut keep = Vec::new();
         let mut expired_ids: Vec<String> = Vec::new();
         while let Some(k) = iter.next() {
@@ -96,11 +93,13 @@ impl ValkeyQueueStore {
                 continue;
             };
             ensure_record_uuid(&mut rec);
-            if matches!(
+            if is_record_ttl_expired(
                 rec.status,
-                PromptStatus::Interrupted | PromptStatus::InterruptedComplete
-            ) && cutoff.is_some_and(|c| rec.updated_at_ms < c)
-            {
+                rec.updated_at_ms,
+                now,
+                self.cfg.interrupted_ttl_s,
+                completed_ttl_s,
+            ) {
                 expired_ids.push(rec.request_id);
                 continue;
             }
@@ -404,6 +403,7 @@ impl QueueStoreBackend for ValkeyQueueStore {
                 let mut rec: QueuedPromptRecord = serde_json::from_str(&raw)?;
                 if rec.status == PromptStatus::Interrupted {
                     rec.status = PromptStatus::InterruptedComplete;
+                    rec.updated_at_ms = now_ms();
                     if bounded_out.is_some() {
                         rec.retry_output = bounded_out.clone();
                     }
@@ -420,6 +420,7 @@ impl QueueStoreBackend for ValkeyQueueStore {
     fn claim_for_forced_retry(
         &self,
         request_id: &str,
+        model_override: Option<&str>,
     ) -> Result<ClaimRetryOutcome, QueueStoreError> {
         let key = self.items_key();
         self.with_conn(|conn| {
@@ -437,6 +438,9 @@ impl QueueStoreBackend for ValkeyQueueStore {
                 PromptStatus::Interrupted => {
                     if !is_endpoint_replayable(&rec.endpoint, rec.replay_body.is_some()) {
                         return Ok(ClaimRetryOutcome::NonReplayable);
+                    }
+                    if let Some(m) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
+                        rec.model = m.to_string();
                     }
                     rec.status = PromptStatus::InterruptedRetrying;
                     rec.retry_count = rec.retry_count.saturating_add(1);
