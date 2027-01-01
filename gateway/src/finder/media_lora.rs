@@ -232,17 +232,16 @@ pub fn select_media_or_fallback_gguf(
                 "low.onnx",
             ],
         )?;
-        let mut files = vec![chosen.0.to_string()];
-        let mut total_sz = chosen.1;
         let companion = format!("{}.json", chosen.0);
-        if let Some((json_name, json_sz)) = entries
+        let (json_name, json_sz) = entries
             .iter()
             .copied()
             .find(|(n, _)| n.eq_ignore_ascii_case(&companion))
-        {
-            files.push(json_name.to_string());
-            total_sz = total_sz.saturating_add(json_sz);
-        }
+            .ok_or_else(|| {
+                format!("missing required companion config '{companion}' in repository")
+            })?;
+        let files = vec![chosen.0.to_string(), json_name.to_string()];
+        let total_sz = chosen.1.saturating_add(json_sz);
         let stem = chosen
             .0
             .rsplit('/')

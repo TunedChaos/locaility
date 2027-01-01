@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// subcommand (`locaility`/`kit`, `node`, `use`, `ask`, `find`, `mcp`, `gateway`).
 /// Returns `(mode, skip_first_arg)`.
 pub(crate) fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static str, bool) {
+    if first_arg == Some("__tts-serve") {
+        return ("tts_serve", true);
+    }
     let base = Path::new(argv0)
         .file_name()
         .and_then(|s| s.to_str())
@@ -37,7 +40,6 @@ pub(crate) fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static s
         Some("use") => ("use", true),
         Some("ask") => ("ask", true),
         Some("mcp") => ("mcp", true),
-        Some("__tts-serve") => ("tts_serve", true),
         Some("gateway") => ("gateway", true),
         _ => ("gateway", false),
     }

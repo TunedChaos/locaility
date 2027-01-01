@@ -59,6 +59,14 @@ pub fn is_downloaded(model: &ModelSpec) -> bool {
     if model.has_external_url() {
         return true;
     }
+    if model
+        .runtime
+        .as_deref()
+        .and_then(super::engines::canonical_runtime)
+        == Some(super::engines::RT_PIPER)
+    {
+        return super::piper_tts::probe_cached_piper_onnx_path(model).is_some();
+    }
     let Some(src) = model.source.as_deref() else {
         return false;
     };
@@ -357,7 +365,11 @@ pub fn render_models_ini(cfg: &Config) -> String {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
     for (name, m) in &cfg.models {
-        if m.has_external_url() {
+        if m.has_external_url()
+            || !super::engines::is_llamacpp_family(
+                &super::engines::resolve_effective_runtime(cfg, None, m).0,
+            )
+        {
             continue;
         }
         lines.extend(model_ini_section(cfg, name, m, false));

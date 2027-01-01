@@ -151,6 +151,20 @@ fn piper_onnx_allowlist_header_hygiene_companion_selection_and_modalities() {
         ]
     );
 
+    let missing_json_siblings = json!([
+        {"rfilename": "en/en_US/lessac/medium/en_US-lessac-medium.onnx", "size": 63_201_000u64}
+    ]);
+    assert!(
+        select_media_or_fallback_gguf(
+            missing_json_siblings.as_array().unwrap(),
+            Some("piper"),
+            Some("en_US-lessac-medium"),
+            &[],
+        )
+        .is_err(),
+        "piper voice without companion .onnx.json must fail selection"
+    );
+
     let mut entry = json!({"modalities": ["text"]});
     apply_media_lora_registration_fields(&mut entry, Some("piper"), None, None);
     assert_eq!(entry["runtime"], "piper");

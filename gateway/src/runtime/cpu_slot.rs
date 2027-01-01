@@ -515,6 +515,25 @@ impl NativeRuntime {
         }
     }
 
+    /// Reconcile shared-router vs isolated-server handoffs on a GPU slot before
+    /// checking VRAM reserves (stopping an old `server-<slot>` when returning to
+    /// `llama-server`, or unloading stale `llamacpp` models when launching `sdcpp`).
+    pub(super) async fn reconcile_gpu_slot_handoff(
+        &self,
+        model_name: &str,
+        slot_name: &str,
+        use_isolated: bool,
+        slot_dev: &str,
+    ) {
+        if !use_isolated {
+            self.stop_proc(&format!("server-{slot_name}"));
+        } else if self.cfg.runtime == "llamacpp" && slot_dev == "gpu" {
+            let st = self.llamacpp_statuses().await;
+            self.unload_stale_llamacpp_gpu_models(model_name, slot_name, &st)
+                .await;
+        }
+    }
+
     /// Subset of `assignments()` whose backend slot is actively loading or
     /// processing tokens right now (idle warm models in VRAM are excluded).
     pub async fn active_busy_assignments(&self) -> BTreeMap<String, String> {

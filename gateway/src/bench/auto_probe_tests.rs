@@ -631,5 +631,81 @@ fn dedicated_media_runtimes_skip_chat_base_arms_and_match_only_binary_media_suit
     assert_eq!(spec_uncal[1].1, "image-gen");
     assert_eq!(spec_uncal[2].0, "whisper-turbo");
     assert_eq!(spec_uncal[2].1, "audio-stt");
+
+    // Add a Small chat LLM and verify live auto chat selection and bench calibrate
+    // strictly separate chat LLMs from dedicated media runtimes.
+    cfg.default_model = Some("qwen3-4b".into());
+    cfg.models.insert(
+        "qwen3-4b".into(),
+        ModelSpec {
+            tier: Some("small".into()),
+            memory_gib: 4.5,
+            roles: vec!["triage".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let pick_chat = crate::selector::select_model(
+        &cfg,
+        &slots,
+        &|_| true,
+        &crate::selector::PickRequest {
+            tier: Some(Tier::Small),
+            ..crate::selector::PickRequest::default()
+        },
+    )
+    .expect("chat auto selection succeeds");
+    assert_eq!(
+        pick_chat.model, "qwen3-4b",
+        "chat selector must never pick smaller piper/whisper/sdcpp media runtimes"
+    );
+
+    let tts_cal =
+        crate::bench::calibrate::pick_calibration_models(&cfg, "audio-tts", &[], 3, 22.0).unwrap();
+    assert_eq!(tts_cal, vec!["piper-lessac".to_string()]);
+    let stt_cal =
+        crate::bench::calibrate::pick_calibration_models(&cfg, "audio-stt", &[], 3, 22.0).unwrap();
+    assert_eq!(stt_cal, vec!["whisper-turbo".to_string()]);
+    let img_cal =
+        crate::bench::calibrate::pick_calibration_models(&cfg, "image-gen", &[], 3, 22.0).unwrap();
+    assert_eq!(img_cal, vec!["sd15-q4".to_string()]);
+    let triage_cal =
+        crate::bench::calibrate::pick_calibration_models(&cfg, "triage", &[], 3, 22.0).unwrap();
+    assert_eq!(triage_cal, vec!["qwen3-4b".to_string()]);
+
+    let hw_fp = local_hardware_fingerprint(&cfg, &slots);
+    let tts_key = ScorecardKey::new("local", &hw_fp, "piper-lessac", Tier::Small);
+    record_bench_cases_with_role(
+        &dir,
+        &cfg,
+        &tts_key,
+        Some("audio-tts"),
+        &[CaseResult {
+            case_id: "tts-wav-short-status".into(),
+            model: "piper-lessac".into(),
+            passed: true,
+            detail: "valid WAV".into(),
+            ttft_ms: 45.0,
+            elapsed_ms: 45.0,
+            completion_tokens: 8,
+            tok_s: 177.0,
+            error: None,
+        }],
+        None,
+    );
+    let conn = open_readonly(&dir).unwrap().unwrap();
+    assert!(
+        get_scorecard(&conn, &tts_key).unwrap().is_none(),
+        "dedicated media runtime must not seed base chat model_scorecards"
+    );
+    assert!(
+        get_facet_scorecard(
+            &conn,
+            &FacetScorecardKey::new("local", &hw_fp, "piper-lessac", "audio/speech/tts", Tier::Small),
+        )
+        .unwrap()
+        .is_some(),
+        "dedicated media runtime must seed facet_scorecards"
+    );
+    drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }

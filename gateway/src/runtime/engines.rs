@@ -62,6 +62,15 @@ pub fn is_llamacpp_family(runtime: &str) -> bool {
     matches!(runtime, RT_LLAMACPP | RT_IK_LLAMACPP | RT_BITNET)
 }
 
+/// True when `runtime` is a dedicated non-chat generative media engine
+/// (`whispercpp`, `sdcpp`, or `piper`) that does not serve `/v1/chat/completions`.
+pub fn is_dedicated_media_runtime(runtime: Option<&str>) -> bool {
+    matches!(
+        runtime.and_then(canonical_runtime),
+        Some(RT_WHISPERCPP | RT_SDCPP | RT_PIPER)
+    )
+}
+
 fn trimmed_nonempty(v: Option<&str>) -> Option<String> {
     v.map(str::trim)
         .filter(|s| !s.is_empty())

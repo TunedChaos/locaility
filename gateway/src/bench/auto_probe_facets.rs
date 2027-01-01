@@ -92,12 +92,14 @@ pub fn bench_role_required_modalities(role: &str) -> &'static [Modality] {
     }
 }
 
-fn runtime_matches_specialty_role(runtime: Option<&str>, role: &str) -> bool {
+pub(crate) fn runtime_matches_specialty_role(runtime: Option<&str>, role: &str) -> bool {
+    let low = role.trim().to_ascii_lowercase();
+    let base = low.strip_suffix("-v1").unwrap_or(low.as_str());
     match runtime.and_then(crate::runtime::engines::canonical_runtime) {
-        Some("whispercpp") => role == "audio-stt",
-        Some("piper") => role == "audio-tts",
-        Some("sdcpp") => role == "image-gen",
-        _ => !matches!(role, "audio-stt" | "audio-tts" | "image-gen"),
+        Some("whispercpp") => base == "audio-stt",
+        Some("piper") => base == "audio-tts",
+        Some("sdcpp") => base == "image-gen",
+        _ => !matches!(base, "audio-stt" | "audio-tts" | "image-gen"),
     }
 }
 

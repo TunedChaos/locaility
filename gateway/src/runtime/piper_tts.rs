@@ -4,7 +4,6 @@
 //! and HF snapshot `.onnx` resolver for the standalone C++/ONNX `piper` runtime.
 
 use std::fs;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -90,23 +89,23 @@ pub fn probe_cached_piper_onnx_path(spec: &ModelSpec) -> Option<PathBuf> {
     }
     let direct = expand_home(src);
     if direct.is_file() && src.to_ascii_lowercase().ends_with(".onnx") {
-        return Some(direct);
+        let cfg_json = PathBuf::from(format!("{}.json", direct.display()));
+        return cfg_json.is_file().then_some(direct);
     }
     let (snap_dir, quant_opt) = resolve_hf_snapshot_dir(spec)?;
     let mut files = Vec::new();
     collect_snapshot_onnx_files(&snap_dir, &mut files, "");
+    files.retain(|(_, p, _)| PathBuf::from(format!("{}.json", p.display())).is_file());
     if files.is_empty() {
         return None;
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     if let Some(q) = quant_opt {
         let q_low = q.to_ascii_lowercase();
-        if let Some((_, p, _)) = files
-            .iter()
+        return files
+            .into_iter()
             .find(|(rel, _, _)| rel.to_ascii_lowercase().contains(&q_low))
-        {
-            return Some(p.clone());
-        }
+            .map(|(_, p, _)| p);
     }
     files.into_iter().next().map(|(_, p, _)| p)
 }
@@ -347,16 +346,39 @@ async fn handle_speech(State(cfg): State<Arc<TtsServeArgs>>, body: Bytes) -> Res
         .and_then(|v| v.trim().parse::<i64>().ok())
         .or(cfg.speaker);
 
+    // Upstream `piper --output_file -` emits a separate RIFF/WAVE stream per newline;
+    // collapse multi-line input into one line so sentence splitting emits one WAV file.
+    let single_line: String = input
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if single_line.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "'input' text must not be empty");
+    }
+
+    let resolved_bin =
+        fs::canonicalize(&cfg.piper_bin).unwrap_or_else(|_| PathBuf::from(&cfg.piper_bin));
     let mut cmd = Command::new(&cfg.piper_bin);
-    if let Some(bin_dir) = Path::new(&cfg.piper_bin).parent() {
-        if bin_dir.is_dir() {
-            let existing = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-            let combined = if existing.is_empty() {
-                bin_dir.to_string_lossy().to_string()
-            } else {
-                format!("{}:{existing}", bin_dir.display())
-            };
-            cmd.env("LD_LIBRARY_PATH", combined);
+    if let Some(bin_dir) = resolved_bin.parent().filter(|d| d.is_dir()) {
+        let lib_var = if cfg!(target_os = "macos") {
+            "DYLD_LIBRARY_PATH"
+        } else if cfg!(windows) {
+            "PATH"
+        } else {
+            "LD_LIBRARY_PATH"
+        };
+        let mut paths = vec![bin_dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os(lib_var) {
+            for p in std::env::split_paths(&existing) {
+                if p != bin_dir {
+                    paths.push(p);
+                }
+            }
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env(lib_var, joined);
         }
     }
     cmd.arg("--model").arg(&cfg.model_path);
@@ -389,19 +411,23 @@ async fn handle_speech(State(cfg): State<Arc<TtsServeArgs>>, body: Bytes) -> Res
             )
         }
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(input.as_bytes()).await {
-            return json_err(StatusCode::BAD_GATEWAY, format!("piper stdin write failed: {e}"));
-        }
-    }
-    let output = match tokio::time::timeout(
-        Duration::from_secs(PIPER_SYNTH_TIMEOUT_S),
-        child.wait_with_output(),
-    )
-    .await
+    let mut stdin = child.stdin.take();
+    let input_bytes = single_line.into_bytes();
+    let io_fut = async move {
+        let write_fut = async move {
+            if let Some(mut sin) = stdin.take() {
+                sin.write_all(&input_bytes).await?;
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let (w_res, out_res) = tokio::join!(write_fut, child.wait_with_output());
+        w_res?;
+        out_res
+    };
+    let output = match tokio::time::timeout(Duration::from_secs(PIPER_SYNTH_TIMEOUT_S), io_fut).await
     {
         Err(_) => return json_err(StatusCode::GATEWAY_TIMEOUT, "piper synthesis timed out"),
-        Ok(Err(e)) => return json_err(StatusCode::BAD_GATEWAY, format!("piper wait failed: {e}")),
+        Ok(Err(e)) => return json_err(StatusCode::BAD_GATEWAY, format!("piper I/O failed: {e}")),
         Ok(Ok(out)) => out,
     };
     if !output.status.success() {
@@ -444,18 +470,14 @@ pub async fn run_tts_server(args: Vec<String>) -> i32 {
             return 2;
         }
     };
-    let bind_str = format!("{}:{}", cfg.host, cfg.port);
-    let addr: SocketAddr = match bind_str.parse() {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("locaility-gateway __tts-serve: invalid bind '{bind_str}': {e}");
-            return 2;
-        }
-    };
-    let listener = match TcpListener::bind(addr).await {
+    let bind_host = cfg.host.trim().trim_matches(['[', ']']);
+    let listener = match TcpListener::bind((bind_host, cfg.port)).await {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("locaility-gateway __tts-serve: bind '{bind_str}' failed: {e}");
+            eprintln!(
+                "locaility-gateway __tts-serve: bind '{}:{}' failed: {e}",
+                cfg.host, cfg.port
+            );
             return 1;
         }
     };
@@ -557,7 +579,7 @@ mod tests {
         let cfg = Config::default();
         let argv = piper_bridge_argv(
             Path::new("/usr/local/bin/locaility-gateway"),
-            "/home/user/.local/bin/piper",
+            "/opt/locaility/bin/piper",
             &cfg,
             "piper-lessac",
             &spec,
@@ -570,8 +592,34 @@ mod tests {
         assert_eq!(parsed.port, 18816);
         assert_eq!(parsed.model_id, "piper-lessac");
         assert_eq!(parsed.model_path, onnx.to_string_lossy());
-        assert_eq!(parsed.piper_bin, "/home/user/.local/bin/piper");
+        assert_eq!(parsed.piper_bin, "/opt/locaility/bin/piper");
         assert_eq!(parsed.speaker, Some(2));
+
+        // Multi-voice HF repo must not match an uncached voice or report is_downloaded = true.
+        let uncached_voice = ModelSpec {
+            source: Some("rhasspy/piper-voices:de_DE-thorsten-medium".into()),
+            runtime: Some("piper".into()),
+            ..ModelSpec::default()
+        };
+        assert!(probe_cached_piper_onnx_path(&uncached_voice).is_none());
+        assert!(!crate::runtime::is_downloaded(&uncached_voice));
+
+        // Non-llamacpp media models must never pollute llama-server's shared models.ini.
+        let mut ini_cfg = Config::default();
+        ini_cfg.models.insert("piper-lessac".into(), spec);
+        let rendered_ini = crate::runtime::render_models_ini(&ini_cfg);
+        assert!(!rendered_ini.contains("[piper-lessac]"), "{rendered_ini}");
+        assert!(!rendered_ini.contains("noise_scale"), "{rendered_ini}");
+
+        // Multi-call worker/CLI aliases (`locaility-node`, `llm-use.exe`) must still route `__tts-serve`.
+        assert_eq!(
+            crate::cli_entry::dispatch_mode("locaility-node", Some("__tts-serve")),
+            ("tts_serve", true)
+        );
+        assert_eq!(
+            crate::cli_entry::dispatch_mode("llm-use.exe", Some("__tts-serve")),
+            ("tts_serve", true)
+        );
         let _ = fs::remove_dir_all(&hub);
     }
 
@@ -582,14 +630,30 @@ mod tests {
 
         let dir = crate::kit::test_env::unique_temp_dir("piper-fake-bin-test");
         fs::create_dir_all(&dir).unwrap();
-        let fake_piper = dir.join("fake-piper.sh");
-        let script = "#!/usr/bin/env sh\n\
-cat >/dev/null\n\
-printf 'RIFF(\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\"V\\000\\000D\\254\\000\\000\\002\\000\\020\\000data\\004\\000\\000\\000\\000@\\000\\300'\n";
-        fs::write(&fake_piper, script).unwrap();
-        let mut perms = fs::metadata(&fake_piper).unwrap().permissions();
+        let rt_dir = dir.join("rt");
+        let bin_dir = dir.join("bin");
+        fs::create_dir_all(&rt_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        let real_piper = rt_dir.join("piper-real.sh");
+        // Simulate upstream `piper --output_file -` emitting one RIFF/WAVE stream per stdin line,
+        // and require `LD_LIBRARY_PATH` to include the canonicalized `rt_dir` (not just symlink `bin_dir`).
+        let script = format!(
+            "#!/usr/bin/env sh\n\
+case \":${{LD_LIBRARY_PATH:-}}:\" in\n\
+  *\":{}:\"* ) ;;\n\
+  * ) echo 'missing canonicalized rt_dir in LD_LIBRARY_PATH' >&2; exit 3 ;;\n\
+esac\n\
+while IFS= read -r line || [ -n \"$line\" ]; do\n\
+  printf 'RIFF(\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\"V\\000\\000D\\254\\000\\000\\002\\000\\020\\000data\\004\\000\\000\\000\\000@\\000\\300'\n\
+done\n",
+            rt_dir.display()
+        );
+        fs::write(&real_piper, script).unwrap();
+        let mut perms = fs::metadata(&real_piper).unwrap().permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(&fake_piper, perms).unwrap();
+        fs::set_permissions(&real_piper, perms).unwrap();
+        let fake_piper = bin_dir.join("piper");
+        std::os::unix::fs::symlink(&real_piper, &fake_piper).unwrap();
 
         let model_onnx = dir.join("voice.onnx");
         fs::write(&model_onnx, b"\x08\x07\x12\x04onnx").unwrap();
@@ -639,12 +703,17 @@ printf 'RIFF(\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\"V\
             &base,
             "POST",
             "/v1/audio/speech",
-            br#"{"model":"piper-lessac","input":"System ready.","speed":1.2,"response_format":"wav"}"#,
+            br#"{"model":"piper-lessac","input":"System ready.\nSecond sentence.","speed":1.2,"response_format":"wav"}"#,
         )
         .await;
         assert_eq!(wst, StatusCode::OK);
         assert_eq!(wct, "audio/wav");
         assert!(wav.starts_with(b"RIFF") && &wav[8..12] == b"WAVE");
+        let riff_count = wav.windows(4).filter(|w| *w == b"RIFF").count();
+        assert_eq!(
+            riff_count, 1,
+            "multi-line speech input must synthesize one unified WAV stream, got {riff_count} RIFF headers"
+        );
 
         srv.abort();
         let _ = fs::remove_dir_all(&dir);
