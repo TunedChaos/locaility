@@ -689,6 +689,7 @@ pub(super) fn cmd_intel(argv: &[String], state_dir: &Path) -> i32 {
                 "newly_graveyard_installed": h_bundle.as_ref().map(|b| &b.newly_graveyard_installed),
                 "top_uninstalled_upgrade": h_bundle.as_ref().and_then(|b| b.top_uninstalled_upgrade.as_ref()),
                 "top_model_challenger": m_bundle.as_ref().and_then(|b| b.top_model_challenger.as_ref()),
+                "weekly_verify": super::verify_install::load_weekly_verify_report(state_dir),
                 "attribution": h_bundle.as_ref().map(|b| &b.attribution),
             });
             if as_json {
@@ -730,6 +731,7 @@ pub(super) fn cmd_intel(argv: &[String], state_dir: &Path) -> i32 {
                         c.candidate_id, c.role, c.candidate_score, c.dry_run_cmd
                     );
                 }
+                super::verify_install::print_weekly_verify_summary(state_dir);
             }
             0
         }

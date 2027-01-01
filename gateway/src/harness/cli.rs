@@ -42,6 +42,8 @@ Commands:
                                              empirical isolated-worktree pairing benchmark
   audit [--project DIR] [--init-bridges] [--dry-run] [--json]
                                              One-AGENTS.md walk-away portability audit
+  verify [--harness ID] [--tier TIER] [--shard K/N] [--sandbox-install] [--yes] [--json]
+                                             verify installed health/CLI flags or isolated sandbox install
   skills <list|install|remove> [NAMES|--all] [--yes] [--dry-run] [--json]
                                              manage optional external MIT skills in ~/.agents/skills
   intel <sync|whats-new|status> [--offline] [--json]
@@ -125,6 +127,7 @@ pub fn cmd_harness(argv: &[String], state_dir: &Path) -> i32 {
         "prereqs" => cli_ext::cmd_prereqs(argv, &entries, state_dir),
         "select" => cmd_select(argv, &entries, state_dir),
         "sync-models" => cmd_sync_models(argv, &entries, state_dir),
+        "verify" => super::verify_install::cmd_verify(argv, &entries, state_dir),
         "migrate" => cmd_migrate(argv, &entries, state_dir),
         other => {
             eprintln!("locaility harness: unknown command '{other}'\n{USAGE}");

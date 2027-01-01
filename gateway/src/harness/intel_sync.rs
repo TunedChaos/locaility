@@ -530,9 +530,18 @@ pub fn sync_weekly_intel_live(
     allow_unattested_cli: bool,
 ) -> Result<WeeklySyncOutcome, String> {
     let ts = now_epoch();
-    sync_weekly_intel_with_fetcher(state_dir, force, offline, allow_unattested_cli, ts, |sd| {
-        apply_feed_refresh_with_reader(sd, ts, curl_json_feed)
-    })
+    let outcome = sync_weekly_intel_with_fetcher(
+        state_dir,
+        force,
+        offline,
+        allow_unattested_cli,
+        ts,
+        |sd| apply_feed_refresh_with_reader(sd, ts, curl_json_feed),
+    )?;
+    if outcome.synced || force {
+        let _ = super::verify_install::run_weekly_ecosystem_pass(state_dir);
+    }
+    Ok(outcome)
 }
 
 /// Spawn a detached background check when the 7-day weekly TTL has elapsed.

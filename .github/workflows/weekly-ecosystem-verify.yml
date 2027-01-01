@@ -1,0 +1,207 @@
+# .github/workflows/weekly-ecosystem-verify.yml
+name: Weekly Ecosystem Installer & Challenger Verify
+
+on:
+  schedule:
+    - cron: "0 10 * * 1"
+  workflow_dispatch:
+    inputs:
+      harness:
+        description: "Optional comma-separated harness ID(s) to verify instead of all 4 shards"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-ecosystem-verify-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: gateway
+      - name: Build release locaility-gateway verifier binary
+        shell: bash
+        working-directory: gateway
+        env:
+          LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
+        run: cargo build --release --locked --bin locaility-gateway
+      - name: Upload verifier binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: locaility-gateway-linux-x64
+          path: gateway/target/release/locaility-gateway
+          retention-days: 1
+
+  verify-harnesses:
+    needs: build-verifier
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Install uv tool manager
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/uv" python install 3.12
+      - name: Download verifier binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: locaility-gateway-linux-x64
+          path: ./verifier-bin
+      - name: Run isolated sandbox PTY install + CLI flag + wiring verification
+        id: run_verify
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          HARNESS_FILTER: ${{ inputs.harness }}
+        run: |
+          set -euo pipefail
+          chmod +x ./verifier-bin/locaility-gateway
+          SHARD_SLUG="${SHARD/\//-}"
+          if [ -n "$HARNESS_FILTER" ] && [ "$SHARD" != "1/4" ]; then
+            echo '{"skipped":true,"reason":"harness filter handled on shard 1/4"}' > "harness-verify-${SHARD_SLUG}.json"
+            exit 0
+          fi
+          STATE_DIR="$(mktemp -d)"
+          printf '%s\n' "$GITHUB_WORKSPACE" > "$STATE_DIR/kit-root"
+          printf '%s\n' '{"gateway":{"host":"127.0.0.1","port":18765},"models":{"qwen3-coder":{"context":32768}}}' > "$STATE_DIR/config.json"
+          export LOCAILITY_KIT="$GITHUB_WORKSPACE"
+          export LOCAILITY_STATE_DIR="$STATE_DIR"
+          set +e
+          if [ -n "$HARNESS_FILTER" ]; then
+            ./verifier-bin/locaility-gateway harness verify \
+              --harness "$HARNESS_FILTER" \
+              --sandbox-install \
+              --yes \
+              --timeout 480 \
+              --json > "harness-verify-${SHARD_SLUG}.json"
+          else
+            ./verifier-bin/locaility-gateway harness verify \
+              --shard "$SHARD" \
+              --sandbox-install \
+              --yes \
+              --timeout 480 \
+              --json > "harness-verify-${SHARD_SLUG}.json"
+          fi
+          RC=$?
+          set -e
+          jq -r '.records[]? | "  " + .id + ": passed=" + ((.installed and .wired and .smoke_ok and .flags_ok and (.error == null)) | tostring) + " (" + (.duration_ms | tostring) + "ms) " + (.error // "ok")' "harness-verify-${SHARD_SLUG}.json" || true
+          rm -rf "$STATE_DIR"
+          exit "$RC"
+      - name: Upload shard verification report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-verify-report-${{ strategy.job-index }}
+          path: harness-verify-*.json
+          retention-days: 14
+
+  verify-model-feeds:
+    needs: build-verifier
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download verifier binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: locaility-gateway-linux-x64
+          path: ./verifier-bin
+      - name: Verify weekly remote intelligence feeds and Pareto model trial planner
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./verifier-bin/locaility-gateway
+          STATE_DIR="$(mktemp -d)"
+          printf '%s\n' "$GITHUB_WORKSPACE" > "$STATE_DIR/kit-root"
+          printf '%s\n' '{"gateway":{"host":"127.0.0.1","port":18765},"slots":[{"name":"ci-gpu","memory_gib":20.0,"backend":"gpu"}],"models":{"qwen2.5-coder-7b":{"params_b":7.0,"memory_gib":5.0,"roles":["code"]}}}' > "$STATE_DIR/config.json"
+          export LOCAILITY_KIT="$GITHUB_WORKSPACE"
+          export LOCAILITY_STATE_DIR="$STATE_DIR"
+          ./verifier-bin/locaility-gateway harness intel sync --json > intel-sync.json
+          ./verifier-bin/locaility-gateway bench trial --json > model-trial-plan.json
+          jq '{dry_run, memory_budget_gib, usable_disk_gib, worthy_count: (.worthy_candidates | length), top_worthy: (.worthy_candidates[:3] | map({id, role, hf_repo, download_gib, external_score}))}' model-trial-plan.json
+          rm -rf "$STATE_DIR"
+      - name: Upload model feed & challenger plan report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: model-trial-plan-report
+          path: |
+            intel-sync.json
+            model-trial-plan.json
+          retention-days: 14
+
+  report-drift:
+    needs: [verify-harnesses, verify-model-feeds]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Download all verification reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ./reports
+      - name: Open or update deduplicated ecosystem drift issue on failure
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HARNESS_RESULT: ${{ needs.verify-harnesses.result }}
+          MODEL_RESULT: ${{ needs.verify-model-feeds.result }}
+        run: |
+          set -euo pipefail
+          FAIL_JSON="$(jq -s '[ .[] | .records[]? | select((.installed and .wired and .smoke_ok and .flags_ok and (.error == null)) | not) ]' ./reports/harness-verify-report-*/harness-verify-*.json 2>/dev/null || echo '[]')"
+          FAIL_COUNT="$(printf '%s' "$FAIL_JSON" | jq 'length')"
+          if [ "$FAIL_COUNT" -eq 0 ] && [ "$HARNESS_RESULT" = "success" ] && [ "$MODEL_RESULT" = "success" ]; then
+            echo "All 44 harness installers and model intelligence feeds verified cleanly."
+            exit 0
+          fi
+          TITLE="[Weekly Ecosystem Verify] Upstream harness installer or feed drift detected"
+          {
+            echo "## Weekly Ecosystem Verification Report"
+            echo ""
+            echo "- Workflow run: $RUN_URL"
+            echo "- Harness matrix status: \`$HARNESS_RESULT\` (\`$FAIL_COUNT\` failing harness record(s))"
+            echo "- Model intelligence & Pareto planner status: \`$MODEL_RESULT\`"
+            echo ""
+            if [ "$FAIL_COUNT" -gt 0 ]; then
+              echo "### Failing Harnesses"
+              echo ""
+              printf '%s' "$FAIL_JSON" | jq -r '.[] | "- **`" + .id + "`** (`pty=" + (.pty_status // "n/a") + "`, `" + (.duration_ms | tostring) + "ms`): " + (.error // "check failed")'
+            fi
+          } > /tmp/drift-issue-body.md
+          EXISTING="$(gh issue list --repo "$REPO" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$REPO" --body-file /tmp/drift-issue-body.md
+          else
+            gh issue create --repo "$REPO" --title "$TITLE" --body-file /tmp/drift-issue-body.md
+          fi

@@ -119,10 +119,37 @@ pub fn collect_model_entries(cfg: &Value) -> Vec<(String, usize)> {
     out
 }
 
+/// Expand `~` or `~/...` against `home_override` when provided, falling back
+/// to the process `HOME` / `USERPROFILE` via `runtime::expand_home`.
+pub fn expand_home_with_override(raw: &str, home_override: Option<&Path>) -> std::path::PathBuf {
+    if let Some(home) = home_override {
+        if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+            let mut out = home.to_path_buf();
+            for seg in rest.split(['/', '\\']).filter(|s| !s.is_empty()) {
+                out.push(seg);
+            }
+            return out;
+        }
+        if raw == "~" {
+            return home.to_path_buf();
+        }
+    }
+    runtime::expand_home(raw)
+}
+
 /// True when the harness config already mentions the gateway base URL,
 /// proving the harness is explicitly wired to this gateway instance.
 pub fn is_wired(entry: &super::HarnessEntry, gw_base: &str) -> bool {
-    let path = runtime::expand_home(&entry.config_path);
+    is_wired_with_home(entry, gw_base, None)
+}
+
+/// Sandbox-aware variant of [`is_wired`] that resolves `~/` against `home_override`.
+pub fn is_wired_with_home(
+    entry: &super::HarnessEntry,
+    gw_base: &str,
+    home_override: Option<&Path>,
+) -> bool {
+    let path = expand_home_with_override(&entry.config_path, home_override);
     fs::read_to_string(&path).is_ok_and(|text| text.contains(gw_base))
 }
 
@@ -134,10 +161,20 @@ pub fn sync_harness_config(
     cfg: &Value,
     dry_run: bool,
 ) -> Result<SyncResult, String> {
+    sync_harness_config_with_home(entry, cfg, dry_run, None)
+}
+
+/// Sandbox-aware variant of [`sync_harness_config`] resolving `~/` against `home_override`.
+pub fn sync_harness_config_with_home(
+    entry: &super::HarnessEntry,
+    cfg: &Value,
+    dry_run: bool,
+    home_override: Option<&Path>,
+) -> Result<SyncResult, String> {
     let gw_root = gateway_root_url(cfg);
     let gw_base = gateway_base_url(cfg);
     let models = collect_model_entries(cfg);
-    let path = runtime::expand_home(&entry.config_path);
+    let path = expand_home_with_override(&entry.config_path, home_override);
     let (action, content) = match entry.effective_wire_strategy() {
         WireStrategy::JsonOpencode => docs::opencode_doc(&entry.id, &path, &gw_base, &models)?,
         WireStrategy::JsonGoose => docs::goose_doc(&path, &gw_base, &models)?,
