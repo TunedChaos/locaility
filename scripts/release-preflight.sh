@@ -117,6 +117,7 @@ else
   ./scripts/check-interface-freeze.sh
 fi
 ./scripts/check-docs-sync.sh
+node ./scripts/gen-third-party-notices.mjs --check
 ./scripts/render-homebrew-formula.sh --check
 ./scripts/sync-wiki.sh --dry-run
 

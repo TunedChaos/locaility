@@ -42,6 +42,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
     let mut run_arg: Option<String> = None;
     let mut revision_arg: Option<String> = None;
     let mut allow_unverified_org = false;
+    let mut accept_license = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -105,6 +106,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
                     Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?)
             }
             "--allow-unverified-org" => allow_unverified_org = true,
+            "--accept-license" => accept_license = true,
             _ if k.starts_with('-') => {
                 return Err(FindError::new(format!("unknown option {k}"), 2))
             }
@@ -137,6 +139,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         run: run_arg,
         revision: revision_arg,
         allow_unverified_org,
+        accept_license,
     };
 
     if node_arg.is_some() && download {
@@ -196,6 +199,23 @@ fn render_get_outcome(out: &get::GetOutcome) -> Result<i32, FindError> {
     }
     if let Some(rev) = &out.pinned_revision {
         println!("revision:    {rev}");
+    }
+    if let Some(ref lic) = out.resolved_license {
+        println!(
+            "license:     {} ({}, commercial: {}, redistribution: {})",
+            lic.display_name,
+            lic.license_id,
+            lic.commercial_use.as_str(),
+            lic.redistribution.as_str()
+        );
+        if let Some(ref badge) = lic.required_ui_badge {
+            println!("attribution: {badge} ({})", lic.official_url);
+        }
+    }
+    if let Some(ref hints) = out.harness_hints {
+        if !hints.recommended_harnesses.is_empty() {
+            println!("harnesses:   {}", hints.recommended_harnesses.join(", "));
+        }
     }
     if let Some(warn) = &out.provenance_warning {
         println!("WARNING:     {warn}");

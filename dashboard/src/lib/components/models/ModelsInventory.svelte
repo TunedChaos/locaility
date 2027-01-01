@@ -30,6 +30,13 @@
 		slot?: string | null;
 		execution_mode?: string | null;
 		runtime?: string | null;
+		sidecar_present?: boolean;
+		licensing?: {
+			license_id: string;
+			display_name: string;
+			commercial_use: string;
+			required_ui_badge?: string | null;
+		} | null;
 	}
 
 	interface RemoteModelsResponse {
@@ -240,6 +247,7 @@
 					<tr>
 						<th>model</th>
 						<th>mode</th>
+						<th>license</th>
 						<th>capabilities</th>
 						<th class="text-right">memory</th>
 						<th>downloaded</th>
@@ -262,6 +270,29 @@
 										muted={qModes.muted}
 										runtime={qModes.runtime}
 									/>
+								{:else}
+									<span class="text-xs text-base-content/45">-</span>
+								{/if}
+							</td>
+							<td>
+								{#if m.licensing}
+									<div class="flex min-w-0 flex-wrap items-center gap-1">
+										<span
+											class="badge badge-xs border font-mono [overflow-wrap:anywhere] {m.licensing.commercial_use === 'non_commercial'
+												? 'border-error/45 bg-error/15 text-error'
+												: m.licensing.commercial_use === 'allowed'
+													? 'border-success/40 bg-success/10 text-success'
+													: 'border-warning/45 bg-warning/15 text-warning'}"
+											title={m.licensing.display_name}
+										>
+											{m.licensing.license_id}
+										</span>
+										{#if m.licensing.required_ui_badge && m.licensing.license_id !== 'unlisted'}
+											<span class="badge badge-xs border border-info/40 bg-info/15 font-mono text-[10px] text-info [overflow-wrap:anywhere]">
+												{m.licensing.required_ui_badge}
+											</span>
+										{/if}
+									</div>
 								{:else}
 									<span class="text-xs text-base-content/45">-</span>
 								{/if}

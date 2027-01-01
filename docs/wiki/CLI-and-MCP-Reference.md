@@ -19,6 +19,8 @@ One standalone Rust binary, seven command names. Install a signed prebuilt relea
 ```sh
 locaility --version          # installed version (and checkout VERSION when run via bin/locaility)
 locaility version --json     # binary version plus frozen interface contract versions
+locaility version --licenses # project dual license, active model attributions, and disclaimers
+locaility credits [--json|--active|--disclaimer|--third-party]  # attributions, active model/harness licenses, and compiled third-party notices
 locaility detect             # hardware detected and which profile fits
 locaility plan               # slot layouts that fit, with example model sizes
 locaility install --dry-run  # show every change, write nothing
@@ -161,6 +163,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `POST /v1/responses` | OpenAI Responses shape, same queue and usage path. |
 | `GET /health` | Status, version, `api_version`, slots, queued, running, idle timeout, nodes. |
 | `GET /admin/version` | Frozen contract versions (`api_version`, `config_schema_version`, `usage_db_schema_version`, `queue_db_schema_version`, `cli_contract_version`, `mcp_contract_version`). |
+| `GET /admin/licenses` | Embedded project dual-license terms, active model required attributions (for example `"Built with Llama"`), configured model/harness licenses, upstream dataset/feed credits, and `ATTRIBUTIONS.md` / `DISCLAIMER.md` / `THIRD_PARTY_NOTICES.md`. |
 | `GET /` | `307 Temporary Redirect` to `/dashboard`. |
 | `GET /dashboard`, `/dashboard/{*path}`, `/dashboard/ws` | Embedded 6-view SvelteKit + DaisyUI v5 dashboard & Web Control Panel SPA and live WebSocket snapshot (including `control` execution locks and staged queue). |
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |

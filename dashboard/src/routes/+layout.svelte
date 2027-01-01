@@ -8,9 +8,13 @@
 	import AppHeader from '$lib/components/shell/AppHeader.svelte';
 	import AppNav from '$lib/components/shell/AppNav.svelte';
 	import BackToTopButton from '$lib/components/shell/BackToTopButton.svelte';
+	import LicensesModal, {
+		type LicensesReport
+	} from '$lib/components/shell/LicensesModal.svelte';
 	import MobileNavDrawer from '$lib/components/shell/MobileNavDrawer.svelte';
 	import QuickJumpModal from '$lib/components/shell/QuickJumpModal.svelte';
 	import SampleDataBanner from '$lib/components/shell/SampleDataBanner.svelte';
+	import { apiGet } from '$lib/api/client';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
 	import { isKnownSectionId } from '$lib/utils/nav_catalog';
@@ -24,7 +28,26 @@
 	let isMediumViewport = $state(false);
 	let mobileNavOpen = $state(false);
 	let quickJumpOpen = $state(false);
+	let licensesOpen = $state(false);
+	let licensesLoading = $state(false);
+	let licensesReport = $state<LicensesReport | null>(null);
 	let lastHandledHashKey = '';
+
+	async function loadLicenses(full = false): Promise<void> {
+		licensesLoading = true;
+		const res = await apiGet<LicensesReport>(`/admin/licenses?full=${full ? 'true' : 'false'}`);
+		licensesLoading = false;
+		if (res.ok) {
+			licensesReport = res.data;
+		}
+	}
+
+	async function openLicensesModal(): Promise<void> {
+		licensesOpen = true;
+		if (!licensesReport?.documents) {
+			await loadLicenses(true);
+		}
+	}
 
 	const stickyTopOffset = $derived(
 		isMediumViewport ? headerHeight + navHeight : headerHeight
@@ -33,6 +56,7 @@
 	onMount(() => {
 		themeStore.init();
 		const stop = gatewayStore.start();
+		void loadLicenses(false);
 
 		const smMql = window.matchMedia('(min-width: 40rem)');
 		const medMql = window.matchMedia('(min-width: 40rem) and (max-width: 63.999rem)');
@@ -131,8 +155,37 @@
 		onOpenQuickJump={() => (quickJumpOpen = true)}
 	/>
 	<QuickJumpModal open={quickJumpOpen} onClose={() => (quickJumpOpen = false)} />
+	<LicensesModal
+		open={licensesOpen}
+		report={licensesReport}
+		loading={licensesLoading}
+		onClose={() => (licensesOpen = false)}
+	/>
 
-	<footer class="border-t border-base-300/70 px-4 py-3 text-center text-xs text-base-content/55">
-		live updates over WebSocket (/dashboard/ws), falling back to polling every 2s
+	<footer class="border-t border-base-300/70 px-4 py-3 text-xs text-base-content/60">
+		<div class="mx-auto flex w-full max-w-[1600px] min-w-0 flex-wrap items-center justify-center gap-x-3 gap-y-1.5 sm:justify-between">
+			<span class="min-w-0 [overflow-wrap:anywhere]">
+				live updates over WebSocket (/dashboard/ws), falling back to polling every 2s
+			</span>
+			<div class="flex min-w-0 flex-wrap items-center justify-center gap-2">
+				{#each licensesReport?.active_required_notices ?? [] as notice (notice)}
+					<span
+						data-testid="footer-required-attribution"
+						class="badge badge-xs border border-info/45 bg-info/15 font-mono text-info [overflow-wrap:anywhere]"
+					>
+						{notice}
+					</span>
+				{/each}
+				<span class="text-base-content/50">Tuned Chaos LLC</span>
+				<button
+					type="button"
+					data-testid="open-licenses-modal"
+					class="btn btn-ghost btn-xs h-auto min-h-0 px-1.5 py-0.5 text-xs underline"
+					onclick={() => void openLicensesModal()}
+				>
+					Licenses, Attributions &amp; Disclaimers
+				</button>
+			</div>
+		</div>
 	</footer>
 </div>

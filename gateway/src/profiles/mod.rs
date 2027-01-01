@@ -15,6 +15,7 @@ pub mod model_intel;
 pub mod model_intel_sources;
 pub mod resolve;
 pub mod sanitize;
+mod sanitize_licensing;
 mod sanitize_schema;
 pub mod sync;
 
@@ -323,6 +324,10 @@ pub struct ModelProfileSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_hints: Option<ExecutionHints>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub licensing: Option<crate::licensing::ModelLicensing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness_hints: Option<crate::licensing::ModelHarnessHints>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
 
@@ -343,6 +348,10 @@ pub struct ResolvedProfile {
     pub bounds: ParamBounds,
     pub pricing: ModelPricing,
     pub avoid_tasks: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub licensing: Option<crate::licensing::ModelLicensing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness_hints: Option<crate::licensing::ModelHarnessHints>,
     pub notes: Option<String>,
     /// Provenance map: field name -> layer label that supplied the winning value.
     pub sources: BTreeMap<String, String>,

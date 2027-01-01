@@ -45,6 +45,10 @@ pub const EMBEDDED_CAPABILITIES_JSON: &str = include_str!("../../rules/capabilit
 pub const EMBEDDED_HARNESSES_JSON: &str = include_str!("../../rules/harnesses.json");
 pub const EMBEDDED_BENCH_SUITES_JSON: &str = include_str!("../../rules/bench_suites.json");
 pub const EMBEDDED_MODEL_PROFILES_JSON: &str = include_str!("../../rules/model_profiles.json");
+pub const EMBEDDED_NOTICE: &str = include_str!("../../NOTICE");
+pub const EMBEDDED_ATTRIBUTIONS_MD: &str = include_str!("../../ATTRIBUTIONS.md");
+pub const EMBEDDED_DISCLAIMER_MD: &str = include_str!("../../DISCLAIMER.md");
+pub const EMBEDDED_THIRD_PARTY_NOTICES_MD: &str = include_str!("../../THIRD_PARTY_NOTICES.md");
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 

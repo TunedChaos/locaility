@@ -138,6 +138,10 @@ fn parse_get_request(
             .get("allow_unverified_org")
             .and_then(Value::as_bool)
             .unwrap_or(confirmed),
+        accept_license: payload
+            .get("accept_license")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -169,10 +173,13 @@ pub(crate) async fn models_info(
     let gate_busy = state.download_gate.try_lock().is_err();
     let download_running = st.download_running || gate_busy;
 
+    let prof_cat = crate::profiles::Catalog::load(Some(&state.state_dir));
     let models: Vec<Value> = normalized_models_map(&cfg)
         .into_iter()
         .map(|(name, m)| {
             let caps: Vec<String> = model_caps(&m).into_iter().collect();
+            let (resolved_lic, sidecar_present, harness_hints) =
+                crate::admin_licenses::resolve_configured_model_licensing(&prof_cat, &name, &m);
             json!({
                 "name": name,
                 "installed": is_model_downloaded(&m),
@@ -182,6 +189,9 @@ pub(crate) async fn models_info(
                 "size_gib": m.get("size_gib"),
                 "capabilities": caps,
                 "added_by": m.get("added_by"),
+                "licensing": resolved_lic,
+                "sidecar_present": sidecar_present,
+                "harness_hints": harness_hints,
             })
         })
         .collect();
@@ -478,16 +488,24 @@ pub(crate) async fn download_model(
                     .model(get_req.name.clone()),
                 json!({"repo": get_req.repo, "error": e.msg, "exit_code": e.code}),
             );
-            let status = if e.code == 4 {
+            let is_consent = e.msg.starts_with("license_consent_required:");
+            let status = if is_consent {
+                StatusCode::PRECONDITION_REQUIRED
+            } else if e.code == 4 {
                 StatusCode::CONFLICT
             } else if e.code == 2 || e.code == 8 {
                 StatusCode::BAD_REQUEST
             } else {
                 StatusCode::BAD_GATEWAY
             };
+            let err_code = if is_consent {
+                "license_consent_required"
+            } else {
+                "download_failed"
+            };
             json_reply(
                 status,
-                json!({"error": {"message": e.msg, "code": "download_failed", "exit_code": e.code}}),
+                json!({"error": {"message": e.msg, "code": err_code, "exit_code": e.code}}),
             )
         }
     }

@@ -163,7 +163,7 @@
 		}
 	}
 
-	async function confirmDownload(): Promise<void> {
+	async function confirmDownload(acceptLicense = false): Promise<void> {
 		if (!activePlan || downloadBusy) return;
 		downloadBusy = true;
 		downloadMsg = null;
@@ -174,6 +174,7 @@
 			: '/admin/control/models';
 		const revision = planRevision.trim() || undefined;
 		const allow_unverified_org = allowUnverifiedOrg || undefined;
+		const accept_license = acceptLicense || undefined;
 		const body: Record<string, unknown> = isRemote
 			? {
 					repo: activePlan.repo,
@@ -181,6 +182,7 @@
 					quant: activePlan.quant || undefined,
 					revision,
 					allow_unverified_org,
+					accept_license,
 					confirmed: true
 				}
 			: {
@@ -190,6 +192,7 @@
 					quant: activePlan.quant || undefined,
 					revision,
 					allow_unverified_org,
+					accept_license,
 					confirmed: true
 				};
 

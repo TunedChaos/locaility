@@ -492,11 +492,21 @@ Pass --version X.Y.Z, set LOCAILITY_RELEASE_VERSION, or use --from-source."
       fi
 
       info "Extracting $ARCHIVE_BINARY ..."
-      tar -xzf "$archive_path" -C "$TMP_DIR" "$ARCHIVE_BINARY" || \
-        die "could not extract $ARCHIVE_BINARY from $ARCHIVE_NAME"
+      tar -xzf "$archive_path" -C "$TMP_DIR" || \
+        die "could not extract $ARCHIVE_NAME"
       [ -f "$TMP_DIR/$ARCHIVE_BINARY" ] || die "$ARCHIVE_BINARY not found at archive root"
       chmod 0755 "$TMP_DIR/$ARCHIVE_BINARY"
       SOURCE_BINARY="$TMP_DIR/$ARCHIVE_BINARY"
+      if [ "$DRY_RUN" -eq 0 ] && [ -n "${HOME:-}" ]; then
+        local lic_dir="${LOCAILITY_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/locaility}/licenses"
+        for doc in LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md; do
+          if [ -f "$TMP_DIR/$doc" ]; then
+            mkdir -p "$lic_dir"
+            cp "$TMP_DIR/$doc" "$lic_dir/$doc"
+            chmod 0644 "$lic_dir/$doc" 2>/dev/null || true
+          fi
+        done
+      fi
     fi
   fi
 
