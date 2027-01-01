@@ -95,7 +95,9 @@ mod tests {
 
     fn slot() -> Slot {
         Slot {
-            name: "slot1".into(),
+            name: "local-gpu".into(),
+            uuid: crate::slot_identity::deterministic_uuid("slot", "local:local-gpu"),
+            node_uuid: crate::slot_identity::deterministic_uuid("host", "local"),
             role: "general".into(),
             node: "local".into(),
             gpus: vec![],

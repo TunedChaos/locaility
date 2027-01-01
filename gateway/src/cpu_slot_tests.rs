@@ -100,7 +100,9 @@ fn explicit_cpu_requires_the_device_field() {
 
 fn reap_slot(keep_warm: bool, idle_timeout_s: Option<u64>) -> Slot {
     Slot {
-        name: "slot1".to_string(),
+        name: "local-cpu".to_string(),
+        uuid: crate::slot_identity::deterministic_uuid("slot", "local:local-cpu"),
+        node_uuid: crate::slot_identity::deterministic_uuid("host", "local"),
         role: "general".to_string(),
         node: "local".to_string(),
         gpus: Vec::new(),

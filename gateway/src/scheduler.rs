@@ -126,7 +126,7 @@ impl Scheduler {
             let slots = cfg
                 .slots
                 .iter()
-                .map(|slot| slot_from_cfg(slot, &hardware_profile))
+                .map(|slot| slot_from_cfg(slot, &hardware_profile, &cfg))
                 .collect();
             let mut state = State {
                 slots,

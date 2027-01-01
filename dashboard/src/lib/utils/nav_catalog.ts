@@ -1,16 +1,32 @@
 // dashboard/src/lib/utils/nav_catalog.ts
+import { ALL_API_ENDPOINTS } from '../api_docs/index.ts';
 import { ALL_SECTION_LIST, CONTROL_TAB_SECTIONS, PAGE_SECTIONS } from './nav_sections_data.ts';
 
 export { CONTROL_TAB_SECTIONS, PAGE_SECTIONS };
 
-export type PrimaryRouteKey = 'overview' | 'live' | 'nodes' | 'models' | 'energy' | 'control';
+export type PrimaryRouteKey =
+	| 'overview'
+	| 'live'
+	| 'nodes'
+	| 'models'
+	| 'energy'
+	| 'control'
+	| 'api';
+export type PrimaryRoutePath =
+	| '/'
+	| '/live'
+	| '/nodes'
+	| '/models'
+	| '/energy'
+	| '/control'
+	| '/api';
 export type ControlTabId = 'preferences' | 'gateway' | 'nodes' | 'models' | 'energy' | 'system';
 
 export interface PrimaryRouteDef {
 	readonly key: PrimaryRouteKey;
 	readonly label: string;
 	readonly shortLabel: string;
-	readonly path: '/' | '/live' | '/nodes' | '/models' | '/energy' | '/control';
+	readonly path: PrimaryRoutePath;
 	readonly exact: boolean;
 }
 
@@ -25,7 +41,7 @@ export interface SectionEntry {
 	readonly id: string;
 	readonly label: string;
 	readonly shortLabel: string;
-	readonly route: '/' | '/live' | '/nodes' | '/models' | '/energy' | '/control';
+	readonly route: PrimaryRoutePath;
 	readonly controlTab?: ControlTabId;
 	readonly parentSectionId?: string;
 	readonly keywords: readonly string[];
@@ -33,10 +49,10 @@ export interface SectionEntry {
 
 export interface JumpTarget {
 	readonly id: string;
-	readonly kind: 'page' | 'control-tab' | 'card';
+	readonly kind: 'page' | 'control-tab' | 'card' | 'api-endpoint';
 	readonly label: string;
 	readonly subtitle: string;
-	readonly route: '/' | '/live' | '/nodes' | '/models' | '/energy' | '/control';
+	readonly route: PrimaryRoutePath;
 	readonly controlTab: ControlTabId | null;
 	readonly sectionId: string | null;
 	readonly keywords: readonly string[];
@@ -48,7 +64,8 @@ export const PRIMARY_ROUTES: readonly PrimaryRouteDef[] = [
 	{ key: 'nodes', label: 'Nodes & Slots', shortLabel: 'Nodes', path: '/nodes', exact: false },
 	{ key: 'models', label: 'Models & Profiles', shortLabel: 'Models', path: '/models', exact: false },
 	{ key: 'energy', label: 'Energy & UPS', shortLabel: 'Energy', path: '/energy', exact: false },
-	{ key: 'control', label: 'Control Panel', shortLabel: 'Control', path: '/control', exact: false }
+	{ key: 'control', label: 'Control Panel', shortLabel: 'Control', path: '/control', exact: false },
+	{ key: 'api', label: 'API Reference', shortLabel: 'API', path: '/api', exact: false }
 ] as const;
 
 export const CONTROL_TABS: readonly ControlTabDef[] = [
@@ -166,7 +183,25 @@ const ALL_JUMP_TARGETS: readonly JumpTarget[] = [
 			sectionId: s.id,
 			keywords: [s.id, s.shortLabel.toLowerCase(), ...s.keywords]
 		};
-	})
+	}),
+	...ALL_API_ENDPOINTS.map(
+		(ep): JumpTarget => ({
+			id: `api:${ep.id}`,
+			kind: 'api-endpoint',
+			label: `${ep.method} ${ep.path}`,
+			subtitle: `API Reference / ${ep.summary}`,
+			route: '/api',
+			controlTab: null,
+			sectionId: ep.id,
+			keywords: [
+				'api',
+				'openapi',
+				ep.method.toLowerCase(),
+				ep.path.toLowerCase(),
+				...(ep.keywords ?? [])
+			]
+		})
+	)
 ];
 
 export function isKnownSectionId(sectionId: string): boolean {
@@ -267,7 +302,9 @@ export function expandChainForSection(sectionId: string): string[] {
 export function searchJumpTargets(query: string, limit = 24): JumpTarget[] {
 	const q = query.trim().toLowerCase();
 	if (!q) {
-		return ALL_JUMP_TARGETS.filter((t) => t.kind !== 'card').slice(0, limit);
+		return ALL_JUMP_TARGETS.filter(
+			(t) => t.kind !== 'card' && t.kind !== 'api-endpoint'
+		).slice(0, limit);
 	}
 	const tokens = q.split(/\s+/).filter(Boolean);
 	const scored: Array<{ target: JumpTarget; score: number }> = [];
@@ -297,7 +334,13 @@ export function searchJumpTargets(query: string, limit = 24): JumpTarget[] {
 			totalScore += tokScore;
 		}
 		if (!allMatched) continue;
-		if (target.kind === 'card') totalScore += 5;
+		const isApiQuery = tokens.some(
+			(t) => t.startsWith('/') || t === 'api' || t === 'openapi' || t === 'llms.txt'
+		);
+		if (target.kind === 'card') totalScore += isApiQuery ? 5 : 30;
+		else if (target.kind === 'page' || target.kind === 'control-tab') {
+			totalScore += isApiQuery ? 0 : 25;
+		}
 		scored.push({ target, score: totalScore });
 	}
 

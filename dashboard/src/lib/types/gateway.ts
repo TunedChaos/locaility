@@ -32,6 +32,8 @@ export interface HealthPayload {
 
 export interface SlotEntry {
 	name: string;
+	uuid?: string | null;
+	node_uuid?: string | null;
 	node?: string;
 	device?: 'gpu' | 'hybrid' | 'cpu' | 'nvme' | string;
 	execution_mode?: string | null;
@@ -185,6 +187,7 @@ export interface NodeEnergySlice {
 
 export interface HostNodeSummary {
 	name: string;
+	uuid?: string | null;
 	role?: string;
 	state: string;
 	version?: string | null;
@@ -215,6 +218,7 @@ export interface HostNodeSummary {
 
 export interface WorkerNodeEntry {
 	name: string;
+	uuid?: string | null;
 	url: string;
 	version?: string | null;
 	state: string;

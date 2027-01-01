@@ -51,13 +51,13 @@ You can automate worker setup in either direction:
     }
   },
   "slots": [
-    { "name": "slot1", "node": "local", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 },
-    { "name": "slot2", "node": "worker-a", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 }
+    { "name": "local-gpu", "node": "local", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 },
+    { "name": "worker-gpu", "node": "worker-a", "gpus": [0, 1], "role": "general", "memory_gib": 136.0, "max_concurrency": 8, "tensor_parallel_size": 2 }
   ]
 }
 ```
 
-Plain http to a non-loopback host needs `"allow_plaintext": true`; loopback (`127.0.0.1`, `localhost`, `[::1]`) never does. Start the coordinator with `llm-use gateway start`, then load into the remote slot with `llm-use load <model> --slot slot2`.
+Plain http to a non-loopback host needs `"allow_plaintext": true`; loopback (`127.0.0.1`, `localhost`, `[::1]`) never does. Start the coordinator with `llm-use gateway start`, then load into the remote slot by name or UUID (`llm-use load <model> --slot worker-gpu` or `--slot <slot_uuid>`). Every host, worker, and slot carries a copyable RFC 4122 `uuid` surfaced in `/admin/nodes`, `/admin/slots`, `/dashboard/nodes`, and `llm-use status`, while `local-*` and `worker-*` entries always sort ahead of custom names.
 
 ### Optional routing fields
 

@@ -5,8 +5,10 @@
 	import LockBadge from '$lib/components/shell/LockBadge.svelte';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
+	import UuidCopyPill from '$lib/components/shell/UuidCopyPill.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { SlotEntry } from '$lib/types/gateway';
+	import { shortUuid, sortSlotsPriority } from '$lib/utils/slot_order';
 	import { formatTierBadge, locksForSlot } from '$lib/utils/view_helpers';
 
 	let selectedModel = $state('');
@@ -15,7 +17,7 @@
 	let confirmForceSlot = $state<string | null>(null);
 	let statusMsg = $state<{ text: string; isError: boolean } | null>(null);
 
-	const slots = $derived(gatewayStore.slots?.slots ?? []);
+	const slots = $derived(sortSlotsPriority(gatewayStore.slots?.slots ?? []));
 	const slotRows = $derived(
 		slots.map((s) => ({
 			s,
@@ -172,8 +174,10 @@
 				class="select select-bordered select-xs font-mono text-xs"
 			>
 				<option value="">Auto placement</option>
-				{#each slots as s (s.name)}
-					<option value={s.name}>{s.name} ({s.node || 'local'})</option>
+				{#each slots as s (s.uuid || s.name)}
+					<option value={s.name}
+						>{s.name}{s.uuid ? ` [${shortUuid(s.uuid)}]` : ''} ({s.node || 'local'})</option
+					>
 				{/each}
 			</select>
 		</label>
@@ -244,11 +248,18 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each slotRows as { s, tierBadge, slotLocks } (s.name)}
+						{#each slotRows as { s, tierBadge, slotLocks } (s.uuid || s.name)}
 							<tr>
 								<td>
-									<div class="cell-nodes flex flex-wrap items-center gap-1.5">
-										<span class="font-mono text-xs font-medium">{s.name}</span>
+									<div class="cell-nodes flex min-w-0 flex-wrap items-center gap-1.5">
+										<span class="font-mono text-xs font-medium [overflow-wrap:anywhere]">{s.name}</span>
+										{#if s.uuid}
+											<UuidCopyPill
+												uuid={s.uuid}
+												mode="compact"
+												testId={`slot-uuid-${s.name}`}
+											/>
+										{/if}
 										<span
 											class="pill badge badge-xs font-mono text-[10px] {tierBadge.classes}"
 										>

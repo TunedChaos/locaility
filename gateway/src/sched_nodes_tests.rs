@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 fn node_cfg(weight: f64, priority: i32, enabled: bool, tags: &[&str]) -> NodeConfig {
     NodeConfig {
         url: "http://192.0.2.10:8080".to_string(),
+        uuid: None,
         token_env: "LOCAILITY_NODE_TOKEN".to_string(),
         timeout_s: 900.0,
         node_id: None,
@@ -36,6 +37,8 @@ fn cfg_with_nodes(nodes: BTreeMap<String, NodeConfig>) -> Config {
 fn slot(name: &str, node: &str, in_flight: usize, max_conc: usize) -> Slot {
     Slot {
         name: name.to_string(),
+        uuid: crate::slot_identity::deterministic_uuid("slot", &format!("{node}:{name}")),
+        node_uuid: crate::slot_identity::deterministic_uuid("node", node),
         role: "general".to_string(),
         node: node.to_string(),
         gpus: Vec::new(),

@@ -398,3 +398,61 @@ fn load_balancing_and_pools_parse_and_validate() {
     assert!(Config::load(&path).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn enforces_unique_slot_names_validates_uuids_and_sorts_local_then_worker_first() {
+    use serde_json::json;
+
+    // Duplicate slot names are rejected fail-closed.
+    let dup_slots = json!({
+        "slots": [
+            {"name": "worker-gpu", "node": "w1", "memory_gib": 8.0},
+            {"name": "worker-gpu", "node": "w2", "memory_gib": 8.0}
+        ]
+    });
+    let err = Config::from_value(&dup_slots).unwrap_err();
+    assert!(err.contains("duplicate slot name 'worker-gpu'"), "{err}");
+
+    // Duplicate explicit slot UUIDs are rejected.
+    let dup_uuid = json!({
+        "slots": [
+            {"name": "local-gpu", "uuid": "550e8400-e29b-41d4-a716-446655440000", "memory_gib": 16.0},
+            {"name": "worker-gpu", "uuid": "550E8400-E29B-41D4-A716-446655440000", "memory_gib": 8.0}
+        ]
+    });
+    assert!(Config::from_value(&dup_uuid).is_err());
+
+    // Malformed UUID is rejected.
+    let bad_uuid = json!({
+        "slots": [{"name": "local-gpu", "uuid": "not-a-uuid", "memory_gib": 16.0}]
+    });
+    assert!(Config::from_value(&bad_uuid).is_err());
+
+    // Valid config populates deterministic fallback UUIDs and sorts local-* -> worker-* -> custom.
+    let valid = json!({
+        "nodes": {
+            "worker-a": {"url": "http://127.0.0.1:18770"}
+        },
+        "slots": [
+            {"name": "custom-gpu", "device": "gpu", "memory_gib": 12.0},
+            {"name": "worker-gpu", "node": "worker-a", "device": "gpu", "memory_gib": 8.0},
+            {"name": "local-cpu", "device": "cpu", "memory_gib": 24.0},
+            {"name": "local-gpu", "device": "gpu", "memory_gib": 20.0}
+        ]
+    });
+    let cfg = Config::from_value(&valid).unwrap();
+    let names: Vec<&str> = cfg.slots.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["local-gpu", "local-cpu", "worker-gpu", "custom-gpu"]
+    );
+    assert!(crate::slot_identity::is_valid_uuid(&cfg.host_uuid()));
+    assert!(crate::slot_identity::is_valid_uuid(
+        &cfg.node_uuid("worker-a")
+    ));
+    for s in &cfg.slots {
+        assert!(crate::slot_identity::is_valid_uuid(
+            s.uuid.as_deref().unwrap_or("")
+        ));
+    }
+}

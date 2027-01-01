@@ -1,6 +1,7 @@
 // dashboard/src/lib/utils/nav_badges.ts
-import { PRIMARY_ROUTES, type PrimaryRouteKey } from './nav_catalog';
-import { effectiveQueuedCount } from './format';
+import { ALL_API_ENDPOINTS } from '../api_docs/index.ts';
+import { PRIMARY_ROUTES, type PrimaryRouteKey, type PrimaryRoutePath } from './nav_catalog.ts';
+import { effectiveQueuedCount } from './format.ts';
 
 export type NavBadgeTone = 'neutral' | 'info' | 'warning' | 'error';
 
@@ -16,7 +17,7 @@ export interface ActivePrimaryNavItem {
 
 export interface PrimaryNavBadgeInputs {
 	readonly pathname: string;
-	readonly resolveHref: (path: '/' | '/live' | '/nodes' | '/models' | '/energy' | '/control') => string;
+	readonly resolveHref: (path: PrimaryRoutePath) => string;
 	readonly liveActive: number;
 	readonly healthQueued: number | null | undefined;
 	readonly liveUpcomingCount: number | null | undefined;
@@ -123,6 +124,16 @@ export function derivePrimaryNavItems(inp: PrimaryNavBadgeInputs): ActivePrimary
 					active,
 					badge: controlBadge,
 					badgeTone: controlBadge ? 'warning' : 'neutral'
+				};
+			case 'api':
+				return {
+					key: route.key,
+					label: route.label,
+					shortLabel: route.shortLabel,
+					href,
+					active,
+					badge: ALL_API_ENDPOINTS.length,
+					badgeTone: 'neutral'
 				};
 			default:
 				return {

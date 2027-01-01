@@ -480,7 +480,7 @@ fn coordinator_admin_proxy_security_and_cli_mcp_end_to_end() {
         nodes.insert(
             "w1".to_string(),
             NodeConfig {
-                url: worker_url,
+                url: worker_url, uuid: None,
                 token_env: "TEST_WORKER_TOK_59".to_string(),
                 timeout_s: 15.0,
                 tags: vec!["gpu".to_string()],

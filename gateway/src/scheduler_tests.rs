@@ -484,7 +484,9 @@ fn claim_idle_slots_holds_local_only_and_rejects_busy_or_other_task() {
 
 #[test]
 fn snapshot_slots_queue_and_holds_expose_execution_modes_runtime_and_urgency() {
-    let mut cpu = slot_cfg("cpu0", Some("worker-a"), 32.0, 1);
+    let mut gpu = slot_cfg("local-gpu", Some("local"), 24.0, 1);
+    gpu.device = Some("gpu".to_string());
+    let mut cpu = slot_cfg("worker-cpu", Some("worker-a"), 32.0, 1);
     cpu.device = Some("cpu".to_string());
 
     let mut moe = model_spec(16.0, None, 2);
@@ -505,7 +507,7 @@ fn snapshot_slots_queue_and_holds_expose_execution_modes_runtime_and_urgency() {
 
     let mut cfg = Config {
         runtime: "llamacpp".to_string(),
-        slots: vec![slot_cfg("gpu0", Some("local"), 24.0, 1), cpu],
+        slots: vec![gpu, cpu],
         models,
         pools,
         ..Default::default()
@@ -541,7 +543,7 @@ fn snapshot_slots_queue_and_holds_expose_execution_modes_runtime_and_urgency() {
 
     let holds = attribute_holds_to_nodes(
         &sched,
-        vec![json!({"task": "t1", "slot": "gpu0", "model": "moe"})],
+        vec![json!({"task": "t1", "slot": "local-gpu", "model": "moe"})],
     );
     assert_eq!(holds[0]["execution_mode"], json!("hybrid"));
     assert_eq!(holds[0]["runtime"], json!("ktransformers"));

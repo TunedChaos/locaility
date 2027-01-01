@@ -10,6 +10,7 @@ use crate::config::{Config, DiscoveryConfig};
 fn node(url: &str) -> NodeConfig {
     NodeConfig {
         url: url.to_string(),
+        uuid: None,
         token_env: "LOCAILITY_NODE_TOKEN".to_string(),
         timeout_s: 900.0,
         node_id: None,
