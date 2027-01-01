@@ -452,16 +452,14 @@ pub fn verify_files_and_hygiene(
                     ));
                 }
             }
-        } else if rel.to_ascii_lowercase().ends_with(".bin") {
-            if let Err(reason) = crate::finder::media_lora::verify_ggml_bin_magic(&file_path) {
-                let _ = fs::remove_file(&file_path);
-                return Err(FindError::new(
-                    format!(
-                        "GGML binary verification failed for {rel}: {reason}; nothing registered"
-                    ),
-                    9,
-                ));
-            }
+        } else if let Err(reason) =
+            crate::finder::media_lora::verify_media_artifact(rel, &file_path)
+        {
+            let _ = fs::remove_file(&file_path);
+            return Err(FindError::new(
+                format!("media artifact verification failed for {rel}: {reason}; nothing registered"),
+                9,
+            ));
         }
         verified_digests.insert(rel.clone(), actual_sha);
     }

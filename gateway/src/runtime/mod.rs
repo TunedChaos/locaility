@@ -9,6 +9,7 @@ pub(crate) mod builders;
 mod cpu_slot;
 pub(crate) mod engines;
 pub(crate) mod lora_media;
+pub(crate) mod piper_tts;
 mod proc;
 #[cfg(test)]
 mod tests;

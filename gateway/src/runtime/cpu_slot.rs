@@ -20,11 +20,13 @@ use super::{
     engines::{
         airllm_argv, is_llamacpp_family, isolated_llamacpp_argv, ktransformers_argv,
         render_isolated_models_ini, resolve_effective_runtime, resolve_storage_pool, RT_AIRLLM,
-        RT_KTRANSFORMERS, RT_MLX, RT_SDCPP, RT_SGLANG, RT_VLLM, RT_WHISPERCPP,
+        RT_KTRANSFORMERS, RT_MLX, RT_PIPER, RT_SDCPP, RT_SGLANG, RT_VLLM, RT_WHISPERCPP,
     },
     llamacpp_cpu_env,
     lora_media::{sdcpp_argv, whispercpp_argv},
-    mlx_argv, render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, thrash_guard,
+    mlx_argv,
+    piper_tts::piper_bridge_argv,
+    render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, thrash_guard,
     vllm_argv, NativeRuntime, RuntimeTarget,
 };
 use crate::config::{ExecutionMode, SlotConfig};
@@ -400,6 +402,28 @@ impl NativeRuntime {
                     ),
                     "/health",
                 ),
+                RT_PIPER => {
+                    let raw_piper = eff_bin.as_deref().unwrap_or("piper");
+                    let resolved_piper = super::which(raw_piper).ok_or_else(|| {
+                        format!(
+                            "'{raw_piper}' not found on PATH; install piper under ~/.local/bin (see docs/model-finder.md)"
+                        )
+                    })?;
+                    let gw_exe = std::env::current_exe()
+                        .map_err(|e| format!("cannot locate locaility-gateway binary: {e}"))?;
+                    (
+                        piper_bridge_argv(
+                            &gw_exe,
+                            &resolved_piper.to_string_lossy(),
+                            &self.cfg,
+                            model_name,
+                            model,
+                            port,
+                            storage_dir.as_deref(),
+                        ),
+                        "/health",
+                    )
+                }
                 other => return Err(format!("unknown runtime '{other}'")),
             };
             (a, hp, false)

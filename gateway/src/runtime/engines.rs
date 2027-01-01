@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::builders::{expand_home, vllm_argv};
 pub use super::lora_media::{RT_SDCPP, RT_WHISPERCPP};
+pub use super::piper_tts::RT_PIPER;
 use crate::config::{Config, ExecutionMode, ModelSpec, SlotConfig, StoragePoolConfig};
 
 pub const RT_LLAMACPP: &str = "llamacpp";
@@ -50,6 +51,7 @@ pub fn canonical_runtime(raw: &str) -> Option<&'static str> {
         "mlx" | "mlxlm" => Some(RT_MLX),
         "sdcpp" | "stablediffusioncpp" | "sdserver" => Some(RT_SDCPP),
         "whispercpp" | "whisper" | "whisperserver" => Some(RT_WHISPERCPP),
+        "piper" | "pipercpp" | "pipertts" => Some(RT_PIPER),
         "static" => Some(RT_STATIC),
         _ => None,
     }
@@ -86,6 +88,7 @@ pub fn resolve_effective_runtime(
         RT_BITNET => Some("bitnet-server".to_string()),
         RT_SDCPP => Some("sd-server".to_string()),
         RT_WHISPERCPP => Some("whisper-server".to_string()),
+        RT_PIPER => Some("piper".to_string()),
         _ => trimmed_nonempty(cfg.server_bin.as_deref()),
     });
     (runtime, server_bin)

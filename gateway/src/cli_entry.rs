@@ -37,6 +37,7 @@ pub(crate) fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static s
         Some("use") => ("use", true),
         Some("ask") => ("ask", true),
         Some("mcp") => ("mcp", true),
+        Some("__tts-serve") => ("tts_serve", true),
         Some("gateway") => ("gateway", true),
         _ => ("gateway", false),
     }

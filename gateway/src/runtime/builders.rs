@@ -180,7 +180,7 @@ pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
     let mut files = Vec::new();
     collect_snapshot_gguf_files(&snap_dir, &mut files, "");
     if files.is_empty() {
-        return None;
+        return super::piper_tts::probe_cached_piper_onnx_size_gib(model);
     }
     let total_bytes: u64 = if let Some(q) = quant_opt {
         let q_low = q.to_ascii_lowercase();
