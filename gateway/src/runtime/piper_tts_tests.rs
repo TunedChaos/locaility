@@ -174,6 +174,19 @@ async fn piper_tts_router_serves_health_models_and_400_guards_cross_platform() {
     )
     .await;
     assert_eq!(fst, StatusCode::BAD_REQUEST);
+
+    for bad_fmt_body in [
+        &br#"{"input":"Hello","response_format":123}"#[..],
+        &br#"{"input":"Hello","response_format":["wav"]}"#[..],
+        &br#"{"input":"Hello","response_format":true}"#[..],
+    ] {
+        let (bst, _, _) = call_http(&base, "POST", "/v1/audio/speech", bad_fmt_body).await;
+        assert_eq!(
+            bst,
+            StatusCode::BAD_REQUEST,
+            "non-string response_format must return HTTP 400"
+        );
+    }
     srv.abort();
 }
 

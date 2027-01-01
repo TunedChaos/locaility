@@ -394,6 +394,17 @@ async fn forward_media_payload(
     }
 
     proxy::absorb_usage(&payload, &mut record);
+    if record.tag.as_deref().is_none_or(|t| t.trim().is_empty()) {
+        record.tag = crate::scorecard::feedback::default_media_facet_for_endpoint(Some(path))
+            .map(str::to_string);
+    }
+    if status.is_success() && record.completion_tokens.is_none() {
+        record.completion_tokens = crate::scorecard::feedback::estimate_media_output_units(
+            path,
+            json_opt.as_ref(),
+            &payload,
+        );
+    }
     if record.status.is_none() {
         record.status = Some(i64::from(status.as_u16()));
     }

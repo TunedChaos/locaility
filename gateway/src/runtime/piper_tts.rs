@@ -312,13 +312,23 @@ async fn handle_speech(State(cfg): State<Arc<TtsServeArgs>>, body: Bytes) -> Res
             format!("'input' exceeds {MAX_TTS_INPUT_BYTES} byte limit"),
         );
     }
-    let fmt = payload
-        .get("response_format")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("wav")
-        .to_ascii_lowercase();
+    let fmt = match payload.get("response_format") {
+        None | Some(Value::Null) => "wav".to_string(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                "wav".to_string()
+            } else {
+                trimmed.to_ascii_lowercase()
+            }
+        }
+        Some(_) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "'response_format' must be a string",
+            )
+        }
+    };
     let (is_raw, content_type) = match fmt.as_str() {
         "wav" => (false, "audio/wav"),
         "pcm" => (true, "audio/pcm"),
