@@ -1,7 +1,7 @@
 # gateway/Cargo.toml
 [package]
 name = "locaility-gateway"
-version = "0.30.1"
+version = "0.30.2"
 edition = "2021"
 rust-version = "1.89"
 build = "build.rs"
