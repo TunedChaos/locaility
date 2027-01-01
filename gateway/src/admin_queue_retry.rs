@@ -15,7 +15,9 @@ use serde_json::{json, Value};
 
 use crate::admin::authorized;
 use crate::error::{json_response, unauthorized_response, GatewayError};
-use crate::queue_store::{ClaimRetryOutcome, PromptStatus, QueueStore, QueuedPromptRecord};
+use crate::queue_store::{
+    ClaimRetryOutcome, PromptStatus, QueueStore, QueuedPromptRecord, FORCED_RETRY_CLAIM_ID,
+};
 use crate::state::AppState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,9 +118,12 @@ pub fn build_replay_payload(rec: &QueuedPromptRecord) -> Result<(String, Value),
     }
     // /v1/messages and /v1/responses already store OpenAI chat-completions JSON in replay_body.
     let target_ep = match raw_ep {
-        "/v1/completions" | "/v1/embeddings" | "/v1/images/generations" | "/v1/audio/speech" => {
-            raw_ep.to_string()
-        }
+        "/v1/completions"
+        | "/v1/embeddings"
+        | "/v1/images/generations"
+        | "/v1/audio/speech"
+        | "/v1/audio/transcriptions"
+        | "/v1/audio/translations" => raw_ep.to_string(),
         _ => "/v1/chat/completions".to_string(),
     };
     if let Some(ref stored) = rec.replay_body {
@@ -190,6 +195,14 @@ pub fn extract_reply_text(endpoint: &str, payload: &[u8]) -> Option<String> {
         return (!payload.is_empty()).then(|| format!("Generated audio ({} bytes)", payload.len()));
     }
     let val: Value = serde_json::from_slice(payload).ok()?;
+    if let Some(text) = val
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(text.to_string());
+    }
     if let Some(choice) = val
         .get("choices")
         .and_then(Value::as_array)
@@ -234,16 +247,14 @@ pub fn extract_reply_text(endpoint: &str, payload: &[u8]) -> Option<String> {
 struct ForcedRetryFinalizer {
     store: Arc<QueueStore>,
     request_id: String,
-    prompt_uuid: String,
     done: bool,
 }
 
 impl ForcedRetryFinalizer {
-    fn new(store: Arc<QueueStore>, request_id: String, prompt_uuid: String) -> Self {
+    fn new(store: Arc<QueueStore>, request_id: String) -> Self {
         Self {
             store,
             request_id,
-            prompt_uuid,
             done: false,
         }
     }
@@ -253,7 +264,6 @@ impl ForcedRetryFinalizer {
             return;
         }
         self.done = true;
-        self.store.release_forced_claim(&self.prompt_uuid);
         let _ = self
             .store
             .finish_interrupted_retry(&self.request_id, succeeded, output);
@@ -264,7 +274,6 @@ impl Drop for ForcedRetryFinalizer {
     fn drop(&mut self) {
         if !self.done {
             self.done = true;
-            self.store.release_forced_claim(&self.prompt_uuid);
             let _ = self
                 .store
                 .finish_interrupted_retry(&self.request_id, false, None);
@@ -272,18 +281,29 @@ impl Drop for ForcedRetryFinalizer {
     }
 }
 
-async fn run_single_forced_retry(state: AppState, rec: QueuedPromptRecord) {
-    let mut guard = ForcedRetryFinalizer::new(
-        Arc::clone(&state.queue_store),
-        rec.request_id.clone(),
-        rec.prompt_uuid.clone(),
-    );
-    let Ok((target_ep, body_val)) = build_replay_payload(&rec) else {
-        guard.complete(false, None);
+struct ClaimedRetryJob {
+    rec: QueuedPromptRecord,
+    guard: ForcedRetryFinalizer,
+}
+
+impl ClaimedRetryJob {
+    fn new(store: Arc<QueueStore>, rec: QueuedPromptRecord) -> Self {
+        let id = rec.request_id.clone();
+        Self {
+            rec,
+            guard: ForcedRetryFinalizer::new(store, id),
+        }
+    }
+}
+
+async fn run_single_forced_retry(state: AppState, mut job: ClaimedRetryJob) {
+    let rec = &job.rec;
+    let Ok((target_ep, body_val)) = build_replay_payload(rec) else {
+        job.guard.complete(false, None);
         return;
     };
     let Ok(raw_vec) = serde_json::to_vec(&body_val) else {
-        guard.complete(false, None);
+        job.guard.complete(false, None);
         return;
     };
     let mut headers = HeaderMap::new();
@@ -302,46 +322,63 @@ async fn run_single_forced_retry(state: AppState, rec: QueuedPromptRecord) {
     if let Some(ref task) = rec.task_id {
         if let Ok(hv) = HeaderValue::from_str(task.trim()) {
             let _ = headers.insert("X-LOCAILITY-Task", hv);
-        }
-    }
-    if let Some(step) = rec.step {
-        if let Ok(hv) = HeaderValue::from_str(&step.to_string()) {
-            let _ = headers.insert("X-LOCAILITY-Task-Step", hv);
-        }
-    }
-    if let Some(steps_decl) = rec.steps_declared {
-        if let Ok(hv) = HeaderValue::from_str(&steps_decl.to_string()) {
-            let _ = headers.insert("X-LOCAILITY-Task-Steps", hv);
+            let _ = headers.insert("X-LOCAILITY-Task-Step", HeaderValue::from_static("1"));
+            let _ = headers.insert("X-LOCAILITY-Task-Steps", HeaderValue::from_static("1"));
         }
     }
 
     let bytes = Bytes::from(raw_vec);
-    let resp = match target_ep.as_str() {
-        "/v1/images/generations" => {
-            crate::protocols::media::handle_images_generations(
-                State(state.clone()),
-                Uri::from_static("/v1/images/generations"),
-                headers,
-                bytes,
-            )
-            .await
-        }
-        "/v1/audio/speech" => {
-            crate::protocols::media::handle_audio_speech(
-                State(state.clone()),
-                Uri::from_static("/v1/audio/speech"),
-                headers,
-                bytes,
-            )
-            .await
-        }
-        other => {
-            let uri: Uri = other
-                .parse()
-                .unwrap_or_else(|_| Uri::from_static("/v1/chat/completions"));
-            crate::proxy::proxy(State(state.clone()), uri, headers, bytes).await
-        }
-    };
+    let claim_id = rec.request_id.clone();
+    let st = state.clone();
+    let ep_for_call = target_ep.clone();
+    let resp = FORCED_RETRY_CLAIM_ID
+        .scope(claim_id, async move {
+            match ep_for_call.as_str() {
+                "/v1/images/generations" => {
+                    crate::protocols::media::handle_images_generations(
+                        State(st),
+                        Uri::from_static("/v1/images/generations"),
+                        headers,
+                        bytes,
+                    )
+                    .await
+                }
+                "/v1/audio/speech" => {
+                    crate::protocols::media::handle_audio_speech(
+                        State(st),
+                        Uri::from_static("/v1/audio/speech"),
+                        headers,
+                        bytes,
+                    )
+                    .await
+                }
+                "/v1/audio/transcriptions" => {
+                    crate::protocols::media::handle_audio_transcriptions(
+                        State(st),
+                        Uri::from_static("/v1/audio/transcriptions"),
+                        headers,
+                        bytes,
+                    )
+                    .await
+                }
+                "/v1/audio/translations" => {
+                    crate::protocols::media::handle_audio_transcriptions(
+                        State(st),
+                        Uri::from_static("/v1/audio/translations"),
+                        headers,
+                        bytes,
+                    )
+                    .await
+                }
+                other => {
+                    let uri: Uri = other
+                        .parse()
+                        .unwrap_or_else(|_| Uri::from_static("/v1/chat/completions"));
+                    crate::proxy::proxy(State(st), uri, headers, bytes).await
+                }
+            }
+        })
+        .await;
     let ok = resp.status().is_success();
     let body_bytes = resp
         .into_body()
@@ -354,16 +391,16 @@ async fn run_single_forced_retry(state: AppState, rec: QueuedPromptRecord) {
     } else {
         None
     };
-    guard.complete(ok, output.as_deref());
+    job.guard.complete(ok, output.as_deref());
 }
 
-fn spawn_forced_retries(state: AppState, records: Vec<QueuedPromptRecord>) {
-    if records.is_empty() {
+fn spawn_forced_retries(state: AppState, jobs: Vec<ClaimedRetryJob>) {
+    if jobs.is_empty() {
         return;
     }
     tokio::spawn(async move {
-        for rec in records {
-            run_single_forced_retry(state.clone(), rec).await;
+        for job in jobs {
+            run_single_forced_retry(state.clone(), job).await;
         }
     });
 }
@@ -380,7 +417,8 @@ pub async fn queue_retry(
     match state.queue_store.claim_for_forced_retry(&request_id) {
         Ok(ClaimRetryOutcome::Claimed(rec)) => {
             let uuid = rec.prompt_uuid.clone();
-            spawn_forced_retries(state, vec![*rec]);
+            let job = ClaimedRetryJob::new(Arc::clone(&state.queue_store), *rec);
+            spawn_forced_retries(state, vec![job]);
             json_response(
                 StatusCode::ACCEPTED,
                 &json!({
@@ -463,31 +501,25 @@ pub async fn queue_retry_batch(
             .collect(),
         BatchRetryTarget::Ids(ids) => ids,
     };
-    let mut claimed = Vec::new();
+    let mut claimed_jobs: Vec<ClaimedRetryJob> = Vec::new();
     let mut claimed_ids = Vec::new();
     let mut skipped = 0usize;
     for id in candidate_ids {
         match state.queue_store.claim_for_forced_retry(&id) {
             Ok(ClaimRetryOutcome::Claimed(rec)) => {
                 claimed_ids.push(rec.request_id.clone());
-                claimed.push(*rec);
+                claimed_jobs.push(ClaimedRetryJob::new(Arc::clone(&state.queue_store), *rec));
             }
             Ok(_) => skipped += 1,
             Err(err) => {
-                for rec in &claimed {
-                    state.queue_store.release_forced_claim(&rec.prompt_uuid);
-                    let _ =
-                        state
-                            .queue_store
-                            .finish_interrupted_retry(&rec.request_id, false, None);
-                }
+                drop(claimed_jobs);
                 return axum::response::IntoResponse::into_response(GatewayError::internal(
                     err.to_string(),
                 ));
             }
         }
     }
-    spawn_forced_retries(state, claimed);
+    spawn_forced_retries(state, claimed_jobs);
     json_response(
         StatusCode::ACCEPTED,
         &json!({
@@ -585,6 +617,32 @@ mod tests {
         assert_eq!(
             extract_reply_text("/v1/completions", &comp).as_deref(),
             Some("plain completion reply")
+        );
+    }
+
+    #[test]
+    fn json_audio_transcription_preserves_endpoint_extracts_text_and_finalizers_drop_cleanly() {
+        let mut audio_json = QueuedPromptRecord::new(
+            "r-aud".into(),
+            "whisper".into(),
+            "/v1/audio/transcriptions".into(),
+            "tester".into(),
+            None,
+            None,
+            None,
+            "audio".into(),
+            "audio".into(),
+        );
+        audio_json.replay_body =
+            Some(json!({"model": "whisper", "audio_base64": "AAAA"}).to_string());
+        let (ep, body) = build_replay_payload(&audio_json).unwrap();
+        assert_eq!(ep, "/v1/audio/transcriptions");
+        assert!(body.get("stream").is_none());
+
+        let asr_reply = serde_json::to_vec(&json!({"text": "  transcribed speech  "})).unwrap();
+        assert_eq!(
+            extract_reply_text("/v1/audio/transcriptions", &asr_reply).as_deref(),
+            Some("transcribed speech")
         );
     }
 }

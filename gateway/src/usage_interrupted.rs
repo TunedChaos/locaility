@@ -26,7 +26,7 @@ impl UsageDb {
             let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut matched = Vec::new();
             for (req_id, task_id, enqueued_ms) in pending {
-                let since_epoch = enqueued_ms.saturating_sub(1_000).div_euclid(1_000);
+                let since_epoch = enqueued_ms.saturating_add(999).div_euclid(1_000);
                 let since_iso = clock::epoch_to_utc_iso(since_epoch);
                 let local_done = conn
                     .query_row(
@@ -188,6 +188,61 @@ mod tests {
         assert_eq!(status_of("req-cloud"), PromptStatus::InterruptedComplete);
         assert_eq!(status_of("req-fail"), PromptStatus::Interrupted);
         assert_eq!(status_of("req-old"), PromptStatus::Interrupted);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pre_crash_round1_within_one_second_does_not_falsely_complete_crashed_round2() {
+        let dir = unique_temp_dir("locaility-usage-subsecond");
+        std::fs::create_dir_all(&dir).unwrap();
+        let usage = UsageDb::new(&dir.join("locaility.db")).unwrap();
+        let qcfg = QueueStoreConfig {
+            interrupted_ttl_s: 0,
+            ..QueueStoreConfig::default()
+        };
+
+        let round1_epoch_s: i64 = 1_767_225_700;
+        // Round 1 completed at t = 100s; Round 2 enqueued 400ms later and crashed; restart recovered at t = 102s.
+        usage
+            .append_record(UsageRecord {
+                ts: Some(clock::epoch_to_utc_iso(round1_epoch_s)),
+                kind: "local".into(),
+                agent: Some("bench-cloud".into()),
+                model: Some("qwen".into()),
+                endpoint: Some("/v1/chat/completions".into()),
+                status: Some(200),
+                outcome: Some("ok".into()),
+                task_id: Some("task-fast-rounds".into()),
+                ..UsageRecord::default()
+            })
+            .await;
+
+        {
+            let qstore = Arc::new(QueueStore::open(&qcfg, &dir).unwrap());
+            let mut r2 =
+                interrupted_task_rec("req-r2", "task-fast-rounds", round1_epoch_s * 1_000 + 400);
+            r2.updated_at_ms = (round1_epoch_s + 2) * 1_000;
+            qstore.enqueue_guarded(r2).leak_for_crash_test();
+        }
+        // Simulate recovery timestamp at t = 102s (> round1_epoch_s = 100s).
+        let conn = rusqlite::Connection::open(dir.join("queue.db")).unwrap();
+        conn.execute(
+            "UPDATE queue_entries SET status = 'interrupted', updated_at_ms = ?1 WHERE request_id = 'req-r2'",
+            rusqlite::params![(round1_epoch_s + 2) * 1_000],
+        )
+        .unwrap();
+        drop(conn);
+
+        let qstore = QueueStore::with_backend(
+            Arc::new(crate::queue_store::sqlite::SqliteQueueStore::open(&dir, &qcfg).unwrap()),
+            qcfg,
+        );
+        assert_eq!(usage.reconcile_interrupted_completions(&qstore), 0);
+        assert_eq!(
+            qstore.list_interrupted()[0].status,
+            PromptStatus::Interrupted
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

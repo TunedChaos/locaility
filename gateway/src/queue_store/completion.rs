@@ -45,11 +45,45 @@ pub fn extract_root_prompt_key(prompt_full: &str, prompt_preview: &str) -> Strin
     normalize_whitespace(base)
 }
 
+/// Normalize auto-generated per-invocation CLI task IDs (`ask-<pid>-<nanos>`,
+/// `mcp-<pid>-<nanos>`, `batch-<pid>-<nanos>:<subtask>`) by stripping the volatile
+/// `<pid>-<nanos>` segment while keeping user-supplied semantic task names and
+/// `:subtask` suffixes intact.
+pub fn canonical_task_key_for_uuid(task: &str) -> String {
+    let (base, suffix) = match task.split_once(':') {
+        Some((b, s)) => (b, Some(s)),
+        None => (task, None),
+    };
+    let mut parts = base.rsplitn(3, '-');
+    let p_nanos = parts.next();
+    let p_pid = parts.next();
+    let p_prefix = parts.next();
+    let is_auto = match (p_prefix, p_pid, p_nanos) {
+        (Some(pref), Some(pid), Some(nanos)) => {
+            !pref.is_empty()
+                && !pid.is_empty()
+                && nanos.len() >= 10
+                && pid.bytes().all(|b| b.is_ascii_digit())
+                && nanos.bytes().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    };
+    if is_auto {
+        let prefix = p_prefix.unwrap_or("task");
+        match suffix {
+            Some(sub) => format!("{prefix}-auto:{sub}"),
+            None => format!("{prefix}-auto"),
+        }
+    } else {
+        task.to_string()
+    }
+}
+
 /// Derive a stable RFC 4122 UUID for a prompt with zero LLM token overhead:
 /// 1. Explicit `X-LOCAILITY-Prompt-Id` or `Idempotency-Key` header (passthrough if
 ///    already a valid UUID, otherwise deterministic SHA-256 UUID).
-/// 2. Deterministic SHA-256 UUID over `(agent, task_id, step, root_prompt_key)` when
-///    `X-LOCAILITY-Task` is set.
+/// 2. Deterministic SHA-256 UUID over `(agent, canonical_task, step, root_prompt_key)`
+///    when `X-LOCAILITY-Task` is set.
 /// 3. Deterministic SHA-256 UUID over `(endpoint, normalized_prompt)` when untracked.
 pub fn derive_prompt_uuid(
     explicit_header: Option<&str>,
@@ -67,11 +101,12 @@ pub fn derive_prompt_uuid(
         return crate::slot_identity::deterministic_uuid("prompt-header", hdr);
     }
     if let Some(task) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let canonical_task = canonical_task_key_for_uuid(task);
         let root_key = extract_root_prompt_key(prompt_full, prompt_preview);
         let material = format!(
             "{}\0{}\0{}\0{}",
             agent.trim(),
-            task,
+            canonical_task,
             step.unwrap_or(0),
             root_key
         );
@@ -115,6 +150,7 @@ pub struct CompletionMatchMeta {
     pub prompt_uuid: String,
     pub endpoint: String,
     pub task_id: Option<String>,
+    pub step: Option<i64>,
     pub prompt_key: String,
 }
 
@@ -142,6 +178,7 @@ impl CompletionMatchMeta {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            step: rec.step,
             prompt_key: normalize_prompt_key(&rec.prompt_full, &rec.prompt_preview),
         }
     }
@@ -165,7 +202,8 @@ pub fn record_matches_completion(
             .filter(|s| !s.is_empty()),
         meta.task_id.as_deref(),
     ) {
-        if rt == mt {
+        let steps_compatible = !matches!((rec.step, meta.step), (Some(a), Some(b)) if a != b);
+        if rt == mt && steps_compatible {
             return true;
         }
     }

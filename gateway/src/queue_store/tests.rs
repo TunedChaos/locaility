@@ -561,3 +561,98 @@ fn sqlite_migrates_legacy_14_column_queue_db_additively_at_v1() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn max_entries_evicts_oldest_interrupted_in_memory_and_oversized_replay_body_drops_to_none() {
+    let cfg = QueueStoreConfig {
+        persist_queued_prompts: false,
+        backend: QueueBackendKind::Memory,
+        max_entries: 2,
+        max_prompt_bytes: 256,
+        interrupted_ttl_s: 0,
+        ..QueueStoreConfig::default()
+    };
+    let store = Arc::new(QueueStore::with_backend(
+        Arc::new(MemoryBackend::new(cfg.clone())),
+        cfg,
+    ));
+
+    let mut big = sample_record("req-1", "qwen", "user: oldest");
+    big.task_id = Some("t-1".into());
+    big.enqueued_at_ms = 1_000;
+    big.updated_at_ms = 1_000;
+    big.replay_body = Some(format!(
+        "{{\"messages\":[{{\"content\":\"{}\"}}]}}",
+        "x".repeat(400)
+    ));
+    assert!(
+        big.bounded(256).replay_body.is_none(),
+        "oversized replay_body must not be sliced mid-JSON"
+    );
+
+    let mut r2 = sample_record("req-2", "qwen", "user: middle");
+    r2.task_id = Some("t-2".into());
+    r2.enqueued_at_ms = 2_000;
+    r2.updated_at_ms = 2_000;
+
+    let mut r3 = sample_record("req-3", "qwen", "user: newest");
+    r3.task_id = Some("t-3".into());
+    r3.enqueued_at_ms = 3_000;
+    r3.updated_at_ms = 3_000;
+
+    store.enqueue_guarded(big).leak_for_crash_test();
+    store.enqueue_guarded(r2).leak_for_crash_test();
+    store.recover_interrupted().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store.enqueue_guarded(r3).leak_for_crash_test();
+    store.recover_interrupted().unwrap();
+
+    let kept: Vec<String> = store
+        .list_interrupted()
+        .into_iter()
+        .map(|r| r.request_id)
+        .collect();
+    assert_eq!(kept, vec!["req-3".to_string(), "req-2".to_string()]);
+}
+
+#[test]
+fn step_distinct_pipeline_prompts_do_not_cross_complete_each_other() {
+    let store = Arc::new(QueueStore::in_memory());
+    let mut step2 = QueuedPromptRecord::new(
+        "req-step2".into(),
+        "qwen".into(),
+        "/v1/chat/completions".into(),
+        "llm-ask".into(),
+        Some("chain-task".into()),
+        Some(2),
+        Some(3),
+        "Critique draft".into(),
+        "user: Critique the draft".into(),
+    );
+    step2.enqueued_at_ms = 1_000;
+    store.enqueue_guarded(step2).leak_for_crash_test();
+    store.recover_interrupted().unwrap();
+
+    let mut step1_retry = QueuedPromptRecord::new(
+        "req-step1-retry".into(),
+        "qwen".into(),
+        "/v1/chat/completions".into(),
+        "llm-ask".into(),
+        Some("chain-task".into()),
+        Some(1),
+        Some(3),
+        "Write draft".into(),
+        "user: Write initial draft".into(),
+    );
+    step1_retry.enqueued_at_ms = 2_000;
+    let mut g1 = store.enqueue_guarded(step1_retry);
+    g1.finish_with_outcome(true, None);
+
+    let rows = store.list_interrupted();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].status,
+        PromptStatus::Interrupted,
+        "completing step 1 must not mark step 2 complete"
+    );
+}

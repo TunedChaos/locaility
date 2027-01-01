@@ -41,6 +41,13 @@ pub const PREVIEW_MAX_BYTES: usize = 400;
 pub const DB_FILENAME: &str = "queue.db";
 const BROADCAST_CAP: usize = 256;
 
+tokio::task_local! {
+    /// Scoped exclusively around in-process dashboard-forced retries so
+    /// `enqueue_guarded` attaches as a non-mutating `forced_observer` and
+    /// external TCP requests can never steal or spoof forced-retry claims.
+    pub static FORCED_RETRY_CLAIM_ID: String;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptStatus {
@@ -165,10 +172,10 @@ impl QueuedPromptRecord {
         completion::ensure_record_uuid(&mut out);
         out.prompt_preview = truncate_utf8(&out.prompt_preview, PREVIEW_MAX_BYTES);
         out.prompt_full = truncate_utf8(&out.prompt_full, max_prompt_bytes);
+        // Never slice JSON mid-payload: oversized bodies fall back to transcript reconstruction.
         out.replay_body = out
             .replay_body
-            .map(|b| truncate_utf8(&b, max_prompt_bytes))
-            .filter(|b| !b.is_empty());
+            .filter(|b| !b.is_empty() && b.len() <= max_prompt_bytes);
         out.retry_output = out
             .retry_output
             .map(|b| truncate_utf8(&b, max_prompt_bytes))
@@ -310,7 +317,6 @@ pub struct QueueStore {
     tx: broadcast::Sender<()>,
     cfg: QueueStoreConfig,
     urgencies: Mutex<HashMap<String, String>>,
-    forced_claims: Mutex<HashMap<String, String>>,
 }
 
 impl QueueStore {
@@ -321,7 +327,6 @@ impl QueueStore {
             tx,
             cfg,
             urgencies: Mutex::new(HashMap::new()),
-            forced_claims: Mutex::new(HashMap::new()),
         }
     }
 
@@ -373,12 +378,7 @@ impl QueueStore {
     pub fn enqueue_guarded(self: &Arc<Self>, mut record: QueuedPromptRecord) -> QueueGuard {
         completion::ensure_record_uuid(&mut record);
         let prompt_uuid = record.prompt_uuid.clone();
-        if let Some(claimed_id) = self
-            .forced_claims
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&prompt_uuid)
-        {
+        if let Ok(claimed_id) = FORCED_RETRY_CLAIM_ID.try_with(|id| id.clone()) {
             return QueueGuard::forced_observer(Arc::clone(self), claimed_id, prompt_uuid);
         }
         let match_meta = CompletionMatchMeta::from_record(&record);
@@ -485,21 +485,10 @@ impl QueueStore {
         request_id: &str,
     ) -> Result<ClaimRetryOutcome, QueueStoreError> {
         let out = self.backend.claim_for_forced_retry(request_id)?;
-        if let ClaimRetryOutcome::Claimed(ref rec) = out {
-            self.forced_claims
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(rec.prompt_uuid.clone(), rec.request_id.clone());
+        if matches!(out, ClaimRetryOutcome::Claimed(_)) {
             self.notify();
         }
         Ok(out)
-    }
-
-    pub fn release_forced_claim(&self, prompt_uuid: &str) {
-        self.forced_claims
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(prompt_uuid);
     }
 
     pub fn finish_interrupted_retry(

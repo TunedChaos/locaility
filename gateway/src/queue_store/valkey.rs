@@ -135,11 +135,20 @@ impl ValkeyQueueStore {
                 })
                 .collect();
             if group.len() > self.cfg.max_entries {
-                group.sort_by(|a, b| {
-                    a.enqueued_at_ms
-                        .cmp(&b.enqueued_at_ms)
-                        .then_with(|| a.request_id.cmp(&b.request_id))
-                });
+                if is_interrupted {
+                    group.sort_by(|a, b| {
+                        b.updated_at_ms
+                            .cmp(&a.updated_at_ms)
+                            .then_with(|| b.enqueued_at_ms.cmp(&a.enqueued_at_ms))
+                            .then_with(|| b.request_id.cmp(&a.request_id))
+                    });
+                } else {
+                    group.sort_by(|a, b| {
+                        a.enqueued_at_ms
+                            .cmp(&b.enqueued_at_ms)
+                            .then_with(|| a.request_id.cmp(&b.request_id))
+                    });
+                }
                 for rec in group.into_iter().skip(self.cfg.max_entries) {
                     to_drop.push(rec.request_id.clone());
                 }

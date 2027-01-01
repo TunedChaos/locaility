@@ -134,7 +134,7 @@ impl SqliteQueueStore {
                    AND request_id NOT IN (
                      SELECT request_id FROM queue_entries
                      WHERE status IN ('interrupted', 'interrupted_complete')
-                     ORDER BY updated_at_ms DESC, rowid DESC
+                     ORDER BY updated_at_ms DESC, enqueued_at_ms DESC, rowid DESC
                      LIMIT ?1
                    )",
                 params![self.max_entries as i64],

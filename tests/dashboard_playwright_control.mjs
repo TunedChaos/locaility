@@ -574,6 +574,9 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
           null,
           { timeout: 10000 },
         );
+      } else {
+        const installedRows = await page.locator('[data-testid="installed-harnesses-section"] tbody tr').count();
+        assert(installedRows > 0, 'Expected installed harness rows when 0 uninstalled harnesses remain');
       }
     } finally {
       await page.unroute('**/admin/control/system', ptyMockHandler);

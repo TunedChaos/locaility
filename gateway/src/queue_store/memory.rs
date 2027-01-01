@@ -43,7 +43,7 @@ impl MemoryBackend {
             });
         }
         for is_interrupted in [false, true] {
-            let matching: Vec<(i64, String)> = map
+            let matching: Vec<((i64, i64), String)> = map
                 .values()
                 .filter(|r| {
                     if is_interrupted {
@@ -55,13 +55,23 @@ impl MemoryBackend {
                         r.status == PromptStatus::Queued
                     }
                 })
-                .map(|r| (r.enqueued_at_ms, r.request_id.clone()))
+                .map(|r| {
+                    let key_ts = if is_interrupted {
+                        (r.updated_at_ms, r.enqueued_at_ms)
+                    } else {
+                        (r.enqueued_at_ms, r.updated_at_ms)
+                    };
+                    (key_ts, r.request_id.clone())
+                })
                 .collect();
             if matching.len() > self.cfg.max_entries {
                 let mut sorted = matching;
-                sorted.sort();
-                let drop_n = sorted.len() - self.cfg.max_entries;
-                for (_, id) in sorted.into_iter().rev().take(drop_n) {
+                if is_interrupted {
+                    sorted.sort_by(|a, b| b.cmp(a));
+                } else {
+                    sorted.sort();
+                }
+                for (_, id) in sorted.into_iter().skip(self.cfg.max_entries) {
                     map.remove(&id);
                 }
             }
