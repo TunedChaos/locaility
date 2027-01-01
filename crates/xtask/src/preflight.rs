@@ -184,8 +184,10 @@ pub fn run_preflight(root: &Path, args: &[String]) -> Result<(), (i32, String)> 
     step("Code size, repository hygiene, and scrub checks");
     crate::file_size::run_check_file_size(root, &["--strict-baseline".into()])?;
     let mut repo_args = Vec::new();
-    if root.join("scripts/bench-cloud.mjs").exists() {
-        // Phase 1 transitional mode before Phase 2 removes bench-* scripts.
+    if root.join("scripts/bench-cloud.mjs").exists()
+        || root.join("scripts/distributed-local-test.sh").exists()
+    {
+        // Transitional mode before Phase 2 removes remaining non-installer scripts.
     } else {
         repo_args.push("--strict-rust-only".to_string());
     }

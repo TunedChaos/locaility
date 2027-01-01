@@ -48,7 +48,7 @@ The local `llama.cpp` build was updated from `13146` to `13732` between sweeps, 
 
 ## 3. Real-Task Quality, Fix-Loop, and ROI Sweep
 
-Run settings: `./scripts/bench-ab.sh --mode local --max-rounds 5 --max-tokens 2400` at temperature `0.0`, verified with `rustc`, `jq`, and doc linters. Total 5-model sweep wall time: `13m45s`.
+Run settings: `locaility bench ab --mode local --max-rounds 5 --max-tokens 2400` at temperature `0.0`, verified with `rustc`, JSON schema checks, and doc linters. Total 5-model sweep wall time: `13m45s`.
 
 ### 3.1 Model Comparison
 
@@ -97,7 +97,7 @@ locaility bench speed export --out speed-results.json --format json
 for model in qwen4 swift-qwen4 qwen3-coder qwen qwen3-0.6b; do
   llm-use down
   llm-use load "$model"
-  ./scripts/bench-ab.sh \
+  locaility bench ab \
     --mode local \
     --gateway-url http://127.0.0.1:18765 \
     --model "$model" \
