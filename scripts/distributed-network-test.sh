@@ -38,7 +38,7 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN=${LOCAILITY_BIN:-$ROOT/gateway/target/release/locaility-gateway}
+BIN=${LOCAILITY_BIN:-$ROOT/target/release/locaility-gateway}
 GW_PORT=${LOCAILITY_TEST_GW_PORT:-18991}
 MODEL=${LOCAILITY_TEST_MODEL:-small}
 MODEL_SOURCE=${LOCAILITY_TEST_MODEL_SOURCE:-}
@@ -229,10 +229,17 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 
 if [ ! -x "$BIN" ]; then
-  if [ -x "$ROOT/gateway/target/debug/locaility-gateway" ]; then
-    BIN="$ROOT/gateway/target/debug/locaility-gateway"
-  else
-    echo "SKIP: Rust gateway not built at $BIN (cargo build --release --manifest-path gateway/Cargo.toml)"
+  for cand in \
+    "$ROOT/target/debug/locaility-gateway" \
+    "$ROOT/gateway/target/release/locaility-gateway" \
+    "$ROOT/gateway/target/debug/locaility-gateway"; do
+    if [ -x "$cand" ]; then
+      BIN="$cand"
+      break
+    fi
+  done
+  if [ ! -x "$BIN" ]; then
+    echo "SKIP: Rust gateway not built at $BIN (cargo build --release --locked)"
     exit 77
   fi
 fi

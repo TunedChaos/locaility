@@ -178,3 +178,43 @@ fn classifies_redirection_bash_lc_umbrella_script_paths_and_symlinks() {
     let _ = fs::remove_dir_all(&umbrella);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn classifies_cargo_xtask_preflight_and_recommends_xtask_when_present() {
+    let repo = init_temp_repo("locaility-verify-xtask");
+    fs::create_dir_all(repo.join("crates/xtask")).unwrap();
+    fs::write(
+        repo.join("crates/xtask/Cargo.toml"),
+        "[package]\nname = \"xtask\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        recommended_verify_command(&repo),
+        "cargo xtask preflight --base origin/main"
+    );
+    let full: Vec<String> = ["cargo", "xtask", "preflight", "--base", "origin/main"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        classify_verify_command(&full, &repo),
+        Some(VerifyTier::FullPreflight)
+    );
+    let skipped: Vec<String> = ["cargo", "xtask", "preflight", "--skip-cargo-test"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        classify_verify_command(&skipped, &repo),
+        Some(VerifyTier::Incremental)
+    );
+    let unit: Vec<String> = ["cargo", "test", "--locked"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        classify_verify_command(&unit, &repo),
+        Some(VerifyTier::Incremental)
+    );
+    let _ = fs::remove_dir_all(&repo);
+}

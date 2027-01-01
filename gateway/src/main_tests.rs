@@ -93,4 +93,9 @@ fn dispatches_multicall_argv0_and_subcommands() {
         dispatch_mode("locaility-gateway", Some("--help")),
         ("gateway", false)
     );
+    assert_eq!(
+        dispatch_mode("/repo/.git/hooks/pre-push", Some("origin")),
+        ("pre_push", false)
+    );
+    assert_eq!(dispatch_mode("pre-push.exe", None), ("pre_push", false));
 }

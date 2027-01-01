@@ -168,34 +168,34 @@ full policy. The short version:
   Commit messages are semantic (`feat: ...`, `fix: ...`, `docs: ...`).
 - Pull requests target the `main` branch.
 - Hygiene: no em-dashes or en-dashes, no personal names, no private RFC1918 addresses, no hostnames.
-  Verify with `./scripts/scrub-check.sh` and expect `scrub: clean`.
+  Verify with `cargo xtask scrub` and expect `scrub: clean`.
 - 750 lines is the cap per code file; refactor into short-named subdirectories past that, and keep
   logic DRY.
 - Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
 - Any behavior or flag change updates `README.md` and the relevant `docs/` files in the same PR,
   including the [gateway spec](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md)
   when it covers the behavior.
-- Wiki edits are verified with `./scripts/sync-wiki.sh --dry-run`.
+- Wiki edits are verified with `cargo xtask sync-wiki --dry-run`.
 
 Run the full release preflight (or individual verification checks) before opening a pull request; see [STABILITY.md](https://github.com/TunedChaos/locaility/blob/main/STABILITY.md) for the `1.x` compatibility contract and [docs/release-checklist.md](https://github.com/TunedChaos/locaility/blob/main/docs/release-checklist.md) for the full release checklist:
 
 ```sh
-./scripts/release-preflight.sh --base origin/main
+cargo xtask preflight --base origin/main
 ```
 
 Or run each gate individually:
 
 ```sh
-cargo fmt --manifest-path gateway/Cargo.toml --check
-cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
-cargo-deny --manifest-path gateway/Cargo.toml --locked check advisories licenses sources
-cargo test --manifest-path gateway/Cargo.toml --locked
-./scripts/check-interface-freeze.sh
-./scripts/check-docs-sync.sh
-./scripts/sync-wiki.sh --dry-run
-./scripts/check-no-python.sh
-./scripts/check-file-size.sh
-./scripts/scrub-check.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo-deny --locked check advisories licenses sources
+cargo test --workspace --locked
+cargo xtask check-interface-freeze
+cargo xtask check-docs-sync
+cargo xtask sync-wiki --dry-run
+cargo xtask check-repo
+cargo xtask check-file-size --strict-baseline
+cargo xtask scrub
 ```
 
 ### Contributor License Agreement

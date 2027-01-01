@@ -405,6 +405,9 @@ fn main() {
     if mode == "kit" {
         std::process::exit(cli_kit::run(args_vec, default_state_dir()));
     }
+    if mode == "pre_push" {
+        std::process::exit(hooks::git_hook::run_pre_push_entrypoint(default_state_dir()));
+    }
 
     let rt = if matches!(mode, "gateway" | "node") {
         tokio::runtime::Builder::new_multi_thread()

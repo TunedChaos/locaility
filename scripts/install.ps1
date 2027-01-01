@@ -101,7 +101,9 @@ function Get-RepoRoot {
     }
     $candidates += (Get-Location).ProviderPath
     foreach ($candidate in $candidates) {
-        if (Test-Path (Join-Path $candidate "gateway\Cargo.toml")) {
+        $hasMarkers = (Test-Path (Join-Path $candidate "VERSION")) -and (Test-Path (Join-Path $candidate "rules\local-first.md"))
+        $hasManifest = (Test-Path (Join-Path $candidate "Cargo.toml")) -or (Test-Path (Join-Path $candidate "gateway\Cargo.toml"))
+        if ($hasMarkers -and $hasManifest) {
             return $candidate
         }
     }
@@ -236,7 +238,7 @@ function Build-FromSource {
     } else {
         Write-Info "Building from local checkout at $root"
     }
-    $crateDir = Join-Path $root "gateway"
+    $crateDir = if (Test-Path (Join-Path $root "Cargo.toml")) { $root } else { Join-Path $root "gateway" }
     Invoke-Step -Description "cargo build --release --locked (in $crateDir)" -Action {
         Push-Location $crateDir
         try {

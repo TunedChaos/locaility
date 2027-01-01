@@ -32,10 +32,9 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: gateway
+          workspaces: .
       - name: Build release locaility-gateway verifier binary
         shell: bash
-        working-directory: gateway
         env:
           LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo build --release --locked --bin locaility-gateway
@@ -43,7 +42,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: locaility-gateway-linux-x64
-          path: gateway/target/release/locaility-gateway
+          path: target/release/locaility-gateway
           retention-days: 1
 
   verify-harnesses:

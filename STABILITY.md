@@ -17,7 +17,7 @@ LocAIlity follows Semantic Versioning (`MAJOR.MINOR.PATCH`):
 
 ## 2. Frozen Public Contracts
 
-Six public interfaces are frozen in [`docs/interface-contract.json`](docs/interface-contract.json) and enforced automatically in CI by [`scripts/check-interface-freeze.sh`](scripts/check-interface-freeze.sh), [`scripts/check-docs-sync.sh`](scripts/check-docs-sync.sh), and `gateway/tests/interface_freeze.rs`:
+Six public interfaces are frozen in [`docs/interface-contract.json`](docs/interface-contract.json) and enforced automatically in CI by `cargo xtask check-interface-freeze` ([`crates/xtask/src/interface_freeze.rs`](crates/xtask/src/interface_freeze.rs)), `cargo xtask check-docs-sync` ([`crates/xtask/src/docs_sync.rs`](crates/xtask/src/docs_sync.rs)), and `gateway/tests/interface_freeze.rs`:
 
 | Contract | Version Key | Frozen Version | Guaranteed Across `1.x` |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ Across `1.x`, LocAIlity will never silently weaken its default security posture:
 - **Loopback-only by default:** The gateway binds to `127.0.0.1` with a strict `Host` header allowlist, CSRF checks on mutating and WebSocket requests, and explicit opt-in (`admin_token_env` or `allow_insecure_lan`) required for non-loopback binds.
 - **No prompt text in telemetry:** `locaility.db` and logs store counts, timings, and metadata only. Queued prompt inspection uses a separate `0600` `queue.db` (redacted by `secret_guard` before persistence) that can be disabled via `queue_store.persist_queued_prompts: false`.
 - **Fail-closed installs and downloads:** Prebuilt installers (`scripts/install.sh`, `scripts/install.ps1`, and `locaility update --self`) verify `SHA256SUMS` and abort on any mismatch. `llm-find` never downloads models without explicit `--download` approval.
-- **Permissive dependency supply chain:** Third-party Rust crates are audited in CI via `cargo-deny` (`gateway/deny.toml`) for security advisories, permissive-only licenses, and crates.io provenance.
+- **Permissive dependency supply chain:** Third-party Rust crates are audited in CI via `cargo-deny` (`deny.toml`) for security advisories, permissive-only licenses, and crates.io provenance.
 
 ## 4. Deprecation Policy
 

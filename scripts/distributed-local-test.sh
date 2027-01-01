@@ -23,7 +23,20 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN=${LOCAILITY_BIN:-$ROOT/gateway/target/release/locaility-gateway}
+BIN=${LOCAILITY_BIN:-}
+if [ -z "$BIN" ]; then
+  for cand in \
+    "$ROOT/target/release/locaility-gateway" \
+    "$ROOT/target/debug/locaility-gateway" \
+    "$ROOT/gateway/target/release/locaility-gateway" \
+    "$ROOT/gateway/target/debug/locaility-gateway"; do
+    if [ -x "$cand" ]; then
+      BIN="$cand"
+      break
+    fi
+  done
+  [ -n "$BIN" ] || BIN="$ROOT/target/release/locaility-gateway"
+fi
 MODEL=${1:-${LOCAILITY_DIST_TEST_MODEL:-}}
 GW_PORT=18981
 GPU_NODE_PORT=18982
@@ -37,7 +50,7 @@ if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
   exit 77
 fi
 if [ ! -x "$BIN" ]; then
-  echo "SKIP: Rust gateway not built at $BIN (cargo build --release --manifest-path gateway/Cargo.toml)"
+  echo "SKIP: Rust gateway not built at $BIN (cargo build --release --locked)"
   exit 77
 fi
 for p in $GW_PORT $GPU_NODE_PORT $GPU_BACKEND_PORT $CPU_NODE_PORT $CPU_BACKEND_PORT; do

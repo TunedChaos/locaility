@@ -25,6 +25,7 @@ pub(crate) fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static s
         "llm-ask" => return ("ask", false),
         "llm-find" => return ("find", false),
         "locaility-mcp" => return ("mcp", false),
+        "pre-push" => return ("pre_push", false),
         _ => {}
     }
     match first_arg {

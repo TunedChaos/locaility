@@ -1,0 +1,13 @@
+# crates/xtask/Cargo.toml
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Pure-Rust repository verification, release engineering, and preflight runner for LocAIlity."
+
+[dependencies]
+serde_json.workspace = true

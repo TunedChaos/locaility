@@ -19,12 +19,12 @@ Thanks for your interest in improving LocAIlity!
 ## Quality standards
 
 - Keep files ASCII-clean: no em-dashes or en-dashes anywhere (use colons, parens, semicolons, or hyphenated words).
-- No personal names, private RFC1918 IP addresses, or hostnames in committed content. Verify with `./scripts/scrub-check.sh` (expect `scrub: clean`).
-- Maximum 750 lines per code file, enforced automatically in CI by `./scripts/check-file-size.sh`. Split files along clean domain and responsibility boundaries (handlers, storage, formatting, static assets, `*_tests.rs`), never arbitrary line-count slices.
+- No personal names, private RFC1918 IP addresses, or hostnames in committed content. Verify with `cargo xtask scrub` (expect `scrub: clean`).
+- Maximum 750 lines per code file, enforced automatically in CI by `cargo xtask check-file-size --strict-baseline`. Split files along clean domain and responsibility boundaries (handlers, storage, formatting, static assets, `*_tests.rs`), never arbitrary line-count slices.
 - Pragmatic DRY: check for an existing helper or utility before writing a new one, and wait for a genuine repeated pattern (Rule of Three: 3+ call sites, or a shared invariant such as security or protocol parity) before introducing a new shared abstraction. Prefer a small amount of clear local duplication over coupling unrelated responsibilities.
 - Rust: `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass with zero warnings.
 - Update `README.md` and the relevant `docs/` files in the same PR as any behavior or flag change.
-- GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; edit them there and verify with `./scripts/sync-wiki.sh --dry-run`.
+- GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; edit them there and verify with `cargo xtask sync-wiki --dry-run`.
 
 ## Local compiles and tests
 
@@ -34,7 +34,7 @@ Always wrap compiles, linters, and test runs in `llm-use run --errors-only -- <c
 
 ```sh
 # Rust gateway changes:
-llm-use run --errors-only -- sh -c "cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings && cargo test --manifest-path gateway/Cargo.toml --locked"
+llm-use run --errors-only -- sh -c "cargo clippy --workspace --locked --all-targets -- -D warnings && cargo test --workspace --locked"
 
 # Dashboard changes:
 llm-use run --errors-only -- sh -c "node --test dashboard/tests/*.test.mjs && npm --prefix dashboard run check"
@@ -43,7 +43,7 @@ llm-use run --errors-only -- sh -c "node --test dashboard/tests/*.test.mjs && np
 2. **Before pushing or opening/updating a pull request**, run the full CI-parity preflight suite on the final code tree (includes `cargo build --release --locked`, `cargo test --locked`, dashboard build/tests, and automatic Playwright verification when `dashboard/` changed):
 
 ```sh
-llm-use run --errors-only -- ./scripts/release-preflight.sh --base origin/main
+llm-use run --errors-only -- cargo xtask preflight --base origin/main
 ```
 
 You can also install the native Git `pre-push` verification hook in your clone so pushes automatically verify a fresh preflight receipt (or run preflight via `llm-use run` if stale):

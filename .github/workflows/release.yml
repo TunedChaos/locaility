@@ -89,7 +89,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: gateway
+          workspaces: .
       - name: Frontend build
         shell: bash
         run: |
@@ -100,7 +100,6 @@ jobs:
           npm --prefix dashboard run build
       - name: Build release binary
         shell: bash
-        working-directory: gateway
         env:
           LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
         run: cargo build --release --locked
@@ -113,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist stage
-          cp gateway/target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md stage/
+          cp target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md stage/
           tar -czf "dist/locaility-${TAG}-${TARGET}.tar.gz" \
             -C stage locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md
           rm -rf stage
@@ -126,7 +125,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Path dist, stage -Force | Out-Null
-          Copy-Item -LiteralPath "gateway\target\release\locaility-gateway.exe", "LICENSE", "LICENSE-APACHE", "NOTICE", "ATTRIBUTIONS.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md" -Destination stage -Force
+          Copy-Item -LiteralPath "target\release\locaility-gateway.exe", "LICENSE", "LICENSE-APACHE", "NOTICE", "ATTRIBUTIONS.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md" -Destination stage -Force
           Compress-Archive -Path "stage\*" -DestinationPath "dist\locaility-$($env:TAG)-$($env:TARGET).zip" -Force
           Remove-Item -LiteralPath stage -Recurse -Force
       - name: Upload release asset
@@ -162,13 +161,19 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum locaility-v*.tar.gz locaility-v*.zip > SHA256SUMS)
           cat dist/SHA256SUMS
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
       - name: Render Homebrew formula
         shell: bash
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
-          ./scripts/render-homebrew-formula.sh \
+          cargo xtask render-homebrew-formula \
             --version "$VERSION" \
             --checksums dist/SHA256SUMS \
             --out dist/locaility.rb

@@ -8,7 +8,7 @@ This guide is for any agent, coding or not.
 
 ## 0. Check install status or update
 
-First check whether `locaility` is already installed on `PATH` (or run `bin/locaility` if you are inside a git clone of this repository):
+First check whether `locaility` is already installed on `PATH`:
 
 ```sh
 locaility --version          # prints: locaility <version> (installed: <installed version>)
@@ -19,17 +19,16 @@ If you are working inside a git clone on a clean default branch, refresh it firs
 ```sh
 git fetch origin
 git pull --ff-only           # only if clean and tracking the default branch
-bin/locaility --version
 cat VERSION                  # the repository version
 ```
 
 - If `locaility` is not installed yet (or `--version` says `installed: not installed`), follow **Steps 1 through 11** below for a fresh install. No git clone is required when using the prebuilt standalone binary.
 - If the installed version is older than the latest release (or repository `VERSION`), update:
   - Standalone prebuilt install: run `locaility update --self` (downloads the matching release archive, verifies `SHA256SUMS` fail-closed, atomically swaps `locaility-gateway`, refreshes all multi-call links, and runs `locaility update`; pass `--version X.Y.Z` to pin a release, or re-run the installer from Step 1 / Homebrew upgrade).
-  - Git checkout install: run `bin/locaility update` (pass `--from-source` to recompile from `gateway/`).
+  - Git checkout install: run `locaility update --from-source` (or `./scripts/install.sh --from-source`) to recompile from the Cargo workspace.
   - `locaility update` backs up the config and every rule file it changes (rule backups are stored under `<state_dir>/backups/rules/`, keeping the 5 most recent backups per target), preserves your saved layout and iteration level unless you pass `--reconfigure`, and updates all detected rule files. Skip the layout and iteration level questions unless the user wants to change them.
 - After a fresh install or an update, close any setup gaps and surface new config options:
-  - Run `locaility setup --json` (or `bin/locaility setup --json` from a checkout). It reports every feature that is not `configured` yet (`idle_timeout`, `secret_guard`, `cloud_send_backs`, `service`, `harness`, `harness_migrate`, `models_cleanup`, `energy_ups`) plus `pending_options` for newly introduced config keys.
+  - Run `locaility setup --json`. It reports every feature that is not `configured` yet (`idle_timeout`, `secret_guard`, `cloud_send_backs`, `service`, `harness`, `harness_migrate`, `models_cleanup`, `energy_ups`) plus `pending_options` for newly introduced config keys.
   - You can also inspect unseen config options directly with `locaility setup --pending-options`.
   - For each `unconfigured` feature or pending option, explain what it does, ASK the user whether to configure it, and apply their choice with `locaility setup --set ID=VALUE` (or the item's `command`). Record declined features with `locaility setup --mark ID=skipped` and dismiss unneeded pending options with `locaility setup --ack-options`.
   - Then run the **ASK. Scope and preferences** section below. It covers settings the user has never answered, and it always offers Keep defaults first.
@@ -46,7 +45,7 @@ locaility rules check
 
 Daily check: the rules ask every agent to run `locaility update-check` before the first prompt of each day. It compares the versions, records the date in the state directory, and skips itself if it already ran that day. It never downloads models. If it reports an update, tell the user and ask before updating.
 
-Follow these steps in order. If running from an unlinked git checkout before `~/.local/bin` is on `PATH`, prefix `locaility` with `bin/` (`bin/locaility ...`). Ask the user before any step marked ASK. Never download a model without asking. Never paste secrets into any model.
+Follow these steps in order. Ask the user before any step marked ASK. Never download a model without asking. Never paste secrets into any model.
 
 ## ASK. Scope and preferences (ASK, never skip)
 
@@ -156,7 +155,7 @@ Ask the user which install method they prefer:
     ```
     (From a local checkout, run `.\scripts\install.ps1`.)
   - Verify SLSA build provenance with `gh attestation verify <archive> --repo TunedChaos/locaility`.
-- **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked --manifest-path gateway/Cargo.toml` inside a checkout (requires Rust 1.89+ and Node.js 20+ / `npm` so `gateway/build.rs` can compile and embed the SvelteKit `dashboard/` bundle; `node` and `npm` are never needed for prebuilt binary installs or at runtime). If Rust or Node.js is missing during a source build, ASK before installing them.
+- **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked` inside a checkout (requires Rust 1.89+ and Node.js 20+ / `npm` so `gateway/build.rs` can compile and embed the SvelteKit `dashboard/` bundle; `node` and `npm` are never needed for prebuilt binary installs or at runtime). If Rust or Node.js is missing during a source build, ASK before installing them.
 
 Make sure `~/.local/bin` (or the chosen `--bin-dir`) is on `PATH` so `locaility`, `llm-use`, `llm-ask`, and `llm-find` resolve directly. You can also generate shell completions with `locaility completions <bash|zsh|fish|powershell>`.
 
