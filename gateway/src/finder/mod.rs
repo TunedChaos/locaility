@@ -14,6 +14,7 @@ pub mod gguf_header;
 pub mod harvest_cmd;
 pub mod hf;
 pub mod hf_rank;
+pub mod media_lora;
 pub mod prune;
 pub mod prune_scorecard;
 pub mod remote;
@@ -61,6 +62,7 @@ const USAGE: &str = "llm-find: workload-based model finder and downloader.
   llm-find need <words...> [--node N] [--limit N] [--all] [--json] [--gated] [--max-gb X] [--explain]
   llm-find challengers [--role ROLE] [--source all|hf|ollama|leaderboard|openrouter] [--node N] [--limit N] [--max-gb X] [--json]
   llm-find get <repo> --capability CAP [--node N] [--quant Q] [--name N] [--ctx N] [--slot S]
+             [--runtime RT] [--adapter-of BASE] [--lora-scale F]
              [--revision SHA] [--allow-unverified-org] [--agent A] [--download] [--now]
              [--schedule] [--json] [--max-gb X] [--include GLOB] [--pip PKGS] [--python VER] [--run CMD]
   llm-find prune [--days N] [--min-requests N] [--apply] [--yes] [--force] [--json]

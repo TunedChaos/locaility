@@ -386,7 +386,7 @@ impl NativeRuntime {
                         storage_dir.as_deref(),
                         thread_cap,
                     ),
-                    "/",
+                    "/v1/models",
                 ),
                 RT_WHISPERCPP => (
                     whispercpp_argv(
@@ -398,7 +398,7 @@ impl NativeRuntime {
                         matches!(mode, ExecutionMode::Cpu | ExecutionMode::Nvme),
                         thread_cap,
                     ),
-                    "/",
+                    "/health",
                 ),
                 other => return Err(format!("unknown runtime '{other}'")),
             };

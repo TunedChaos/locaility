@@ -169,7 +169,7 @@ pub const SCHEMA_OPTIONS: &[SchemaOption] = &[
         kind: "enum",
         choices: &["off", "harnesses", "all"],
         default_value: "off",
-        introduced_in: "0.31.0",
+        introduced_in: "0.32.0",
     },
 ];
 
