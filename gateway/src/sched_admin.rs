@@ -265,6 +265,27 @@ impl Scheduler {
         let mut entries = Vec::new();
         let mut kept = Vec::new();
         for idx in targets {
+            let empty_action = {
+                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.slots[idx].model.is_none() {
+                    let orphan_slot = if st.slots[idx].state == SlotState::Empty {
+                        Some(st.slots[idx].name.clone())
+                    } else {
+                        None
+                    };
+                    Some(orphan_slot)
+                } else {
+                    None
+                }
+            };
+            if let Some(orphan_slot) = empty_action {
+                if let Some(sname) = orphan_slot {
+                    self.inner.controller.unload_or_reap(None, &sname).await;
+                }
+                let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                entries.push(st.slots[idx].entry());
+                continue;
+            }
             let decision = {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 if st.slots[idx].model.is_none() {
@@ -330,12 +351,7 @@ impl Scheduler {
         let targets: Vec<usize> = {
             let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if all {
-                st.slots
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, slot)| slot.model.is_some())
-                    .map(|(idx, _)| idx)
-                    .collect()
+                (0..st.slots.len()).collect()
             } else if let Some(name) = slot_name {
                 vec![slot_by_name(&st, name).ok_or_else(|| {
                     GatewayError::unknown_model(format!("unknown slot '{}'", name))
@@ -361,13 +377,29 @@ impl Scheduler {
             }
         };
         for idx in targets {
-            // Entries for slots that hold nothing are returned as-is.
-            {
+            // Slots that hold nothing are returned as-is after reaping any orphaned local backend.
+            let empty_action = {
                 let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 if st.slots[idx].model.is_none() {
-                    entries.push(st.slots[idx].entry());
-                    continue;
+                    let orphan_slot = if st.slots[idx].state == SlotState::Empty {
+                        Some(st.slots[idx].name.clone())
+                    } else {
+                        None
+                    };
+                    Some(orphan_slot)
+                } else {
+                    None
                 }
+            };
+            if let Some(orphan_slot) = empty_action {
+                if let Some(sname) = orphan_slot {
+                    self.inner.controller.unload_or_reap(None, &sname).await;
+                }
+                if !all {
+                    let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    entries.push(st.slots[idx].entry());
+                }
+                continue;
             }
             if !wait_idle(&self.inner, idx, deadline).await {
                 let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -631,9 +663,10 @@ pub(crate) async fn run_unload(
     model: Option<String>,
     slot_name: String,
 ) {
-    if let Some(model) = model.as_deref() {
-        inner.controller.unload(model, &slot_name).await;
-    }
+    inner
+        .controller
+        .unload_or_reap(model.as_deref(), &slot_name)
+        .await;
     inner.lb.invalidate_slot(&slot_name);
     {
         let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());

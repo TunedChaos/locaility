@@ -178,6 +178,7 @@ Type=simple
 {user_line}ExecStart={bin} --state-dir {state_dir}
 Environment=\"MALLOC_ARENA_MAX=2\"
 EnvironmentFile={env_file}
+LimitNOFILE=65536
 Restart=on-failure
 RestartSec=3
 Nice=5
@@ -243,6 +244,7 @@ Type=simple
 {user_line}ExecStart={exec_args}
 Environment=\"MALLOC_ARENA_MAX=2\"
 EnvironmentFile={env_file}
+LimitNOFILE=65536
 Restart=always
 RestartSec=5
 Nice=5

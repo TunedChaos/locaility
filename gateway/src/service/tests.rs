@@ -40,6 +40,7 @@ fn gateway_unit_user_scope() {
     assert!(unit.contains("After=network-online.target\n"));
     assert!(unit.contains("Wants=network-online.target\n"));
     assert!(unit.contains("Environment=\"MALLOC_ARENA_MAX=2\"\n"));
+    assert!(unit.contains("LimitNOFILE=65536\n"));
     assert!(unit.contains("EnvironmentFile=-%h/.config/locaility/remote-node.env\n"));
     assert!(unit.contains("ExecStart=/opt/bin/locaility-gateway --state-dir /var/lib/locaility\n"));
     assert!(unit.contains("WantedBy=default.target\n"));
@@ -81,6 +82,7 @@ fn node_unit_user_scope() {
          --state-dir /var/lib/locaility --token-env LOCAILITY_NODE_TOKEN\n"
     ));
     assert!(unit.contains("Environment=\"MALLOC_ARENA_MAX=2\"\n"));
+    assert!(unit.contains("LimitNOFILE=65536\n"));
     assert!(unit.contains("EnvironmentFile=-%h/.config/locaility/node.env\n"));
     assert!(!unit.contains("--advertise-host"));
     assert!(!unit.contains("--allow-downloads"));
