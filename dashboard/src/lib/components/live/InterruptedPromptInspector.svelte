@@ -64,7 +64,7 @@
 
 <div
 	data-req-id={item.request_id}
-	class="live-int-inspector mt-1.5 flex w-full min-w-0 basis-full flex-col gap-2 border-t border-base-300/70 pt-2 text-xs"
+	class="live-int-inspector @container/inspector mt-1.5 flex w-full min-w-0 basis-full flex-col gap-2 border-t border-base-300/70 pt-2 text-xs"
 >
 	<div
 		class="live-int-inspector-meta flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-base-content/70"
@@ -141,51 +141,57 @@
 		</div>
 	{/if}
 
-	<div class="flex min-w-0 flex-col gap-1">
-		<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-			<span class="text-[11px] font-semibold text-base-content/80">Full prompt</span>
-			<button
-				type="button"
-				data-req-id={item.request_id}
-				class="btn btn-ghost btn-xs"
-				onclick={() => onCopy(fullPrompt, `insp-prompt:${item.request_id}`)}
-			>
-				{copiedKey === `insp-prompt:${item.request_id}`
-					? 'Copied'
-					: copyFailedKey === `insp-prompt:${item.request_id}`
-						? 'Copy failed'
-						: 'Copy prompt'}
-			</button>
-		</div>
-		<pre
-			data-req-id={item.request_id}
-			class="live-int-full-prompt m-0 max-h-48 min-w-0 overflow-y-auto rounded border border-base-300 bg-base-200/60 p-2 font-mono text-[11px] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{fullPrompt || '(empty prompt)'}</pre>
-	</div>
-
-	{#if item.retry_output}
+	<div
+		class="grid min-w-0 grid-cols-1 items-start gap-2.5 {item.retry_output
+			? '@min-[880px]/inspector:grid-cols-2'
+			: ''}"
+	>
 		<div class="flex min-w-0 flex-col gap-1">
-			<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-				<span class="text-[11px] font-semibold text-success">Retry output</span>
+			<div class="flex min-h-6 min-w-0 flex-wrap items-center justify-between gap-2">
+				<span class="text-[11px] font-semibold text-base-content/80">Full prompt</span>
 				<button
 					type="button"
 					data-req-id={item.request_id}
-					class="btn btn-ghost btn-xs text-success"
-					onclick={() => onCopy(String(item.retry_output || ''), `insp-out:${item.request_id}`)}
+					class="btn btn-ghost btn-xs"
+					onclick={() => onCopy(fullPrompt, `insp-prompt:${item.request_id}`)}
 				>
-					{copiedKey === `insp-out:${item.request_id}`
-						? 'Copied output'
-						: copyFailedKey === `insp-out:${item.request_id}`
+					{copiedKey === `insp-prompt:${item.request_id}`
+						? 'Copied'
+						: copyFailedKey === `insp-prompt:${item.request_id}`
 							? 'Copy failed'
-							: 'Copy output'}
+							: 'Copy prompt'}
 				</button>
 			</div>
 			<pre
 				data-req-id={item.request_id}
-				class="live-int-full-output m-0 max-h-48 min-w-0 overflow-y-auto rounded border border-success/35 bg-success/5 p-2 font-mono text-[11px] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{item.retry_output}</pre>
+				class="live-int-full-prompt m-0 max-h-48 min-w-0 overflow-y-auto rounded border border-base-300 bg-base-200/60 p-2 font-mono text-[11px] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{fullPrompt || '(empty prompt)'}</pre>
 		</div>
-	{:else if retryState === 'retrying'}
-		<div class="font-mono text-[11px] text-info [overflow-wrap:anywhere]">
-			Retry currently running on the gateway...
-		</div>
-	{/if}
+
+		{#if item.retry_output}
+			<div class="flex min-w-0 flex-col gap-1">
+				<div class="flex min-h-6 min-w-0 flex-wrap items-center justify-between gap-2">
+					<span class="text-[11px] font-semibold text-success">Retry output</span>
+					<button
+						type="button"
+						data-req-id={item.request_id}
+						class="btn btn-ghost btn-xs text-success"
+						onclick={() => onCopy(String(item.retry_output || ''), `insp-out:${item.request_id}`)}
+					>
+						{copiedKey === `insp-out:${item.request_id}`
+							? 'Copied output'
+							: copyFailedKey === `insp-out:${item.request_id}`
+								? 'Copy failed'
+								: 'Copy output'}
+					</button>
+				</div>
+				<pre
+					data-req-id={item.request_id}
+					class="live-int-full-output m-0 max-h-48 min-w-0 overflow-y-auto rounded border border-success/35 bg-success/5 p-2 font-mono text-[11px] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{item.retry_output}</pre>
+			</div>
+		{:else if retryState === 'retrying'}
+			<div class="font-mono text-[11px] text-info [overflow-wrap:anywhere]">
+				Retry currently running on the gateway...
+			</div>
+		{/if}
+	</div>
 </div>

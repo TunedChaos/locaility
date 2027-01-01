@@ -42,10 +42,18 @@
 		for (const ep of endpoints) {
 			map.get(ep.group)?.push(ep);
 		}
-		return API_GROUPS.map((group) => ({
-			group,
-			items: map.get(group.id) ?? []
-		})).filter((entry) => entry.items.length > 0);
+		const hasQuery = Boolean(searchQuery.trim());
+		return API_GROUPS.map((group) => {
+			const rawItems = map.get(group.id) ?? [];
+			return {
+				group,
+				isCollapsed: Boolean(collapsedGroups[group.id]) && !hasQuery,
+				items: rawItems.map((ep) => ({
+					ep,
+					active: !showHeadersOverview && selectedId === ep.id
+				}))
+			};
+		}).filter((entry) => entry.items.length > 0);
 	});
 
 	function toggleGroup(id: ApiGroupId): void {
@@ -112,8 +120,7 @@
 		</div>
 	{:else}
 		<div class="flex min-w-0 flex-col gap-2">
-			{#each grouped as { group, items } (group.id)}
-				{@const isCollapsed = Boolean(collapsedGroups[group.id]) && !searchQuery.trim()}
+			{#each grouped as { group, isCollapsed, items } (group.id)}
 				<div class="flex w-full min-w-0 flex-col rounded-lg border border-base-300/80 bg-base-100/60">
 					<button
 						type="button"
@@ -129,8 +136,7 @@
 
 					{#if !isCollapsed}
 						<ul class="flex min-w-0 flex-col gap-0.5 border-t border-base-300/60 p-1">
-							{#each items as ep (ep.id)}
-								{@const active = !showHeadersOverview && selectedId === ep.id}
+							{#each items as { ep, active } (ep.id)}
 								<li class="min-w-0">
 									<button
 										type="button"

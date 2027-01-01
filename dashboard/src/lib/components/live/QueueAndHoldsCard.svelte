@@ -157,7 +157,7 @@
 		</div>
 	{/if}
 
-	<div id="queue" class="flex min-w-0 flex-col gap-3">
+	<div id="queue" class="@container/queue flex min-w-0 flex-col gap-3">
 		{#if !queue && gatewayStore.authRequired}
 			<span class="text-xs text-warning">Admin token required to view queue state.</span>
 		{:else if !hasAnyContent}
@@ -202,7 +202,9 @@
 			{#if poolEntries.length > 0}
 				<div class="flex min-w-0 flex-col gap-1.5">
 					<div class="text-xs text-base-content/60">model pools</div>
-					<div class="pool-list flex min-w-0 flex-col gap-1.5">
+					<div
+						class="pool-list grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,360px),1fr))] gap-2"
+					>
 						{#each poolEntries as [poolName, pool] (poolName)}
 							<div
 								class="pool-item min-w-0 rounded-md border border-base-300 bg-base-100/80 px-2.5 py-1.5 text-xs"
@@ -235,35 +237,79 @@
 				</div>
 			{/if}
 
-			{#if reserveWaiting.length > 0}
-				<div class="flex min-w-0 flex-col gap-1">
-					<div class="text-xs text-base-content/60">waiting for resource reserve</div>
-					<div class="overflow-x-auto">
-						<table class="table table-xs w-full">
-							<thead>
-								<tr>
-									<th>model</th>
-									<th>mode</th>
-									<th class="text-right">waited</th>
-									<th>last check</th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each reserveWaiting as r, idx (`${r.model}-${idx}`)}
-									<tr>
-										<td><ModelCell alias={r.model} /></td>
-										<td>
-											<ModeBadges mode={r.execution_mode || r.device} runtime={r.runtime} />
-										</td>
-										<td class="text-right font-mono tabular-nums">
-											{Math.round(r.waited_s ?? 0)}s
-										</td>
-										<td class="text-xs text-base-content/70">{r.reason || '-'}</td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					</div>
+			{#if reserveWaiting.length > 0 || taskQueue.length > 0}
+				<div
+					class="queue-compact-tables grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,460px),1fr))] items-start gap-3"
+				>
+					{#if reserveWaiting.length > 0}
+						<div class="flex min-w-0 flex-col gap-1">
+							<div class="text-xs text-base-content/60">waiting for resource reserve</div>
+							<div class="overflow-x-auto">
+								<table class="table table-xs w-full">
+									<thead>
+										<tr>
+											<th>model</th>
+											<th>mode</th>
+											<th class="text-right">waited</th>
+											<th>last check</th>
+										</tr>
+									</thead>
+									<tbody>
+										{#each reserveWaiting as r, idx (`${r.model}-${idx}`)}
+											<tr>
+												<td><ModelCell alias={r.model} /></td>
+												<td>
+													<ModeBadges mode={r.execution_mode || r.device} runtime={r.runtime} />
+												</td>
+												<td class="text-right font-mono tabular-nums">
+													{Math.round(r.waited_s ?? 0)}s
+												</td>
+												<td class="text-xs text-base-content/70 [overflow-wrap:anywhere]">
+													{r.reason || '-'}
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						</div>
+					{/if}
+
+					{#if taskQueue.length > 0}
+						<div class="flex min-w-0 flex-col gap-1">
+							<div class="text-xs text-base-content/60">queued tasks</div>
+							<div class="overflow-x-auto">
+								<table class="table table-xs w-full">
+									<thead>
+										<tr>
+											<th>task</th>
+											<th>model</th>
+											<th>mode</th>
+											<th class="text-right">waiting</th>
+										</tr>
+									</thead>
+									<tbody>
+										{#each taskQueue as t, idx (`${t.task}-${idx}`)}
+											<tr>
+												<td class="font-mono text-xs [overflow-wrap:anywhere]">{t.task}</td>
+												<td><ModelCell alias={t.model} /></td>
+												<td>
+													{#if t.execution_mode}
+														<ModeBadges mode={t.execution_mode} runtime={t.runtime} />
+													{:else}
+														<span class="text-xs text-base-content/45">-</span>
+													{/if}
+												</td>
+												<td class="text-right font-mono tabular-nums">
+													{Math.round(t.wait_s ?? 0)}s
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						</div>
+					{/if}
 				</div>
 			{/if}
 
@@ -345,42 +391,6 @@
 													Release
 												</button>
 											</div>
-										</td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					</div>
-				</div>
-			{/if}
-
-			{#if taskQueue.length > 0}
-				<div class="flex min-w-0 flex-col gap-1">
-					<div class="text-xs text-base-content/60">queued tasks</div>
-					<div class="overflow-x-auto">
-						<table class="table table-xs w-full">
-							<thead>
-								<tr>
-									<th>task</th>
-									<th>model</th>
-									<th>mode</th>
-									<th class="text-right">waiting</th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each taskQueue as t, idx (`${t.task}-${idx}`)}
-									<tr>
-										<td class="font-mono text-xs">{t.task}</td>
-										<td><ModelCell alias={t.model} /></td>
-										<td>
-											{#if t.execution_mode}
-												<ModeBadges mode={t.execution_mode} runtime={t.runtime} />
-											{:else}
-												<span class="text-xs text-base-content/45">-</span>
-											{/if}
-										</td>
-										<td class="text-right font-mono tabular-nums">
-											{Math.round(t.wait_s ?? 0)}s
 										</td>
 									</tr>
 								{/each}
