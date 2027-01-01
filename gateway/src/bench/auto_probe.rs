@@ -209,6 +209,14 @@ pub fn find_uncalibrated_arms(
         let Some(spec) = cfg.models.get(model) else {
             continue;
         };
+        if matches!(
+            spec.runtime
+                .as_deref()
+                .and_then(crate::runtime::engines::canonical_runtime),
+            Some("whispercpp" | "sdcpp" | "piper")
+        ) {
+            continue;
+        }
         let m_tier = infer_tier(model, spec);
         for (role, tier) in ROLE_TIERS {
             let role_relevant = m_tier == tier

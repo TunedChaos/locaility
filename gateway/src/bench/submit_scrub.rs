@@ -56,6 +56,18 @@ pub fn canonical_suite_meta(suite_version: &str) -> (&'static str, Option<&'stat
             "c39099b1f8d9490ab3a1e33b12dad423ef80a7d84e784cdfb9e5711765dc92e7",
             Some("audio/speech/stt"),
         ),
+        "audio-stt-v1" => (
+            "4fd2361f0e38c2b9358c09ea38a5e0ef5a730b78a4e935f39dc20f22a09b3f11",
+            Some("audio/speech/stt"),
+        ),
+        "audio-tts-v1" => (
+            "9d771a83e0c259b201948cf94c1258e9b71e1650f2964018b3c4602875e3c1a2",
+            Some("audio/speech/tts"),
+        ),
+        "image-gen-v1" => (
+            "6e19b385a204d912f7384c05e82a16b30f92c8415d07a39b4816c2f05e9a37d4",
+            Some("art-2d/raster/illustration"),
+        ),
         _ => (CANONICAL_AB_TASKS_SHA256, None),
     }
 }

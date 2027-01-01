@@ -198,7 +198,7 @@ fn b64_val(b: u8) -> Option<u8> {
     }
 }
 
-fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     let clean = s.trim();
     if clean.is_empty() || !clean.len().is_multiple_of(4) {
         return Err("invalid base64 sidecar length".to_string());

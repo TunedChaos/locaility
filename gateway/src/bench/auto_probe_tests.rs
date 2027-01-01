@@ -573,3 +573,63 @@ fn facet_pain_signals_ignore_uninstalled_and_dominated_non_escalating_models() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dedicated_media_runtimes_skip_chat_base_arms_and_match_only_binary_media_suites() {
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-media-probe-routing");
+    let mut cfg = Config {
+        runtime: "static".into(),
+        ..Config::default()
+    };
+    cfg.models.insert(
+        "whisper-turbo".into(),
+        ModelSpec {
+            runtime: Some("whispercpp".into()),
+            memory_gib: 0.7,
+            modalities: vec!["audio_in".into(), "text".into()],
+            facets: vec!["audio/speech/stt".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "piper-lessac".into(),
+        ModelSpec {
+            runtime: Some("piper".into()),
+            memory_gib: 0.25,
+            modalities: vec!["audio_out".into()],
+            facets: vec!["audio/speech/tts".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "sd15-q4".into(),
+        ModelSpec {
+            runtime: Some("sdcpp".into()),
+            memory_gib: 2.65,
+            modalities: vec!["image_out".into()],
+            facets: vec!["art-2d/raster/illustration".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let slots = vec![SlotSnapshot {
+        name: "local-gpu".into(),
+        memory_gib: 22.0,
+        ..SlotSnapshot::default()
+    }];
+
+    let (base_cal, base_total, base_uncal) = find_uncalibrated_arms(&cfg, &slots, &dir);
+    assert_eq!((base_cal, base_total), (0, 0));
+    assert!(base_uncal.is_empty());
+
+    let (spec_cal, spec_total, mut spec_uncal) =
+        find_uncalibrated_specialty_arms(&cfg, &slots, &dir);
+    assert_eq!((spec_cal, spec_total), (0, 3));
+    spec_uncal.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(spec_uncal[0].0, "piper-lessac");
+    assert_eq!(spec_uncal[0].1, "audio-tts");
+    assert_eq!(spec_uncal[1].0, "sd15-q4");
+    assert_eq!(spec_uncal[1].1, "image-gen");
+    assert_eq!(spec_uncal[2].0, "whisper-turbo");
+    assert_eq!(spec_uncal[2].1, "audio-stt");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -103,9 +103,9 @@ pub struct UninstalledSuggestion {
 
 pub fn role_to_tier(role: &str) -> Tier {
     match role.trim().to_ascii_lowercase().as_str() {
-        "triage" | "small" | "fast" => Tier::Small,
+        "triage" | "small" | "fast" | "audio-stt" | "audio-tts" => Tier::Small,
         "writing" | "medium" | "prose" | "general" | "gui-control" | "vector-2d" | "analytics"
-        | "accounting" | "vision-vqa" | "audio-speech" => Tier::Medium,
+        | "accounting" | "vision-vqa" | "audio-speech" | "image-gen" => Tier::Medium,
         _ => Tier::Large,
     }
 }
