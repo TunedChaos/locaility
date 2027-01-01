@@ -340,13 +340,21 @@ fn loopback_connect_host(host: &str) -> &str {
     }
 }
 
+pub(crate) fn connect_timeout_for(addr: &std::net::SocketAddr) -> Duration {
+    if addr.ip().is_loopback() {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(2)
+    }
+}
+
 /// Minimal synchronous GET /admin/nodes against the configured local gateway
 /// (passing Bearer admin token when present in the environment).
 fn fetch_gateway_admin_nodes(cfg: &Config) -> Option<Value> {
     let host = loopback_connect_host(&cfg.gateway.host);
     let port = cfg.gateway.port;
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout_for(&addr)).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     let host_hdr = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -456,7 +464,7 @@ pub fn runtime_bin_name(cfg: &Config) -> Option<String> {
 
 /// 3. Hardware detection must succeed; no GPUs is a warning (CPU-only works).
 pub fn hardware_gpus_check() -> Check {
-    match hardware::detect_info() {
+    match hardware::cached_detect_info() {
         Err(e) => Check::new("hardware_gpus", "warn", format!("detection failed: {e}")),
         Ok(info) if info.gpus.is_empty() => Check::new(
             "hardware_gpus",
@@ -611,7 +619,7 @@ pub fn gateway_health_check(cfg: &Config) -> Check {
 /// code or None when the gateway is unreachable or speaks no HTTP.
 fn probe_health(host: &str, port: u16) -> Option<u16> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout_for(&addr)).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     let req = format!("GET /health HTTP/1.0\r\nHost: {host}:{port}\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
