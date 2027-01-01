@@ -10,7 +10,7 @@ use crate::clock;
 use crate::kit;
 use crate::model_display::sanitize_source_str;
 
-pub use super::submit_suites::{canonical_suite_meta, CANONICAL_AB_TASKS_SHA256};
+pub use super::submit_suites::canonical_suite_meta;
 use super::submit_suites::{ALLOWED_BACKENDS, ALLOWED_PROVIDERS, ALLOWED_RUNTIMES};
 
 fn is_lower_alnum(b: u8) -> bool {
