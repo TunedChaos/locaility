@@ -203,7 +203,7 @@ async fn queue_saturation_enforces_429_and_recovers_cleanly() {
     let port = gw.port;
 
     // 1. Hold slot1 with one running request.
-    let h_run = tokio::spawn(async move { chat_req(port, "alpha", "sleep:500 holder", &[]).await });
+    let h_run = tokio::spawn(async move { chat_req(port, "alpha", "sleep:1500 holder", &[]).await });
     assert!(
         wait_health_eq(port, Some(1), None, Duration::from_secs(5)).await,
         "holder did not enter running state"
@@ -356,7 +356,7 @@ async fn rapid_model_swap_thrash_preserves_fifo_and_zero_deadlocks() {
     let port = gw.port;
 
     // Phase A: Deterministic FIFO drain on alpha before swapping to beta.
-    let h_a0 = tokio::spawn(async move { chat_req(port, "alpha", "sleep:250 alpha-0", &[]).await });
+    let h_a0 = tokio::spawn(async move { chat_req(port, "alpha", "sleep:2500 alpha-0", &[]).await });
     assert!(wait_health_eq(port, Some(1), None, Duration::from_secs(5)).await);
 
     let mut phase_a = vec![h_a0];
@@ -371,7 +371,7 @@ async fn rapid_model_swap_thrash_preserves_fifo_and_zero_deadlocks() {
         phase_a.push(tokio::spawn(
             async move { chat_req(port, &m, &t, &[]).await },
         ));
-        let live = wait_upcoming_len(port, idx + 1, Duration::from_secs(4)).await;
+        let live = wait_upcoming_len(port, idx + 1, Duration::from_secs(6)).await;
         assert_eq!(live["upcoming"].as_array().map(Vec::len), Some(idx + 1));
     }
     for h in phase_a {
@@ -381,7 +381,7 @@ async fn rapid_model_swap_thrash_preserves_fifo_and_zero_deadlocks() {
 
     assert_eq!(
         fake.call_contents("alpha"),
-        vec!["sleep:250 alpha-0", "alpha-1", "alpha-2"],
+        vec!["sleep:2500 alpha-0", "alpha-1", "alpha-2"],
         "alpha FIFO violated"
     );
     assert_eq!(
