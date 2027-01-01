@@ -84,7 +84,10 @@ pub fn verify_wav_bytes(
             let sr = u32::from_le_bytes([cdata[4], cdata[5], cdata[6], cdata[7]]);
             let bps = u16::from_le_bytes([cdata[14], cdata[15]]);
             if audio_fmt != 1 {
-                return (false, format!("unsupported WAV format {audio_fmt} (expected PCM 1)"));
+                return (
+                    false,
+                    format!("unsupported WAV format {audio_fmt} (expected PCM 1)"),
+                );
             }
             if !(1..=2).contains(&channels) {
                 return (false, format!("invalid WAV channel count {channels}"));
@@ -96,7 +99,10 @@ pub fn verify_wav_bytes(
                 );
             }
             if bps != 16 {
-                return (false, format!("unsupported WAV bits_per_sample {bps} (expected 16)"));
+                return (
+                    false,
+                    format!("unsupported WAV bits_per_sample {bps} (expected 16)"),
+                );
             }
             fmt_info = Some((channels, sr, bps));
         } else if cid == b"data" {
@@ -176,12 +182,8 @@ pub fn verify_png_bytes(
     let mut found_iend = false;
 
     while pos + 12 <= bytes.len() {
-        let clen = u32::from_be_bytes([
-            bytes[pos],
-            bytes[pos + 1],
-            bytes[pos + 2],
-            bytes[pos + 3],
-        ]) as usize;
+        let clen = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
         let ctype = &bytes[pos + 4..pos + 8];
         let data_start = pos + 8;
         let Some(data_end) = data_start.checked_add(clen) else {
@@ -208,7 +210,9 @@ pub fn verify_png_bytes(
             if w != expected_width || h != expected_height {
                 return (
                     false,
-                    format!("PNG dimensions {w}x{h} != expected {expected_width}x{expected_height}"),
+                    format!(
+                        "PNG dimensions {w}x{h} != expected {expected_width}x{expected_height}"
+                    ),
                 );
             }
             if !matches!(depth, 8 | 16)
@@ -217,7 +221,10 @@ pub fn verify_png_bytes(
                 || filt != 0
                 || !matches!(interlace, 0 | 1)
             {
-                return (false, "invalid PNG IHDR color/filter parameters".to_string());
+                return (
+                    false,
+                    "invalid PNG IHDR color/filter parameters".to_string(),
+                );
             }
             found_ihdr = true;
         } else if ctype == b"IDAT" {
@@ -279,7 +286,10 @@ pub fn verify_png_response(
         .trim()
         .strip_prefix("data:image/png;base64,")
         .unwrap_or(raw_b64.trim());
-    let compact: String = stripped.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let compact: String = stripped
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     let decoded = match b64_decode(&compact) {
         Ok(b) => b,
         Err(e) => return (false, format!("invalid b64_json PNG payload: {e}")),
@@ -359,7 +369,10 @@ pub async fn run_media_case(
                     "audio_wav_base64 fixture is required for STT bench case".to_string(),
                 );
             };
-            let compact: String = raw_b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let compact: String = raw_b64
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
             let wav_bytes = match b64_decode(&compact) {
                 Ok(b) => b,
                 Err(e) => {
@@ -421,18 +434,16 @@ pub async fn run_media_case(
         Err(e) => return media_failed(case, model, start, format!("bad request: {e}")),
     };
 
-    let resp = match tokio::time::timeout(
-        Duration::from_secs_f64(CASE_TIMEOUT_S),
-        client.request(req),
-    )
-    .await
-    {
-        Err(_) => return media_failed(case, model, start, "request timed out".to_string()),
-        Ok(Err(e)) => {
-            return media_failed(case, model, start, format!("gateway request failed: {e}"))
-        }
-        Ok(Ok(r)) => r,
-    };
+    let resp =
+        match tokio::time::timeout(Duration::from_secs_f64(CASE_TIMEOUT_S), client.request(req))
+            .await
+        {
+            Err(_) => return media_failed(case, model, start, "request timed out".to_string()),
+            Ok(Err(e)) => {
+                return media_failed(case, model, start, format!("gateway request failed: {e}"))
+            }
+            Ok(Ok(r)) => r,
+        };
     let status = resp.status().as_u16();
     let collected = match tokio::time::timeout(
         Duration::from_secs_f64(CASE_TIMEOUT_S),

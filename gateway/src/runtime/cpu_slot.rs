@@ -26,8 +26,8 @@ use super::{
     lora_media::{sdcpp_argv, whispercpp_argv},
     mlx_argv,
     piper_tts::piper_bridge_argv,
-    render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, thrash_guard,
-    vllm_argv, NativeRuntime, RuntimeTarget,
+    render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, thrash_guard, vllm_argv,
+    NativeRuntime, RuntimeTarget,
 };
 use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;

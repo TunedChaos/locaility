@@ -424,7 +424,8 @@ async fn handle_speech(State(cfg): State<Arc<TtsServeArgs>>, body: Bytes) -> Res
         w_res?;
         out_res
     };
-    let output = match tokio::time::timeout(Duration::from_secs(PIPER_SYNTH_TIMEOUT_S), io_fut).await
+    let output = match tokio::time::timeout(Duration::from_secs(PIPER_SYNTH_TIMEOUT_S), io_fut)
+        .await
     {
         Err(_) => return json_err(StatusCode::GATEWAY_TIMEOUT, "piper synthesis timed out"),
         Ok(Err(e)) => return json_err(StatusCode::BAD_GATEWAY, format!("piper I/O failed: {e}")),
@@ -440,7 +441,11 @@ async fn handle_speech(State(cfg): State<Arc<TtsServeArgs>>, body: Bytes) -> Res
     if output.stdout.is_empty() {
         return json_err(StatusCode::BAD_GATEWAY, "piper produced empty audio output");
     }
-    if !is_raw && (output.stdout.len() < 44 || !output.stdout.starts_with(b"RIFF") || &output.stdout[8..12] != b"WAVE") {
+    if !is_raw
+        && (output.stdout.len() < 44
+            || !output.stdout.starts_with(b"RIFF")
+            || &output.stdout[8..12] != b"WAVE")
+    {
         return json_err(
             StatusCode::BAD_GATEWAY,
             "piper output is missing valid RIFF/WAVE header",
@@ -686,8 +691,7 @@ done\n",
         let mjson: Value = serde_json::from_slice(&mb).unwrap();
         assert_eq!(mjson["data"][0]["id"], "piper-lessac");
 
-        let (est, _, _) =
-            call_http(&base, "POST", "/v1/audio/speech", br#"{"input":"   "}"#).await;
+        let (est, _, _) = call_http(&base, "POST", "/v1/audio/speech", br#"{"input":"   "}"#).await;
         assert_eq!(est, StatusCode::BAD_REQUEST);
 
         let (fst, _, _) = call_http(

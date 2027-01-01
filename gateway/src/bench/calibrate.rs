@@ -227,8 +227,10 @@ fn model_matches_role(name: &str, spec: &ModelSpec, role: &str, tier: Tier) -> b
     let has_facet = crate::bench::auto_probe_facets::bench_role_to_canonical_facet(role)
         .and_then(|f| crate::facets::FacetPath::parse(&f))
         .is_some_and(|fp| {
-            crate::facets::facet_affinity_score(&fp, &crate::facets::effective_model_facets(name, spec))
-                > 0.0
+            crate::facets::facet_affinity_score(
+                &fp,
+                &crate::facets::effective_model_facets(name, spec),
+            ) > 0.0
         });
     has_cap || has_facet || infer_tier(name, spec) == tier
 }

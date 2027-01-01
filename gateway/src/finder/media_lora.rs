@@ -585,9 +585,7 @@ fn verify_onnx_magic(path: &Path) -> Result<(), String> {
     file.read_exact(&mut head)
         .map_err(|e| format!("cannot read ONNX header from {}: {e}", path.display()))?;
     if head[0] == 0x80 || head.starts_with(b"PK") || head.starts_with(b"#!") {
-        return Err(
-            "disallowed pickle, ZIP archive, or script masquerading as .onnx".to_string(),
-        );
+        return Err("disallowed pickle, ZIP archive, or script masquerading as .onnx".to_string());
     }
     // ONNX ModelProto begins with Protobuf field tags (field 1 ir_version varint 0x08,
     // or length-delimited ModelProto string/submessage tags 0x12, 0x1a, 0x22, 0x2a, 0x3a, 0x42).
@@ -604,9 +602,7 @@ fn verify_onnx_magic(path: &Path) -> Result<(), String> {
 fn verify_piper_onnx_json(path: &Path) -> Result<(), String> {
     let raw = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let val = crate::safe_json::parse_bounded_json_object(&raw, 1024 * 1024)?;
-    if val.get("audio").is_some()
-        || val.get("espeak").is_some()
-        || val.get("num_symbols").is_some()
+    if val.get("audio").is_some() || val.get("espeak").is_some() || val.get("num_symbols").is_some()
     {
         Ok(())
     } else {

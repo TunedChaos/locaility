@@ -457,7 +457,9 @@ pub fn verify_files_and_hygiene(
         {
             let _ = fs::remove_file(&file_path);
             return Err(FindError::new(
-                format!("media artifact verification failed for {rel}: {reason}; nothing registered"),
+                format!(
+                    "media artifact verification failed for {rel}: {reason}; nothing registered"
+                ),
                 9,
             ));
         }

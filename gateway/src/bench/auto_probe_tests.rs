@@ -700,7 +700,13 @@ fn dedicated_media_runtimes_skip_chat_base_arms_and_match_only_binary_media_suit
     assert!(
         get_facet_scorecard(
             &conn,
-            &FacetScorecardKey::new("local", &hw_fp, "piper-lessac", "audio/speech/tts", Tier::Small),
+            &FacetScorecardKey::new(
+                "local",
+                &hw_fp,
+                "piper-lessac",
+                "audio/speech/tts",
+                Tier::Small
+            ),
         )
         .unwrap()
         .is_some(),
