@@ -137,8 +137,155 @@ CREATE TABLE IF NOT EXISTS monitor_events (
 CREATE INDEX IF NOT EXISTS idx_monitor_events_ts ON monitor_events (ts);
 ";
 
+const MONITOR_SAMPLE_COLUMNS: [(&str, &str); 12] = [
+    ("resolution_s", "INTEGER NOT NULL DEFAULT 5"),
+    ("cpu_pct", "REAL"),
+    ("ram_total_gib", "REAL"),
+    ("ram_used_gib", "REAL"),
+    ("ram_avail_gib", "REAL"),
+    ("swap_total_gib", "REAL"),
+    ("swap_used_gib", "REAL"),
+    ("vram_total_gib", "REAL"),
+    ("vram_used_gib", "REAL"),
+    ("gpu_util_pct", "REAL"),
+    ("gpu_power_w", "REAL"),
+    ("top_procs_json", "TEXT"),
+];
+
+fn monitor_sample_columns(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(monitor_samples)")
+        .map_err(|e| format!("monitor table_info failed: {e}"))?;
+    let cols = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| format!("monitor table_info read failed: {e}"))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(cols)
+}
+
+fn upgrade_existing_monitor_samples(conn: &Connection) -> Result<(), String> {
+    let cols = monitor_sample_columns(conn)?;
+    if cols.is_empty() {
+        return Ok(());
+    }
+    if cols.iter().any(|c| c == "sample_json") {
+        let legacy_rows: Vec<(i64, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT ts, sample_json FROM monitor_samples ORDER BY ts")
+                .map_err(|e| format!("read legacy monitor_samples failed: {e}"))?;
+            let mapped = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    ))
+                })
+                .map_err(|e| format!("scan legacy monitor_samples failed: {e}"))?;
+            mapped.filter_map(Result::ok).collect()
+        };
+
+        conn.execute_batch("BEGIN IMMEDIATE; DROP TABLE IF EXISTS monitor_samples_v2;")
+            .map_err(|e| format!("begin monitor_samples rebuild failed: {e}"))?;
+        let rebuild = (|| -> Result<(), String> {
+            conn.execute_batch(
+                "CREATE TABLE monitor_samples_v2 (
+                   ts INTEGER PRIMARY KEY,
+                   resolution_s INTEGER NOT NULL DEFAULT 5,
+                   cpu_pct REAL,
+                   ram_total_gib REAL,
+                   ram_used_gib REAL,
+                   ram_avail_gib REAL,
+                   swap_total_gib REAL,
+                   swap_used_gib REAL,
+                   vram_total_gib REAL,
+                   vram_used_gib REAL,
+                   gpu_util_pct REAL,
+                   gpu_power_w REAL,
+                   top_procs_json TEXT
+                 );",
+            )
+            .map_err(|e| format!("create monitor_samples_v2 failed: {e}"))?;
+
+            for (ts, raw_json) in legacy_rows {
+                let parsed = serde_json::from_str::<Value>(&raw_json).ok();
+                let obj = parsed.as_ref().and_then(Value::as_object);
+                let res_s = obj
+                    .and_then(|o| o.get("resolution_s"))
+                    .and_then(Value::as_i64)
+                    .filter(|&n| n > 0)
+                    .unwrap_or(5);
+                let f = |k: &str| obj.and_then(|o| o.get(k)).and_then(Value::as_f64);
+                let procs_json = obj.and_then(|o| {
+                    o.get("top_procs_json")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            o.get("top_procs")
+                                .filter(|v| v.is_array())
+                                .and_then(|v| serde_json::to_string(v).ok())
+                        })
+                });
+                conn.execute(
+                    "INSERT OR REPLACE INTO monitor_samples_v2 (
+                       ts, resolution_s, cpu_pct, ram_total_gib, ram_used_gib, ram_avail_gib,
+                       swap_total_gib, swap_used_gib, vram_total_gib, vram_used_gib,
+                       gpu_util_pct, gpu_power_w, top_procs_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    rusqlite::params![
+                        ts,
+                        res_s,
+                        f("cpu_pct"),
+                        f("ram_total_gib"),
+                        f("ram_used_gib"),
+                        f("ram_avail_gib"),
+                        f("swap_total_gib"),
+                        f("swap_used_gib"),
+                        f("vram_total_gib"),
+                        f("vram_used_gib"),
+                        f("gpu_util_pct"),
+                        f("gpu_power_w"),
+                        procs_json,
+                    ],
+                )
+                .map_err(|e| format!("backfill monitor_samples_v2 failed: {e}"))?;
+            }
+
+            conn.execute_batch(
+                "DROP TABLE monitor_samples;
+                 ALTER TABLE monitor_samples_v2 RENAME TO monitor_samples;",
+            )
+            .map_err(|e| format!("swap monitor_samples_v2 failed: {e}"))?;
+            Ok(())
+        })();
+
+        match rebuild {
+            Ok(()) => conn
+                .execute_batch("COMMIT;")
+                .map_err(|e| format!("commit monitor_samples rebuild failed: {e}"))?,
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(err);
+            }
+        }
+        return Ok(());
+    }
+
+    for (col, ddl) in MONITOR_SAMPLE_COLUMNS {
+        if !cols.iter().any(|c| c == col) {
+            conn.execute(
+                &format!("ALTER TABLE monitor_samples ADD COLUMN {col} {ddl}"),
+                [],
+            )
+            .map_err(|e| format!("monitor_samples add column {col} failed: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Apply the additive monitor migration. Safe to run on every start.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
+    upgrade_existing_monitor_samples(conn)?;
     conn.execute_batch(SCHEMA)
         .map_err(|e| format!("monitor migration failed: {e}"))
 }
