@@ -4,6 +4,8 @@
 //! two-stage prerequisite/installer wiring.
 
 pub mod auto_select;
+pub mod bridges;
+pub mod bridges_detect;
 mod cli;
 mod cli_ext;
 pub mod custom;
@@ -37,6 +39,8 @@ pub mod wire;
 pub use licensing::HarnessLicensing;
 pub use rubric::*;
 
+#[cfg(test)]
+mod bridges_tests;
 #[cfg(test)]
 mod review_v024_tests;
 #[cfg(test)]
