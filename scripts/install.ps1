@@ -2,12 +2,12 @@
 # scripts/install.ps1
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Deterministic installer for LocAIlity on Windows (PowerShell 5.1+ and pwsh 7+).
+# Deterministic PowerShell bootstrap installer for LocAIlity on Windows
+# (PowerShell 5.1+ and pwsh 7+).
 #
-# Downloads the release zip and SHA256SUMS, verifies the digest (fail-closed),
-# installs locaility-gateway.exe into BinDir, and creates the six multi-call
-# entry points (locaility, locaility-node, llm-use, llm-ask, llm-find,
-# locaility-mcp).
+# Downloads the release zip and SHA256SUMS, verifies the digest fail-closed
+# before execution, and delegates binary installation, multi-call entry points,
+# and license notice staging to `locaility-gateway.exe kit install --bin-only`.
 #
 # Usage:
 #   scripts\install.ps1 [-Version X.Y.Z] [-BinDir DIR] [-Repo OWNER/REPO]
@@ -51,22 +51,12 @@ if (-not $BinDir) {
     $BinDir = Join-Path $baseLocal "LocAIlity\bin"
 }
 
-$Program = "locaility-gateway"
 $ArchiveBinary = "locaility-gateway.exe"
 $CheckSumFile = "SHA256SUMS"
 $TargetTriple = "x86_64-pc-windows-msvc"
 
-# Multi-call link name -> gateway subcommand (matches gateway/src/cli_install_win.rs).
-$MultiCallMap = @(
-    @{ Name = "locaility";      Subcmd = "kit" },
-    @{ Name = "locaility-node"; Subcmd = "node" },
-    @{ Name = "llm-use";        Subcmd = "use" },
-    @{ Name = "llm-ask";        Subcmd = "ask" },
-    @{ Name = "llm-find";       Subcmd = "find" },
-    @{ Name = "locaility-mcp";  Subcmd = "mcp" }
-)
-
 $script:TmpDir = $null
+$script:StageLicDir = $null
 
 function Write-Info { param([string]$Message) Write-Host $Message }
 function Write-Warn { param([string]$Message) Write-Warning $Message }
@@ -172,48 +162,6 @@ function Test-Checksum {
     Write-Info "SHA256 verified: $name"
 }
 
-function Install-Binary {
-    param([Parameter(Mandatory)][string]$Source)
-    Invoke-Step -Description "mkdir $BinDir" -Action {
-        New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
-    }
-    $target = Join-Path $BinDir $ArchiveBinary
-    Invoke-Step -Description "install $Source -> $target" -Action {
-        $staging = Join-Path $BinDir "$Program.$PID.tmp"
-        Copy-Item -LiteralPath $Source -Destination $staging -Force
-        Move-Item -LiteralPath $staging -Destination $target -Force
-    }
-}
-
-function New-MultiCallEntry {
-    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Subcmd)
-    $targetExe = Join-Path $BinDir $ArchiveBinary
-    $linkExe = Join-Path $BinDir "$Name.exe"
-    $shim = Join-Path $BinDir "$Name.cmd"
-
-    Invoke-Step -Description "link $Name -> $ArchiveBinary ($Subcmd)" -Action {
-        if (Test-Path -LiteralPath $linkExe) { Remove-Item -LiteralPath $linkExe -Force }
-        if (Test-Path -LiteralPath $shim) { Remove-Item -LiteralPath $shim -Force }
-
-        try {
-            New-Item -ItemType SymbolicLink -Path $linkExe -Target $targetExe -ErrorAction Stop | Out-Null
-            Write-Info "linked $Name.exe -> $ArchiveBinary"
-            return
-        } catch {
-        }
-        try {
-            New-Item -ItemType HardLink -Path $linkExe -Value $targetExe -ErrorAction Stop | Out-Null
-            Write-Info "hardlinked $Name.exe -> $ArchiveBinary"
-            return
-        } catch {
-        }
-
-        $content = "@echo off`r`n`"%~dp0$ArchiveBinary`" $Subcmd %*`r`n"
-        [System.IO.File]::WriteAllText($shim, $content, [System.Text.Encoding]::ASCII)
-        Write-Info "shimmed $Name.cmd -> $ArchiveBinary $Subcmd"
-    }
-}
-
 function Build-FromSource {
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         Stop-Install "cargo not found in PATH. Install Rust from https://rustup.rs and retry."
@@ -238,6 +186,7 @@ function Build-FromSource {
     } else {
         Write-Info "Building from local checkout at $root"
     }
+    $script:StageLicDir = $root
     $crateDir = if (Test-Path (Join-Path $root "Cargo.toml")) { $root } else { Join-Path $root "gateway" }
     Invoke-Step -Description "cargo build --release --locked (in $crateDir)" -Action {
         Push-Location $crateDir
@@ -307,29 +256,25 @@ try {
         if (-not (Test-Path -LiteralPath $sourceBinary)) {
             Stop-Install "$ArchiveBinary not found at archive root."
         }
-        if (-not $DryRun) {
-            $stateBase = if ($env:LOCAILITY_STATE) { $env:LOCAILITY_STATE } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "locaility" } else { Join-Path $HOME ".local\state\locaility" }
-            $licDir = Join-Path $stateBase "licenses"
-            foreach ($doc in @("LICENSE", "LICENSE-APACHE", "NOTICE", "ATTRIBUTIONS.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md")) {
-                $docSrc = Join-Path $extractDir $doc
-                if (Test-Path -LiteralPath $docSrc) {
-                    New-Item -ItemType Directory -Path $licDir -Force | Out-Null
-                    Copy-Item -LiteralPath $docSrc -Destination (Join-Path $licDir $doc) -Force
-                }
-            }
+        $script:StageLicDir = $extractDir
+    }
+
+    if ($DryRun) {
+        Write-Host "[dry-run] $sourceBinary kit install --bin-only --bin-dir $BinDir"
+    } else {
+        $instArgs = @("kit", "install", "--bin-only", "--bin-dir", $BinDir)
+        if ($script:StageLicDir -and (Test-Path -LiteralPath $script:StageLicDir)) {
+            $instArgs += @("--stage-licenses-from", $script:StageLicDir)
         }
-    }
-
-    Install-Binary -Source $sourceBinary
-    foreach ($entry in $MultiCallMap) {
-        New-MultiCallEntry -Name $entry.Name -Subcmd $entry.Subcmd
-    }
-
-    if (-not $DryRun) {
+        & $sourceBinary @instArgs
+        if ($LASTEXITCODE -ne 0) {
+            Stop-Install "locaility install --bin-only failed with exit code $LASTEXITCODE"
+        }
         $installedExe = Join-Path $BinDir $ArchiveBinary
         $verOut = & $installedExe --version 2>$null
         Write-Info "Installed: $verOut"
     }
+
     if ($upgrade) {
         Write-Info "Next step: run 'locaility update' to refresh config and rules."
     } else {

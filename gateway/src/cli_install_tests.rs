@@ -412,3 +412,73 @@ fn update_with_resources_flag_realigns_local_slots_and_preserves_remote_slots() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bin_only_installs_binary_links_and_stages_licenses_without_touching_config() {
+    let dir = temp_state("bin-only");
+    let bin_dir = dir.join("bin");
+    let stage_dir = dir.join("stage");
+    fs::create_dir_all(&stage_dir).unwrap();
+    fs::write(stage_dir.join("LICENSE"), "AGPL-3.0-or-later\n").unwrap();
+    fs::write(
+        stage_dir.join("THIRD_PARTY_NOTICES.md"),
+        "# Third-Party Notices\n",
+    )
+    .unwrap();
+    fs::write(stage_dir.join("UNRELATED.txt"), "skip me\n").unwrap();
+
+    // Update must reject --bin-only fail-closed.
+    let bad_upd = vec!["--bin-only".to_string()];
+    assert_eq!(cmd_install_with_info(&bad_upd, &dir, true, None), 2);
+    // Missing flag value must fail closed with exit 2.
+    let bad_val = vec!["--bin-only".into(), "--stage-licenses-from".into()];
+    assert_eq!(cmd_install_with_info(&bad_val, &dir, false, None), 2);
+
+    let argv = vec![
+        "--bin-only".to_string(),
+        "--bin-dir".to_string(),
+        bin_dir.to_string_lossy().into_owned(),
+        "--stage-licenses-from".to_string(),
+        stage_dir.to_string_lossy().into_owned(),
+    ];
+    assert_eq!(cmd_install_with_info(&argv, &dir, false, None), 0);
+
+    let exe = if cfg!(windows) {
+        "locaility-gateway.exe"
+    } else {
+        "locaility-gateway"
+    };
+    assert!(bin_dir.join(exe).is_file(), "gateway binary missing");
+    for name in [
+        "locaility",
+        "locaility-node",
+        "llm-use",
+        "llm-ask",
+        "llm-find",
+        "locaility-mcp",
+    ] {
+        let link = bin_dir.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        });
+        let shim = bin_dir.join(format!("{name}.cmd"));
+        assert!(link.exists() || shim.exists(), "missing launcher {name}");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("licenses/LICENSE")).unwrap(),
+        "AGPL-3.0-or-later\n"
+    );
+    assert!(dir.join("licenses/THIRD_PARTY_NOTICES.md").is_file());
+    assert!(!dir.join("licenses/UNRELATED.txt").exists());
+    assert!(
+        !dir.join("config.json").exists(),
+        "--bin-only must not write config.json"
+    );
+    assert!(
+        !dir.join("installed-version").exists(),
+        "--bin-only must not write installed-version"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

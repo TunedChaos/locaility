@@ -40,6 +40,9 @@ pub(crate) fn cmd_install_with_info(
     is_update: bool,
     override_info: Option<hardware::HardwareInfo>,
 ) -> i32 {
+    if let Some(rc) = bin_install::maybe_run_bin_only(argv, state_dir, is_update) {
+        return rc;
+    }
     if is_update {
         if !state_dir.join("config.json").is_file() {
             println!("no existing install found; running install");
