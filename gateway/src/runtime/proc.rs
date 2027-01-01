@@ -42,7 +42,7 @@ fn reap_children() {
 
 /// Track a freshly spawned backend child so it can be reaped later instead of
 /// being forgotten (which would leave a zombie behind).
-pub(super) fn track_child(child: Child) {
+pub(crate) fn track_child(child: Child) {
     reap_children();
     spawned_children()
         .lock()
@@ -67,7 +67,29 @@ pub(super) fn parse_tasklist_csv_alive(output: &str, pid: i64) -> bool {
     })
 }
 
-pub(super) fn pid_alive(pid: i64) -> bool {
+#[cfg(target_os = "linux")]
+fn is_zombie(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some(close_paren) = stat.rfind(')') else {
+        return false;
+    };
+    matches!(
+        stat[close_paren + 1..].trim_start().chars().next(),
+        Some('Z' | 'X')
+    )
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_zombie(_pid: i64) -> bool {
+    false
+}
+
+pub(crate) fn pid_alive(pid: i64) -> bool {
     if pid <= 0 {
         return false;
     }
@@ -77,7 +99,8 @@ pub(super) fn pid_alive(pid: i64) -> bool {
     reap_children();
     #[cfg(unix)]
     {
-        unsafe { kill(pid as i32, 0) == 0 }
+        let alive = unsafe { kill(pid as i32, 0) == 0 };
+        alive && !is_zombie(pid)
     }
     #[cfg(not(unix))]
     {
@@ -91,26 +114,62 @@ pub(super) fn pid_alive(pid: i64) -> bool {
     }
 }
 
+#[cfg(unix)]
+fn pgid_alive(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    reap_children();
+    unsafe { kill(-(pid as i32), 0) == 0 }
+}
+
+pub(super) fn pid_or_pgid_alive(pid: i64) -> bool {
+    #[cfg(unix)]
+    {
+        pid_alive(pid) || (pgid_alive(pid) && !is_zombie(pid))
+    }
+    #[cfg(not(unix))]
+    {
+        pid_alive(pid)
+    }
+}
+
 /// `pub` so runtime/mod.rs can re-export it for `runtime::stop_pid` callers;
 /// the `proc` module itself is private, so this does not widen the API.
 pub fn stop_pid(pid: i64) {
     #[cfg(unix)]
     {
-        if !pid_alive(pid) {
+        if !pid_alive(pid) && !pgid_alive(pid) {
             return;
         }
-        for (sig, wait_secs) in [(SIGTERM, 60_u64), (SIGKILL, 10_u64)] {
+        unsafe {
+            if kill(-(pid as i32), SIGTERM) != 0 {
+                let _ = kill(pid as i32, SIGTERM);
+            }
+        }
+        let term_deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < term_deadline && pid_alive(pid) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // When the group leader exits quickly on SIGTERM, give remaining
+        // process-group grandchildren a brief grace window before SIGKILL.
+        if !pid_alive(pid) && pgid_alive(pid) && !is_zombie(pid) {
+            let grace = std::time::Instant::now() + Duration::from_millis(600);
+            while std::time::Instant::now() < grace && pgid_alive(pid) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        if pid_alive(pid) || (pgid_alive(pid) && !is_zombie(pid)) {
             unsafe {
-                if kill(-(pid as i32), sig) != 0 {
-                    let _ = kill(pid as i32, sig);
+                if kill(-(pid as i32), SIGKILL) != 0 {
+                    let _ = kill(pid as i32, SIGKILL);
                 }
             }
-            let deadline = std::time::Instant::now() + Duration::from_secs(wait_secs);
-            while std::time::Instant::now() < deadline && pid_alive(pid) {
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            if !pid_alive(pid) {
-                break;
+            let kill_deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < kill_deadline
+                && (pid_alive(pid) || (pgid_alive(pid) && !is_zombie(pid)))
+            {
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
     }

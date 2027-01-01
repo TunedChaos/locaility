@@ -140,6 +140,23 @@ pub async fn drain_and_unload_local_for_run(state_dir: &Path) -> bool {
     }
 
     let idle_local = snapshot_idle_local_slots(&final_slots);
+    if !stayed_busy {
+        if let Some(arr) = final_slots.get("slots").and_then(Value::as_array) {
+            let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
+            for slot in arr {
+                if !is_local_node(slot.get("node")) {
+                    continue;
+                }
+                let is_empty = slot.get("model").is_none_or(Value::is_null)
+                    && slot.get("state").and_then(Value::as_str) == Some("empty");
+                if let (true, Some(name)) = (is_empty, slot.get("name").and_then(Value::as_str)) {
+                    if state_dir.join(format!("server-{name}.json")).exists() {
+                        let _ = rt.unload_slot(None, name).await;
+                    }
+                }
+            }
+        }
+    }
     if idle_local.is_empty() {
         if stayed_busy {
             eprintln!(
