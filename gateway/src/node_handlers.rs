@@ -568,6 +568,30 @@ mod tests {
             );
         }
 
+        // Bind a temporary listener on `base + 1` to simulate an active or TIME_WAIT
+        // socket on `worker-cpu`'s preferred port; `pick_isolated_slot_port` must
+        // rotate cleanly inside `base + 1..=base + 7` without colliding with `base + 2`
+        // (`idx == 0` isolated slot) or any reserved sibling port.
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = held.local_addr().unwrap().port();
+        let base_port = busy_port.saturating_sub(1);
+        let picked =
+            crate::runtime::pick_isolated_slot_port("127.0.0.1", base_port, 1, 2, &[base_port + 2]);
+        assert_ne!(picked, busy_port, "must skip busy/TIME_WAIT preferred port");
+        assert_ne!(picked, base_port, "must never pick shared GPU router port");
+        assert_ne!(
+            picked,
+            base_port + 2,
+            "must skip reserved sibling slot port"
+        );
+        assert!(
+            picked >= base_port + 3 && picked <= base_port + 7,
+            "rotated port {picked} must stay inside contiguous worker block {}..={}",
+            base_port + 3,
+            base_port + 7
+        );
+        drop(held);
+
         let g_cpu = state.slot_lock(&key_cpu).lock_owned().await;
         assert!(
             state.slot_lock(&key_gpu_a).try_lock_owned().is_ok(),

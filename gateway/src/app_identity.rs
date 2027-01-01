@@ -131,7 +131,9 @@ fn normalize_process_name(raw: &str) -> String {
 }
 
 /// Match a process name against a profile pattern on token boundaries so
-/// `resolve` never matches `systemd-resolve` and `obs` never matches `obsidian`.
+/// `resolve` never matches `systemd-resolve`, `obs` never matches `obsidian`,
+/// and lightweight AI helper daemons (`blender-mcp`, `godot-mcp-pro`,
+/// `blender-lsp`) never match heavy DCC/game profiles.
 pub fn matches_process_name(proc_name: &str, pattern: &str) -> bool {
     let name = normalize_process_name(proc_name);
     let pat = normalize_process_name(pattern);
@@ -144,10 +146,16 @@ pub fn matches_process_name(proc_name: &str, pattern: &str) -> bool {
     if !name.starts_with(&pat) {
         return false;
     }
-    match name.as_bytes().get(pat.len()) {
-        Some(&b) => matches!(b, b'-' | b'_' | b'.' | b'0'..=b'9'),
-        None => false,
+    let rest = &name[pat.len()..];
+    if !rest
+        .as_bytes()
+        .first()
+        .is_some_and(|b| matches!(b, b'-' | b'_' | b'.' | b'0'..=b'9'))
+    {
+        return false;
     }
+    let first_suffix_token = rest.split(['-', '_', '.']).find(|tok| !tok.is_empty());
+    !matches!(first_suffix_token, Some("mcp" | "lsp"))
 }
 
 fn build_identity_haystack(id: &SoftwareIdentity) -> String {
