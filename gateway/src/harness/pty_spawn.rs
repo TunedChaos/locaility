@@ -3,11 +3,14 @@
 //! OS pseudo-terminal (`openpty`) and Windows merged-pipe installer spawning
 //! plus prerequisite command chaining for managed PTY install sessions.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use super::intel_sync::load_verified_harness_intel;
 use super::prereqs::{augmented_user_path, check_prereqs, current_home_dir};
-use super::HarnessEntry;
+use super::{find_graveyard_match, load_catalog, HarnessEntry};
 
 #[cfg(unix)]
 pub(super) fn is_fd_echo_disabled(fd: i32) -> bool {
@@ -16,6 +19,18 @@ pub(super) fn is_fd_echo_disabled(fd: i32) -> bool {
     // SAFETY: tcgetattr queries terminal attributes on PTY master fd.
     if unsafe { libc::tcgetattr(fd, &mut term) } == 0 {
         (term.c_lflag & libc::ECHO) == 0
+    } else {
+        false
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn is_fd_canonical_disabled(fd: i32) -> bool {
+    // SAFETY: zeroed termios populated by tcgetattr on open PTY master fd.
+    let mut term: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: tcgetattr queries terminal attributes on PTY master fd.
+    if unsafe { libc::tcgetattr(fd, &mut term) } == 0 {
+        (term.c_lflag & libc::ICANON) == 0
     } else {
         false
     }
@@ -30,7 +45,10 @@ pub(super) struct SpawnedPty {
 }
 
 #[cfg(unix)]
-pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, String> {
+pub(super) fn spawn_interactive_process_with_env(
+    script: &str,
+    env_overrides: &[(String, OsString)],
+) -> Result<SpawnedPty, String> {
     use std::fs::File;
     use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
@@ -129,6 +147,9 @@ pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, Stri
         .stdin(Stdio::from(slave_in))
         .stdout(Stdio::from(slave_out))
         .stderr(Stdio::from(slave_err));
+    for (k, v) in env_overrides {
+        cmd.env(k, v);
+    }
     // SAFETY: setsid creates a new session in the forked child before exec (async-signal-safe).
     unsafe {
         cmd.pre_exec(|| {
@@ -153,7 +174,10 @@ pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, Stri
 }
 
 #[cfg(not(unix))]
-pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, String> {
+pub(super) fn spawn_interactive_process_with_env(
+    script: &str,
+    env_overrides: &[(String, OsString)],
+) -> Result<SpawnedPty, String> {
     let merged = format!("({script}) 2>&1");
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/C", &merged])
@@ -161,6 +185,9 @@ pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, Stri
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    for (k, v) in env_overrides {
+        cmd.env(k, v);
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn installer: {e}"))?;
@@ -177,6 +204,48 @@ pub(super) fn spawn_interactive_process(script: &str) -> Result<SpawnedPty, Stri
         reader: Box::new(stdout),
         writer: Box::new(stdin),
     })
+}
+
+pub(super) fn preflight_install_entry(
+    state_dir: &Path,
+    harness_id: &str,
+    accept_license: bool,
+) -> Result<HarnessEntry, String> {
+    let catalog = load_catalog(state_dir)?;
+    let mut all_g = catalog.graveyard;
+    if let Some(hi) = load_verified_harness_intel(state_dir) {
+        all_g.extend(hi.graveyard_updates);
+    }
+    if let Some(g) = find_graveyard_match(&all_g, harness_id) {
+        return Err(format!(
+            "'{}' is blocked by the harness graveyard ({}): {} (replacement: {})",
+            g.id,
+            g.status,
+            g.reason,
+            g.replacement_id.as_deref().unwrap_or("opencode")
+        ));
+    }
+    let entry = catalog
+        .harnesses
+        .into_iter()
+        .find(|e| e.id == harness_id)
+        .ok_or_else(|| format!("unknown harness '{harness_id}'"))?;
+    crate::licensing::ensure_harness_consent(
+        state_dir,
+        &entry,
+        accept_license,
+        crate::licensing::ConsentMethod::ApiConfirmation,
+        false,
+    )
+    .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    Ok(entry)
+}
+
+pub(super) fn home_override_from_env(env_overrides: &[(String, OsString)]) -> Option<PathBuf> {
+    env_overrides
+        .iter()
+        .find(|(k, _)| k == "HOME" || k == "USERPROFILE")
+        .map(|(_, v)| PathBuf::from(v))
 }
 
 pub(super) fn build_combined_install_script(

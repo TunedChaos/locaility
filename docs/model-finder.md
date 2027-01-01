@@ -16,6 +16,10 @@ llm-find challengers --role code        # discover external challengers vs insta
 llm-find get org/repo --capability code # dry run: files, size, estimate, fitting slot, guards
 llm-find get org/repo --capability code --node worker-a  # remote dry run against worker-a
 llm-find get org/repo --capability code --download --agent NAME
+llm-find get org/repo --capability code --adapter-of qwen --lora-scale 0.8 # hot-mounted GGUF LoRA adapter
+llm-find get ggerganov/whisper.cpp --capability audio/speech/stt --runtime whispercpp # managed ASR slot
+llm-find get rhasspy/piper-voices --capability audio/speech/tts --runtime piper       # managed C++/ONNX TTS slot
+llm-find get org/sd-gguf --capability art-2d/raster/illustration --runtime sdcpp      # managed diffusion slot
 llm-find get org/repo --capability code --node worker-a --download  # only after user approval
 llm-find get org/repo --capability code --download --schedule   # queue for quiet hours
 llm-find prune [--days 30] [--min-requests 1] [--apply --yes]  # list or remove unused model entries
@@ -51,7 +55,7 @@ Fitting candidates are always listed before ones that do not fit. Popularity is 
 
 ## Guards
 
-Exit codes: 3 repo missing or gated, 4 another download running (one download at a time, under a lock in the state directory), 5 not enough disk (size plus `finder.disk_margin_gib`, default 30; when a `resources` section exists and this key is not set, the larger of 30 and the disk reserve, see resources.md), 6 estimate fits no slot, 7 large download outside quiet hours, 8 name taken, unverified namespace confirmation required (`--allow-unverified-org --yes`), or restricted upstream model license acknowledgement required (`--accept-license`), 9 post-download SHA-256 or streaming GGUF `chat_template` header verification failed. Downloads only accept `.gguf` and `.safetensors` weights (pickle/PyTorch `.pkl`, `.pt`, `.bin`, `.ckpt` formats are blocked), pin commit revisions (`--revision <40-hex-sha>` or HF commit `sha`) and `lfs.oid` SHA-256 digests, intersect Hugging Face repo tags with base-family `licensing` metadata in `rules/model_profiles.json` (so quantized GGUFs never launder upstream Llama, Gemma, or `CC-BY-NC-4.0` restrictions), write an atomic `<weight>.license.json` sidecar next to downloaded and LAN-staged weights, and inspect GGUF v2/v3 `tokenizer.chat_template` headers in O(1) memory before anything is registered. Downloads run through the `hf` CLI with `nice` and `ionice` where available.
+Exit codes: 3 repo missing or gated, 4 another download running (one download at a time, under a lock in the state directory), 5 not enough disk (size plus `finder.disk_margin_gib`, default 30; when a `resources` section exists and this key is not set, the larger of 30 and the disk reserve, see resources.md), 6 estimate fits no slot, 7 large download outside quiet hours, 8 name taken, unverified namespace confirmation required (`--allow-unverified-org --yes`), or restricted upstream model license acknowledgement required (`--accept-license`), 9 post-download SHA-256 or streaming GGUF `chat_template` header verification failed. Downloads only accept `.gguf` and `.safetensors` weights (plus `ggml-*.bin` verified against the 4-byte C GGML tensor header solely under `--runtime whispercpp`, and `.onnx` + `.onnx.json` voice pairs verified against ONNX Protobuf headers and voice schema keys solely under `--runtime piper`; pickle/PyTorch `.pkl`, `.pt`, `.bin`, `.ckpt` formats are blocked), pin commit revisions (`--revision <40-hex-sha>` or HF commit `sha`) and `lfs.oid` SHA-256 digests, intersect Hugging Face repo tags with base-family `licensing` metadata in `rules/model_profiles.json` (so quantized GGUFs never launder upstream Llama, Gemma, or `CC-BY-NC-4.0` restrictions), write an atomic `<weight>.license.json` sidecar next to downloaded and LAN-staged weights, and inspect GGUF v2/v3 `tokenizer.chat_template` headers in O(1) memory before anything is registered. Downloads run through the `hf` CLI with `nice` and `ionice` where available.
 
 ## Quiet hours and scheduling
 
@@ -94,6 +98,17 @@ llm-find challengers --role reasoning --node worker-a  # evaluate against a remo
 The command is strictly read-only and is also available as the `locaility_challengers` MCP tool. Every candidate includes download size, estimated memory vs slot budget, free disk space, score delta vs the incumbent, and the exact `llm-find get` dry-run and `locaility bench` commands. Installed incumbents also include the latest measured `speed_benchmarks` throughput (mode and date) when available; see [docs/bench-speed.md](bench-speed.md). Always ask the user before downloading, and promote a challenger only after it wins `locaility bench INCUMBENT CHALLENGER --role ROLE --promote` locally on your hardware.
 
 For offline testing, set `LOCAILITY_CHALLENGER_FIXTURE` to a JSON fixture file.
+
+### Pareto challenger trials (`locaility bench trial`)
+
+`locaility bench trial` turns Pareto challenger discovery into a consent-gated verification workflow:
+
+```sh
+locaility bench trial [--role code] [--json]                         # zero-download dry-run plan of worthy uninstalled Pareto candidates
+locaility bench trial --role code --apply --yes [--promote]          # download, 1-turn load smoke, 2-3 micro-bench cases, auto-clean losers
+```
+
+By default (`preferences.auto_trial = "off"`), weekly `intel_sync` records fitting uninstalled Pareto candidates (`tier_gap_fill`, `efficiency_pareto`, and `quality_upgrade`) in `<state_dir>/weekly_verify.json` without downloading weights. When invoked with `--apply --yes` (or during quiet/idle hours when opted into `preferences.auto_trial = "all"`), `bench trial` downloads the top fitting GGUF, runs a 1-turn `/v1/chat/completions` load smoke test plus 2 to 3 deterministic micro-benchmark cases, records empirical results to `model_scorecards`, unloads the slot, optionally promotes winners (`--promote`), and automatically removes losing trial config entries and cached weights unless `--keep-loser` is passed.
 
 ## Unused-model pruning (`llm-find prune`)
 

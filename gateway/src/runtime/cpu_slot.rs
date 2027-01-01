@@ -20,10 +20,14 @@ use super::{
     engines::{
         airllm_argv, is_llamacpp_family, isolated_llamacpp_argv, ktransformers_argv,
         render_isolated_models_ini, resolve_effective_runtime, resolve_storage_pool, RT_AIRLLM,
-        RT_KTRANSFORMERS, RT_MLX, RT_SGLANG, RT_VLLM,
+        RT_KTRANSFORMERS, RT_MLX, RT_PIPER, RT_SDCPP, RT_SGLANG, RT_VLLM, RT_WHISPERCPP,
     },
-    llamacpp_cpu_env, mlx_argv, render_slot_models_ini, sglang_argv, slot_gpu_env,
-    slots_or_default, thrash_guard, vllm_argv, NativeRuntime, RuntimeTarget,
+    llamacpp_cpu_env,
+    lora_media::{sdcpp_argv, whispercpp_argv},
+    mlx_argv,
+    piper_tts::piper_bridge_argv,
+    render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, thrash_guard, vllm_argv,
+    NativeRuntime, RuntimeTarget,
 };
 use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;
@@ -85,10 +89,11 @@ impl Drop for IsolatedSpawnGuard<'_> {
 }
 
 /// Compute the port offset from `backend_port` for an isolated slot server.
-/// Under `llamacpp`-family runtimes, offset `0` (`backend_port`) is reserved
-/// for the shared GPU router so `idx == 0` isolated slots bind `+50`.
-pub(crate) fn isolated_slot_port_offset(idx: usize, eff_runtime: &str) -> u16 {
-    if idx == 0 && is_llamacpp_family(eff_runtime) {
+/// Offset `0` (`backend_port`) is reserved for the shared GPU router so any
+/// `idx == 0` isolated slot (`cpu`, `hybrid`, `nvme`, `sdcpp`, `whispercpp`,
+/// `piper`, etc.) binds `+50` without port collision.
+pub(crate) fn isolated_slot_port_offset(idx: usize, _eff_runtime: &str) -> u16 {
+    if idx == 0 {
         50
     } else {
         idx as u16
@@ -342,30 +347,87 @@ impl NativeRuntime {
             }
             (a, "/models", true)
         } else {
-            let a = match eff_rt.as_str() {
-                RT_KTRANSFORMERS => ktransformers_argv(
-                    &self.cfg,
-                    &self.state_dir,
-                    model_name,
-                    model,
-                    port,
-                    thread_cap,
+            let (a, hp) = match eff_rt.as_str() {
+                RT_KTRANSFORMERS => (
+                    ktransformers_argv(
+                        &self.cfg,
+                        &self.state_dir,
+                        model_name,
+                        model,
+                        port,
+                        thread_cap,
+                    ),
+                    "/v1/models",
                 ),
-                RT_AIRLLM => airllm_argv(
-                    &self.cfg,
-                    &self.state_dir,
-                    model_name,
-                    model,
-                    slot,
-                    port,
-                    storage_dir.as_deref(),
+                RT_AIRLLM => (
+                    airllm_argv(
+                        &self.cfg,
+                        &self.state_dir,
+                        model_name,
+                        model,
+                        slot,
+                        port,
+                        storage_dir.as_deref(),
+                    ),
+                    "/v1/models",
                 ),
-                RT_VLLM => vllm_argv(&self.cfg, model_name, model, port, slot),
-                RT_SGLANG => sglang_argv(&self.cfg, model_name, model, port, slot),
-                RT_MLX => mlx_argv(&self.cfg, model, port),
+                RT_VLLM => (
+                    vllm_argv(&self.cfg, model_name, model, port, slot),
+                    "/v1/models",
+                ),
+                RT_SGLANG => (
+                    sglang_argv(&self.cfg, model_name, model, port, slot),
+                    "/v1/models",
+                ),
+                RT_MLX => (mlx_argv(&self.cfg, model, port), "/v1/models"),
+                RT_SDCPP => (
+                    sdcpp_argv(
+                        &self.cfg,
+                        eff_bin.as_deref(),
+                        model,
+                        port,
+                        storage_dir.as_deref(),
+                        thread_cap,
+                    ),
+                    "/v1/models",
+                ),
+                RT_WHISPERCPP => (
+                    whispercpp_argv(
+                        &self.cfg,
+                        eff_bin.as_deref(),
+                        model,
+                        port,
+                        storage_dir.as_deref(),
+                        matches!(mode, ExecutionMode::Cpu | ExecutionMode::Nvme),
+                        thread_cap,
+                    ),
+                    "/health",
+                ),
+                RT_PIPER => {
+                    let raw_piper = eff_bin.as_deref().unwrap_or("piper");
+                    let resolved_piper = super::which(raw_piper).ok_or_else(|| {
+                        format!(
+                            "'{raw_piper}' not found on PATH; install piper under ~/.local/bin (see docs/model-finder.md)"
+                        )
+                    })?;
+                    let gw_exe = std::env::current_exe()
+                        .map_err(|e| format!("cannot locate locaility-gateway binary: {e}"))?;
+                    (
+                        piper_bridge_argv(
+                            &gw_exe,
+                            &resolved_piper.to_string_lossy(),
+                            &self.cfg,
+                            model_name,
+                            model,
+                            port,
+                            storage_dir.as_deref(),
+                        ),
+                        "/health",
+                    )
+                }
                 other => return Err(format!("unknown runtime '{other}'")),
             };
-            (a, "/v1/models", false)
+            (a, hp, false)
         };
 
         if mode == ExecutionMode::Nvme || model.allow_disk_offload {
@@ -450,6 +512,25 @@ impl NativeRuntime {
                 );
                 let _ = self.unload_slot(Some(other), slot_name).await;
             }
+        }
+    }
+
+    /// Reconcile shared-router vs isolated-server handoffs on a GPU slot before
+    /// checking VRAM reserves (stopping an old `server-<slot>` when returning to
+    /// `llama-server`, or unloading stale `llamacpp` models when launching `sdcpp`).
+    pub(super) async fn reconcile_gpu_slot_handoff(
+        &self,
+        model_name: &str,
+        slot_name: &str,
+        use_isolated: bool,
+        slot_dev: &str,
+    ) {
+        if !use_isolated {
+            self.stop_proc(&format!("server-{slot_name}"));
+        } else if self.cfg.runtime == "llamacpp" && slot_dev == "gpu" {
+            let st = self.llamacpp_statuses().await;
+            self.unload_stale_llamacpp_gpu_models(model_name, slot_name, &st)
+                .await;
         }
     }
 

@@ -469,6 +469,8 @@ pub fn default_trusted_hf_orgs() -> Vec<String> {
         "MaziyarPanahi",
         "lmstudio-community",
         "second-state",
+        "ggerganov",
+        "leejet",
     ]
     .into_iter()
     .map(str::to_string)

@@ -176,6 +176,14 @@ pub const OPTIONAL_PREF_KEYS: &[PrefKey] = &[
         choices: &["off", "warn", "enforce"],
         default: "enforce",
     },
+    PrefKey {
+        id: "auto_trial",
+        label: "Weekly idle sandbox trials",
+        description: "Weekly quiet/idle trial scope: off (default, zero-download checks only), harnesses (isolated temp-HOME sandbox trials), or all (sandbox harnesses plus top Pareto model challengers).",
+        kind: "enum",
+        choices: &["off", "harnesses", "all"],
+        default: "off",
+    },
 ];
 
 /// Map legacy preference IDs (such as `scope_grokbot`) to their canonical ID.

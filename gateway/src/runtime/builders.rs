@@ -59,6 +59,14 @@ pub fn is_downloaded(model: &ModelSpec) -> bool {
     if model.has_external_url() {
         return true;
     }
+    if model
+        .runtime
+        .as_deref()
+        .and_then(super::engines::canonical_runtime)
+        == Some(super::engines::RT_PIPER)
+    {
+        return super::piper_tts::probe_cached_piper_onnx_path(model).is_some();
+    }
     let Some(src) = model.source.as_deref() else {
         return false;
     };
@@ -120,7 +128,7 @@ fn is_safe_revision_segment(s: &str) -> bool {
         && !s.contains('\0')
 }
 
-fn resolve_hf_snapshot_dir(model: &ModelSpec) -> Option<(PathBuf, Option<&str>)> {
+pub(super) fn resolve_hf_snapshot_dir(model: &ModelSpec) -> Option<(PathBuf, Option<&str>)> {
     let src = model.source.as_deref()?.trim();
     let (repo, quant_opt) = match src.split_once(':') {
         Some((r, q)) => (r.trim(), Some(q.trim()).filter(|s| !s.is_empty())),
@@ -180,7 +188,7 @@ pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
     let mut files = Vec::new();
     collect_snapshot_gguf_files(&snap_dir, &mut files, "");
     if files.is_empty() {
-        return None;
+        return super::piper_tts::probe_cached_piper_onnx_size_gib(model);
     }
     let total_bytes: u64 = if let Some(q) = quant_opt {
         let q_low = q.to_ascii_lowercase();
@@ -292,19 +300,10 @@ const DISK_OFFLOAD_STRIP_INI_KEYS: &[&str] = &["no-mmap", "mlock", "mmap"];
 
 /// The INI block for one model in a models preset (shared by the full preset
 /// and the per-slot CPU preset, issue #27).
-fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
-    let src = m.source.as_deref().unwrap_or("");
-    let expanded = expand_home(src);
-    let is_local = src.ends_with(".gguf") || expanded.exists();
-    let src_str = if is_local && expanded.exists() {
-        expanded.to_string_lossy().to_string()
-    } else {
-        src.to_string()
-    };
+fn model_ini_section(cfg: &Config, name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
     let mut lines = vec![String::new(), format!("[{name}]")];
-    lines.push(format!(
-        "{} = {src_str}",
-        if is_local { "model" } else { "hf-repo" }
+    lines.extend(super::lora_media::render_llamacpp_source_and_lora_lines(
+        cfg, m, None,
     ));
     if let Some(ctx) = m.context {
         lines.push(format!("ctx-size = {ctx}"));
@@ -366,10 +365,19 @@ pub fn render_models_ini(cfg: &Config) -> String {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
     for (name, m) in &cfg.models {
-        if m.has_external_url() {
+        let non_llamacpp_override = m
+            .runtime
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|rt| {
+                !super::engines::canonical_runtime(rt)
+                    .is_some_and(super::engines::is_llamacpp_family)
+            });
+        if m.has_external_url() || non_llamacpp_override {
             continue;
         }
-        lines.extend(model_ini_section(name, m, false));
+        lines.extend(model_ini_section(cfg, name, m, false));
     }
     lines.push(String::new());
     lines.join("\n")
@@ -404,7 +412,7 @@ pub fn render_slot_models_ini(cfg: &Config, model_name: &str) -> String {
     for (k, v) in &defaults {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
-    lines.extend(model_ini_section(model_name, m, true));
+    lines.extend(model_ini_section(cfg, model_name, m, true));
     lines.push(String::new());
     lines.join("\n")
 }
@@ -529,10 +537,11 @@ pub fn vllm_argv(
         .pipeline_parallel_size
         .unwrap_or(s.pipeline_parallel_size)
         .max(1);
+    let (vllm_src, lora_args) = super::lora_media::resolve_vllm_source_and_lora_args(cfg, name, m);
     let mut a = vec![
         cfg.server_bin.as_deref().unwrap_or("vllm").to_string(),
         "serve".to_string(),
-        m.source.clone().unwrap_or_default(),
+        vllm_src,
         "--host".to_string(),
         cfg.host.clone(),
         "--port".to_string(),
@@ -544,6 +553,7 @@ pub fn vllm_argv(
         "--max-num-seqs".to_string(),
         s.max_concurrency.max(1).to_string(),
     ];
+    a.extend(lora_args);
     if pp > 1 {
         a.push("--pipeline-parallel-size".to_string());
         a.push(pp.to_string());
@@ -650,6 +660,9 @@ mod tests {
 
     #[test]
     fn renders_models_ini_with_defaults_and_presets() {
+        let _env = crate::kit::test_env::lock_env();
+        let empty_hub = crate::kit::test_env::unique_temp_dir("builders-empty-hf-hub");
+        let _hub = crate::kit::test_env::EnvGuard::set("HF_HUB_CACHE", &empty_hub);
         let mut cfg = Config::default();
         cfg.defaults
             .insert("flash-attn".into(), Value::String("on".into()));

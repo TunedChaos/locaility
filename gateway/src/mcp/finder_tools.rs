@@ -53,6 +53,9 @@ pub(super) fn definitions() -> Value {
                     "run": {"type": "string", "description": "Tool recipe: run command recorded in the config entry."},
                     "include": {"type": "array", "items": {"type": "string"}, "description": "Tool recipe: exact repo files to download (default: weight files)."},
                     "revision": {"type": "string", "description": "Optional pinned git commit SHA or tag on Hugging Face (recommended when router.discovery.require_pinned_revision is enabled)."},
+                    "runtime": {"type": "string", "description": "Optional managed runtime engine override (e.g. 'whispercpp', 'sdcpp', 'llamacpp', 'vllm')."},
+                    "adapter_of": {"type": "string", "description": "Optional base model alias (or '<org>/<repo>') when registering a hot-mounted GGUF LoRA adapter."},
+                    "lora_scale": {"type": "number", "description": "Optional positive LoRA scaling factor (> 0.0) when adapter_of is set."},
                     "allow_unverified_org": {"type": "boolean", "description": "Explicitly allow downloading from a Hugging Face namespace outside router.discovery.trusted_hf_orgs after user approval (default false)."},
                     "accept_license": {"type": "boolean", "description": "Acknowledge upstream model license, attribution duties, and user compliance responsibility for non-permissive/community-threshold/non-commercial models after user approval (default false)."}
                 },
@@ -240,6 +243,15 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         allow_tty_prompt: false,
+        runtime: args
+            .get("runtime")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        adapter_of: args
+            .get("adapter_of")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        lora_scale: args.get("lora_scale").and_then(Value::as_f64),
     };
     let node = args
         .get("node")

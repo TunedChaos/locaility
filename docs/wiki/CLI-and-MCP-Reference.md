@@ -44,9 +44,10 @@ locaility bench              # challenger benchmarks for one role
 locaility bench calibrate [--nodes all|N1,N2 --modes gpu,hybrid,cpu,nvme --seed-priors] # bootstrap 4-tier fleet scorecards
 locaility bench challenge [--role all|ROLE --cases N --promote] # smallest-to-largest quick-bench verification ladder
 locaility bench radar [--probe] [--json] # active optimization profile, calibration coverage, pain signals, and Pareto recommendations
+locaility bench trial [--role ROLE --apply --yes --promote] # Pareto challenger load-smoke & micro-bench trial with auto-loser cleanup
 locaility bench sync-priors  # sync SHA256-verified community benchmark priors from TunedChaos/locaility-benchmarks
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
-locaility harness            # 44-harness catalog, auto-pool router, advisor, test-drive, audit, dismiss & MCP (list|recommend|compare|prereqs|select|sync-models|run|test-drive|audit|skills|intel|dismiss|mcp|migrate)
+locaility harness            # 44-harness catalog, auto-pool router, advisor, verify, test-drive, audit, dismiss & MCP (list|recommend|compare|prereqs|select|sync-models|run|test-drive|audit|verify|skills|intel|dismiss|mcp|migrate)
 locaility secret             # OS-keyring-first write-only blind secrets store (list|set|delete|backends)
 locaility tui                # interactive 3-tab terminal UI across slots, models, harnesses & secrets (--once --interval --tab)
 locaility top                # alias for locaility tui

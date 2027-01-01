@@ -143,6 +143,17 @@ fn parse_get_request(
             .and_then(Value::as_bool)
             .unwrap_or(false),
         allow_tty_prompt: false,
+        runtime: payload
+            .get("runtime")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        adapter_of: payload
+            .get("adapter_of")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        lora_scale: payload.get("lora_scale").and_then(Value::as_f64),
     })
 }
 

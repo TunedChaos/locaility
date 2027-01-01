@@ -114,7 +114,9 @@ fn resolve_arm_mode_and_runtime<'a>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn estimate_swap_and_run_s(
+    cfg: &Config,
     arm: &FeasibleArm<'_>,
     card: &ModelScorecard,
     output_tokens: i64,
@@ -180,7 +182,15 @@ fn estimate_swap_and_run_s(
             }
         }
         ArmPlacement::Swap => {
-            if non_gpu_mode {
+            if let Some(sp) = spec.filter(|sp| {
+                crate::runtime::lora_media::is_hot_lora_sibling_on_slot(
+                    cfg,
+                    sp,
+                    arm.slot.and_then(|s| s.model.as_deref()),
+                )
+            }) {
+                crate::runtime::lora_media::hot_lora_swap_s(sp)
+            } else if non_gpu_mode {
                 estimate_tier_load_s(
                     mode,
                     true,
@@ -478,7 +488,7 @@ pub fn try_select_feasible_with_facets(
                 &sampled_probs[&(node.clone(), arm_fp.clone(), arm.model_name.to_string())];
             let hw_ref = (node == "local").then_some(local_hw.as_ref()).flatten();
             let (t_swap, t_run) =
-                estimate_swap_and_run_s(arm, card, output_tok, mode, eff_rt, spec, hw_ref);
+                estimate_swap_and_run_s(cfg, arm, card, output_tok, mode, eff_rt, spec, hw_ref);
             let breaches = exceeds_urgency_sla(urgency, eff_sla, max_latency_s, t_swap, t_run);
             (t_swap, t_run, breaches)
         })

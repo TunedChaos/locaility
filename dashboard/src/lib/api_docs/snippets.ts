@@ -38,6 +38,15 @@ export function buildCurlSnippet(
 		return `# Connect with websocat or any WebSocket client:\nwebsocat -H "Authorization: Bearer $LOCAILITY_ADMIN_TOKEN" "${wsBase}${rel}"`;
 	}
 
+	if (ep.path === '/v1/audio/transcriptions' || ep.path === '/v1/audio/translations') {
+		return [
+			`curl -sS -X POST "${base}${rel}"`,
+			`  -H "X-LOCAILITY-Agent: my-app"`,
+			`  -F "model=auto"`,
+			`  -F "file=@sample.wav"`
+		].join(' \\\n');
+	}
+
 	const lines: string[] = [];
 	const streamFlag = ep.transport === 'sse' ? '-N ' : '';
 	const methodFlag = ep.method === 'GET' ? '' : `-X ${ep.method} `;
@@ -134,7 +143,32 @@ export function buildSdkSnippet(
 	queryValues: Record<string, string> = {}
 ): { label: string; code: string } {
 	const base = (origin || 'http://127.0.0.1:18765').replace(/\/+$/, '');
-	if (ep.path === '/v1/chat/completions' || ep.path === '/v1/models' || ep.path === '/v1/embeddings' || ep.path === '/v1/responses') {
+	if (
+		ep.path === '/v1/chat/completions' ||
+		ep.path === '/v1/models' ||
+		ep.path === '/v1/embeddings' ||
+		ep.path === '/v1/responses' ||
+		ep.path === '/v1/images/generations' ||
+		ep.path === '/v1/audio/transcriptions' ||
+		ep.path === '/v1/audio/translations' ||
+		ep.path === '/v1/audio/speech'
+	) {
+		const sdkCall =
+			ep.path === '/v1/models'
+				? `const list = await client.models.list();\nconsole.log(list.data);`
+				: ep.path === '/v1/embeddings'
+					? `const emb = await client.embeddings.create({ model: 'embed', input: 'hello' });\nconsole.log(emb.data[0].embedding.length);`
+					: ep.path === '/v1/responses'
+						? `const resp = await client.responses.create({ model: 'auto', input: 'Hello!' });\nconsole.log(resp.output_text);`
+						: ep.path === '/v1/images/generations'
+							? `const img = await client.images.generate({ model: 'auto', prompt: 'Pixel-art server rack', size: '512x512' });\nconsole.log(img.data?.[0]);`
+							: ep.path === '/v1/audio/transcriptions'
+								? `import fs from 'node:fs';\nconst tx = await client.audio.transcriptions.create({ model: 'auto', file: fs.createReadStream('sample.wav') });\nconsole.log(tx.text);`
+								: ep.path === '/v1/audio/translations'
+									? `import fs from 'node:fs';\nconst tr = await client.audio.translations.create({ model: 'auto', file: fs.createReadStream('sample.wav') });\nconsole.log(tr.text);`
+									: ep.path === '/v1/audio/speech'
+										? `const speech = await client.audio.speech.create({ model: 'auto', voice: 'alloy', input: 'Hello from local TTS!' });\nconst bytes = Buffer.from(await speech.arrayBuffer());\nconsole.log(bytes.length);`
+										: `const completion = await client.chat.completions.create({\n  model: 'auto:code',\n  messages: [{ role: 'user', content: 'Hello from OpenAI SDK!' }]\n});\nconsole.log(completion.choices[0]?.message?.content);`;
 		return {
 			label: 'OpenAI SDK (JS)',
 			code: [
@@ -146,13 +180,7 @@ export function buildSdkSnippet(
 				`  defaultHeaders: { 'X-LOCAILITY-Agent': 'my-app' }`,
 				`});`,
 				``,
-				ep.path === '/v1/models'
-					? `const list = await client.models.list();\nconsole.log(list.data);`
-					: ep.path === '/v1/embeddings'
-						? `const emb = await client.embeddings.create({ model: 'embed', input: 'hello' });\nconsole.log(emb.data[0].embedding.length);`
-						: ep.path === '/v1/responses'
-							? `const resp = await client.responses.create({ model: 'auto', input: 'Hello!' });\nconsole.log(resp.output_text);`
-							: `const completion = await client.chat.completions.create({\n  model: 'auto:code',\n  messages: [{ role: 'user', content: 'Hello from OpenAI SDK!' }]\n});\nconsole.log(completion.choices[0]?.message?.content);`
+				sdkCall
 			].join('\n')
 		};
 	}

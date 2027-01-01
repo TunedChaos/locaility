@@ -504,6 +504,13 @@ pub async fn router_radar_probe_post(
         )
         .into_response();
     }
+    if crate::bench::auto_probe::any_slot_transitioning(&state.scheduler.snapshot_slots()) {
+        return GatewayError::invalid_request(
+            "a slot is currently loading or unloading; wait for slots to settle before probing"
+                .to_string(),
+        )
+        .into_response();
+    }
     let cfg = state
         .config
         .read()

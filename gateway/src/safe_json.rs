@@ -11,12 +11,20 @@ use serde_json::{Map, Number, Value};
 const MAX_DEPTH: usize = 16;
 const MAX_ENTRIES: usize = 1024;
 
-/// Parse a bounded JSON object from raw UTF-8 bytes.
-///
-/// Rejects empty bodies, inputs larger than `max_bytes`, nesting deeper than
-/// `MAX_DEPTH` (16), arrays or objects with more than `MAX_ENTRIES` (1024)
-/// elements, non-object roots, and trailing non-whitespace bytes.
+/// Parse a bounded JSON object from raw UTF-8 bytes using standard admin bounds
+/// (`MAX_DEPTH` = 16, `MAX_ENTRIES` = 1024).
 pub(crate) fn parse_bounded_json_object(bytes: &[u8], max_bytes: usize) -> Result<Value, String> {
+    parse_bounded_json_object_with_limits(bytes, max_bytes, MAX_DEPTH, MAX_ENTRIES)
+}
+
+/// Parse a bounded JSON object from raw UTF-8 bytes with explicit depth and
+/// container-entry limits.
+pub(crate) fn parse_bounded_json_object_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_depth: usize,
+    max_entries: usize,
+) -> Result<Value, String> {
     if bytes.is_empty() {
         return Err("empty request body".to_string());
     }
@@ -28,7 +36,12 @@ pub(crate) fn parse_bounded_json_object(bytes: &[u8], max_bytes: usize) -> Resul
         ));
     }
     std::str::from_utf8(bytes).map_err(|e| format!("request body is not valid UTF-8: {e}"))?;
-    let mut parser = Parser { bytes, pos: 0 };
+    let mut parser = Parser {
+        bytes,
+        pos: 0,
+        max_depth,
+        max_entries,
+    };
     parser.skip_ws();
     let val = parser.parse_value(1)?;
     parser.skip_ws();
@@ -44,6 +57,8 @@ pub(crate) fn parse_bounded_json_object(bytes: &[u8], max_bytes: usize) -> Resul
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    max_depth: usize,
+    max_entries: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -80,8 +95,8 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_DEPTH {
-            return Err(format!("JSON nesting depth exceeds {MAX_DEPTH}"));
+        if depth > self.max_depth {
+            return Err(format!("JSON nesting depth exceeds {}", self.max_depth));
         }
         self.skip_ws();
         match self.peek() {
@@ -124,8 +139,8 @@ impl<'a> Parser<'a> {
             return Ok(Value::Object(map));
         }
         loop {
-            if map.len() >= MAX_ENTRIES {
-                return Err(format!("JSON object exceeds {MAX_ENTRIES} entries"));
+            if map.len() >= self.max_entries {
+                return Err(format!("JSON object exceeds {} entries", self.max_entries));
             }
             self.skip_ws();
             let key = self.parse_string()?;
@@ -153,8 +168,8 @@ impl<'a> Parser<'a> {
             return Ok(Value::Array(arr));
         }
         loop {
-            if arr.len() >= MAX_ENTRIES {
-                return Err(format!("JSON array exceeds {MAX_ENTRIES} elements"));
+            if arr.len() >= self.max_entries {
+                return Err(format!("JSON array exceeds {} elements", self.max_entries));
             }
             let val = self.parse_value(depth + 1)?;
             arr.push(val);

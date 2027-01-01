@@ -9,6 +9,7 @@ mod cli_ext;
 pub mod custom;
 mod docs;
 mod docs_ext;
+pub mod install_timeout;
 mod intel_parse;
 pub mod intel_sync;
 pub mod licensing;
@@ -30,6 +31,7 @@ pub mod rubric;
 pub mod runner;
 pub mod test_drive;
 pub mod upgrade_advisor;
+pub mod verify_install;
 pub mod wire;
 
 pub use licensing::HarnessLicensing;

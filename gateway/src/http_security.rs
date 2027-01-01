@@ -284,6 +284,7 @@ fn check_csrf(
 fn check_content_type_with_binary(
     headers: &HeaderMap,
     allow_binary: bool,
+    allow_multipart: bool,
 ) -> Result<(), GatewayError> {
     let ct_count = headers.get_all(CONTENT_TYPE).into_iter().count();
     if ct_count > 1 {
@@ -316,7 +317,8 @@ fn check_content_type_with_binary(
     let json_ok =
         mime == "application/json" || (mime.starts_with("application/") && mime.ends_with("+json"));
     let binary_ok = allow_binary && mime == "application/octet-stream";
-    if !json_ok && !binary_ok {
+    let multipart_ok = allow_multipart && mime == "multipart/form-data";
+    if !json_ok && !binary_ok && !multipart_ok {
         return Err(unsupported_media_type(
             "request bodies must be JSON (Content-Type application/json)",
         ));
@@ -326,7 +328,7 @@ fn check_content_type_with_binary(
 
 #[cfg(test)]
 fn check_content_type(headers: &HeaderMap) -> Result<(), GatewayError> {
-    check_content_type_with_binary(headers, false)
+    check_content_type_with_binary(headers, false, false)
 }
 
 /// True when this request must run the full CSRF + Content-Type gauntlet:
@@ -358,6 +360,7 @@ fn enforce_security(
     bind_host: &str,
     allowed_hosts: &[String],
     allow_binary: bool,
+    allow_multipart: bool,
 ) -> Result<(), GatewayError> {
     let (host, host_port) = parse_host_header(headers)?;
     if !host_allowed(&host, bind_host, allowed_hosts) {
@@ -368,7 +371,7 @@ fn enforce_security(
     }
     check_csrf(headers, &host, host_port, allowed_hosts, bind_host)?;
     if matches!(*method, Method::POST | Method::PUT | Method::PATCH) {
-        check_content_type_with_binary(headers, allow_binary)?;
+        check_content_type_with_binary(headers, allow_binary, allow_multipart)?;
     }
     Ok(())
 }
@@ -386,12 +389,18 @@ pub async fn gateway_guard(
         (cfg.gateway.host.clone(), cfg.gateway.allowed_hosts.clone())
     };
     let is_admin = crate::schema::is_admin_path(request.uri().path());
+    let allow_multipart = *request.method() == Method::POST
+        && matches!(
+            request.uri().path(),
+            "/v1/audio/transcriptions" | "/v1/audio/translations"
+        );
     match enforce_security(
         request.method(),
         request.headers(),
         &bind_host,
         &allowed,
         false,
+        allow_multipart,
     ) {
         Ok(()) => {
             if let Some(resp) =
@@ -420,6 +429,7 @@ pub async fn node_guard(State(bind_host): State<String>, request: Request, next:
         &bind_host,
         &[],
         allow_binary,
+        false,
     ) {
         Ok(()) => next.run(request).await,
         Err(err) => err.into_response(),

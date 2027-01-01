@@ -5,7 +5,6 @@
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -536,30 +535,12 @@ pub fn check_prereqs(harness_id: Option<&str>, prereq_ids: &[String]) -> PrereqR
 
 pub fn run_cmd_with_augmented_path(cmd: &str) -> Result<(), String> {
     let home = current_home_dir();
-    let mut proc = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    proc.env("PATH", augmented_user_path(home.as_deref()));
-    let out = proc
-        .output()
-        .map_err(|e| format!("cannot run prerequisite command: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let detail = if stderr.trim().is_empty() {
-            stdout.trim()
-        } else {
-            stderr.trim()
-        };
-        return Err(format!("command failed ({}): {}", out.status, detail));
-    }
-    Ok(())
+    let path = augmented_user_path(home.as_deref());
+    super::install_timeout::run_cmd_with_augmented_path_timeout(
+        cmd,
+        path,
+        super::install_timeout::effective_install_timeout(),
+    )
 }
 
 pub fn ensure_prereqs_with_runner<F, R>(

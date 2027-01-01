@@ -201,7 +201,20 @@ pub fn select_model_with_bandit(
             mod_matching
         }
     } else {
-        pool
+        let text_pool: Vec<(&String, &ModelSpec)> = pool
+            .iter()
+            .copied()
+            .filter(|(name, spec)| {
+                !crate::runtime::engines::is_dedicated_media_runtime(spec.runtime.as_deref())
+                    && crate::facets::effective_model_modalities(name, spec)
+                        .contains(&crate::facets::Modality::Text)
+            })
+            .collect();
+        if text_pool.is_empty() && !req.strict_modality_gate {
+            pool
+        } else {
+            text_pool
+        }
     };
 
     let stamp_facet_meta = |mut res: PickResult| -> PickResult {

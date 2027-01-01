@@ -9,11 +9,13 @@
 mod tests;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,12 +23,14 @@ use serde_json::Value;
 use crate::cli_kit::load_config_json;
 use crate::secrets_store::resolve_secret_value;
 
-use super::intel_sync::load_verified_harness_intel;
 use super::pty_prompts::{classify_installer_prompt, InputSource, InstallerPromptState};
+use super::pty_spawn::{
+    build_combined_install_script, home_override_from_env, preflight_install_entry,
+    spawn_interactive_process_with_env,
+};
 #[cfg(unix)]
-use super::pty_spawn::is_fd_echo_disabled;
-use super::pty_spawn::{build_combined_install_script, spawn_interactive_process};
-use super::{find_graveyard_match, load_catalog, wire, HarnessEntry};
+use super::pty_spawn::{is_fd_canonical_disabled, is_fd_echo_disabled};
+use super::{wire, HarnessEntry};
 
 static NEXT_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 const MAX_ACTIVE_SESSIONS: usize = 4;
@@ -67,6 +71,8 @@ pub struct SessionSnapshot {
     pub exit_code: Option<i32>,
     pub wire_action: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub auto_answers: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +111,8 @@ struct SessionInner {
     exit_code: Option<i32>,
     wire_action: Option<String>,
     error: Option<String>,
+    last_activity: Instant,
+    timed_out: bool,
     cancelled: bool,
 }
 
@@ -127,6 +135,7 @@ impl SessionInner {
             exit_code: self.exit_code,
             wire_action: self.wire_action.clone(),
             error: self.error.clone(),
+            auto_answers: self.auto_answers,
         }
     }
 
@@ -137,6 +146,20 @@ impl SessionInner {
             self.inspect_fd
                 .as_ref()
                 .is_some_and(|fd| is_fd_echo_disabled(fd.as_raw_fd()))
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    fn is_live_canonical_disabled(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            self.inspect_fd
+                .as_ref()
+                .is_some_and(|fd| is_fd_canonical_disabled(fd.as_raw_fd()))
         }
         #[cfg(not(unix))]
         {
@@ -230,6 +253,7 @@ pub struct InstallSessionManager {
     sessions: Mutex<BTreeMap<String, Arc<Mutex<SessionInner>>>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drive_reader_loop(
     session: Arc<Mutex<SessionInner>>,
     mut child: Child,
@@ -237,6 +261,7 @@ fn drive_reader_loop(
     entry: HarnessEntry,
     state_dir: PathBuf,
     auto_answer_routine: bool,
+    home_override: Option<PathBuf>,
 ) {
     let mut buf = [0u8; 2048];
     loop {
@@ -245,6 +270,7 @@ fn drive_reader_loop(
             Ok(n) => {
                 let text = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let mut guard = session.lock().unwrap_or_else(|e| e.into_inner());
+                guard.last_activity = Instant::now();
                 guard.push_output_chunk(&text, false);
                 let echo_disabled = guard.is_live_echo_disabled();
                 let classified = classify_installer_prompt(&guard.rolling_tail, echo_disabled);
@@ -258,7 +284,21 @@ fn drive_reader_loop(
                         && guard.auto_answers < MAX_AUTO_ANSWERS
                         && guard.last_auto_prompt.as_deref() != Some(prompt_line.as_str())
                     {
-                        let line_to_send = format!("{suggested_reply}\n");
+                        let raw_key_menu = prompt_line.starts_with("Choose an action:");
+                        if raw_key_menu {
+                            drop(guard);
+                            std::thread::sleep(Duration::from_millis(20));
+                            guard = session.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                        let line_to_send = if raw_key_menu || guard.is_live_canonical_disabled() {
+                            if suggested_reply.is_empty() {
+                                "\r".to_string()
+                            } else {
+                                suggested_reply.clone()
+                            }
+                        } else {
+                            format!("{suggested_reply}\n")
+                        };
                         let wrote_ok = guard
                             .writer
                             .as_mut()
@@ -309,6 +349,10 @@ fn drive_reader_loop(
     guard.prompt_state = InstallerPromptState::None;
     guard.redacted_secrets.clear();
 
+    if guard.timed_out {
+        return;
+    }
+
     if guard.cancelled {
         guard.status = SessionStatus::Cancelled;
         guard.stage = "cancelled".to_string();
@@ -318,7 +362,7 @@ fn drive_reader_loop(
     if exit_code == Some(0) {
         guard.stage = "wiring".to_string();
         let cfg = load_config_json(&state_dir);
-        match wire::sync_harness_config(&entry, &cfg, false) {
+        match wire::sync_harness_config_with_home(&entry, &cfg, false, home_override.as_deref()) {
             Ok(res) => {
                 guard.wire_action = Some(res.action);
                 guard.stage = "done".to_string();
@@ -352,35 +396,30 @@ impl InstallSessionManager {
         state_dir: &Path,
         opts: StartSessionOpts,
     ) -> Result<SessionSnapshot, String> {
-        let catalog = load_catalog(state_dir)?;
-        let mut all_g = catalog.graveyard;
-        if let Some(hi) = load_verified_harness_intel(state_dir) {
-            all_g.extend(hi.graveyard_updates);
-        }
-        if let Some(g) = find_graveyard_match(&all_g, &opts.harness_id) {
-            return Err(format!(
-                "'{}' is blocked by the harness graveyard ({}): {} (replacement: {})",
-                g.id,
-                g.status,
-                g.reason,
-                g.replacement_id.as_deref().unwrap_or("opencode")
-            ));
-        }
-        let entry = catalog
-            .harnesses
-            .into_iter()
-            .find(|e| e.id == opts.harness_id)
-            .ok_or_else(|| format!("unknown harness '{}'", opts.harness_id))?;
-
-        crate::licensing::ensure_harness_consent(
+        self.start_session_with_timeout(
             state_dir,
-            &entry,
-            opts.accept_license,
-            crate::licensing::ConsentMethod::ApiConfirmation,
-            false,
+            opts,
+            super::install_timeout::effective_install_timeout(),
         )
-        .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    }
 
+    pub fn start_session_with_timeout(
+        &self,
+        state_dir: &Path,
+        opts: StartSessionOpts,
+        timeout: Duration,
+    ) -> Result<SessionSnapshot, String> {
+        self.start_session_with_env(state_dir, opts, timeout, &[])
+    }
+
+    pub fn start_session_with_env(
+        &self,
+        state_dir: &Path,
+        opts: StartSessionOpts,
+        timeout: Duration,
+        env_overrides: &[(String, OsString)],
+    ) -> Result<SessionSnapshot, String> {
+        let entry = preflight_install_entry(state_dir, &opts.harness_id, opts.accept_license)?;
         let (initial_stage, script) = build_combined_install_script(&entry, opts.install_prereqs)?;
 
         let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -415,7 +454,8 @@ impl InstallSessionManager {
             }
         }
 
-        let spawned = spawn_interactive_process(&script)?;
+        let spawned = spawn_interactive_process_with_env(&script, env_overrides)?;
+        let home_override = home_override_from_env(env_overrides);
         let pid = spawned.child.id();
         let seq_id = NEXT_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
         let session_id = format!("pty-{}-{seq_id}", std::process::id());
@@ -440,11 +480,46 @@ impl InstallSessionManager {
             exit_code: None,
             wire_action: None,
             error: None,
+            last_activity: Instant::now(),
+            timed_out: false,
             cancelled: false,
         }));
         let snap = inner.lock().unwrap_or_else(|e| e.into_inner()).snapshot(0);
         map.insert(session_id.clone(), inner.clone());
         drop(map);
+
+        let watch_poll = inner.clone();
+        let watch_fire = inner.clone();
+        super::install_timeout::spawn_session_watchdog(
+            format!("locaility-{session_id}-wd"),
+            timeout,
+            move || {
+                let g = watch_poll.lock().unwrap_or_else(|e| e.into_inner());
+                g.status.is_active().then_some(g.last_activity)
+            },
+            move || {
+                let mut g = watch_fire.lock().unwrap_or_else(|e| e.into_inner());
+                if !g.status.is_active() {
+                    return None;
+                }
+                g.timed_out = true;
+                g.status = SessionStatus::Failed;
+                g.stage = "failed".to_string();
+                g.prompt_state = InstallerPromptState::None;
+                g.writer = None;
+                #[cfg(unix)]
+                {
+                    g.inspect_fd = None;
+                }
+                g.pending_raw.clear();
+                g.redacted_secrets.clear();
+                g.error = Some(format!(
+                    "installer timed out after {} without completing",
+                    super::install_timeout::format_timeout_duration(timeout)
+                ));
+                g.child_pid
+            },
+        );
 
         let sd = state_dir.to_path_buf();
         let auto_ans = opts.auto_answer_routine;
@@ -453,7 +528,7 @@ impl InstallSessionManager {
         let _ = std::thread::Builder::new()
             .name(format!("locaility-{session_id}"))
             .spawn(move || {
-                drive_reader_loop(inner, child, reader, entry, sd, auto_ans);
+                drive_reader_loop(inner, child, reader, entry, sd, auto_ans, home_override);
             });
 
         Ok(snap)
@@ -562,6 +637,7 @@ impl InstallSessionManager {
             .and_then(|_| writer.flush())
             .map_err(|e| format!("failed writing to PTY session: {e}"))?;
 
+        guard.last_activity = Instant::now();
         guard.rolling_tail.clear();
         guard.prompt_state = InstallerPromptState::None;
         guard.status = SessionStatus::Running;
@@ -587,23 +663,27 @@ impl InstallSessionManager {
         guard.pending_raw.clear();
         guard.redacted_secrets.clear();
         if let Some(pid) = guard.child_pid {
-            #[cfg(unix)]
-            {
-                // SAFETY: sends SIGTERM to the child's process group created by setsid().
-                unsafe {
-                    let _ = libc::kill(-(pid as i32), libc::SIGTERM);
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/F", "/T", "/PID", &pid.to_string()])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-            }
+            super::install_timeout::kill_process_tree(pid);
         }
         Ok(guard.snapshot(0))
+    }
+
+    pub fn cancel_all_active(&self) {
+        let ids: Vec<String> = {
+            let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.iter()
+                .filter(|(_, s)| {
+                    s.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .status
+                        .is_active()
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in ids {
+            let _ = self.cancel(&id);
+        }
     }
 }
 
@@ -634,6 +714,8 @@ pub(crate) fn scrub_chunk_stream_for_test(secrets: &[String], chunks: &[&str]) -
         exit_code: None,
         wire_action: None,
         error: None,
+        last_activity: Instant::now(),
+        timed_out: false,
         cancelled: false,
     };
     let mut after_first = String::new();

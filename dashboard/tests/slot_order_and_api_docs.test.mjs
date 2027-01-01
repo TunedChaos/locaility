@@ -104,6 +104,10 @@ test('API Reference catalog covers 100% of frozen docs/interface-contract.json /
 		['POST', '/v1/chat/completions'],
 		['POST', '/v1/completions'],
 		['POST', '/v1/embeddings'],
+		['POST', '/v1/images/generations'],
+		['POST', '/v1/audio/transcriptions'],
+		['POST', '/v1/audio/translations'],
+		['POST', '/v1/audio/speech'],
 		['POST', '/v1/messages'],
 		['POST', '/v1/responses'],
 		['GET', '/events'],
@@ -113,6 +117,19 @@ test('API Reference catalog covers 100% of frozen docs/interface-contract.json /
 		assert.ok(
 			ALL_API_ENDPOINTS.some((item) => item.method === method && item.path === corePath),
 			`API Reference catalog missing core route: ${method} ${corePath}`
+		);
+	}
+
+	const openapiCoreRs = fs.readFileSync(
+		path.join(REPO_ROOT, 'gateway/src/openapi_paths_core.rs'),
+		'utf8'
+	);
+	const rustV1Paths = [...openapiCoreRs.matchAll(/"(\/v1\/[a-z0-9/_-]+)"/g)].map((m) => m[1]);
+	assert.ok(rustV1Paths.length >= 10);
+	for (const v1Path of new Set(rustV1Paths)) {
+		assert.ok(
+			ALL_API_ENDPOINTS.some((item) => item.path === v1Path),
+			`Dashboard API catalog drifted from openapi_paths_core.rs: missing ${v1Path}`
 		);
 	}
 });

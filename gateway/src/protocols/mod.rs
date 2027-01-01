@@ -6,6 +6,7 @@
 //! inward; the translation is pure and unit-tested, the pipeline is shared.
 
 pub mod anthropic;
+pub mod media;
 pub mod responses;
 
 use std::time::Instant;

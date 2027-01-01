@@ -198,6 +198,22 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/chat/completions", post(proxy::proxy))
         .route("/v1/completions", post(proxy::proxy))
         .route("/v1/embeddings", post(proxy::proxy))
+        .route(
+            "/v1/images/generations",
+            post(protocols::media::handle_images_generations),
+        )
+        .route(
+            "/v1/audio/transcriptions",
+            post(protocols::media::handle_audio_transcriptions),
+        )
+        .route(
+            "/v1/audio/translations",
+            post(protocols::media::handle_audio_transcriptions),
+        )
+        .route(
+            "/v1/audio/speech",
+            post(protocols::media::handle_audio_speech),
+        )
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
         .route("/admin/version", get(schema::admin_version))
@@ -414,6 +430,9 @@ fn main() {
         "use" => std::process::exit(rt.block_on(cli_use::run(args_vec, default_state_dir()))),
         "ask" => std::process::exit(rt.block_on(cli_ask::run(args_vec, default_state_dir()))),
         "mcp" => std::process::exit(rt.block_on(mcp::run(args_vec, default_state_dir()))),
+        "tts_serve" => {
+            std::process::exit(rt.block_on(runtime::piper_tts::run_tts_server(args_vec)))
+        }
         _ => rt.block_on(run_gateway(args_vec)),
     }
 }

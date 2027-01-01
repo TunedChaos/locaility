@@ -88,6 +88,154 @@ fn prompt_classifier_distinguishes_sudo_secret_routine_and_user_choice() {
         choice_p,
         InstallerPromptState::UserChoiceRequired { .. }
     ));
+
+    let launch_p = classify_installer_prompt("Start pi now? [Y/n] ", false);
+    match launch_p {
+        InstallerPromptState::RoutineSafe {
+            suggested_reply, ..
+        } => assert_eq!(suggested_reply, "n"),
+        other => panic!("expected RoutineSafe post-install launch 'n', got {other:?}"),
+    }
+
+    let autohand_launch = classify_installer_prompt(
+        "Start Autohand now and send it a first message (\"install check\")? [Y/n] ",
+        false,
+    );
+    match autohand_launch {
+        InstallerPromptState::RoutineSafe {
+            suggested_reply, ..
+        } => assert_eq!(suggested_reply, "n"),
+        other => panic!("expected RoutineSafe autohand launch 'n', got {other:?}"),
+    }
+
+    let pi_path_p =
+        classify_installer_prompt("Add ~/.pi/bin to your PATH in ~/.zshrc now? [Y/n] ", false);
+    match pi_path_p {
+        InstallerPromptState::RoutineSafe {
+            suggested_reply, ..
+        } => assert_eq!(suggested_reply, "y"),
+        other => panic!("expected RoutineSafe pi PATH 'y', got {other:?}"),
+    }
+
+    let pi_menu = classify_installer_prompt(
+        "Choose an action:\n\n  y    Install Pi (default)\n  n    Do nothing\n",
+        true,
+    );
+    match pi_menu {
+        InstallerPromptState::RoutineSafe {
+            suggested_reply, ..
+        } => assert_eq!(suggested_reply, "y"),
+        other => panic!("expected RoutineSafe pi action menu 'y', got {other:?}"),
+    }
+}
+
+#[test]
+fn cli_install_runner_times_out_and_kills_hung_command() {
+    let cmd = if cfg!(windows) {
+        "ping -n 15 127.0.0.1 >NUL"
+    } else {
+        "sleep 10"
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let started = std::time::Instant::now();
+    let err = super::super::install_timeout::run_cmd_with_augmented_path_timeout(
+        cmd,
+        path,
+        std::time::Duration::from_millis(200),
+    )
+    .expect_err("hung installer command must fail on timeout");
+    assert!(
+        err.contains("timed out"),
+        "expected timeout message, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "timeout took too long: {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pty_install_session_times_out_when_hung() {
+    let dir = unique_temp_dir("locaility-pty-timeout");
+    let custom_dir = dir.join("harnesses.d");
+    fs::create_dir_all(&custom_dir).unwrap();
+    fs::write(
+        custom_dir.join("hung-test.json"),
+        serde_json::to_string_pretty(&json!({
+            "harnesses": [{
+                "id": "hung-cli",
+                "name": "Hung CLI",
+                "tier": "community",
+                "protocol": "openai",
+                "footprint": "test",
+                "fit": "test",
+                "binaries": ["hung-cli"],
+                "extra_dirs": [],
+                "prereqs": [],
+                "config_path": dir.join("hung.env").display().to_string(),
+                "install_cmd": "printf 'starting install...\\n'; sleep 15",
+                "run_template": "hung-cli {prompt}",
+                "wire_strategy": "env_profile",
+                "capabilities": {
+                    "multi_model": true,
+                    "non_interactive": true,
+                    "read_only_agent": false,
+                    "rules": false,
+                    "skills": false,
+                    "mcp": false,
+                    "custom_agents": false,
+                    "weak_tool_call_fallback": false
+                }
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Point custom drop-in lookup or state_dir catalog overlay: write rules/harnesses.json in state_dir.
+    let rules_dir = dir.join("rules");
+    fs::create_dir_all(&rules_dir).unwrap();
+    fs::copy(
+        custom_dir.join("hung-test.json"),
+        rules_dir.join("harnesses.json"),
+    )
+    .unwrap();
+
+    let mgr = InstallSessionManager::new();
+    let started = mgr
+        .start_session_with_timeout(
+            &dir,
+            StartSessionOpts {
+                harness_id: "hung-cli".to_string(),
+                install_prereqs: false,
+                auto_answer_routine: true,
+                accept_license: true,
+            },
+            Duration::from_millis(250),
+        )
+        .expect("start hung pty session");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut terminal = None;
+    while Instant::now() < deadline {
+        let snap = mgr.status(&started.session_id, 0).unwrap();
+        if !snap.status.is_active() {
+            terminal = Some(snap);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let snap = terminal.expect("hung PTY session did not terminate within timeout window");
+    assert_eq!(snap.status, SessionStatus::Failed);
+    let err_msg = snap.error.unwrap_or_default();
+    assert!(
+        err_msg.contains("timed out"),
+        "expected PTY timeout error message, got: {err_msg}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

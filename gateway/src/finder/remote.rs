@@ -243,6 +243,9 @@ pub async fn remote_get_json(
         "revision": req.revision,
         "allow_unverified_org": req.allow_unverified_org,
         "accept_license": req.accept_license,
+        "runtime": req.runtime,
+        "adapter_of": req.adapter_of,
+        "lora_scale": req.lora_scale,
     });
     let (path, timeout) = if req.download || req.schedule {
         payload["confirmed"] = json!(true);

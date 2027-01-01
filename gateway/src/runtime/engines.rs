@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::builders::{expand_home, vllm_argv};
+pub use super::lora_media::{RT_SDCPP, RT_WHISPERCPP};
+pub use super::piper_tts::RT_PIPER;
 use crate::config::{Config, ExecutionMode, ModelSpec, SlotConfig, StoragePoolConfig};
 
 pub const RT_LLAMACPP: &str = "llamacpp";
@@ -47,6 +49,9 @@ pub fn canonical_runtime(raw: &str) -> Option<&'static str> {
         "vllm" => Some(RT_VLLM),
         "sglang" => Some(RT_SGLANG),
         "mlx" | "mlxlm" => Some(RT_MLX),
+        "sdcpp" | "stablediffusioncpp" | "sdserver" => Some(RT_SDCPP),
+        "whispercpp" | "whisper" | "whisperserver" => Some(RT_WHISPERCPP),
+        "piper" | "pipercpp" | "pipertts" => Some(RT_PIPER),
         "static" => Some(RT_STATIC),
         _ => None,
     }
@@ -55,6 +60,15 @@ pub fn canonical_runtime(raw: &str) -> Option<&'static str> {
 /// True when the runtime speaks `llama-server`'s `--models-preset` INI protocol.
 pub fn is_llamacpp_family(runtime: &str) -> bool {
     matches!(runtime, RT_LLAMACPP | RT_IK_LLAMACPP | RT_BITNET)
+}
+
+/// True when `runtime` is a dedicated non-chat generative media engine
+/// (`whispercpp`, `sdcpp`, or `piper`) that does not serve `/v1/chat/completions`.
+pub fn is_dedicated_media_runtime(runtime: Option<&str>) -> bool {
+    matches!(
+        runtime.and_then(canonical_runtime),
+        Some(RT_WHISPERCPP | RT_SDCPP | RT_PIPER)
+    )
 }
 
 fn trimmed_nonempty(v: Option<&str>) -> Option<String> {
@@ -81,6 +95,9 @@ pub fn resolve_effective_runtime(
     let server_bin = explicit_bin.or_else(|| match runtime.as_str() {
         RT_IK_LLAMACPP => Some("ik_llama-server".to_string()),
         RT_BITNET => Some("bitnet-server".to_string()),
+        RT_SDCPP => Some("sd-server".to_string()),
+        RT_WHISPERCPP => Some("whisper-server".to_string()),
+        RT_PIPER => Some("piper".to_string()),
         _ => trimmed_nonempty(cfg.server_bin.as_deref()),
     });
     (runtime, server_bin)
@@ -108,23 +125,6 @@ fn fmt_ini(val: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
-}
-
-fn resolve_model_source(src: &str, storage_dir: Option<&Path>) -> (bool, String) {
-    if let Some(dir) = storage_dir {
-        let candidate = dir.join(src);
-        if candidate.exists() {
-            return (true, candidate.to_string_lossy().to_string());
-        }
-    }
-    let expanded = expand_home(src);
-    let is_local = src.ends_with(".gguf") || expanded.exists();
-    let s = if is_local && expanded.exists() {
-        expanded.to_string_lossy().to_string()
-    } else {
-        src.to_string()
-    };
-    (is_local, s)
 }
 
 /// Render a single-model `llama-server --models-preset` INI file tailored for an
@@ -171,13 +171,12 @@ pub fn render_isolated_models_ini(
         lines.push(format!("{k} = {}", fmt_ini(v)));
     }
 
-    let src = m.source.as_deref().unwrap_or("");
-    let (is_local, src_str) = resolve_model_source(src, storage_dir);
     lines.push(String::new());
     lines.push(format!("[{model_name}]"));
-    lines.push(format!(
-        "{} = {src_str}",
-        if is_local { "model" } else { "hf-repo" }
+    lines.extend(super::lora_media::render_llamacpp_source_and_lora_lines(
+        cfg,
+        m,
+        storage_dir,
     ));
     if let Some(ctx) = m.context {
         lines.push(format!("ctx-size = {ctx}"));

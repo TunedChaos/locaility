@@ -187,7 +187,8 @@ pub(crate) fn app_note_for(
 }
 
 pub(crate) fn slot_fits_model(cfg: &Config, s: &SlotSnapshot, spec: &ModelSpec) -> bool {
-    (spec.bypasses_mem_cap(&cfg.runtime) || s.memory_gib >= spec.memory_gib)
+    let eff_mem = crate::runtime::lora_media::effective_model_slot_memory_gib(cfg, spec);
+    (spec.bypasses_mem_cap(&cfg.runtime) || s.memory_gib >= eff_mem)
         && crate::sched_nodes::pin_matches_slot(
             cfg,
             &s.name,

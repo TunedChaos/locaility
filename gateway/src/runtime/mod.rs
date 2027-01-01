@@ -8,6 +8,8 @@ mod adopt;
 pub(crate) mod builders;
 mod cpu_slot;
 pub(crate) mod engines;
+pub(crate) mod lora_media;
+pub(crate) mod piper_tts;
 mod proc;
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,7 @@ pub(crate) mod thrash_guard;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -115,25 +117,7 @@ pub fn effective_load_memory_gib(model_name: &str, m: &crate::config::ModelSpec)
 }
 
 pub fn which(bin: &str) -> Option<PathBuf> {
-    let p = Path::new(bin);
-    if bin.contains(std::path::MAIN_SEPARATOR) || bin.contains('/') {
-        return p.is_file().then(|| p.to_path_buf());
-    }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let cand = dir.join(bin);
-        if cand.is_file() {
-            return Some(cand);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{bin}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
+    lora_media::resolve_binary_on_path_or_user_local(bin)
 }
 
 pub fn port_free(host: &str, port: u16) -> bool {
@@ -192,11 +176,11 @@ impl NativeRuntime {
         let Some((prog, rest)) = argv.split_first() else {
             return Err("empty server argv".to_string());
         };
-        if which(prog).is_none() {
+        let Some(resolved_prog) = which(prog) else {
             return Err(format!(
                 "'{prog}' not found on PATH; install the runtime for this profile (see profiles/)"
             ));
-        }
+        };
         if !port_free(&self.cfg.host, port) {
             if key == "server" && self.adopt_running_router(port).await {
                 return Ok(());
@@ -213,15 +197,15 @@ impl NativeRuntime {
             .map_err(|e| format!("cannot open log file: {e}"))?;
         let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
 
-        let mut cmd = if which("nice").is_some() {
-            let mut c = Command::new("nice");
+        let mut cmd = if let Some(nice_bin) = which("nice") {
+            let mut c = Command::new(nice_bin);
             c.arg("-n")
                 .arg(self.cfg.nice.unwrap_or(10).to_string())
-                .arg(prog)
+                .arg(&resolved_prog)
                 .args(rest);
             c
         } else {
-            let mut c = Command::new(prog);
+            let mut c = Command::new(&resolved_prog);
             c.args(rest);
             c
         };
@@ -329,8 +313,14 @@ impl NativeRuntime {
         for s in slots_or_default(&self.cfg) {
             let key = format!("server-{}", s.name);
             if self.proc_running(&key) {
-                if let Some(p) = self.proc_port(&key) {
-                    live.push(format!("http://{}:{p}/v1/models", self.cfg.host));
+                let st = self.proc_state(&key);
+                if let Some(p) = st.get("port").and_then(Value::as_u64).map(|v| v as u16) {
+                    let hp = st
+                        .get("health_path")
+                        .and_then(Value::as_str)
+                        .filter(|s| s.starts_with('/'))
+                        .unwrap_or("/v1/models");
+                    live.push(format!("http://{}:{p}{hp}", self.cfg.host));
                 }
             }
         }
@@ -476,7 +466,12 @@ impl NativeRuntime {
                     .map(str::to_string),
             });
         }
-        if !allow_download && !is_downloaded(model) {
+        let base_missing = model
+            .adapter_of
+            .as_deref()
+            .and_then(|b| self.cfg.models.get(b.trim()))
+            .is_some_and(|base_spec| !is_downloaded(base_spec));
+        if !allow_download && (!is_downloaded(model) || base_missing) {
             let size = model
                 .size_gib
                 .map(|s| format!(" (about {s} GiB)"))
@@ -540,6 +535,8 @@ impl NativeRuntime {
             max_drive_streams,
         );
 
+        self.reconcile_gpu_slot_handoff(model_name, slot_name, use_isolated, slot_dev)
+            .await;
         if eff_rt == "llamacpp" && !use_isolated {
             let st = self.llamacpp_statuses().await;
             if st.get(model_name).map(String::as_str) == Some("loaded") {

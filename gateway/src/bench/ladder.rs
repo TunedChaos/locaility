@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::bandit_rightsize::{estimate_active_compute_gib, estimate_arm_memory_gib};
 use crate::bench::calibrate::{
-    pick_calibration_models, record_bench_cases_to_scorecard, role_to_tier, UninstalledSuggestion,
+    pick_calibration_models, record_bench_cases_with_role, role_to_tier, UninstalledSuggestion,
 };
 use crate::bench::energy_window;
 use crate::bench::promote::{promote_role, stats_note};
@@ -43,6 +43,13 @@ records empirical pass/fail, tok/s, and Wh into `model_scorecards`, and identifi
 the minimal-sufficient model clearing `--quality-floor` (default 0.90).";
 
 const ALL_ROLES: [&str; 4] = ["triage", "writing", "code", "reasoning"];
+const SPECIALTY_ROLES: [&str; 5] = [
+    "openusd-3d",
+    "gui-control",
+    "vector-2d",
+    "analytics",
+    "accounting",
+];
 const DEFAULT_SECONDARY_BUDGET_GIB: f64 = 6.5;
 
 #[derive(Debug, Clone)]
@@ -273,11 +280,18 @@ pub async fn run_challenge_ladder(
     cfg: &Config,
 ) -> Result<ChallengeReport, String> {
     let suites = load_suites(state_dir, None)?;
-    let roles: Vec<String> = if opts.role == "all" {
-        ALL_ROLES.iter().map(|s| (*s).to_string()).collect()
-    } else {
-        let _ = suites.cases_for(&opts.role)?;
-        vec![opts.role.clone()]
+    let roles: Vec<String> = match opts.role.as_str() {
+        "all" => ALL_ROLES.iter().map(|s| (*s).to_string()).collect(),
+        "specialties" => SPECIALTY_ROLES.iter().map(|s| (*s).to_string()).collect(),
+        "all+specialties" => ALL_ROLES
+            .iter()
+            .chain(SPECIALTY_ROLES.iter())
+            .map(|s| (*s).to_string())
+            .collect(),
+        _ => {
+            let _ = suites.cases_for(&opts.role)?;
+            vec![opts.role.clone()]
+        }
     };
     let raw_cfg = load_state_config(state_dir);
     let ms = machine_state(&raw_cfg, state_dir, None);
@@ -374,7 +388,14 @@ pub async fn run_challenge_ladder(
                 .filter(|v| v.is_finite() && *v >= 0.0);
 
             let key = ScorecardKey::new(&target_node, &hw_fp, model, target_tier);
-            record_bench_cases_to_scorecard(state_dir, cfg, &key, &case_results, energy.as_ref());
+            record_bench_cases_with_role(
+                state_dir,
+                cfg,
+                &key,
+                Some(&role),
+                &case_results,
+                energy.as_ref(),
+            );
 
             runs.push(LadderRunEntry {
                 model: model.clone(),

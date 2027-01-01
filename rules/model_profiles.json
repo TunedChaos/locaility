@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "bundle_version": "2026.12.29",
-  "updated": "2026-12-29",
+  "bundle_version": "2027.01.01",
+  "updated": "2027-01-01",
   "description": "Curated per-model inference parameter profiles, guardrail bounds, per-task overrides, posture deltas, cloud pricing (USD per 1M tokens), and quirk hints for LocAIlity.",
   "profiles": {
     "qwen4*": {
@@ -3126,45 +3126,142 @@
       }
     },
     "qwen3-4b*": {
+      "avoid_tasks": [
+        "hard"
+      ],
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 4096
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 1,
+          "max_tokens": 3072,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 8192
+        }
+      },
       "by_task": {
+        "code": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
         "extract": {
-          "max_tokens": 1024,
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
           "temperature": 0
         },
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 8192,
+          "temperature": 0.1
+        },
+        "review": {
+          "max_rounds": 2,
+          "max_tokens": 4096,
+          "temperature": 0.1
+        },
         "triage": {
-          "max_tokens": 1024,
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
           "temperature": 0
         }
       },
       "defaults": {
-        "max_rounds": 3,
-        "max_tokens": 2048,
-        "temperature": 0.1
+        "max_rounds": 2,
+        "max_tokens": 4096,
+        "temperature": 0.1,
+        "top_p": 0.95
       },
       "evidence": {
-        "measured_date": "2026-12-29",
-        "suite_version": "catalog-v1"
+        "hard_passed": 1,
+        "hard_total": 8,
+        "measured_date": "2027-01-01",
+        "routine_passed": 6,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
-      "family": "qwen3.5-small",
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "small_triage_worker"
+      "execution_hints": {
+        "active_params_b": 4.02,
+        "architecture": "dense",
+        "preferred_cpu_quants": [
+          "Q4_K_M",
+          "IQ4_NL",
+          "Q5_K_M"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 4.02
+      },
+      "facets": [
+        "triage",
+        "writing",
+        "writing/synthesis/summarization",
+        "code",
+        "control/gui/desktop",
+        "analytics/data/statistics"
       ],
-      "thinking_model": false,
+      "family": "qwen3.5-small",
+      "hardware_brackets": {
+        "cpu-only": {
+          "median_tg_tok_s": 17.5,
+          "recommended_max_rounds": 1,
+          "samples": 1
+        },
+        "gpu-24g": {
+          "median_tg_tok_s": 207.4,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        },
+        "gpu-8g": {
+          "median_tg_tok_s": 73.1,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        },
+        "nvme-offload": {
+          "median_tg_tok_s": 17.8,
+          "recommended_max_rounds": 1,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "opencode",
+          "aichat"
+        ]
+      },
+      "kind": "local",
       "licensing": {
         "attribution_required": true,
         "commercial_use": "allowed",
         "license_id": "apache-2.0",
         "redistribution": "with_notice"
       },
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aichat"
-        ]
-      }
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "small_triage_worker",
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "cpu_simd_friendly",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true,
+      "notes": "Compact 4B thinking model (~207 tok/s on gpu-24g, 73 tok/s on gpu-8g, 18 tok/s on cpu/nvme); spends ~95% output on reasoning so 2K caps truncate code tasks."
     },
     "qwen3.5-4b*": {
       "by_task": {
@@ -3537,6 +3634,236 @@
         "cpu_simd_friendly"
       ],
       "thinking_model": false
+    },
+    "qwen3-14b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 4096
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 1,
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0
+        },
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 6144,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 1,
+        "hard_total": 8,
+        "measured_date": "2027-01-01",
+        "routine_passed": 9,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "execution_hints": {
+        "active_params_b": 14.77,
+        "architecture": "dense",
+        "preferred_cpu_quants": [
+          "Q4_K_M",
+          "IQ4_NL",
+          "Q5_K_M"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "hybrid",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 14.77
+      },
+      "facets": [
+        "writing",
+        "writing/synthesis/summarization",
+        "code",
+        "research/synthesis/literature",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3-14b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 82.6,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true,
+      "notes": "Mid-tier 14B dense thinking model (~83 tok/s on gpu-24g, 9/12 routine on ab-v0.11); give >= 6144 max_tokens for code and review tasks."
+    },
+    "qwen3.5-14b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 4096
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 1,
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0
+        },
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 6144,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2027-01-01",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 14.77,
+        "architecture": "dense",
+        "preferred_cpu_quants": [
+          "Q4_K_M",
+          "IQ4_NL",
+          "Q5_K_M"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "hybrid",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 14.77
+      },
+      "facets": [
+        "writing",
+        "writing/synthesis/summarization",
+        "code",
+        "research/synthesis/literature",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3-14b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 82.6,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true
     }
   }
 }

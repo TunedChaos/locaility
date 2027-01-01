@@ -9,7 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::bench::calibrate::{record_bench_cases_to_scorecard, role_to_tier};
+use crate::bench::auto_probe_facets::find_uncalibrated_specialty_arms;
+use crate::bench::calibrate::{
+    record_bench_cases_with_role, record_facet_only_cases, role_to_tier,
+};
 use crate::bench::ladder::{order_models_ascending, select_cases_for_tier};
 use crate::bench::stream::{run_case, CaseResult};
 use crate::bench::suites::load_suites;
@@ -71,6 +74,9 @@ pub struct ChallengerRadarReport {
     pub calibrated_arms: usize,
     pub total_installed_arms: usize,
     pub uncalibrated_arms: Vec<String>,
+    pub calibrated_specialty_arms: usize,
+    pub total_specialty_arms: usize,
+    pub uncalibrated_specialty_arms: Vec<String>,
     pub last_auto_probe: Option<AutoProbeSummary>,
     pub pain_signals: Vec<RadarPainSignal>,
     pub recommendations: Vec<ChallengerCandidate>,
@@ -100,6 +106,17 @@ pub fn is_quiet_hours_now(state_dir: &Path) -> bool {
     let now_s = now_epoch_s();
     let minute_of_day = ((now_s % 86_400) / 60) as u32;
     crate::setup::enforce::in_window(&window, minute_of_day)
+}
+
+/// True when any slot snapshot is currently loading or unloading weights,
+/// during which background idle micro-probes must yield.
+pub fn any_slot_transitioning(slot_rows: &[serde_json::Value]) -> bool {
+    slot_rows.iter().any(|s| {
+        matches!(
+            s.get("state").and_then(serde_json::Value::as_str),
+            Some("loading" | "unloading")
+        )
+    })
 }
 
 /// Evaluate whether an idle micro-calibration probe may run now, returning the
@@ -192,6 +209,14 @@ pub fn find_uncalibrated_arms(
         let Some(spec) = cfg.models.get(model) else {
             continue;
         };
+        if matches!(
+            spec.runtime
+                .as_deref()
+                .and_then(crate::runtime::engines::canonical_runtime),
+            Some("whispercpp" | "sdcpp" | "piper")
+        ) {
+            continue;
+        }
         let m_tier = infer_tier(model, spec);
         for (role, tier) in ROLE_TIERS {
             let role_relevant = m_tier == tier
@@ -354,29 +379,70 @@ pub fn detect_pain_signals(
             }
         }
 
-        // Demand-driven facet gap detection: surface leaf specialties with high escalations.
+        // Demand-driven facet gap detection: filter to currently installed models,
+        // flag any installed model actively escalating (> 20%), and only flag low
+        // posterior mean (< 75%) when no installed model covers that (facet, tier).
+        let mut by_facet_tier: std::collections::BTreeMap<
+            (&str, Tier),
+            Vec<&crate::scorecard::facet_store::FacetScorecard>,
+        > = std::collections::BTreeMap::new();
         for fc in snap.facet_cards().values() {
-            if fc.key.node_id == "local"
+            let is_installed = installed.iter().any(|(n, _)| **n == fc.key.model_id);
+            if is_installed
+                && fc.key.node_id == "local"
                 && (fc.key.hardware_fingerprint == hw_fp
                     || fc.key.hardware_fingerprint.starts_with(&fp_prefix))
                 && fc.total_runs >= 5
                 && fc.key.facet.contains('/')
-                && (fc.escalation_rate() > 0.20 || fc.posterior_mean() < 0.75)
             {
-                signals.push(RadarPainSignal {
-                    kind: "facet_high_escalation".to_string(),
-                    tier: fc.key.task_tier.as_str().to_string(),
-                    role: fc.key.facet.clone(),
-                    summary: format!(
-                        "Model '{}' on facet '{}' ({}) has {:.0}% pass mean and {:.0}% escalation rate across {} runs.",
-                        fc.key.model_id,
-                        fc.key.facet,
-                        fc.key.task_tier.as_str(),
-                        fc.posterior_mean() * 100.0,
-                        fc.escalation_rate() * 100.0,
-                        fc.total_runs
-                    ),
-                });
+                by_facet_tier
+                    .entry((fc.key.facet.as_str(), fc.key.task_tier))
+                    .or_default()
+                    .push(fc);
+            }
+        }
+        for ((facet_name, tier), cards) in by_facet_tier {
+            let mut emitted_esc = false;
+            for fc in &cards {
+                if fc.escalation_rate() > 0.20 {
+                    emitted_esc = true;
+                    signals.push(RadarPainSignal {
+                        kind: "facet_high_escalation".to_string(),
+                        tier: tier.as_str().to_string(),
+                        role: facet_name.to_string(),
+                        summary: format!(
+                            "Model '{}' on facet '{}' ({}) has {:.0}% pass mean and {:.0}% escalation rate across {} runs.",
+                            fc.key.model_id,
+                            facet_name,
+                            tier.as_str(),
+                            fc.posterior_mean() * 100.0,
+                            fc.escalation_rate() * 100.0,
+                            fc.total_runs
+                        ),
+                    });
+                }
+            }
+            if !emitted_esc {
+                if let Some(best_fc) = cards
+                    .into_iter()
+                    .max_by(|a, b| a.posterior_mean().total_cmp(&b.posterior_mean()))
+                {
+                    if best_fc.posterior_mean() < 0.75 {
+                        signals.push(RadarPainSignal {
+                            kind: "facet_high_escalation".to_string(),
+                            tier: tier.as_str().to_string(),
+                            role: facet_name.to_string(),
+                            summary: format!(
+                                "Best calibrated model '{}' on facet '{}' ({}) has {:.0}% pass mean (< 75% target) across {} runs.",
+                                best_fc.key.model_id,
+                                facet_name,
+                                tier.as_str(),
+                                best_fc.posterior_mean() * 100.0,
+                                best_fc.total_runs
+                            ),
+                        });
+                    }
+                }
             }
         }
     }
@@ -393,6 +459,8 @@ pub async fn build_radar_report(
     let quiet_hours_active = is_quiet_hours_now(state_dir);
     let (calibrated_arms, total_installed_arms, uncal) =
         find_uncalibrated_arms(cfg, slots, state_dir);
+    let (calibrated_specialty_arms, total_specialty_arms, uncal_spec) =
+        find_uncalibrated_specialty_arms(cfg, slots, state_dir);
     let (_, last_auto_probe) = last_probe_state();
     let pain_signals = detect_pain_signals(cfg, slots, state_dir);
 
@@ -428,6 +496,12 @@ pub async fn build_radar_report(
             .into_iter()
             .map(|(m, r, t)| format!("{m}:{r}:{}", t.as_str()))
             .collect(),
+        calibrated_specialty_arms,
+        total_specialty_arms,
+        uncalibrated_specialty_arms: uncal_spec
+            .into_iter()
+            .map(|(m, _, f, t)| format!("{m}:{f}:{}", t.as_str()))
+            .collect(),
         last_auto_probe,
         pain_signals,
         recommendations,
@@ -446,8 +520,14 @@ pub async fn run_one_micro_probe(
         crate::harness::intel_sync::maybe_trigger_weekly_intel_background(state_dir);
     }
     let (_, _, uncal) = find_uncalibrated_arms(cfg, slots, state_dir);
-    let Some((model, role, tier)) = uncal.first().cloned() else {
-        return Ok(None);
+    let (model, role, tier, facet_only) = if let Some((m, r, t)) = uncal.first().cloned() {
+        (m, r, t, false)
+    } else {
+        let (_, _, spec_uncal) = find_uncalibrated_specialty_arms(cfg, slots, state_dir);
+        let Some((m, r, _, t)) = spec_uncal.first().cloned() else {
+            return Ok(None);
+        };
+        (m, r, t, true)
     };
     let suites = load_suites(state_dir, None)?;
     let role_cases = suites.cases_for(&role)?;
@@ -473,7 +553,11 @@ pub async fn run_one_micro_probe(
     let hw_fp = local_hardware_fingerprint(cfg, slots);
     let node = crate::bench::energy_window::resolve_target_node(cfg, &model);
     let key = ScorecardKey::new(&node, &hw_fp, &model, tier);
-    record_bench_cases_to_scorecard(state_dir, cfg, &key, &results, None);
+    if facet_only {
+        record_facet_only_cases(state_dir, cfg, &key, &role, &results);
+    } else {
+        record_bench_cases_with_role(state_dir, cfg, &key, Some(&role), &results, None);
+    }
 
     let summary = AutoProbeSummary {
         ts: clock::utc_now_iso(),
@@ -547,191 +631,5 @@ pub fn cmd_bench_radar(argv: &[String], state_dir: PathBuf) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::ModelSpec;
-
-    #[test]
-    fn eligibility_pauses_on_battery_and_traffic_and_boosts_in_quiet_hours() {
-        let cfg = Config::default();
-        assert_eq!(
-            check_idle_probe_eligibility(&cfg, 0, 0, 0, 500, true, true, 2000, 0, false),
-            Err("ups_on_battery")
-        );
-        assert_eq!(
-            check_idle_probe_eligibility(&cfg, 1, 0, 0, 500, false, false, 2000, 0, false),
-            Err("traffic_active")
-        );
-        // Daytime: 1 case, 900s cooldown
-        assert_eq!(
-            check_idle_probe_eligibility(&cfg, 0, 0, 0, 200, false, false, 2000, 1500, false),
-            Err("cooldown_active")
-        );
-        assert_eq!(
-            check_idle_probe_eligibility(&cfg, 0, 0, 0, 200, false, false, 2500, 1500, false),
-            Ok(1)
-        );
-        // Quiet hours: 2 cases, shorter 120s cooldown & halved idle wait!
-        assert_eq!(
-            check_idle_probe_eligibility(&cfg, 0, 0, 0, 100, false, true, 1650, 1500, false),
-            Ok(2)
-        );
-    }
-
-    #[test]
-    fn pain_signals_detect_missing_medium_tier_and_underutilized_worker() {
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-radar-pain");
-        let mut cfg = Config {
-            runtime: "static".into(),
-            ..Config::default()
-        };
-        cfg.models.insert(
-            "tiny-1b".into(),
-            ModelSpec {
-                params_b: Some(1.0),
-                memory_gib: 1.5,
-                roles: vec!["triage".into()],
-                ..ModelSpec::default()
-            },
-        );
-        cfg.models.insert(
-            "big-35b".into(),
-            ModelSpec {
-                params_b: Some(35.0),
-                memory_gib: 19.5,
-                roles: vec!["code".into(), "writing".into()],
-                ..ModelSpec::default()
-            },
-        );
-        let slots = vec![
-            SlotSnapshot {
-                name: "slot1".into(),
-                memory_gib: 20.4,
-                ..SlotSnapshot::default()
-            },
-            SlotSnapshot {
-                name: "worker-gpu".into(),
-                node: "worker-3900x".into(),
-                memory_gib: 6.0,
-                ..SlotSnapshot::default()
-            },
-        ];
-        let sigs = detect_pain_signals(&cfg, &slots, &dir);
-        assert!(sigs
-            .iter()
-            .any(|s| s.kind == "missing_tier" && s.tier == "medium"));
-        assert!(sigs.iter().any(|s| s.kind == "worker_slot_underutilized"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn pain_signals_ignore_out_of_tier_benchmarks_when_tier_has_strong_incumbent() {
-        use crate::scorecard::store::{apply_task_outcome, open_readwrite};
-        use crate::scorecard::TaskOutcome;
-
-        let dir = crate::kit::test_env::unique_temp_dir("locaility-radar-tier-scoped");
-        let mut cfg = Config {
-            runtime: "static".into(),
-            ..Config::default()
-        };
-        cfg.models.insert(
-            "tiny-0.6b".into(),
-            ModelSpec {
-                tier: Some("small".into()),
-                memory_gib: 2.65,
-                roles: vec!["triage".into()],
-                ..ModelSpec::default()
-            },
-        );
-        cfg.models.insert(
-            "writer-14b".into(),
-            ModelSpec {
-                tier: Some("medium".into()),
-                memory_gib: 11.5,
-                roles: vec!["writing".into()],
-                ..ModelSpec::default()
-            },
-        );
-        cfg.models.insert(
-            "coder-30b".into(),
-            ModelSpec {
-                tier: Some("large".into()),
-                memory_gib: 18.9,
-                roles: vec!["code".into()],
-                ..ModelSpec::default()
-            },
-        );
-        let slots = vec![SlotSnapshot {
-            name: "slot1".into(),
-            memory_gib: 20.4,
-            ..SlotSnapshot::default()
-        }];
-        let hw_fp = local_hardware_fingerprint(&cfg, &slots);
-        let conn = open_readwrite(&dir).unwrap();
-        for i in 0..10 {
-            // Native-tier passes (>= 90%), plus out-of-tier cross-benchmark failures (0 escalations).
-            for (m, t, pass) in [
-                ("tiny-0.6b", Tier::Small, true),
-                ("tiny-0.6b", Tier::Large, i < 3),
-                ("writer-14b", Tier::Medium, true),
-                ("coder-30b", Tier::Large, true),
-                ("coder-30b", Tier::Small, i < 5),
-            ] {
-                apply_task_outcome(
-                    &conn,
-                    &TaskOutcome {
-                        key: ScorecardKey::new("local", &hw_fp, m, t),
-                        local_passed: pass,
-                        cloud_reviews: 0,
-                        escalated_to_cloud: false,
-                        latency_ms: Some(500.0),
-                        tok_s: Some(120.0),
-                        measured_wh: Some(0.05),
-                        is_bootstrap_seed: true,
-                        prior_source: Some("bench_calibrate".into()),
-                    },
-                    &cfg.router,
-                )
-                .unwrap();
-            }
-        }
-        drop(conn);
-
-        let sigs = detect_pain_signals(&cfg, &slots, &dir);
-        assert!(
-            sigs.is_empty(),
-            "healthy native-tier leaders must not emit out-of-tier high_escalation noise: {sigs:?}"
-        );
-
-        // Companion positive assertion: if the Large tier's native leader drops below 80%
-        // (or escalates > 15%), high_escalation MUST fire.
-        let conn = open_readwrite(&dir).unwrap();
-        for _ in 0..20 {
-            apply_task_outcome(
-                &conn,
-                &TaskOutcome {
-                    key: ScorecardKey::new("local", &hw_fp, "coder-30b", Tier::Large),
-                    local_passed: false,
-                    cloud_reviews: 1,
-                    escalated_to_cloud: true,
-                    latency_ms: Some(900.0),
-                    tok_s: Some(90.0),
-                    measured_wh: Some(0.08),
-                    is_bootstrap_seed: false,
-                    prior_source: None,
-                },
-                &cfg.router,
-            )
-            .unwrap();
-        }
-        drop(conn);
-        let degraded = detect_pain_signals(&cfg, &slots, &dir);
-        assert!(
-            degraded
-                .iter()
-                .any(|s| s.kind == "high_escalation" && s.tier == "large"),
-            "degraded native-tier leader must emit high_escalation: {degraded:?}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "auto_probe_tests.rs"]
+mod tests;
