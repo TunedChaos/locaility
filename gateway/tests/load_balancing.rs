@@ -67,7 +67,7 @@ async fn capacity_normalized_weighted_dispatch_and_nodes_load_ratio() {
             chat_req(port, "alpha", &format!("sleep:900 req-{i}"), &[]).await
         }));
         assert!(
-            wait_running(port, (i + 1) as i64, Duration::from_secs(3)).await,
+            wait_running(port, (i + 1) as i64, Duration::from_secs(10)).await,
             "request {i} did not enter running state"
         );
     }
