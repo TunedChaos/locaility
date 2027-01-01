@@ -265,6 +265,7 @@ async fn bridge_pumps_bidirectional_data_heartbeats_and_detects_dead_peer() {
             heartbeat_interval: Duration::from_millis(60),
             dead_peer_timeout: Duration::from_millis(300),
             last_heartbeat_ms: Some(Arc::clone(&hb_c)),
+            fail_on_remote_close: false,
         },
     ));
     let s_handle = tokio::spawn(bridge_aead_tunnel(
@@ -278,6 +279,7 @@ async fn bridge_pumps_bidirectional_data_heartbeats_and_detects_dead_peer() {
             heartbeat_interval: Duration::from_millis(60),
             dead_peer_timeout: Duration::from_millis(300),
             last_heartbeat_ms: Some(Arc::clone(&hb_s)),
+            fail_on_remote_close: false,
         },
     ));
 
@@ -319,6 +321,7 @@ async fn bridge_pumps_bidirectional_data_heartbeats_and_detects_dead_peer() {
                 heartbeat_interval: Duration::from_millis(50),
                 dead_peer_timeout: Duration::from_millis(160),
                 last_heartbeat_ms: None,
+                fail_on_remote_close: true,
             },
         ),
     )

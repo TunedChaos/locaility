@@ -6,11 +6,11 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 
 use super::split::{
     compute_shard_plan, derive_node_budget_from_hardware, normalize_shard_nodes,
@@ -25,10 +25,7 @@ use crate::node_rpc::RpcStartResponse;
 use crate::node_transport::{coordinator_headers, generate_nonce};
 use crate::resources::ResourceNeed;
 use crate::rpc_tunnel::client::{RpcTunnelForwarder, TunnelClientConfig};
-use crate::rpc_tunnel::protocol::{
-    validate_rpc_tunnel_node_url, DEFAULT_DEAD_PEER_TIMEOUT, DEFAULT_HEARTBEAT_INTERVAL,
-    HEADER_COORDINATOR_ID,
-};
+use crate::rpc_tunnel::protocol::{validate_rpc_tunnel_node_url, HEADER_COORDINATOR_ID};
 use crate::runtime::engines::{
     is_llamacpp_family, isolated_llamacpp_argv, render_isolated_models_ini,
     resolve_effective_runtime, resolve_storage_pool,
@@ -40,6 +37,7 @@ use crate::runtime::{
 
 struct ActiveCoordinatorShard {
     session_id: String,
+    state_dir: PathBuf,
     forwarders: Vec<Arc<RpcTunnelForwarder>>,
     remote_workers: Vec<(String, NodeConfig)>,
 }
@@ -54,12 +52,35 @@ pub async fn has_active_sharded_slot(slot_name: &str) -> bool {
     active_shards().lock().await.contains_key(slot_name)
 }
 
+pub(super) async fn snapshot_active_shards(
+) -> Vec<(String, String, PathBuf, Vec<(String, NodeConfig)>)> {
+    active_shards()
+        .lock()
+        .await
+        .iter()
+        .map(|(slot, s)| {
+            let _min_hb = s
+                .forwarders
+                .iter()
+                .map(|f| f.last_heartbeat_epoch_ms())
+                .min()
+                .unwrap_or(0);
+            (
+                slot.clone(),
+                s.session_id.clone(),
+                s.state_dir.clone(),
+                s.remote_workers.clone(),
+            )
+        })
+        .collect()
+}
+
 async fn stop_remote_workers(
     coordinator_id: &str,
     session_id: &str,
     workers: &[(String, NodeConfig)],
 ) {
-    for (_name, node) in workers {
+    futures_util::future::join_all(workers.iter().map(|(_name, node)| async move {
         let url = format!("{}/rpc/stop", node.url.trim_end_matches('/'));
         let body = serde_json::to_vec(&json!({ "session_id": session_id })).unwrap_or_default();
         let mut hdrs = coordinator_headers(
@@ -73,9 +94,40 @@ async fn stop_remote_workers(
             HEADER_COORDINATOR_ID.to_string(),
             coordinator_id.to_string(),
         ));
-        let _ = http_client::http_json_ca("POST", &url, &hdrs, body, 10.0, node.ca_cert.as_deref())
+        let _ = http_client::http_json_ca("POST", &url, &hdrs, body, 2.0, node.ca_cert.as_deref())
             .await;
+    }))
+    .await;
+}
+
+pub(super) async fn teardown_session_if_matches(
+    cfg: &Config,
+    state_dir: &Path,
+    slot_name: &str,
+    expected_session_id: &str,
+) {
+    let matched = {
+        let mut guard = active_shards().lock().await;
+        if guard
+            .get(slot_name)
+            .is_some_and(|s| s.session_id == expected_session_id)
+        {
+            guard.remove(slot_name)
+        } else {
+            None
+        }
+    };
+    let Some(sess) = matched else {
+        return;
+    };
+    for fwd in &sess.forwarders {
+        fwd.stop();
     }
+    crate::reserve_gate::release_drive_slot(slot_name);
+    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
+    rt.stop_proc(&format!("server-{slot_name}"));
+    let coord_id = cfg.host_uuid();
+    stop_remote_workers(&coord_id, &sess.session_id, &sess.remote_workers).await;
 }
 
 async fn start_one_remote_worker(
@@ -262,7 +314,9 @@ pub async fn load_sharded_slot(
         }
     }
 
-    // 4. Start coordinator loopback ChaCha20-Poly1305 tunnel forwarders.
+    // 4. Start coordinator loopback ChaCha20-Poly1305 tunnel forwarders with dead-peer channel.
+    let (hb_interval, dead_peer_timeout) = super::health::effective_heartbeat_and_dead_peer();
+    let (drop_tx, mut drop_rx) = mpsc::unbounded_channel::<(String, String)>();
     let mut forwarders: Vec<Arc<RpcTunnelForwarder>> = Vec::new();
     let mut rpc_endpoints: Vec<String> = Vec::new();
     for (rname, rcfg) in &started_remotes {
@@ -276,10 +330,10 @@ pub async fn load_sharded_slot(
                 expected_node_id: rcfg.node_id.clone(),
                 coordinator_id: coordinator_id.clone(),
                 session_id: session_id.clone(),
-                heartbeat_interval: DEFAULT_HEARTBEAT_INTERVAL,
-                dead_peer_timeout: DEFAULT_DEAD_PEER_TIMEOUT,
+                heartbeat_interval: hb_interval,
+                dead_peer_timeout,
             },
-            None,
+            Some(drop_tx.clone()),
         )
         .await
         {
@@ -488,14 +542,27 @@ pub async fn load_sharded_slot(
         return Err(LoadError::Other(err_msg));
     }
 
+    drop(drop_tx);
+    super::health::clear_shard_drop(slot_name);
     active_shards().lock().await.insert(
         slot_name.to_string(),
         ActiveCoordinatorShard {
-            session_id,
+            session_id: session_id.clone(),
+            state_dir: state_dir.to_path_buf(),
             forwarders,
             remote_workers: started_remotes,
         },
     );
+    let slot_watch = slot_name.to_string();
+    let sess_watch = session_id;
+    let cfg_watch = cfg.clone();
+    let sdir_watch = state_dir.to_path_buf();
+    tokio::spawn(async move {
+        if let Some((dropped_node, reason)) = drop_rx.recv().await {
+            super::health::record_shard_drop(&slot_watch, &dropped_node, &reason);
+            teardown_session_if_matches(&cfg_watch, &sdir_watch, &slot_watch, &sess_watch).await;
+        }
+    });
 
     Ok((
         RuntimeTarget {

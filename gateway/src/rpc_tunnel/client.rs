@@ -3,9 +3,6 @@
 //! Coordinator local loopback TCP forwarder (`127.0.0.1:<ephemeral>`) dialing
 //! worker `GET /rpc/tunnel?session=<id>&conn=<n>` over HTTP/1.1 Upgrade.
 
-//TODO(mode-b-m2): wired into coordinator sharding::orchestrator in Milestone 2.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -211,6 +208,7 @@ async fn connect_and_bridge_one(
             heartbeat_interval: cfg.heartbeat_interval,
             dead_peer_timeout: cfg.dead_peer_timeout,
             last_heartbeat_ms: Some(hb_atom),
+            fail_on_remote_close: true,
         },
     )
     .await
@@ -281,6 +279,11 @@ impl RpcTunnelForwarder {
 
     pub fn local_endpoint(&self) -> String {
         format!("127.0.0.1:{}", self.local_addr.port())
+    }
+
+    pub fn last_heartbeat_epoch_ms(&self) -> u64 {
+        self.last_heartbeat_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn stop(&self) {

@@ -28,6 +28,9 @@ use crate::usage::UsageRecord;
 /// those fail over. The implicit "local" node keeps single-machine behavior,
 /// and a slot whose node vanished from the config does not fail over either.
 pub(crate) fn failover_applies(state: &AppState, slot_name: &str) -> bool {
+    if !state.scheduler.slot_shard_nodes(slot_name).is_empty() {
+        return true;
+    }
     let node = state.scheduler.slot_node(slot_name);
     if node == "local" {
         return false;
@@ -123,9 +126,22 @@ pub(crate) async fn send_with_failover(
         return Ok((resp, dispatch.clone(), started, None));
     }
     // No failover for the local node, unconfigured slots, or strict node pins:
-    // the reference's 502 backend_error path (record appended, slot released there).
+    // the reference's 502 backend_error path (or 503 shard_node_unavailable on sharded slots).
     if hint.is_some_and(|h| h.strict_pin) || !failover_applies(state, &dispatch.slot_name) {
         in_flight.disarm_and_clear_live();
+        let shard_nodes = state.scheduler.slot_shard_nodes(&dispatch.slot_name);
+        if !shard_nodes.is_empty() {
+            return Err(fail_sharded_without_retry(
+                state,
+                record,
+                dispatch,
+                model,
+                &shard_nodes,
+                started,
+                "shard transport failure",
+            )
+            .await);
+        }
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
     let cleared = hint.map(crate::lb::RoutingHint::without_target);
@@ -186,6 +202,19 @@ pub(crate) async fn collect_or_failover(
         || !failover_applies(state, &dispatch.slot_name)
     {
         in_flight.disarm_and_clear_live();
+        let shard_nodes = state.scheduler.slot_shard_nodes(&dispatch.slot_name);
+        if !shard_nodes.is_empty() {
+            return Err(fail_sharded_without_retry(
+                state,
+                record,
+                dispatch,
+                model,
+                &shard_nodes,
+                started,
+                "mid-response shard drop",
+            )
+            .await);
+        }
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
     let cleared = hint.map(crate::lb::RoutingHint::without_target);
@@ -217,6 +246,31 @@ pub(crate) async fn collect_or_failover(
             Err(proxy::backend_unreachable(state, record, dispatch, retry_started).await)
         }
     }
+}
+
+async fn fail_sharded_without_retry(
+    state: &AppState,
+    record: &mut UsageRecord,
+    failed: &Dispatch,
+    model: &str,
+    shard_nodes: &[String],
+    started: Instant,
+    reason: &str,
+) -> Response {
+    state.lb.record_error(&failed.slot_name, model);
+    record.status = Some(StatusCode::SERVICE_UNAVAILABLE.as_u16() as i64);
+    record.outcome = Some("shard_node_unavailable".to_string());
+    record.latency_ms = Some(started.elapsed().as_millis() as i64);
+    state.usage.append(record.clone()).await;
+    state.scheduler.release(&failed.slot_name);
+    state.live.remove_slot(&failed.slot_name);
+    let dropped = crate::sharding::health::mark_failed_sharded_slot(
+        state,
+        &failed.slot_name,
+        shard_nodes,
+        reason,
+    );
+    crate::sharding::health::shard_unavailable_response(&dropped, model, &failed.slot_name)
 }
 
 /// Record a failed attempt, clean its slot up, and retry the request once on
@@ -253,14 +307,39 @@ async fn retry_on_sibling(
     // (in-flight count back to zero), then mark the node down so release's
     // down-node cleanup empties the slot, and invalidate it as well.
     in_flight.disarm_and_clear_live();
+    let shard_nodes = state.scheduler.slot_shard_nodes(&failed.slot_name);
+    let is_sharded = !shard_nodes.is_empty();
     state.lb.record_error(&failed.slot_name, model);
-    record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
-    record.outcome = Some("backend_error".to_string());
+    record.status = Some(if is_sharded {
+        StatusCode::SERVICE_UNAVAILABLE.as_u16() as i64
+    } else {
+        StatusCode::BAD_GATEWAY.as_u16() as i64
+    });
+    record.outcome = Some(if is_sharded {
+        "shard_node_unavailable".to_string()
+    } else {
+        "backend_error".to_string()
+    });
     record.latency_ms = Some(failed_started.elapsed().as_millis() as i64);
     state.usage.append(record.clone()).await;
     state.scheduler.release(&failed.slot_name);
     state.live.remove_slot(&failed.slot_name);
-    mark_failed_slot(state, &failed.slot_name, reason);
+    let dropped_shard_node = if is_sharded {
+        let dropped = crate::sharding::health::mark_failed_sharded_slot(
+            state,
+            &failed.slot_name,
+            &shard_nodes,
+            reason,
+        );
+        state
+            .controller
+            .unload_or_reap(None, &failed.slot_name)
+            .await;
+        Some(dropped)
+    } else {
+        mark_failed_slot(state, &failed.slot_name, reason);
+        None
+    };
 
     // Reset the record for the retry: the failed attempt has its own row.
     record.status = None;
@@ -287,6 +366,13 @@ async fn retry_on_sibling(
         Err(err_resp) => {
             let fallback = pool.and_then(|p| crate::pools::next_failover_member(state, p, model));
             let Some(fallback_model) = fallback else {
+                if let Some(ref dropped) = dropped_shard_node {
+                    return Err(crate::sharding::health::shard_unavailable_response(
+                        dropped,
+                        model,
+                        &failed.slot_name,
+                    ));
+                }
                 return Err(err_resp);
             };
             state.lb.note_pool_overflow();
@@ -311,7 +397,16 @@ async fn retry_on_sibling(
                     switched_model = true;
                     triple
                 }
-                Err(fallback_err) => return Err(fallback_err),
+                Err(fallback_err) => {
+                    if let Some(ref dropped) = dropped_shard_node {
+                        return Err(crate::sharding::health::shard_unavailable_response(
+                            dropped,
+                            model,
+                            &failed.slot_name,
+                        ));
+                    }
+                    return Err(fallback_err);
+                }
             }
         }
     };

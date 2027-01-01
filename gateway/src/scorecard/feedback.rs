@@ -8,7 +8,8 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 
 use super::fingerprint::{
-    compute_arm_fingerprint, compute_hardware_fingerprint, local_hardware_fingerprint,
+    build_node_fingerprints, compute_arm_fingerprint, compute_hardware_fingerprint,
+    derive_config_sharded_fingerprint, local_hardware_fingerprint,
 };
 use super::store::{apply_task_outcome, record_retroactive_cloud_feedback, record_retry_telemetry};
 use super::{ScorecardKey, TaskOutcome};
@@ -71,6 +72,11 @@ fn resolve_slot_node_and_fingerprint(
     let arm_mode = crate::device::resolve_arm_mode(spec, slot_dev);
     let (eff_rt, _) = crate::runtime::engines::resolve_effective_runtime(cfg, slot_cfg, spec);
     let is_dedicated_media = crate::runtime::engines::is_dedicated_media_runtime(Some(&eff_rt));
+    if let Some(sc) = slot_cfg.filter(|s| s.is_sharded()) {
+        let node_fps = build_node_fingerprints(cfg, &[], None);
+        let fp = derive_config_sharded_fingerprint(cfg, sc, &eff_rt, &node_fps);
+        return ("local".to_string(), fp, is_dedicated_media);
+    }
     let fp = compute_arm_fingerprint(&base_fp, arm_mode, &eff_rt, &cfg.runtime);
     (node_id, fp, is_dedicated_media)
 }
@@ -226,7 +232,15 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
         (Some(tok), Some(ms)) if tok > 0 && ms > 0 => Some((tok as f64 * 1000.0) / (ms as f64)),
         _ => None,
     };
-    let measured_wh = estimate_measured_wh(conn, &node_id, record.latency_ms);
+    let slot_cfg = record
+        .slot
+        .as_deref()
+        .and_then(|sn| cfg.slots.iter().find(|s| s.name == sn));
+    let measured_wh = if let Some(sc) = slot_cfg.filter(|s| s.is_sharded()) {
+        crate::energy::fleet::estimate_sharded_measured_wh(conn, &sc.shard_nodes, record.latency_ms)
+    } else {
+        estimate_measured_wh(conn, &node_id, record.latency_ms)
+    };
     let ok = record.outcome.as_deref().is_none_or(|o| o == "ok");
 
     if !ok {
