@@ -1,13 +1,22 @@
 // dashboard/src/lib/types/gateway.ts
 import type { ControlWsSlice } from './control';
 import type {
+	FacetLeaderRow,
+	FacetScorecardRow,
 	RouterSummarySlice,
 	ScorecardRow,
 	ScorecardsSnapshot,
 	TierScorecardSummary
 } from '../utils/scorecard_helpers';
 
-export type { RouterSummarySlice, ScorecardRow, ScorecardsSnapshot, TierScorecardSummary };
+export type {
+	FacetLeaderRow,
+	FacetScorecardRow,
+	RouterSummarySlice,
+	ScorecardRow,
+	ScorecardsSnapshot,
+	TierScorecardSummary
+};
 
 export type HistoryRange = '1m' | '5m' | '15m' | '30m' | '1h' | '24h' | '7d' | '30d';
 
@@ -23,6 +32,8 @@ export interface HealthPayload {
 
 export interface SlotEntry {
 	name: string;
+	uuid?: string | null;
+	node_uuid?: string | null;
 	node?: string;
 	device?: 'gpu' | 'hybrid' | 'cpu' | 'nvme' | string;
 	execution_mode?: string | null;
@@ -176,6 +187,7 @@ export interface NodeEnergySlice {
 
 export interface HostNodeSummary {
 	name: string;
+	uuid?: string | null;
 	role?: string;
 	state: string;
 	version?: string | null;
@@ -206,6 +218,7 @@ export interface HostNodeSummary {
 
 export interface WorkerNodeEntry {
 	name: string;
+	uuid?: string | null;
 	url: string;
 	version?: string | null;
 	state: string;

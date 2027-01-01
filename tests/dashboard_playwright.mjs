@@ -30,6 +30,8 @@ const KNOWN_OVERVIEW_SELECTORS = [
   '.card-head a[href]',
   '.card-head button[aria-controls]',
   'button.node-live-jump',
+  '[data-testid^="node-uuid-"]',
+  '[data-testid^="slot-uuid-"]',
   'button.mon-event',
   'button.mon-latest',
   '#ranges button',
@@ -313,13 +315,14 @@ async function initialRenderAndNavigation(browser, sink, url) {
   );
   await page.selectOption('[data-testid="theme-picker"]', 'locaility-dark');
 
-  // Verify multi-view navigation across all 6 routes via AppNav.
+  // Verify multi-view navigation across all 7 routes via AppNav (including API Reference).
   const navRoutes = [
     ['Live & Queue', '/dashboard/live', '[data-section-id="live"]'],
     ['Nodes & Slots', '/dashboard/nodes', '[data-section-id="nodes"]'],
     ['Models & Profiles', '/dashboard/models', '[data-section-id="speed"]'],
     ['Energy & UPS', '/dashboard/energy', '[data-section-id="energy"]'],
     ['Control Panel', '/dashboard/control', '[role="tablist"][aria-label="Control Panel domains"]'],
+    ['API Reference', '/dashboard/api', '[data-testid="api-reference-page"]'],
     ['Overview', '/dashboard', '[data-section-id="health"]'],
   ];
   for (const [label, expectedPath, landmark] of navRoutes) {
@@ -328,6 +331,17 @@ async function initialRenderAndNavigation(browser, sink, url) {
     const pathname = await page.evaluate(() => window.location.pathname.replace(/\/+$/, ''));
     assert(pathname === expectedPath, 'nav ' + label + ' expected ' + expectedPath + ', got ' + pathname);
     await assertNoOverflow(page, 'nav_' + label);
+    if (expectedPath === '/dashboard/api') {
+      await page.waitForSelector('[data-testid="api-llms-txt-link"]', { state: 'visible', timeout: 10000 });
+      await page.waitForSelector('[data-testid="api-copy-llms-txt"]', { state: 'visible', timeout: 10000 });
+      await page.waitForSelector('[data-testid="api-openapi-link"]', { state: 'visible', timeout: 10000 });
+      const llmsHead = await page.evaluate(async () => {
+        const r = await fetch('/llms.txt');
+        const txt = await r.text();
+        return { status: r.status, startsOk: txt.startsWith('# LocAIlity Gateway HTTP API') };
+      });
+      assert(llmsHead.status === 200 && llmsHead.startsOk, '/llms.txt check failed: ' + JSON.stringify(llmsHead));
+    }
   }
 
   await assertSingleMachineHostScopesHidden(page, assert, base);
@@ -616,6 +630,61 @@ async function licensesModalAndOverflowSuite(browser, sink, base, helpers) {
     await helpers.assertNoOverflow(page, `licenses_compiled_${vp.width}`);
     await page.click('[data-testid="licenses-modal-close"]');
     await page.waitForSelector('[data-testid="licenses-modal"]', { state: 'hidden', timeout: 10000 });
+    if (vp.width === 1440) {
+      // Verify live mid-session footer attribution refresh without page reload or modal open.
+      const addRes = await page.evaluate(async () => {
+        const r = await fetch('/admin/control/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            patch: {
+              models: {
+                'llama-3.3-live-footer': {
+                  url: 'http://127.0.0.1:19999/v1',
+                  source: 'meta-llama/Llama-3.3-8B-Instruct',
+                },
+              },
+            },
+            apply_mode: 'apply',
+            dry_run: false,
+          }),
+        });
+        return { status: r.status, body: await r.text() };
+      });
+      assert(addRes.status === 200, 'add llama-3.3-live-footer failed: ' + addRes.body);
+      await page.waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('[data-testid="footer-required-attribution"]')).some((el) =>
+            (el.textContent || '').includes('Built with Llama')
+          ),
+        null,
+        { timeout: 15000 }
+      );
+      await helpers.assertNoOverflow(page, 'footer_live_llama_added');
+
+      const rmRes = await page.evaluate(async () => {
+        const r = await fetch('/admin/control/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'remove',
+            name: 'llama-3.3-live-footer',
+            apply_mode: 'apply',
+            dry_run: false,
+          }),
+        });
+        return { status: r.status, body: await r.text() };
+      });
+      assert(rmRes.status === 200, 'remove llama-3.3-live-footer failed: ' + rmRes.body);
+      await page.waitForFunction(
+        () =>
+          !Array.from(document.querySelectorAll('[data-testid="footer-required-attribution"]')).some((el) =>
+            (el.textContent || '').includes('Built with Llama')
+          ),
+        null,
+        { timeout: 15000 }
+      );
+    }
     await context.close();
   }
 }

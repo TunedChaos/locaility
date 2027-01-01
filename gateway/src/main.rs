@@ -111,6 +111,7 @@ mod node_models;
 mod node_staging;
 mod node_transport;
 mod node_view;
+mod openapi;
 mod optimization;
 mod placement;
 mod planner;
@@ -138,6 +139,8 @@ mod secrets_store;
 mod selector;
 mod service;
 mod setup;
+mod slot_identity;
+mod slot_migration;
 mod staging;
 mod state;
 mod strategy;
@@ -163,6 +166,13 @@ use gateway_boot::{parse_args, shutdown_signal, spawn_sighup_reload, USAGE};
 pub fn router(state: state::AppState) -> Router {
     Router::new()
         .route("/", get(dashboard::redirect_root))
+        .route("/docs", get(openapi::redirect_docs))
+        .route("/api-docs", get(openapi::redirect_docs))
+        .route("/openapi.json", get(openapi::handle_openapi_json))
+        .route("/llms.txt", get(openapi::handle_llms_txt))
+        .route("/llms-full.txt", get(openapi::handle_llms_txt))
+        .route("/LLM.txt", get(openapi::handle_llms_txt))
+        .route("/llm.txt", get(openapi::handle_llms_txt))
         .route("/health", get(admin::health))
         .route("/dashboard", get(dashboard::handle))
         .route("/dashboard/ws", get(dashboard_ws::handle))
@@ -188,6 +198,22 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/chat/completions", post(proxy::proxy))
         .route("/v1/completions", post(proxy::proxy))
         .route("/v1/embeddings", post(proxy::proxy))
+        .route(
+            "/v1/images/generations",
+            post(protocols::media::handle_images_generations),
+        )
+        .route(
+            "/v1/audio/transcriptions",
+            post(protocols::media::handle_audio_transcriptions),
+        )
+        .route(
+            "/v1/audio/translations",
+            post(protocols::media::handle_audio_transcriptions),
+        )
+        .route(
+            "/v1/audio/speech",
+            post(protocols::media::handle_audio_speech),
+        )
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
         .route("/admin/version", get(schema::admin_version))

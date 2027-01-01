@@ -514,8 +514,52 @@ pub fn run_self_update(
     install_binary_atomic(&dest, &bytes)?;
     println!("  installed {}", dest.display());
     link_multicall_rust(&opts.bin_dir, &dest, false);
+    let _ = sync_extracted_legal_docs(&extracted, state_dir);
 
     Ok(SelfUpdateOutcome { version, dest })
+}
+
+pub(crate) const BUNDLED_LEGAL_DOCS: [&str; 6] = [
+    "LICENSE",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "ATTRIBUTIONS.md",
+    "DISCLAIMER.md",
+    "THIRD_PARTY_NOTICES.md",
+];
+
+pub(crate) fn sync_extracted_legal_docs(extracted_bin: &Path, state_dir: &Path) -> usize {
+    const MAX_DOC_BYTES: u64 = 2 * 1024 * 1024;
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = extracted_bin.parent() {
+        search_dirs.push(parent.to_path_buf());
+        if let Some(grand) = parent.parent() {
+            search_dirs.push(grand.to_path_buf());
+        }
+    }
+    if search_dirs.is_empty() {
+        return 0;
+    }
+    let lic_dir = state_dir.join("licenses");
+    if fs::create_dir_all(&lic_dir).is_err() {
+        return 0;
+    }
+    let mut copied = 0usize;
+    for name in BUNDLED_LEGAL_DOCS {
+        let Some(src) = search_dirs.iter().map(|d| d.join(name)).find(|p| {
+            fs::symlink_metadata(p)
+                .ok()
+                .is_some_and(|m| m.file_type().is_file() && m.len() <= MAX_DOC_BYTES)
+        }) else {
+            continue;
+        };
+        if let Ok(bytes) = fs::read(&src) {
+            if kit::atomic_write(&lic_dir.join(name), &bytes, None).is_ok() {
+                copied += 1;
+            }
+        }
+    }
+    copied
 }
 
 /// CLI entrypoint helper for `locaility update --self [--version X.Y.Z]`.
@@ -645,5 +689,27 @@ mod tests {
             ("x86_64-pc-windows-msvc", "zip")
         );
         assert!(target_triple_for("freebsd", "riscv64").is_err());
+    }
+
+    #[test]
+    fn sync_extracted_legal_docs_copies_bundled_release_notices_into_state_licenses() {
+        let extract_dir = crate::kit::test_env::unique_temp_dir("self-upd-extract");
+        let state_dir = crate::kit::test_env::unique_temp_dir("self-upd-state");
+        let fake_bin = extract_dir.join("locaility-gateway");
+        fs::write(&fake_bin, b"binary").unwrap();
+        for name in BUNDLED_LEGAL_DOCS {
+            fs::write(extract_dir.join(name), format!("doc:{name}\n")).unwrap();
+        }
+        let copied = sync_extracted_legal_docs(&fake_bin, &state_dir);
+        assert_eq!(copied, 6);
+        let lic_dir = state_dir.join("licenses");
+        for name in BUNDLED_LEGAL_DOCS {
+            assert_eq!(
+                fs::read_to_string(lic_dir.join(name)).unwrap(),
+                format!("doc:{name}\n")
+            );
+        }
+        let _ = fs::remove_dir_all(&extract_dir);
+        let _ = fs::remove_dir_all(&state_dir);
     }
 }

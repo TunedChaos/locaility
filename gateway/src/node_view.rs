@@ -101,10 +101,11 @@ pub(crate) fn slot_rollup(
 /// health monitor's own keys (url, state, failures, last_error, slots, ...)
 /// are preserved untouched.
 pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
-    let (host, port, discovery_mode, nodes, cfg_slots, cfg_profile, reserves) = {
+    let (host, host_uuid, port, discovery_mode, nodes, cfg_slots, cfg_profile, reserves) = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
         (
             cfg.gateway.host.clone(),
+            cfg.host_uuid(),
             cfg.gateway.port,
             cfg.discovery.mode.clone(),
             cfg.nodes.clone(),
@@ -147,6 +148,7 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         (crate::lb::node_util(host_inflight, host_conc, host_weight) * 1000.0).round() / 1000.0;
     let mut host_entry = json!({
         "name": "local",
+        "uuid": host_uuid,
         "role": "host",
         "state": "healthy",
         "version": crate::kit::VERSION,
@@ -222,6 +224,11 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         });
         match nodes.get(name.as_str()) {
             Some(node) => {
+                let u = node
+                    .uuid
+                    .clone()
+                    .unwrap_or_else(|| crate::slot_identity::deterministic_uuid("node", &name));
+                entry["uuid"] = json!(u);
                 entry["tags"] = json!(node.tags);
                 entry["weight"] = json!(node.weight);
                 entry["priority"] = json!(node.priority);
@@ -236,6 +243,7 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
             // A health entry without a config entry (pruned between probe
             // and render) reports no key and no pin rather than panicking.
             None => {
+                entry["uuid"] = json!(crate::slot_identity::deterministic_uuid("node", &name));
                 entry["signed"] = json!(false);
                 entry["identity_pinned"] = json!(false);
             }
@@ -312,6 +320,11 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
             });
         }
     }
+    entries.sort_by(|a, b| {
+        let na = a["name"].as_str().unwrap_or("");
+        let nb = b["name"].as_str().unwrap_or("");
+        crate::slot_identity::priority_node_cmp(na, nb)
+    });
     (host_entry, entries)
 }
 

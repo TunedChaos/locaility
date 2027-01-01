@@ -11,57 +11,29 @@ use serde_json::Value;
 use crate::bench::speed_export;
 
 use super::sanitize::{
-    check_allowed_keys, render_quirk_notes, scan_value_recursive, validate_family_slug,
-    validate_glob_pattern, ALLOWED_AVOID_TASKS, ALLOWED_BRACKETS, ALLOWED_EFFORTS,
-    ALLOWED_POSTURES, ALLOWED_PROVIDERS, ALLOWED_QUIRKS, ALLOWED_TASKS,
+    check_allowed_keys, parse_profile_facets, parse_profile_modalities, render_quirk_notes,
+    scan_value_recursive, validate_family_slug, validate_glob_pattern, ALLOWED_AVOID_TASKS,
+    ALLOWED_BRACKETS, ALLOWED_EFFORTS, ALLOWED_POSTURES, ALLOWED_PROVIDERS, ALLOWED_QUIRKS,
+    ALLOWED_TASKS,
 };
 use super::sanitize_licensing::{parse_harness_hints, parse_model_licensing, validate_evidence};
 use super::{
     ExecutionHints, ModelPricing, ModelProfileSpec, ParamBounds, ParamValues, ProfilePolicy,
 };
 
+#[rustfmt::skip]
 const REMOTE_ENTRY_KEYS: &[&str] = &[
-    "family",
-    "kind",
-    "provider",
-    "thinking_model",
-    "policy",
-    "defaults",
-    "bounds",
-    "by_task",
-    "by_posture",
-    "pricing",
-    "quirks",
-    "avoid_tasks",
-    "execution_hints",
-    "hardware_brackets",
-    "licensing",
-    "harness_hints",
-    "evidence",
+    "family", "kind", "provider", "thinking_model", "policy", "defaults", "bounds",
+    "by_task", "by_posture", "pricing", "quirks", "avoid_tasks", "execution_hints",
+    "hardware_brackets", "licensing", "harness_hints", "facets", "modalities", "evidence",
 ];
 
+#[rustfmt::skip]
 const SUBMISSION_TOP_KEYS: &[&str] = &[
-    "schema_version",
-    "family",
-    "kind",
-    "provider",
-    "openrouter_id",
-    "match_patterns",
-    "thinking_model",
-    "policy",
-    "defaults",
-    "bounds",
-    "by_task",
-    "by_posture",
-    "pricing",
-    "quirks",
-    "avoid_tasks",
-    "execution_hints",
-    "hardware_brackets",
-    "licensing",
-    "harness_hints",
-    "variants",
-    "evidence",
+    "schema_version", "family", "kind", "provider", "openrouter_id", "match_patterns",
+    "thinking_model", "policy", "defaults", "bounds", "by_task", "by_posture", "pricing",
+    "quirks", "avoid_tasks", "execution_hints", "hardware_brackets", "licensing",
+    "harness_hints", "facets", "modalities", "variants", "evidence",
 ];
 
 const PARAM_KEYS: &[&str] = &[
@@ -597,6 +569,16 @@ pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileS
         }
         validate_hardware_brackets(v, &format!("{pattern}.hardware_brackets"))?;
     }
+    let facets = obj
+        .get("facets")
+        .map(|v| parse_profile_facets(v, &format!("{pattern}.facets")))
+        .transpose()?
+        .unwrap_or_default();
+    let modalities = obj
+        .get("modalities")
+        .map(|v| parse_profile_modalities(v, &format!("{pattern}.modalities")))
+        .transpose()?
+        .unwrap_or_default();
     if let Some(v) = obj.get("evidence") {
         validate_evidence(v, &format!("{pattern}.evidence"))?;
     }
@@ -630,6 +612,8 @@ pub fn validate_remote_entry(pattern: &str, raw: &Value) -> Result<ModelProfileS
         execution_hints,
         licensing,
         harness_hints,
+        facets,
+        modalities,
         notes,
     })
 }

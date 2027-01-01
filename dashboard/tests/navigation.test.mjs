@@ -17,11 +17,11 @@ import {
 	areAllIdsCollapsed
 } from '../src/lib/utils/nav_catalog.ts';
 
-test('PRIMARY_ROUTES and CONTROL_TABS expose all 6 primary routes and 6 control domains with shortLabels', () => {
-	assert.equal(PRIMARY_ROUTES.length, 6);
+test('PRIMARY_ROUTES and CONTROL_TABS expose all 7 primary routes (including API Reference) and 6 control domains with shortLabels', () => {
+	assert.equal(PRIMARY_ROUTES.length, 7);
 	assert.deepEqual(
 		PRIMARY_ROUTES.map((r) => r.key),
-		['overview', 'live', 'nodes', 'models', 'energy', 'control']
+		['overview', 'live', 'nodes', 'models', 'energy', 'control', 'api']
 	);
 	for (const r of PRIMARY_ROUTES) {
 		assert.ok(r.shortLabel.length > 0 && r.shortLabel.length <= r.label.length);

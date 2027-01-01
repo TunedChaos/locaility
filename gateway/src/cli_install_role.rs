@@ -46,12 +46,24 @@ impl MachineRole {
 /// Pure: serialize a chosen `LayoutOption` into `config.json` `slots[]` entries.
 /// Reused by `locaility install` and `locaility node add` so slot rendering
 /// stays identical across local and remote workers.
-pub(crate) fn build_layout_slots_json(chosen: &LayoutOption) -> Vec<Value> {
-    planner::build_slots(chosen)
+pub(crate) fn build_layout_slots_json_for_role(
+    chosen: &LayoutOption,
+    role: MachineRole,
+) -> Vec<Value> {
+    let scope = if role == MachineRole::Worker {
+        "worker"
+    } else {
+        "local"
+    };
+    planner::build_slots_for_scope(chosen, scope)
         .into_iter()
         .map(|s| {
+            let uuid = crate::slot_identity::generate_uuid_v4().unwrap_or_else(|_| {
+                crate::slot_identity::deterministic_uuid("slot", &format!("{scope}:{}", s.name))
+            });
             let mut slot = json!({
                 "name": s.name,
+                "uuid": uuid,
                 "role": s.role,
                 "memory_gib": s.memory_gib,
                 "max_concurrency": s.max_concurrency,
@@ -69,6 +81,41 @@ pub(crate) fn build_layout_slots_json(chosen: &LayoutOption) -> Vec<Value> {
             slot
         })
         .collect()
+}
+
+pub(crate) fn apply_install_slot_layout_and_migration(
+    cfg_val: &mut Value,
+    chosen: &LayoutOption,
+    existing_slots: &[Value],
+    preserve_existing_slots: bool,
+    machine_role: MachineRole,
+    hardware_profile: &str,
+) {
+    if !preserve_existing_slots {
+        if let Some(obj) = cfg_val.as_object_mut() {
+            obj.insert(
+                "layout".into(),
+                json!({
+                    "id": chosen.id,
+                    "name": chosen.name,
+                    "context": chosen.context,
+                    "examples": chosen.examples,
+                }),
+            );
+            let mut slots_json = build_layout_slots_json_for_role(chosen, machine_role);
+            for slot in existing_slots {
+                if slot
+                    .get("node")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| !n.is_empty() && n != "local")
+                {
+                    slots_json.push(slot.clone());
+                }
+            }
+            obj.insert("slots".into(), Value::Array(slots_json));
+        }
+    }
+    let _ = crate::slot_migration::migrate_config_identities_and_slots(cfg_val, hardware_profile);
 }
 
 /// Resolve machine role from `--role`, saved config, installed units, or TTY prompt.

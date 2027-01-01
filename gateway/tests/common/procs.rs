@@ -78,7 +78,7 @@ impl GatewayProc {
                         _tmp: tmp,
                     };
                 }
-                Err((msg, addr_in_use)) if addr_in_use && attempt < 3 => {
+                Err((msg, addr_in_use)) if (addr_in_use || cfg!(windows)) && attempt < 3 => {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = msg;
@@ -165,7 +165,7 @@ impl NodeProc {
                         _tmp: tmp,
                     };
                 }
-                Err((msg, addr_in_use)) if addr_in_use && attempt < 3 => {
+                Err((msg, addr_in_use)) if (addr_in_use || cfg!(windows)) && attempt < 3 => {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = msg;
@@ -195,7 +195,12 @@ async fn try_wait_port_healthy(
 ) -> Result<(), (String, bool)> {
     let start = Instant::now();
     let mut last = String::from("no response");
-    while start.elapsed() < Duration::from_secs(10) {
+    let limit = if cfg!(windows) {
+        Duration::from_secs(45)
+    } else {
+        Duration::from_secs(20)
+    };
+    while start.elapsed() < limit {
         if let Ok(Some(status)) = child.try_wait() {
             let log = fs::read_to_string(log_path).unwrap_or_default();
             let addr_in_use = log.contains("Address already in use")
@@ -207,7 +212,12 @@ async fn try_wait_port_healthy(
                 addr_in_use,
             ));
         }
-        if let Ok(mut s) = TcpStream::connect(format!("127.0.0.1:{port}")).await {
+        if let Ok(Ok(mut s)) = tokio::time::timeout(
+            Duration::from_millis(250),
+            TcpStream::connect(format!("127.0.0.1:{port}")),
+        )
+        .await
+        {
             let req = format!(
                 "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
             );
@@ -226,7 +236,10 @@ async fn try_wait_port_healthy(
     }
     let log = fs::read_to_string(log_path).unwrap_or_default();
     Err((
-        format!("process on 127.0.0.1:{port} not healthy within 10s (last: {last})\nlog:\n{log}"),
+        format!(
+            "process on 127.0.0.1:{port} not healthy within {}s (last: {last})\nlog:\n{log}",
+            limit.as_secs()
+        ),
         false,
     ))
 }

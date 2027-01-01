@@ -180,10 +180,18 @@ fn full_ssh_add_edit_rotate_update_and_remove_lifecycle() {
     let env_meta = fs::metadata(dir.join(".config/locaility/remote-node.env")).unwrap();
     assert_eq!(env_meta.permissions().mode() & 0o777, 0o600);
 
-    // Slot collision ("slot1" on local) was disambiguated to "worker-a-slot1".
+    // Legacy remote "slot1" is normalized to descriptive "worker-gpu" with persisted UUIDs on worker and slot.
     let listed = list_nodes_json(&state);
     assert_eq!(listed["nodes"][0]["name"], "worker-a");
-    assert_eq!(listed["nodes"][0]["slots"][0]["name"], "worker-a-slot1");
+    assert!(crate::slot_identity::is_valid_uuid(
+        listed["nodes"][0]["uuid"].as_str().unwrap_or("")
+    ));
+    assert_eq!(listed["nodes"][0]["slots"][0]["name"], "worker-gpu");
+    assert!(crate::slot_identity::is_valid_uuid(
+        listed["nodes"][0]["slots"][0]["uuid"]
+            .as_str()
+            .unwrap_or("")
+    ));
     assert_eq!(listed["nodes"][0]["token_present"], true);
 
     // 2. Edit node (drain/disable).

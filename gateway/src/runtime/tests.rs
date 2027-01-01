@@ -419,3 +419,208 @@ fn probe_cached_model_size_sums_single_snapshot_quant_shards_without_double_coun
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn isolated_slot_reaps_spawned_server_on_load_failure_and_none_model_unload() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    let dir = crate::kit::test_env::unique_temp_dir("isolated-slot-leak");
+    let fake_bin = dir.join("fake-llama-server.sh");
+    std::fs::write(&fake_bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Pick a free base port pair (base_port, base_port + 1 for idx=1 isolated slot).
+    let probe_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let iso_port = probe_listener.local_addr().unwrap().port();
+    drop(probe_listener);
+    let base_port = iso_port.saturating_sub(1);
+
+    let rt_tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt_tokio.block_on(async {
+        let state_json = dir.join("server-local-cpu.json");
+        let state_json_watch = state_json.clone();
+        let captured_pid = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let captured_pid_bg = std::sync::Arc::clone(&captured_pid);
+
+        // Once spawn_proc writes server-local-cpu.json, bind iso_port so /models succeeds
+        // while POST /models/load fails with HTTP 500.
+        let bg = tokio::spawn(async move {
+            for _ in 0..100 {
+                if let Ok(raw) = std::fs::read_to_string(&state_json_watch) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(p) = v.get("pid").and_then(serde_json::Value::as_i64) {
+                            captured_pid_bg.store(p, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let app = Router::new()
+                .route(
+                    "/models",
+                    get(|| async { Json(serde_json::json!({"data": []})) }),
+                )
+                .route(
+                    "/models/load",
+                    post(|| async {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"error": "simulated load failure"})),
+                        )
+                    }),
+                );
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", iso_port)).await {
+                let _ = axum::serve(listener, app).await;
+            }
+        });
+
+        let cfg = crate::config::Config::from_value(&serde_json::json!({
+            "runtime": "llamacpp",
+            "server_bin": fake_bin.to_string_lossy(),
+            "backend_port": base_port,
+            "host": "127.0.0.1",
+            "start_timeout": 5.0,
+            "load_timeout": 3.0,
+            "models": {
+                "tiny": { "source": "org/tiny:Q4_K_M", "memory_gib": 0.1 }
+            },
+            "slots": [
+                { "name": "slot1", "node": "local", "device": "gpu", "memory_gib": 8.0 },
+                { "name": "local-cpu", "node": "local", "device": "cpu", "memory_gib": 8.0 }
+            ]
+        }))
+        .unwrap();
+        let slot_cfg = cfg.slots[1].clone();
+        let rt = super::NativeRuntime::new(cfg, dir.clone());
+        let res = rt
+            .load_isolated_slot(
+                "tiny",
+                "local-cpu",
+                1,
+                &slot_cfg,
+                crate::config::ExecutionMode::Cpu,
+            )
+            .await;
+        bg.abort();
+        assert!(res.is_err(), "expected /models/load HTTP 500 to fail");
+
+        let spawned_pid = captured_pid.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(spawned_pid > 0, "expected spawn_proc to record child pid");
+        assert!(
+            !state_json.exists(),
+            "failed isolated load left server-local-cpu.json behind"
+        );
+        assert!(
+            !super::pid_alive(spawned_pid),
+            "failed isolated load leaked background process pid={spawned_pid}"
+        );
+
+        // Part 2: unload_slot(None, "local-cpu") must reap an orphaned server-local-cpu process.
+        let orphan = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let orphan_pid = orphan.id() as i64;
+        super::track_child(orphan);
+        std::fs::write(
+            &state_json,
+            serde_json::json!({
+                "pid": orphan_pid,
+                "port": iso_port,
+                "slot": "local-cpu",
+                "device": "cpu",
+                "model": "tiny"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        rt.unload_slot(None, "local-cpu").await.unwrap();
+        assert!(
+            !state_json.exists(),
+            "unload_slot(None, slot) left server-local-cpu.json behind"
+        );
+        assert!(
+            !super::pid_alive(orphan_pid),
+            "unload_slot(None, slot) left orphaned pid={orphan_pid} alive"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_pid_escalates_sigkill_to_sigterm_ignoring_grandchild_in_process_group() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    let dir = crate::kit::test_env::unique_temp_dir("stop-pid-pgid");
+    let gc_file = dir.join("grandchild.pid");
+    let script = format!(
+        "sh -c \"trap '' TERM; exec sleep 30\" & echo $! > '{}'; exec sleep 30",
+        gc_file.display()
+    );
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let child = cmd.spawn().expect("spawn process group leader");
+    let leader_pid = child.id() as i64;
+    super::track_child(child);
+
+    let mut gc_pid: i64 = 0;
+    for _ in 0..50 {
+        if let Ok(raw) = std::fs::read_to_string(&gc_file) {
+            if let Ok(p) = raw.trim().parse::<i64>() {
+                gc_pid = p;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gc_pid > 0, "failed capturing grandchild pid");
+    assert!(super::pid_alive(gc_pid), "grandchild should start alive");
+
+    super::stop_pid(leader_pid);
+    let still_alive = super::pid_alive(gc_pid);
+    if still_alive {
+        // Clean up leaked test grandchild before failing RED assertion.
+        unsafe {
+            let _ = libc::kill(gc_pid as i32, libc::SIGKILL);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !still_alive,
+        "stop_pid returned after group leader exited on SIGTERM while SIGTERM-ignoring grandchild pid={gc_pid} survived"
+    );
+}
+
+#[test]
+fn parse_ps_stat_detects_macos_bsd_zombie_states() {
+    assert!(super::proc::parse_ps_stat_is_zombie("Z\n"));
+    assert!(super::proc::parse_ps_stat_is_zombie("  Z+ \n"));
+    assert!(super::proc::parse_ps_stat_is_zombie("ZN\n"));
+    assert!(super::proc::parse_ps_stat_is_zombie("X\n"));
+    assert!(!super::proc::parse_ps_stat_is_zombie("S+\n"));
+    assert!(!super::proc::parse_ps_stat_is_zombie("R\n"));
+    assert!(!super::proc::parse_ps_stat_is_zombie("   \n"));
+}

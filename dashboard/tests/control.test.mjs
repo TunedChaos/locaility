@@ -24,7 +24,8 @@ import {
 	formatBytes,
 	formatJsonCompact,
 	isHostForbiddenError,
-	latestRecentOutcomeId
+	latestRecentOutcomeId,
+	computeConfiguredModelsSignature
 } from '../src/lib/utils/control_helpers.ts';
 
 const SAMPLE_SERVER_STATE = {
@@ -519,4 +520,14 @@ test('uniquePrefChoices and normalizePrefChoice collapse duplicate labels and bo
 	assert.deepEqual(draft, { require_attestation: 'off' });
 	draft = updateDraftPref(stateWithLegacy, draft, 'require_attestation', 'on');
 	assert.deepEqual(draft, {});
+});
+
+test('computeConfiguredModelsSignature tracks live model inventory and control outcomes', () => {
+	const s1 = computeConfiguredModelsSignature(['qwen4', 'llama3'], { qwen4: {} }, null);
+	assert.equal(s1, 'llama3|qwen4::');
+	const s2 = computeConfiguredModelsSignature(['llama3', 'qwen4'], {}, null);
+	assert.equal(s2, s1);
+	const s3 = computeConfiguredModelsSignature(['qwen4'], {}, 'out-1');
+	assert.notEqual(s3, s1);
+	assert.equal(s3, 'qwen4::out-1');
 });

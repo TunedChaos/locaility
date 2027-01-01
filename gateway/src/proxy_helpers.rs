@@ -610,8 +610,16 @@ pub(crate) fn build_locaility_headers(
         HeaderValue::from_str(&dispatch.slot_name).unwrap_or(HeaderValue::from_static("")),
     );
     let _ = resp_headers.insert(
+        "X-LOCAILITY-Slot-UUID",
+        HeaderValue::from_str(&dispatch.slot_uuid).unwrap_or(HeaderValue::from_static("")),
+    );
+    let _ = resp_headers.insert(
         "X-LOCAILITY-Node",
         HeaderValue::from_str(&dispatch.node_name).unwrap_or(HeaderValue::from_static("local")),
+    );
+    let _ = resp_headers.insert(
+        "X-LOCAILITY-Node-UUID",
+        HeaderValue::from_str(&dispatch.node_uuid).unwrap_or(HeaderValue::from_static("")),
     );
     let _ = resp_headers.insert("X-LOCAILITY-Queue-Ms", HeaderValue::from(dispatch.queue_ms));
     resp_headers

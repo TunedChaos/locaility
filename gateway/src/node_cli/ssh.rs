@@ -165,6 +165,7 @@ pub struct RemoteProvisionOut {
     pub arch: String,
     pub delivery: String,
     pub version: String,
+    pub worker_uuid: Option<String>,
     pub slots: Vec<Value>,
 }
 
@@ -339,8 +340,14 @@ pub fn provision_remote_worker(req: &RemoteProvisionReq) -> Result<RemoteProvisi
         "cat \"$HOME/.local/state/locaility/config.json\" 2>/dev/null || printf '{}'",
         &[],
     )?;
-    let slots = serde_json::from_str::<Value>(&cfg_raw)
-        .ok()
+    let parsed_cfg = serde_json::from_str::<Value>(&cfg_raw).ok();
+    let cfg_worker_uuid = parsed_cfg
+        .as_ref()
+        .and_then(|v| v.pointer("/gateway/uuid"))
+        .and_then(Value::as_str)
+        .filter(|u| crate::slot_identity::is_valid_uuid(u))
+        .map(str::to_ascii_lowercase);
+    let slots = parsed_cfg
         .and_then(|v| v.get("slots").and_then(Value::as_array).cloned())
         .unwrap_or_default();
     let health = if req.service_scope == "none" {
@@ -348,6 +355,12 @@ pub fn provision_remote_worker(req: &RemoteProvisionReq) -> Result<RemoteProvisi
     } else {
         probe_remote_health(&req.ssh, req.node_port)?
     };
+    let worker_uuid = health
+        .get("worker_uuid")
+        .and_then(Value::as_str)
+        .filter(|u| crate::slot_identity::is_valid_uuid(u))
+        .map(str::to_ascii_lowercase)
+        .or(cfg_worker_uuid);
     let ver = health
         .get("version")
         .and_then(Value::as_str)
@@ -358,6 +371,7 @@ pub fn provision_remote_worker(req: &RemoteProvisionReq) -> Result<RemoteProvisi
         arch,
         delivery,
         version: ver,
+        worker_uuid,
         slots,
     })
 }

@@ -162,7 +162,7 @@ pub fn probe_configured_nodes_drift(
     if !local_slots.is_empty() || cfg.profile.is_some() {
         let detected = match local_info {
             Some(info) => Ok(info.clone()),
-            None => crate::hardware::detect_info(),
+            None => crate::hardware::cached_detect_info(),
         };
         match detected {
             Ok(info) => {

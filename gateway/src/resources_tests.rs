@@ -295,3 +295,35 @@ fn snapshot_idle_without_apps() {
     assert!(app["max_slots_cap"].is_null());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn discrete_gpu_vram_load_does_not_double_charge_system_ram() {
+    let _lock = crate::kit::test_env::lock_env();
+    let _procs = crate::kit::test_env::EnvGuard::set("LOCAILITY_TEST_PROCESSES", "[]");
+    let _skip = crate::kit::test_env::EnvGuard::remove("LOCAILITY_SKIP_RESERVE_CHECK");
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-discrete-gpu-test");
+    // 32 GiB total RAM (12 GiB free -> shared RAM reserve 4.8 GiB) + 24 GiB discrete GPU (23.5 GiB free VRAM -> shared VRAM reserve 3.6 GiB).
+    let hw_json = r#"{"os": "linux", "arch": "x86_64", "profile": "llamacpp-single", "ram_total_bytes": 34359738368, "ram_available_bytes": 12884901888, "gpus": [{"vendor": "amd", "index": 0, "name": "AMD Radeon RX 7900 XTX", "vram_total_mib": 24576, "vram_free_mib": 24064, "unified": false}]}"#;
+    std::fs::write(dir.join("hw.json"), hw_json).unwrap();
+    let _hw = crate::kit::test_env::EnvGuard::set("LOCAILITY_HARDWARE_JSON", dir.join("hw.json"));
+
+    // 18.5 GiB pure discrete-GPU load fits 23.5 GiB free VRAM (leaving 5.0 >= 3.6 GiB reserve)
+    // and host staging overhead fits 12.0 GiB free system RAM (leaving >= 4.8 GiB reserve).
+    assert_eq!(
+        super::check_load_classified(&dir, Some(18.5), "gpu"),
+        Ok(())
+    );
+    // 21.0 GiB pure discrete-GPU load exceeds 24.0 - 3.6 = 20.4 GiB discrete VRAM limit.
+    match super::check_load_classified(&dir, Some(21.0), "gpu") {
+        Err(LoadCheckError::HardwareCapacity(cap)) => {
+            assert!(cap.message.contains("VRAM"), "{}", cap.message);
+        }
+        other => panic!("expected discrete VRAM capacity error, got {other:?}"),
+    }
+    // 18.5 GiB CPU load on the same host still checks full 18.5 GiB against 12.0 GiB free RAM.
+    assert!(matches!(
+        super::check_load_classified(&dir, Some(18.5), "cpu"),
+        Err(LoadCheckError::TransientContention(_))
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+}

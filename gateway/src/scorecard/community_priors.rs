@@ -21,9 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::cli_kit::take_opt_val;
 use crate::cli_self_update::parse_sha256sums;
 use crate::clock::utc_now_iso;
 use crate::config::{is_loopback_host, Config};
@@ -93,6 +92,10 @@ pub struct CommunityEntry {
     pub kind: String,
     pub median_pass_pct: f64,
     pub sample_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -228,6 +231,17 @@ fn parse_entry(val: &Value) -> Result<Option<CommunityEntry>, String> {
     if kind != "local" {
         return Ok(None);
     }
+    let suite_version = val
+        .get("suite_version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !has_control_chars(s))
+        .map(str::to_string);
+    let facet = val
+        .get("facet")
+        .and_then(Value::as_str)
+        .and_then(crate::facets::FacetPath::parse)
+        .map(|fp| fp.as_str().to_string());
     Ok(Some(CommunityEntry {
         model_id,
         family,
@@ -236,6 +250,8 @@ fn parse_entry(val: &Value) -> Result<Option<CommunityEntry>, String> {
         kind,
         median_pass_pct,
         sample_count,
+        suite_version,
+        facet,
     }))
 }
 
@@ -604,6 +620,40 @@ pub fn seed_priors_from_cached_bundle(
                     .map_err(|e| format!("upgrade weak prior failed: {e}"))?;
                 applied = updated > 0;
             }
+
+            // Also seed per-specialty `facet_scorecards` priors when entries carry a specialty suite or facet!
+            for entry in &chosen {
+                let inferred_facet = entry.facet.as_deref().or_else(|| {
+                    match entry.suite_version.as_deref().unwrap_or("") {
+                        s if s.starts_with("openusd-3d") => Some("spatial-3d/scene/openusd"),
+                        s if s.starts_with("gui-control") => Some("control/gui/desktop"),
+                        s if s.starts_with("vector-2d") => Some("art-2d/vector/svg"),
+                        s if s.starts_with("analytics") => Some("analytics/data/statistics"),
+                        s if s.starts_with("accounting") => {
+                            Some("business/accounting/reconciliation")
+                        }
+                        _ => None,
+                    }
+                });
+                if let Some(fp) = inferred_facet.and_then(crate::facets::FacetPath::parse) {
+                    for anc in fp.ancestors_leaf_to_root() {
+                        let fkey = crate::scorecard::facet_store::FacetScorecardKey::new(
+                            "local",
+                            &local_fp,
+                            model_name,
+                            anc.as_str(),
+                            tier,
+                        );
+                        let _ = crate::scorecard::facet_store::seed_facet_prior_if_absent(
+                            c,
+                            &fkey,
+                            (entry.median_pass_pct / 100.0).clamp(0.10, 0.90),
+                            strength,
+                            &now_iso,
+                        );
+                    }
+                }
+            }
         }
         out.push(SeededPriorSummary {
             model_name: model_name.clone(),
@@ -621,101 +671,9 @@ pub fn seed_priors_from_cached_bundle(
     Ok(out)
 }
 
-pub fn cmd_bench_sync_priors(argv: &[String], state_dir: PathBuf) -> i32 {
-    let mut file_opt: Option<PathBuf> = None;
-    let mut force = false;
-    let mut dry_run = false;
-    let mut json_out = false;
-    let mut i = 0;
-    while i < argv.len() {
-        let (k, inline) = argv[i]
-            .split_once('=')
-            .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
-        match k {
-            "-h" | "--help" | "help" => {
-                println!("{SYNC_PRIORS_USAGE}");
-                return 0;
-            }
-            "--file" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) if !v.trim().is_empty() => file_opt = Some(PathBuf::from(v)),
-                _ => {
-                    eprintln!("locaility: --file requires a non-empty path\n\n{SYNC_PRIORS_USAGE}");
-                    return 2;
-                }
-            },
-            "--force" => force = true,
-            "--dry-run" => dry_run = true,
-            "--json" => json_out = true,
-            other => {
-                eprintln!("locaility: unknown sync-priors option '{other}'\n\n{SYNC_PRIORS_USAGE}");
-                return 2;
-            }
-        }
-        i += 1;
-    }
-
-    let sync_res = match sync_community_leaderboard(&state_dir, file_opt.as_deref(), force) {
-        Ok(o) => o,
-        Err(e) => {
-            if json_out {
-                println!("{}", json!({"ok": false, "error": e}));
-            } else {
-                eprintln!("locaility: community prior sync failed: {e}");
-            }
-            return 1;
-        }
-    };
-
-    let cfg_path = state_dir.join("config.json");
-    let mut cfg = Config::load(&cfg_path).unwrap_or_default();
-    cfg.source_path = Some(cfg_path);
-    let priors = match seed_priors_from_cached_bundle(&state_dir, &cfg, dry_run) {
-        Ok(p) => p,
-        Err(e) => {
-            if json_out {
-                println!("{}", json!({"ok": false, "error": e}));
-            } else {
-                eprintln!("locaility: seeding community priors failed: {e}");
-            }
-            return 1;
-        }
-    };
-
-    if json_out {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "dry_run": dry_run,
-                "hardware_bracket": infer_hardware_bracket(&cfg),
-                "sync": sync_res,
-                "priors": priors,
-            })
-        );
-    } else {
-        println!(
-            "community priors: bundle={} entries={} bracket={} matched_models={} dry_run={}",
-            sync_res.bundle_version.as_deref().unwrap_or("-"),
-            sync_res.entry_count,
-            infer_hardware_bracket(&cfg),
-            priors.len(),
-            dry_run
-        );
-        for p in &priors {
-            println!(
-                "  {:<18} tier={:<6} mean={:>5.1}% (a={:.2} b={:.2}) src={} applied={}",
-                p.model_name,
-                p.task_tier,
-                p.mean_p_success * 100.0,
-                p.alpha,
-                p.beta,
-                p.prior_source,
-                p.applied
-            );
-        }
-    }
-    0
-}
+#[path = "community_priors_cli.rs"]
+mod cli;
+pub use cli::cmd_bench_sync_priors;
 
 #[cfg(test)]
 #[path = "community_priors_tests.rs"]

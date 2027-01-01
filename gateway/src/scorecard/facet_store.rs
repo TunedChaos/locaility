@@ -164,6 +164,42 @@ pub(super) fn load_all_facet_scorecards(
     Ok(out)
 }
 
+pub fn list_for_node_fingerprint(
+    conn: &Connection,
+    node_id: &str,
+    hardware_fingerprint: &str,
+) -> Result<Vec<FacetScorecard>, String> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'facet_scorecards'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if has_table == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT node_id, hardware_fingerprint, model_id, facet, task_tier,
+                    alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh,
+                    total_runs, escalations, last_used_at, updated_at
+             FROM facet_scorecards
+             WHERE node_id = ?1 AND hardware_fingerprint = ?2
+             ORDER BY total_runs DESC, facet ASC, model_id ASC",
+        )
+        .map_err(|e| format!("prepare facet_scorecards by node failed: {e}"))?;
+    let rows = stmt
+        .query_map(params![node_id, hardware_fingerprint], row_to_card)
+        .map_err(|e| format!("query facet_scorecards by node failed: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+        let card = item.map_err(|e| format!("decode facet_scorecards by node failed: {e}"))?;
+        out.push(card);
+    }
+    Ok(out)
+}
+
 pub fn get_facet_scorecard(
     conn: &Connection,
     key: &FacetScorecardKey,
@@ -324,6 +360,47 @@ pub fn record_facet_lineage_outcome(
         updated += 1;
     }
     Ok(updated)
+}
+
+/// Seed a zero-run weak prior into `facet_scorecards` without ever overwriting
+/// empirical runs (`total_runs > 0`).
+pub fn seed_facet_prior_if_absent(
+    conn: &Connection,
+    key: &FacetScorecardKey,
+    p_success: f64,
+    prior_strength: f64,
+    now_iso: &str,
+) -> Result<bool, String> {
+    migrate(conn)?;
+    let strength = prior_strength.clamp(1.0, 50.0);
+    let p = p_success.clamp(0.10, 0.90);
+    let alpha = (p * strength).max(MIN_POSTERIOR_PARAM);
+    let beta = ((1.0 - p) * strength).max(MIN_POSTERIOR_PARAM);
+    let changed = conn
+        .execute(
+            "INSERT INTO facet_scorecards (
+               node_id, hardware_fingerprint, model_id, facet, task_tier,
+               alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh,
+               total_runs, escalations, last_used_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0.0, 0.0, 0.0, 0, 0, NULL, ?8)
+             ON CONFLICT(node_id, hardware_fingerprint, model_id, facet, task_tier) DO UPDATE SET
+               alpha = excluded.alpha,
+               beta = excluded.beta,
+               updated_at = excluded.updated_at
+             WHERE facet_scorecards.total_runs = 0",
+            params![
+                key.node_id,
+                key.hardware_fingerprint,
+                key.model_id,
+                key.facet,
+                key.task_tier.as_str(),
+                alpha,
+                beta,
+                now_iso,
+            ],
+        )
+        .map_err(|e| format!("seed_facet_prior_if_absent failed: {e}"))?;
+    Ok(changed > 0)
 }
 
 /// Retroactively penalize a previously recorded local run across its facet

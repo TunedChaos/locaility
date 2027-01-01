@@ -427,7 +427,12 @@ pub fn default_roles(n: usize) -> Vec<String> {
     roles
 }
 
+#[cfg(test)]
 pub fn build_slots(option: &LayoutOption) -> Vec<SlotConfig> {
+    build_slots_for_scope(option, "local")
+}
+
+pub fn build_slots_for_scope(option: &LayoutOption, scope_prefix: &str) -> Vec<SlotConfig> {
     // Issue #27: the hybrid layout pairs the general GPU slot with a small
     // dedicated CPU slot that is kept warm and never reaped.
     let hybrid = option.cpu_slot_memory_gib.is_some();
@@ -436,13 +441,28 @@ pub fn build_slots(option: &LayoutOption) -> Vec<SlotConfig> {
     } else {
         default_roles(option.slots)
     };
+    let primary_dev = if option.profile.eq_ignore_ascii_case("cpu") {
+        "cpu"
+    } else {
+        "gpu"
+    };
+    let dev_slugs: Vec<&str> = (0..roles.len())
+        .map(|i| if hybrid && i == 1 { "cpu" } else { primary_dev })
+        .collect();
+    let names = crate::slot_identity::descriptive_slot_names(scope_prefix, &dev_slugs);
     roles
         .into_iter()
+        .zip(names)
         .enumerate()
-        .map(|(i, role)| {
+        .map(|(i, (role, name))| {
             let cpu = hybrid && i == 1;
+            let explicit_dev = if cpu || option.profile.eq_ignore_ascii_case("cpu") {
+                Some("cpu".to_string())
+            } else {
+                None
+            };
             SlotConfig {
-                name: format!("slot{}", i + 1),
+                name,
                 role,
                 memory_gib: if cpu {
                     option.cpu_slot_memory_gib.unwrap_or(option.slot_memory_gib)
@@ -451,7 +471,7 @@ pub fn build_slots(option: &LayoutOption) -> Vec<SlotConfig> {
                 },
                 max_concurrency: option.max_concurrency,
                 tensor_parallel_size: if cpu { 1 } else { option.tensor_parallel_size },
-                device: if cpu { Some("cpu".to_string()) } else { None },
+                device: explicit_dev,
                 keep_warm: cpu,
                 ..SlotConfig::default()
             }
@@ -574,8 +594,12 @@ mod tests {
         assert!(opts[0].recommended);
         let slots = build_slots(&opts[1]);
         assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].name, "local-gpu-1");
+        assert_eq!(slots[1].name, "local-gpu-2");
         assert_eq!(slots[0].role, "general");
         assert_eq!(slots[1].role, "code");
+        let single_slots = build_slots(&opts[0]);
+        assert_eq!(single_slots[0].name, "local-gpu");
         // Non-hybrid layouts keep single-device slots.
         assert!(opts.iter().take(4).all(|o| o.cpu_slot_memory_gib.is_none()));
     }
@@ -594,9 +618,11 @@ mod tests {
         let slots = build_slots(hybrid);
         assert_eq!(slots.len(), 2);
         // Slot 1 stays the general GPU slot; slot 2 is the small CPU slot.
+        assert_eq!(slots[0].name, "local-gpu");
         assert_eq!(slots[0].role, "general");
         assert_eq!(slots[0].device, None);
         assert!(!slots[0].keep_warm);
+        assert_eq!(slots[1].name, "local-cpu");
         assert_eq!(slots[1].role, "small");
         assert_eq!(slots[1].device.as_deref(), Some("cpu"));
         assert!(slots[1].keep_warm);

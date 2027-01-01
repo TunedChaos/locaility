@@ -76,7 +76,7 @@ pub fn render_frame(state: &TuiState, data: &TuiData, max_cols: usize) -> String
     }
     push_clipped(
         &mut out,
-        "Keys: [1-3/Tab] tab  [j/k] move  [a] Auto  [w] wire  [i] install  [d] down  [q] quit",
+        "Keys: [1-3/Tab] tab  [j/k] move  [a] Auto  [h] harvest  [w] wire  [i] install  [d] down  [q] quit",
         cols,
     );
     out
@@ -97,6 +97,12 @@ fn render_slots_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: us
             for (idx, s) in arr.iter().enumerate() {
                 let mark = if idx == state.cursor { ">" } else { " " };
                 let name = s.get("name").and_then(Value::as_str).unwrap_or("?");
+                let short_id = s
+                    .get("uuid")
+                    .and_then(Value::as_str)
+                    .map(crate::slot_identity::short_uuid)
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or("-");
                 let model = s.get("model").and_then(Value::as_str).unwrap_or("-");
                 let st = s.get("state").and_then(Value::as_str).unwrap_or("?");
                 let inf = s.get("in_flight").and_then(Value::as_i64).unwrap_or(0);
@@ -104,7 +110,7 @@ fn render_slots_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: us
                 push_clipped(
                     out,
                     &format!(
-                        "{mark} {name:<10} model={model:<22} state={st:<8} run={inf} idle={idle}s"
+                        "{mark} {name:<12} [{short_id}] model={model:<20} state={st:<8} run={inf} idle={idle}s"
                     ),
                     cols,
                 );
@@ -181,9 +187,37 @@ fn render_models_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: u
     } else {
         for (idx, (name, tier, mem)) in data.configured_models.iter().enumerate() {
             let mark = if idx == state.cursor { ">" } else { " " };
+            let fsum = data
+                .model_facets
+                .get(name)
+                .map(String::as_str)
+                .unwrap_or("text");
             push_clipped(
                 out,
-                &format!("{mark} {name:<28} tier={tier:<8} mem={mem:.1} GiB"),
+                &format!("{mark} {name:<22} tier={tier:<7} mem={mem:>4.1}G facets=[{fsum}]"),
+                cols,
+            );
+        }
+    }
+    if !data.facet_leaders.is_empty() {
+        push_clipped(out, "", cols);
+        push_clipped(
+            out,
+            "SPECIALTY FACET LEADERS ([h] to backfill local GGUF headers)",
+            cols,
+        );
+        for fl in &data.facet_leaders {
+            let tps = if fl.tok_s > 0.0 {
+                format!("{:.1}t/s", fl.tok_s)
+            } else {
+                "-".to_string()
+            };
+            push_clipped(
+                out,
+                &format!(
+                    "  {:<30} -> {:<18} {:>5.1}% [{:<9}] ({}, runs={})",
+                    fl.facet, fl.leader_model, fl.mean_pct, fl.source, tps, fl.runs
+                ),
                 cols,
             );
         }

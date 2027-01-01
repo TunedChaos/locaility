@@ -46,8 +46,10 @@ pub(crate) fn slot_order(a: &SlotSnapshot, b: &SlotSnapshot, target_tier: Tier) 
     a.in_flight
         .cmp(&b.in_flight)
         .then_with(|| device_rank(&a.device, target_tier).cmp(&device_rank(&b.device, target_tier)))
-        .then_with(|| a.name.cmp(&b.name))
-        .then_with(|| a.norm_node().cmp(b.norm_node()))
+        .then_with(|| {
+            crate::slot_identity::priority_slot_cmp(&a.name, &a.device, &b.name, &b.device)
+        })
+        .then_with(|| crate::slot_identity::priority_node_cmp(a.norm_node(), b.norm_node()))
 }
 
 pub(crate) fn pick_order(
@@ -66,13 +68,19 @@ pub(crate) fn pick_order(
         .then_with(|| sa.map(|s| s.in_flight).cmp(&sb.map(|s| s.in_flight)))
         .then_with(|| b.history_score.total_cmp(&a.history_score))
         .then_with(|| a.mem_key.total_cmp(&b.mem_key))
-        .then_with(|| {
-            sa.map(|s| s.name.as_str())
-                .cmp(&sb.map(|s| s.name.as_str()))
+        .then_with(|| match (sa, sb) {
+            (Some(x), Some(y)) => {
+                crate::slot_identity::priority_slot_cmp(&x.name, &x.device, &y.name, &y.device)
+            }
+            (Some(_), None) => Ordering::Greater,
+            (None, Some(_)) => Ordering::Less,
+            (None, None) => Ordering::Equal,
         })
-        .then_with(|| {
-            sa.map(SlotSnapshot::norm_node)
-                .cmp(&sb.map(SlotSnapshot::norm_node))
+        .then_with(|| match (sa, sb) {
+            (Some(x), Some(y)) => {
+                crate::slot_identity::priority_node_cmp(x.norm_node(), y.norm_node())
+            }
+            _ => Ordering::Equal,
         })
         .then_with(|| a.name.cmp(b.name))
 }
@@ -179,7 +187,8 @@ pub(crate) fn app_note_for(
 }
 
 pub(crate) fn slot_fits_model(cfg: &Config, s: &SlotSnapshot, spec: &ModelSpec) -> bool {
-    (spec.bypasses_mem_cap(&cfg.runtime) || s.memory_gib >= spec.memory_gib)
+    let eff_mem = crate::runtime::lora_media::effective_model_slot_memory_gib(cfg, spec);
+    (spec.bypasses_mem_cap(&cfg.runtime) || s.memory_gib >= eff_mem)
         && crate::sched_nodes::pin_matches_slot(
             cfg,
             &s.name,

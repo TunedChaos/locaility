@@ -8,6 +8,7 @@ mod adopt;
 pub(crate) mod builders;
 mod cpu_slot;
 pub(crate) mod engines;
+pub(crate) mod lora_media;
 mod proc;
 #[cfg(test)]
 mod tests;
@@ -21,7 +22,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use proc::stop_pid;
-use proc::{pid_alive, track_child};
+#[cfg(not(all(test, unix)))]
+use proc::track_child;
+#[cfg(all(test, unix))]
+pub(crate) use proc::{pid_alive, track_child};
 
 use serde_json::{json, Value};
 
@@ -30,8 +34,8 @@ use crate::http_client;
 
 pub use builders::{
     expand_home, hf_hub_dir, is_downloaded, llamacpp_argv, llamacpp_cpu_env, llamacpp_gpu_env,
-    mlx_argv, probe_cached_model_size_gib, render_models_ini, render_slot_models_ini, sglang_argv,
-    slot_gpu_env, slots_or_default, vllm_argv,
+    mlx_argv, probe_cached_gguf_path, probe_cached_model_size_gib, render_models_ini,
+    render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, vllm_argv,
 };
 #[cfg(test)]
 pub(crate) use cpu_slot::isolated_slot_port_offset;
@@ -159,7 +163,7 @@ impl NativeRuntime {
         self.proc_state(key)
             .get("pid")
             .and_then(Value::as_i64)
-            .is_some_and(pid_alive)
+            .is_some_and(proc::pid_or_pgid_alive)
     }
 
     fn proc_port(&self, key: &str) -> Option<u16> {
@@ -284,8 +288,8 @@ impl NativeRuntime {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        track_child(child);
+        stop_pid(pid);
         let _ = fs::remove_file(&state_path);
         Err(format!(
             "server did not become healthy in time; see {}",
@@ -473,7 +477,12 @@ impl NativeRuntime {
                     .map(str::to_string),
             });
         }
-        if !allow_download && !is_downloaded(model) {
+        let base_missing = model
+            .adapter_of
+            .as_deref()
+            .and_then(|b| self.cfg.models.get(b.trim()))
+            .is_some_and(|base_spec| !is_downloaded(base_spec));
+        if !allow_download && (!is_downloaded(model) || base_missing) {
             let size = model
                 .size_gib
                 .map(|s| format!(" (about {s} GiB)"))
@@ -556,108 +565,115 @@ impl NativeRuntime {
             self.cfg.gateway.queue_timeout_s,
         )
         .await?;
-
-        let heavy_size = model.memory_gib.max(model.size_gib.unwrap_or(0.0));
-        if heavy_size >= 20.0 {
-            let forced = std::env::var_os("LOCAILITY_FORCE_HEAVY").is_some();
-            if let Err(msg) = crate::setup::enforce::check_heavy_with_hint(
-                &self.state_dir,
-                &format!("loading {model_name} ({heavy_size:.1} GiB)"),
-                forced,
-                crate::setup::enforce::local_minute_of_day(),
-                "set LOCAILITY_FORCE_HEAVY=1",
-            ) {
-                return Err(LoadError::Other(msg));
+        let mut lease_guard = cpu_slot::DriveLeaseGuard::new(slot_name);
+        let res: Result<RuntimeTarget, LoadError> = async {
+            let heavy_size = model.memory_gib.max(model.size_gib.unwrap_or(0.0));
+            if heavy_size >= 20.0 {
+                let forced = std::env::var_os("LOCAILITY_FORCE_HEAVY").is_some();
+                if let Err(msg) = crate::setup::enforce::check_heavy_with_hint(
+                    &self.state_dir,
+                    &format!("loading {model_name} ({heavy_size:.1} GiB)"),
+                    forced,
+                    crate::setup::enforce::local_minute_of_day(),
+                    "set LOCAILITY_FORCE_HEAVY=1",
+                ) {
+                    return Err(LoadError::Other(msg));
+                }
             }
-        }
-        if use_isolated || (self.cfg.runtime == "llamacpp" && eff_rt != "llamacpp") {
-            let (idx, slot) = found
-                .clone()
-                .unwrap_or_else(|| (0, crate::config::SlotConfig::default()));
-            return self
-                .load_isolated_slot(model_name, slot_name, idx, &slot, arm_mode)
-                .await
-                .map_err(LoadError::Other);
-        }
-        if self.cfg.runtime == "llamacpp" {
-            self.up_llamacpp().await.map_err(LoadError::Other)?;
-            let st = self.llamacpp_statuses().await;
-            if st.get(model_name).map(String::as_str) == Some("loaded") {
+            if use_isolated || (self.cfg.runtime == "llamacpp" && eff_rt != "llamacpp") {
+                let (idx, slot) = found
+                    .clone()
+                    .unwrap_or_else(|| (0, crate::config::SlotConfig::default()));
+                return self
+                    .load_isolated_slot(model_name, slot_name, idx, &slot, arm_mode)
+                    .await
+                    .map_err(LoadError::Other);
+            }
+            if self.cfg.runtime == "llamacpp" {
+                self.up_llamacpp().await.map_err(LoadError::Other)?;
+                let st = self.llamacpp_statuses().await;
+                if st.get(model_name).map(String::as_str) == Some("loaded") {
+                    return Ok(RuntimeTarget {
+                        url: self.base_url(),
+                        api_model: Some(self.api_model(model_name)),
+                    });
+                }
+                if !st.contains_key(model_name) {
+                    let any_loaded = st
+                        .values()
+                        .any(|v| matches!(v.as_str(), "loaded" | "loading" | "sleeping"));
+                    if any_loaded {
+                        return Err(LoadError::Other(format!(
+                            "'{model_name}' is new since the router started; unload other models first"
+                        )));
+                    }
+                    self.stop_proc("server");
+                    self.up_llamacpp().await.map_err(LoadError::Other)?;
+                }
+                self.wait_llamacpp_loaded(&self.base_url(), model_name, "server")
+                    .await
+                    .map_err(LoadError::Other)?;
                 return Ok(RuntimeTarget {
                     url: self.base_url(),
                     api_model: Some(self.api_model(model_name)),
                 });
             }
-            if !st.contains_key(model_name) {
-                let any_loaded = st
-                    .values()
-                    .any(|v| matches!(v.as_str(), "loaded" | "loading" | "sleeping"));
-                if any_loaded {
-                    return Err(LoadError::Other(format!(
-                        "'{model_name}' is new since the router started; unload other models first"
-                    )));
-                }
-                self.stop_proc("server");
-                self.up_llamacpp().await.map_err(LoadError::Other)?;
-            }
-            self.wait_llamacpp_loaded(&self.base_url(), model_name, "server")
-                .await
-                .map_err(LoadError::Other)?;
-            return Ok(RuntimeTarget {
-                url: self.base_url(),
-                api_model: Some(self.api_model(model_name)),
-            });
-        }
 
-        let Some((idx, slot)) = found else {
-            return Err(LoadError::Other(format!("unknown slot '{slot_name}'")));
-        };
-        if !matches!(eff_rt.as_str(), "vllm" | "sglang" | "mlx") {
-            return self
-                .load_isolated_slot(model_name, slot_name, idx, &slot, arm_mode)
-                .await
-                .map_err(LoadError::Other);
-        }
-        let key = format!("server-{slot_name}");
-        if self.proc_running(&key)
-            && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(model_name)
-        {
-            if let Some(p) = self.proc_port(&key) {
-                let u = format!("http://{}:{p}/v1/models", self.cfg.host);
-                if matches!(
-                    http_client::get_json(&u, &[], 3.0).await,
-                    Ok((200..=299, _))
-                ) {
-                    return Ok(RuntimeTarget {
-                        url: format!("http://{}:{p}", self.cfg.host),
-                        api_model: Some(self.api_model(model_name)),
-                    });
+            let Some((idx, slot)) = found else {
+                return Err(LoadError::Other(format!("unknown slot '{slot_name}'")));
+            };
+            if !matches!(eff_rt.as_str(), "vllm" | "sglang" | "mlx") {
+                return self
+                    .load_isolated_slot(model_name, slot_name, idx, &slot, arm_mode)
+                    .await
+                    .map_err(LoadError::Other);
+            }
+            let key = format!("server-{slot_name}");
+            if self.proc_running(&key)
+                && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(model_name)
+            {
+                if let Some(p) = self.proc_port(&key) {
+                    let u = format!("http://{}:{p}/v1/models", self.cfg.host);
+                    if matches!(
+                        http_client::get_json(&u, &[], 3.0).await,
+                        Ok((200..=299, _))
+                    ) {
+                        return Ok(RuntimeTarget {
+                            url: format!("http://{}:{p}", self.cfg.host),
+                            api_model: Some(self.api_model(model_name)),
+                        });
+                    }
                 }
             }
+            self.stop_proc(&key);
+            let port = self.cfg.backend_port + idx as u16;
+            let argv = match self.cfg.runtime.as_str() {
+                "vllm" => vllm_argv(&self.cfg, model_name, model, port, &slot),
+                "sglang" => sglang_argv(&self.cfg, model_name, model, port, &slot),
+                "mlx" => mlx_argv(&self.cfg, model, port),
+                other => return Err(LoadError::Other(format!("unknown runtime '{other}'"))),
+            };
+            let env_extra = slot_gpu_env(&self.cfg, idx, &slot);
+            self.spawn_proc(
+                &key,
+                argv,
+                port,
+                "/v1/models",
+                json!({"model": model_name, "slot": slot_name}),
+                env_extra,
+            )
+            .await
+            .map_err(LoadError::Other)?;
+            Ok(RuntimeTarget {
+                url: format!("http://{}:{port}", self.cfg.host),
+                api_model: Some(self.api_model(model_name)),
+            })
         }
-        self.stop_proc(&key);
-        let port = self.cfg.backend_port + idx as u16;
-        let argv = match self.cfg.runtime.as_str() {
-            "vllm" => vllm_argv(&self.cfg, model_name, model, port, &slot),
-            "sglang" => sglang_argv(&self.cfg, model_name, model, port, &slot),
-            "mlx" => mlx_argv(&self.cfg, model, port),
-            other => return Err(LoadError::Other(format!("unknown runtime '{other}'"))),
-        };
-        let env_extra = slot_gpu_env(&self.cfg, idx, &slot);
-        self.spawn_proc(
-            &key,
-            argv,
-            port,
-            "/v1/models",
-            json!({"model": model_name, "slot": slot_name}),
-            env_extra,
-        )
-        .await
-        .map_err(LoadError::Other)?;
-        Ok(RuntimeTarget {
-            url: format!("http://{}:{port}", self.cfg.host),
-            api_model: Some(self.api_model(model_name)),
-        })
+        .await;
+        if res.is_ok() {
+            lease_guard.disarm();
+        }
+        res
     }
 
     pub async fn unload_slot(
@@ -666,14 +682,21 @@ impl NativeRuntime {
         slot_name: &str,
     ) -> Result<(), String> {
         crate::reserve_gate::release_drive_slot(slot_name);
-        if self.cfg.runtime != "llamacpp" {
-            let key = format!("server-{slot_name}");
+        let key = format!("server-{slot_name}");
+        let is_isolated = self.cfg.runtime != "llamacpp"
+            || slots_or_default(&self.cfg)
+                .into_iter()
+                .find(|s| s.name == slot_name)
+                .is_some_and(|s| crate::device::isolated_slot(&s))
+            || self.proc_running(&key)
+            || self.state_dir.join(format!("{key}.json")).exists();
+        if is_isolated {
             let held = self
                 .proc_state(&key)
                 .get("model")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            if model_name.is_none() || held.as_deref() == model_name {
+            if model_name.is_none() || held.is_none() || held.as_deref() == model_name {
                 self.stop_proc(&key);
             }
             return Ok(());
@@ -681,20 +704,6 @@ impl NativeRuntime {
         let Some(name) = model_name else {
             return Ok(());
         };
-        let key = format!("server-{slot_name}");
-        let is_isolated = slots_or_default(&self.cfg)
-            .into_iter()
-            .find(|s| s.name == slot_name)
-            .is_some_and(|s| crate::device::isolated_slot(&s))
-            || self.proc_running(&key);
-        if is_isolated {
-            if self.proc_running(&key)
-                && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(name)
-            {
-                self.stop_proc(&key);
-            }
-            return Ok(());
-        }
         let st = self.llamacpp_statuses().await;
         if !matches!(
             st.get(name).map(String::as_str),

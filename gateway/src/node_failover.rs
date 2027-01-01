@@ -321,22 +321,30 @@ async fn retry_on_sibling(
     }
     in_flight.rearm(&retry_dispatch.slot_name, retry_started);
     // The retry slot may serve the model under a different name (hook
-    // runtimes) or a different pool member; rewrite the body's model field.
+    // runtimes) or a different pool member; rewrite the body's model field
+    // using bounded RFC 8259 parsing (skips binary multipart payloads cleanly).
     let mut retry_raw = raw.clone();
-    if let Ok(mut parsed) = serde_json::from_slice::<Value>(raw) {
-        if switched_model {
-            let target_name = retry_dispatch
-                .api_model
-                .as_deref()
-                .unwrap_or(model.as_str());
-            if let Some(obj) = parsed.as_object_mut() {
-                obj.insert("model".to_string(), Value::String(target_name.to_string()));
+    if raw.trim_ascii_start().starts_with(b"{") {
+        if let Ok(mut parsed) = crate::safe_json::parse_bounded_json_object_with_limits(
+            raw,
+            64 * 1024 * 1024,
+            64,
+            16_384,
+        ) {
+            if switched_model {
+                let target_name = retry_dispatch
+                    .api_model
+                    .as_deref()
+                    .unwrap_or(model.as_str());
+                if let Some(obj) = parsed.as_object_mut() {
+                    obj.insert("model".to_string(), Value::String(target_name.to_string()));
+                }
+                retry_raw = Bytes::from(serde_json::to_vec(&parsed).unwrap_or_default());
+            } else if let Some(rewritten) =
+                proxy::rewrite_api_model(&mut parsed, retry_dispatch.api_model.as_deref(), model)
+            {
+                retry_raw = rewritten;
             }
-            retry_raw = Bytes::from(serde_json::to_vec(&parsed).unwrap_or_default());
-        } else if let Some(rewritten) =
-            proxy::rewrite_api_model(&mut parsed, retry_dispatch.api_model.as_deref(), model)
-        {
-            retry_raw = rewritten;
         }
     }
     match proxy::post_backend_raw(

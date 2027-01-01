@@ -8,6 +8,7 @@
 //! challenger is written into config.json and the gateway is reloaded.
 
 pub mod auto_probe;
+pub mod auto_probe_facets;
 pub mod calibrate;
 pub mod calibrate_fleet;
 pub mod energy_window;
@@ -335,17 +336,19 @@ async fn run_bench(opts: &Opts, state_dir: &Path, cfg: &Config, cases: Vec<Bench
     }
     let bench_tier = calibrate::role_to_tier(&opts.role);
     let hw_fp = crate::scorecard::fingerprint::local_hardware_fingerprint(cfg, &[]);
-    calibrate::record_bench_cases_to_scorecard(
+    calibrate::record_bench_cases_with_role(
         state_dir,
         cfg,
         &crate::scorecard::ScorecardKey::new(&inc_node, &hw_fp, &opts.incumbent, bench_tier),
+        Some(&opts.role),
         &inc_results,
         inc_energy.as_ref(),
     );
-    calibrate::record_bench_cases_to_scorecard(
+    calibrate::record_bench_cases_with_role(
         state_dir,
         cfg,
         &crate::scorecard::ScorecardKey::new(&ch_node, &hw_fp, &opts.challenger, bench_tier),
+        Some(&opts.role),
         &ch_results,
         ch_energy.as_ref(),
     );

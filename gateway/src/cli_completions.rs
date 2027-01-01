@@ -67,7 +67,9 @@ const LLM_ASK_CMDS: &[&str] = &["chain", "cloud", "skip", "usage"];
 const LLM_FIND_CMDS: &[&str] = &[
     "caps",
     "challengers",
+    "fit",
     "get",
+    "harvest",
     "installed",
     "need",
     "pending",

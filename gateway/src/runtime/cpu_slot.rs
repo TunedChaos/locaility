@@ -20,13 +20,71 @@ use super::{
     engines::{
         airllm_argv, is_llamacpp_family, isolated_llamacpp_argv, ktransformers_argv,
         render_isolated_models_ini, resolve_effective_runtime, resolve_storage_pool, RT_AIRLLM,
-        RT_KTRANSFORMERS, RT_MLX, RT_SGLANG, RT_VLLM,
+        RT_KTRANSFORMERS, RT_MLX, RT_SDCPP, RT_SGLANG, RT_VLLM, RT_WHISPERCPP,
     },
-    llamacpp_cpu_env, mlx_argv, render_slot_models_ini, sglang_argv, slot_gpu_env,
-    slots_or_default, thrash_guard, vllm_argv, NativeRuntime, RuntimeTarget,
+    llamacpp_cpu_env,
+    lora_media::{sdcpp_argv, whispercpp_argv},
+    mlx_argv, render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, thrash_guard,
+    vllm_argv, NativeRuntime, RuntimeTarget,
 };
 use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;
+
+/// RAII guard releasing a slot's per-drive NVMe I/O stream lease on error or task cancellation.
+pub(super) struct DriveLeaseGuard<'a> {
+    slot_name: Option<&'a str>,
+}
+
+impl<'a> DriveLeaseGuard<'a> {
+    pub(super) fn new(slot_name: &'a str) -> Self {
+        Self {
+            slot_name: Some(slot_name),
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.slot_name = None;
+    }
+}
+
+impl Drop for DriveLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot_name.take() {
+            crate::reserve_gate::release_drive_slot(slot);
+        }
+    }
+}
+
+struct IsolatedSpawnGuard<'a> {
+    rt: &'a NativeRuntime,
+    key: String,
+    slot_name: &'a str,
+    armed: bool,
+}
+
+impl<'a> IsolatedSpawnGuard<'a> {
+    fn new(rt: &'a NativeRuntime, key: String, slot_name: &'a str) -> Self {
+        Self {
+            rt,
+            key,
+            slot_name,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for IsolatedSpawnGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.rt.stop_proc(&self.key);
+            crate::reserve_gate::release_drive_slot(self.slot_name);
+        }
+    }
+}
 
 /// Compute the port offset from `backend_port` for an isolated slot server.
 /// Under `llamacpp`-family runtimes, offset `0` (`backend_port`) is reserved
@@ -286,30 +344,65 @@ impl NativeRuntime {
             }
             (a, "/models", true)
         } else {
-            let a = match eff_rt.as_str() {
-                RT_KTRANSFORMERS => ktransformers_argv(
-                    &self.cfg,
-                    &self.state_dir,
-                    model_name,
-                    model,
-                    port,
-                    thread_cap,
+            let (a, hp) = match eff_rt.as_str() {
+                RT_KTRANSFORMERS => (
+                    ktransformers_argv(
+                        &self.cfg,
+                        &self.state_dir,
+                        model_name,
+                        model,
+                        port,
+                        thread_cap,
+                    ),
+                    "/v1/models",
                 ),
-                RT_AIRLLM => airllm_argv(
-                    &self.cfg,
-                    &self.state_dir,
-                    model_name,
-                    model,
-                    slot,
-                    port,
-                    storage_dir.as_deref(),
+                RT_AIRLLM => (
+                    airllm_argv(
+                        &self.cfg,
+                        &self.state_dir,
+                        model_name,
+                        model,
+                        slot,
+                        port,
+                        storage_dir.as_deref(),
+                    ),
+                    "/v1/models",
                 ),
-                RT_VLLM => vllm_argv(&self.cfg, model_name, model, port, slot),
-                RT_SGLANG => sglang_argv(&self.cfg, model_name, model, port, slot),
-                RT_MLX => mlx_argv(&self.cfg, model, port),
+                RT_VLLM => (
+                    vllm_argv(&self.cfg, model_name, model, port, slot),
+                    "/v1/models",
+                ),
+                RT_SGLANG => (
+                    sglang_argv(&self.cfg, model_name, model, port, slot),
+                    "/v1/models",
+                ),
+                RT_MLX => (mlx_argv(&self.cfg, model, port), "/v1/models"),
+                RT_SDCPP => (
+                    sdcpp_argv(
+                        &self.cfg,
+                        eff_bin.as_deref(),
+                        model,
+                        port,
+                        storage_dir.as_deref(),
+                        thread_cap,
+                    ),
+                    "/",
+                ),
+                RT_WHISPERCPP => (
+                    whispercpp_argv(
+                        &self.cfg,
+                        eff_bin.as_deref(),
+                        model,
+                        port,
+                        storage_dir.as_deref(),
+                        matches!(mode, ExecutionMode::Cpu | ExecutionMode::Nvme),
+                        thread_cap,
+                    ),
+                    "/",
+                ),
                 other => return Err(format!("unknown runtime '{other}'")),
             };
-            (a, "/v1/models", false)
+            (a, hp, false)
         };
 
         if mode == ExecutionMode::Nvme || model.allow_disk_offload {
@@ -337,9 +430,11 @@ impl NativeRuntime {
             env_extra,
         )
         .await?;
+        let mut spawn_guard = IsolatedSpawnGuard::new(self, key.clone(), slot_name);
         if needs_llamacpp_load {
             self.wait_llamacpp_loaded(&url, model_name, &key).await?;
         }
+        spawn_guard.disarm();
         Ok(RuntimeTarget {
             url,
             api_model: Some(self.api_model_for(&eff_rt, model_name)),

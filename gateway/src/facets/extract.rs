@@ -6,7 +6,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::taxonomy::{contains_token_phrase, resolve_freeform_facet, SEED_FACETS};
+use super::taxonomy::{all_seed_facets, contains_token_phrase, resolve_freeform_facet};
 use super::{FacetPath, Modality};
 use crate::selector::Tier;
 
@@ -138,7 +138,7 @@ pub fn extract_prompt_facets(
     }
 
     // 4. Scan seed ontology aliases across the prompt text, preferring specific deep leaves.
-    for seed in SEED_FACETS {
+    for seed in all_seed_facets() {
         let mut matched_len = 0usize;
         let mut hit_count = 0usize;
         for &alias in seed.aliases {
@@ -303,6 +303,37 @@ pub fn extract_request_facets(
 ) -> RequestFacetAnalysis {
     let mut analysis = extract_prompt_facets(prompt_text, system_text, facet_or_task_hint);
     let mut strict = analysis.strict_modality_gate;
+
+    if let Some(media_tok) = body
+        .get("__locaility_media_modality")
+        .and_then(Value::as_str)
+        .and_then(Modality::parse)
+    {
+        analysis.required_modalities = vec![media_tok];
+        strict = true;
+        let default_facet = match media_tok {
+            Modality::ImageOut => Some("art-2d/raster/illustration"),
+            Modality::AudioIn => Some("audio/speech/stt"),
+            Modality::AudioOut => Some("audio/speech/tts"),
+            Modality::VideoOut => Some("video/generation/synthesis"),
+            Modality::Mesh3dOut => Some("spatial-3d/scene/openusd"),
+            _ => None,
+        };
+        if let Some(df) = default_facet {
+            let keep_specific = match media_tok {
+                Modality::ImageOut => analysis.primary_facet.root_domain() == "art-2d",
+                Modality::AudioOut => {
+                    matches!(analysis.primary_facet.root_domain(), "audio" | "music")
+                }
+                _ => false,
+            };
+            if !keep_specific {
+                if let Some(fp) = FacetPath::parse(df) {
+                    analysis.primary_facet = fp;
+                }
+            }
+        }
+    }
 
     if let Some(messages) = body.get("messages").and_then(Value::as_array) {
         for m in messages {

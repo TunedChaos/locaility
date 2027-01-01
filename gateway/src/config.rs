@@ -136,6 +136,9 @@ fn default_host() -> String {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SlotConfig {
     pub name: String,
+    /// Optional stable RFC 4122 UUID identifying this slot across renames/UI.
+    #[serde(default)]
+    pub uuid: Option<String>,
     #[serde(default = "default_role")]
     pub role: String,
     #[serde(default)]
@@ -187,7 +190,8 @@ pub struct SlotConfig {
 impl Default for SlotConfig {
     fn default() -> Self {
         Self {
-            name: "slot1".to_string(),
+            name: "local-gpu".to_string(),
+            uuid: None,
             role: default_role(),
             node: None,
             gpus: Vec::new(),
@@ -274,6 +278,9 @@ pub struct ModelSpec {
     /// Optional local base model name when this entry is a specialist LoRA or fine-tune adapter.
     #[serde(default)]
     pub adapter_of: Option<String>,
+    /// Optional LoRA adapter scale factor (`--lora-scaled <path> <scale>`, e.g. `0.85`).
+    #[serde(default)]
+    pub lora_scale: Option<f64>,
     #[serde(default)]
     pub tier: Option<String>,
     #[serde(default)]
@@ -356,6 +363,7 @@ impl Default for ModelSpec {
             modalities: Vec::new(),
             base_model: None,
             adapter_of: None,
+            lora_scale: None,
             tier: None,
             params_b: None,
             active_params_b: None,
@@ -552,7 +560,7 @@ impl Config {
         let slots = raw.slots.unwrap_or_default();
         let models = normalize_models(raw.models.as_ref());
         crate::pools::validate_pools(&models, &raw.pools)?;
-        Ok(Self {
+        let mut cfg = Self {
             schema_version: crate::schema::CONFIG_SCHEMA_VERSION,
             raw_schema_version,
             runtime: raw.runtime,
@@ -594,7 +602,28 @@ impl Config {
             storage,
             storage_pools: raw.storage_pools,
             source_path,
-        })
+        };
+        crate::slot_identity::validate_and_populate_identities(&mut cfg)?;
+        Ok(cfg)
+    }
+
+    /// Stable UUID of the local gateway coordinator host.
+    pub fn host_uuid(&self) -> String {
+        self.gateway
+            .uuid
+            .clone()
+            .unwrap_or_else(|| crate::slot_identity::deterministic_uuid("host", "local"))
+    }
+
+    /// Stable UUID of a named node (`"local"` or a configured remote worker).
+    pub fn node_uuid(&self, node_name: &str) -> String {
+        if node_name.is_empty() || node_name == "local" {
+            return self.host_uuid();
+        }
+        self.nodes
+            .get(node_name)
+            .and_then(|n| n.uuid.clone())
+            .unwrap_or_else(|| crate::slot_identity::deterministic_uuid("node", node_name))
     }
 
     /// Memory estimate for a model; 0 when unknown.

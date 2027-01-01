@@ -17,6 +17,10 @@
 	import { apiGet } from '$lib/api/client';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
+	import {
+		computeConfiguredModelsSignature,
+		latestRecentOutcomeId
+	} from '$lib/utils/control_helpers';
 	import { isKnownSectionId } from '$lib/utils/nav_catalog';
 	import { focusAndScrollSection } from '$lib/utils/section_jump';
 
@@ -32,6 +36,15 @@
 	let licensesLoading = $state(false);
 	let licensesReport = $state<LicensesReport | null>(null);
 	let lastHandledHashKey = '';
+	let lastModelsSignature: string | null = null;
+
+	const configuredModelsSignature = $derived(
+		computeConfiguredModelsSignature(
+			gatewayStore.host?.models,
+			gatewayStore.queue?.models,
+			latestRecentOutcomeId(gatewayStore.control.recent)
+		)
+	);
 
 	async function loadLicenses(full = false): Promise<void> {
 		licensesLoading = true;
@@ -57,6 +70,10 @@
 		themeStore.init();
 		const stop = gatewayStore.start();
 		void loadLicenses(false);
+		const onModelsChanged = (): void => {
+			void loadLicenses(Boolean(licensesReport?.documents));
+		};
+		window.addEventListener('locaility:models-changed', onModelsChanged);
 
 		const smMql = window.matchMedia('(min-width: 40rem)');
 		const medMql = window.matchMedia('(min-width: 40rem) and (max-width: 63.999rem)');
@@ -71,10 +88,25 @@
 		medMql.addEventListener('change', syncMedia);
 
 		return () => {
+			window.removeEventListener('locaility:models-changed', onModelsChanged);
 			smMql.removeEventListener('change', syncMedia);
 			medMql.removeEventListener('change', syncMedia);
 			stop();
 		};
+	});
+
+	$effect(() => {
+		const sig = configuredModelsSignature;
+		if (lastModelsSignature === null) {
+			lastModelsSignature = sig;
+			return;
+		}
+		if (sig !== lastModelsSignature) {
+			lastModelsSignature = sig;
+			untrack(() => {
+				void loadLicenses(Boolean(licensesReport?.documents));
+			});
+		}
 	});
 
 	$effect(() => {
@@ -89,7 +121,7 @@
 	$effect(() => {
 		const rawHash = page.url.hash;
 		const normPath = page.url.pathname.replace(/\/+$/, '');
-		if (!rawHash || normPath.endsWith('/control')) {
+		if (!rawHash || normPath.endsWith('/control') || normPath.endsWith('/api')) {
 			lastHandledHashKey = '';
 			return;
 		}

@@ -58,10 +58,54 @@ export interface ScorecardRow {
 	updated_at: string;
 }
 
+export interface FacetScorecardRow {
+	node_id: string;
+	hardware_fingerprint: string;
+	model_id: string;
+	facet: string;
+	root_domain: string;
+	task_tier: string;
+	execution_mode?: string | null;
+	runtime?: string | null;
+	alpha: number;
+	beta: number;
+	posterior_mean: number;
+	ewma_latency_ms: number;
+	ewma_tok_s: number;
+	ewma_wh: number;
+	total_runs: number;
+	escalations: number;
+	escalation_rate: number;
+	last_used_at: string | null;
+	updated_at: string;
+}
+
+export interface FacetLeaderRow {
+	facet: string;
+	root_domain: string;
+	leader_model: string;
+	node_id: string;
+	task_tier: string;
+	alpha: number;
+	beta: number;
+	posterior_mean: number;
+	ewma_tok_s: number;
+	ewma_latency_ms: number;
+	total_runs: number;
+	escalations: number;
+	escalation_rate: number;
+	high_escalation: boolean;
+	source: 'empirical' | 'warming' | 'community_prior' | 'configured_affinity' | string;
+	covered_models: string[];
+	leader_modalities?: string[];
+}
+
 export interface ScorecardsSnapshot {
 	router: RouterSummarySlice;
 	node_fingerprints: Record<string, string>;
 	rows: ScorecardRow[];
+	facet_rows?: FacetScorecardRow[];
+	facet_leaders?: FacetLeaderRow[];
 }
 
 export const DEFAULT_TRUSTED_HF_ORGS: readonly string[] = [
@@ -221,4 +265,81 @@ export function shortFingerprint(fp?: string | null): string {
 		return 'fp_' + trimmed.slice(3, 11);
 	}
 	return trimmed.slice(0, 8);
+}
+
+export type FacetDomainBucket =
+	| 'all'
+	| 'code'
+	| 'writing'
+	| 'vision-2d'
+	| 'spatial-3d'
+	| 'media'
+	| 'control'
+	| 'science-data'
+	| 'business'
+	| 'other';
+
+export function facetDomainGroup(facet: string): Exclude<FacetDomainBucket, 'all'> {
+	const root = (facet || '').trim().toLowerCase().split('/')[0] || '';
+	switch (root) {
+		case 'code':
+		case 'safety':
+			return 'code';
+		case 'writing':
+		case 'triage':
+			return 'writing';
+		case 'vision':
+		case 'art-2d':
+			return 'vision-2d';
+		case 'spatial-3d':
+			return 'spatial-3d';
+		case 'music':
+		case 'audio':
+		case 'video':
+		case 'multimodal':
+			return 'media';
+		case 'control':
+			return 'control';
+		case 'research':
+		case 'analytics':
+		case 'retrieval':
+			return 'science-data';
+		case 'business':
+			return 'business';
+		default:
+			return 'other';
+	}
+}
+
+export function facetLeaderSourceBadge(source?: string | null): {
+	label: string;
+	tone: 'success' | 'info' | 'warning' | 'neutral';
+} {
+	switch ((source || '').trim()) {
+		case 'empirical':
+			return { label: 'empirical', tone: 'success' };
+		case 'warming':
+			return { label: 'warming', tone: 'info' };
+		case 'community_prior':
+			return { label: 'community prior', tone: 'info' };
+		case 'configured_affinity':
+			return { label: 'model card / spec', tone: 'neutral' };
+		default:
+			return { label: source || 'prior', tone: 'warning' };
+	}
+}
+
+export function filterFacetLeaderRows(
+	rows: readonly FacetLeaderRow[],
+	domainBucket = 'all',
+	sourceFilter = 'all'
+): FacetLeaderRow[] {
+	const bucket = (domainBucket || 'all').trim().toLowerCase();
+	const src = (sourceFilter || 'all').trim().toLowerCase();
+	return rows.filter((row) => {
+		if (bucket !== 'all' && facetDomainGroup(row.facet) !== bucket) return false;
+		if (src === 'empirical' && row.total_runs <= 0) return false;
+		if (src === 'configured' && row.total_runs > 0) return false;
+		return true;
+	});
 }

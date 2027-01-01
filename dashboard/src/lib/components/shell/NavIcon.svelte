@@ -54,6 +54,10 @@
 		<circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
 		<circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" />
 	</svg>
+{:else if name === 'api'}
+	<svg class={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+		<path d="M5.4 4.5L2.2 8l3.2 3.5M10.6 4.5L13.8 8l-3.2 3.5M9 3l-2 10" stroke-linecap="round" stroke-linejoin="round" />
+	</svg>
 {:else if name === 'menu'}
 	<svg class={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
 		<path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke-linecap="round" />
