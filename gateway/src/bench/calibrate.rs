@@ -278,7 +278,6 @@ pub fn pick_calibration_models(
     }
 
     let tier = role_to_tier(role);
-    let req_mods = crate::bench::auto_probe_facets::bench_role_required_modalities(role);
     let mut eligible: Vec<(bool, bool, String)> = Vec::new();
     for (name, spec) in &cfg.models {
         if !model_eligible_for_bench_role(role, name, spec) {
