@@ -104,11 +104,37 @@ pub fn prompt_parts(captured: &str) -> (String, String) {
         if let Some(prompt) = obj.get("prompt").and_then(Value::as_str) {
             return (prompt.to_string(), prompt.to_string());
         }
+        if let Some(input) = obj.get("input") {
+            return input_parts(input);
+        }
         return (String::new(), String::new());
     }
     let full = parts.join("\n\n");
     let latest = latest.or(last_any).unwrap_or_default();
     (latest, full)
+}
+
+fn input_parts(input: &Value) -> (String, String) {
+    match input {
+        Value::String(s) => (s.clone(), s.clone()),
+        Value::Array(items) => {
+            let collected: Vec<String> = items
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(s) if !s.is_empty() => Some(s.clone()),
+                    Value::Object(_) => item
+                        .get("content")
+                        .and_then(content_text)
+                        .or_else(|| item.get("text").and_then(Value::as_str).map(str::to_string)),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            let latest = collected.last().cloned().unwrap_or_default();
+            (latest, collected.join("\n\n"))
+        }
+        _ => (String::new(), String::new()),
+    }
 }
 
 /// Trim `s` to at most `max_bytes`, keeping the head or the tail and never
@@ -238,18 +264,19 @@ pub fn extract_delta_text(chunk: &[u8]) -> String {
 /// The text carried by one parsed stream chunk, across the three wire
 /// protocols the gateway speaks.
 fn delta_text_of(value: &Value) -> Option<String> {
-    // OpenAI chat-completions chunk: choices[].delta.content / reasoning_content.
+    // OpenAI chat-completions / completions chunk: choices[].delta.{content,reasoning_content,reasoning,text} or choices[].text.
     if let Some(choices) = value.get("choices").and_then(Value::as_array) {
         let mut texts: Vec<&str> = Vec::new();
         for choice in choices {
-            let Some(delta) = choice.get("delta") else {
-                continue;
-            };
-            texts.extend(
-                ["content", "reasoning_content"]
-                    .iter()
-                    .filter_map(|key| delta.get(*key).and_then(Value::as_str)),
-            );
+            if let Some(delta) = choice.get("delta") {
+                texts.extend(
+                    ["content", "reasoning_content", "reasoning", "text"]
+                        .iter()
+                        .filter_map(|key| delta.get(*key).and_then(Value::as_str)),
+                );
+            } else if let Some(text) = choice.get("text").and_then(Value::as_str) {
+                texts.push(text);
+            }
         }
         for choice in choices {
             let Some(calls) = choice
@@ -307,12 +334,19 @@ pub fn extract_final_text(body: &[u8]) -> String {
     };
     if let Some(choices) = obj.get("choices").and_then(Value::as_array) {
         if let Some(choice) = choices.first() {
-            if let Some(text) = choice
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(content_text)
-            {
-                return text;
+            if let Some(msg) = choice.get("message") {
+                if let Some(text) = msg.get("content").and_then(content_text) {
+                    return text;
+                }
+                for key in ["reasoning_content", "reasoning"] {
+                    if let Some(r) = msg
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return r.to_string();
+                    }
+                }
             }
             if let Some(text) = choice.get("text").and_then(Value::as_str) {
                 return text.to_string();
@@ -324,6 +358,33 @@ pub fn extract_final_text(body: &[u8]) -> String {
         if let Some(text) = content_text(content) {
             return text;
         }
+    }
+    // Whisper /v1/audio/transcriptions & /v1/audio/translations JSON replies.
+    if let Some(text) = obj.get("text").and_then(Value::as_str) {
+        return text.to_string();
+    }
+    String::new()
+}
+
+/// Format a compact, human-readable output preview for generative media & audio routes
+/// so `/dashboard/live` shows transcripts or summaries instead of raw WAV/base64 bytes.
+pub fn summarize_media_output(endpoint: &str, content_type: Option<&str>, body: &[u8]) -> String {
+    let extracted = extract_final_text(body);
+    if !extracted.is_empty() {
+        return extracted;
+    }
+    if let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(body) {
+        if endpoint == "/v1/images/generations" {
+            if let Some(arr) = obj.get("data").and_then(Value::as_array) {
+                let n = arr.len();
+                return format!("[generated {n} image{}]", if n == 1 { "" } else { "s" });
+            }
+        }
+    }
+    let is_audio = endpoint == "/v1/audio/speech"
+        || content_type.is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("audio/"));
+    if is_audio && !body.is_empty() {
+        return format!("[generated audio ({} bytes)]", body.len());
     }
     String::new()
 }

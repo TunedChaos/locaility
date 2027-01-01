@@ -224,13 +224,9 @@ pub(crate) async fn run_translated_chat(
     }
     let raw = Bytes::from(serde_json::to_vec(&chat_body).unwrap_or_default());
 
-    // Live view (issue #17): capture the prompt before raw is moved into the
-    // backend post; tracking starts only once the backend accepted it.
     let live_prompt =
         proxy::live_enabled(state).then(|| String::from_utf8_lossy(&raw).into_owned());
-    // Issue #2: a transport failure from a configured remote node marks the
-    // node down and retries the request once on a healthy sibling; the local
-    // backend keeps the plain 502 behavior.
+    in_flight.begin_live(state, &dispatch, &model, &task_req, live_prompt, headers);
     let (resp, mut dispatch, inference_started, failed_over_slot) =
         match node_failover::send_with_failover(
             state,
@@ -251,14 +247,11 @@ pub(crate) async fn run_translated_chat(
         {
             Ok(sent) => sent,
             Err(err_resp) => {
-                in_flight.disarm();
+                in_flight.disarm_and_clear_live();
                 return err_resp;
             }
         };
-    let live_req_id = live_prompt.map(|prompt_text| {
-        proxy::start_live_tracking(state, &dispatch, &model, &task_req, &prompt_text, headers)
-    });
-    in_flight.set_live_req_id(live_req_id);
+    let live_req_id = in_flight.live_req_id();
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     crate::lb::stamp_lb_headers(
@@ -483,10 +476,11 @@ pub(crate) async fn run_translated_chat(
     {
         Ok(result) => result,
         Err(err_resp) => {
-            in_flight.disarm();
+            in_flight.disarm_and_clear_live();
             return err_resp;
         }
     };
+    let live_req_id = in_flight.live_req_id();
     // Issue #2 / #78: refresh slot, model, queue, failover, and LB headers.
     if let Some(ref failed_slot) = collect_failed_slot {
         let _ = resp_headers.insert(
@@ -529,10 +523,7 @@ pub(crate) async fn run_translated_chat(
     let openai_json: Value = match serde_json::from_slice(&payload) {
         Ok(value) => value,
         Err(_) => {
-            if let Some(id) = live_req_id {
-                state.live.remove_slot_if(&dispatch.slot_name, Some(id));
-            }
-            in_flight.disarm();
+            in_flight.disarm_and_clear_live();
             return backend_unreachable(state, &mut record, &dispatch, inference_started).await;
         }
     };

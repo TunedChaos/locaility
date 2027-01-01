@@ -39,6 +39,8 @@ const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print 
 pub mod dag;
 #[path = "cli_ask_parse.rs"]
 mod parse;
+#[path = "cli_ask_http.rs"]
+pub(crate) mod stream_http;
 
 #[cfg(test)]
 pub(crate) use parse::parse_ask_args;
@@ -346,7 +348,8 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 "model": api_model,
                 "messages": msgs,
                 "max_tokens": eff_max_tokens,
-                "stream": false,
+                "stream": true,
+                "stream_options": {"include_usage": true},
             });
             if let Some(t) = st.temp.or(opts.temp) {
                 body["temperature"] = json!(t);
@@ -395,7 +398,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             let t0 = Instant::now();
             let url = format!("{endpoint}/v1/chat/completions");
             let (status, res, resp_hdrs) =
-                match http_client::post_json_with_headers(&url, &hdrs, &body, TIMEOUT_S).await {
+                match stream_http::post_chat_stream_or_json(&url, &hdrs, &body, TIMEOUT_S).await {
                     Ok(triple) => triple,
                     Err(e) => {
                         eprintln!("llm-ask: server not reachable: {e}");
@@ -521,41 +524,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         } else {
             "error"
         };
-        run_on_done(hook, status_label, &last_model, &task_id);
+        stream_http::run_on_done(hook, status_label, &last_model, &task_id);
     }
     code
-}
-
-/// Run the --on-done shell command after the invocation finishes (issue
-/// #34): `sh -c` on Unix, `cmd /C` on Windows, with the task status, model,
-/// and task id in the environment. A hook failure is logged, never fatal.
-fn run_on_done(hook: &str, status_label: &str, model: &str, task_id: &str) {
-    #[cfg(unix)]
-    let mut c = {
-        let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c").arg(hook);
-        cmd
-    };
-    #[cfg(windows)]
-    let mut c = {
-        let mut cmd = std::process::Command::new("cmd");
-        use std::os::windows::process::CommandExt;
-        cmd.arg("/C").raw_arg(format!("\"{hook}\""));
-        cmd
-    };
-    c.env("LOCAILITY_TASK_STATUS", status_label)
-        .env("LOCAILITY_MODEL", model)
-        .env("LOCAILITY_TASK_ID", task_id);
-    match c.spawn() {
-        Ok(mut child) => {
-            if let Ok(st) = child.wait() {
-                if !st.success() {
-                    eprintln!("llm-ask: --on-done hook exited {st}");
-                }
-            }
-        }
-        Err(e) => eprintln!("llm-ask: --on-done hook failed to start: {e}"),
-    }
 }
 
 pub struct SingleAskParams {
@@ -644,7 +615,8 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
         "model": api_model,
         "messages": msgs,
         "max_tokens": eff_max_tokens,
-        "stream": false,
+        "stream": true,
+        "stream_options": {"include_usage": true},
     });
     if let Some(t) = p.temp {
         body["temperature"] = json!(t);
@@ -687,7 +659,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     let t0 = Instant::now();
     let url = format!("{endpoint}/v1/chat/completions");
     let (status, res, resp_hdrs) =
-        http_client::post_json_with_headers(&url, &hdrs, &body, TIMEOUT_S).await?;
+        stream_http::post_chat_stream_or_json(&url, &hdrs, &body, TIMEOUT_S).await?;
     if let Some(reason) = http_client::cancelled_prompt_reason(status, &resp_hdrs, &res) {
         return Err(format!(
             "prompt_cancelled_by_user (reason: {reason}): {}",
