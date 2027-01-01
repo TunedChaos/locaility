@@ -68,6 +68,7 @@ pub struct QueueStoreConfig {
     pub auth_token_env: Option<String>,
     pub key_prefix: String,
     pub interrupted_ttl_s: u64,
+    pub completed_ttl_s: Option<u64>,
     pub max_entries: usize,
     pub max_prompt_bytes: usize,
     pub ca_cert: Option<PathBuf>,
@@ -82,6 +83,7 @@ impl Default for QueueStoreConfig {
             auth_token_env: None,
             key_prefix: DEFAULT_KEY_PREFIX.to_string(),
             interrupted_ttl_s: DEFAULT_INTERRUPTED_TTL_S,
+            completed_ttl_s: None,
             max_entries: DEFAULT_MAX_ENTRIES,
             max_prompt_bytes: DEFAULT_MAX_PROMPT_BYTES,
             ca_cert: None,
@@ -97,6 +99,8 @@ struct RawQueueStore {
     auth_token_env: Option<String>,
     key_prefix: String,
     interrupted_ttl_s: u64,
+    completed_ttl_hours: Option<f64>,
+    completed_ttl_s: Option<u64>,
     max_entries: usize,
     max_prompt_bytes: usize,
     ca_cert: Option<String>,
@@ -110,6 +114,8 @@ impl Default for RawQueueStore {
             auth_token_env: None,
             key_prefix: DEFAULT_KEY_PREFIX.to_string(),
             interrupted_ttl_s: DEFAULT_INTERRUPTED_TTL_S,
+            completed_ttl_hours: None,
+            completed_ttl_s: None,
             max_entries: DEFAULT_MAX_ENTRIES,
             max_prompt_bytes: DEFAULT_MAX_PROMPT_BYTES,
             ca_cert: None,
@@ -118,6 +124,13 @@ impl Default for RawQueueStore {
 }
 
 impl QueueStoreConfig {
+    /// Effective retention in seconds for `interrupted_complete` (`complete`) rows.
+    /// Defaults to `interrupted_ttl_s` (24h by default) when neither `completed_ttl_hours`
+    /// nor `completed_ttl_s` is explicitly configured; `0` disables TTL auto-pruning.
+    pub fn effective_completed_ttl_s(&self) -> u64 {
+        self.completed_ttl_s.unwrap_or(self.interrupted_ttl_s)
+    }
+
     /// Load `gateway.persist_queued_prompts` and `queue_store` from a config file.
     /// Missing files fall back to defaults.
     pub fn from_file(path: &Path) -> Result<Self, QueueStoreError> {
@@ -144,6 +157,28 @@ impl QueueStoreConfig {
                 "queue_store.max_entries must be > 0 and max_prompt_bytes >= 160".into(),
             ));
         }
+        let completed_ttl_s = match (raw.completed_ttl_hours, raw.completed_ttl_s) {
+            (Some(_), Some(_)) => {
+                return Err(QueueStoreError::Config(
+                    "specify either queue_store.completed_ttl_hours or queue_store.completed_ttl_s, not both"
+                        .into(),
+                ));
+            }
+            (Some(hours), None) => {
+                if !hours.is_finite() || !(0.0..=87_600.0).contains(&hours) {
+                    return Err(QueueStoreError::Config(
+                        "queue_store.completed_ttl_hours must be a finite number >= 0".into(),
+                    ));
+                }
+                if hours == 0.0 {
+                    Some(0)
+                } else {
+                    Some(((hours * 3_600.0).round() as u64).max(1))
+                }
+            }
+            (None, Some(secs)) => Some(secs),
+            (None, None) => None,
+        };
         let mut backend = match raw.backend.trim().to_ascii_lowercase().as_str() {
             "" | "sqlite" => QueueBackendKind::Sqlite,
             "valkey" | "redis" => QueueBackendKind::Valkey,
@@ -199,6 +234,7 @@ impl QueueStoreConfig {
             auth_token_env,
             key_prefix,
             interrupted_ttl_s: raw.interrupted_ttl_s,
+            completed_ttl_s,
             max_entries: raw.max_entries,
             max_prompt_bytes: raw.max_prompt_bytes,
             ca_cert: raw

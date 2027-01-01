@@ -294,6 +294,7 @@ pub trait QueueStoreBackend: Send + Sync {
     fn claim_for_forced_retry(
         &self,
         request_id: &str,
+        model_override: Option<&str>,
     ) -> Result<ClaimRetryOutcome, QueueStoreError>;
     fn finish_interrupted_retry(
         &self,
@@ -484,7 +485,17 @@ impl QueueStore {
         &self,
         request_id: &str,
     ) -> Result<ClaimRetryOutcome, QueueStoreError> {
-        let out = self.backend.claim_for_forced_retry(request_id)?;
+        self.claim_for_forced_retry_with_model(request_id, None)
+    }
+
+    pub fn claim_for_forced_retry_with_model(
+        &self,
+        request_id: &str,
+        model_override: Option<&str>,
+    ) -> Result<ClaimRetryOutcome, QueueStoreError> {
+        let out = self
+            .backend
+            .claim_for_forced_retry(request_id, model_override)?;
         if matches!(out, ClaimRetryOutcome::Claimed(_)) {
             self.notify();
         }
@@ -675,3 +686,5 @@ impl QueueStore {
 /// automatically when dropped (on completion, error, timeout, disconnect, or cancel).
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ttl_override;

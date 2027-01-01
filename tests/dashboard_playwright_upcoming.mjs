@@ -18,6 +18,7 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
   let dismissCalls = [];
   let batchDismissCalls = [];
   let retryCalls = [];
+  let retryPayloads = [];
   let batchRetryCalls = [];
   let interruptedItems = [
     {
@@ -201,16 +202,23 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
     const reqUrl = route.request().url();
     const m = reqUrl.match(/\/admin\/queue\/([^/]+)\/retry/);
     const reqId = m ? decodeURIComponent(m[1]) : '';
+    const body = JSON.parse(route.request().postData() || '{}');
     retryCalls.push(reqId);
+    retryPayloads.push(body);
     interruptedItems = interruptedItems.map((i) =>
       i.request_id === reqId
-        ? Object.assign({}, i, { retry_state: 'retrying', retrying: true, retry_count: (i.retry_count || 0) + 1 })
+        ? Object.assign({}, i, {
+            model: body.model || i.model,
+            retry_state: 'retrying',
+            retrying: true,
+            retry_count: (i.retry_count || 0) + 1,
+          })
         : i
     );
     return route.fulfill({
       status: 202,
       contentType: 'application/json',
-      body: JSON.stringify({ retrying: true, request_id: reqId }),
+      body: JSON.stringify({ retrying: true, request_id: reqId, model: body.model || null }),
     });
   });
 
@@ -296,16 +304,29 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
   await page.waitForSelector('button.live-int-copy-output[data-req-id="req-int-2"]', { state: 'visible', timeout: 5000 });
   await page.click('button.live-int-copy[data-req-id="req-int-1"]');
 
+  // Expandable Inspect drawer displays full prompt, retry output, and UUID.
+  await page.click('button.live-int-inspect[data-req-id="req-int-2"]');
+  await page.waitForSelector('.live-int-inspector[data-req-id="req-int-2"]', { state: 'visible', timeout: 5000 });
+  const inspectorText = await page.innerText('.live-int-inspector[data-req-id="req-int-2"]');
+  assert(
+    inspectorText.includes('FULL COMPLETED RETRIED PROMPT') &&
+      inspectorText.includes('{"category":"bug"}') &&
+      inspectorText.includes('22222222-3333-5444-8555-666666666666'),
+    'Inspector did not render full prompt, retry output, and UUID: ' + inspectorText
+  );
+
   // Per-row Dismiss requires inline confirmation (Keep aborts, Confirm dismiss executes).
   await page.click('button.live-int-dismiss[data-req-id="req-int-2"]');
   await page.waitForSelector('button.live-int-keep[data-req-id="req-int-2"]', { state: 'visible', timeout: 5000 });
   await page.click('button.live-int-keep[data-req-id="req-int-2"]');
   assert(dismissCalls.length === 0, 'Keep on per-row dismiss must not call dismiss API');
 
-  // 1-click Retry on incomplete row flips it to retrying and locks its checkbox & Dismiss button.
+  // Select model override "auto" and 1-click Retry on incomplete row -> flips to retrying & locks Dismiss/checkbox.
+  await page.selectOption('#live-int-model-override', 'auto');
   await page.click('button.live-int-retry[data-req-id="req-int-1"]');
   await page.waitForSelector('.live-int-status-pill[data-retry-state="retrying"]', { state: 'visible', timeout: 5000 });
   assert(retryCalls.length === 1 && retryCalls[0] === 'req-int-1', 'single retry API call mismatch');
+  assert(retryPayloads[0] && retryPayloads[0].model === 'auto', 'retry model override was not sent');
   assert(
     await page.locator('button.live-int-dismiss[data-req-id="req-int-1"]').isDisabled(),
     'Dismiss must be disabled while prompt is retrying'
@@ -375,6 +396,8 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
   phase = 'populated';
   await page.evaluate(() => { if (typeof refresh === 'function') refresh(); });
   await page.waitForSelector('#live-upcoming-select', { state: 'visible', timeout: 10000 });
+  await page.click('button.live-int-inspect[data-req-id="req-int-overflow"]');
+  await page.waitForSelector('.live-int-inspector[data-req-id="req-int-overflow"]', { state: 'visible', timeout: 5000 });
   await assertNoOverflow(page, 'upcoming desktop');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);
