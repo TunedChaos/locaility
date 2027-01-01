@@ -325,11 +325,7 @@ pub(super) async fn resolve_target_env(
                 let mem = opts
                     .max_gb
                     .or_else(|| s.get("memory_gib").and_then(Value::as_f64));
-                slots.push(SlotBudget {
-                    name,
-                    role,
-                    memory_gib: mem,
-                });
+                slots.push(SlotBudget::single(name, role, mem));
             }
         }
         let memory_budget_gib = opts.max_gb.unwrap_or_else(|| {

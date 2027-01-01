@@ -33,6 +33,10 @@ pub struct MachineState {
     pub hub: String,
     pub profile: String,
     pub memory_budget_gib: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pooled_vram_budget_gib: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pooled_shard_nodes: Vec<String>,
     pub disk_free_gib: f64,
     pub ram_free_gib: f64,
     #[serde(skip_serializing)]
@@ -82,64 +86,18 @@ pub fn machine_state(cfg: &Value, state_dir: &Path, max_gb: Option<f64>) -> Mach
 
     let rt_name = planner::profile_runtime(&profile);
     let kv_factor = if rt_name == "llamacpp" { 0.5 } else { 1.0 };
-
-    let mut slots = Vec::new();
-    let mut slots_json = Vec::new();
-    if let Some(arr) = cfg
-        .get("slots")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
-    {
-        for s in arr {
-            let name = s
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("slot")
-                .to_string();
-            let role = s
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or("general")
-                .to_string();
-            let mem = max_gb.or_else(|| s.get("memory_gib").and_then(Value::as_f64));
-            let conc = s
-                .get("max_concurrency")
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            slots.push(SlotBudget {
-                name: name.clone(),
-                role: role.clone(),
-                memory_gib: mem,
-            });
-            slots_json.push(json!({
-                "name": name,
-                "role": role,
-                "memory_gib": mem,
-                "max_concurrency": conc,
-            }));
-        }
-    } else {
-        let mem = max_gb.unwrap_or((bud.memory_budget_gib * 10.0).round() / 10.0);
-        slots.push(SlotBudget {
-            name: "slot1".to_string(),
-            role: "general".to_string(),
-            memory_gib: Some(mem),
-        });
-        slots_json.push(json!({
-            "name": "slot1",
-            "role": "general",
-            "memory_gib": mem,
-            "max_concurrency": 1,
-        }));
-    }
+    let (slots, slots_json) =
+        crate::finder::pooled::extract_machine_slots(cfg, max_gb, bud.memory_budget_gib);
 
     let (hh, mm) = clock::local_hh_mm();
     let inside_quiet = in_window_hm(hh, mm, &quiet_hours);
 
-    MachineState {
+    let mut st = MachineState {
         hub: runtime::hf_hub_dir().display().to_string(),
         profile,
         memory_budget_gib: bud.memory_budget_gib,
+        pooled_vram_budget_gib: None,
+        pooled_shard_nodes: Vec::new(),
         disk_free_gib: bud.disk_free_gib,
         ram_free_gib: info.ram_available_bytes as f64 / GIB,
         slots,
@@ -152,7 +110,9 @@ pub fn machine_state(cfg: &Value, state_dir: &Path, max_gb: Option<f64>) -> Mach
         usable_disk_gib: (bud.disk_free_gib - disk_margin_gib).max(0.0),
         download_running: download_lock_held(state_dir),
         local_time: clock::utc_now_iso(),
-    }
+    };
+    crate::finder::pooled::enrich_machine_state_pooled(cfg, max_gb, &mut st);
+    st
 }
 
 pub fn download_lock_held(state_dir: &Path) -> bool {

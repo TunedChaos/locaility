@@ -49,6 +49,12 @@ pub struct LayoutOption {
     /// serialized shape of those options is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_slot_memory_gib: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shard_nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shard_splits: Vec<crate::planner_sharded::ShardedNodeSplit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_warning: Option<String>,
 }
 
 /// Issue #27: the hybrid layout needs at least this much spare system RAM
@@ -61,6 +67,19 @@ pub fn spare_ram_gib(info: &HardwareInfo, reserves: &crate::resources::Reserves)
     let ram_total_gib = info.ram_total_bytes as f64 / (1u64 << 30) as f64;
     let reserve = reserves.ram.gib(ram_total_gib);
     (ram_total_gib - reserve).max(0.0)
+}
+
+pub(crate) fn quant_examples_for_sharded(
+    slot_memory: f64,
+    context: usize,
+) -> (Vec<QuantExample>, String) {
+    let runtime = "llamacpp";
+    let examples = quant_examples(slot_memory, runtime, context, kv_factor(runtime));
+    if examples.is_empty() {
+        return (Vec::new(), String::new());
+    }
+    let sum = summary(1, slot_memory, context, &examples);
+    (examples, sum)
 }
 
 fn quant_examples(slot_memory: f64, runtime: &str, context: usize, kvf: f64) -> Vec<QuantExample> {
@@ -331,6 +350,9 @@ pub fn plan_layouts_with_reserves(
             notes,
             recommended: n == 1,
             cpu_slot_memory_gib: None,
+            shard_nodes: Vec::new(),
+            shard_splits: Vec::new(),
+            link_warning: None,
         });
     }
     if let Some(hybrid) = hybrid_option(info, profile, context, &bud, reserves) {
@@ -411,6 +433,9 @@ fn hybrid_option(
         notes,
         recommended: false,
         cpu_slot_memory_gib: Some(cpu_mem),
+        shard_nodes: Vec::new(),
+        shard_splits: Vec::new(),
+        link_warning: None,
     })
 }
 
@@ -433,6 +458,31 @@ pub fn build_slots(option: &LayoutOption) -> Vec<SlotConfig> {
 }
 
 pub fn build_slots_for_scope(option: &LayoutOption, scope_prefix: &str) -> Vec<SlotConfig> {
+    if !option.shard_nodes.is_empty() {
+        let mut out: Vec<SlotConfig> = option
+            .shard_splits
+            .iter()
+            .map(|sp| SlotConfig {
+                name: format!("{}-gpu", sp.node),
+                role: "general".to_string(),
+                node: (sp.node != "local").then(|| sp.node.clone()),
+                memory_gib: sp.usable_vram_gib,
+                max_concurrency: 1,
+                tensor_parallel_size: 1,
+                ..SlotConfig::default()
+            })
+            .collect();
+        out.push(SlotConfig {
+            name: "cluster-sharded".to_string(),
+            role: "general".to_string(),
+            memory_gib: option.slot_memory_gib,
+            max_concurrency: option.max_concurrency,
+            tensor_parallel_size: 1,
+            shard_nodes: option.shard_nodes.clone(),
+            ..SlotConfig::default()
+        });
+        return out;
+    }
     // Issue #27: the hybrid layout pairs the general GPU slot with a small
     // dedicated CPU slot that is kept warm and never reaped.
     let hybrid = option.cpu_slot_memory_gib.is_some();

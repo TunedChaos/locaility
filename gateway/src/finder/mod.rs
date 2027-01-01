@@ -15,6 +15,7 @@ pub mod harvest_cmd;
 pub mod hf;
 pub mod hf_rank;
 pub mod media_lora;
+pub mod pooled;
 pub mod prune;
 pub mod prune_scorecard;
 pub mod remote;

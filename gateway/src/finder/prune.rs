@@ -504,13 +504,21 @@ pub fn cmd_prune(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
         plan_prune_with_scorecards(&cfg, &usage, &scorecards, window_override, min_req_override);
 
     if !apply {
+        let rpc_dry = crate::finder::pooled::prune_local_rpc_cache(state_dir, false);
         if as_json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).unwrap_or_default()
-            );
+            let mut out = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({}));
+            if rpc_dry.reclaimable_bytes > 0 {
+                out["rpc_cache_reclaimable_bytes"] = serde_json::json!(rpc_dry.reclaimable_bytes);
+            }
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
         } else {
             print_report(&report);
+            if rpc_dry.reclaimable_bytes > 0 {
+                println!(
+                    "  rpc cache reclaimable: {} GiB",
+                    fmt_gib(rpc_dry.reclaimable_bytes as f64 / crate::finder::GIB)
+                );
+            }
             if !report.candidates.is_empty() {
                 println!(
                     "dry run: nothing changed; re-run with `llm-find prune --apply --yes` to remove candidate entries from config.json"
@@ -532,12 +540,14 @@ pub fn cmd_prune(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
         );
         return Ok(2);
     }
+    let rpc_applied = crate::finder::pooled::prune_local_rpc_cache(state_dir, true);
     if report.candidates.is_empty() {
         if as_json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).unwrap_or_default()
-            );
+            let mut out = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({}));
+            if rpc_applied.reclaimed_bytes > 0 {
+                out["rpc_cache_reclaimed_bytes"] = serde_json::json!(rpc_applied.reclaimed_bytes);
+            }
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
         } else {
             print_report(&report);
         }

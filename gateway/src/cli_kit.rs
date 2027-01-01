@@ -398,7 +398,15 @@ fn cmd_plan(argv: &[String], state_dir: &Path) -> i32 {
     };
     let effective = profile.unwrap_or_else(|| info.profile.clone());
     let reserves = crate::resources::load(state_dir);
-    let options = planner::plan_layouts_with_reserves(&info, Some(&effective), context, &reserves);
+    let mut options =
+        planner::plan_layouts_with_reserves(&info, Some(&effective), context, &reserves);
+    crate::planner_sharded::append_sharded_layout(
+        &mut options,
+        &info,
+        state_dir,
+        context,
+        &reserves,
+    );
     if as_json {
         println!(
             "{}",

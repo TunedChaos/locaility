@@ -126,20 +126,19 @@ pub async fn remote_need_report(
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|s| SlotBudget {
-                    name: s
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("slot")
-                        .to_string(),
-                    role: s
-                        .get("role")
-                        .and_then(Value::as_str)
-                        .unwrap_or("general")
-                        .to_string(),
-                    memory_gib: opts
-                        .max_gb
-                        .or_else(|| s.get("memory_gib").and_then(Value::as_f64)),
+                .map(|s| {
+                    SlotBudget::single(
+                        s.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("slot")
+                            .to_string(),
+                        s.get("role")
+                            .and_then(Value::as_str)
+                            .unwrap_or("general")
+                            .to_string(),
+                        opts.max_gb
+                            .or_else(|| s.get("memory_gib").and_then(Value::as_f64)),
+                    )
                 })
                 .collect()
         })
@@ -150,11 +149,11 @@ pub async fn remote_need_report(
         .or_else(|| slots.iter().filter_map(|s| s.memory_gib).reduce(f64::max))
         .unwrap_or(0.0);
     if slots.is_empty() && memory_budget_gib > 0.0 {
-        slots.push(SlotBudget {
-            name: "slot1".to_string(),
-            role: "general".to_string(),
-            memory_gib: Some(memory_budget_gib),
-        });
+        slots.push(SlotBudget::single(
+            "slot1".to_string(),
+            "general".to_string(),
+            Some(memory_budget_gib),
+        ));
     }
 
     let words_owned = words.to_vec();

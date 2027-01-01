@@ -16,6 +16,8 @@ mod m3_drop_tests;
 #[cfg(test)]
 mod m3_tests;
 #[cfg(test)]
+mod m4_tests;
+#[cfg(test)]
 mod tests;
 
 pub use split::ShardPlan;
