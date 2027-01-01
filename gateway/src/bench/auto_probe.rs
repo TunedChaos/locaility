@@ -108,6 +108,17 @@ pub fn is_quiet_hours_now(state_dir: &Path) -> bool {
     crate::setup::enforce::in_window(&window, minute_of_day)
 }
 
+/// True when any slot snapshot is currently loading or unloading weights,
+/// during which background idle micro-probes must yield.
+pub fn any_slot_transitioning(slot_rows: &[serde_json::Value]) -> bool {
+    slot_rows.iter().any(|s| {
+        matches!(
+            s.get("state").and_then(serde_json::Value::as_str),
+            Some("loading" | "unloading")
+        )
+    })
+}
+
 /// Evaluate whether an idle micro-calibration probe may run now, returning the
 /// case budget (`1` in normal hours, `2` during configured quiet hours).
 #[allow(clippy::too_many_arguments)]

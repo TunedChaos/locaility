@@ -12,7 +12,7 @@ use crate::bench::stream::CaseResult;
 use crate::config::ModelSpec;
 use crate::facets::Modality;
 use crate::scorecard::facet_store::{get_facet_scorecard, FacetScorecardKey};
-use crate::scorecard::store::{apply_task_outcome, open_readonly, open_readwrite};
+use crate::scorecard::store::{apply_task_outcome, get_scorecard, open_readonly, open_readwrite};
 use crate::scorecard::TaskOutcome;
 
 #[test]
@@ -285,4 +285,100 @@ fn specialty_role_mapping_and_idle_arm_discovery_populate_facet_scorecards() {
     let (cal_after, _, _) = find_uncalibrated_specialty_arms(&cfg, &slots, &dir);
     assert_eq!(cal_after, 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pre_inference_transport_errors_do_not_penalize_model_or_facet_scorecards() {
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-probe-transport-err");
+    let cfg = Config::default();
+    let key = ScorecardKey::new("local", "fp_test", "qwen4", Tier::Large);
+    drop(open_readwrite(&dir).unwrap());
+
+    let transport_err = vec![CaseResult {
+        case_id: "usd-stage-header".into(),
+        model: "qwen4".into(),
+        passed: false,
+        detail: "transport".into(),
+        ttft_ms: 0.0,
+        elapsed_ms: 40.0,
+        completion_tokens: 0,
+        tok_s: 0.0,
+        error: Some("HTTP 413 hardware_capacity_exceeded".into()),
+    }];
+
+    record_bench_cases_with_role(&dir, &cfg, &key, Some("openusd-3d"), &transport_err, None);
+    crate::bench::calibrate::record_facet_only_cases(
+        &dir,
+        &cfg,
+        &key,
+        "openusd-3d",
+        &transport_err,
+    );
+
+    let conn = open_readonly(&dir).unwrap().unwrap();
+    assert!(
+        get_scorecard(&conn, &key).unwrap().is_none(),
+        "pre-inference transport errors must not create or penalize a model scorecard row"
+    );
+    assert!(
+        get_facet_scorecard(
+            &conn,
+            &FacetScorecardKey::new(
+                "local",
+                "fp_test",
+                "qwen4",
+                "spatial-3d/scene/openusd",
+                Tier::Large,
+            ),
+        )
+        .unwrap()
+        .is_none(),
+        "pre-inference transport errors must not create or penalize a facet scorecard row"
+    );
+    drop(conn);
+
+    let real_failure = vec![CaseResult {
+        case_id: "usd-stage-header".into(),
+        model: "qwen4".into(),
+        passed: false,
+        detail: "wrong header".into(),
+        ttft_ms: 30.0,
+        elapsed_ms: 400.0,
+        completion_tokens: 12,
+        tok_s: 45.0,
+        error: None,
+    }];
+    record_bench_cases_with_role(&dir, &cfg, &key, Some("openusd-3d"), &real_failure, None);
+
+    let conn = open_readonly(&dir).unwrap().unwrap();
+    let leaf = get_facet_scorecard(
+        &conn,
+        &FacetScorecardKey::new(
+            "local",
+            "fp_test",
+            "qwen4",
+            "spatial-3d/scene/openusd",
+            Tier::Large,
+        ),
+    )
+    .unwrap()
+    .expect("real model failure records a facet scorecard row");
+    assert_eq!(leaf.total_runs, 1);
+    assert!(leaf.beta > leaf.alpha);
+    drop(conn);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slot_transition_guard_detects_loading_or_unloading_slots() {
+    let ready: Vec<serde_json::Value> = serde_json::from_str(r#"[{"state":"ready"}]"#).unwrap();
+    assert!(!any_slot_transitioning(&ready));
+
+    let loading: Vec<serde_json::Value> = serde_json::from_str(r#"[{"state":"loading"}]"#).unwrap();
+    assert!(any_slot_transitioning(&loading));
+
+    let unloading: Vec<serde_json::Value> =
+        serde_json::from_str(r#"[{"state":"unloading"}]"#).unwrap();
+    assert!(any_slot_transitioning(&unloading));
 }

@@ -81,8 +81,16 @@ pub fn spawn_with_leases(
                     .and_then(std::path::Path::parent)
                     .map(std::path::Path::to_path_buf)
                     .unwrap_or_else(crate::resources::state_dir);
-                let min_idle_s = scheduler
-                    .snapshot_slots()
+                let slot_rows = scheduler.snapshot_slots();
+                if crate::bench::auto_probe::any_slot_transitioning(&slot_rows) {
+                    if idle_timeout_s > 0 {
+                        for name in scheduler.unload_idle_slots(idle_timeout_s).await {
+                            eprintln!("locaility-gateway: idle reaper unloaded '{name}'");
+                        }
+                    }
+                    continue;
+                }
+                let min_idle_s = slot_rows
                     .iter()
                     .filter_map(|s| s.get("idle_for_s").and_then(serde_json::Value::as_u64))
                     .min()
