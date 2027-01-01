@@ -190,7 +190,9 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
     } else if cap.contains('/') {
         crate::facets::resolve_freeform_facet(cap).and_then(|(fp, seed)| {
             (fp.as_str() != "general").then(|| {
-                let pipe = seed.map_or("text-generation", |s| s.hf_pipeline);
+                let pipe = seed
+                    .as_ref()
+                    .map_or("text-generation", |s| s.hf_pipeline.as_str());
                 let kind_val = if matches!(
                     pipe,
                     "text-generation"

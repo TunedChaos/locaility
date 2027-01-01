@@ -4,12 +4,11 @@
 //! input/output modality and protocol gates, prompt/request facet extraction,
 //! and automatic model-card / GGUF metadata facet harvesting.
 
+pub mod catalog;
 pub mod extract;
 pub mod harvest;
 pub mod registry_tags;
 pub mod taxonomy;
-pub mod taxonomy_seeds;
-pub mod taxonomy_seeds_ext;
 
 #[cfg(test)]
 mod tests;
@@ -37,10 +36,14 @@ pub enum Modality {
     ImageIn,
     AudioIn,
     VideoIn,
+    #[serde(rename = "mesh_3d_in", alias = "mesh3d_in")]
+    Mesh3dIn,
     ImageOut,
     AudioOut,
     VideoOut,
+    #[serde(rename = "mesh_3d_out", alias = "mesh3d_out")]
     Mesh3dOut,
+    ActionOut,
     ToolCalling,
     GuiGrounding,
     StructuredJson,
@@ -55,10 +58,12 @@ impl Modality {
             Self::ImageIn => "image_in",
             Self::AudioIn => "audio_in",
             Self::VideoIn => "video_in",
+            Self::Mesh3dIn => "mesh_3d_in",
             Self::ImageOut => "image_out",
             Self::AudioOut => "audio_out",
             Self::VideoOut => "video_out",
             Self::Mesh3dOut => "mesh_3d_out",
+            Self::ActionOut => "action_out",
             Self::ToolCalling => "tool_calling",
             Self::GuiGrounding => "gui_grounding",
             Self::StructuredJson => "structured_json",
@@ -77,6 +82,9 @@ impl Modality {
                 Some(Self::AudioIn)
             }
             "video_in" | "video_understanding" => Some(Self::VideoIn),
+            "mesh_3d_in" | "3d_in" | "point_cloud_in" | "point_cloud" | "3d_understanding" => {
+                Some(Self::Mesh3dIn)
+            }
             "image_out" | "image_gen" | "image_generation" | "text_to_image" | "image_to_image" => {
                 Some(Self::ImageOut)
             }
@@ -88,6 +96,7 @@ impl Modality {
             "mesh_3d_out" | "3d_out" | "image_to_3d" | "text_to_3d" | "mesh_gen" => {
                 Some(Self::Mesh3dOut)
             }
+            "action_out" | "vla" | "robot_action" | "embodied_action" => Some(Self::ActionOut),
             "tool_calling" | "tools" | "tool_use" | "function_calling" | "mcp" => {
                 Some(Self::ToolCalling)
             }
@@ -111,10 +120,12 @@ impl Modality {
             Self::ImageIn
                 | Self::AudioIn
                 | Self::VideoIn
+                | Self::Mesh3dIn
                 | Self::ImageOut
                 | Self::AudioOut
                 | Self::VideoOut
                 | Self::Mesh3dOut
+                | Self::ActionOut
                 | Self::Embeddings
                 | Self::Rerank
         )
@@ -145,6 +156,37 @@ pub fn model_satisfies_modalities(model_modalities: &[Modality], required: &[Mod
         }
     }
     true
+}
+
+/// Actionable `llm-find` provisioning hint when a strict media modality gate has zero eligible models.
+pub fn modality_provisioning_hint(required: &[Modality]) -> &'static str {
+    for m in required {
+        match m {
+            Modality::Mesh3dOut => {
+                return " (hint: run 'llm-find need 3d' or configure a mesh_3d_out model endpoint)"
+            }
+            Modality::VideoOut => {
+                return " (hint: run 'llm-find need video-generation' or configure a video_out model endpoint)"
+            }
+            Modality::ImageOut => {
+                return " (hint: run 'llm-find need image-generation' or configure an sdcpp / image_out model)"
+            }
+            Modality::AudioIn => {
+                return " (hint: run 'llm-find need speech-to-text' or configure a whispercpp / audio_in model)"
+            }
+            Modality::AudioOut => {
+                return " (hint: run 'llm-find need text-to-speech' or configure a piper / audio_out model)"
+            }
+            Modality::Mesh3dIn => {
+                return " (hint: configure a mesh_3d_in point-cloud/3D understanding model)"
+            }
+            Modality::ActionOut => {
+                return " (hint: configure an action_out VLA embodied control model)"
+            }
+            _ => {}
+        }
+    }
+    ""
 }
 
 /// Normalized open hierarchical capability path (`1..=4` lowercase slug segments,

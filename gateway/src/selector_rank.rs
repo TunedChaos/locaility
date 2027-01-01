@@ -158,6 +158,8 @@ pub(crate) fn finish_pick_with_telemetry(
         recommended_cloud_model: None,
         fallback_reason: None,
         recommended_harness_install: None,
+        recommended_bridge_install: None,
+        bridge_mode: None,
         facet: None,
         required_modalities: Vec::new(),
     }

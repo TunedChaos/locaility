@@ -7,10 +7,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::catalog::{live_facet_catalog_arc, FacetCatalogEntry};
 use super::registry_tags::{
     harvest_unsloth_and_quant_signals, map_hf_pipeline, map_registry_category_or_tag,
 };
-use super::taxonomy::{all_seed_facets, contains_token_phrase, resolve_freeform_facet};
+use super::taxonomy::{contains_token_phrase, resolve_freeform_facet_with_catalog};
 use super::{FacetPath, Modality};
 use crate::config::ModelSpec;
 
@@ -61,45 +62,106 @@ pub(crate) fn harvest_free_text(
     facets: &mut Vec<FacetPath>,
     mods: &mut Vec<Modality>,
 ) {
-    if text_lower.trim().is_empty() {
+    let cat = live_facet_catalog_arc();
+    harvest_free_text_with_catalog(text_lower, &cat, facets, mods);
+}
+
+/// Infer architecture/family modalities strictly from a model identifier or repository slug
+/// (never from free-text `pick`, `description`, or `readme` prose).
+pub(crate) fn harvest_model_id_modalities(
+    id_lower: &str,
+    facets: &mut Vec<FacetPath>,
+    mods: &mut Vec<Modality>,
+) {
+    if id_lower.trim().is_empty() {
         return;
     }
-    for seed in all_seed_facets() {
-        if seed
-            .aliases
-            .iter()
-            .any(|a| contains_token_phrase(text_lower, a))
-        {
-            if let Some(fp) = FacetPath::parse(seed.path) {
-                add_facet(facets, fp);
-            }
-            for &m in seed.required_modalities {
-                if m != Modality::ToolCalling {
-                    add_mod(mods, m);
-                }
-            }
-        }
-    }
-    if contains_token_phrase(text_lower, "vl")
-        || contains_token_phrase(text_lower, "vlm")
-        || contains_token_phrase(text_lower, "vision")
-        || text_lower.contains("-vl-")
-        || text_lower.ends_with("-vl")
+    if contains_token_phrase(id_lower, "vl")
+        || contains_token_phrase(id_lower, "vlm")
+        || contains_token_phrase(id_lower, "vision")
+        || id_lower.contains("-vl-")
+        || id_lower.ends_with("-vl")
+        || contains_token_phrase(id_lower, "llava")
+        || contains_token_phrase(id_lower, "pixtral")
+        || contains_token_phrase(id_lower, "internvl")
     {
         add_mod(mods, Modality::ImageIn);
         if let Some(fp) = FacetPath::parse("vision/understanding/vqa") {
             add_facet(facets, fp);
         }
     }
-    if contains_token_phrase(text_lower, "embed") || contains_token_phrase(text_lower, "bge") {
+    if contains_token_phrase(id_lower, "embed") || contains_token_phrase(id_lower, "bge") {
         add_mod(mods, Modality::Embeddings);
         if let Some(fp) = FacetPath::parse("retrieval/embeddings/vector") {
             add_facet(facets, fp);
         }
     }
-    if contains_token_phrase(text_lower, "rerank") || contains_token_phrase(text_lower, "reranker")
-    {
+    if contains_token_phrase(id_lower, "rerank") || contains_token_phrase(id_lower, "reranker") {
         add_mod(mods, Modality::Rerank);
+    }
+    if contains_token_phrase(id_lower, "ui-tars")
+        || contains_token_phrase(id_lower, "gui grounding")
+        || contains_token_phrase(id_lower, "os-atlas")
+    {
+        add_mod(mods, Modality::ImageIn);
+        add_mod(mods, Modality::GuiGrounding);
+        if let Some(fp) = FacetPath::parse("control/gui/desktop") {
+            add_facet(facets, fp);
+        }
+    }
+    if contains_token_phrase(id_lower, "whisper") {
+        add_mod(mods, Modality::AudioIn);
+    }
+    if contains_token_phrase(id_lower, "piper") || contains_token_phrase(id_lower, "kokoro") {
+        add_mod(mods, Modality::AudioOut);
+    }
+    if contains_token_phrase(id_lower, "flux")
+        || contains_token_phrase(id_lower, "sdxl")
+        || contains_token_phrase(id_lower, "stable-diffusion")
+    {
+        add_mod(mods, Modality::ImageOut);
+    }
+    if contains_token_phrase(id_lower, "triposr")
+        || contains_token_phrase(id_lower, "sf3d")
+        || contains_token_phrase(id_lower, "stable-fast-3d")
+        || contains_token_phrase(id_lower, "hunyuan3d")
+    {
+        add_mod(mods, Modality::Mesh3dOut);
+    }
+    if contains_token_phrase(id_lower, "ltx-video")
+        || contains_token_phrase(id_lower, "hunyuanvideo")
+    {
+        add_mod(mods, Modality::VideoOut);
+    }
+}
+
+pub(crate) fn harvest_free_text_with_catalog(
+    text_lower: &str,
+    catalog: &[FacetCatalogEntry],
+    facets: &mut Vec<FacetPath>,
+    mods: &mut Vec<Modality>,
+) {
+    if text_lower.trim().is_empty() {
+        return;
+    }
+    for seed in catalog {
+        if seed
+            .aliases
+            .iter()
+            .any(|a| contains_token_phrase(text_lower, a))
+        {
+            if let Some(fp) = FacetPath::parse(&seed.path) {
+                add_facet(facets, fp);
+            }
+            for &m in &seed.required_modalities {
+                if !m.is_hard_media_gate()
+                    && m != Modality::ToolCalling
+                    && m != Modality::GuiGrounding
+                {
+                    add_mod(mods, m);
+                }
+            }
+        }
     }
     if contains_token_phrase(text_lower, "function calling")
         || contains_token_phrase(text_lower, "tool calling")
@@ -107,16 +169,6 @@ pub(crate) fn harvest_free_text(
         || contains_token_phrase(text_lower, "tool-use")
     {
         add_mod(mods, Modality::ToolCalling);
-    }
-    if contains_token_phrase(text_lower, "ui-tars")
-        || contains_token_phrase(text_lower, "gui grounding")
-        || contains_token_phrase(text_lower, "computer-use")
-    {
-        add_mod(mods, Modality::ImageIn);
-        add_mod(mods, Modality::GuiGrounding);
-        if let Some(fp) = FacetPath::parse("control/gui/desktop") {
-            add_facet(facets, fp);
-        }
     }
 }
 
@@ -140,8 +192,16 @@ pub(crate) fn finalize_harvest_with_quant(
 /// (combining explicit `facets`/`modalities`, `roles`, `tags`, `capabilities`,
 /// `pick` notes, `source` repo naming, and `preset` flags like `no-mmproj`).
 pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFacets {
+    let catalog = live_facet_catalog_arc();
     let mut facets: Vec<FacetPath> = Vec::new();
     let mut mods: Vec<Modality> = Vec::new();
+
+    match spec.runtime.as_deref().map(str::trim) {
+        Some("sdcpp") => add_mod(&mut mods, Modality::ImageOut),
+        Some("whispercpp") => add_mod(&mut mods, Modality::AudioIn),
+        Some("piper") => add_mod(&mut mods, Modality::AudioOut),
+        _ => {}
+    }
 
     for raw_m in &spec.modalities {
         if let Some(m) = Modality::parse(raw_m) {
@@ -149,10 +209,10 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
         }
     }
     for raw_f in &spec.facets {
-        if let Some((fp, seed)) = resolve_freeform_facet(raw_f) {
+        if let Some((fp, seed)) = resolve_freeform_facet_with_catalog(raw_f, &catalog) {
             add_facet(&mut facets, fp);
             if let Some(s) = seed {
-                for &m in s.required_modalities {
+                for &m in &s.required_modalities {
                     if !matches!(
                         m,
                         Modality::ToolCalling
@@ -160,6 +220,7 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
                             | Modality::GuiGrounding
                             | Modality::AudioIn
                             | Modality::VideoIn
+                            | Modality::Mesh3dIn
                     ) {
                         add_mod(&mut mods, m);
                     }
@@ -177,10 +238,10 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
         if let Some(m) = Modality::parse(token) {
             add_mod(&mut mods, m);
         }
-        if let Some((fp, seed)) = resolve_freeform_facet(token) {
+        if let Some((fp, seed)) = resolve_freeform_facet_with_catalog(token, &catalog) {
             add_facet(&mut facets, fp);
             if let Some(s) = seed {
-                for &m in s.required_modalities {
+                for &m in &s.required_modalities {
                     if m != Modality::ToolCalling {
                         add_mod(&mut mods, m);
                     }
@@ -192,16 +253,19 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
     let quant_probe = spec.source.as_deref().unwrap_or(name);
     let quant_quality =
         harvest_unsloth_and_quant_signals(quant_probe, None, &mut facets, &mut mods);
-    let mut combined = name.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    let mut id_blob = name.to_ascii_lowercase().replace(['/', '_', ':'], " ");
     if let Some(src) = spec.source.as_deref() {
-        combined.push(' ');
-        combined.push_str(&src.to_ascii_lowercase().replace(['/', '_', ':'], " "));
+        id_blob.push(' ');
+        id_blob.push_str(&src.to_ascii_lowercase().replace(['/', '_', ':'], " "));
     }
+    harvest_model_id_modalities(&id_blob, &mut facets, &mut mods);
+
+    let mut combined = id_blob;
     if let Some(pick) = spec.pick.as_deref() {
         combined.push(' ');
         combined.push_str(&pick.to_ascii_lowercase());
     }
-    harvest_free_text(&combined, &mut facets, &mut mods);
+    harvest_free_text_with_catalog(&combined, &catalog, &mut facets, &mut mods);
 
     let mmproj_disabled = spec
         .preset
@@ -266,7 +330,9 @@ pub fn harvest_from_hf_detail(detail: &Value) -> HarvestedModelFacets {
     let id_raw = detail.get("id").and_then(Value::as_str).unwrap_or("");
     let quant_quality = harvest_unsloth_and_quant_signals(id_raw, None, &mut facets, &mut mods);
     if !id_raw.is_empty() {
-        text_blob.push_str(&id_raw.to_ascii_lowercase().replace(['/', '_'], " "));
+        let id_low = id_raw.to_ascii_lowercase().replace(['/', '_'], " ");
+        harvest_model_id_modalities(&id_low, &mut facets, &mut mods);
+        text_blob.push_str(&id_low);
         text_blob.push(' ');
     }
 
@@ -392,6 +458,15 @@ pub fn harvest_from_gguf_meta(meta: &GgufModelMeta) -> HarvestedModelFacets {
         &mut mods,
     );
 
+    let mut id_blob = String::new();
+    for opt in [meta.general_name.as_deref(), meta.basename.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        id_blob.push_str(&opt.to_ascii_lowercase().replace(['/', '_'], " "));
+        id_blob.push(' ');
+    }
+    harvest_model_id_modalities(&id_blob, &mut facets, &mut mods);
     let mut blob = String::new();
     for opt in [
         meta.general_name.as_deref(),

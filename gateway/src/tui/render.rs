@@ -215,8 +215,8 @@ fn render_models_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: u
             push_clipped(
                 out,
                 &format!(
-                    "  {:<30} -> {:<18} {:>5.1}% [{:<9}] ({}, runs={})",
-                    fl.facet, fl.leader_model, fl.mean_pct, fl.source, tps, fl.runs
+                    "  [{:<12}] {:<28} -> {:<16} {:>5.1}% [{:<9}] ({}, runs={})",
+                    fl.domain_pill, fl.facet, fl.leader_model, fl.mean_pct, fl.source, tps, fl.runs
                 ),
                 cols,
             );

@@ -46,6 +46,21 @@ pub const SPECIALTY_BENCH_ROLES: &[(&str, &str, Tier)] = &[
     ("audio-stt", "audio/speech/stt", Tier::Small),
     ("audio-tts", "audio/speech/tts", Tier::Small),
     ("image-gen", "art-2d/raster/illustration", Tier::Medium),
+    ("dcc-3d", "spatial-3d/dcc", Tier::Large),
+    ("shaders-render", "spatial-3d/render/shaders", Tier::Large),
+    ("cad-eda", "engineering/cad/parametric", Tier::Large),
+    ("game-engines", "code/game", Tier::Large),
+    (
+        "science-gis-quantum",
+        "research/science/domain",
+        Tier::Large,
+    ),
+    (
+        "systems-security-re",
+        "code/security/reverse-engineering",
+        Tier::Large,
+    ),
+    ("office-data", "office/document/automation", Tier::Medium),
 ];
 
 /// Map a benchmark suite or role identifier (`"openusd-3d"`, `"openusd-3d-v1"`,
@@ -75,6 +90,13 @@ pub fn bench_role_to_canonical_facet(role: &str) -> Option<String> {
         "audio-stt" => Some("audio/speech/stt".to_string()),
         "audio-tts" => Some("audio/speech/tts".to_string()),
         "image-gen" => Some("art-2d/raster/illustration".to_string()),
+        "dcc-3d" => Some("spatial-3d/dcc".to_string()),
+        "shaders-render" => Some("spatial-3d/render/shaders".to_string()),
+        "cad-eda" => Some("engineering/cad/parametric".to_string()),
+        "game-engines" => Some("code/game".to_string()),
+        "science-gis-quantum" => Some("research/science/domain".to_string()),
+        "systems-security-re" => Some("code/security/reverse-engineering".to_string()),
+        "office-data" => Some("office/document/automation".to_string()),
         other => resolve_freeform_facet(other).map(|(fp, _)| fp.as_str().to_string()),
     }?;
     (mapped != "general").then_some(mapped)

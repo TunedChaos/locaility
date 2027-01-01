@@ -269,19 +269,31 @@ export function shortFingerprint(fp?: string | null): string {
 
 export type FacetDomainBucket =
 	| 'all'
+	| 'spatial-3d'
+	| 'engineering'
 	| 'code'
+	| 'game'
+	| 'security'
 	| 'writing'
 	| 'vision-2d'
-	| 'spatial-3d'
 	| 'media'
 	| 'control'
 	| 'science-data'
+	| 'office'
 	| 'business'
 	| 'other';
 
 export function facetDomainGroup(facet: string): Exclude<FacetDomainBucket, 'all'> {
-	const root = (facet || '').trim().toLowerCase().split('/')[0] || '';
+	const parts = (facet || '').trim().toLowerCase().split('/');
+	const root = parts[0] || '';
+	const sub = parts[1] || '';
+	if (root === 'code' && sub === 'game') return 'game';
+	if (root === 'code' && sub === 'security') return 'security';
 	switch (root) {
+		case 'spatial-3d':
+			return 'spatial-3d';
+		case 'engineering':
+			return 'engineering';
 		case 'code':
 		case 'safety':
 			return 'code';
@@ -291,8 +303,6 @@ export function facetDomainGroup(facet: string): Exclude<FacetDomainBucket, 'all
 		case 'vision':
 		case 'art-2d':
 			return 'vision-2d';
-		case 'spatial-3d':
-			return 'spatial-3d';
 		case 'music':
 		case 'audio':
 		case 'video':
@@ -304,6 +314,8 @@ export function facetDomainGroup(facet: string): Exclude<FacetDomainBucket, 'all
 		case 'analytics':
 		case 'retrieval':
 			return 'science-data';
+		case 'office':
+			return 'office';
 		case 'business':
 			return 'business';
 		default:

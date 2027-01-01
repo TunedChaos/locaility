@@ -42,6 +42,8 @@ mod version_const_tests {
 pub const EMBEDDED_RULES_MD: &str = include_str!("../../rules/local-first.md");
 pub const EMBEDDED_PLATFORMS_JSON: &str = include_str!("../../rules/platforms.json");
 pub const EMBEDDED_CAPABILITIES_JSON: &str = include_str!("../../rules/capabilities.json");
+pub const EMBEDDED_FACETS_JSON: &str = include_str!("../../rules/facets.json");
+pub const EMBEDDED_MCP_BRIDGES_JSON: &str = include_str!("../../rules/mcp_bridges.json");
 pub const EMBEDDED_HARNESSES_JSON: &str = include_str!("../../rules/harnesses.json");
 pub const EMBEDDED_BENCH_SUITES_JSON: &str = include_str!("../../rules/bench_suites.json");
 pub const EMBEDDED_MODEL_PROFILES_JSON: &str = include_str!("../../rules/model_profiles.json");

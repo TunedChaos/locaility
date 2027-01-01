@@ -47,7 +47,7 @@ locaility bench radar [--probe] [--json] # active optimization profile, calibrat
 locaility bench trial [--role ROLE --apply --yes --promote] # Pareto challenger load-smoke & micro-bench trial with auto-loser cleanup
 locaility bench sync-priors  # sync SHA256-verified community benchmark priors from TunedChaos/locaility-benchmarks
 locaility bench submit       # opt-in scrubbed community benchmark PR to TunedChaos/locaility-benchmarks
-locaility harness            # 44-harness catalog, auto-pool router, advisor, verify, test-drive, audit, dismiss & MCP (list|recommend|compare|prereqs|select|sync-models|run|test-drive|audit|verify|skills|intel|dismiss|mcp|migrate)
+locaility harness            # 44-harness catalog, auto-pool router, companion 3D/DCC/CAD/game bridges, advisor, verify, test-drive, audit, dismiss & MCP (list|recommend|compare|prereqs|select|sync-models|run|test-drive|audit|verify|skills|intel|dismiss|bridge|mcp|migrate)
 locaility secret             # OS-keyring-first write-only blind secrets store (list|set|delete|backends)
 locaility tui                # interactive 3-tab terminal UI across slots, models, harnesses & secrets (--once --interval --tab)
 locaility top                # alias for locaility tui
@@ -148,7 +148,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_doctor` | Install health checks (`doctor`), live hardware `detect`, `version`, and `update_check`. |
 | `locaility_config` | Progressive setup (`router_enabled`, `router_cost_profile`, `inspect_gguf_templates`, etc.), user preferences, profile overrides/sync, bandit router policy (`router_show` / `router_set`), and `/admin/reload` (`apply` dry-run default). |
 | `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system service units and `loginctl` linger inspection (`apply` dry-run default). |
-| `locaility_harness` | Local coding harness catalog, hardware/third-party recommendations, dismissal memory (`dismiss_recommendation`), write-only `secret_ref` names, and interactive PTY installation (`install_start` gated by `PreToolUse` approval, `install_status`, `install_input` with blind `secret_ref`, `install_cancel`). |
+| `locaility_harness` | Local coding harness catalog, hardware/third-party recommendations, companion 3D/DCC/CAD/game MCP tool bridges (`bridge_list`, `bridge_detect`, `bridge_wire`, `bridge_install`, `bridge_remove`, `bridge_dismiss`), dismissal memory (`dismiss_recommendation`), write-only `secret_ref` names, and interactive PTY installation (`install_start` gated by `PreToolUse` approval, `install_status`, `install_input` with blind `secret_ref`, `install_cancel`). |
 | `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, zero-downtime token rotation, and busy-safe updates (`apply` dry-run default). |
 | `locaility_rules` | Agent platform rules, 5-platform native lifecycle hooks (`hooks_audit`), 7-platform MCP client visibility (`--acp`), and local harness selection/sync (`apply` dry-run default). |
 | `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git `review_packet`, `bench_history`, and empirical bandit `scorecards`. |
@@ -160,6 +160,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | Endpoint | Purpose |
 |---|---|
 | `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings` | Queued, proxied, streaming passed through. |
+| `POST /v1/images/generations`, `/v1/3d/generations`, `/v1/videos/generations`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/audio/speech` | Strict Tier-1 modality-gated media generation and speech endpoints (JSON and binary-preserving `multipart/form-data` uploads, `.glb`/`.obj`/`.ply`/audio/video binary or `b64_json` replies). |
 | `GET /v1/models` | All configured models, with loaded flag and slot. |
 | `POST /v1/messages` | Anthropic shape; point `ANTHROPIC_BASE_URL` at the gateway. |
 | `POST /v1/responses` | OpenAI Responses shape, same queue and usage path. |

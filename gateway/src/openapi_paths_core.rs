@@ -254,6 +254,46 @@ pub(super) fn insert_core_paths(paths: &mut Map<String, Value>) {
     );
 
     paths.insert(
+        "/v1/3d/generations".into(),
+        json!({
+            "post": {
+                "tags": ["Inference & Protocols"],
+                "summary": "Generate 3D meshes from text or reference image (`Modality::Mesh3dOut`)",
+                "description": "Additive 3D asset generation endpoint enforcing a strict Tier-1 `mesh_3d_out` modality gate. Accepts `application/json` text-to-3D prompts or `multipart/form-data` image-to-3D uploads and streams binary `model/gltf-binary` (`.glb`), `.obj`, `.ply`, or JSON `b64_json` payloads.",
+                "parameters": routing_header_refs(),
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": { "schema": { "type": "object", "properties": { "model": { "type": "string" }, "prompt": { "type": "string" }, "format": { "type": "string", "enum": ["glb", "obj", "ply"] } } } },
+                        "multipart/form-data": { "schema": { "type": "object", "required": ["image"] } }
+                    }
+                },
+                "responses": inference_responses("Binary 3D mesh (`model/gltf-binary`) or JSON `b64_json` response.")
+            }
+        }),
+    );
+
+    paths.insert(
+        "/v1/videos/generations".into(),
+        json!({
+            "post": {
+                "tags": ["Inference & Protocols"],
+                "summary": "Generate video clips from text or reference image (`Modality::VideoOut`)",
+                "description": "Additive video generation endpoint enforcing a strict Tier-1 `video_out` modality gate across configured text-to-video and image-to-video runtimes.",
+                "parameters": routing_header_refs(),
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": { "schema": { "type": "object", "required": ["prompt"] } },
+                        "multipart/form-data": { "schema": { "type": "object", "required": ["image"] } }
+                    }
+                },
+                "responses": inference_responses("Binary video stream (`video/mp4`) or JSON `b64_json` response.")
+            }
+        }),
+    );
+
+    paths.insert(
         "/v1/audio/transcriptions".into(),
         json!({
             "post": {

@@ -18,11 +18,35 @@ use crate::scorecard::store::open_readonly;
 #[derive(Debug, Clone)]
 pub struct TuiFacetLeader {
     pub facet: String,
+    pub domain_pill: &'static str,
     pub leader_model: String,
     pub mean_pct: f64,
     pub tok_s: f64,
     pub runs: u64,
     pub source: &'static str,
+}
+
+/// Classify a canonical facet path into a compact macro-domain pill for TUI and CLI views.
+pub fn facet_macro_domain_pill(facet: &str) -> &'static str {
+    let norm = facet.trim().to_ascii_lowercase();
+    let mut segs = norm.split('/');
+    let root = segs.next().unwrap_or("");
+    let sub = segs.next().unwrap_or("");
+    match (root, sub) {
+        ("spatial-3d", _) => "3d-dcc",
+        ("engineering", _) => "engineering",
+        ("code", "game") => "game",
+        ("code", "security") => "security-re",
+        ("code" | "safety", _) => "code",
+        ("vision" | "art-2d", _) => "vision-2d",
+        ("music" | "audio" | "video" | "multimodal", _) => "media",
+        ("control", _) => "control",
+        ("research" | "analytics" | "retrieval", _) => "science-data",
+        ("office", _) => "office",
+        ("business", _) => "business",
+        ("writing" | "triage", _) => "writing",
+        _ => "other",
+    }
 }
 
 /// Format a compact comma-joined summary of a model's top specialty facets and non-text modalities.
@@ -71,6 +95,7 @@ pub fn collect_tui_facet_leaders(state_dir: &Path, cfg: &Config) -> Vec<TuiFacet
         }) {
             seen.insert(facet.clone());
             out.push(TuiFacetLeader {
+                domain_pill: facet_macro_domain_pill(facet),
                 facet: facet.clone(),
                 leader_model: best.key.model_id.clone(),
                 mean_pct: (best.posterior_mean() * 1000.0).round() / 10.0,
@@ -92,6 +117,7 @@ pub fn collect_tui_facet_leaders(state_dir: &Path, cfg: &Config) -> Vec<TuiFacet
         for f in h.facets {
             if f != "general" && seen.insert(f.clone()) {
                 out.push(TuiFacetLeader {
+                    domain_pill: facet_macro_domain_pill(&f),
                     facet: f,
                     leader_model: name.clone(),
                     mean_pct: 65.0,

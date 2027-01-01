@@ -49,6 +49,8 @@ Commands:
   intel <sync|whats-new|status> [--offline] [--json]
                                              manage weekly remote harness & model intelligence caches
   dismiss <ID|--list|--reset> [--json]       suppress or reset uninstalled harness upgrade prompts
+  bridge <list|detect|wire|install|remove|dismiss> [ID] [options]
+                                             manage 3D/DCC, CAD, game, and specialty tool bridges
   mcp <check|install|remove> [--advisor] [options]
                                              wire/verify locaility or advisor MCP across clients
   migrate [--to ID] [--from PLATFORM] [--only CAT] [--copy-skills]
@@ -113,6 +115,7 @@ pub fn cmd_harness(argv: &[String], state_dir: &Path) -> i32 {
         "skills" => return cli_ext::cmd_skills(argv),
         "intel" => return cli_ext::cmd_intel(argv, state_dir),
         "dismiss" => return super::upgrade_advisor::cmd_dismiss(argv, state_dir),
+        "bridge" => return super::cli_bridges::cmd_bridge(argv, state_dir),
         _ => {}
     }
     let entries = match load_harnesses(state_dir) {

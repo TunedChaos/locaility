@@ -1,16 +1,20 @@
 // gateway/src/facets/extract.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Deterministic hierarchical facet and modality extraction from prompts,
-//! code fences, MCP tool schemas, and OpenAI/Anthropic/Responses payloads.
+//! Deterministic hierarchical facet, modality, and companion-bridge extraction
+//! from prompts, code fences, file extensions, MCP tool schemas, and
+//! OpenAI/Anthropic/Responses payloads.
 
 use serde::Serialize;
 use serde_json::Value;
 
-use super::taxonomy::{all_seed_facets, contains_token_phrase, resolve_freeform_facet};
+use super::catalog::{live_facet_catalog_arc, FacetCatalogEntry};
+use super::taxonomy::{
+    contains_token_phrase, lookup_catalog_facet, resolve_freeform_facet_with_catalog,
+};
 use super::{FacetPath, Modality};
 use crate::selector::Tier;
 
-/// Facet and modality classification extracted from a request or prompt.
+/// Facet, modality, and companion-bridge classification extracted from a request or prompt.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct RequestFacetAnalysis {
     pub primary_facet: FacetPath,
@@ -21,59 +25,11 @@ pub struct RequestFacetAnalysis {
     /// lacking those modalities must be hard-filtered rather than softly deprioritized.
     pub strict_modality_gate: bool,
     pub suggested_tier: Option<Tier>,
+    #[serde(default)]
+    pub bridge_hints: Vec<String>,
+    #[serde(default)]
+    pub prefers_vlm_critic: bool,
 }
-
-const CODE_FENCE_FACETS: &[(&str, &str)] = &[
-    ("```rust", "code/systems/rust"),
-    ("```rs\n", "code/systems/rust"),
-    ("```rs\r", "code/systems/rust"),
-    ("```cpp", "code/systems/cpp"),
-    ("```c++", "code/systems/cpp"),
-    ("```cuda", "code/systems/cpp"),
-    ("```zig", "code/systems/c-zig"),
-    ("```c\n", "code/systems/c-zig"),
-    ("```c\r", "code/systems/c-zig"),
-    ("```svelte", "code/web/svelte"),
-    ("```typescript", "code/web/typescript"),
-    ("```tsx", "code/web/typescript"),
-    ("```ts\n", "code/web/typescript"),
-    ("```ts\r", "code/web/typescript"),
-    ("```javascript", "code/web/typescript"),
-    ("```jsx", "code/web/typescript"),
-    ("```js\n", "code/web/typescript"),
-    ("```js\r", "code/web/typescript"),
-    ("```dart", "code/app/mobile"),
-    ("```swift", "code/app/mobile"),
-    ("```kotlin", "code/app/mobile"),
-    ("```python", "code/backend/python"),
-    ("```py\n", "code/backend/python"),
-    ("```py\r", "code/backend/python"),
-    ("```go\n", "code/backend/go"),
-    ("```golang", "code/backend/go"),
-    ("```sql", "code/query/sql"),
-    ("```hcl", "code/infra/devops"),
-    ("```terraform", "code/infra/devops"),
-    ("```dockerfile", "code/infra/devops"),
-    ("```nix", "code/infra/devops"),
-    ("```gdscript", "code/game/gdscript"),
-    ("```glsl", "code/shader/graphics"),
-    ("```wgsl", "code/shader/graphics"),
-    ("```hlsl", "code/shader/graphics"),
-    ("```verilog", "code/hardware/hdl"),
-    ("```systemverilog", "code/hardware/hdl"),
-    ("```vhdl", "code/hardware/hdl"),
-    ("```lean", "code/formal/proof"),
-    ("```coq", "code/formal/proof"),
-    ("```solidity", "code/security/audit"),
-    ("```usda", "spatial-3d/scene/openusd"),
-    ("```usd", "spatial-3d/scene/openusd"),
-    ("```openscad", "spatial-3d/cad/parametric"),
-    ("```svg", "art-2d/vector/svg"),
-    ("```mermaid", "art-2d/vector/svg"),
-    ("```latex", "writing/academic/scientific"),
-    ("```tex\n", "writing/academic/scientific"),
-    ("```lilypond", "music/symbolic/composition"),
-];
 
 fn push_unique_mod(list: &mut Vec<Modality>, m: Modality) {
     if !list.contains(&m) {
@@ -87,25 +43,164 @@ fn push_unique_facet(list: &mut Vec<FacetPath>, fp: FacetPath) {
     }
 }
 
-/// Extract hierarchical capability facets and required modalities from plain prompt text.
-pub fn extract_prompt_facets(
+fn push_unique_str(list: &mut Vec<String>, val: &str) {
+    if !val.is_empty() && !list.iter().any(|s| s == val) {
+        list.push(val.to_string());
+    }
+}
+
+fn contains_code_fence(haystack_lower: &str, fence_lang: &str) -> bool {
+    if fence_lang.is_empty() {
+        return false;
+    }
+    let pattern = format!("```{fence_lang}");
+    let hb = haystack_lower.as_bytes();
+    let pb = pattern.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack_lower[start..].find(&pattern) {
+        let idx = start + offset;
+        let end = idx + pb.len();
+        let right_ok = end == hb.len() || {
+            let ch = hb[end];
+            !ch.is_ascii_alphanumeric() && ch != b'+' && ch != b'#' && ch != b'-' && ch != b'_'
+        };
+        if right_ok {
+            return true;
+        }
+        start = idx + 3;
+        if start >= hb.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn token_looks_like_url_host(haystack_lower: &str, dot_idx: usize) -> bool {
+    let hb = haystack_lower.as_bytes();
+    let mut tok_start = dot_idx;
+    while tok_start > 0 && !hb[tok_start - 1].is_ascii_whitespace() {
+        tok_start -= 1;
+    }
+    let prefix = &haystack_lower[tok_start..dot_idx];
+    prefix.starts_with("http://") || prefix.starts_with("https://") || prefix.starts_with("www.")
+}
+
+const AMBIGUOUS_SHORT_EXTS: &[&str] = &[
+    ".ms", ".ma", ".mb", ".s", ".c", ".r", ".h", ".m", ".ly", ".pl", ".nc", ".sp",
+];
+
+fn token_has_explicit_filename_context(
+    haystack_lower: &str,
+    dot_idx: usize,
+    end_idx: usize,
+) -> bool {
+    let hb = haystack_lower.as_bytes();
+    let mut tok_start = dot_idx;
+    let mut saw_path_sep = false;
+    while tok_start > 0 && !hb[tok_start - 1].is_ascii_whitespace() {
+        let prev = hb[tok_start - 1];
+        if prev == b'/' || prev == b'\\' {
+            saw_path_sep = true;
+        }
+        if matches!(prev, b'`' | b'"' | b'\'' | b'(' | b'[' | b'{') {
+            break;
+        }
+        tok_start -= 1;
+    }
+    if saw_path_sep {
+        return true;
+    }
+    let left_delim = tok_start > 0 && matches!(hb[tok_start - 1], b'`' | b'"' | b'\'');
+    let right_delim = end_idx < hb.len() && matches!(hb[end_idx], b'`' | b'"' | b'\'');
+    left_delim && right_delim
+}
+
+fn contains_file_extension(haystack_lower: &str, ext: &str, corroborated: bool) -> bool {
+    if ext.len() < 2 || !ext.starts_with('.') || ext.len() > haystack_lower.len() {
+        return false;
+    }
+    let is_ambiguous_short = AMBIGUOUS_SHORT_EXTS.contains(&ext);
+    let hb = haystack_lower.as_bytes();
+    let eb = ext.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack_lower[start..].find(ext) {
+        let idx = start + offset;
+        let end = idx + eb.len();
+        let right_ok = end == hb.len() || {
+            let ch = hb[end];
+            !ch.is_ascii_alphanumeric() && ch != b'_' && ch != b'/' && ch != b'.'
+        };
+        if right_ok {
+            let has_filename_stem = idx > 0
+                && (hb[idx - 1].is_ascii_alphanumeric()
+                    || hb[idx - 1] == b'_'
+                    || hb[idx - 1] == b'-')
+                && !token_looks_like_url_host(haystack_lower, idx);
+            let standalone_long_ext =
+                ext.len() >= 4 && (idx == 0 || !hb[idx - 1].is_ascii_alphanumeric());
+            let short_ctx_ok = !is_ambiguous_short
+                || corroborated
+                || token_has_explicit_filename_context(haystack_lower, idx, end);
+            if (has_filename_stem || standalone_long_ext) && short_ctx_ok {
+                return true;
+            }
+        }
+        start = idx + 1;
+        if start >= hb.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn populate_execution_hints(analysis: &mut RequestFacetAnalysis, catalog: &[FacetCatalogEntry]) {
+    analysis.bridge_hints.clear();
+    if let Some(primary_entry) = lookup_catalog_facet(analysis.primary_facet.as_str(), catalog) {
+        for b in &primary_entry.execution_needs.companion_bridges {
+            push_unique_str(&mut analysis.bridge_hints, b);
+        }
+        if primary_entry.execution_needs.prefers_vlm_critic {
+            analysis.prefers_vlm_critic = true;
+        }
+        for &m in &primary_entry.required_modalities {
+            push_unique_mod(&mut analysis.required_modalities, m);
+        }
+        if analysis.suggested_tier.is_none() {
+            analysis.suggested_tier = Some(primary_entry.default_tier);
+        }
+    }
+    for sec in &analysis.secondary_facets {
+        if let Some(sec_entry) = lookup_catalog_facet(sec.as_str(), catalog) {
+            for b in &sec_entry.execution_needs.companion_bridges {
+                push_unique_str(&mut analysis.bridge_hints, b);
+            }
+            if sec_entry.execution_needs.prefers_vlm_critic {
+                analysis.prefers_vlm_critic = true;
+            }
+        }
+    }
+}
+
+/// Extract hierarchical capability facets and required modalities against an explicit catalog.
+pub fn extract_prompt_facets_with_catalog(
     prompt: &str,
     system: Option<&str>,
     facet_or_task_hint: Option<&str>,
+    catalog: &[FacetCatalogEntry],
 ) -> RequestFacetAnalysis {
     let mut mods = vec![Modality::Text];
-    let mut candidates: Vec<(FacetPath, usize, Option<Tier>)> = Vec::new();
+    let mut candidates: Vec<(FacetPath, bool, usize, Option<Tier>)> = Vec::new();
 
     // 1. Explicit facet or task hint takes highest priority when non-generic.
     if let Some(hint) = facet_or_task_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some((fp, seed)) = resolve_freeform_facet(hint) {
+        if let Some((fp, seed)) = resolve_freeform_facet_with_catalog(hint, catalog) {
             if fp.as_str() != "general" {
                 if let Some(s) = seed {
-                    for &m in s.required_modalities {
+                    for &m in &s.required_modalities {
                         push_unique_mod(&mut mods, m);
                     }
                 }
-                candidates.push((fp, 1_000, seed.map(|s| s.default_tier)));
+                candidates.push((fp, true, 1_000, seed.map(|s| s.default_tier)));
             }
         }
     }
@@ -118,74 +213,114 @@ pub fn extract_prompt_facets(
     combined.push_str(prompt);
     let lower = combined.to_ascii_lowercase();
 
-    // 2. Explicit code/DSL fence detection.
-    for &(fence, target_path) in CODE_FENCE_FACETS {
-        if lower.contains(fence) {
-            if let Some(fp) = FacetPath::parse(target_path) {
-                let tier = super::taxonomy::lookup_seed_facet(target_path).map(|s| s.default_tier);
-                candidates.push((fp, 600, tier));
-            }
-        }
-    }
-
-    // 3. OpenUSD inline stage header detection (`#usda 1.0`, `def Xform`, `over "Prim"`).
+    // 2. OpenUSD inline stage header detection (`#usda 1.0`, `def Xform`, `over "Prim"`).
     if lower.contains("#usda ")
         || (lower.contains("def xform ") && lower.contains("prepend references"))
     {
         if let Some(fp) = FacetPath::parse("spatial-3d/scene/openusd") {
-            candidates.push((fp, 650, Some(Tier::Large)));
+            candidates.push((fp, true, 650, Some(Tier::Large)));
         }
     }
 
-    // 4. Scan seed ontology aliases across the prompt text, preferring specific deep leaves.
-    for seed in all_seed_facets() {
+    // 3. Scan declarative catalog for code fences, file extensions, and unambiguous aliases.
+    for entry in catalog {
+        let Some(fp) = FacetPath::parse(&entry.path) else {
+            continue;
+        };
+        let mut entry_score = 0usize;
+
+        if lower.contains("```")
+            && entry
+                .code_fences
+                .iter()
+                .any(|f| contains_code_fence(&lower, f))
+        {
+            entry_score = entry_score.max(620);
+        }
+
         let mut matched_len = 0usize;
         let mut hit_count = 0usize;
-        for &alias in seed.aliases {
+        for alias in &entry.aliases {
             if contains_token_phrase(&lower, alias) {
                 hit_count += 1;
                 matched_len = matched_len.max(alias.len());
             }
         }
+
+        if lower.contains('.')
+            && entry
+                .file_extensions
+                .iter()
+                .any(|ext| contains_file_extension(&lower, ext, entry_score > 0 || hit_count > 0))
+        {
+            entry_score = entry_score.max(560);
+        }
+
         if hit_count > 0 {
-            if let Some(fp) = FacetPath::parse(seed.path) {
-                let depth_bonus = fp.depth() * 40;
-                let score = 100 + depth_bonus + matched_len * 8 + hit_count * 15;
-                candidates.push((fp, score, Some(seed.default_tier)));
-            }
+            let depth_bonus = fp.depth() * 40;
+            let alias_score = 100 + depth_bonus + matched_len * 8 + hit_count * 15;
+            entry_score = if entry_score > 0 {
+                entry_score + hit_count * 20 + matched_len * 2
+            } else {
+                alias_score
+            };
+        }
+
+        if entry_score > 0 {
+            let text_capable = entry.required_modalities.contains(&Modality::Text);
+            candidates.push((fp, text_capable, entry_score, Some(entry.default_tier)));
         }
     }
 
-    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.depth().cmp(&a.0.depth())));
+    let any_text_candidate = candidates.iter().any(|(_, text_ok, _, _)| *text_ok);
+    candidates.sort_by(|a, b| {
+        let a_pri = !any_text_candidate || a.1;
+        let b_pri = !any_text_candidate || b.1;
+        b_pri
+            .cmp(&a_pri)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.0.depth().cmp(&a.0.depth()))
+    });
 
     let (primary, suggested_tier) = match candidates.first() {
-        Some((fp, _, tier)) => (fp.clone(), *tier),
+        Some((fp, _, _, tier)) => (fp.clone(), *tier),
         None => (FacetPath::parse("general").expect("general facet"), None),
     };
 
-    if let Some(seed) = super::taxonomy::lookup_seed_facet(primary.as_str()) {
-        for &m in seed.required_modalities {
-            push_unique_mod(&mut mods, m);
-        }
-    }
-
     let mut secondary = Vec::new();
-    for (fp, _, _) in candidates.into_iter().skip(1) {
+    for (fp, _, _, _) in candidates.into_iter().skip(1) {
         if fp != primary && secondary.len() < 4 {
             push_unique_facet(&mut secondary, fp);
         }
     }
 
-    let strict_gate =
-        mods.iter().copied().any(Modality::is_hard_media_gate) && facet_or_task_hint.is_some();
-
-    RequestFacetAnalysis {
+    let mut analysis = RequestFacetAnalysis {
         primary_facet: primary,
         secondary_facets: secondary,
         required_modalities: mods,
-        strict_modality_gate: strict_gate,
+        strict_modality_gate: false,
         suggested_tier,
-    }
+        bridge_hints: Vec::new(),
+        prefers_vlm_critic: false,
+    };
+    populate_execution_hints(&mut analysis, catalog);
+    analysis.strict_modality_gate = analysis
+        .required_modalities
+        .iter()
+        .copied()
+        .any(Modality::is_hard_media_gate)
+        && facet_or_task_hint.is_some();
+    analysis
+}
+
+/// Extract hierarchical capability facets and required modalities from plain prompt text.
+pub fn extract_prompt_facets(
+    prompt: &str,
+    system: Option<&str>,
+    facet_or_task_hint: Option<&str>,
+) -> RequestFacetAnalysis {
+    let cat = live_facet_catalog_arc();
+    extract_prompt_facets_with_catalog(prompt, system, facet_or_task_hint, &cat)
 }
 
 fn scan_content_modalities(val: &Value, mods: &mut Vec<Modality>, strict: &mut bool) {
@@ -210,6 +345,10 @@ fn scan_content_modalities(val: &Value, mods: &mut Vec<Modality>, strict: &mut b
                         push_unique_mod(mods, Modality::VideoIn);
                         *strict = true;
                     }
+                    "mesh_url" | "input_mesh" | "mesh_3d" | "point_cloud" => {
+                        push_unique_mod(mods, Modality::Mesh3dIn);
+                        *strict = true;
+                    }
                     _ => {}
                 }
             }
@@ -221,6 +360,10 @@ fn scan_content_modalities(val: &Value, mods: &mut Vec<Modality>, strict: &mut b
                 push_unique_mod(mods, Modality::AudioIn);
                 *strict = true;
             }
+            if map.contains_key("mesh_url") || map.contains_key("point_cloud") {
+                push_unique_mod(mods, Modality::Mesh3dIn);
+                *strict = true;
+            }
             if let Some(c) = map.get("content") {
                 scan_content_modalities(c, mods, strict);
             }
@@ -229,14 +372,14 @@ fn scan_content_modalities(val: &Value, mods: &mut Vec<Modality>, strict: &mut b
     }
 }
 
-fn detect_tool_facets(body: &Value) -> (bool, Vec<FacetPath>) {
+fn detect_tool_facets(body: &Value, catalog: &[FacetCatalogEntry]) -> (bool, Vec<FacetPath>) {
     let Some(tools) = body.get("tools").and_then(Value::as_array) else {
         return (false, Vec::new());
     };
     if tools.is_empty() {
         return (false, Vec::new());
     }
-    let mut tool_names = String::new();
+    let mut tool_names: Vec<String> = Vec::with_capacity(tools.len());
     for t in tools {
         let name = t
             .get("function")
@@ -245,47 +388,21 @@ fn detect_tool_facets(body: &Value) -> (bool, Vec<FacetPath>) {
             .or_else(|| t.get("name").and_then(Value::as_str))
             .unwrap_or("");
         if !name.is_empty() {
-            tool_names.push_str(&name.to_ascii_lowercase());
-            tool_names.push(' ');
+            tool_names.push(name.to_ascii_lowercase());
         }
     }
     let mut facets = Vec::new();
-    for (needles, target) in [
-        (
-            &["blender", "bpy", "geometry_node", "mesh_"][..],
-            "spatial-3d/dcc/blender",
-        ),
-        (
-            &["openusd", "usd_", "usda", "prim_", "stage_"][..],
-            "spatial-3d/scene/openusd",
-        ),
-        (
-            &[
-                "kwin",
-                "wayland",
-                "window_",
-                "pointer_click",
-                "screen_capture",
-            ][..],
-            "control/gui/desktop",
-        ),
-        (
-            &["browser_", "navigate_page", "playwright", "dom_snapshot"][..],
-            "control/gui/browser",
-        ),
-        (&["godot", "gdscript"][..], "code/game/gdscript"),
-        (
-            &["openscad", "cad_", "kicad", "pcb_"][..],
-            "spatial-3d/cad/parametric",
-        ),
-        (&["rdkit", "smiles", "chem"][..], "research/science/domain"),
-        (
-            &["ledger", "journal_entry", "reconcil", "invoice"][..],
-            "business/accounting/reconciliation",
-        ),
-    ] {
-        if needles.iter().any(|n| tool_names.contains(n)) {
-            if let Some(fp) = FacetPath::parse(target) {
+    for entry in catalog {
+        if entry.tool_prefixes.is_empty() {
+            continue;
+        }
+        let matched = entry.tool_prefixes.iter().any(|pref| {
+            tool_names
+                .iter()
+                .any(|tn| tn.starts_with(pref) || tn.contains(pref))
+        });
+        if matched {
+            if let Some(fp) = FacetPath::parse(&entry.path) {
                 push_unique_facet(&mut facets, fp);
             }
         }
@@ -294,14 +411,16 @@ fn detect_tool_facets(body: &Value) -> (bool, Vec<FacetPath>) {
 }
 
 /// Extract hierarchical facets and required modalities from a full JSON request body
-/// (OpenAI chat/responses, Anthropic `/v1/messages`, embeddings, and MCP tool payloads).
+/// (OpenAI chat/responses, Anthropic `/v1/messages`, embeddings, media, and MCP tool payloads).
 pub fn extract_request_facets(
     body: &Value,
     prompt_text: &str,
     system_text: Option<&str>,
     facet_or_task_hint: Option<&str>,
 ) -> RequestFacetAnalysis {
-    let mut analysis = extract_prompt_facets(prompt_text, system_text, facet_or_task_hint);
+    let catalog = live_facet_catalog_arc();
+    let mut analysis =
+        extract_prompt_facets_with_catalog(prompt_text, system_text, facet_or_task_hint, &catalog);
     let mut strict = analysis.strict_modality_gate;
 
     if let Some(media_tok) = body
@@ -315,8 +434,9 @@ pub fn extract_request_facets(
             Modality::ImageOut => Some("art-2d/raster/illustration"),
             Modality::AudioIn => Some("audio/speech/stt"),
             Modality::AudioOut => Some("audio/speech/tts"),
-            Modality::VideoOut => Some("video/generation/synthesis"),
-            Modality::Mesh3dOut => Some("spatial-3d/scene/openusd"),
+            Modality::VideoOut => Some("video/generative/clip"),
+            Modality::Mesh3dOut => Some("spatial-3d/mesh/generation"),
+            Modality::ActionOut => Some("control/hardware/vla"),
             _ => None,
         };
         if let Some(df) = default_facet {
@@ -325,6 +445,14 @@ pub fn extract_request_facets(
                 Modality::AudioOut => {
                     matches!(analysis.primary_facet.root_domain(), "audio" | "music")
                 }
+                Modality::Mesh3dOut => analysis
+                    .primary_facet
+                    .as_str()
+                    .starts_with("spatial-3d/mesh"),
+                Modality::VideoOut => analysis
+                    .primary_facet
+                    .as_str()
+                    .starts_with("video/generative"),
                 _ => false,
             };
             if !keep_specific {
@@ -359,7 +487,7 @@ pub fn extract_request_facets(
         }
     }
 
-    let (has_tools, tool_facets) = detect_tool_facets(body);
+    let (has_tools, tool_facets) = detect_tool_facets(body, &catalog);
     if has_tools {
         push_unique_mod(&mut analysis.required_modalities, Modality::ToolCalling);
         for tf in tool_facets {
@@ -396,7 +524,19 @@ pub fn extract_request_facets(
             analysis.primary_facet = fp;
         }
     }
+    if analysis.required_modalities.contains(&Modality::Mesh3dIn)
+        && analysis.primary_facet.as_str() == "general"
+    {
+        if let Some(fp) = FacetPath::parse("spatial-3d/understanding/point-cloud") {
+            analysis.primary_facet = fp;
+        }
+    }
 
+    let saved_mods = analysis.required_modalities.clone();
+    populate_execution_hints(&mut analysis, &catalog);
+    if body.get("__locaility_media_modality").is_some() {
+        analysis.required_modalities = saved_mods;
+    }
     analysis.strict_modality_gate = strict;
     analysis
 }

@@ -263,6 +263,69 @@ export const CORE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		keywords: ['images', 'generations', 'diffusion', 'sdcpp', 'flux', 'media', 'image_out']
 	},
 	{
+		id: 'post-v1-3d-generations',
+		group: 'inference',
+		method: 'POST',
+		path: '/v1/3d/generations',
+		auth: 'public',
+		summary: 'Generate 3D meshes from text or reference image (GLB/OBJ/PLY)',
+		description:
+			'Additive 3D asset generation endpoint enforcing a strict Tier-1 mesh_3d_out modality gate. Accepts application/json text-to-3D requests or binary-preserving multipart/form-data image-to-3D uploads (Stable Fast 3D, TripoSR, Trellis, Hunyuan3D), returning raw model/gltf-binary (.glb) bytes or b64_json.',
+		params: ROUTING_HEADERS,
+		bodyFields: [
+			{ name: 'model', type: 'string', description: '3D mesh model alias or "auto" (enforces mesh_3d_out modality gate).' },
+			{ name: 'prompt', type: 'string', description: 'Text description of the 3D asset (or conditioning caption for image-to-3D).' },
+			{ name: 'image', type: 'binary (multipart) | base64', description: 'Optional reference image part for image-to-3D reconstruction.' },
+			{ name: 'format', type: '"glb" | "obj" | "ply"', description: 'Target 3D mesh container format (default "glb").' }
+		],
+		sampleBody: {
+			model: 'auto',
+			prompt: 'Low-poly isometric sci-fi cargo crate with PBR UVs',
+			format: 'glb'
+		},
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Binary glTF 2.0 (.glb) mesh stream or JSON b64_json payload.',
+				example: { created: 1767225600, format: 'glb', data: [{ b64_json: 'Z2xURgIAAAA...' }] }
+			},
+			{ status: 400, label: 'Bad Request', description: 'No configured model satisfies the mesh_3d_out modality gate.' }
+		],
+		keywords: ['3d', 'mesh', 'glb', 'gltf', 'triposr', 'sf3d', 'trellis', 'hunyuan3d', 'mesh_3d_out']
+	},
+	{
+		id: 'post-v1-videos-generations',
+		group: 'inference',
+		method: 'POST',
+		path: '/v1/videos/generations',
+		auth: 'public',
+		summary: 'Generate video clips from text or reference image',
+		description:
+			'Additive generative video endpoint enforcing a strict Tier-1 video_out modality gate across text-to-video and image-to-video backends (LTX-Video, Wan2.1, HunyuanVideo).',
+		params: ROUTING_HEADERS,
+		bodyFields: [
+			{ name: 'model', type: 'string', description: 'Video model alias or "auto" (enforces video_out modality gate).' },
+			{ name: 'prompt', type: 'string', required: true, description: 'Motion and scene prompt for video synthesis.' },
+			{ name: 'duration_s', type: 'number', description: 'Optional clip duration in seconds (default 4).' }
+		],
+		sampleBody: {
+			model: 'auto',
+			prompt: 'Smooth turntable camera orbit around an emerald crystal sculpture',
+			duration_s: 4
+		},
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Video generation JSON response or binary video/mp4 payload.',
+				example: { created: 1767225600, data: [{ b64_json: 'AAAAIGZ0eXBpc29t...' }] }
+			},
+			{ status: 400, label: 'Bad Request', description: 'No configured model satisfies the video_out modality gate.' }
+		],
+		keywords: ['videos', 'video', 'ltx-video', 'wan', 'hunyuanvideo', 'video_out']
+	},
+	{
 		id: 'post-v1-audio-transcriptions',
 		group: 'inference',
 		method: 'POST',

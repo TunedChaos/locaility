@@ -803,6 +803,297 @@
           "min_bytes": 4096
         }
       }
+    ],
+    "dcc-3d": [
+      {
+        "id": "dcc-maya-cmds-joint",
+        "tier": "small",
+        "prompt": "Write a single Python statement using `maya.cmds` (imported as `cmds`) that creates a joint named `\"root_jnt\"` at position `(0, 10, 0)`. Reply with only the Python statement.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "cmds.joint",
+            "root_jnt"
+          ],
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "dcc-3dsmax-mxs-fbx",
+        "tier": "medium",
+        "prompt": "Write a single 3ds Max MAXScript statement using `exportFile` to export `\"prop.fbx\"` silently with the `#noPrompt` flag. Reply with only the MAXScript line.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "exportFile",
+            "prop.fbx",
+            "#noPrompt"
+          ],
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "dcc-houdini-vex-wrangle",
+        "tier": "large",
+        "prompt": "Write a Houdini VEX point wrangle snippet that normalizes `@N` and offsets `@P` along `@N` by float channel parameter `chf(\"amp\")`. Reply with only the VEX code.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "normalize",
+            "@N",
+            "@P",
+            "chf"
+          ],
+          "case_sensitive": true
+        }
+      }
+    ],
+    "shaders-render": [
+      {
+        "id": "shader-wgsl-frag-entry",
+        "tier": "small",
+        "prompt": "In WGSL, which attribute token marks a function as a fragment shader entry point? Reply with only the attribute token starting with `@`.",
+        "verifier": {
+          "type": "exact",
+          "expected": "@fragment",
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "shader-glsl-fresnel-schlick",
+        "tier": "medium",
+        "prompt": "Write a GLSL function `float schlickFresnel(float cosTheta, float f0)` implementing Schlick's approximation `f0 + (1.0 - f0) * pow(1.0 - cosTheta, 5.0)`. Reply with only the GLSL function.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "schlickFresnel",
+            "1.0 - f0",
+            "pow"
+          ],
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "shader-osl-diffuse-closure",
+        "tier": "large",
+        "prompt": "Write a minimal Open Shading Language surface shader named `matte_clay` with parameter `color Kd = color(0.8)` assigning `Ci = Kd * diffuse(N)`. Reply with only the OSL shader.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "shader",
+            "matte_clay",
+            "Ci",
+            "diffuse(N)"
+          ],
+          "case_sensitive": true
+        }
+      }
+    ],
+    "cad-eda": [
+      {
+        "id": "cad-openscad-hollow-cylinder",
+        "tier": "small",
+        "prompt": "Write a compact OpenSCAD snippet using `difference()` and `cylinder()` to subtract an inner bore from an outer cylinder. Reply with only the OpenSCAD code.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "difference()",
+            "cylinder("
+          ],
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "eda-spice-rc-cutoff",
+        "tier": "medium",
+        "prompt": "A first-order passive RC low-pass filter has R = 1000 ohms and C = 159.155 nanofarads so 1 / (2 * pi * R * C) equals 1000 Hz. What is its -3 dB cutoff frequency in Hz rounded to the nearest integer? Reply with only the integer.",
+        "verifier": {
+          "type": "exact",
+          "expected": "1000",
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "cad-build123d-flange-holes",
+        "tier": "large",
+        "prompt": "Write a Python `build123d` snippet using `PolarLocations` and `Hole` (or `CounterBoreHole`) to place `6` bolt holes around a circular flange. Reply with only the Python code.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "PolarLocations",
+            "6",
+            "Hole"
+          ],
+          "case_sensitive": true
+        }
+      }
+    ],
+    "game-engines": [
+      {
+        "id": "game-godot-physics-callback",
+        "tier": "small",
+        "prompt": "In Godot 4 GDScript, what is the exact virtual method name called every fixed physics tick? Reply with only the method name starting with an underscore.",
+        "verifier": {
+          "type": "exact",
+          "expected": "_physics_process",
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "game-unity-quaternion-slerp",
+        "tier": "medium",
+        "prompt": "Write a single C# expression in Unity interpolating rotation from `Quaternion a` to `Quaternion b` by factor `t` using spherical linear interpolation. Reply with only the C# expression.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "Quaternion.Slerp",
+            "a",
+            "b",
+            "t"
+          ],
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "game-unreal-uproperty-editanywhere",
+        "tier": "large",
+        "prompt": "Write a two-line Unreal Engine C++ member property declaration exposing `float MoveSpeed = 600.0f;` with `UPROPERTY(EditAnywhere, BlueprintReadWrite)`. Reply with only the C++ declaration.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "UPROPERTY",
+            "EditAnywhere",
+            "BlueprintReadWrite",
+            "MoveSpeed"
+          ],
+          "case_sensitive": true
+        }
+      }
+    ],
+    "science-gis-quantum": [
+      {
+        "id": "gis-postgis-within-distance",
+        "tier": "small",
+        "prompt": "In PostGIS, which spatial predicate function uses spatial indexes to test whether two geometries are within a specified distance? Reply with only the function name.",
+        "verifier": {
+          "type": "exact",
+          "expected": "ST_DWithin",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "quantum-qasm-bell-pair",
+        "tier": "medium",
+        "prompt": "Write minimal OpenQASM 3.0 gate statements applying Hadamard `h` to `q[0]` followed by controlled-X `cx` from `q[0]` to `q[1]`. Reply with only the OpenQASM statements.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "h q[0]",
+            "cx q[0], q[1]"
+          ],
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "bio-dna-reverse-complement",
+        "tier": "large",
+        "prompt": "What is the exact DNA reverse complement (written 5' to 3') of the strand `5'-ATGCGTAA-3'`? Reply with only the 8-letter uppercase nucleotide string.",
+        "verifier": {
+          "type": "exact",
+          "expected": "TTACGCAT",
+          "case_sensitive": true
+        }
+      }
+    ],
+    "systems-security-re": [
+      {
+        "id": "re-elf-magic-hex",
+        "tier": "small",
+        "prompt": "What are the first 4 magic bytes of an ELF binary header in uppercase two-digit hex separated by single spaces? Reply with only the 4 hex bytes.",
+        "verifier": {
+          "type": "exact",
+          "expected": "7F 45 4C 46",
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "sec-yara-rule-skeleton",
+        "tier": "medium",
+        "prompt": "Write a minimal valid YARA rule named `DetectPackedELF` with a `strings:` section defining `$elf = { 7F 45 4C 46 }` and a `condition:` section checking `$elf at 0`. Reply with only the YARA rule.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "rule DetectPackedELF",
+            "strings:",
+            "$elf",
+            "condition:"
+          ],
+          "case_sensitive": true
+        }
+      },
+      {
+        "id": "sys-x86-callee-saved",
+        "tier": "large",
+        "prompt": "In the System V AMD64 ABI, return a JSON object with exact key \"callee_saved\" containing an array of the 6 general-purpose callee-saved 64-bit registers (`rbx`, `rbp`, `r12`, `r13`, `r14`, `r15`). Reply with only JSON.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "rbx",
+            "rbp",
+            "r12",
+            "r13",
+            "r14",
+            "r15"
+          ],
+          "case_sensitive": false
+        }
+      }
+    ],
+    "office-data": [
+      {
+        "id": "office-excel-xlookup",
+        "tier": "small",
+        "prompt": "Write an Excel formula starting with `=XLOOKUP` that looks up `A2` in `D2:D100`, returns values from `E2:E100`, and returns `\"N/A\"` when not found. Reply with only the formula.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "=XLOOKUP",
+            "A2",
+            "D2:D100",
+            "E2:E100"
+          ],
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "data-polars-groupby-agg",
+        "tier": "medium",
+        "prompt": "Write a Python Polars expression grouping DataFrame `df` by `\"region\"` using `group_by` and aggregating the sum of `pl.col(\"revenue\").sum()` with `agg`. Reply with only the Python expression.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "group_by",
+            "region",
+            "agg",
+            "revenue"
+          ],
+          "case_sensitive": false
+        }
+      },
+      {
+        "id": "office-typst-table-heading",
+        "tier": "large",
+        "prompt": "Write a valid Typst snippet starting with level-1 heading `= Quarterly Summary` followed by a 2-column `#table(columns: 2, ...)` block. Reply with only the Typst markup.",
+        "verifier": {
+          "type": "contains_all",
+          "contains": [
+            "= Quarterly Summary",
+            "#table",
+            "columns: 2"
+          ],
+          "case_sensitive": true
+        }
+      }
     ]
   }
 }

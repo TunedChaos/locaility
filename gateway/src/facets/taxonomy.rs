@@ -1,67 +1,60 @@
 // gateway/src/facets/taxonomy.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Hierarchical capability taxonomy lookup and open-ended facet resolution,
-//! backed by the seed catalog in `taxonomy_seeds.rs`.
+//! backed by the declarative catalog in `rules/facets.json` and optional
+//! `~/.config/locaility/facets.d/*.json` drop-ins.
 
-use super::{sanitize_slug, FacetPath, Modality};
-use crate::selector::Tier;
+use super::catalog::{live_facet_catalog, FacetCatalogEntry};
+use super::{sanitize_slug, FacetPath};
 
-pub use super::taxonomy_seeds::SEED_FACETS;
-pub use super::taxonomy_seeds_ext::EXTENDED_SEED_FACETS;
-
-/// Iterator across all built-in seed facets (core + extended multi-registry definitions).
-pub fn all_seed_facets() -> impl Iterator<Item = &'static SeedFacet> {
-    SEED_FACETS.iter().chain(EXTENDED_SEED_FACETS.iter())
-}
-
-/// Built-in metadata for a well-known facet in the seed ontology.
-#[derive(Debug, Clone, Copy)]
-pub struct SeedFacet {
-    pub path: &'static str,
-    pub default_tier: Tier,
-    pub required_modalities: &'static [Modality],
-    pub hf_pipeline: &'static str,
-    pub aliases: &'static [&'static str],
-}
-
-/// Look up an exact seed facet by its canonical path.
-pub fn lookup_seed_facet(path: &str) -> Option<&'static SeedFacet> {
+/// Look up an exact facet entry in an explicit catalog slice.
+pub fn lookup_catalog_facet<'a>(
+    path: &str,
+    catalog: &'a [FacetCatalogEntry],
+) -> Option<&'a FacetCatalogEntry> {
     let norm = path.trim().to_ascii_lowercase();
-    all_seed_facets().find(|f| f.path == norm)
+    catalog.iter().find(|f| f.path == norm)
 }
 
-/// Resolve an arbitrary free-form task, role, tag, or user specialty string into
-/// a canonical `FacetPath` (matching a known seed path/alias first, or preserving
-/// open-ended slash paths / `specialty/<slug>` paths so new niches never hit a wall).
-pub fn resolve_freeform_facet(raw: &str) -> Option<(FacetPath, Option<&'static SeedFacet>)> {
+/// Look up an exact facet entry in the live catalog (embedded + `facets.d` drop-ins).
+pub fn lookup_seed_facet(path: &str) -> Option<FacetCatalogEntry> {
+    let norm = path.trim().to_ascii_lowercase();
+    live_facet_catalog().into_iter().find(|f| f.path == norm)
+}
+
+/// Resolve an arbitrary free-form task, role, tag, or user specialty string
+/// against a provided `catalog` slice.
+pub fn resolve_freeform_facet_with_catalog<'a>(
+    raw: &str,
+    catalog: &'a [FacetCatalogEntry],
+) -> Option<(FacetPath, Option<&'a FacetCatalogEntry>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
 
-    // 1. Exact path match in seed ontology.
-    if let Some(seed) = lookup_seed_facet(&lower) {
-        if let Some(fp) = FacetPath::parse(seed.path) {
+    // 1. Exact path match in ontology.
+    if let Some(seed) = lookup_catalog_facet(&lower, catalog) {
+        if let Some(fp) = FacetPath::parse(&seed.path) {
             return Some((fp, Some(seed)));
         }
     }
 
-    // 2. Explicit hierarchical path supplied by caller (e.g. "code/lang/elixir" or "art-2d/style/ukiyo-e").
+    // 2. Explicit hierarchical path supplied by caller (e.g. "code/lang/elixir" or "art-2d/traditional/ukiyo-e").
     if lower.contains('/') || lower.contains(':') {
         if let Some(fp) = FacetPath::parse(&lower) {
-            let seed =
-                lookup_seed_facet(fp.as_str()).or_else(|| lookup_seed_facet(fp.root_domain()));
+            let seed = lookup_catalog_facet(fp.as_str(), catalog);
             return Some((fp, seed));
         }
     }
 
     // 3. Alias or phrase match (prefer longest matching alias so specific leaves beat generic roots).
-    let mut best_match: Option<(&'static SeedFacet, usize)> = None;
-    for seed in all_seed_facets() {
-        for &alias in seed.aliases {
-            if lower == alias || contains_token_phrase(&lower, alias) {
-                let weight = alias.len() * 2 + if lower == alias { 100 } else { 0 };
+    let mut best_match: Option<(&'a FacetCatalogEntry, usize)> = None;
+    for seed in catalog {
+        for alias in &seed.aliases {
+            if lower == *alias || contains_token_phrase(&lower, alias) {
+                let weight = alias.len() * 2 + if lower == *alias { 100 } else { 0 };
                 if best_match.is_none_or(|(_, b)| weight > b) {
                     best_match = Some((seed, weight));
                 }
@@ -69,12 +62,12 @@ pub fn resolve_freeform_facet(raw: &str) -> Option<(FacetPath, Option<&'static S
         }
     }
     if let Some((seed, _)) = best_match {
-        if let Some(fp) = FacetPath::parse(seed.path) {
+        if let Some(fp) = FacetPath::parse(&seed.path) {
             return Some((fp, Some(seed)));
         }
     }
 
-    // 4. Open-ended specialty slug: keep novel single-token/phrase specialties addressable!
+    // 4. Open-ended specialty slug: keep novel single-token/phrase specialties addressable.
     let slug = sanitize_slug(&lower);
     if slug.is_empty() {
         return None;
@@ -86,6 +79,14 @@ pub fn resolve_freeform_facet(raw: &str) -> Option<(FacetPath, Option<&'static S
         return FacetPath::parse("general").map(|fp| (fp, None));
     }
     FacetPath::parse(&format!("specialty/{slug}")).map(|fp| (fp, None))
+}
+
+/// Resolve an arbitrary free-form task, role, tag, or user specialty string into
+/// a canonical `FacetPath` against the live catalog (`rules/facets.json` + `facets.d`).
+pub fn resolve_freeform_facet(raw: &str) -> Option<(FacetPath, Option<FacetCatalogEntry>)> {
+    let cat = live_facet_catalog();
+    let (fp, entry_opt) = resolve_freeform_facet_with_catalog(raw, &cat)?;
+    Some((fp, entry_opt.cloned()))
 }
 
 pub(crate) fn contains_token_phrase(haystack_lower: &str, needle_lower: &str) -> bool {

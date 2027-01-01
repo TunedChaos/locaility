@@ -136,6 +136,8 @@ pub(crate) fn default_media_facet_for_endpoint(endpoint: Option<&str>) -> Option
         Some("/v1/audio/speech") => Some("audio/speech/tts"),
         Some("/v1/audio/transcriptions" | "/v1/audio/translations") => Some("audio/speech/stt"),
         Some("/v1/images/generations") => Some("art-2d/raster/illustration"),
+        Some("/v1/3d/generations") => Some("spatial-3d/mesh/generation"),
+        Some("/v1/videos/generations") => Some("video/generative/clip"),
         _ => None,
     }
 }
@@ -153,6 +155,8 @@ pub(crate) fn estimate_media_output_units(
     }
     match path.trim() {
         "/v1/audio/speech" => Some(((resp_bytes.len() / 3200).max(1)) as i64),
+        "/v1/3d/generations" => Some(((resp_bytes.len() / 4096).max(1)) as i64),
+        "/v1/videos/generations" => Some(((resp_bytes.len() / 16384).max(1)) as i64),
         "/v1/images/generations" => {
             let (w, h) = req_json
                 .and_then(|v| v.get("size"))
