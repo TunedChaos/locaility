@@ -116,11 +116,20 @@ fn migrate_usage_db_upgrades_minimal_v0_and_preserves_rows() {
         assert_eq!(exists, 1, "missing migrated table {table}");
     }
 
-    // Migration audit log has versions 1, 2, 3, and 4.
+    // Migration audit log has versions 1, 2, 3, and 4, plus the one-time
+    // retry reset marker (version -1).
     let mig_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(mig_count, 4);
+    assert_eq!(mig_count, 5);
+    let reset_markers: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = -1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reset_markers, 1);
 
     // Running again is idempotent.
     assert_eq!(migrate_usage_db(&conn).unwrap(), USAGE_DB_SCHEMA_VERSION);

@@ -508,3 +508,184 @@ async fn separates_first_pass_from_retry_churn_and_cloud_escalations() {
     assert_eq!(report["savings_basis"], "gross_upper_bound_first_pass");
     let _ = std::fs::remove_dir_all(&state);
 }
+
+fn bench_row(agent: &str, task: &str, prompt: i64, completion: i64) -> UsageRecord {
+    UsageRecord {
+        kind: "local".into(),
+        agent: Some(agent.into()),
+        model: Some("qwen4".into()),
+        endpoint: Some("/v1/chat/completions".into()),
+        outcome: Some("ok".into()),
+        task_id: Some(task.into()),
+        prompt_tokens: Some(prompt),
+        completion_tokens: Some(completion),
+        latency_ms: Some(1000),
+        queue_ms: Some(100),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn benchmark_reruns_are_not_retries_and_fix_rounds_still_count() {
+    let state = temp_state("bench-reruns");
+    let db = UsageDb::new(&state).unwrap();
+
+    // Two separate bench-cloud runs of the same task, each with its own run id.
+    let mut a = bench_row("bench-cloud", "bench-aaaaaa-code-semver", 1000, 100);
+    assert!(db.append_record_sync(&mut a));
+    let mut b = bench_row("bench-cloud", "bench-bbbbbb-code-semver", 1000, 100);
+    assert!(db.append_record_sync(&mut b));
+    assert_eq!(b.rounds, Some(1));
+    assert_eq!(b.is_retry, Some(0));
+
+    // A real fix round inside one run shares the run id and counts as a retry.
+    let mut c = bench_row("bench-cloud", "bench-bbbbbb-code-semver", 1000, 100);
+    assert!(db.append_record_sync(&mut c));
+    assert_eq!(c.rounds, Some(2));
+    assert_eq!(c.is_retry, Some(1));
+
+    // A real agent task: round 2 is still a retry.
+    let mut d = bench_row("coder", "task-real", 1000, 100);
+    assert!(db.append_record_sync(&mut d));
+    let mut e = bench_row("coder", "task-real", 1000, 100);
+    assert!(db.append_record_sync(&mut e));
+    assert_eq!(e.rounds, Some(2));
+
+    let report = db.report_with_rates(None, "model", 3.0, 15.0).await;
+    // Benchmark rows (including the real fix round) stay out of retry stats.
+    assert_eq!(report["retry_requests"], 1);
+    assert_eq!(report["first_pass_requests"], 1);
+    assert!((report["retry_ratio"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+    assert_eq!(report["benchmark_requests"], 3);
+    // Usage totals still count benchmark requests and tokens.
+    assert_eq!(report["local_requests"], 5);
+    assert_eq!(report["prompt_tokens"], 5000);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
+async fn benchmarks_are_excluded_from_savings_and_shown_separately() {
+    let state = temp_state("bench-roi");
+    let db = UsageDb::new(&state).unwrap();
+
+    let mut agent = bench_row("coder", "task-agent", 1_000_000, 0);
+    assert!(db.append_record_sync(&mut agent));
+    // bench-cloud, locaility-bench, and a calibrate sample (unknown agent, bench-* task).
+    let mut b1 = bench_row("bench-cloud", "bench-abc123-code-semver", 1_000_000, 0);
+    assert!(db.append_record_sync(&mut b1));
+    let mut b2 = bench_row("locaility-bench", "locaility-bench-42", 1_000_000, 0);
+    assert!(db.append_record_sync(&mut b2));
+    let mut b3 = bench_row("locaility-bench", "bench-calibrate-42", 1_000_000, 0);
+    assert!(db.append_record_sync(&mut b3));
+
+    let report = db.report_with_rates(None, "model", 3.0, 15.0).await;
+    // Only the agent request counts toward savings: 1M prompt tokens at $3/1M.
+    assert!((report["est_cloud_saved_usd"].as_f64().unwrap() - 3.0).abs() < 1e-9);
+    assert_eq!(report["first_pass_requests"], 1);
+    assert_eq!(report["retry_requests"], 0);
+    // Benchmark line is always present: 3 requests, 3M prompt tokens at $3/1M.
+    assert_eq!(report["benchmark_requests"], 3);
+    assert_eq!(report["benchmark_tokens"], 3_000_000);
+    assert!((report["est_benchmark_usd"].as_f64().unwrap() - 9.0).abs() < 1e-9);
+    // Usage totals include benchmark traffic.
+    assert_eq!(report["local_requests"], 4);
+    assert_eq!(report["prompt_tokens"], 4_000_000);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
+async fn benchmark_line_is_present_when_there_is_no_benchmark_traffic() {
+    let state = temp_state("bench-line-empty");
+    let db = UsageDb::new(&state).unwrap();
+    let mut agent = bench_row("coder", "task-only", 100, 10);
+    assert!(db.append_record_sync(&mut agent));
+    let report = db.report_with_rates(None, "model", 3.0, 15.0).await;
+    assert_eq!(report["benchmark_requests"], 0);
+    assert_eq!(report["est_benchmark_usd"], 0.0);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn retry_reset_backs_up_clears_retries_and_keeps_rows() {
+    let state = temp_state("retry-reset");
+    std::fs::create_dir_all(&state).unwrap();
+    let path = state.join("locaility.db");
+    {
+        // Build a database as an older version left it: migrated, then the
+        // reset marker removed and retry rows written.
+        let db = UsageDb::new(&state).unwrap();
+        drop(db);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("DELETE FROM schema_migrations WHERE version = -1", [])
+            .unwrap();
+        let _ = std::fs::remove_file(state.join("locaility.db.pre-retry-reset.bak"));
+        for (task, rounds, retry) in [("t1", 1, 0), ("t1", 2, 1), ("bench-x-task", 3, 1)] {
+            conn.execute(
+                "INSERT INTO usage (ts, kind, agent, task_id, rounds, is_retry, clean_first_pass, prompt_tokens, completion_tokens)                  VALUES ('2027-01-01T00:00:00Z', 'local', 'coder', ?1, ?2, ?3, 0, 10, 5)",
+                rusqlite::params![task, rounds, retry],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO effort_events (ts, task_id, agent, rounds, clean_first_pass, tokens, wall_ms)              VALUES ('2027-01-01T00:00:00Z', 't1', 'coder', 2, 0, 30, 0)",
+            [],
+        )
+        .unwrap();
+    }
+    let db = UsageDb::new(&state).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 3, "reset must not delete usage rows");
+    let retries: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM usage WHERE COALESCE(rounds, 1) > 1 OR COALESCE(is_retry, 0) = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retries, 0);
+    let effort: i64 = conn
+        .query_row("SELECT MAX(rounds) FROM effort_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(effort, 1);
+    let baseline: i64 = conn
+        .query_row(
+            "SELECT CAST(REPLACE(description, 'retry counter reset; baseline usage id=', '') AS INTEGER) FROM schema_migrations WHERE version = -1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(baseline, 3);
+    let backup = state.join("locaility.db.pre-retry-reset.bak");
+    assert!(backup.exists(), "backup must be written before the reset");
+    let bak = rusqlite::Connection::open(&backup).unwrap();
+    let bak_retries: i64 = bak
+        .query_row("SELECT COUNT(*) FROM usage WHERE rounds > 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(bak_retries, 2, "backup keeps the pre-reset retry rows");
+
+    // After the reset, the next request of an old task starts again at round 1,
+    // and a genuine later retry still counts.
+    drop(db);
+    let db = UsageDb::new(&state).unwrap();
+    let mut n1 = bench_row("coder", "t1", 10, 5);
+    assert!(db.append_record_sync(&mut n1));
+    assert_eq!(n1.rounds, Some(1));
+    let mut n2 = bench_row("coder", "t1", 10, 5);
+    assert!(db.append_record_sync(&mut n2));
+    assert_eq!(n2.rounds, Some(2));
+    // Reopening does not reset again.
+    drop(db);
+    let _db = UsageDb::new(&state).unwrap();
+    let rounds2: i64 = conn
+        .query_row("SELECT COUNT(*) FROM usage WHERE rounds > 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(rounds2, 1);
+    let _ = std::fs::remove_dir_all(&state);
+}

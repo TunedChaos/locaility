@@ -285,9 +285,11 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
     let (mut fp_req, mut fp_prompt, mut fp_completion, mut fp_cached) = (0i64, 0i64, 0i64, 0i64);
     let (mut retry_req, mut retry_prompt, mut retry_completion, mut retry_cached) =
         (0i64, 0i64, 0i64, 0i64);
+    let (mut bench_req, mut bench_prompt, mut bench_completion, mut bench_cached) =
+        (0i64, 0i64, 0i64, 0i64);
     let mut rows_seen = 0usize;
     if let Ok(mut st) = conn.prepare(
-        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(cached_prompt_tokens, 0), queue_ms, COALESCE(rounds, 1), COALESCE(is_retry, 0) FROM usage WHERE ts >= ? AND COALESCE(agent, '') != 'locaility-bench' AND (kind = 'skip' OR outcome IS NULL OR outcome = 'ok') ORDER BY ts",
+        "SELECT CAST(strftime('%s', ts) AS INTEGER), kind, COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(cached_prompt_tokens, 0), queue_ms, COALESCE(rounds, 1), COALESCE(is_retry, 0), COALESCE(agent, ''), COALESCE(task_id, '') FROM usage WHERE ts >= ? AND (kind = 'skip' OR outcome IS NULL OR outcome = 'ok') ORDER BY ts",
     ) {
         if let Ok(rows) = st.query_map(params![start_iso], |r| {
             Ok((
@@ -299,9 +301,11 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, i64>(6)?,
                 r.get::<_, i64>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
             ))
         }) {
-            for (ts, kind, prompt, completion, cached, q, rounds, is_retry) in rows.flatten() {
+            for (ts, kind, prompt, completion, cached, q, rounds, is_retry, agent, task_id) in rows.flatten() {
                 let Some(i) = ts.and_then(idx) else { continue };
                 rows_seen += 1;
                 if kind == "skip" {
@@ -312,7 +316,12 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
                     local_tok[i] += prompt + completion;
                     local_prompt += prompt;
                     local_cached += cached;
-                    if rounds > 1 || is_retry != 0 {
+                    if crate::usage::is_benchmark_traffic(Some(&agent), Some(&task_id)) {
+                        bench_req += 1;
+                        bench_prompt += prompt;
+                        bench_completion += completion;
+                        bench_cached += cached;
+                    } else if rounds > 1 || is_retry != 0 {
                         retry_req += 1;
                         retry_prompt += prompt;
                         retry_completion += completion;
@@ -336,7 +345,7 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
     // Model performance over the range.
     let mut models = Vec::new();
     if let Ok(mut st) = conn.prepare(
-        "SELECT COALESCE(model, '(unknown)'), COUNT(*), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(latency_ms), 0), AVG(ttft_ms) FROM usage WHERE ts >= ? AND kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' GROUP BY 1 ORDER BY 2 DESC LIMIT 20",
+        "SELECT COALESCE(model, '(unknown)'), COUNT(*), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(latency_ms), 0), AVG(ttft_ms) FROM usage WHERE ts >= ? AND kind = 'local' GROUP BY 1 ORDER BY 2 DESC LIMIT 20",
     ) {
         if let Ok(rows) = st.query_map(params![start_iso], |r| {
             Ok((
@@ -459,6 +468,15 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
         rates.0,
         rates.1,
     );
+    let bench_cached_clamped = bench_cached.min(bench_prompt.max(0));
+    let bench_new_prompt = (bench_prompt - bench_cached_clamped).max(0);
+    let benchmark_usd = crate::usage::price_local_savings(
+        bench_new_prompt,
+        bench_cached_clamped,
+        bench_completion,
+        rates.0,
+        rates.1,
+    );
     let cloud_spend_usd = crate::usage::price_local_savings(
         cloud_new_in,
         cloud_cached_clamped,
@@ -490,7 +508,7 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
     // the guard sees right now, next to the sampled resource curves.
     let app_guard = crate::app_guard::assess_from_state(&crate::resources::state_dir());
     let enough = rows_seen + sample_count >= 2;
-    Some(json!({
+    let mut out = json!({
         "range": range,
         "bucket_s": bucket,
         "start": start,
@@ -554,7 +572,25 @@ pub fn build(conn: &Connection, range: &str, rates: (f64, f64)) -> Option<Value>
             "note": "gross upper-bound cloud equivalent of first-pass local work only; retry churn and cloud escalations are reported separately",
         },
         "rates": {"input_usd_per_1m": rates.0, "output_usd_per_1m": rates.1},
-    }))
+    });
+    // Benchmark line (always present): benchmark traffic is kept out of the
+    // savings and retry stats above and reported separately at cloud rates.
+    if let Some(sv) = out.get_mut("savings").and_then(Value::as_object_mut) {
+        sv.insert("benchmark_requests".into(), json!(bench_req));
+        sv.insert(
+            "benchmark_tokens".into(),
+            json!(bench_prompt + bench_completion),
+        );
+        sv.insert(
+            "est_benchmark_usd".into(),
+            json!(crate::usage::round4(benchmark_usd)),
+        );
+        sv.insert(
+            "benchmark_note".into(),
+            json!("benchmark traffic is counted in usage totals and power cost, not in savings or retry stats"),
+        );
+    }
+    Some(out)
 }
 
 impl UsageDb {
