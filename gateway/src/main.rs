@@ -98,6 +98,7 @@ mod model_display;
 mod monitor;
 mod node;
 mod node_auth;
+mod node_busy;
 mod node_control;
 mod node_control_ops;
 #[cfg(test)]
@@ -108,6 +109,9 @@ mod node_failover;
 mod node_handlers;
 mod node_health;
 mod node_models;
+mod node_rpc;
+#[cfg(test)]
+mod node_rpc_tests;
 mod node_staging;
 mod node_transport;
 mod node_view;
@@ -124,6 +128,7 @@ mod reaper;
 mod release_notes;
 mod reserve_gate;
 mod resources;
+mod rpc_tunnel;
 mod rules;
 mod rules_audit;
 mod runtime;
@@ -197,22 +202,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/v1/chat/completions", post(proxy::proxy))
         .route("/v1/completions", post(proxy::proxy))
         .route("/v1/embeddings", post(proxy::proxy))
-        .route(
-            "/v1/images/generations",
-            post(protocols::media::handle_images_generations),
-        )
-        .route(
-            "/v1/audio/transcriptions",
-            post(protocols::media::handle_audio_transcriptions),
-        )
-        .route(
-            "/v1/audio/translations",
-            post(protocols::media::handle_audio_transcriptions),
-        )
-        .route(
-            "/v1/audio/speech",
-            post(protocols::media::handle_audio_speech),
-        )
+        .merge(protocols::media::media_router())
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
         .route("/admin/version", get(schema::admin_version))

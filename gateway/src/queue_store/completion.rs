@@ -133,12 +133,16 @@ pub fn ensure_record_uuid(rec: &mut QueuedPromptRecord) {
 }
 
 /// True when an interrupted entry can be replayed internally by the gateway.
-/// Multipart binary audio uploads (`/v1/audio/transcriptions`, `/v1/audio/translations`)
-/// cannot be replayed unless a JSON `replay_body` was captured.
+/// Multipart binary media uploads (`/v1/audio/transcriptions`, `/v1/audio/translations`,
+/// `/v1/3d/generations`, `/v1/videos/generations`) cannot be replayed unless a JSON
+/// `replay_body` was captured.
 pub fn is_endpoint_replayable(endpoint: &str, has_replay_body: bool) -> bool {
     if matches!(
         endpoint.trim(),
-        "/v1/audio/transcriptions" | "/v1/audio/translations"
+        "/v1/audio/transcriptions"
+            | "/v1/audio/translations"
+            | "/v1/3d/generations"
+            | "/v1/videos/generations"
     ) {
         return has_replay_body;
     }

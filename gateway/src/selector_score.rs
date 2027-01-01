@@ -160,10 +160,10 @@ pub fn select_model_with_bandit(
     let mut eff_modalities = req.required_modalities.clone();
     if let Some(ref fp) = resolved_facet {
         if let Some(seed) = crate::facets::lookup_seed_facet(fp.as_str()) {
-            if req.task.is_none() && req.tier.is_none() {
+            if req.tier.is_none() && (req.task.is_none() || keywords.len() <= 1) {
                 target_tier = seed.default_tier;
             }
-            for &m in seed.required_modalities {
+            for &m in &seed.required_modalities {
                 if !eff_modalities.contains(&m) {
                     eff_modalities.push(m);
                 }
@@ -191,8 +191,9 @@ pub fn select_model_with_bandit(
         if mod_matching.is_empty() {
             if req.strict_modality_gate {
                 let needed: Vec<&str> = eff_modalities.iter().map(|m| m.as_str()).collect();
+                let hint = crate::facets::modality_provisioning_hint(&eff_modalities);
                 return Err(format!(
-                    "no configured model satisfies required modalities [{}]",
+                    "no configured model satisfies required modalities [{}]{hint}",
                     needed.join(", ")
                 ));
             }

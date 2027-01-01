@@ -34,7 +34,7 @@ const NODE_ID_HEADER: &str = "x-locaility-node-id";
 /// the worker event pusher can forward the draining event to the coordinator.
 const DRAIN_FLUSH: Duration = Duration::from_millis(250);
 
-const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-downloads] [--allow-remote-host-priv] [--allow-insecure-lan] [--allow-plaintext]
+const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-coordinator ID] [--allow-downloads] [--allow-remote-host-priv] [--allow-insecure-lan] [--allow-plaintext]
 
 Options:
   --host HOST            bind host (default 127.0.0.1)
@@ -45,6 +45,7 @@ Options:
   --token-env VAR        env var holding bearer token(s); comma-separated for rotation (default LOCAILITY_NODE_TOKEN)
   --node-id ID           stable worker identity echoed to the coordinator (default: $LOCAILITY_NODE_ID)
   --coordinator-event-url URL  push lifecycle events to this coordinator URL (overrides config gateway.coordinator_event_url)
+  --allow-coordinator ID allowlist coordinator UUID or LAN IP/CIDR for Mode B RPC shards (repeatable or comma-separated)
   --allow-downloads      opt in to coordinator-triggered model downloads on this worker (default disabled)
   --allow-remote-host-priv  opt in to remote /control/config mutations of host binary/arg fields (default disabled)
   --allow-insecure-lan   allow non-loopback bind without token
@@ -77,6 +78,7 @@ pub struct NodeArgs {
     pub allow_unsigned: bool,
     pub signing_key_env: Option<String>,
     pub max_skew_s: i64,
+    pub allowed_coordinators: Vec<String>,
 }
 
 pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, String> {
@@ -97,6 +99,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         allow_unsigned: false,
         signing_key_env: None,
         max_skew_s: node_transport::DEFAULT_MAX_SKEW_S,
+        allowed_coordinators: Vec::new(),
     };
     while let Some(arg) = it.next() {
         let (key, inline) = match arg.split_once('=') {
@@ -149,6 +152,11 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
             "--token-env" => args.token_env = value()?,
             "--node-id" => args.node_id = Some(value()?),
             "--coordinator-event-url" => args.coordinator_event_url = Some(value()?),
+            "--allow-coordinator" => {
+                for entry in value()?.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    args.allowed_coordinators.push(entry.to_string());
+                }
+            }
             "--signing-key-env" => args.signing_key_env = Some(value()?),
             "--max-skew-s" => {
                 args.max_skew_s = value()?
@@ -258,11 +266,17 @@ pub(crate) struct NodeState {
     pub(crate) slot_locks: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>>,
     /// Worker-local energy sensors and UPS battery state machine.
     pub(crate) energy: Arc<crate::node_energy::NodeEnergyState>,
+    /// Mode B loopback `rpc-server` session manager and AEAD tunnel registry.
+    pub(crate) rpc: Arc<crate::node_rpc::RpcShardManager>,
 }
 
 impl NodeState {
     pub(crate) fn node_id_opt(&self) -> Option<String> {
         self.node_id.clone()
+    }
+
+    pub(crate) fn signing_keys(&self) -> Vec<String> {
+        parse_tokens(&self.signing_key)
     }
 
     pub(crate) fn slot_lock(&self, slot: &str) -> Arc<Mutex<()>> {
@@ -362,6 +376,7 @@ pub(crate) fn test_state_with_control_opts(
         download_gate: Arc::new(Mutex::new(())),
         slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
+        rpc: Arc::new(crate::node_rpc::RpcShardManager::new(Vec::new())),
     }
 }
 
@@ -406,6 +421,7 @@ pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
         .route("/load", post(load_slot))
         .route("/unload", post(unload_slot))
         .route("/down", post(down_all))
+        .merge(crate::node_rpc::rpc_routes())
         .route("/events", get(crate::events_node::node_events_sse))
         .route("/events/ws", get(crate::events_node::node_events_ws))
         .route("/events/wait", get(crate::events_node::node_events_wait))
@@ -650,6 +666,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         download_gate: Arc::new(Mutex::new(())),
         slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
+        rpc: Arc::new(crate::node_rpc::RpcShardManager::new(
+            args.allowed_coordinators,
+        )),
     };
     let energy_task = crate::node_energy::spawn_worker_energy_loop(state.clone());
     // Worker-mode event pusher (issue #34): forward matching bus events to
@@ -661,6 +680,8 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             .filter(|k| !k.is_empty());
         crate::events_io::spawn_worker_event_pusher(Arc::clone(&events), url, push_key);
     }
+    let shutdown_events = Arc::clone(&events);
+    let shutdown_rpc = Arc::clone(&state.rpc);
     let app = node_router(state, args.host.clone());
 
     let listener = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
@@ -677,30 +698,27 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         "locaility-node listening on http://{}:{}",
         args.host, args.port
     );
-    // Announce readiness on the bus (issue #34); the pusher forwards it when
-    // a coordinator URL is configured.
     let shutdown_node_id = node_id.clone();
     events.emit_fields(
         NODE_READY,
         EventFields::new().node(node_id),
         json!({"host": args.host, "port": args.port, "version": crate::kit::VERSION}),
     );
-    // Graceful shutdown (issue #34): announce draining, give the event pusher
-    // a short flush window, then let the server drain open connections. Carry
-    // the worker identity so the coordinator knows which node is draining
-    // (matching NODE_READY and the Python node agent).
-    let shutdown_events = Arc::clone(&events);
-    if let Err(e) = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            crate::shutdown_signal().await;
-            shutdown_events.emit_fields(
-                NODE_DRAINING,
-                EventFields::new().node(shutdown_node_id),
-                json!({}),
-            );
-            tokio::time::sleep(DRAIN_FLUSH).await;
-        })
-        .await
+    if let Err(e) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        crate::shutdown_signal().await;
+        shutdown_rpc.stop_all().await;
+        shutdown_events.emit_fields(
+            NODE_DRAINING,
+            EventFields::new().node(shutdown_node_id),
+            json!({}),
+        );
+        tokio::time::sleep(DRAIN_FLUSH).await;
+    })
+    .await
     {
         energy_task.abort();
         eprintln!("locaility-node: server error: {e}");

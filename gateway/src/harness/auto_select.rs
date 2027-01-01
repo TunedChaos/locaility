@@ -8,12 +8,14 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bandit_joint::rank_joint_arms;
+use crate::bandit_joint::rank_joint_arms_for_facet;
 use crate::cli_kit::load_config_json;
 use crate::config::Config;
+use crate::facets::extract_prompt_facets;
 use crate::selector::{PickResult, SlotSnapshot};
 use crate::strategy::StrategyPlan;
 
+use super::bridge_advisor::evaluate_bridge_upgrade;
 use super::intel_sync::load_verified_harness_intel;
 use super::upgrade_advisor::evaluate_uninstalled_upgrade;
 use super::{
@@ -226,6 +228,11 @@ pub fn attach_harness_to_pick(
         return;
     };
     let raw_cfg = load_config_json(state_dir);
+    let fa = extract_prompt_facets(
+        prompt_hint.unwrap_or(""),
+        None,
+        pick.facet.as_deref().or(task_hint),
+    );
     if is_valid_auto_selector(&sel) {
         let intent = parse_auto_intent(Some(&sel), task_hint, prompt_hint, read_only)
             .unwrap_or(AutoHarnessIntent::General);
@@ -241,11 +248,12 @@ pub fn attach_harness_to_pick(
             pick.tier,
             task_hint.or(prompt_hint),
         );
+        pick.recommended_bridge_install = evaluate_bridge_upgrade(state_dir, &pool.eligible, &fa);
         if pool.eligible.is_empty() {
             return;
         }
         let eff_ro = read_only || intent == AutoHarnessIntent::Review;
-        let ranked = rank_joint_arms(
+        let ranked = rank_joint_arms_for_facet(
             cfg,
             slots,
             &pool.eligible,
@@ -253,6 +261,7 @@ pub fn attach_harness_to_pick(
             intent,
             pick.tier,
             task_hint,
+            Some(&fa),
             eff_ro,
             Some(0x5eed_cafe),
         );
@@ -263,6 +272,7 @@ pub fn attach_harness_to_pick(
         {
             pick.harness = Some(chosen.harness.clone());
             pick.harness_mode = Some("auto".to_string());
+            pick.bridge_mode = chosen.bridge_mode.map(|m| m.as_str().to_string());
             if let Some(entry) = pool.eligible.iter().find(|e| e.id == chosen.harness) {
                 pick.harness_cmd_hint = Some(format_harness_cmd_hint(entry, &pick.model, eff_ro));
             } else {
@@ -292,6 +302,8 @@ pub fn attach_harness_to_pick(
                 pick.tier,
                 task_hint.or(prompt_hint),
             );
+            pick.recommended_bridge_install =
+                evaluate_bridge_upgrade(state_dir, std::slice::from_ref(entry), &fa);
         }
     }
 }
@@ -307,6 +319,7 @@ pub fn enrich_plan_steps(
         return;
     };
     let raw_cfg = load_config_json(state_dir);
+    let plan_fa = extract_prompt_facets(&plan.inferred_task, None, Some(&plan.inferred_task));
     if is_valid_auto_selector(&sel) {
         let pool = resolve_auto_harness_pool(state_dir, &raw_cfg);
         let primary_model = plan.steps.first().map(|s| s.model.as_str());
@@ -322,11 +335,14 @@ pub fn enrich_plan_steps(
             plan.inferred_tier,
             Some(&plan.inferred_task),
         );
+        plan.recommended_bridge_install =
+            evaluate_bridge_upgrade(state_dir, &pool.eligible, &plan_fa);
         if pool.eligible.is_empty() {
             return;
         }
         for step in &mut plan.steps {
-            let ro = step.role == "critique" || step.role == "review";
+            let ro =
+                step.role == "critique" || step.role == "review" || step.role == "render_critic";
             let intent = parse_auto_intent(
                 Some(&sel),
                 Some(&step.role),
@@ -344,7 +360,12 @@ pub fn enrich_plan_steps(
             } else {
                 &scoped_slots
             };
-            let ranked = rank_joint_arms(
+            let step_fa = extract_prompt_facets(
+                step.subtask.as_deref().unwrap_or(&plan.inferred_task),
+                None,
+                Some(&plan.inferred_task),
+            );
+            let ranked = rank_joint_arms_for_facet(
                 cfg,
                 use_slots,
                 &pool.eligible,
@@ -352,6 +373,7 @@ pub fn enrich_plan_steps(
                 intent,
                 step.tier,
                 Some(&plan.inferred_task),
+                Some(&step_fa),
                 ro,
                 Some(0x5eed_cafe),
             );
@@ -372,7 +394,9 @@ pub fn enrich_plan_steps(
     } else if let Ok(entries) = super::load_harnesses(state_dir) {
         if let Some(entry) = entries.iter().find(|e| e.id == sel) {
             for step in &mut plan.steps {
-                let ro = step.role == "critique" || step.role == "review";
+                let ro = step.role == "critique"
+                    || step.role == "review"
+                    || step.role == "render_critic";
                 step.harness = Some(entry.id.clone());
                 step.harness_mode = Some("pinned".to_string());
                 step.harness_cmd_hint = Some(format_harness_cmd_hint(entry, &step.model, ro));

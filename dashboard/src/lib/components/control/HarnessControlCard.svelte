@@ -23,6 +23,12 @@
 		walk_away_score: number;
 		third_party_score?: number | null;
 		edit_format: string;
+		capabilities?: {
+			mcp?: boolean;
+			multi_model?: boolean;
+			non_interactive?: boolean;
+			read_only_agent?: boolean;
+		};
 		requires_explicit_consent?: boolean;
 		consent_recorded?: boolean;
 		licensing?: {

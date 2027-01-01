@@ -190,16 +190,31 @@ pub fn harness_install_approval_needed(
     if std::env::var("LOCAILITY_HARNESS_INSTALL_APPROVED").as_deref() == Ok("1") {
         return None;
     }
-    if tool == "locaility_harness"
-        && input.get("action").and_then(serde_json::Value::as_str) == Some("install_start")
-    {
-        let hid = input
-            .get("harness")
+    if tool == "locaility_harness" {
+        let act = input
+            .get("action")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown");
-        return Some(format!(
-            "LocAIlity rule: locaility_harness install_start for '{hid}' requires explicit user approval before running third-party installer commands."
-        ));
+            .unwrap_or("");
+        if act == "install_start" {
+            let hid = input
+                .get("harness")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
+            return Some(format!(
+                "LocAIlity rule: locaility_harness install_start for '{hid}' requires explicit user approval before running third-party installer commands."
+            ));
+        }
+        if matches!(act, "bridge_wire" | "bridge_install" | "bridge_remove")
+            && !crate::control::resolve_dry_run(input)
+        {
+            let bid = input
+                .get("bridge")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
+            return Some(format!(
+                "LocAIlity rule: locaility_harness {act} for '{bid}' modifies host MCP configuration or installs third-party bridge packages and requires explicit user approval."
+            ));
+        }
     }
     if let Some(cmd) = super::guards::extract_shell_command_any(tool, input, payload) {
         let lower = cmd.to_ascii_lowercase();
@@ -215,10 +230,12 @@ pub fn harness_install_approval_needed(
                 let installs = tokens
                     .iter()
                     .any(|t| matches!(*t, "--install" | "--install-harness" | "--install-prereqs"))
-                    || (tokens.get(2) == Some(&"skills") && tokens.get(3) == Some(&"install"));
+                    || (tokens.get(2) == Some(&"skills") && tokens.get(3) == Some(&"install"))
+                    || (tokens.get(2) == Some(&"bridge")
+                        && matches!(tokens.get(3).copied(), Some("install" | "wire" | "remove")));
                 if installs && !has_dry {
                     return Some(
-                        "LocAIlity rule: installing a third-party coding harness, prerequisite runtime, or external skill requires explicit user approval first."
+                        "LocAIlity rule: installing or wiring a third-party coding harness, companion MCP bridge, prerequisite runtime, or external skill requires explicit user approval first."
                             .to_string(),
                     );
                 }

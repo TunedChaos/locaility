@@ -105,6 +105,8 @@ test('API Reference catalog covers 100% of frozen docs/interface-contract.json /
 		['POST', '/v1/completions'],
 		['POST', '/v1/embeddings'],
 		['POST', '/v1/images/generations'],
+		['POST', '/v1/3d/generations'],
+		['POST', '/v1/videos/generations'],
 		['POST', '/v1/audio/transcriptions'],
 		['POST', '/v1/audio/translations'],
 		['POST', '/v1/audio/speech'],
@@ -143,6 +145,11 @@ test('API Reference snippets, filters, Quick Jump integration, and UI containmen
 	assert.match(fetchCode, /fetch\('http:\/\/127\.0\.0\.1:18765\/v1\/chat\/completions'/);
 	const sdk = buildSdkSnippet(chatEp, 'http://127.0.0.1:18765');
 	assert.equal(sdk.label, 'OpenAI SDK (JS)');
+
+	const meshEp = findApiEndpointById('post-v1-3d-generations');
+	assert.ok(meshEp);
+	const meshFetch = buildFetchSnippet(meshEp, 'http://127.0.0.1:18765');
+	assert.match(meshFetch, /arrayBuffer\(\)/, '3D generation fetch snippet must handle binary GLB responses');
 
 	const streamHits = filterApiEndpoints('', 'STREAM');
 	assert.ok(streamHits.some((e) => e.path === '/events'));

@@ -358,8 +358,15 @@ pub fn try_select_feasible_with_facets(
         }
     };
 
+    let target_facet = crate::bandit_facets::resolve_target_facet(facet_hint, role_hint);
     let model_intel = crate::profiles::model_intel::load_verified_model_intel(&effective_state_dir);
-    if loaded_cards.is_empty() && model_intel.is_none() {
+    let has_facet_evidence = crate::bandit_facets::has_any_empirical_facet_card(
+        &snap,
+        &arm_triples,
+        target_facet.as_ref(),
+        target_tier,
+    );
+    if loaded_cards.is_empty() && model_intel.is_none() && !has_facet_evidence {
         return BanditOutcome::Fallback(RoutingSource::FallbackColdStart);
     }
 
@@ -410,7 +417,6 @@ pub fn try_select_feasible_with_facets(
             && (cfg.router.exploration_budget_ratio <= 0.0
                 || rng.next_f64_open01() >= cfg.router.exploration_budget_ratio));
 
-    let target_facet = crate::bandit_facets::resolve_target_facet(facet_hint, role_hint);
     let now_iso = clock::utc_now_iso();
     let mut sampled_probs: BTreeMap<(String, String, String), (f64, ModelScorecard)> =
         BTreeMap::new();

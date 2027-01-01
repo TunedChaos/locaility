@@ -488,6 +488,28 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 			keywords: ['hooks', 'mcp', 'visibility', 'lifecycle', 'cursor', 'windsurf', 'zed']
 		},
 		{
+			id: 'ctrl-sys-companion-bridges',
+			label: 'Companion DCC, CAD, Game & Specialty Tool-Bridges',
+			shortLabel: 'Companion Bridges',
+			route: '/control',
+			controlTab: 'system',
+			keywords: [
+				'bridges',
+				'blender',
+				'maya',
+				'3dsmax',
+				'houdini',
+				'freecad',
+				'openscad',
+				'kicad',
+				'godot',
+				'unity',
+				'unreal',
+				'ghidra',
+				'qgis'
+			]
+		},
+		{
 			id: 'ctrl-sys-webhooks',
 			label: 'Outbound Event Webhooks',
 			shortLabel: 'Webhooks',

@@ -264,10 +264,7 @@ mod tests {
     use super::*;
 
     fn tmp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("locaility-speed-store-{tag}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::kit::test_env::unique_temp_dir(&format!("locaility-speed-store-{tag}"))
     }
 
     fn row(model: &str, mode: &str, measured_at: &str) -> SpeedBenchRow {

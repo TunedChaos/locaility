@@ -5,8 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
+use super::catalog::{embedded_facet_catalog, load_facet_catalog_with_dropins};
+use super::extract::extract_prompt_facets_with_catalog;
 use super::harvest::harvest_from_model_spec;
 use super::*;
 use crate::config::ModelSpec;
@@ -239,4 +241,436 @@ fn harvests_openrouter_categories_ollama_badges_and_gguf_base_model_lineage() {
     assert!(h_gguf.modalities.iter().any(|m| m == "gui_grounding"));
     assert!(h_gguf.modalities.iter().any(|m| m == "image_in"));
     assert!(h_gguf.modalities.iter().any(|m| m == "tool_calling"));
+}
+
+#[test]
+fn mesh_3d_in_and_action_out_modalities_enforce_hard_gates_and_32_profile_facets() {
+    let m3d_in = Modality::parse("mesh_3d_in").expect("mesh_3d_in modality");
+    let act_out = Modality::parse("action_out").expect("action_out modality");
+    assert_eq!(m3d_in.as_str(), "mesh_3d_in");
+    assert_eq!(act_out.as_str(), "action_out");
+    assert!(m3d_in.is_hard_media_gate());
+    assert!(act_out.is_hard_media_gate());
+
+    let text_only = vec![Modality::Text, Modality::ToolCalling];
+    assert!(!model_satisfies_modalities(&text_only, &[m3d_in]));
+    assert!(!model_satisfies_modalities(&text_only, &[act_out]));
+    assert!(model_satisfies_modalities(
+        &[Modality::Text, m3d_in],
+        &[m3d_in]
+    ));
+    assert!(model_satisfies_modalities(
+        &[Modality::Text, act_out],
+        &[act_out]
+    ));
+
+    let twenty_facets: Vec<Value> = (0..20)
+        .map(|i| json!(format!("spatial-3d/dcc/tool-{i}")))
+        .collect();
+    let parsed_facets =
+        crate::profiles::sanitize::parse_profile_facets(&Value::Array(twenty_facets), "facets")
+            .expect("20 facets within 32-item limit");
+    assert_eq!(parsed_facets.len(), 20);
+
+    let mods_val = json!(["text", "mesh_3d_in", "action_out", "mesh_3d_out"]);
+    let parsed_mods = crate::profiles::sanitize::parse_profile_modalities(&mods_val, "modalities")
+        .expect("mesh_3d_in and action_out allowlisted in profiles");
+    assert_eq!(parsed_mods.len(), 4);
+}
+
+#[test]
+fn universal_catalog_covers_200_plus_facets_3d_dccs_renderers_and_all_macro_domains() {
+    use std::collections::BTreeSet;
+
+    let cat = embedded_facet_catalog();
+    assert!(
+        cat.len() >= 200,
+        "expected >= 200 canonical universal computing facets, got {}",
+        cat.len()
+    );
+    let roots: BTreeSet<&str> = cat
+        .iter()
+        .map(|e| e.path.split('/').next().unwrap_or(e.path.as_str()))
+        .collect();
+    for expected_root in [
+        "spatial-3d",
+        "engineering",
+        "code",
+        "art-2d",
+        "vision",
+        "video",
+        "audio",
+        "music",
+        "control",
+        "research",
+        "analytics",
+        "office",
+        "business",
+        "writing",
+        "triage",
+        "retrieval",
+        "safety",
+        "multimodal",
+    ] {
+        assert!(
+            roots.contains(expected_root),
+            "missing macro-domain root '{expected_root}' in universal catalog"
+        );
+    }
+
+    // 1. Autodesk Maya: Python API, MEL fence, .ma/.mb files, and maya_* MCP tool.
+    let maya_api = extract_prompt_facets(
+        "Write a Maya Python IK/FK limb rig using maya.cmds and maya.api.OpenMaya for hero_rig.ma",
+        None,
+        None,
+    );
+    assert_eq!(maya_api.primary_facet.as_str(), "spatial-3d/dcc/maya");
+    assert!(maya_api.bridge_hints.iter().any(|b| b == "maya-mcp"));
+    assert!(maya_api.prefers_vlm_critic);
+
+    let maya_mel = extract_prompt_facets(
+        "Fix this shelf command:\n```mel\npolyCube -w 2 -h 2 -d 2;\n```",
+        None,
+        None,
+    );
+    assert_eq!(maya_mel.primary_facet.as_str(), "spatial-3d/dcc/maya");
+
+    let maya_tool_body = json!({
+        "model": "auto",
+        "messages": [{"role": "user", "content": "Freeze transforms on the selected group"}],
+        "tools": [{"type": "function", "function": {"name": "maya_execute_mel"}}]
+    });
+    let maya_tool = extract_request_facets(
+        &maya_tool_body,
+        "Freeze transforms on the selected group",
+        None,
+        None,
+    );
+    assert_eq!(maya_tool.primary_facet.as_str(), "spatial-3d/dcc/maya");
+
+    // 2. Autodesk 3ds Max: MAXScript fence, pymxs, 3dsmaxbatch, .ms/.max files.
+    let max_mxs = extract_prompt_facets(
+        "Batch export LOD meshes in 3ds Max using pymxs and 3dsmaxbatch:\n```maxscript\nexportFile \"prop.fbx\" #noPrompt\n```",
+        None,
+        None,
+    );
+    assert_eq!(max_mxs.primary_facet.as_str(), "spatial-3d/dcc/3dsmax");
+    assert!(max_mxs.bridge_hints.iter().any(|b| b == "3dsmax-bridge"));
+    assert!(max_mxs.prefers_vlm_critic);
+
+    // 3. SideFX Houdini: VEX fence, hou HOM, hython, Solaris/SOPs, .hip files.
+    let houdini = extract_prompt_facets(
+        "Create a Houdini Solaris SOP point wrangle for explosion.hip:\n```vex\n@P.y += noise(@P * 2.0);\n```",
+        None,
+        None,
+    );
+    assert_eq!(houdini.primary_facet.as_str(), "spatial-3d/dcc/houdini");
+    assert!(houdini.bridge_hints.iter().any(|b| b == "houdini-mcp"));
+
+    // 4. Other 3D DCCs, Rendering Engines & OSL Shaders.
+    assert_eq!(
+        extract_prompt_facets(
+            "Automate Cinema 4D MoGraph cloners with c4d.BaseObject",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "spatial-3d/dcc/cinema4d"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Write a ZBrush ZScript macro to DynaMesh and ZRemesh subtools",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "spatial-3d/dcc/zbrush"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Export procedural weathering parameters from Substance 3D Designer .sbsar",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "spatial-3d/dcc/substance"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Configure Arnold AOV beauty and cryptomatte passes with OpenColorIO ACEScg",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "spatial-3d/render/engines"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Author an Open Shading Language surface shader:\n```osl\nshader thin_film() {}\n```",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "spatial-3d/render/shaders"
+    );
+
+    // 5. Engineering CAD/BIM/CAE/EDA, Game Engines, VFX, Audio DSP, Science/GIS/Quantum, RE, Office.
+    assert_eq!(
+        extract_prompt_facets(
+            "Model a planetary gear carrier in Onshape FeatureScript and SolidWorks",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "engineering/cad/mcad-pro"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Route differential pairs on main_board.kicad_pcb and export Gerbers",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "engineering/eda/pcb"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Implement a Unity MonoBehaviour character controller with DOTS Physics",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "code/game/unity"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Expose a UPROPERTY GameplayAbility in Unreal Engine 5 Niagara C++",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "code/game/unreal"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Build a Nuke BlinkScript lens distortion node for compositing",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "video/vfx/compositing"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Synthesize a polyphonic synth DSP effect:\n```faust\nprocess = _ : * (0.5);\n```",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "audio/dsp/synthesis"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Run a PostGIS ST_Intersects spatial join over GeoJSON parcels in QGIS",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "research/science/gis-earth"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Compile a Bell-state circuit in Qiskit and OpenQASM:\n```qasm\nOPENQASM 3.0;\n```",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "research/science/physics-quantum"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Decompile the ELF binary in Ghidra headless and write a YARA detection rule",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "code/security/reverse-engineering"
+    );
+    assert_eq!(
+        extract_prompt_facets(
+            "Populate pivot tables in quarterly_forecast.xlsx using openpyxl OOXML",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
+        "office/document/automation"
+    );
+}
+
+#[test]
+fn ambiguous_short_english_words_do_not_false_trigger_dcc_or_language_facets() {
+    let generic = extract_prompt_facets(
+        "Please set max tokens to 500, cap the cost at 2 USD, and go ahead with option R or C.",
+        None,
+        None,
+    );
+    assert_eq!(
+        generic.primary_facet.as_str(),
+        "general",
+        "short words ('max', 'USD', 'go', 'R', 'C') must not misclassify generic text: got {}",
+        generic.primary_facet
+    );
+
+    // Review fixes #1, #4, #5, #7:
+    // (a) Short 1-2 char extensions inside dotted identifiers/units/domains must NOT misclassify.
+    let dotted = extract_prompt_facets(
+        "Track p99.ms latency and rss.mb memory on self.s via aka.ms and bit.ly",
+        None,
+        None,
+    );
+    assert_eq!(
+        dotted.primary_facet.as_str(),
+        "general",
+        "dotted metrics/fields/domains must not match .ms/.mb/.s/.ly: got {}",
+        dotted.primary_facet
+    );
+    // Real path-qualified or backticked filenames with 2-char extensions DO match!
+    assert_eq!(
+        extract_prompt_facets("Inspect scenes/hero_rig.ma hierarchy", None, None)
+            .primary_facet
+            .as_str(),
+        "spatial-3d/dcc/maya"
+    );
+    assert_eq!(
+        extract_prompt_facets("Execute `batch_export.ms` headless", None, None)
+            .primary_facet
+            .as_str(),
+        "spatial-3d/dcc/3dsmax"
+    );
+    assert_eq!(
+        extract_prompt_facets("Load dataset/climate_era5.nc variables", None, None)
+            .primary_facet
+            .as_str(),
+        "research/science/gis-earth"
+    );
+
+    // (b) Parametric CAD prompts (OpenSCAD, Build123d, CadQuery, FreeCAD) unify onto `engineering/cad/parametric`.
+    for cad_prompt in [
+        "Write an OpenSCAD helical gear module in gear.scad",
+        "Create a Build123d parametric mounting bracket",
+        "Inspect part.fcstd in FreeCAD",
+    ] {
+        assert_eq!(
+            extract_prompt_facets(cad_prompt, None, None)
+                .primary_facet
+                .as_str(),
+            "engineering/cad/parametric",
+            "parametric CAD prompt '{cad_prompt}' must route to engineering/cad/parametric"
+        );
+    }
+
+    // (c) Pure text coder model mentioning 3D mesh generation / PBR albedo / video generation in `pick`
+    // or OpenRouter `text->text` prose must NOT acquire hard media I/O modalities!
+    let coder_spec = ModelSpec {
+        pick: Some(
+            "Writes Blender scripts for 3D mesh generation, PBR albedo normal map shaders, and video generation pipelines"
+                .to_string(),
+        ),
+        ..ModelSpec::default()
+    };
+    let coder_mods = effective_model_modalities("qwen3-coder-32b", &coder_spec);
+    assert!(
+        !coder_mods.contains(&Modality::Mesh3dOut),
+        "text coder acquired mesh_3d_out: {coder_mods:?}"
+    );
+    assert!(
+        !coder_mods.contains(&Modality::ImageOut),
+        "text coder acquired image_out: {coder_mods:?}"
+    );
+    assert!(
+        !coder_mods.contains(&Modality::VideoOut),
+        "text coder acquired video_out: {coder_mods:?}"
+    );
+
+    let or_coder = super::registry_tags::harvest_from_openrouter_entry(&json!({
+        "id": "qwen/qwen3-coder",
+        "name": "Qwen3 Coder",
+        "description": "Strong coding LLM for 3D mesh generation scripts, PBR texture shaders, and TTS tooling.",
+        "architecture": {"modality": "text->text"}
+    }));
+    assert!(!or_coder.modalities.contains(&"mesh_3d_out".to_string()));
+    assert!(!or_coder.modalities.contains(&"image_out".to_string()));
+    assert!(!or_coder.modalities.contains(&"audio_out".to_string()));
+
+    // (d) `live_facet_catalog_arc` caches the resolved slice across repeated hot-path calls.
+    let c1 = super::catalog::live_facet_catalog_arc();
+    let c2 = super::catalog::live_facet_catalog_arc();
+    assert!(
+        std::sync::Arc::ptr_eq(&c1, &c2),
+        "live_facet_catalog_arc must return cached Arc"
+    );
+}
+
+#[test]
+fn custom_facets_d_dropins_merge_cleanly_and_isolate_malformed_or_traversal_files() {
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-facets-dropin");
+    std::fs::write(
+        dir.join("01-studio.json"),
+        serde_json::to_string_pretty(&json!({
+            "facets": [
+                {
+                    "path": "spatial-3d/dcc/studio-rig",
+                    "default_tier": "large",
+                    "required_modalities": ["text", "tool_calling"],
+                    "aliases": ["studio hyperrig", "hyperrigging"],
+                    "file_extensions": [".hrig"],
+                    "tool_prefixes": ["hyperrig_"],
+                    "execution_needs": {
+                        "requires_mcp": true,
+                        "prefers_vlm_critic": true,
+                        "companion_bridges": ["hyperrig-mcp"]
+                    }
+                },
+                {
+                    "path": "../evil/traversal",
+                    "default_tier": "small",
+                    "aliases": ["evil traversal"]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("02-broken.json"), b"{ not valid json").unwrap();
+
+    let merged = load_facet_catalog_with_dropins(Some(&dir));
+    assert!(merged.iter().any(|e| e.path == "spatial-3d/dcc/studio-rig"));
+    assert!(!merged.iter().any(|e| e.path.contains("evil")));
+
+    let hit = extract_prompt_facets_with_catalog(
+        "Export hero_char.hrig using studio hyperrig constraints",
+        None,
+        None,
+        &merged,
+    );
+    assert_eq!(hit.primary_facet.as_str(), "spatial-3d/dcc/studio-rig");
+    assert_eq!(hit.bridge_hints, vec!["hyperrig-mcp".to_string()]);
+    assert!(hit.prefers_vlm_critic);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

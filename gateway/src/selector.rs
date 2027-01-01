@@ -179,6 +179,12 @@ pub struct PickResult {
     /// Cloud/third-party-backed prompt when an uninstalled vetted harness clearly outperforms installed ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_harness_install: Option<crate::harness::upgrade_advisor::HarnessInstallPrompt>,
+    /// Consent-gated Companion MCP Bridge suggestion when a local DCC/engineering host binary is detected unwired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_bridge_install: Option<crate::harness::bridge_advisor::BridgeInstallPrompt>,
+    /// Active 4-mode Companion Bridge execution mode when a domain bridge applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_mode: Option<String>,
     /// Resolved hierarchical capability facet path when inferred or supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facet: Option<String>,

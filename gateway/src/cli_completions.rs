@@ -91,6 +91,7 @@ const GATEWAY_FLAGS: &[&str] = &[
 
 const NODE_FLAGS: &[&str] = &[
     "--advertise-host",
+    "--allow-coordinator",
     "--allow-downloads",
     "--allow-insecure-lan",
     "--allow-plaintext",
@@ -199,7 +200,7 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "install check remove --platform --project --all --out --dry-run --json" -- "$cur") )
             ;;
         harness)
-            COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss mcp migrate" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss bridge mcp migrate" -- "$cur") )
             ;;
         secret)
             COMPREPLY=( $(compgen -W "list set delete backends --stdin --json" -- "$cur") )
@@ -325,7 +326,7 @@ _locaility_dispatch() {{
                     _describe 'hooks action' cmds
                     ;;
                 harness)
-                    cmds=(list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss mcp migrate)
+                    cmds=(list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss bridge mcp migrate)
                     _describe 'harness action' cmds
                     ;;
                 secret)
@@ -427,7 +428,7 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from hooks' -a 'install check remove'\n",
     );
     out.push_str(
-        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss mcp migrate'\n",
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss bridge mcp migrate'\n",
     );
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from secret' -a 'list set delete backends'\n",
@@ -501,7 +502,7 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
     }} elseif ($tokens[1].Value -eq 'profile') {{
         @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--require-attestation', '--no-pr')
     }} elseif ($tokens[1].Value -eq 'harness') {{
-        @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'dismiss', 'mcp', 'migrate', '--json', '--dry-run')
+        @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'dismiss', 'bridge', 'mcp', 'migrate', '--json', '--dry-run')
     }} elseif ($tokens[1].Value -eq 'secret') {{
         @('list', 'set', 'delete', 'backends', '--stdin', '--json')
     }} else {{

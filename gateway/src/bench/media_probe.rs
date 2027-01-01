@@ -147,10 +147,15 @@ pub fn verify_wav_bytes(
     } else {
         0.0
     };
-    if rms < min_rms {
+    let eff_min_rms = if min_rms.is_finite() {
+        min_rms.max(1e-5)
+    } else {
+        1e-5
+    };
+    if rms < eff_min_rms {
         return (
             false,
-            format!("WAV audio RMS {rms:.4} < min {min_rms:.4} (silent output)"),
+            format!("WAV audio RMS {rms:.4} < min {eff_min_rms:.4} (silent output)"),
         );
     }
     (
@@ -568,6 +573,11 @@ mod tests {
         let silent = synthesize_sine_wav_16k_mono(440.0, 250, 0.0);
         let (ok_silent, detail_silent) = verify_wav_bytes(&silent, 200, 16_000, 0.01);
         assert!(!ok_silent, "silent WAV must fail: {detail_silent}");
+        let (ok_zero_floor, detail_zero) = verify_wav_bytes(&silent, 200, 16_000, 0.0);
+        assert!(
+            !ok_zero_floor,
+            "all-zero PCM WAV must fail even when min_rms is 0.0: {detail_zero}"
+        );
 
         let (ok_short, _) = verify_wav_bytes(&tone, 500, 16_000, 0.05);
         assert!(!ok_short, "duration below threshold must fail");

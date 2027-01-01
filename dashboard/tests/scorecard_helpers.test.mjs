@@ -208,6 +208,12 @@ test('facetDomainGroup, facetLeaderSourceBadge, and filterFacetLeaderRows classi
 	assert.equal(facetDomainGroup('vision/document/ocr-vqa'), 'vision-2d');
 	assert.equal(facetDomainGroup('music/waveform/generation'), 'media');
 	assert.equal(facetDomainGroup('control/gui/desktop'), 'control');
+	assert.equal(facetDomainGroup('engineering/cad/parametric'), 'engineering');
+	assert.equal(facetDomainGroup('engineering/eda/pcb'), 'engineering');
+	assert.equal(facetDomainGroup('code/game/unity'), 'game');
+	assert.equal(facetDomainGroup('code/security/reverse-engineering'), 'security');
+	assert.equal(facetDomainGroup('office/document/ooxml'), 'office');
+	assert.equal(facetDomainGroup('spatial-3d/dcc/maya'), 'spatial-3d');
 
 	assert.deepEqual(facetLeaderSourceBadge('empirical'), { label: 'empirical', tone: 'success' });
 	assert.deepEqual(facetLeaderSourceBadge('configured_affinity'), {

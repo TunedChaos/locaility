@@ -128,10 +128,16 @@ export function buildFetchSnippet(
 		lines.push(`  body: JSON.stringify(${bIndented})`);
 	}
 	lines.push('});');
+	const isBinaryMedia =
+		ep.path === '/v1/3d/generations' ||
+		ep.path === '/v1/videos/generations' ||
+		ep.path === '/v1/audio/speech';
 	lines.push(
 		ep.transport === 'sse'
 			? 'console.log(res.status, res.body); // Read ReadableStream SSE chunks'
-			: 'const data = await res.json();\nconsole.log(res.status, data);'
+			: isBinaryMedia
+				? "const isJson = (res.headers.get('content-type') ?? '').includes('application/json');\nconst data = isJson ? await res.json() : await res.arrayBuffer();\nconsole.log(res.status, data);"
+				: 'const data = await res.json();\nconsole.log(res.status, data);'
 	);
 	return lines.join('\n');
 }

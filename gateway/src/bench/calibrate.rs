@@ -22,7 +22,6 @@ use crate::cli_kit::take_opt_val;
 use crate::cli_use;
 use crate::config::{Config, ModelSpec};
 use crate::finder::actions::machine_state;
-use crate::finder::challengers::{discover_challengers, ChallengerOpts};
 use crate::reserve_gate;
 use crate::runtime;
 use crate::scorecard::fingerprint::local_hardware_fingerprint;
@@ -220,7 +219,7 @@ fn model_fits_any_slot(cfg: &Config, spec: &ModelSpec, fallback_budget_gib: f64)
         .any(|s| s.memory_gib <= 0.0 || need <= s.memory_gib)
 }
 
-fn model_matches_role(name: &str, spec: &ModelSpec, role: &str, tier: Tier) -> bool {
+pub(crate) fn model_matches_role(name: &str, spec: &ModelSpec, role: &str, tier: Tier) -> bool {
     let has_cap = spec.capabilities.iter().chain(spec.roles.iter()).any(|c| {
         c.eq_ignore_ascii_case(role) || (role == "code" && c.eq_ignore_ascii_case("coding"))
     });
@@ -485,38 +484,6 @@ pub fn cmd_bench_calibrate(argv: &[String], state_dir: PathBuf) -> i32 {
     rt.block_on(run_calibrate(&opts, &state_dir, &cfg, cases))
 }
 
-async fn collect_uninstalled_suggestions(
-    opts: &CalibrateOpts,
-    state_dir: &Path,
-) -> Vec<UninstalledSuggestion> {
-    let ch_opts = ChallengerOpts {
-        role: Some(opts.role.clone()),
-        source: "leaderboard".to_string(),
-        node: None,
-        limit: opts.max_challengers,
-        max_gb: None,
-        seed_priors: !opts.dry_run,
-    };
-    let Ok(rep) = discover_challengers(&ch_opts, state_dir).await else {
-        return Vec::new();
-    };
-    rep.roles
-        .into_iter()
-        .flat_map(|r| r.candidates)
-        .filter(|c| c.fits_memory && c.fits_disk && !c.already_installed)
-        .take(opts.max_challengers)
-        .map(|c| UninstalledSuggestion {
-            name: c.name,
-            source: c.source,
-            hf_repo: c.hf_repo,
-            download_gib: c.download_gib,
-            est_memory_gib: c.est_memory_gib,
-            requires_user_confirmation: true,
-            dry_run_command: c.dry_run_command,
-        })
-        .collect()
-}
-
 async fn run_calibrate(
     opts: &CalibrateOpts,
     state_dir: &Path,
@@ -525,20 +492,36 @@ async fn run_calibrate(
 ) -> i32 {
     let raw_cfg = crate::finder::actions::load_state_config(state_dir);
     let ms = machine_state(&raw_cfg, state_dir, None);
-    let selected = match pick_calibration_models(
+    let explicit_nodes =
+        match crate::bench::calibrate_fleet::resolve_calibration_target_nodes(cfg, &opts.nodes) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("locaility: {e}");
+                return 2;
+            }
+        };
+    let (selected, work_pairs) = match crate::bench::calibrate_fleet::select_node_calibration_plan(
         cfg,
         &opts.role,
         &opts.models,
+        &explicit_nodes,
         opts.max_challengers,
         ms.memory_budget_gib,
     ) {
-        Ok(m) => m,
+        Ok(v) => v,
         Err(e) => {
             eprintln!("locaility: {e}");
             return 2;
         }
     };
-    let suggestions = collect_uninstalled_suggestions(opts, state_dir).await;
+    let matrix_only = opts.dry_run || !opts.modes.is_empty();
+    let suggestions = crate::bench::calibrate_fleet::collect_uninstalled_suggestions(
+        &opts.role,
+        opts.max_challengers,
+        !matrix_only,
+        state_dir,
+    )
+    .await;
     let tier = role_to_tier(&opts.role);
     let hw_fp = local_hardware_fingerprint(cfg, &[]);
     let fleet_matrix = (!opts.nodes.is_empty() || !opts.modes.is_empty()).then(|| {
@@ -551,9 +534,9 @@ async fn run_calibrate(
         )
     });
 
-    if opts.dry_run {
+    if matrix_only {
         let mut payload = json!({
-            "dry_run": true,
+            "dry_run": opts.dry_run,
             "role": opts.role,
             "task_tier": tier.as_str(),
             "hardware_fingerprint": hw_fp,
@@ -589,7 +572,7 @@ async fn run_calibrate(
         return 0;
     }
 
-    if selected.is_empty() {
+    if work_pairs.is_empty() {
         eprintln!(
             "locaility: no installed hardware-eligible models found for role '{}'",
             opts.role
@@ -604,8 +587,9 @@ async fn run_calibrate(
         eprintln!("locaility: download lock is active; deferring calibration");
         return 4;
     }
-    if cfg.runtime != "static" || raw_cfg.get("resources").is_some() {
-        let first_model = &selected[0];
+    let touches_local = explicit_nodes.is_empty() || explicit_nodes.iter().any(|n| n == "local");
+    if touches_local && (cfg.runtime != "static" || raw_cfg.get("resources").is_some()) {
+        let first_model = &work_pairs[0].0;
         let need_gib = cfg
             .models
             .get(first_model)
@@ -632,45 +616,53 @@ async fn run_calibrate(
     }
     let admin_hdrs = cli_use::admin_headers(cfg);
     let hold_id = format!("bench-calibrate-{}", std::process::id());
-    let total_steps = (selected.len() * cases.len()) as u32 + 2;
-    let held = match speed_safety::acquire_local_bench_hold(
-        &gateway,
-        &admin_hdrs,
-        &hold_id,
-        Some(total_steps),
-        opts.busy_timeout_s,
-    )
-    .await
-    {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("locaility: {e}");
-            return 4;
+    let total_steps = (work_pairs.len() * cases.len()) as u32 + 2;
+    let held = if touches_local {
+        match speed_safety::acquire_local_bench_hold(
+            &gateway,
+            &admin_hdrs,
+            &hold_id,
+            Some(total_steps),
+            opts.busy_timeout_s,
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("locaility: {e}");
+                return 4;
+            }
         }
+    } else {
+        false
     };
 
+    let node_fps =
+        crate::bench::calibrate_fleet::fetch_node_fingerprints(&gateway, &admin_hdrs, cfg, &hw_fp)
+            .await;
     let client = build_backend_client();
-    let mut summaries = Vec::with_capacity(selected.len());
-    for model in &selected {
-        let node = energy_window::resolve_target_node(cfg, model);
-        let case_hdrs = build_bench_case_headers(
+    let mut summaries = Vec::with_capacity(work_pairs.len());
+    for (model, node, strict_pin) in &work_pairs {
+        let mut case_hdrs = build_bench_case_headers(
             &admin_hdrs,
-            held.then_some(hold_id.as_str()),
+            (held && node == "local").then_some(hold_id.as_str()),
             Some(total_steps),
             Some(node.as_str()),
         );
+        if *strict_pin {
+            case_hdrs.push(("X-LOCAILITY-Pin-Mode".to_string(), "strict".to_string()));
+        }
         // Tag calibration samples as benchmark traffic so they never count as
         // agent retries or savings. The shared hold id is kept for the slot hold.
-        let mut case_hdrs = case_hdrs;
         case_hdrs.retain(|(k, _)| !k.eq_ignore_ascii_case("X-LOCAILITY-Agent"));
         case_hdrs.push((
             "X-LOCAILITY-Agent".to_string(),
             crate::bench::speed_served::BENCH_AGENT.to_string(),
         ));
         let (tare, rate) =
-            energy_window::measure_http_idle_tare(&gateway, &admin_hdrs, &node, 2).await;
+            energy_window::measure_http_idle_tare(&gateway, &admin_hdrs, node, 2).await;
         let pwin =
-            energy_window::HttpPowerWindow::start(&gateway, &admin_hdrs, &node, tare, rate).await;
+            energy_window::HttpPowerWindow::start(&gateway, &admin_hdrs, node, tare, rate).await;
         let mut results = Vec::with_capacity(cases.len());
         for case in &cases {
             results.push(run_case_with_headers(&client, &gateway, &case_hdrs, model, case).await);
@@ -680,10 +672,11 @@ async fn run_calibrate(
             .finish(stats.total_tokens)
             .await
             .and_then(|e| serde_json::to_value(e).ok());
+        let node_fp = node_fps.get(node).map(String::as_str).unwrap_or(&hw_fp);
         record_bench_cases_with_role(
             state_dir,
             cfg,
-            &ScorecardKey::new(&node, &hw_fp, model, tier),
+            &ScorecardKey::new(node, node_fp, model, tier),
             Some(&opts.role),
             &results,
             energy_val.as_ref(),
@@ -700,7 +693,7 @@ async fn run_calibrate(
         });
         summaries.push(CalibratedModelSummary {
             model: model.clone(),
-            node,
+            node: node.clone(),
             task_tier: tier.as_str().to_string(),
             cases_run: stats.total,
             cases_passed: stats.passed,

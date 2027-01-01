@@ -141,3 +141,45 @@ fn long_context_routes_away_from_short_context_model() {
     let plan = select_plan(&cfg, &slots, &|_| true, &req).unwrap();
     assert_ne!(plan.steps[0].model, "small-fast");
 }
+
+#[test]
+fn creative_3d_dcc_task_with_vlm_slot_plans_author_and_render_critic_chain() {
+    let mut cfg = test_cfg();
+    cfg.models.insert(
+        "qwen-vl-critic".into(),
+        ModelSpec {
+            tier: Some("medium".into()),
+            memory_gib: 10.0,
+            context: Some(32768),
+            modalities: vec!["text".into(), "image_in".into()],
+            facets: vec!["vision/render-critique/qa".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "flux-pbr-tex".into(),
+        ModelSpec {
+            tier: Some("medium".into()),
+            memory_gib: 8.0,
+            modalities: vec!["image_out".into()],
+            facets: vec!["art-2d/texture/pbr".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let slots = vec![
+        slot("gpu0", "gpu", "local", 24.0, Some("big-coder")),
+        slot("gpu1", "gpu", "worker-a", 16.0, Some("qwen-vl-critic")),
+        slot("gpu2", "gpu", "worker-b", 12.0, Some("flux-pbr-tex")),
+    ];
+    let req = PlanRequest {
+        prompt: "Build a procedural Blender bpy archviz room with seamless PBR texture normal maps and render a Cycles preview".into(),
+        allow_chain: true,
+        ..PlanRequest::default()
+    };
+    let plan = select_plan(&cfg, &slots, &|_| true, &req).unwrap();
+    assert_eq!(plan.strategy, ExecutionStrategy::Chain);
+    let roles: Vec<&str> = plan.steps.iter().map(|s| s.role.as_str()).collect();
+    assert_eq!(roles, vec!["author", "asset_gen", "render_critic"]);
+    assert_eq!(plan.steps.last().unwrap().model, "qwen-vl-critic");
+    assert_eq!(plan.steps[1].model, "flux-pbr-tex");
+}

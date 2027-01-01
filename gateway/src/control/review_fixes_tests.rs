@@ -42,9 +42,7 @@ fn touch_script(path: &Path, body: &str) {
 
 #[test]
 fn review_fix_1_offline_weekly_sync_preserves_cached_graveyard_and_does_not_stamp_meta_fresh() {
-    let dir = std::env::temp_dir().join("locaility-revfix-1-offline-sync");
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-revfix-1-offline-sync");
 
     // Seed verified caches at epoch 1_700_000_000 with an active remote graveyard flag.
     write_verified_harness_intel(
@@ -232,7 +230,8 @@ fn review_fix_3_merge_hf_sizing_parses_single_object_safetensors_and_enables_top
 #[test]
 #[cfg(unix)]
 fn review_fix_4_runner_records_remote_worker_scorecard_with_matching_per_node_fingerprint() {
-    let dir = std::env::temp_dir().join("locaility-revfix-4-remote-fp");
+    let _env = crate::kit::test_env::lock_env();
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-revfix-4-remote-fp");
     let _ = fs::remove_dir_all(&dir);
     let bin_dir = dir.join("bin");
     let dropins = dir.join("harnesses.d");

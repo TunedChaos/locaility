@@ -112,6 +112,8 @@ fn collect_system_snapshot(state_dir: &Path) -> Value {
         serde_json::to_value(audit_hooks_and_mcp(&home, None, cursor_cli)).unwrap_or_default();
 
     let harnesses_snap = crate::control::system_harness::build_harnesses_snapshot(state_dir, &cfg);
+    let companion_bridges =
+        crate::control::system_bridges::build_companion_bridges_snapshot(state_dir);
 
     let services = execute_service_json(
         &ServiceJsonReq {
@@ -146,6 +148,7 @@ fn collect_system_snapshot(state_dir: &Path) -> Value {
         "hooks": hook_rows,
         "mcp_clients": mcp_rows,
         "hooks_mcp_audit": hooks_mcp_audit,
+        "companion_bridges": companion_bridges,
         "harnesses": harnesses_snap,
         "services": services,
         "doctor": doctor,
@@ -446,6 +449,14 @@ pub async fn post_system(
         ) {
             return res;
         }
+        if let Some(res) = crate::control::system_bridges::handle_system_bridges_post(
+            &act_owned,
+            &req_clone,
+            &state_dir,
+            dry_run,
+        ) {
+            return res;
+        }
         match act_owned.as_str() {
             "rules_install" => exec_rules_mutate(
                 &state_dir,
@@ -512,7 +523,7 @@ pub async fn post_system(
             )
             .map(|v| (v, false)),
             other => Err(format!(
-                "unknown system action '{other}' (expected rules_install, rules_remove, rules_audit, hooks_check, hooks_install, hooks_remove, hooks_audit, mcp_check, mcp_install, mcp_remove, harness_select, harness_sync_models, harness_recommend, harness_compare, harness_prereqs, harness_install, harness_audit, harness_intel_status, harness_intel_sync, service)"
+                "unknown system action '{other}' (expected rules_install, rules_remove, rules_audit, hooks_check, hooks_install, hooks_remove, hooks_audit, mcp_check, mcp_install, mcp_remove, bridge_list, bridge_detect, bridge_wire, bridge_install, bridge_remove, bridge_dismiss, harness_select, harness_sync_models, harness_recommend, harness_compare, harness_prereqs, harness_install, harness_audit, harness_intel_status, harness_intel_sync, service)"
             )),
         }
     })

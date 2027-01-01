@@ -259,6 +259,15 @@ pub fn map_registry_category_or_tag(
             push_mod(mods, Modality::ToolCalling);
             push_facet_str(facets, "control/hardware/robotics");
         }
+        "vla" | "openvla" | "vision-language-action" => {
+            push_mod(mods, Modality::ImageIn);
+            push_mod(mods, Modality::ActionOut);
+            push_facet_str(facets, "control/hardware/vla");
+        }
+        "point-cloud" | "3d-understanding" | "pointllm" | "shapellm" => {
+            push_mod(mods, Modality::Mesh3dIn);
+            push_facet_str(facets, "spatial-3d/understanding/point-cloud");
+        }
         "embedding" | "embeddings" | "rag" => {
             push_mod(mods, Modality::Embeddings);
             push_facet_str(facets, "retrieval/embeddings/vector");
@@ -418,7 +427,9 @@ pub fn harvest_from_ollama_entry(entry: &Value) -> HarvestedModelFacets {
         }
     }
 
-    let mut blob = name.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    let id_low = name.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    super::harvest::harvest_model_id_modalities(&id_low, &mut facets, &mut mods);
+    let mut blob = id_low;
     if let Some(desc) = entry.get("description").and_then(Value::as_str) {
         blob.push(' ');
         blob.push_str(&desc.to_ascii_lowercase());
@@ -485,6 +496,10 @@ pub fn harvest_from_openrouter_entry(entry: &Value) -> HarvestedModelFacets {
                         push_mod(&mut mods, Modality::VideoIn);
                         push_facet_str(&mut facets, "video/understanding/vqa");
                     }
+                    "3d" | "mesh" | "point_cloud" => {
+                        push_mod(&mut mods, Modality::Mesh3dIn);
+                        push_facet_str(&mut facets, "spatial-3d/understanding/point-cloud");
+                    }
                     _ => {}
                 }
             }
@@ -497,6 +512,18 @@ pub fn harvest_from_openrouter_entry(entry: &Value) -> HarvestedModelFacets {
                         push_facet_str(&mut facets, "art-2d/raster/illustration");
                     }
                     "audio" => push_mod(&mut mods, Modality::AudioOut),
+                    "video" => {
+                        push_mod(&mut mods, Modality::VideoOut);
+                        push_facet_str(&mut facets, "video/generative/clip");
+                    }
+                    "3d" | "mesh" => {
+                        push_mod(&mut mods, Modality::Mesh3dOut);
+                        push_facet_str(&mut facets, "spatial-3d/mesh/generation");
+                    }
+                    "action" => {
+                        push_mod(&mut mods, Modality::ActionOut);
+                        push_facet_str(&mut facets, "control/hardware/vla");
+                    }
                     "embeddings" => {
                         push_mod(&mut mods, Modality::Embeddings);
                         push_facet_str(&mut facets, "retrieval/embeddings/vector");
@@ -522,7 +549,19 @@ pub fn harvest_from_openrouter_entry(entry: &Value) -> HarvestedModelFacets {
         }
     }
 
-    let mut blob = id.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    let has_explicit_arch = entry
+        .get("architecture")
+        .and_then(Value::as_object)
+        .is_some_and(|a| {
+            a.contains_key("modality")
+                || a.contains_key("input_modalities")
+                || a.contains_key("output_modalities")
+        });
+    let id_low = id.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    if !has_explicit_arch {
+        super::harvest::harvest_model_id_modalities(&id_low, &mut facets, &mut mods);
+    }
+    let mut blob = id_low;
     if let Some(name) = entry.get("name").and_then(Value::as_str) {
         blob.push(' ');
         blob.push_str(&name.to_ascii_lowercase());

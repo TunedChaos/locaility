@@ -50,14 +50,18 @@
 
 	const domainOptions: readonly { id: FacetDomainBucket; label: string }[] = [
 		{ id: 'all', label: 'all' },
-		{ id: 'code', label: 'code & safety' },
-		{ id: 'writing', label: 'writing & triage' },
+		{ id: 'spatial-3d', label: '3d, dcc & shaders' },
+		{ id: 'engineering', label: 'cad, bim & eda' },
+		{ id: 'code', label: 'code & systems' },
+		{ id: 'game', label: 'game engines' },
+		{ id: 'security', label: 'security & re' },
 		{ id: 'vision-2d', label: 'vision & 2d art' },
-		{ id: 'spatial-3d', label: '3d & openusd' },
-		{ id: 'media', label: 'music, audio & video' },
-		{ id: 'control', label: 'gui & robotics' },
-		{ id: 'science-data', label: 'research & analytics' },
-		{ id: 'business', label: 'accounting & legal' }
+		{ id: 'media', label: 'audio, dsp & video' },
+		{ id: 'control', label: 'gui, robotics & iot' },
+		{ id: 'science-data', label: 'science, gis & data' },
+		{ id: 'office', label: 'office & docs' },
+		{ id: 'business', label: 'business & legal' },
+		{ id: 'writing', label: 'writing & triage' }
 	];
 
 	const filteredLeaders = $derived(

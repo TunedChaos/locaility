@@ -62,6 +62,50 @@ fn model_avoids_modality(spec: Option<&ModelSpec>, required_modalities: &[Modali
     false
 }
 
+/// Look up an empirical (`total_runs > 0`) `FacetScorecard`, preferring an exact
+/// `:mode:runtime` arm-suffixed fingerprint when present and falling back cleanly
+/// to the node's bare `<base_fp>` row (as recorded by `bench calibrate` and
+/// worker `/health` `facet_scorecard_summaries` sync).
+pub(crate) fn lookup_empirical_facet_card<'a>(
+    snap: &'a CachedScorecards,
+    node_id: &str,
+    arm_fp: &str,
+    model_name: &str,
+    facet: &str,
+    tier: Tier,
+) -> Option<&'a crate::scorecard::facet_store::FacetScorecard> {
+    let exact = FacetScorecardKey::new(node_id, arm_fp, model_name, facet, tier);
+    if let Some(fc) = snap.get_facet(&exact).filter(|c| c.total_runs > 0) {
+        return Some(fc);
+    }
+    if let Some(base_fp) = arm_fp.split(':').next().filter(|b| *b != arm_fp) {
+        let bare = FacetScorecardKey::new(node_id, base_fp, model_name, facet, tier);
+        if let Some(fc) = snap.get_facet(&bare).filter(|c| c.total_runs > 0) {
+            return Some(fc);
+        }
+    }
+    None
+}
+
+/// True when `snap` has at least one empirical (`total_runs > 0`) `FacetScorecard`
+/// for any candidate `(node, arm_fp, model)` across `target_facet`'s ancestor lineage.
+pub(crate) fn has_any_empirical_facet_card(
+    snap: &CachedScorecards,
+    arm_triples: &[(String, String, String)],
+    target_facet: Option<&FacetPath>,
+    tier: Tier,
+) -> bool {
+    let Some(fp) = target_facet.filter(|f| f.as_str() != "general") else {
+        return false;
+    };
+    let ancestors = fp.ancestors_root_to_leaf();
+    arm_triples.iter().any(|(node, arm_fp, model)| {
+        ancestors.iter().any(|anc| {
+            lookup_empirical_facet_card(snap, node, arm_fp, model, anc.as_str(), tier).is_some()
+        })
+    })
+}
+
 /// Fuse a candidate arm's tier-level `ModelScorecard` with its hierarchical
 /// `facet_scorecards` lineage (`root -> subdomain -> leaf`) using convex
 /// Empirical-Bayes shrinkage (preventing double-counted sample-size inflation)
@@ -87,19 +131,16 @@ pub fn fuse_hierarchical_facet_posterior(
 
     let mut leaf_runs = 0_u64;
     for anc in fp.ancestors_root_to_leaf() {
-        let fkey = FacetScorecardKey::new(
+        let Some(fc) = lookup_empirical_facet_card(
+            snap,
             &base_card.key.node_id,
             &base_card.key.hardware_fingerprint,
             model_name,
             anc.as_str(),
             tier,
-        );
-        let Some(fc) = snap.get_facet(&fkey) else {
+        ) else {
             continue;
         };
-        if fc.total_runs == 0 {
-            continue;
-        }
         let runs_f = fc.total_runs as f64;
         let lam = (runs_f / (runs_f + FACET_SHRINKAGE_TAU)).clamp(0.0, 0.98);
         out.alpha = ((1.0 - lam) * out.alpha + lam * fc.alpha).max(MIN_POSTERIOR_PARAM);
@@ -284,6 +325,147 @@ mod tests {
             Tier::Large,
         );
         assert!(fused_sibling.posterior_mean() > usd_base.posterior_mean());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn media_bandit_uses_bare_fingerprint_facet_scorecards_without_base_model_scorecards_and_dedups_summaries(
+    ) {
+        let _env = crate::kit::test_env::lock_env();
+        let dir = unique_temp_dir("bandit-media-bare-fp");
+        let cfg_val = serde_json::json!({
+            "runtime": "llamacpp",
+            "slots": [{"name": "cpu0", "device": "cpu", "memory_gib": 16.0}],
+            "models": {
+                "piper-fast": {
+                    "runtime": "piper",
+                    "tier": "small",
+                    "memory_gib": 0.5,
+                    "modalities": ["audio_out"],
+                    "facets": ["audio/speech/tts"]
+                },
+                "piper-flaky": {
+                    "runtime": "piper",
+                    "tier": "small",
+                    "memory_gib": 0.5,
+                    "modalities": ["audio_out"],
+                    "facets": ["audio/speech/tts"]
+                }
+            }
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&cfg_val).unwrap(),
+        )
+        .unwrap();
+        let mut cfg = crate::config::Config::from_value(&cfg_val).unwrap();
+        cfg.source_path = Some(dir.join("config.json"));
+        let slots = vec![crate::selector::SlotSnapshot {
+            name: "cpu0".into(),
+            memory_gib: 16.0,
+            device: "cpu".into(),
+            node: "local".into(),
+            node_healthy: true,
+            ..crate::selector::SlotSnapshot::default()
+        }];
+        let base_fp = crate::scorecard::fingerprint::local_hardware_fingerprint(&cfg, &slots);
+
+        let conn = open_readwrite(&dir).unwrap();
+        // Seed bare `<base_fp>` facet_scorecards ONLY (zero rows in base `model_scorecards`,
+        // matching `bench calibrate` and worker `/health` `facet_scorecard_summaries`).
+        for _ in 0..6 {
+            record_facet_lineage_outcome(
+                &conn,
+                "local",
+                &base_fp,
+                "piper-fast",
+                Some("audio/speech/tts"),
+                Tier::Small,
+                true,
+                false,
+                Some(180.0),
+                Some(115.0),
+                Some(0.004),
+                &cfg.router,
+            )
+            .unwrap();
+            record_facet_lineage_outcome(
+                &conn,
+                "local",
+                &base_fp,
+                "piper-flaky",
+                Some("audio/speech/tts"),
+                Tier::Small,
+                false,
+                false,
+                Some(1900.0),
+                Some(8.0),
+                Some(0.05),
+                &cfg.router,
+            )
+            .unwrap();
+        }
+        drop(conn);
+        crate::scorecard::cache::invalidate_state_dir(&dir);
+
+        // 1. With ONLY bare `<base_fp>` facet_scorecards (and zero base `model_scorecards`),
+        // `select_model_with_bandit` must route via `BanditPrimary` to `piper-fast`.
+        let req = crate::selector::PickRequest {
+            task: Some("audio/speech/tts".into()),
+            facet: Some("audio/speech/tts".into()),
+            required_modalities: vec![Modality::AudioOut],
+            strict_modality_gate: true,
+            ..crate::selector::PickRequest::default()
+        };
+        let bctx = crate::selector::BanditContext {
+            state_dir: Some(dir.clone()),
+            rng_seed: Some(42),
+            ..crate::selector::BanditContext::default()
+        };
+        let pick = crate::selector::select_model_with_bandit(&cfg, &slots, &|_| true, &req, &bctx)
+            .unwrap();
+        assert_eq!(
+            pick.routing_source,
+            Some(crate::scorecard::RoutingSource::BanditPrimary),
+            "media pool with empirical facet_scorecards must route via BanditPrimary, not FallbackColdStart"
+        );
+        assert_eq!(pick.model, "piper-fast");
+
+        // 2. Also insert a worse arm-suffixed row for `piper-fast` and verify `/health`
+        // summary export deduplicates by `model_id` while keeping the best arm (total_runs == 6).
+        let conn2 = open_readwrite(&dir).unwrap();
+        record_facet_lineage_outcome(
+            &conn2,
+            "local",
+            &format!("{base_fp}:cpu:piper"),
+            "piper-fast",
+            Some("audio/speech/tts"),
+            Tier::Small,
+            false,
+            false,
+            Some(900.0),
+            Some(20.0),
+            None,
+            &cfg.router,
+        )
+        .unwrap();
+        drop(conn2);
+        crate::scorecard::cache::invalidate_state_dir(&dir);
+
+        let summaries = crate::scorecard::cache::top_facet_summaries_for_node_cached(
+            &dir, "local", &base_fp, 4,
+        );
+        let fast_entries: Vec<_> = summaries
+            .iter()
+            .filter(|s| s.facet == "audio/speech/tts" && s.model_id == "piper-fast")
+            .collect();
+        assert_eq!(
+            fast_entries.len(),
+            1,
+            "top_facet_summaries_for_node_cached must deduplicate arms by model_id, got: {summaries:?}"
+        );
+        assert_eq!(fast_entries[0].total_runs, 6);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

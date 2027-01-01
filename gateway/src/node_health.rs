@@ -24,10 +24,11 @@ use crate::http_client::http_json_ca;
 use crate::node_auth::verify_worker_identity;
 use crate::node_transport::{coordinator_headers, validate_node_transport_url};
 use crate::scheduler::{epoch_now, node_label, slot_by_name, Scheduler, SlotState};
-use crate::scorecard::TierScorecardSummary;
+use crate::scorecard::{FacetScorecardSummary, TierScorecardSummary};
 
 const MAX_VERSION_LEN: usize = 64;
 const MAX_SCORECARD_SUMMARIES: usize = 16;
+const MAX_FACET_SCORECARD_SUMMARIES: usize = 32;
 
 /// Additive worker `/health` payload fields parsed by the coordinator.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -38,6 +39,8 @@ pub struct NodeHealthReport {
     pub hardware_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scorecard_summaries: Vec<TierScorecardSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facet_scorecard_summaries: Vec<FacetScorecardSummary>,
 }
 
 fn sanitize_fingerprint(raw: Option<&str>) -> Option<String> {
@@ -72,6 +75,29 @@ fn sanitize_summaries(raw: Vec<TierScorecardSummary>) -> Vec<TierScorecardSummar
                 && s.ewma_wh >= 0.0
         })
         .take(MAX_SCORECARD_SUMMARIES)
+        .collect()
+}
+
+fn sanitize_facet_summaries(raw: Vec<FacetScorecardSummary>) -> Vec<FacetScorecardSummary> {
+    raw.into_iter()
+        .filter(|s| {
+            !s.model_id.trim().is_empty()
+                && s.model_id.len() <= 128
+                && !s.model_id.chars().any(char::is_control)
+                && crate::facets::FacetPath::parse(&s.facet)
+                    .is_some_and(|fp| fp.as_str() != "general")
+                && s.alpha.is_finite()
+                && s.beta.is_finite()
+                && s.alpha > 0.0
+                && s.beta > 0.0
+                && s.ewma_latency_ms.is_finite()
+                && s.ewma_latency_ms >= 0.0
+                && s.ewma_tok_s.is_finite()
+                && s.ewma_tok_s >= 0.0
+                && s.ewma_wh.is_finite()
+                && s.ewma_wh >= 0.0
+        })
+        .take(MAX_FACET_SCORECARD_SUMMARIES)
         .collect()
 }
 
@@ -356,10 +382,15 @@ pub fn parse_health_report(body: &Value) -> NodeHealthReport {
         .get("scorecard_summaries")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
+    let raw_facet_summaries: Vec<FacetScorecardSummary> = body
+        .get("facet_scorecard_summaries")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     NodeHealthReport {
         version,
         hardware_fingerprint,
         scorecard_summaries: sanitize_summaries(raw_summaries),
+        facet_scorecard_summaries: sanitize_facet_summaries(raw_facet_summaries),
     }
 }
 
@@ -471,18 +502,31 @@ pub fn spawn_with_usage(
                             if let (Some(usage_db), Some(fp)) =
                                 (usage.as_ref(), report.hardware_fingerprint.clone())
                             {
-                                if !report.scorecard_summaries.is_empty() {
+                                if !report.scorecard_summaries.is_empty()
+                                    || !report.facet_scorecard_summaries.is_empty()
+                                {
                                     let conn_arc = usage_db.conn_handle();
                                     let sdir = usage_db.state_dir().to_path_buf();
                                     let node_name = name.clone();
                                     let summaries = report.scorecard_summaries.clone();
+                                    let facet_summaries = report.facet_scorecard_summaries.clone();
                                     let _ = tokio::task::spawn_blocking(move || {
                                         let conn =
                                             conn_arc.lock().unwrap_or_else(|e| e.into_inner());
-                                        let _ =
-                                            crate::scorecard::store::merge_remote_worker_summaries(
-                                                &conn, &node_name, &fp, &summaries,
+                                        if !summaries.is_empty() {
+                                            let _ =
+                                                crate::scorecard::store::merge_remote_worker_summaries(
+                                                    &conn, &node_name, &fp, &summaries,
+                                                );
+                                        }
+                                        if !facet_summaries.is_empty() {
+                                            let _ = crate::scorecard::facet_store::merge_remote_worker_facet_summaries(
+                                                &conn,
+                                                &node_name,
+                                                &fp,
+                                                &facet_summaries,
                                             );
+                                        }
                                         crate::scorecard::cache::invalidate_state_dir(&sdir);
                                     })
                                     .await;

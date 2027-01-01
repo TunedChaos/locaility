@@ -25,12 +25,14 @@
 		hooks = [],
 		mcpClients = [],
 		audit = null,
+		companionBridgeCount = 0,
 		busy = false,
 		onRunAction
 	}: {
 		hooks?: readonly PlatformCheckRow[];
 		mcpClients?: readonly PlatformCheckRow[];
 		audit?: HooksMcpAuditReport | null;
+		companionBridgeCount?: number;
 		busy?: boolean;
 		onRunAction: (title: string, body: Record<string, unknown>, refreshAfter?: boolean) => void;
 	} = $props();
@@ -94,6 +96,16 @@
 	{/snippet}
 
 	<div class="flex min-w-0 flex-col gap-3">
+		{#if companionBridgeCount > 0}
+			<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-200/45 px-3 py-1.5 text-[11px] text-base-content/75">
+				<span class="min-w-0 [overflow-wrap:anywhere]">
+					Looking for 3D/DCC (Blender, Maya, 3ds Max, Houdini), CAD/EDA, Game Engine, GIS, or Reverse-Engineering MCP bridges?
+				</span>
+				<a href="#card-ctrl-sys-companion-bridges" class="link link-primary shrink-0 font-mono font-semibold">
+					Jump to Companion Bridges ({companionBridgeCount})
+				</a>
+			</div>
+		{/if}
 		{#if audit?.reload_reminder}
 			<div
 				class="min-w-0 rounded-lg border px-3 py-2 text-xs [overflow-wrap:anywhere] {audit.ok === false

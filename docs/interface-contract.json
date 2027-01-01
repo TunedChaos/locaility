@@ -404,6 +404,23 @@
       { "path": "/admin/webhooks/{id}", "methods": ["DELETE"] }
     ]
   },
+  "public_inference_api": {
+    "version": 1,
+    "endpoints": [
+      { "path": "/v1/models", "methods": ["GET"] },
+      { "path": "/v1/chat/completions", "methods": ["POST"] },
+      { "path": "/v1/completions", "methods": ["POST"] },
+      { "path": "/v1/embeddings", "methods": ["POST"] },
+      { "path": "/v1/messages", "methods": ["POST"] },
+      { "path": "/v1/responses", "methods": ["POST"] },
+      { "path": "/v1/images/generations", "methods": ["POST"] },
+      { "path": "/v1/3d/generations", "methods": ["POST"] },
+      { "path": "/v1/videos/generations", "methods": ["POST"] },
+      { "path": "/v1/audio/transcriptions", "methods": ["POST"] },
+      { "path": "/v1/audio/translations", "methods": ["POST"] },
+      { "path": "/v1/audio/speech", "methods": ["POST"] }
+    ]
+  },
   "cli": {
     "version": 1,
     "binaries": [
@@ -493,6 +510,7 @@
     ],
     "node_flags": [
       "--advertise-host",
+      "--allow-coordinator",
       "--allow-downloads",
       "--allow-insecure-lan",
       "--allow-plaintext",

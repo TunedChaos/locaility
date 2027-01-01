@@ -30,6 +30,7 @@ pub mod store;
 mod stream;
 pub mod submit;
 pub mod submit_scrub;
+pub mod submit_suites;
 mod suites;
 pub mod trial;
 mod verify;
