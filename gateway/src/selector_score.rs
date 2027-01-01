@@ -163,7 +163,7 @@ pub fn select_model_with_bandit(
             if req.task.is_none() && req.tier.is_none() {
                 target_tier = seed.default_tier;
             }
-            for &m in seed.required_modalities {
+            for &m in &seed.required_modalities {
                 if !eff_modalities.contains(&m) {
                     eff_modalities.push(m);
                 }

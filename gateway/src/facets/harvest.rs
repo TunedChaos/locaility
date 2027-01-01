@@ -7,10 +7,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::catalog::{live_facet_catalog, FacetCatalogEntry};
 use super::registry_tags::{
     harvest_unsloth_and_quant_signals, map_hf_pipeline, map_registry_category_or_tag,
 };
-use super::taxonomy::{all_seed_facets, contains_token_phrase, resolve_freeform_facet};
+use super::taxonomy::{contains_token_phrase, resolve_freeform_facet_with_catalog};
 use super::{FacetPath, Modality};
 use crate::config::ModelSpec;
 
@@ -61,19 +62,29 @@ pub(crate) fn harvest_free_text(
     facets: &mut Vec<FacetPath>,
     mods: &mut Vec<Modality>,
 ) {
+    let cat = live_facet_catalog();
+    harvest_free_text_with_catalog(text_lower, &cat, facets, mods);
+}
+
+pub(crate) fn harvest_free_text_with_catalog(
+    text_lower: &str,
+    catalog: &[FacetCatalogEntry],
+    facets: &mut Vec<FacetPath>,
+    mods: &mut Vec<Modality>,
+) {
     if text_lower.trim().is_empty() {
         return;
     }
-    for seed in all_seed_facets() {
+    for seed in catalog {
         if seed
             .aliases
             .iter()
             .any(|a| contains_token_phrase(text_lower, a))
         {
-            if let Some(fp) = FacetPath::parse(seed.path) {
+            if let Some(fp) = FacetPath::parse(&seed.path) {
                 add_facet(facets, fp);
             }
-            for &m in seed.required_modalities {
+            for &m in &seed.required_modalities {
                 if m != Modality::ToolCalling {
                     add_mod(mods, m);
                 }
@@ -140,6 +151,7 @@ pub(crate) fn finalize_harvest_with_quant(
 /// (combining explicit `facets`/`modalities`, `roles`, `tags`, `capabilities`,
 /// `pick` notes, `source` repo naming, and `preset` flags like `no-mmproj`).
 pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFacets {
+    let catalog = live_facet_catalog();
     let mut facets: Vec<FacetPath> = Vec::new();
     let mut mods: Vec<Modality> = Vec::new();
 
@@ -149,10 +161,10 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
         }
     }
     for raw_f in &spec.facets {
-        if let Some((fp, seed)) = resolve_freeform_facet(raw_f) {
+        if let Some((fp, seed)) = resolve_freeform_facet_with_catalog(raw_f, &catalog) {
             add_facet(&mut facets, fp);
             if let Some(s) = seed {
-                for &m in s.required_modalities {
+                for &m in &s.required_modalities {
                     if !matches!(
                         m,
                         Modality::ToolCalling
@@ -178,10 +190,10 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
         if let Some(m) = Modality::parse(token) {
             add_mod(&mut mods, m);
         }
-        if let Some((fp, seed)) = resolve_freeform_facet(token) {
+        if let Some((fp, seed)) = resolve_freeform_facet_with_catalog(token, &catalog) {
             add_facet(&mut facets, fp);
             if let Some(s) = seed {
-                for &m in s.required_modalities {
+                for &m in &s.required_modalities {
                     if m != Modality::ToolCalling {
                         add_mod(&mut mods, m);
                     }
@@ -202,7 +214,7 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
         combined.push(' ');
         combined.push_str(&pick.to_ascii_lowercase());
     }
-    harvest_free_text(&combined, &mut facets, &mut mods);
+    harvest_free_text_with_catalog(&combined, &catalog, &mut facets, &mut mods);
 
     let mmproj_disabled = spec
         .preset

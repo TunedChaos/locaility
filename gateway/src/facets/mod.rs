@@ -4,12 +4,11 @@
 //! input/output modality and protocol gates, prompt/request facet extraction,
 //! and automatic model-card / GGUF metadata facet harvesting.
 
+pub mod catalog;
 pub mod extract;
 pub mod harvest;
 pub mod registry_tags;
 pub mod taxonomy;
-pub mod taxonomy_seeds;
-pub mod taxonomy_seeds_ext;
 
 #[cfg(test)]
 mod tests;
@@ -37,10 +36,12 @@ pub enum Modality {
     ImageIn,
     AudioIn,
     VideoIn,
+    #[serde(rename = "mesh_3d_in", alias = "mesh3d_in")]
     Mesh3dIn,
     ImageOut,
     AudioOut,
     VideoOut,
+    #[serde(rename = "mesh_3d_out", alias = "mesh3d_out")]
     Mesh3dOut,
     ActionOut,
     ToolCalling,
