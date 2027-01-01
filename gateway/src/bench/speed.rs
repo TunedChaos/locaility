@@ -1,10 +1,6 @@
 // gateway/src/bench/speed.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `locaility bench speed`: throughput benchmark CLI (issue #85).
-//!
-//! Milestone 2 implements raw mode (`llama-bench --offline`) with table and
-//! JSON output and persistence in `speed_benchmarks`. Milestone 3 adds served
-//! mode and switches the default mode to `both`.
+//! `locaility bench speed`: throughput benchmark CLI (raw, served, and both; issue #85).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -197,7 +193,7 @@ pub fn select_models<'a>(
     Ok(out)
 }
 
-pub use crate::bench::speed_render::{render_json, render_table};
+pub use crate::bench::speed_render::{render_dry_run_json_cfg, render_json, render_table};
 
 /// Injectable raw benchmark command runner for tests.
 pub type RawRunner<'a> = dyn FnMut(&Path, &[String]) -> Result<String, String> + 'a;
@@ -220,6 +216,14 @@ pub(super) fn run_raw_batch_with_energy(
     let mut skipped = Vec::new();
     let est_tokens_out = u64::from(opts.tg).saturating_mul(u64::from(opts.repeats));
     for (name, spec) in selected {
+        if speed_safety::model_requires_sharded_served_bench(cfg, name, spec) {
+            skipped.push(json!({
+                "model": name,
+                "mode": "raw",
+                "reason": "sharded model requires --mode served (raw llama-bench --rpc is unauthenticated)"
+            }));
+            continue;
+        }
         let resolved = match speed_raw::resolve_local_gguf(spec, hub_dir) {
             Ok(r) => r,
             Err(reason) => {
@@ -275,6 +279,7 @@ pub(super) fn run_raw_batch_with_energy(
     (rows, skipped)
 }
 
+#[cfg(test)]
 fn render_dry_run_json(
     opts: &ResolvedSpeedOpts,
     scfg: &BenchSpeedConfig,
@@ -283,41 +288,15 @@ fn render_dry_run_json(
     selected: &[(String, &ModelSpec)],
     hub_dir: &Path,
 ) -> String {
-    let models: Vec<Value> = selected
-        .iter()
-        .map(
-            |(name, spec)| match speed_raw::resolve_local_gguf(spec, hub_dir) {
-                Ok(r) => json!({
-                    "model": name,
-                    "raw_ready": true,
-                    "path": r.path.display().to_string(),
-                    "file_bytes": r.file_bytes,
-                    "quant": r.quant,
-                }),
-                Err(reason) => json!({
-                    "model": name,
-                    "raw_ready": false,
-                    "raw_skip_reason": reason,
-                }),
-            },
-        )
-        .collect();
-    serde_json::to_string_pretty(&json!({
-        "schema": 1,
-        "dry_run": true,
-        "mode": opts.mode,
-        "repeats": opts.repeats,
-        "pp": opts.pp,
-        "tg": opts.tg,
-        "nice": scfg.nice,
-        "window": {
-            "range": window_label,
-            "allowed": win.is_ok(),
-            "reason": win.as_ref().err(),
-        },
-        "models": models,
-    }))
-    .unwrap_or_else(|_| "{\"schema\":1,\"dry_run\":true}".to_string())
+    render_dry_run_json_cfg(
+        &Config::default(),
+        opts,
+        scfg,
+        window_label,
+        win,
+        selected,
+        hub_dir,
+    )
 }
 
 /// Entry point for `locaility bench speed ...`.
@@ -383,7 +362,15 @@ pub fn cmd_bench_speed(argv: &[String], state_dir: PathBuf) -> i32 {
         if opts.json_out {
             println!(
                 "{}",
-                render_dry_run_json(&opts, scfg, &window_label, &win, &selected, &hub_dir)
+                render_dry_run_json_cfg(
+                    &cfg,
+                    &opts,
+                    scfg,
+                    &window_label,
+                    &win,
+                    &selected,
+                    &hub_dir
+                )
             );
             return 0;
         }

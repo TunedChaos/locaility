@@ -315,7 +315,20 @@ pub async fn proxy(
                         // A mid-stream drop is a failure regardless of the
                         // failover outcome: emit task.failed at finalize.
                         finalizer.mark_failed();
-                        if node_failover::failover_applies(&state, &finalizer.slot_name) {
+                        let shard_nodes = state.scheduler.slot_shard_nodes(&finalizer.slot_name);
+                        if !shard_nodes.is_empty() {
+                            stream_failed = true;
+                            finalizer.finalize();
+                            let dropped = crate::sharding::health::mark_failed_sharded_slot(
+                                &state,
+                                &finalizer.slot_name,
+                                &shard_nodes,
+                                "mid-stream shard drop",
+                            );
+                            Poll::Ready(Some(Ok(Bytes::from(
+                                crate::sharding::health::shard_stream_error_event(&dropped, &model),
+                            ))))
+                        } else if node_failover::failover_applies(&state, &finalizer.slot_name) {
                             stream_failed = true;
                             finalizer.finalize();
                             node_failover::mark_failed_slot(

@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::bandit_priors::{
-    estimate_physics_prior_tok_s, estimate_tier_load_s, exceeds_urgency_sla,
+    estimate_physics_prior_tok_s, estimate_sharded_prior_tok_s_and_swap, estimate_tier_load_s,
+    exceeds_urgency_sla,
 };
 pub use crate::bandit_priors::{sample_beta, RngSource, SeededRng};
 use crate::clock;
@@ -16,7 +17,9 @@ use crate::config::{Config, ExecutionMode, ModelSpec, OptimizationProfile, Reque
 use crate::energy;
 use crate::hardware::HardwareInfo;
 use crate::scorecard::cache::snapshot_cached;
-use crate::scorecard::fingerprint::{build_node_fingerprints, compute_arm_fingerprint};
+use crate::scorecard::fingerprint::{
+    build_node_fingerprints, compute_arm_fingerprint, derive_config_sharded_fingerprint,
+};
 use crate::scorecard::store::LoadScorecardsError;
 use crate::scorecard::{ModelScorecard, RoutingSource, ScorecardKey};
 use crate::selector::{BanditContext, SlotSnapshot, Tier};
@@ -125,13 +128,37 @@ fn estimate_swap_and_run_s(
     spec: Option<&ModelSpec>,
     hw: Option<&HardwareInfo>,
 ) -> (f64, f64) {
+    let slot_cfg = arm
+        .slot
+        .and_then(|sn| cfg.slots.iter().find(|s| s.name == sn.name));
+    let shard_count = slot_cfg
+        .filter(|s| s.is_sharded())
+        .map(|s| crate::sharding::split::normalize_shard_nodes(&s.shard_nodes).len())
+        .unwrap_or(0);
     let non_gpu_mode = !matches!(mode, ExecutionMode::Auto | ExecutionMode::Gpu)
         || runtime != "static"
             && matches!(
                 runtime,
                 "bitnet" | "ktransformers" | "airllm" | "ik_llamacpp"
             );
-    let physics = if non_gpu_mode {
+    let sharded_prior = (shard_count > 1)
+        .then(|| {
+            spec.map(|m| {
+                estimate_sharded_prior_tok_s_and_swap(
+                    m,
+                    hw,
+                    runtime,
+                    shard_count,
+                    1_000,
+                    false,
+                    matches!(arm.placement, ArmPlacement::Swap),
+                )
+            })
+        })
+        .flatten();
+    let physics = if let Some((st, sttft, _)) = sharded_prior {
+        Some((st, sttft))
+    } else if non_gpu_mode {
         spec.map(|m| estimate_physics_prior_tok_s(mode, m, hw, runtime))
     } else {
         None
@@ -168,7 +195,9 @@ fn estimate_swap_and_run_s(
             ((inflight / cap) * t_run * 0.5).max(0.25)
         }
         ArmPlacement::EmptyIdle => {
-            if non_gpu_mode {
+            if let Some((_, _, s_swap)) = sharded_prior {
+                s_swap
+            } else if non_gpu_mode {
                 estimate_tier_load_s(
                     mode,
                     false,
@@ -182,7 +211,9 @@ fn estimate_swap_and_run_s(
             }
         }
         ArmPlacement::Swap => {
-            if let Some(sp) = spec.filter(|sp| {
+            if let Some((_, _, s_swap)) = sharded_prior {
+                s_swap
+            } else if let Some(sp) = spec.filter(|sp| {
                 crate::runtime::lora_media::is_hot_lora_sibling_on_slot(
                     cfg,
                     sp,
@@ -319,8 +350,15 @@ pub fn try_select_feasible_with_facets(
             .get(&node)
             .cloned()
             .unwrap_or_else(|| "fp_default".to_string());
+        let slot_cfg = arm
+            .slot
+            .and_then(|sn| cfg.slots.iter().find(|s| s.name == sn.name));
         let (mode, eff_rt, spec) = resolve_arm_mode_and_runtime(cfg, arm);
-        let arm_fp = compute_arm_fingerprint(&base_fp, mode, &eff_rt, &cfg.runtime);
+        let arm_fp = if let Some(sc) = slot_cfg.filter(|s| s.is_sharded()) {
+            derive_config_sharded_fingerprint(cfg, sc, &eff_rt, &node_fps)
+        } else {
+            compute_arm_fingerprint(&base_fp, mode, &eff_rt, &cfg.runtime)
+        };
         let triple = (node.clone(), arm_fp.clone(), arm.model_name.to_string());
         if !arm_triples.contains(&triple) {
             arm_triples.push(triple);
@@ -541,6 +579,16 @@ pub fn try_select_feasible_with_facets(
         };
         let wh = if card.ewma_wh > 0.0 {
             card.ewma_wh
+        } else if let Some(sc) = arm
+            .slot
+            .and_then(|sn| cfg.slots.iter().find(|s| s.name == sn.name))
+            .filter(|s| s.is_sharded())
+        {
+            let total_w: f64 = crate::sharding::split::normalize_shard_nodes(&sc.shard_nodes)
+                .iter()
+                .filter_map(|n| snap.live_watts(n))
+                .sum();
+            (total_w * (t_run / 3600.0)).max(0.0)
         } else {
             snap.live_watts(node)
                 .map(|w| (w * (t_run / 3600.0)).max(0.0))

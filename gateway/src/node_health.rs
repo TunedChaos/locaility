@@ -564,6 +564,10 @@ pub fn spawn_with_usage(
                 let keep: Vec<String> = nodes.iter().map(|(n, _)| n.clone()).collect();
                 health.prune(&keep);
                 scheduler.node_capabilities().prune(&keep);
+                crate::sharding::health::probe_active_worker_rpc_sessions(
+                    &cfg_snap, &scheduler, &health,
+                )
+                .await;
             }
             // Polling disabled (interval <= 0): idle instead of busy-spinning;
             // /admin/reload can turn polling back on.
@@ -614,13 +618,15 @@ impl Scheduler {
         let first = st.down_nodes.insert(node.to_string());
         let mut emptied: Vec<usize> = Vec::new();
         for (idx, slot) in st.slots.iter_mut().enumerate() {
-            if slot.node != node || slot.in_flight > 0 || slot.state == SlotState::Empty {
+            let touches_node = slot.node == node || slot.shard_nodes.iter().any(|n| n == node);
+            if !touches_node || slot.in_flight > 0 || slot.state == SlotState::Empty {
                 continue;
             }
             slot.state = SlotState::Empty;
             slot.model = None;
             slot.api_model = None;
             slot.base_url = None;
+            slot.shard_plan = None;
             slot.loaded_at = None;
             emptied.push(idx);
         }
@@ -677,6 +683,7 @@ impl Scheduler {
                 slot.model = None;
                 slot.api_model = None;
                 slot.base_url = None;
+                slot.shard_plan = None;
                 slot.loaded_at = None;
             } else {
                 slot.state = SlotState::Error;

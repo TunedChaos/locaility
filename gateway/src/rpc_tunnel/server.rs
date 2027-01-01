@@ -3,7 +3,7 @@
 //! Bidirectional ChaCha20-Poly1305 AEAD pump with idle heartbeats and
 //! dead-peer timeout shared by worker `/rpc/tunnel` and coordinator forwarder.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +24,7 @@ pub struct BridgeConfig {
     pub heartbeat_interval: Duration,
     pub dead_peer_timeout: Duration,
     pub last_heartbeat_ms: Option<Arc<AtomicU64>>,
+    pub fail_on_remote_close: bool,
 }
 
 pub(crate) fn now_epoch_ms() -> u64 {
@@ -55,6 +56,9 @@ where
     let (out_tx, mut out_rx) = mpsc::channel::<(u8, Vec<u8>)>(32);
     let ping_tx = out_tx.clone();
     let pong_tx = out_tx.clone();
+    let local_closed_first = Arc::new(AtomicBool::new(false));
+    let local_closed_check = Arc::clone(&local_closed_first);
+    let fail_on_remote_close = cfg.fail_on_remote_close;
 
     let send_key = cfg.send_key;
     let send_iv = cfg.send_iv_prefix;
@@ -104,6 +108,7 @@ where
                 .await
                 .map_err(|e| format!("local rpc socket read error: {e}"))?;
             if n == 0 {
+                local_closed_first.store(true, Ordering::Release);
                 let _ = out_tx.send((FRAME_KIND_CLOSE_ERROR, Vec::new())).await;
                 // Wait for writer_fut to drain all queued DATA frames and the
                 // trailing CLOSE_ERROR frame before exiting select!.
@@ -140,6 +145,9 @@ where
             })??;
             let Some(frame) = next_frame else {
                 let _ = raw_wr.shutdown().await;
+                if fail_on_remote_close && !local_closed_check.load(Ordering::Acquire) {
+                    return Err("remote rpc worker closed tunnel unexpectedly (EOF)".to_string());
+                }
                 return Ok::<(), String>(());
             };
             stamp_heartbeat(&hb_slot);
@@ -161,6 +169,10 @@ where
                 FRAME_KIND_CLOSE_ERROR => {
                     let _ = raw_wr.shutdown().await;
                     if frame.payload.is_empty() {
+                        if fail_on_remote_close && !local_closed_check.load(Ordering::Acquire) {
+                            return Err("remote rpc worker closed session while client was active"
+                                .to_string());
+                        }
                         return Ok(());
                     }
                     return Err(format!(

@@ -3,9 +3,69 @@
 //! Human table and `schema: 1` JSON formatters for `locaility bench speed`
 //! (including optional measured wall-power `W`, `Wh`, and `J/tok` notes).
 
+use std::path::Path;
+
 use serde_json::{json, Value};
 
+use crate::bench::speed::ResolvedSpeedOpts;
+use crate::bench::speed_raw;
+use crate::bench::speed_safety;
 use crate::bench::speed_store::SpeedBenchRow;
+use crate::config::{BenchSpeedConfig, Config, ModelSpec};
+
+/// Render `--dry-run --json` output (`schema: 1`).
+pub fn render_dry_run_json_cfg(
+    cfg: &Config,
+    opts: &ResolvedSpeedOpts,
+    scfg: &BenchSpeedConfig,
+    window_label: &str,
+    win: &Result<(), String>,
+    selected: &[(String, &ModelSpec)],
+    hub_dir: &Path,
+) -> String {
+    let models: Vec<Value> = selected
+        .iter()
+        .map(|(name, spec)| {
+            if speed_safety::model_requires_sharded_served_bench(cfg, name, spec) {
+                return json!({
+                    "model": name,
+                    "raw_ready": false,
+                    "raw_skip_reason": "sharded model requires --mode served (raw llama-bench --rpc is unauthenticated)",
+                });
+            }
+            match speed_raw::resolve_local_gguf(spec, hub_dir) {
+                Ok(r) => json!({
+                    "model": name,
+                    "raw_ready": true,
+                    "path": r.path.display().to_string(),
+                    "file_bytes": r.file_bytes,
+                    "quant": r.quant,
+                }),
+                Err(reason) => json!({
+                    "model": name,
+                    "raw_ready": false,
+                    "raw_skip_reason": reason,
+                }),
+            }
+        })
+        .collect();
+    serde_json::to_string_pretty(&json!({
+        "schema": 1,
+        "dry_run": true,
+        "mode": opts.mode,
+        "repeats": opts.repeats,
+        "pp": opts.pp,
+        "tg": opts.tg,
+        "nice": scfg.nice,
+        "window": {
+            "range": window_label,
+            "allowed": win.is_ok(),
+            "reason": win.as_ref().err(),
+        },
+        "models": models,
+    }))
+    .unwrap_or_else(|_| "{\"schema\":1,\"dry_run\":true}".to_string())
+}
 
 /// Render the spec table for measured rows plus skip notes (and measured wall
 /// energy summary lines when UPS telemetry was captured).

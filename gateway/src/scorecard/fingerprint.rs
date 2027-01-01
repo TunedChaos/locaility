@@ -171,6 +171,84 @@ pub fn compute_arm_fingerprint(
     }
 }
 
+/// Compute a composite fleet scorecard fingerprint (`fp_sharded_<16hex>`) across
+/// participating Mode B shard nodes and their allocated GiB slices.
+pub fn compute_sharded_arm_fingerprint(
+    effective_runtime: &str,
+    shard_slices: &[(String, String, f64)],
+) -> String {
+    let norm_rt = {
+        let t = effective_runtime.trim().to_ascii_lowercase();
+        if t.is_empty() {
+            "llamacpp".to_string()
+        } else {
+            t
+        }
+    };
+    let mut parts: Vec<(String, String, u64)> = shard_slices
+        .iter()
+        .map(|(node, fp, gib)| {
+            let n = if node.trim().is_empty() {
+                "local".to_string()
+            } else {
+                node.trim().to_string()
+            };
+            let tenths = (gib.max(0.0) * 10.0).round() as u64;
+            (n, fp.trim().to_string(), tenths)
+        })
+        .collect();
+    parts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let joined: Vec<String> = parts
+        .into_iter()
+        .map(|(n, fp, t)| format!("{n}:{fp}:{t}"))
+        .collect();
+    let canonical = format!("v1|sharded|rt={norm_rt}|shards={}", joined.join(","));
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(canonical.as_bytes());
+    let hex = hasher.finalize_hex();
+    let short = hex.get(..16).unwrap_or(&hex);
+    format!("fp_sharded_{short}")
+}
+
+/// Derive a deterministic `fp_sharded_<16hex>` for a configured sharded slot so
+/// pre-load bandit selection and post-run passive feedback share the exact key.
+pub fn derive_config_sharded_fingerprint(
+    cfg: &Config,
+    slot_cfg: &crate::config::SlotConfig,
+    effective_runtime: &str,
+    node_fps: &BTreeMap<String, String>,
+) -> String {
+    let nodes = crate::sharding::split::normalize_shard_nodes(&slot_cfg.shard_nodes);
+    let count = nodes.len().max(1) as f64;
+    let fallback_share = (slot_cfg.memory_gib.max(1.0)) / count;
+    let slices: Vec<(String, String, f64)> = nodes
+        .into_iter()
+        .map(|n| {
+            let node_mem = cfg
+                .slots
+                .iter()
+                .filter(|s| {
+                    !s.is_sharded()
+                        && s.node.as_deref().unwrap_or("local") == n.as_str()
+                        && s.memory_gib > 0.0
+                })
+                .map(|s| s.memory_gib)
+                .fold(0.0_f64, f64::max);
+            let gib = if node_mem > 0.0 {
+                node_mem
+            } else {
+                fallback_share
+            };
+            let fp = node_fps
+                .get(&n)
+                .cloned()
+                .unwrap_or_else(|| compute_hardware_fingerprint(&cfg.runtime, None, &[]));
+            (n, fp, gib)
+        })
+        .collect();
+    compute_sharded_arm_fingerprint(effective_runtime, &slices)
+}
+
 pub(super) fn match_feasible_arms<'a>(
     cards: impl IntoIterator<Item = &'a ModelScorecard>,
     node_base_fps: &BTreeMap<String, String>,
@@ -196,9 +274,10 @@ pub(super) fn match_feasible_arms<'a>(
                 )));
             }
             matched.insert(triple, card.clone());
-        } else if arm_triples
-            .iter()
-            .any(|(n, _, m)| n == &card.key.node_id && m == &card.key.model_id)
+        } else if !card.key.hardware_fingerprint.starts_with("fp_sharded_")
+            && arm_triples.iter().any(|(n, afp, m)| {
+                n == &card.key.node_id && m == &card.key.model_id && !afp.starts_with("fp_sharded_")
+            })
         {
             if let Some(base_fp) = node_base_fps.get(&card.key.node_id) {
                 if !card.key.hardware_fingerprint.starts_with(base_fp) {
