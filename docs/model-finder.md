@@ -98,6 +98,17 @@ The command is strictly read-only and is also available as the `locaility_challe
 
 For offline testing, set `LOCAILITY_CHALLENGER_FIXTURE` to a JSON fixture file.
 
+### Pareto challenger trials (`locaility bench trial`)
+
+`locaility bench trial` turns Pareto challenger discovery into a consent-gated verification workflow:
+
+```sh
+locaility bench trial [--role code] [--json]                         # zero-download dry-run plan of worthy uninstalled Pareto candidates
+locaility bench trial --role code --apply --yes [--promote]          # download, 1-turn load smoke, 2-3 micro-bench cases, auto-clean losers
+```
+
+By default (`preferences.auto_trial = "off"`), weekly `intel_sync` records fitting uninstalled Pareto candidates (`tier_gap_fill`, `efficiency_pareto`, and `quality_upgrade`) in `<state_dir>/weekly_verify.json` without downloading weights. When invoked with `--apply --yes` (or during quiet/idle hours when opted into `preferences.auto_trial = "all"`), `bench trial` downloads the top fitting GGUF, runs a 1-turn `/v1/chat/completions` load smoke test plus 2 to 3 deterministic micro-benchmark cases, records empirical results to `model_scorecards`, unloads the slot, optionally promotes winners (`--promote`), and automatically removes losing trial config entries and cached weights unless `--keep-loser` is passed.
+
 ## Unused-model pruning (`llm-find prune`)
 
 `llm-find prune` reads local request history from `locaility.db` and recommends removing configured models that had fewer than `min_requests` (default `1`) requests in the last `window_days` (default `30`):

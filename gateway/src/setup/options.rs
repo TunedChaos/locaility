@@ -158,6 +158,19 @@ pub const SCHEMA_OPTIONS: &[SchemaOption] = &[
         default_value: "true",
         introduced_in: "0.13.0",
     },
+    SchemaOption {
+        id: "auto_trial",
+        path: "preferences.auto_trial",
+        label: "Weekly idle sandbox trials",
+        description: "Allow weekly intelligence sync during quiet/idle hours to trial \
+                      uninstalled harnesses in an isolated temp sandbox ('harnesses') \
+                      or both sandbox harnesses and top Pareto model challengers ('all'); \
+                      'off' (default) runs zero-download checks only.",
+        kind: "enum",
+        choices: &["off", "harnesses", "all"],
+        default_value: "off",
+        introduced_in: "0.32.0",
+    },
 ];
 
 /// File that remembers which options the user has already been shown.
@@ -614,6 +627,25 @@ mod tests {
         assert_eq!(
             cfg.pointer("/router/discovery/inspect_gguf_templates"),
             Some(&json!(true))
+        );
+    }
+
+    #[test]
+    fn auto_trial_v028_setup_option_and_configure_pref_apply_cleanly() {
+        let mut cfg = json!({});
+        let val = apply_option_setting(&mut cfg, "auto_trial", "HARNESSES").expect("auto_trial");
+        assert_eq!(val, json!("harnesses"));
+        assert_eq!(
+            cfg.pointer("/preferences/auto_trial"),
+            Some(&json!("harnesses"))
+        );
+        assert!(apply_option_setting(&mut cfg, "auto_trial", "invalid").is_err());
+
+        let pref = crate::setup::preferences::find_key("auto_trial").expect("pref auto_trial");
+        assert_eq!(pref.default, "off");
+        assert_eq!(
+            crate::setup::preferences::validate(pref, "ALL").unwrap(),
+            json!("all")
         );
     }
 }

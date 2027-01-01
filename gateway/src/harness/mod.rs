@@ -31,6 +31,7 @@ pub mod rubric;
 pub mod runner;
 pub mod test_drive;
 pub mod upgrade_advisor;
+pub mod verify_install;
 pub mod wire;
 
 pub use licensing::HarnessLicensing;

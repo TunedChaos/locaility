@@ -9,6 +9,7 @@
 mod tests;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -22,12 +23,14 @@ use serde_json::Value;
 use crate::cli_kit::load_config_json;
 use crate::secrets_store::resolve_secret_value;
 
-use super::intel_sync::load_verified_harness_intel;
 use super::pty_prompts::{classify_installer_prompt, InputSource, InstallerPromptState};
-use super::pty_spawn::{build_combined_install_script, spawn_interactive_process};
+use super::pty_spawn::{
+    build_combined_install_script, home_override_from_env, preflight_install_entry,
+    spawn_interactive_process_with_env,
+};
 #[cfg(unix)]
 use super::pty_spawn::{is_fd_canonical_disabled, is_fd_echo_disabled};
-use super::{find_graveyard_match, load_catalog, wire, HarnessEntry};
+use super::{wire, HarnessEntry};
 
 static NEXT_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 const MAX_ACTIVE_SESSIONS: usize = 4;
@@ -68,6 +71,8 @@ pub struct SessionSnapshot {
     pub exit_code: Option<i32>,
     pub wire_action: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub auto_answers: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +135,7 @@ impl SessionInner {
             exit_code: self.exit_code,
             wire_action: self.wire_action.clone(),
             error: self.error.clone(),
+            auto_answers: self.auto_answers,
         }
     }
 
@@ -247,6 +253,7 @@ pub struct InstallSessionManager {
     sessions: Mutex<BTreeMap<String, Arc<Mutex<SessionInner>>>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drive_reader_loop(
     session: Arc<Mutex<SessionInner>>,
     mut child: Child,
@@ -254,6 +261,7 @@ fn drive_reader_loop(
     entry: HarnessEntry,
     state_dir: PathBuf,
     auto_answer_routine: bool,
+    home_override: Option<PathBuf>,
 ) {
     let mut buf = [0u8; 2048];
     loop {
@@ -354,7 +362,7 @@ fn drive_reader_loop(
     if exit_code == Some(0) {
         guard.stage = "wiring".to_string();
         let cfg = load_config_json(&state_dir);
-        match wire::sync_harness_config(&entry, &cfg, false) {
+        match wire::sync_harness_config_with_home(&entry, &cfg, false, home_override.as_deref()) {
             Ok(res) => {
                 guard.wire_action = Some(res.action);
                 guard.stage = "done".to_string();
@@ -401,35 +409,17 @@ impl InstallSessionManager {
         opts: StartSessionOpts,
         timeout: Duration,
     ) -> Result<SessionSnapshot, String> {
-        let catalog = load_catalog(state_dir)?;
-        let mut all_g = catalog.graveyard;
-        if let Some(hi) = load_verified_harness_intel(state_dir) {
-            all_g.extend(hi.graveyard_updates);
-        }
-        if let Some(g) = find_graveyard_match(&all_g, &opts.harness_id) {
-            return Err(format!(
-                "'{}' is blocked by the harness graveyard ({}): {} (replacement: {})",
-                g.id,
-                g.status,
-                g.reason,
-                g.replacement_id.as_deref().unwrap_or("opencode")
-            ));
-        }
-        let entry = catalog
-            .harnesses
-            .into_iter()
-            .find(|e| e.id == opts.harness_id)
-            .ok_or_else(|| format!("unknown harness '{}'", opts.harness_id))?;
+        self.start_session_with_env(state_dir, opts, timeout, &[])
+    }
 
-        crate::licensing::ensure_harness_consent(
-            state_dir,
-            &entry,
-            opts.accept_license,
-            crate::licensing::ConsentMethod::ApiConfirmation,
-            false,
-        )
-        .map_err(|e| format!("{}: {}", e.code, e.message))?;
-
+    pub fn start_session_with_env(
+        &self,
+        state_dir: &Path,
+        opts: StartSessionOpts,
+        timeout: Duration,
+        env_overrides: &[(String, OsString)],
+    ) -> Result<SessionSnapshot, String> {
+        let entry = preflight_install_entry(state_dir, &opts.harness_id, opts.accept_license)?;
         let (initial_stage, script) = build_combined_install_script(&entry, opts.install_prereqs)?;
 
         let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -464,7 +454,8 @@ impl InstallSessionManager {
             }
         }
 
-        let spawned = spawn_interactive_process(&script)?;
+        let spawned = spawn_interactive_process_with_env(&script, env_overrides)?;
+        let home_override = home_override_from_env(env_overrides);
         let pid = spawned.child.id();
         let seq_id = NEXT_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
         let session_id = format!("pty-{}-{seq_id}", std::process::id());
@@ -537,7 +528,7 @@ impl InstallSessionManager {
         let _ = std::thread::Builder::new()
             .name(format!("locaility-{session_id}"))
             .spawn(move || {
-                drive_reader_loop(inner, child, reader, entry, sd, auto_ans);
+                drive_reader_loop(inner, child, reader, entry, sd, auto_ans, home_override);
             });
 
         Ok(snap)

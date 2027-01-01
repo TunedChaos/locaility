@@ -114,6 +114,9 @@ pub fn choice_short_label(key_id: &str, choice: &str) -> &'static str {
         ("hook_enforcement", "off") => "Off",
         ("hook_enforcement", "warn") => "Warn only",
         ("hook_enforcement", "enforce") => "Enforce",
+        ("auto_trial", "off") => "Off",
+        ("auto_trial", "harnesses") => "Harnesses sandbox",
+        ("auto_trial", "all") => "Harnesses + Pareto models",
         _ => match choice {
             "on" | "true" => "On",
             "off" | "false" => "Off",
@@ -189,6 +192,15 @@ pub fn choice_summary(key_id: &str, choice: &str) -> String {
         }
         ("hook_enforcement", "enforce") => {
             "Enforce local-first delegation and llm-use run wrappers, automatically failing open when the gateway is stopped"
+        }
+        ("auto_trial", "off") => {
+            "Run zero-download installed harness health checks and dry-run Pareto model checks only"
+        }
+        ("auto_trial", "harnesses") => {
+            "During quiet/idle hours, also trial uninstalled harnesses inside an isolated temp sandbox"
+        }
+        ("auto_trial", "all") => {
+            "During quiet/idle hours, run isolated sandbox harness trials and micro-bench top Pareto model challengers"
         }
         _ => return choice.to_string(),
     };

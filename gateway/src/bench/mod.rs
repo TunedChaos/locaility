@@ -30,6 +30,7 @@ mod stream;
 pub mod submit;
 pub mod submit_scrub;
 mod suites;
+pub mod trial;
 mod verify;
 
 use std::path::{Path, PathBuf};
@@ -57,6 +58,7 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
                             [--max-challengers 1..3] [--now] [--dry-run] [--json]
   locaility bench challenge [--role all|ROLE] [--cases N] [--quality-floor 0..1] [--full] [--promote] [--now] [--dry-run] [--json]
   locaility bench radar [--probe] [--json]
+  locaility bench trial [--role ROLE] [--repo HF_REPO] [--cases 1..3] [--apply] [--yes] [--promote] [--keep-loser] [--json]
   locaility bench sync-priors [--file PATH] [--force] [--dry-run] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
@@ -142,6 +144,9 @@ pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     }
     if argv.first().map(String::as_str) == Some("radar") {
         return auto_probe::cmd_bench_radar(&argv[1..], state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("trial") {
+        return trial::cmd_bench_trial(&argv[1..], state_dir);
     }
     if argv.first().map(String::as_str) == Some("sync-priors") {
         return crate::scorecard::community_priors::cmd_bench_sync_priors(&argv[1..], state_dir);
