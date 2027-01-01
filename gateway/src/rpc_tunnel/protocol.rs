@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::chacha20poly1305::{open, seal, KEY_LEN, NONCE_LEN, TAG_LEN};
+use super::chacha20poly1305::{open, seal, COUNTER_96_LEN, KEY_LEN, TAG_LEN};
 use crate::node_transport::{hmac_sha256, validate_node_transport_url};
 
 pub const UPGRADE_PROTOCOL: &str = "locaility-rpc-v1";
@@ -59,10 +59,8 @@ pub fn derive_tunnel_keys(
     let c2s_key = hmac_sha256(signing_key, c2s_ctx.as_bytes());
     let s2c_key = hmac_sha256(signing_key, s2c_ctx.as_bytes());
     let iv_material = hmac_sha256(signing_key, iv_ctx.as_bytes());
-    let mut c2s_iv_prefix = [0u8; 4];
-    let mut s2c_iv_prefix = [0u8; 4];
-    c2s_iv_prefix.copy_from_slice(&iv_material[0..4]);
-    s2c_iv_prefix.copy_from_slice(&iv_material[4..8]);
+    let c2s_iv_prefix: [u8; 4] = iv_material[0..4].try_into().expect("4-byte c2s prefix");
+    let s2c_iv_prefix: [u8; 4] = iv_material[4..8].try_into().expect("4-byte s2c prefix");
     TunnelKeys {
         c2s_key,
         s2c_key,
@@ -195,11 +193,22 @@ pub fn validate_rpc_tunnel_node_url(url: &str, allow_plaintext: bool) -> Result<
 }
 
 #[inline]
-fn build_nonce(iv_prefix: &[u8; 4], seq: u64) -> [u8; NONCE_LEN] {
-    let mut nonce = [0u8; NONCE_LEN];
-    nonce[0..4].copy_from_slice(iv_prefix);
-    nonce[4..12].copy_from_slice(&seq.to_be_bytes());
-    nonce
+fn frame_counter_96(dir_prefix: &[u8; 4], seq: u64) -> [u8; COUNTER_96_LEN] {
+    let sb = seq.to_be_bytes();
+    [
+        dir_prefix[0],
+        dir_prefix[1],
+        dir_prefix[2],
+        dir_prefix[3],
+        sb[0],
+        sb[1],
+        sb[2],
+        sb[3],
+        sb[4],
+        sb[5],
+        sb[6],
+        sb[7],
+    ]
 }
 
 #[inline]
@@ -236,8 +245,8 @@ pub async fn write_sealed_frame<W: AsyncWrite + Unpin>(
     hdr[0] = kind;
     hdr[1..5].copy_from_slice(&(payload.len() as u32).to_be_bytes());
     hdr[5..13].copy_from_slice(&cur_seq.to_be_bytes());
-    let nonce = build_nonce(iv_prefix, cur_seq);
-    let (ct, tag) = seal(key, &nonce, &hdr, payload);
+    let ctr96 = frame_counter_96(iv_prefix, cur_seq);
+    let (ct, tag) = seal(key, &ctr96, &hdr, payload);
 
     let mut wire = Vec::with_capacity(FRAME_OVERHEAD + ct.len());
     wire.extend_from_slice(&hdr);
@@ -303,8 +312,8 @@ pub async fn read_opened_frame<R: AsyncRead + Unpin>(
     let (ct, tag_slice) = body_and_tag.split_at(len);
     let mut tag = [0u8; TAG_LEN];
     tag.copy_from_slice(tag_slice);
-    let nonce = build_nonce(iv_prefix, wire_seq);
-    let payload = open(key, &nonce, &hdr, ct, &tag)?;
+    let ctr96 = frame_counter_96(iv_prefix, wire_seq);
+    let payload = open(key, &ctr96, &hdr, ct, &tag)?;
     *expected_seq = expected_seq
         .checked_add(1)
         .ok_or_else(|| "tunnel frame sequence overflow".to_string())?;

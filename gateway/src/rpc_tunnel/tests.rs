@@ -31,15 +31,7 @@ fn rfc8439_section_2_8_2_test_vector_and_tamper_rejection() {
     let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
     let aad = hex_decode("50515253c0c1c2c3c4c5c6c7");
     let key_vec = hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
-    let nonce_vec = hex_decode("070000004041424344454647");
-    let expected_ct = hex_decode(
-        "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6\
-         3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36\
-         92p"
-        .replace("92p", "")
-        .as_str(),
-    );
-    let _ = expected_ct;
+    let ctr_vec = hex_decode("070000004041424344454647");
     let want_ct = hex_decode(
         "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6\
          3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36\
@@ -48,39 +40,36 @@ fn rfc8439_section_2_8_2_test_vector_and_tamper_rejection() {
     );
     let want_tag = hex_decode("1ae10b594f09e26a7e902ecbd0600691");
 
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&key_vec);
-    let mut nonce = [0u8; 12];
-    nonce.copy_from_slice(&nonce_vec);
-    let mut expected_tag = [0u8; 16];
-    expected_tag.copy_from_slice(&want_tag);
+    let key: [u8; 32] = key_vec.try_into().unwrap();
+    let ctr96: [u8; 12] = ctr_vec.try_into().unwrap();
+    let expected_tag: [u8; 16] = want_tag.try_into().unwrap();
 
-    let (ct, tag) = seal(&key, &nonce, &aad, plaintext);
+    let (ct, tag) = seal(&key, &ctr96, &aad, plaintext);
     assert_eq!(ct, want_ct, "RFC 8439 ciphertext mismatch");
     assert_eq!(tag, expected_tag, "RFC 8439 Poly1305 tag mismatch");
 
-    let opened = open(&key, &nonce, &aad, &ct, &tag).expect("valid open");
+    let opened = open(&key, &ctr96, &aad, &ct, &tag).expect("valid open");
     assert_eq!(opened, plaintext);
 
     // Ciphertext bit flip must fail closed.
     let mut bad_ct = ct.clone();
     bad_ct[10] ^= 0x01;
-    assert!(open(&key, &nonce, &aad, &bad_ct, &tag).is_err());
+    assert!(open(&key, &ctr96, &aad, &bad_ct, &tag).is_err());
 
     // AAD bit flip must fail closed.
     let mut bad_aad = aad.clone();
     bad_aad[0] ^= 0x80;
-    assert!(open(&key, &nonce, &bad_aad, &ct, &tag).is_err());
+    assert!(open(&key, &ctr96, &bad_aad, &ct, &tag).is_err());
 
     // Tag bit flip must fail closed.
     let mut bad_tag = tag;
     bad_tag[15] ^= 0x01;
-    assert!(open(&key, &nonce, &aad, &ct, &bad_tag).is_err());
+    assert!(open(&key, &ctr96, &aad, &ct, &bad_tag).is_err());
 
-    // Wrong nonce must fail closed.
-    let mut bad_nonce = nonce;
-    bad_nonce[11] ^= 0x01;
-    assert!(open(&key, &bad_nonce, &aad, &ct, &tag).is_err());
+    // Wrong counter_96 must fail closed.
+    let mut bad_ctr = ctr96;
+    bad_ctr[11] ^= 0x01;
+    assert!(open(&key, &bad_ctr, &aad, &ct, &tag).is_err());
 }
 
 #[test]
@@ -182,13 +171,10 @@ fn rpc_tunnel_url_rejects_https_reverse_proxy_and_enforces_allow_plaintext() {
 
 #[tokio::test]
 async fn framed_stream_enforces_monotonic_seq_and_directional_keys() {
-    let keys = derive_tunnel_keys(
-        b"cluster-signing-secret-key",
-        "sess-0123456789abcdef",
-        1,
-        "aaaa1111bbbb2222cccc3333dddd4444",
-        "5555eeee6666ffff7777000088889999",
-    );
+    let cn = crate::node_transport::generate_nonce();
+    let sn = crate::node_transport::generate_nonce();
+    let secret = crate::node_transport::generate_nonce();
+    let keys = derive_tunnel_keys(secret.as_bytes(), "sess-0123456789abcdef", 1, &cn, &sn);
     assert_ne!(keys.c2s_key, keys.s2c_key);
 
     let (mut writer, mut reader) = tokio::io::duplex(256 * 1024);
@@ -257,7 +243,10 @@ async fn framed_stream_enforces_monotonic_seq_and_directional_keys() {
 
 #[tokio::test]
 async fn bridge_pumps_bidirectional_data_heartbeats_and_detects_dead_peer() {
-    let keys = derive_tunnel_keys(b"shared-key", "sess-bridge", 0, "cnonce", "snonce");
+    let cn = crate::node_transport::generate_nonce();
+    let sn = crate::node_transport::generate_nonce();
+    let secret = crate::node_transport::generate_nonce();
+    let keys = derive_tunnel_keys(secret.as_bytes(), "sess-bridge", 0, &cn, &sn);
     let (tun_c, tun_s) = tokio::io::duplex(256 * 1024);
     let (mut app_c, raw_c) = tokio::io::duplex(256 * 1024);
     let (mut app_s, raw_s) = tokio::io::duplex(256 * 1024);

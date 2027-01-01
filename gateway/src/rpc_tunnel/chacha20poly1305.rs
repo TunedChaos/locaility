@@ -5,7 +5,7 @@
 use crate::node_auth::constant_time_eq;
 
 pub const KEY_LEN: usize = 32;
-pub const NONCE_LEN: usize = 12;
+pub const COUNTER_96_LEN: usize = 12;
 pub const TAG_LEN: usize = 16;
 
 const BLOCK_LEN: usize = 64;
@@ -27,7 +27,11 @@ fn quarter_round(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
     s[b] = (s[b] ^ s[c]).rotate_left(7);
 }
 
-fn chacha20_block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) -> [u8; BLOCK_LEN] {
+fn chacha20_block(
+    key: &[u8; KEY_LEN],
+    counter: u32,
+    counter_96: &[u8; COUNTER_96_LEN],
+) -> [u8; BLOCK_LEN] {
     let initial: [u32; 16] = [
         0x6170_7865,
         0x3320_646e,
@@ -42,9 +46,9 @@ fn chacha20_block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) ->
         load_u32_le(&key[24..28]),
         load_u32_le(&key[28..32]),
         counter,
-        load_u32_le(&nonce[0..4]),
-        load_u32_le(&nonce[4..8]),
-        load_u32_le(&nonce[8..12]),
+        load_u32_le(&counter_96[0..4]),
+        load_u32_le(&counter_96[4..8]),
+        load_u32_le(&counter_96[8..12]),
     ];
     let mut s = initial;
     for _ in 0..10 {
@@ -64,10 +68,15 @@ fn chacha20_block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; NONCE_LEN]) ->
     out
 }
 
-fn chacha20_xor(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], start_counter: u32, buf: &mut [u8]) {
+fn chacha20_xor(
+    key: &[u8; KEY_LEN],
+    counter_96: &[u8; COUNTER_96_LEN],
+    start_counter: u32,
+    buf: &mut [u8],
+) {
     let mut counter = start_counter;
     for chunk in buf.chunks_mut(BLOCK_LEN) {
-        let stream = chacha20_block(key, counter, nonce);
+        let stream = chacha20_block(key, counter, counter_96);
         for (dst, &ks) in chunk.iter_mut().zip(stream.iter()) {
             *dst ^= ks;
         }
@@ -236,47 +245,50 @@ impl Poly1305 {
 
 fn compute_aead_tag(
     key: &[u8; KEY_LEN],
-    nonce: &[u8; NONCE_LEN],
+    counter_96: &[u8; COUNTER_96_LEN],
     aad: &[u8],
     ciphertext: &[u8],
 ) -> [u8; TAG_LEN] {
-    let block0 = chacha20_block(key, 0, nonce);
-    let mut otk = [0u8; 32];
-    otk.copy_from_slice(&block0[0..32]);
-    let mut mac = Poly1305::new(&otk);
+    let block0 = chacha20_block(key, 0, counter_96);
+    let otk: &[u8; 32] = block0[0..32].try_into().expect("32-byte otk");
+    let mut mac = Poly1305::new(otk);
     mac.absorb_padded16(aad);
     mac.absorb_padded16(ciphertext);
-    let mut lens = [0u8; 16];
-    lens[0..8].copy_from_slice(&(aad.len() as u64).to_le_bytes());
-    lens[8..16].copy_from_slice(&(ciphertext.len() as u64).to_le_bytes());
+    let aad_len = (aad.len() as u64).to_le_bytes();
+    let ct_len = (ciphertext.len() as u64).to_le_bytes();
+    let lens: [u8; 16] = [
+        aad_len[0], aad_len[1], aad_len[2], aad_len[3], aad_len[4], aad_len[5], aad_len[6],
+        aad_len[7], ct_len[0], ct_len[1], ct_len[2], ct_len[3], ct_len[4], ct_len[5], ct_len[6],
+        ct_len[7],
+    ];
     mac.absorb_block(&lens, 1 << 24);
     mac.finalize()
 }
 
 pub fn seal(
     key: &[u8; KEY_LEN],
-    nonce: &[u8; NONCE_LEN],
+    counter_96: &[u8; COUNTER_96_LEN],
     aad: &[u8],
     plaintext: &[u8],
 ) -> (Vec<u8>, [u8; TAG_LEN]) {
     let mut ciphertext = plaintext.to_vec();
-    chacha20_xor(key, nonce, 1, &mut ciphertext);
-    let tag = compute_aead_tag(key, nonce, aad, &ciphertext);
+    chacha20_xor(key, counter_96, 1, &mut ciphertext);
+    let tag = compute_aead_tag(key, counter_96, aad, &ciphertext);
     (ciphertext, tag)
 }
 
 pub fn open(
     key: &[u8; KEY_LEN],
-    nonce: &[u8; NONCE_LEN],
+    counter_96: &[u8; COUNTER_96_LEN],
     aad: &[u8],
     ciphertext: &[u8],
     tag: &[u8; TAG_LEN],
 ) -> Result<Vec<u8>, &'static str> {
-    let expected = compute_aead_tag(key, nonce, aad, ciphertext);
+    let expected = compute_aead_tag(key, counter_96, aad, ciphertext);
     if !constant_time_eq(&expected, tag) {
         return Err("ChaCha20-Poly1305 authentication tag mismatch");
     }
     let mut plaintext = ciphertext.to_vec();
-    chacha20_xor(key, nonce, 1, &mut plaintext);
+    chacha20_xor(key, counter_96, 1, &mut plaintext);
     Ok(plaintext)
 }

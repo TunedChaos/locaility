@@ -169,6 +169,7 @@ pub fn matches_protected_proc(protected: &[String], name: &str, cmdline: &str) -
     None
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_proc_loadavg_pct(loadavg_text: &str, cpu_count: usize) -> Option<f64> {
     let load_1m = loadavg_text
         .split_whitespace()
@@ -192,6 +193,14 @@ pub(crate) fn current_cpu_load_pct(cpu_count: usize) -> Option<f64> {
     {
         if let Ok(txt) = std::fs::read_to_string("/proc/loadavg") {
             return parse_proc_loadavg_pct(&txt, cpu_count);
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let mut avg = [0.0f64; 1];
+        let got = unsafe { libc::getloadavg(avg.as_mut_ptr(), 1) };
+        if got == 1 && avg[0].is_finite() && avg[0] >= 0.0 {
+            return Some((avg[0] / (cpu_count.max(1) as f64)) * 100.0);
         }
     }
     let _ = cpu_count;
