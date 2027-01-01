@@ -571,13 +571,14 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
                     if got_node != "worker-a" || got_pin != "strict" {
                         return (
                             StatusCode::BAD_REQUEST,
-                            format!("expected strict worker-a pin, got node={got_node} pin={got_pin}"),
+                            format!(
+                                "expected strict worker-a pin, got node={got_node} pin={got_pin}"
+                            ),
                         )
                             .into_response();
                     }
-                    let wav = crate::bench::media_probe::synthesize_sine_wav_16k_mono(
-                        440.0, 220, 0.4,
-                    );
+                    let wav =
+                        crate::bench::media_probe::synthesize_sine_wav_16k_mono(440.0, 220, 0.4);
                     ([("content-type", "audio/wav")], wav).into_response()
                 }),
             );
@@ -590,29 +591,29 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
     });
 
     let cfg_val = json!({
-        "runtime": "static",
+        "runtime": "llamacpp",
         "gateway": {"host": "127.0.0.1", "port": port},
         "nodes": {
-            "worker-a": {"url": "https://worker-a.example.test:18770"}
+            "worker-a": {
+                "url": "https://worker-a.example.test:18770",
+                "models": ["piper-test"]
+            }
         },
         "slots": [
             {"name": "local-gpu", "node": "local", "device": "gpu", "memory_gib": 24.0},
-            {"name": "worker-cpu", "node": "worker-a", "device": "cpu", "memory_gib": 26.6}
+            {"name": "worker-cpu", "node": "worker-a", "device": "cpu", "memory_gib": 2.0}
         ],
         "models": {
+            "local-giant-1": {"runtime": "piper", "url": format!("http://127.0.0.1:{port}"), "memory_gib": 20.0, "modalities": ["audio_out"]},
+            "local-giant-2": {"runtime": "piper", "url": format!("http://127.0.0.1:{port}"), "memory_gib": 20.0, "modalities": ["audio_out"]},
+            "local-giant-3": {"runtime": "piper", "url": format!("http://127.0.0.1:{port}"), "memory_gib": 20.0, "modalities": ["audio_out"]},
+            "local-giant-4": {"runtime": "piper", "url": format!("http://127.0.0.1:{port}"), "memory_gib": 20.0, "modalities": ["audio_out"]},
+            "worker-disallowed": {"runtime": "piper", "source": "rhasspy/unlisted-voice", "memory_gib": 0.5, "modalities": ["audio_out"]},
             "piper-test": {
                 "runtime": "piper",
-                "url": format!("http://127.0.0.1:{port}"),
+                "source": "rhasspy/remote-only-voice",
                 "tier": "small",
                 "memory_gib": 0.5,
-                "modalities": ["audio_out"],
-                "facets": ["audio/speech/tts"]
-            },
-            "local-only-giant": {
-                "runtime": "piper",
-                "url": format!("http://127.0.0.1:{port}"),
-                "tier": "small",
-                "memory_gib": 28.0,
                 "modalities": ["audio_out"],
                 "facets": ["audio/speech/tts"]
             }
@@ -623,6 +624,32 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
         serde_json::to_string_pretty(&cfg_val).unwrap(),
     )
     .unwrap();
+
+    // `--nodes worker-a --modes gpu,cpu` WITHOUT `--dry-run` must emit the 4-tier matrix and exit 0
+    // without running live probes against the mock server.
+    let offline_dir = unique_temp_dir("locaility-calibrate-modes-only");
+    let mut offline_cfg = cfg_val.clone();
+    offline_cfg["gateway"]["port"] = json!(9);
+    fs::write(offline_dir.join("config.json"), offline_cfg.to_string()).unwrap();
+    let modes_rc = cmd_bench_calibrate(
+        &[
+            "--role".into(),
+            "audio-tts".into(),
+            "--nodes".into(),
+            "worker-a".into(),
+            "--modes".into(),
+            "gpu,cpu".into(),
+            "--suite".into(),
+            suite_path.display().to_string(),
+            "--json".into(),
+        ],
+        offline_dir.clone(),
+    );
+    let _ = fs::remove_dir_all(&offline_dir);
+    assert_eq!(
+        modes_rc, 0,
+        "--modes without --dry-run must emit fleet_matrix and return 0"
+    );
 
     let rc = cmd_bench_calibrate(
         &[

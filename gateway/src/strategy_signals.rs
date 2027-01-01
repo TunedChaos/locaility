@@ -402,10 +402,17 @@ pub fn analyze_request_body(
         .map(|m| m.as_str().to_string())
         .collect();
     base.strict_modality_gate = req_facets.strict_modality_gate;
+    if req_facets.strict_modality_gate {
+        if let Some(ft) = req_facets.suggested_tier {
+            base.inferred_tier = ft;
+        }
+    }
     if base.inferred_task == "general" && base.inferred_facet != "general" {
         base.inferred_task = base.inferred_facet.clone();
-        if let Some(ft) = req_facets.suggested_tier {
-            base.inferred_tier = base.inferred_tier.max(ft);
+        if !req_facets.strict_modality_gate {
+            if let Some(ft) = req_facets.suggested_tier {
+                base.inferred_tier = base.inferred_tier.max(ft);
+            }
         }
     }
     base

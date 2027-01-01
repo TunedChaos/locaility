@@ -381,7 +381,12 @@ pub fn model_fits_target_node(
     spec: &crate::config::ModelSpec,
     fallback_budget_gib: f64,
 ) -> bool {
-    if spec.bypasses_mem_cap(&cfg.runtime) {
+    if spec.bypasses_mem_cap(&cfg.runtime)
+        || matches!(
+            spec.effective_execution_mode(),
+            ExecutionMode::Hybrid | ExecutionMode::Cpu | ExecutionMode::Nvme
+        )
+    {
         return true;
     }
     let sz = spec.size_gib.unwrap_or(0.0);
@@ -408,15 +413,45 @@ pub fn model_fits_target_node(
         .any(|s| s.memory_gib <= 0.0 || need <= s.memory_gib)
 }
 
-/// Expand `(model, target_node, strict_pin)` calibration work items.
-pub fn build_calibration_work_pairs(
+fn node_allows_and_fits_model(
     cfg: &Config,
-    selected_models: &[String],
-    explicit_nodes: &[String],
+    node: &str,
+    model_name: &str,
+    spec: &crate::config::ModelSpec,
     fallback_budget_gib: f64,
-) -> Vec<(String, String, bool)> {
+) -> bool {
+    if node != "local" {
+        if let Some(ncfg) = cfg.nodes.get(node) {
+            if !ncfg.models.is_empty() && !ncfg.models.iter().any(|m| m == model_name) {
+                return false;
+            }
+        }
+    }
+    model_fits_target_node(cfg, node, spec, fallback_budget_gib)
+}
+
+/// One `(model_id, target_node, strict_pin)` calibration probe target.
+pub type CalibrationWorkPair = (String, String, bool);
+
+/// Select calibrated model names and `(model, target_node, strict_pin)` work pairs,
+/// applying the `1 + max_challengers` cap per target node when `--nodes` is set.
+pub fn select_node_calibration_plan(
+    cfg: &Config,
+    role: &str,
+    explicit_models: &[String],
+    explicit_nodes: &[String],
+    max_challengers: usize,
+    fallback_budget_gib: f64,
+) -> Result<(Vec<String>, Vec<CalibrationWorkPair>), String> {
     if explicit_nodes.is_empty() {
-        return selected_models
+        let selected = crate::bench::calibrate::pick_calibration_models(
+            cfg,
+            role,
+            explicit_models,
+            max_challengers,
+            fallback_budget_gib,
+        )?;
+        let pairs = selected
             .iter()
             .map(|m| {
                 (
@@ -426,18 +461,81 @@ pub fn build_calibration_work_pairs(
                 )
             })
             .collect();
+        return Ok((selected, pairs));
     }
-    let mut pairs = Vec::new();
-    for node in explicit_nodes {
-        for model in selected_models {
-            if let Some(spec) = cfg.models.get(model) {
-                if model_fits_target_node(cfg, node, spec, fallback_budget_gib) {
-                    pairs.push((model.clone(), node.clone(), true));
-                }
-            }
+
+    for m in explicit_models {
+        if !cfg.models.contains_key(m) {
+            return Err(format!("model '{m}' is not configured in config.json"));
         }
     }
-    pairs
+
+    let tier = crate::bench::calibrate::role_to_tier(role);
+    let max_total = 1 + max_challengers.clamp(1, 3);
+    let mut selected = Vec::new();
+    let mut pairs = Vec::new();
+
+    for node in explicit_nodes {
+        let node_models: Vec<String> = if !explicit_models.is_empty() {
+            explicit_models
+                .iter()
+                .filter(|m| {
+                    cfg.models.get(*m).is_some_and(|spec| {
+                        node_allows_and_fits_model(cfg, node, m, spec, fallback_budget_gib)
+                    })
+                })
+                .cloned()
+                .collect()
+        } else {
+            let mut eligible: Vec<(bool, bool, String)> = Vec::new();
+            for (name, spec) in &cfg.models {
+                if !crate::bench::calibrate::model_eligible_for_bench_role(role, name, spec) {
+                    continue;
+                }
+                if !node_allows_and_fits_model(cfg, node, name, spec, fallback_budget_gib) {
+                    continue;
+                }
+                if node == "local"
+                    && cfg.runtime != "static"
+                    && spec.url.is_none()
+                    && !runtime::is_downloaded(spec)
+                {
+                    continue;
+                }
+                let is_default = cfg.default_model.as_deref() == Some(name.as_str());
+                let role_match =
+                    crate::bench::calibrate::model_matches_role(name, spec, role, tier);
+                eligible.push((is_default, role_match, name.clone()));
+            }
+            eligible.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            eligible
+                .into_iter()
+                .take(max_total)
+                .map(|(_, _, n)| n)
+                .collect()
+        };
+
+        for m in node_models {
+            if !selected.contains(&m) {
+                selected.push(m.clone());
+            }
+            pairs.push((m, node.clone(), true));
+        }
+    }
+
+    if !explicit_models.is_empty() && pairs.is_empty() {
+        return Err(format!(
+            "requested model(s) [{}] do not fit or are not allowed on target node(s) [{}]",
+            explicit_models.join(", "),
+            explicit_nodes.join(", ")
+        ));
+    }
+
+    Ok((selected, pairs))
 }
 
 /// Resolve `node -> hardware_fingerprint` map using `GET /admin/nodes` for

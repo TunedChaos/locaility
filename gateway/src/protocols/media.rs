@@ -393,7 +393,11 @@ async fn forward_media_payload(
         );
     }
 
-    proxy::absorb_usage(&payload, &mut record);
+    if status.is_success() {
+        proxy::absorb_usage(&payload, &mut record);
+    } else {
+        record.completion_tokens = None;
+    }
     if record.tag.as_deref().is_none_or(|t| t.trim().is_empty()) {
         record.tag = crate::scorecard::feedback::default_media_facet_for_endpoint(Some(path))
             .map(str::to_string);

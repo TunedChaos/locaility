@@ -219,7 +219,7 @@ fn model_fits_any_slot(cfg: &Config, spec: &ModelSpec, fallback_budget_gib: f64)
         .any(|s| s.memory_gib <= 0.0 || need <= s.memory_gib)
 }
 
-fn model_matches_role(name: &str, spec: &ModelSpec, role: &str, tier: Tier) -> bool {
+pub(crate) fn model_matches_role(name: &str, spec: &ModelSpec, role: &str, tier: Tier) -> bool {
     let has_cap = spec.capabilities.iter().chain(spec.roles.iter()).any(|c| {
         c.eq_ignore_ascii_case(role) || (role == "code" && c.eq_ignore_ascii_case("coding"))
     });
@@ -500,23 +500,25 @@ async fn run_calibrate(
                 return 2;
             }
         };
-    let selected = match pick_calibration_models(
+    let (selected, work_pairs) = match crate::bench::calibrate_fleet::select_node_calibration_plan(
         cfg,
         &opts.role,
         &opts.models,
+        &explicit_nodes,
         opts.max_challengers,
         ms.memory_budget_gib,
     ) {
-        Ok(m) => m,
+        Ok(v) => v,
         Err(e) => {
             eprintln!("locaility: {e}");
             return 2;
         }
     };
+    let matrix_only = opts.dry_run || !opts.modes.is_empty();
     let suggestions = crate::bench::calibrate_fleet::collect_uninstalled_suggestions(
         &opts.role,
         opts.max_challengers,
-        !opts.dry_run,
+        !matrix_only,
         state_dir,
     )
     .await;
@@ -532,9 +534,9 @@ async fn run_calibrate(
         )
     });
 
-    if opts.dry_run {
+    if matrix_only {
         let mut payload = json!({
-            "dry_run": true,
+            "dry_run": opts.dry_run,
             "role": opts.role,
             "task_tier": tier.as_str(),
             "hardware_fingerprint": hw_fp,
@@ -570,12 +572,6 @@ async fn run_calibrate(
         return 0;
     }
 
-    let work_pairs = crate::bench::calibrate_fleet::build_calibration_work_pairs(
-        cfg,
-        &selected,
-        &explicit_nodes,
-        ms.memory_budget_gib,
-    );
     if work_pairs.is_empty() {
         eprintln!(
             "locaility: no installed hardware-eligible models found for role '{}'",

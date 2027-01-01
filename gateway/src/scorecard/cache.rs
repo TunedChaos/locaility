@@ -454,7 +454,14 @@ pub fn top_facet_summaries_for_node_cached(
                 .then_with(|| b.ewma_tok_s.total_cmp(&a.ewma_tok_s))
                 .then_with(|| a.key.model_id.cmp(&b.key.model_id))
         });
-        for c in cards.into_iter().take(per_facet_limit) {
+        let mut seen_models = std::collections::BTreeSet::new();
+        for c in cards {
+            if !seen_models.insert(c.key.model_id.as_str()) {
+                continue;
+            }
+            if seen_models.len() > per_facet_limit {
+                break;
+            }
             if out.len() >= 32 {
                 return out;
             }

@@ -443,8 +443,12 @@ fn passive_media_usage_records_facet_scorecards_only_and_honors_custom_tag() {
     .unwrap();
     let cfg = crate::config::Config::from_value(&cfg_json).unwrap();
     let base_fp = local_hardware_fingerprint(&cfg, &[]);
-    let piper_arm_fp =
-        compute_arm_fingerprint(&base_fp, crate::config::ExecutionMode::Cpu, "piper", "llamacpp");
+    let piper_arm_fp = compute_arm_fingerprint(
+        &base_fp,
+        crate::config::ExecutionMode::Cpu,
+        "piper",
+        "llamacpp",
+    );
 
     let conn = crate::scorecard::store::open_readwrite(&dir).unwrap();
     let tts_rec = UsageRecord {
@@ -546,7 +550,10 @@ fn worker_health_facet_summaries_round_trip_additively_and_preserve_coordinator_
         ]
     }));
     assert_eq!(modern.facet_scorecard_summaries.len(), 1);
-    assert_eq!(modern.facet_scorecard_summaries[0].facet, "audio/speech/tts");
+    assert_eq!(
+        modern.facet_scorecard_summaries[0].facet,
+        "audio/speech/tts"
+    );
 
     // 3. Coordinator merge keeps coordinator-recorded escalations authoritative.
     let conn = Connection::open_in_memory().unwrap();
@@ -605,7 +612,10 @@ fn worker_health_facet_summaries_round_trip_additively_and_preserve_coordinator_
     )
     .unwrap()
     .unwrap();
-    assert_eq!(saved.escalations, 1, "coordinator escalations must not be wiped");
+    assert_eq!(
+        saved.escalations, 1,
+        "coordinator escalations must not be wiped"
+    );
     assert_eq!(saved.total_runs, 6);
     assert!((saved.ewma_tok_s - 84.0).abs() < 1e-6);
 }

@@ -36,7 +36,7 @@ fn resolve_slot_node_and_fingerprint(
     cfg: &Config,
     slot_name: Option<&str>,
     model_name: Option<&str>,
-) -> (String, String) {
+) -> (String, String, bool) {
     let slot_cfg = slot_name.and_then(|sn| cfg.slots.iter().find(|s| s.name == sn));
     let node_id = slot_cfg
         .and_then(|s| s.node.as_deref())
@@ -63,15 +63,16 @@ fn resolve_slot_node_and_fingerprint(
         compute_hardware_fingerprint(&cfg.runtime, None, &refs)
     };
     let Some(spec) = model_name.and_then(|m| cfg.models.get(m)) else {
-        return (node_id, base_fp);
+        return (node_id, base_fp, false);
     };
     let slot_dev = slot_cfg
         .map(|s| crate::device::effective_device(s, cfg.profile.as_deref().unwrap_or("gpu")))
         .unwrap_or("gpu");
     let arm_mode = crate::device::resolve_arm_mode(spec, slot_dev);
     let (eff_rt, _) = crate::runtime::engines::resolve_effective_runtime(cfg, slot_cfg, spec);
+    let is_dedicated_media = crate::runtime::engines::is_dedicated_media_runtime(Some(&eff_rt));
     let fp = compute_arm_fingerprint(&base_fp, arm_mode, &eff_rt, &cfg.runtime);
-    (node_id, fp)
+    (node_id, fp, is_dedicated_media)
 }
 
 fn infer_record_tier(cfg: &Config, model: &str, tag: Option<&str>) -> Tier {
@@ -83,6 +84,9 @@ fn infer_record_tier(cfg: &Config, model: &str, tag: Option<&str>) -> Tier {
         let (task_tier, kws) = selector::task_target_tier(raw_tag);
         if kws.len() > 1 {
             return task_tier;
+        }
+        if let Some((_, Some(seed))) = crate::facets::resolve_freeform_facet(raw_tag) {
+            return seed.default_tier;
         }
     }
     match cfg.models.get(model) {
@@ -200,18 +204,16 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     }
 
     let cfg = load_cfg_best_effort(state_dir);
-    let (node_id, fp) =
+    let (node_id, fp, is_dedicated_media) =
         resolve_slot_node_and_fingerprint(&cfg, record.slot.as_deref(), Some(model_id));
+    let default_media_facet = default_media_facet_for_endpoint(record.endpoint.as_deref());
     let effective_tag = record
         .tag
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| default_media_facet_for_endpoint(record.endpoint.as_deref()));
-    let is_dedicated_media = cfg
-        .models
-        .get(model_id)
-        .is_some_and(|m| crate::runtime::engines::is_dedicated_media_runtime(m.runtime.as_deref()));
+        .or(default_media_facet);
+    let skip_base_scorecard = is_dedicated_media || default_media_facet.is_some();
     let tier = infer_record_tier(&cfg, model_id, effective_tag);
     let key = ScorecardKey::new(node_id.clone(), fp, model_id, tier);
 
@@ -224,7 +226,7 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     let ok = record.outcome.as_deref().is_none_or(|o| o == "ok");
 
     if !ok {
-        if !is_dedicated_media {
+        if !skip_base_scorecard {
             let outcome = TaskOutcome {
                 key: key.clone(),
                 local_passed: false,
@@ -259,14 +261,14 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     let rounds = record.rounds.unwrap_or(1);
     let is_retry = record.is_retry.unwrap_or(i64::from(rounds > 1)) != 0 || rounds > 1;
     if is_retry {
-        if !is_dedicated_media {
+        if !skip_base_scorecard {
             record_petition_or_retry(conn, &key, latency_ms, tok_s, measured_wh, &cfg);
         }
         super::cache::invalidate_state_dir(state_dir);
         return;
     }
 
-    if !is_dedicated_media {
+    if !skip_base_scorecard {
         let outcome = TaskOutcome {
             key: key.clone(),
             local_passed: true,
@@ -330,12 +332,14 @@ pub fn on_cloud_usage_recorded(
         return;
     }
     let cfg = load_cfg_best_effort(state_dir);
-    let (node_id, fp) =
+    let (node_id, fp, is_dedicated_media) =
         resolve_slot_node_and_fingerprint(&cfg, slot.as_deref(), Some(model_id.as_str()));
     let effective_tag = tag.as_deref().or(record.tag.as_deref());
     let tier = infer_record_tier(&cfg, &model_id, effective_tag);
     let key = ScorecardKey::new(node_id, fp, model_id, tier);
-    let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);
+    if !is_dedicated_media {
+        let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);
+    }
     let _ = super::facet_store::record_retroactive_facet_escalation(
         conn,
         &key.node_id,
