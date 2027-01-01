@@ -56,6 +56,13 @@ pub(super) fn common_header_parameters() -> Value {
             "description": "Latency SLA hint for bandit model selection (`interactive`, `normal`, or `background`).",
             "schema": { "type": "string", "enum": ["interactive", "normal", "background"] }
         },
+        "XLocailityPromptId": {
+            "name": "X-LOCAILITY-Prompt-Id",
+            "in": "header",
+            "required": false,
+            "description": "Zero-token prompt identity UUID (or idempotency token) used to deduplicate crash-recovered prompt retries in place without consuming LLM tokens.",
+            "schema": { "type": "string" }
+        },
         "XLocailityApiVersion": {
             "name": "X-LOCAILITY-API-Version",
             "in": "header",
@@ -74,7 +81,8 @@ fn routing_header_refs() -> Value {
         { "$ref": "#/components/parameters/XLocailityTask" },
         { "$ref": "#/components/parameters/XLocailityAgent" },
         { "$ref": "#/components/parameters/XLocailitySession" },
-        { "$ref": "#/components/parameters/XLocailityUrgency" }
+        { "$ref": "#/components/parameters/XLocailityUrgency" },
+        { "$ref": "#/components/parameters/XLocailityPromptId" }
     ])
 }
 
@@ -88,6 +96,7 @@ fn inference_responses(desc_200: &str) -> Value {
                 "X-LOCAILITY-Slot-UUID": { "schema": { "type": "string" }, "description": "Stable RFC 4122 UUID of the serving slot." },
                 "X-LOCAILITY-Node": { "schema": { "type": "string" }, "description": "Node name (`local` or worker) that executed the request." },
                 "X-LOCAILITY-Node-UUID": { "schema": { "type": "string" }, "description": "Stable RFC 4122 UUID of the serving node." },
+                "X-LOCAILITY-Prompt-Id": { "schema": { "type": "string" }, "description": "Resolved RFC 4122 UUID tracking this logical prompt in QueueStore." },
                 "X-LOCAILITY-Queue-Ms": { "schema": { "type": "integer" }, "description": "Milliseconds spent waiting in queue/placement before dispatch." }
             }
         },

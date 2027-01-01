@@ -95,11 +95,14 @@ pub(super) fn task_headers(
     steps_total: usize,
     step: usize,
 ) -> Vec<(&'static str, String)> {
+    let prompt_id =
+        crate::slot_identity::deterministic_uuid("task-step", &format!("{task_id}\0{step}"));
     vec![
         ("X-LOCAILITY-Task", task_id.to_string()),
         ("X-LOCAILITY-Task-Pid", std::process::id().to_string()),
         ("X-LOCAILITY-Task-Steps", steps_total.to_string()),
         ("X-LOCAILITY-Task-Step", step.to_string()),
+        ("X-LOCAILITY-Prompt-Id", prompt_id),
     ]
 }
 

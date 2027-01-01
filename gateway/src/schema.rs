@@ -259,6 +259,26 @@ pub fn migrate_queue_db(conn: &Connection) -> Result<i64, String> {
             "queue.db schema_version {existing} is newer than supported version {QUEUE_DB_SCHEMA_VERSION}; upgrade LocAIlity or see docs/migrations.md"
         ));
     }
+    if table_exists(conn, "queue_entries") {
+        for (col, ty) in [
+            ("prompt_uuid", "TEXT"),
+            ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("replay_body", "TEXT"),
+            ("retry_output", "TEXT"),
+        ] {
+            if !has_column(conn, "queue_entries", col) {
+                conn.execute(
+                    &format!("ALTER TABLE queue_entries ADD COLUMN {col} {ty}"),
+                    [],
+                )
+                .map_err(|e| format!("queue.db migration add column {col}: {e}"))?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_queue_prompt_uuid ON queue_entries (prompt_uuid);",
+        )
+        .map_err(|e| format!("queue.db prompt_uuid index failed: {e}"))?;
+    }
     conn.execute_batch(SCHEMA_MIGRATIONS_DDL)
         .map_err(|e| format!("queue.db schema_migrations DDL failed: {e}"))?;
     if existing < QUEUE_DB_SCHEMA_VERSION {

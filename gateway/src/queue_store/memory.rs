@@ -5,8 +5,14 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use super::completion::{
+    apply_attach_retry, claim_retry_in_map, collapse_duplicate_interrupted, dismiss_batch_in_map,
+    dismiss_single_in_map, ensure_record_uuid, finish_retry_in_map, BulkDismissResult,
+    BulkDismissTarget, ClaimRetryOutcome, DismissSingleOutcome,
+};
 use super::{
-    now_ms, PromptStatus, QueueStoreBackend, QueueStoreConfig, QueueStoreError, QueuedPromptRecord,
+    now_ms, truncate_utf8, PromptStatus, QueueStoreBackend, QueueStoreConfig, QueueStoreError,
+    QueuedPromptRecord,
 };
 
 pub(super) struct MemoryBackend {
@@ -25,34 +31,72 @@ impl MemoryBackend {
     fn prune_locked(&self, map: &mut HashMap<String, QueuedPromptRecord>) {
         if self.cfg.interrupted_ttl_s > 0 {
             let cutoff = now_ms().saturating_sub((self.cfg.interrupted_ttl_s * 1000) as i64);
-            map.retain(|_, r| r.status != PromptStatus::Interrupted || r.updated_at_ms >= cutoff);
+            map.retain(|_, r| {
+                if matches!(
+                    r.status,
+                    PromptStatus::Interrupted | PromptStatus::InterruptedComplete
+                ) {
+                    r.updated_at_ms >= cutoff
+                } else {
+                    true
+                }
+            });
         }
-        let queued_count = map
-            .values()
-            .filter(|r| r.status == PromptStatus::Queued)
-            .count();
-        if queued_count > self.cfg.max_entries {
-            let mut queued: Vec<(i64, String)> = map
+        for is_interrupted in [false, true] {
+            let matching: Vec<(i64, String)> = map
                 .values()
-                .filter(|r| r.status == PromptStatus::Queued)
+                .filter(|r| {
+                    if is_interrupted {
+                        matches!(
+                            r.status,
+                            PromptStatus::Interrupted | PromptStatus::InterruptedComplete
+                        )
+                    } else {
+                        r.status == PromptStatus::Queued
+                    }
+                })
                 .map(|r| (r.enqueued_at_ms, r.request_id.clone()))
                 .collect();
-            queued.sort();
-            let drop_n = queued_count - self.cfg.max_entries;
-            for (_, id) in queued.into_iter().rev().take(drop_n) {
-                map.remove(&id);
+            if matching.len() > self.cfg.max_entries {
+                let mut sorted = matching;
+                sorted.sort();
+                let drop_n = sorted.len() - self.cfg.max_entries;
+                for (_, id) in sorted.into_iter().rev().take(drop_n) {
+                    map.remove(&id);
+                }
             }
         }
     }
 }
 
 impl QueueStoreBackend for MemoryBackend {
-    fn enqueue(&self, record: &QueuedPromptRecord) -> Result<(), QueueStoreError> {
+    fn enqueue_or_attach_retry(
+        &self,
+        record: &QueuedPromptRecord,
+    ) -> Result<(String, bool), QueueStoreError> {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = record.bounded(self.cfg.max_prompt_bytes);
-        map.insert(rec.request_id.clone(), rec);
+        let mut rec = record.bounded(self.cfg.max_prompt_bytes);
+        ensure_record_uuid(&mut rec);
+        let existing_id = map
+            .values()
+            .find(|r| {
+                r.prompt_uuid == rec.prompt_uuid
+                    && matches!(
+                        r.status,
+                        PromptStatus::Interrupted | PromptStatus::InterruptedComplete
+                    )
+            })
+            .map(|r| r.request_id.clone());
+        if let Some(eid) = existing_id {
+            if let Some(existing) = map.get_mut(&eid) {
+                apply_attach_retry(existing, &rec, now_ms());
+                return Ok((eid, true));
+            }
+        }
+        let id = rec.request_id.clone();
+        map.insert(id.clone(), rec);
         self.prune_locked(&mut map);
-        Ok(())
+        Ok((id, false))
     }
 
     fn mark_running(
@@ -60,10 +104,13 @@ impl QueueStoreBackend for MemoryBackend {
         request_id: &str,
         slot: &str,
         node: &str,
+        preserve_retrying: bool,
     ) -> Result<(), QueueStoreError> {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rec) = map.get_mut(request_id) {
-            rec.status = PromptStatus::Running;
+            if !preserve_retrying || !rec.status.is_interrupted_family() {
+                rec.status = PromptStatus::Running;
+            }
             rec.slot = Some(slot.to_string());
             rec.node = Some(node.to_string());
             rec.updated_at_ms = now_ms();
@@ -97,7 +144,7 @@ impl QueueStoreBackend for MemoryBackend {
         self.prune_locked(&mut map);
         let mut out: Vec<QueuedPromptRecord> = map
             .values()
-            .filter(|r| r.status == PromptStatus::Interrupted)
+            .filter(|r| r.status.is_interrupted_family())
             .cloned()
             .collect();
         out.sort_by(|a, b| {
@@ -113,26 +160,96 @@ impl QueueStoreBackend for MemoryBackend {
         let now = now_ms();
         let mut changed = 0;
         for rec in map.values_mut() {
-            if matches!(rec.status, PromptStatus::Queued | PromptStatus::Running) {
+            ensure_record_uuid(rec);
+            if matches!(
+                rec.status,
+                PromptStatus::Queued | PromptStatus::Running | PromptStatus::InterruptedRetrying
+            ) {
                 rec.status = PromptStatus::Interrupted;
                 rec.updated_at_ms = now;
                 changed += 1;
             }
         }
+        let all_int: Vec<QueuedPromptRecord> = map
+            .values()
+            .filter(|r| r.status.is_interrupted_family())
+            .cloned()
+            .collect();
+        let (winners, dropped) = collapse_duplicate_interrupted(all_int);
+        for id in dropped {
+            map.remove(&id);
+        }
+        for w in winners {
+            map.insert(w.request_id.clone(), w);
+        }
         self.prune_locked(&mut map);
         Ok(changed)
     }
 
-    fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError> {
+    fn dismiss_interrupted_checked(
+        &self,
+        request_id: &str,
+    ) -> Result<DismissSingleOutcome, QueueStoreError> {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map
-            .get(request_id)
-            .is_some_and(|r| r.status == PromptStatus::Interrupted)
-        {
-            map.remove(request_id);
-            return Ok(true);
+        Ok(dismiss_single_in_map(&mut map, request_id))
+    }
+
+    fn dismiss_interrupted_batch(
+        &self,
+        target: &BulkDismissTarget,
+    ) -> Result<BulkDismissResult, QueueStoreError> {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(dismiss_batch_in_map(&mut map, target))
+    }
+
+    fn mark_interrupted_complete(
+        &self,
+        request_ids: &[String],
+        output: Option<&str>,
+    ) -> Result<usize, QueueStoreError> {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let bounded_out = output
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8(s, self.cfg.max_prompt_bytes));
+        let mut count = 0usize;
+        for id in request_ids {
+            if let Some(rec) = map.get_mut(id) {
+                if rec.status == PromptStatus::Interrupted {
+                    rec.status = PromptStatus::InterruptedComplete;
+                    if bounded_out.is_some() {
+                        rec.retry_output = bounded_out.clone();
+                    }
+                    count += 1;
+                }
+            }
         }
-        Ok(false)
+        Ok(count)
+    }
+
+    fn claim_for_forced_retry(
+        &self,
+        request_id: &str,
+    ) -> Result<ClaimRetryOutcome, QueueStoreError> {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(claim_retry_in_map(&mut map, request_id, now_ms()))
+    }
+
+    fn finish_interrupted_retry(
+        &self,
+        request_id: &str,
+        succeeded: bool,
+        output: Option<&str>,
+    ) -> Result<bool, QueueStoreError> {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(finish_retry_in_map(
+            &mut map,
+            request_id,
+            succeeded,
+            output,
+            self.cfg.max_prompt_bytes,
+            now_ms(),
+        )
+        .is_some())
     }
 
     fn reset_all(&self) -> Result<usize, QueueStoreError> {

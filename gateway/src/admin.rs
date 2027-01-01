@@ -291,6 +291,9 @@ pub async fn live(
             &json!({"error": {"message": "live content is disabled or the caller is not allowed to see it", "type": "gateway", "code": "live_forbidden"}}),
         );
     }
+    state
+        .usage
+        .reconcile_interrupted_completions(&state.queue_store);
     let (mut upcoming, mut interrupted) = state.queue_store.snapshot_json();
     let details = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
@@ -449,6 +452,7 @@ pub async fn usage_cloud(
         "escalation": escalation,
     });
     state.usage.append_cloud(record).await;
+    state.queue_store.mark_interrupted_task_complete(task_id);
     json_response(StatusCode::CREATED, &json!({"recorded": echo}))
 }
 

@@ -23,6 +23,7 @@ pub(crate) struct StreamFinalizer {
     task_holds: crate::task_holds::TaskHolds,
     /// Event bus for the terminal task event (issue #34).
     events: std::sync::Arc<crate::events::EventBus>,
+    queue_store: std::sync::Arc<crate::queue_store::QueueStore>,
     /// Live view tracker (issue #17): the finished stream is marked done
     /// (with frozen elapsed/rate) before the slot is released so back-to-back
     /// turns update the column in place instead of flashing.
@@ -139,13 +140,13 @@ impl InFlightGuard {
     }
 
     /// Clear running-request and queue-store bookkeeping on non-stream finish.
-    pub(crate) fn finish_queue_tracking(&mut self) {
+    pub(crate) fn finish_queue_tracking(&mut self, succeeded: bool) {
         self.armed = false;
         if let Some(rid) = self.request_id.take() {
             self.scheduler.clear_running(&rid);
         }
         if let Some(mut qg) = self.queue_guard.take() {
-            qg.finish();
+            qg.finish_with_outcome(succeeded, None);
         }
     }
 }
@@ -191,6 +192,7 @@ impl StreamFinalizer {
             lb: std::sync::Arc::clone(&state.lb),
             task_holds: state.task_holds.clone(),
             events: std::sync::Arc::clone(&state.events),
+            queue_store: std::sync::Arc::clone(&state.queue_store),
             live: std::sync::Arc::clone(&state.live),
             live_req_id,
             slot_name,
@@ -273,9 +275,12 @@ impl StreamFinalizer {
             self.live
                 .finish_request_if(&self.slot_name, self.live_req_id, None);
         }
+        let succeeded = !self.failed
+            && !self.disconnected
+            && !self.record.status.is_some_and(|status| status >= 400);
         self.scheduler.clear_running(&self.request_id);
         if let Some(mut qg) = self.queue_guard.take() {
-            qg.finish();
+            qg.finish_with_outcome(succeeded, None);
         }
         self.scheduler.release(&self.slot_name);
         // Task hold (issue #16 / #55): on normal completion count one round and
@@ -292,6 +297,7 @@ impl StreamFinalizer {
                 self.max_rounds_override,
             ) {
                 self.scheduler.release_task_hold(&released);
+                self.queue_store.mark_interrupted_task_complete(&released);
             }
         }
         // Task lifecycle (issue #34): terminal event + one-shot callback.

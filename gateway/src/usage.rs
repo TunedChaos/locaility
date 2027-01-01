@@ -684,6 +684,9 @@ use roi::{build_report, empty_report, import_jsonl};
 pub use roi::{price_local_savings, roi_fields_with_cloud_spend, RoiTotals};
 pub(crate) use roi::{query_cloud_totals, round4, CloudTotals};
 
+#[path = "usage_interrupted.rs"]
+mod interrupted;
+
 #[cfg(test)]
 #[path = "usage_tests.rs"]
 mod tests;

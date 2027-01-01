@@ -204,6 +204,7 @@ async fn forward_media_payload(
         &record_env,
         &headers,
     );
+    let prompt_uuid = queue_guard.prompt_uuid().to_string();
 
     let (mut dispatch, _guard, inference_started) = match proxy::acquire_dispatch_for_request(
         state,
@@ -393,10 +394,13 @@ async fn forward_media_payload(
         record.status.is_some_and(|s| s >= 400),
     );
     state.usage.append_record(record).await;
-    in_flight.finish_queue_tracking();
+    in_flight.finish_queue_tracking(status.as_u16() < 400);
     state.scheduler.release(&dispatch.slot_name);
     if let Some(task) = task_id {
         proxy::finalize_task_hold(state, &task, &dispatch.slot_name).await;
+    }
+    if let Ok(hv) = HeaderValue::from_str(&prompt_uuid) {
+        let _ = resp_headers.insert("X-LOCAILITY-Prompt-Id", hv);
     }
 
     let mut out = match Response::builder().status(status).body(Body::from(payload)) {
