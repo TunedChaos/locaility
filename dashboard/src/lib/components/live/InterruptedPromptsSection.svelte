@@ -92,15 +92,6 @@
 			: null
 	);
 
-	function syncIndeterminate(node: HTMLInputElement, ind: boolean) {
-		node.indeterminate = ind;
-		return {
-			update(nextInd: boolean) {
-				node.indeterminate = nextInd;
-			}
-		};
-	}
-
 	function toggleRowSelection(reqId: string): void {
 		const nextIds = selectedSet.has(reqId)
 			? uiState.selectedIds.filter((id) => id !== reqId)
@@ -324,7 +315,9 @@
 					type="checkbox"
 					checked={allChecked}
 					disabled={selectableIds.length === 0 || busyAction}
-					use:syncIndeterminate={isIndeterminate}
+					{@attach (node) => {
+						node.indeterminate = isIndeterminate;
+					}}
 					aria-label="Select all interrupted prompts"
 					class="checkbox checkbox-xs border-base-content/45 disabled:opacity-35"
 					onchange={handleSelectAll}
