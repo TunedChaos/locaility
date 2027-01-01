@@ -470,3 +470,50 @@ async fn worker_idle_warm_slot_stays_unlocked_while_busy_slot_gates_slots_with_g
     llama_handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn host_priv_blocks_mode_b_security_and_binary_fields() {
+    use crate::control::config_diff::ConfigMutationDelta;
+    use crate::control::host_priv::{
+        configs_differ_on_host_privilege, delta_touches_host_privilege,
+        is_host_privilege_config_path,
+    };
+
+    for path in [
+        "allowed_coordinators",
+        "allow_experimental_distributed",
+        "rpc_server_bin",
+        "protected_processes",
+        "node.allowed_coordinators",
+        "node.allow_experimental_distributed",
+        "node.rpc_server_bin",
+        "node.protected_processes",
+        "nodes.worker-a.allowed_coordinators",
+        "nodes.worker-a.rpc_server_bin",
+    ] {
+        assert!(
+            is_host_privilege_config_path(path),
+            "expected '{path}' to be guarded as host-privilege"
+        );
+        let mut delta = ConfigMutationDelta::default();
+        delta.patch.insert(path.to_string(), json!(["x"]));
+        assert!(
+            delta_touches_host_privilege(&delta),
+            "expected delta patching '{path}' to trip host-privilege guard"
+        );
+    }
+
+    let base_cfg = json!({"schema_version": 1});
+    for mutated in [
+        json!({"schema_version": 1, "allowed_coordinators": ["81ca569b-272b-4cbf-862c-c2802f4416c4"]}),
+        json!({"schema_version": 1, "allow_experimental_distributed": true}),
+        json!({"schema_version": 1, "rpc_server_bin": "/tmp/evil"}),
+        json!({"schema_version": 1, "protected_processes": []}),
+        json!({"schema_version": 1, "nodes": {"w1": {"rpc_server_bin": "/tmp/evil"}}}),
+    ] {
+        assert!(
+            configs_differ_on_host_privilege(&base_cfg, &mutated),
+            "expected structural diff on {mutated} to trip host-privilege guard"
+        );
+    }
+}

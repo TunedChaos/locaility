@@ -91,6 +91,7 @@ const GATEWAY_FLAGS: &[&str] = &[
 
 const NODE_FLAGS: &[&str] = &[
     "--advertise-host",
+    "--allow-coordinator",
     "--allow-downloads",
     "--allow-insecure-lan",
     "--allow-plaintext",

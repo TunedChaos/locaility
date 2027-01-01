@@ -307,15 +307,18 @@ End-to-end, adding one more machine to the pool:
 - Migrating an existing static `nodes` map to discovery is incremental: move entries into the discovery file one at a time; static entries keep winning on collision until you remove them from `config.json`.
 - The enriched `/admin/nodes` fields and the discovery endpoints are additive; existing dashboard and CLI consumers keep working.
 
-## 5. Mode B Config Hooks (Cross-Node Sharding)
+## 5. Mode B Worker RPC Transport & Config Hooks (Cross-Node Sharding)
 
-For models larger than one node, the runtime launchers already accept explicit sharding config:
+For models larger than any single node's VRAM, `locaility-node` manages `llama.cpp` `rpc-server` workers over the existing signed worker port (`18770`, zero extra router or firewall ports) alongside the explicit runtime hooks:
 
-- **llama.cpp RPC**: start `rpc-server --host 0.0.0.0 --port 50052` on worker nodes and set `"rpc_workers": ["198.51.100.20:50052"]` (plus optional `"tensor_split": "1,1"`) in `config.json`.
-- **vLLM + Ray**: start a Ray cluster (`ray start --head` / `ray start --address=...`), then set `"distributed_executor_backend": "ray"` and `"pipeline_parallel_size": 2` on the slot/model.
-- **SGLang multi-node**: set `"distributed": {"nnodes": 2, "node_rank": 0, "dist_init_addr": "198.51.100.10:5000"}` on the leader slot/model (plus `NCCL_SOCKET_IFNAME` / `GLOO_SOCKET_IFNAME` in the node environment).
-
-Automatic cluster bootstrap over SSH/Ray/RPC is left for a follow-up milestone once Mode A is verified on real hardware.
+- **Authenticated loopback `rpc-server` + ChaCha20-Poly1305 tunnel (`locaility-node /rpc/*`)**:
+  - Upstream `rpc-server` has no authentication of its own, so `locaility-node` never binds `rpc-server` to a LAN interface. Instead, `POST /rpc/start` spawns `rpc-server -H 127.0.0.1 -p <ephemeral>` on worker loopback only after verifying Bearer auth, an HMAC-SHA256 request signature, a private LAN/WireGuard/Tailscale peer IP, a non-empty coordinator allowlist (`--allow-coordinator <UUID_OR_CIDR>` or `node.allowed_coordinators` in worker `config.json`, populated automatically during `locaility node add --ssh`), and the worker busy guard (`409 node_busy` when local slots/downloads are active, UPS is on battery, compilers or `node.protected_processes` are running, `app_guard` defers heavy jobs, CPU load is `>= 70%`, or usable VRAM/RAM after reserves is insufficient).
+  - When usable disk after `resources.reserved_disk` is at least `1.15x` the requested shard size, `locaility-node` enables `rpc-server -c` (`LLAMA_CACHE=<state_dir>/cache/rpc`) so warm reloads reuse local tensor files instead of re-uploading multi-GiB weights across the LAN (`POST /control/models` `"action": "prune"` reclaims cached tensor files when idle).
+  - Coordinator traffic upgrades over `GET /rpc/tunnel?session=<id>&conn=<n>` (`Upgrade: locaility-rpc-v1`) on port `18770`, pins `X-Locaility-Node-Id`, derives per-connection directional keys from the shared signing secret and nonces, and encrypts every frame (`<= 64 KiB`) in-band with pure-Rust RFC 8439 ChaCha20-Poly1305 AEAD plus `2s` `Ping`/`Pong` heartbeats (`6s` dead-peer timeout). Because raw HTTP/1.1 socket upgrades cannot traverse `https://` TLS-terminating reverse proxies, Mode B shard workers require direct LAN, WireGuard, or Tailscale `http://` URLs with `"allow_plaintext": true`.
+- **Explicit runtime config hooks**:
+  - **llama.cpp RPC (manual override)**: `"rpc_workers": ["127.0.0.1:50052"]` (plus optional `"tensor_split": "1,1"`) in `config.json`. Never bind manual `rpc-server` to `0.0.0.0` on untrusted networks.
+  - **vLLM + Ray**: start a Ray cluster (`ray start --head` / `ray start --address=...`), then set `"distributed_executor_backend": "ray"` and `"pipeline_parallel_size": 2` on the slot/model.
+  - **SGLang multi-node**: set `"distributed": {"nnodes": 2, "node_rank": 0, "dist_init_addr": "198.51.100.10:5000"}` on the leader slot/model (plus `NCCL_SOCKET_IFNAME` / `GLOO_SOCKET_IFNAME` in the node environment).
 
 ## 6. Transport Security
 
