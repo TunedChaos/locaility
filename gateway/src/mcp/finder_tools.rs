@@ -53,7 +53,7 @@ pub(super) fn definitions() -> Value {
                     "run": {"type": "string", "description": "Tool recipe: run command recorded in the config entry."},
                     "include": {"type": "array", "items": {"type": "string"}, "description": "Tool recipe: exact repo files to download (default: weight files)."},
                     "revision": {"type": "string", "description": "Optional pinned git commit SHA or tag on Hugging Face (recommended when router.discovery.require_pinned_revision is enabled)."},
-                    "runtime": {"type": "string", "description": "Optional managed runtime engine override (e.g. 'whispercpp', 'sdcpp', 'llamacpp', 'vllm')."},
+                    "runtime": {"type": "string", "description": "Optional managed runtime engine override (e.g. 'whispercpp', 'sdcpp', 'piper', 'llamacpp', 'vllm')."},
                     "adapter_of": {"type": "string", "description": "Optional base model alias (or '<org>/<repo>') when registering a hot-mounted GGUF LoRA adapter."},
                     "lora_scale": {"type": "number", "description": "Optional positive LoRA scaling factor (> 0.0) when adapter_of is set."},
                     "allow_unverified_org": {"type": "boolean", "description": "Explicitly allow downloading from a Hugging Face namespace outside router.discovery.trusted_hf_orgs after user approval (default false)."},
@@ -465,5 +465,28 @@ fn exec_find_manage(args: &Value, state_dir: &Path) -> Value {
             )
         }
         other => tool_err(format!("unknown action '{other}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_get_schema_documents_piper_runtime() {
+        let defs = definitions();
+        let find_get = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == "locaility_find_get")
+            .unwrap();
+        let rt_desc = find_get["inputSchema"]["properties"]["runtime"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            rt_desc.contains("piper"),
+            "runtime schema description must mention piper, got: {rt_desc}"
+        );
     }
 }

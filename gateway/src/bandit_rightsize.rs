@@ -255,6 +255,9 @@ pub fn evaluate_arm_qualifications(
         .iter()
         .enumerate()
         .map(|(i, a)| {
+            if crate::runtime::engines::is_dedicated_media_runtime(Some(&arm_meta[i].3)) {
+                return target_tier;
+            }
             arm_meta[i]
                 .4
                 .map_or(target_tier, |sp| infer_tier(a.model_name, sp))

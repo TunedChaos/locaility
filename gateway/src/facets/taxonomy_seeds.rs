@@ -503,12 +503,19 @@ pub const SEED_FACETS: &[SeedFacet] = &[
         Tier::Small,
         M_STT,
         "automatic-speech-recognition",
+        &["speech to text", "transcribe", "transcription", "whisper"],
+    ),
+    sf(
+        "audio/speech/postprocess",
+        Tier::Medium,
+        M_TEXT,
+        "text-generation",
         &[
-            "speech to text",
-            "transcribe",
-            "transcription",
-            "whisper",
+            "transcript cleanup",
             "diarization",
+            "speaker labels",
+            "subtitle formatting",
+            "srt cleanup",
         ],
     ),
     sf(

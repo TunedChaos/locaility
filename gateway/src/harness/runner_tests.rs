@@ -49,9 +49,8 @@ fn touch_script(path: &Path, body: &str) {
 #[test]
 fn all_sixteen_wire_strategies_are_idempotent_backup_first_dry_run_safe_and_disable_vibe_telemetry()
 {
-    let dir = std::env::temp_dir().join("locaility-wire-16-formats");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _env = crate::kit::test_env::lock_env();
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-wire-16-formats");
 
     let cfg = json!({
         "gateway": {"host": "127.0.0.1", "port": 18765},
@@ -227,8 +226,8 @@ fn all_sixteen_wire_strategies_are_idempotent_backup_first_dry_run_safe_and_disa
 
 #[test]
 fn sync_installed_harnesses_updates_every_wired_pool_member() {
-    let dir = std::env::temp_dir().join("locaility-wire-multisync");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _env = crate::kit::test_env::lock_env();
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-wire-multisync");
     let bin_dir = dir.join("bin");
     let dropins = dir.join("harnesses.d");
     std::fs::create_dir_all(&dropins).unwrap();
@@ -310,8 +309,8 @@ fn sync_installed_harnesses_updates_every_wired_pool_member() {
 #[test]
 #[cfg(unix)]
 fn runner_prevents_shell_injection_in_prompt_and_supports_stdin_prompt() {
-    let dir = std::env::temp_dir().join("locaility-runner-injection");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _env = crate::kit::test_env::lock_env();
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-runner-injection");
     let bin_dir = dir.join("bin");
     let dropins = dir.join("harnesses.d");
     std::fs::create_dir_all(&dropins).unwrap();
@@ -433,8 +432,8 @@ fn runner_prevents_shell_injection_in_prompt_and_supports_stdin_prompt() {
 #[test]
 #[cfg(unix)]
 fn runner_executes_cross_harness_failover_on_nonzero_exit_and_records_harness_scorecards() {
-    let dir = std::env::temp_dir().join("locaility-runner-failover");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _env = crate::kit::test_env::lock_env();
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-runner-failover");
     let bin_dir = dir.join("bin");
     let dropins = dir.join("harnesses.d");
     std::fs::create_dir_all(&dropins).unwrap();

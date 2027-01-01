@@ -36,7 +36,7 @@ fn resolve_slot_node_and_fingerprint(
     cfg: &Config,
     slot_name: Option<&str>,
     model_name: Option<&str>,
-) -> (String, String) {
+) -> (String, String, bool) {
     let slot_cfg = slot_name.and_then(|sn| cfg.slots.iter().find(|s| s.name == sn));
     let node_id = slot_cfg
         .and_then(|s| s.node.as_deref())
@@ -63,15 +63,16 @@ fn resolve_slot_node_and_fingerprint(
         compute_hardware_fingerprint(&cfg.runtime, None, &refs)
     };
     let Some(spec) = model_name.and_then(|m| cfg.models.get(m)) else {
-        return (node_id, base_fp);
+        return (node_id, base_fp, false);
     };
     let slot_dev = slot_cfg
         .map(|s| crate::device::effective_device(s, cfg.profile.as_deref().unwrap_or("gpu")))
         .unwrap_or("gpu");
     let arm_mode = crate::device::resolve_arm_mode(spec, slot_dev);
     let (eff_rt, _) = crate::runtime::engines::resolve_effective_runtime(cfg, slot_cfg, spec);
+    let is_dedicated_media = crate::runtime::engines::is_dedicated_media_runtime(Some(&eff_rt));
     let fp = compute_arm_fingerprint(&base_fp, arm_mode, &eff_rt, &cfg.runtime);
-    (node_id, fp)
+    (node_id, fp, is_dedicated_media)
 }
 
 fn infer_record_tier(cfg: &Config, model: &str, tag: Option<&str>) -> Tier {
@@ -83,6 +84,9 @@ fn infer_record_tier(cfg: &Config, model: &str, tag: Option<&str>) -> Tier {
         let (task_tier, kws) = selector::task_target_tier(raw_tag);
         if kws.len() > 1 {
             return task_tier;
+        }
+        if let Some((_, Some(seed))) = crate::facets::resolve_freeform_facet(raw_tag) {
+            return seed.default_tier;
         }
     }
     match cfg.models.get(model) {
@@ -125,6 +129,57 @@ pub fn estimate_measured_wh(
         .map(|w| (w * hours).max(0.0))
 }
 
+/// Canonical specialty facet path for first-class binary media endpoints when
+/// the caller omitted an explicit `X-LOCAILITY-Task-Kind` header.
+pub(crate) fn default_media_facet_for_endpoint(endpoint: Option<&str>) -> Option<&'static str> {
+    match endpoint.map(str::trim) {
+        Some("/v1/audio/speech") => Some("audio/speech/tts"),
+        Some("/v1/audio/transcriptions" | "/v1/audio/translations") => Some("audio/speech/stt"),
+        Some("/v1/images/generations") => Some("art-2d/raster/illustration"),
+        _ => None,
+    }
+}
+
+/// Normalize non-token binary media outputs into comparable synthetic work units
+/// (`3.2 KiB` per unit for WAV/PCM audio, `16x16` tile units for images, or
+/// estimated transcript tokens for STT) so `ewma_tok_s` reflects real throughput.
+pub(crate) fn estimate_media_output_units(
+    path: &str,
+    req_json: Option<&serde_json::Value>,
+    resp_bytes: &[u8],
+) -> Option<i64> {
+    if resp_bytes.is_empty() {
+        return None;
+    }
+    match path.trim() {
+        "/v1/audio/speech" => Some(((resp_bytes.len() / 3200).max(1)) as i64),
+        "/v1/images/generations" => {
+            let (w, h) = req_json
+                .and_then(|v| v.get("size"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| s.trim().split_once(['x', 'X']))
+                .and_then(|(ws, hs)| Some((ws.parse::<u64>().ok()?, hs.parse::<u64>().ok()?)))
+                .filter(|&(w, h)| w > 0 && h > 0 && w <= 8192 && h <= 8192)
+                .unwrap_or((512, 512));
+            Some(((w.saturating_mul(h) / 256).max(1)) as i64)
+        }
+        "/v1/audio/transcriptions" | "/v1/audio/translations" => {
+            let txt = serde_json::from_slice::<serde_json::Value>(resp_bytes)
+                .ok()
+                .and_then(|v| {
+                    v.get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| String::from_utf8_lossy(resp_bytes).to_string());
+            let chars = txt.trim().chars().count();
+            let units = chars.div_ceil(4);
+            (units > 0).then_some(units as i64)
+        }
+        _ => None,
+    }
+}
+
 /// Passive hook invoked whenever a `UsageRecord` finishes in `usage.rs`.
 /// Never panics or fails the request log path.
 pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &UsageRecord) {
@@ -149,9 +204,17 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     }
 
     let cfg = load_cfg_best_effort(state_dir);
-    let (node_id, fp) =
+    let (node_id, fp, is_dedicated_media) =
         resolve_slot_node_and_fingerprint(&cfg, record.slot.as_deref(), Some(model_id));
-    let tier = infer_record_tier(&cfg, model_id, record.tag.as_deref());
+    let default_media_facet = default_media_facet_for_endpoint(record.endpoint.as_deref());
+    let effective_tag = record
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(default_media_facet);
+    let skip_base_scorecard = is_dedicated_media || default_media_facet.is_some();
+    let tier = infer_record_tier(&cfg, model_id, effective_tag);
     let key = ScorecardKey::new(node_id.clone(), fp, model_id, tier);
 
     let latency_ms = record.latency_ms.filter(|&v| v > 0).map(|v| v as f64);
@@ -163,24 +226,26 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     let ok = record.outcome.as_deref().is_none_or(|o| o == "ok");
 
     if !ok {
-        let outcome = TaskOutcome {
-            key: key.clone(),
-            local_passed: false,
-            cloud_reviews: 0,
-            escalated_to_cloud: false,
-            latency_ms,
-            tok_s,
-            measured_wh,
-            is_bootstrap_seed: false,
-            prior_source: None,
-        };
-        let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+        if !skip_base_scorecard {
+            let outcome = TaskOutcome {
+                key: key.clone(),
+                local_passed: false,
+                cloud_reviews: 0,
+                escalated_to_cloud: false,
+                latency_ms,
+                tok_s,
+                measured_wh,
+                is_bootstrap_seed: false,
+                prior_source: None,
+            };
+            let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+        }
         let _ = super::facet_store::record_facet_lineage_outcome(
             conn,
             &key.node_id,
             &key.hardware_fingerprint,
             &key.model_id,
-            record.tag.as_deref(),
+            effective_tag,
             tier,
             false,
             false,
@@ -196,29 +261,33 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     let rounds = record.rounds.unwrap_or(1);
     let is_retry = record.is_retry.unwrap_or(i64::from(rounds > 1)) != 0 || rounds > 1;
     if is_retry {
-        record_petition_or_retry(conn, &key, latency_ms, tok_s, measured_wh, &cfg);
+        if !skip_base_scorecard {
+            record_petition_or_retry(conn, &key, latency_ms, tok_s, measured_wh, &cfg);
+        }
         super::cache::invalidate_state_dir(state_dir);
         return;
     }
 
-    let outcome = TaskOutcome {
-        key: key.clone(),
-        local_passed: true,
-        cloud_reviews: 0,
-        escalated_to_cloud: false,
-        latency_ms,
-        tok_s,
-        measured_wh,
-        is_bootstrap_seed: false,
-        prior_source: None,
-    };
-    let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+    if !skip_base_scorecard {
+        let outcome = TaskOutcome {
+            key: key.clone(),
+            local_passed: true,
+            cloud_reviews: 0,
+            escalated_to_cloud: false,
+            latency_ms,
+            tok_s,
+            measured_wh,
+            is_bootstrap_seed: false,
+            prior_source: None,
+        };
+        let _ = apply_task_outcome(conn, &outcome, &cfg.router);
+    }
     let _ = super::facet_store::record_facet_lineage_outcome(
         conn,
         &key.node_id,
         &key.hardware_fingerprint,
         &key.model_id,
-        record.tag.as_deref(),
+        effective_tag,
         tier,
         true,
         false,
@@ -263,12 +332,14 @@ pub fn on_cloud_usage_recorded(
         return;
     }
     let cfg = load_cfg_best_effort(state_dir);
-    let (node_id, fp) =
+    let (node_id, fp, is_dedicated_media) =
         resolve_slot_node_and_fingerprint(&cfg, slot.as_deref(), Some(model_id.as_str()));
     let effective_tag = tag.as_deref().or(record.tag.as_deref());
     let tier = infer_record_tier(&cfg, &model_id, effective_tag);
     let key = ScorecardKey::new(node_id, fp, model_id, tier);
-    let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);
+    if !is_dedicated_media {
+        let _ = record_retroactive_cloud_feedback(conn, &key, 1, is_escalation, &cfg.router);
+    }
     let _ = super::facet_store::record_retroactive_facet_escalation(
         conn,
         &key.node_id,

@@ -427,3 +427,156 @@ async fn media_routes_track_active_serving_and_summarize_binary_outputs() {
     gw_handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn media_routes_preserve_task_kind_header_and_isolate_failed_requests_from_base_scorecards() {
+    let mock_app = Router::new()
+        .route(
+            "/v1/audio/speech",
+            post(|| async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "audio/wav")],
+                    Bytes::from_static(&[0x52, 0x49, 0x46, 0x46, 0x00, 0x01, 0xFF, 0xFE]),
+                )
+            }),
+        )
+        .route(
+            "/v1/images/generations",
+            post(|| async move {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(json!({
+                        "error": {"message": "diffusion backend crashed"},
+                        "usage": {"completion_tokens": 77, "total_tokens": 88}
+                    })),
+                )
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-media-task-kind-isolation");
+    let cfg_val = json!({
+        "runtime": "static",
+        "slots": [{"name": "slot1", "device": "gpu", "memory_gib": 24.0}],
+        "models": {
+            "piper-url": {
+                "url": backend_url,
+                "memory_gib": 1.0,
+                "modalities": ["audio_out"]
+            },
+            "flux-url": {
+                "url": backend_url,
+                "memory_gib": 8.0,
+                "modalities": ["image_out"]
+            }
+        }
+    });
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&cfg_val).unwrap(),
+    )
+    .unwrap();
+    let cfg = Config::from_value(&cfg_val).unwrap();
+    let cfg_arc = Arc::new(RwLock::new(cfg));
+    let sched = crate::scheduler::Scheduler::new(
+        Arc::clone(&cfg_arc),
+        crate::controller::Controller::Static,
+    );
+    let usage = Arc::new(crate::usage::UsageDb::new(&dir).unwrap());
+    let holds =
+        crate::task_holds::TaskHolds::new(&dir.join("holds.db"), 3600, 60, 120, 300, 5).unwrap();
+    let state = AppState::new(
+        cfg_arc,
+        sched,
+        crate::controller::Controller::Static,
+        usage,
+        holds,
+        None,
+    );
+    let app = crate::router(state);
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_base = format!("http://{}", gw_listener.local_addr().unwrap());
+    let gw_handle = tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, app).await;
+    });
+    let client = crate::state::build_backend_client();
+
+    // 1. Caller-supplied X-LOCAILITY-Task-Kind on /v1/audio/speech must override default endpoint facet.
+    let ok_resp = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{gw_base}/v1/audio/speech"))
+                .header("host", "127.0.0.1")
+                .header("content-type", "application/json")
+                .header("X-LOCAILITY-Task-Kind", "audio/speech/postprocess")
+                .body(Full::new(Bytes::from(
+                    json!({"model": "piper-url", "input": "Clean transcript ready"}).to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    // 2. Upstream HTTP 500 on /v1/images/generations must not absorb positive completion_tokens or pollute base model_scorecards.
+    let err_resp = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{gw_base}/v1/images/generations"))
+                .header("host", "127.0.0.1")
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(
+                    json!({"model": "flux-url", "prompt": "broken render"}).to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(err_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let conn = crate::scorecard::store::open_readonly(&dir)
+        .unwrap()
+        .unwrap();
+    let tts_tag: Option<String> = conn
+        .query_row(
+            "SELECT tag FROM usage WHERE endpoint = '/v1/audio/speech' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        tts_tag.as_deref(),
+        Some("audio/speech/postprocess"),
+        "X-LOCAILITY-Task-Kind must not be overwritten by default endpoint facet"
+    );
+
+    let err_tokens: Option<i64> = conn
+        .query_row(
+            "SELECT completion_tokens FROM usage WHERE endpoint = '/v1/images/generations' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        err_tokens, None,
+        "failed 500 media response must never record positive completion_tokens"
+    );
+
+    let base_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM model_scorecards", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(
+        base_count, 0,
+        "media endpoint traffic (including URL-backed and 500 errors) must never pollute base model_scorecards"
+    );
+
+    gw_handle.abort();
+    mock_srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -52,6 +52,12 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
         &hw_fp,
         3,
     );
+    let facet_summaries = crate::scorecard::cache::top_facet_summaries_for_node_cached(
+        &state.state_dir,
+        "local",
+        &hw_fp,
+        2,
+    );
 
     let active_rpc_shards = state.rpc.active_shard_count().await;
     let mut payload = json!({
@@ -67,6 +73,9 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
     });
     if !summaries.is_empty() {
         payload["scorecard_summaries"] = json!(summaries);
+    }
+    if !facet_summaries.is_empty() {
+        payload["facet_scorecard_summaries"] = json!(facet_summaries);
     }
     reply(&state, StatusCode::OK, payload)
 }

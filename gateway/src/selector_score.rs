@@ -160,7 +160,7 @@ pub fn select_model_with_bandit(
     let mut eff_modalities = req.required_modalities.clone();
     if let Some(ref fp) = resolved_facet {
         if let Some(seed) = crate::facets::lookup_seed_facet(fp.as_str()) {
-            if req.task.is_none() && req.tier.is_none() {
+            if req.tier.is_none() && (req.task.is_none() || keywords.len() <= 1) {
                 target_tier = seed.default_tier;
             }
             for &m in seed.required_modalities {

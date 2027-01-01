@@ -260,6 +260,25 @@ pub struct TierScorecardSummary {
     pub is_seeded: bool,
 }
 
+/// Compact per-facet empirical summary emitted additively on worker `/health`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FacetScorecardSummary {
+    pub facet: String,
+    pub task_tier: Tier,
+    pub model_id: String,
+    pub alpha: f64,
+    pub beta: f64,
+    pub mean_p_success: f64,
+    #[serde(default)]
+    pub ewma_latency_ms: f64,
+    #[serde(default)]
+    pub ewma_tok_s: f64,
+    #[serde(default)]
+    pub ewma_wh: f64,
+    #[serde(default)]
+    pub total_runs: u64,
+}
+
 /// Observed execution outcome recorded into a node's scorecard.
 #[derive(Debug, Clone)]
 pub struct TaskOutcome {
