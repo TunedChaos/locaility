@@ -89,14 +89,26 @@ impl Drop for IsolatedSpawnGuard<'_> {
 }
 
 /// Compute the port offset from `backend_port` for an isolated slot server.
-/// Offset `0` (`backend_port`) is reserved for the shared GPU router so any
-/// `idx == 0` isolated slot (`cpu`, `hybrid`, `nvme`, `sdcpp`, `whispercpp`,
-/// `piper`, etc.) binds `+50` without port collision.
-pub(crate) fn isolated_slot_port_offset(idx: usize, _eff_runtime: &str) -> u16 {
+/// Offset `0` (`backend_port`) is reserved for the shared GPU router, and
+/// offsets `1..total_slots` belong to `idx = 1..total_slots`, so an `idx == 0`
+/// isolated slot binds `total_slots.max(1)` (staying inside contiguous worker
+/// firewall blocks such as `18771..=18778`).
+pub(crate) fn isolated_slot_port_offset(idx: usize, total_slots: usize) -> u16 {
     if idx == 0 {
-        50
+        (total_slots.max(1)) as u16
     } else {
         idx as u16
+    }
+}
+
+/// Canonical readiness probe path for an isolated per-slot runtime server.
+pub(crate) fn isolated_runtime_health_path(eff_rt: &str) -> &'static str {
+    if is_llamacpp_family(eff_rt) {
+        "/models"
+    } else if matches!(eff_rt, RT_WHISPERCPP | RT_PIPER) {
+        "/health"
+    } else {
+        "/v1/models"
     }
 }
 
@@ -298,14 +310,15 @@ impl NativeRuntime {
         };
         let (eff_rt, eff_bin) = resolve_effective_runtime(&self.cfg, Some(slot), model);
         let key = format!("server-{slot_name}");
-        let port_offset = isolated_slot_port_offset(idx, &eff_rt);
+        let total_slots = slots_or_default(&self.cfg).len();
+        let port_offset = isolated_slot_port_offset(idx, total_slots);
         let port = self.cfg.backend_port + port_offset;
         let url = format!("http://{}:{port}", self.cfg.host);
         if self.proc_running(&key)
             && self.proc_state(&key).get("model").and_then(Value::as_str) == Some(model_name)
             && self.proc_port(&key) == Some(port)
         {
-            let probe = format!("{url}/v1/models");
+            let probe = format!("{url}{}", isolated_runtime_health_path(&eff_rt));
             if matches!(
                 http_client::get_json(&probe, &[], 3.0).await,
                 Ok((200..=299, _))

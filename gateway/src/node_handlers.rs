@@ -541,15 +541,30 @@ mod tests {
             "isolated CPU slot must not share GPU router lock"
         );
         assert_eq!(
-            crate::runtime::isolated_slot_port_offset(0, "llamacpp"),
-            50,
-            "idx 0 isolated llamacpp slot must never bind backend_port + 0"
+            crate::runtime::isolated_slot_port_offset(0, 1),
+            1,
+            "1-slot idx 0 isolated slot must bind backend_port + 1"
         );
-        for media_rt in ["sdcpp", "whispercpp", "piper"] {
+        assert_eq!(
+            crate::runtime::isolated_slot_port_offset(0, 2),
+            2,
+            "2-slot worker idx 0 isolated slot must bind backend_port + 2 (inside 18771..=18778)"
+        );
+        assert_eq!(crate::runtime::isolated_slot_port_offset(1, 2), 1);
+        assert_eq!(crate::runtime::isolated_slot_port_offset(0, 3), 3);
+        assert_eq!(
+            crate::runtime::isolated_runtime_health_path("llamacpp"),
+            "/models"
+        );
+        assert_eq!(
+            crate::runtime::isolated_runtime_health_path("sdcpp"),
+            "/v1/models"
+        );
+        for media_rt in ["whispercpp", "piper"] {
             assert_eq!(
-                crate::runtime::isolated_slot_port_offset(0, media_rt),
-                50,
-                "idx 0 isolated {media_rt} slot must also reserve backend_port + 0 for shared router"
+                crate::runtime::isolated_runtime_health_path(media_rt),
+                "/health",
+                "{media_rt} warm-reuse probe must target /health"
             );
         }
 

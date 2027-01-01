@@ -340,9 +340,22 @@ fn media_failed(case: &BenchCase, model: &str, start: Instant, error: String) ->
 
 /// Execute a non-chat binary/JSON media [`BenchCase`] against `/v1/audio/transcriptions`,
 /// `/v1/audio/speech`, or `/v1/images/generations`.
+#[cfg(test)]
 pub async fn run_media_case(
     client: &BackendClient,
     gateway_url: &str,
+    model: &str,
+    case: &BenchCase,
+) -> CaseResult {
+    run_media_case_with_headers(client, gateway_url, &[], model, case).await
+}
+
+/// Execute a non-chat binary/JSON media [`BenchCase`] forwarding optional gateway headers
+/// (such as `Authorization`, `X-LOCAILITY-Task`, and `X-LOCAILITY-Node`).
+pub async fn run_media_case_with_headers(
+    client: &BackendClient,
+    gateway_url: &str,
+    headers: &[(String, String)],
     model: &str,
     case: &BenchCase,
 ) -> CaseResult {
@@ -424,12 +437,16 @@ pub async fn run_media_case(
     };
 
     let url = format!("{}{endpoint}", gateway_url.trim_end_matches('/'));
-    let req = match hyper::http::Request::builder()
+    let mut builder = hyper::http::Request::builder()
         .method(hyper::http::Method::POST)
         .uri(&url)
-        .header("content-type", content_type)
-        .body(Full::new(Bytes::from(payload)))
-    {
+        .header("content-type", content_type);
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("content-type") {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+    }
+    let req = match builder.body(Full::new(Bytes::from(payload))) {
         Ok(r) => r,
         Err(e) => return media_failed(case, model, start, format!("bad request: {e}")),
     };
