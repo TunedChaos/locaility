@@ -192,6 +192,14 @@ pub async fn run_case(
     model: &str,
     case: &BenchCase,
 ) -> CaseResult {
+    if case
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|ep| !ep.is_empty() && ep != "/v1/chat/completions")
+    {
+        return crate::bench::media_probe::run_media_case(client, gateway_url, model, case).await;
+    }
     let start = Instant::now();
     let body = build_case_request_body(model, case);
     match run_raw_stream_probe(client, gateway_url, &[], &body, CASE_TIMEOUT_S).await {
@@ -436,6 +444,9 @@ mod tests {
             verifier: serde_json::from_value(json!({"type": "exact", "expected": "x"})).unwrap(),
             tier: None,
             image_data_url: None,
+            endpoint: None,
+            audio_wav_base64: None,
+            image_size: None,
         };
         let res = run_case(&client, "http://127.0.0.1:1", "m", &case).await;
         assert!(!res.passed);
@@ -448,6 +459,9 @@ mod tests {
             verifier: serde_json::from_value(json!({"type": "exact", "expected": "red"})).unwrap(),
             tier: None,
             image_data_url: Some("data:image/png;base64,AAAA".to_string()),
+            endpoint: None,
+            audio_wav_base64: None,
+            image_size: None,
         };
         let vqa_body = build_case_request_body("qwen", &vqa_case);
         assert_eq!(vqa_body["messages"][0]["content"][0]["type"], "image_url");

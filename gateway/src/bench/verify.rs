@@ -36,6 +36,18 @@ pub enum Verifier {
         #[serde(default)]
         not_contains: Vec<String>,
     },
+    /// Binary RIFF/WAVE audio response (`POST /v1/audio/speech`).
+    WavAudio {
+        min_duration_ms: u32,
+        min_sample_rate: u32,
+        min_rms: f64,
+    },
+    /// OpenAI `b64_json` or raw PNG image response (`POST /v1/images/generations`).
+    PngImage {
+        width: u32,
+        height: u32,
+        min_bytes: usize,
+    },
 }
 
 /// Drop code-fence lines ("```json", "```", ...) so the answer body can be
@@ -76,6 +88,20 @@ pub fn check(verifier: &Verifier, output: &str) -> (bool, String) {
             max_words,
             not_contains,
         } => check_max_words(*max_words, not_contains, &text),
+        Verifier::WavAudio { .. } => (
+            false,
+            "wav_audio verifier requires binary audio response bytes".to_string(),
+        ),
+        Verifier::PngImage {
+            width,
+            height,
+            min_bytes,
+        } => crate::bench::media_probe::verify_png_response(
+            text.as_bytes(),
+            *width,
+            *height,
+            *min_bytes,
+        ),
     }
 }
 

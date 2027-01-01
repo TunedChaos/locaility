@@ -103,9 +103,9 @@ pub struct UninstalledSuggestion {
 
 pub fn role_to_tier(role: &str) -> Tier {
     match role.trim().to_ascii_lowercase().as_str() {
-        "triage" | "small" | "fast" => Tier::Small,
+        "triage" | "small" | "fast" | "audio-stt" | "audio-tts" => Tier::Small,
         "writing" | "medium" | "prose" | "general" | "gui-control" | "vector-2d" | "analytics"
-        | "accounting" | "vision-vqa" | "audio-speech" => Tier::Medium,
+        | "accounting" | "vision-vqa" | "audio-speech" | "image-gen" => Tier::Medium,
         _ => Tier::Large,
     }
 }
@@ -224,7 +224,15 @@ fn model_matches_role(name: &str, spec: &ModelSpec, role: &str, tier: Tier) -> b
     let has_cap = spec.capabilities.iter().chain(spec.roles.iter()).any(|c| {
         c.eq_ignore_ascii_case(role) || (role == "code" && c.eq_ignore_ascii_case("coding"))
     });
-    has_cap || infer_tier(name, spec) == tier
+    let has_facet = crate::bench::auto_probe_facets::bench_role_to_canonical_facet(role)
+        .and_then(|f| crate::facets::FacetPath::parse(&f))
+        .is_some_and(|fp| {
+            crate::facets::facet_affinity_score(
+                &fp,
+                &crate::facets::effective_model_facets(name, spec),
+            ) > 0.0
+        });
+    has_cap || has_facet || infer_tier(name, spec) == tier
 }
 
 /// Select baseline + up to `max_challengers` hardware-eligible installed models.
@@ -255,8 +263,21 @@ pub fn pick_calibration_models(
     }
 
     let tier = role_to_tier(role);
+    let req_mods = crate::bench::auto_probe_facets::bench_role_required_modalities(role);
     let mut eligible: Vec<(bool, bool, String)> = Vec::new();
     for (name, spec) in &cfg.models {
+        if !(spec.has_external_url() && spec.runtime.is_none())
+            && !crate::bench::auto_probe_facets::runtime_matches_specialty_role(
+                spec.runtime.as_deref(),
+                role,
+            )
+        {
+            continue;
+        }
+        let model_mods = crate::facets::effective_model_modalities(name, spec);
+        if !crate::facets::model_satisfies_modalities(&model_mods, req_mods) {
+            continue;
+        }
         if !model_fits_any_slot(cfg, spec, fallback_budget_gib) {
             continue;
         }
@@ -319,24 +340,30 @@ pub fn record_bench_cases_with_role(
     let per_case_wh = total_wh.map(|w| w / (evaluable.len() as f64));
     let canonical_facet =
         role.and_then(crate::bench::auto_probe_facets::bench_role_to_canonical_facet);
+    let skip_base_card = cfg
+        .models
+        .get(&base_key.model_id)
+        .is_some_and(|s| crate::runtime::engines::is_dedicated_media_runtime(s.runtime.as_deref()));
     for r in evaluable {
         let latency_ms = (r.elapsed_ms > 0.0).then_some(r.elapsed_ms);
         let tok_s = (r.tok_s > 0.0).then_some(r.tok_s);
-        let _ = apply_task_outcome(
-            &conn,
-            &TaskOutcome {
-                key: base_key.clone(),
-                local_passed: r.passed,
-                cloud_reviews: 0,
-                escalated_to_cloud: false,
-                latency_ms,
-                tok_s,
-                measured_wh: per_case_wh,
-                is_bootstrap_seed: true,
-                prior_source: Some("bench_calibrate".to_string()),
-            },
-            &cfg.router,
-        );
+        if !skip_base_card {
+            let _ = apply_task_outcome(
+                &conn,
+                &TaskOutcome {
+                    key: base_key.clone(),
+                    local_passed: r.passed,
+                    cloud_reviews: 0,
+                    escalated_to_cloud: false,
+                    latency_ms,
+                    tok_s,
+                    measured_wh: per_case_wh,
+                    is_bootstrap_seed: true,
+                    prior_source: Some("bench_calibrate".to_string()),
+                },
+                &cfg.router,
+            );
+        }
         if let Some(ref facet) = canonical_facet {
             let _ = crate::scorecard::facet_store::record_facet_lineage_outcome(
                 &conn,

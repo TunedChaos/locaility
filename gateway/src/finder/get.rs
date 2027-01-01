@@ -246,7 +246,9 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
 
     // Validate any explicit --include filenames before hitting remote APIs.
     for inc in &req.includes {
-        if crate::finder::media_lora::is_allowed_whisper_ggml_bin(inc, requested_rt) {
+        if crate::finder::media_lora::is_allowed_whisper_ggml_bin(inc, requested_rt)
+            || crate::finder::media_lora::is_allowed_piper_onnx_artifact(inc, requested_rt)
+        {
             continue;
         }
         let low = inc.trim().to_ascii_lowercase();
@@ -384,10 +386,13 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             ctx,
         )?;
 
-    // Enforce format allowlisting across all selected artifacts (permitting ggml-*.bin solely under whispercpp).
+    // Enforce format allowlisting across all selected artifacts (permitting ggml-*.bin under whispercpp and .onnx/.onnx.json under piper).
     let non_whisper_files: Vec<String> = files
         .iter()
-        .filter(|f| !crate::finder::media_lora::is_allowed_whisper_ggml_bin(f, requested_rt))
+        .filter(|f| {
+            !crate::finder::media_lora::is_allowed_whisper_ggml_bin(f, requested_rt)
+                && !crate::finder::media_lora::is_allowed_piper_onnx_artifact(f, requested_rt)
+        })
         .cloned()
         .collect();
     if !non_whisper_files.is_empty() {

@@ -9,6 +9,7 @@ pub(crate) mod builders;
 mod cpu_slot;
 pub(crate) mod engines;
 pub(crate) mod lora_media;
+pub(crate) mod piper_tts;
 mod proc;
 #[cfg(test)]
 mod tests;
@@ -534,6 +535,8 @@ impl NativeRuntime {
             max_drive_streams,
         );
 
+        self.reconcile_gpu_slot_handoff(model_name, slot_name, use_isolated, slot_dev)
+            .await;
         if eff_rt == "llamacpp" && !use_isolated {
             let st = self.llamacpp_statuses().await;
             if st.get(model_name).map(String::as_str) == Some("loaded") {

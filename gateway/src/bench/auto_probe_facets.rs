@@ -17,6 +17,9 @@ use crate::selector::{infer_tier, SlotSnapshot, Tier};
 
 const M_TEXT_ONLY: &[Modality] = &[Modality::Text];
 const M_VISION_VQA: &[Modality] = &[Modality::Text, Modality::ImageIn];
+const M_AUDIO_IN_ONLY: &[Modality] = &[Modality::AudioIn];
+const M_AUDIO_OUT_ONLY: &[Modality] = &[Modality::AudioOut];
+const M_IMAGE_OUT_ONLY: &[Modality] = &[Modality::ImageOut];
 
 /// Built-in specialty verification roles from `rules/bench_suites.json`:
 /// `(suite_role, canonical_facet_path, target_tier)`.
@@ -40,6 +43,9 @@ pub const SPECIALTY_BENCH_ROLES: &[(&str, &str, Tier)] = &[
     ),
     ("vision-vqa", "vision/understanding/vqa", Tier::Medium),
     ("audio-speech", "audio/speech/stt", Tier::Medium),
+    ("audio-stt", "audio/speech/stt", Tier::Small),
+    ("audio-tts", "audio/speech/tts", Tier::Small),
+    ("image-gen", "art-2d/raster/illustration", Tier::Medium),
 ];
 
 /// Map a benchmark suite or role identifier (`"openusd-3d"`, `"openusd-3d-v1"`,
@@ -65,7 +71,9 @@ pub fn bench_role_to_canonical_facet(role: &str) -> Option<String> {
         "accounting" => Some("business/accounting/reconciliation".to_string()),
         "vision" | "vqa" | "vision-vqa" => Some("vision/understanding/vqa".to_string()),
         "ocr" => Some("vision/document/ocr-vqa".to_string()),
-        "audio-speech" => Some("audio/speech/stt".to_string()),
+        "audio-speech" | "audio-stt" => Some("audio/speech/stt".to_string()),
+        "audio-tts" => Some("audio/speech/tts".to_string()),
+        "image-gen" => Some("art-2d/raster/illustration".to_string()),
         other => resolve_freeform_facet(other).map(|(fp, _)| fp.as_str().to_string()),
     }?;
     (mapped != "general").then_some(mapped)
@@ -77,7 +85,21 @@ pub fn bench_role_required_modalities(role: &str) -> &'static [Modality] {
     let base = low.strip_suffix("-v1").unwrap_or(low.as_str());
     match base {
         "vision" | "vqa" | "ocr" | "vision-vqa" => M_VISION_VQA,
+        "audio-stt" => M_AUDIO_IN_ONLY,
+        "audio-tts" => M_AUDIO_OUT_ONLY,
+        "image-gen" => M_IMAGE_OUT_ONLY,
         _ => M_TEXT_ONLY,
+    }
+}
+
+pub(crate) fn runtime_matches_specialty_role(runtime: Option<&str>, role: &str) -> bool {
+    let low = role.trim().to_ascii_lowercase();
+    let base = low.strip_suffix("-v1").unwrap_or(low.as_str());
+    match runtime.and_then(crate::runtime::engines::canonical_runtime) {
+        Some("whispercpp") => base == "audio-stt",
+        Some("piper") => base == "audio-tts",
+        Some("sdcpp") => base == "image-gen",
+        _ => !matches!(base, "audio-stt" | "audio-tts" | "image-gen"),
     }
 }
 
@@ -144,6 +166,9 @@ pub fn find_uncalibrated_specialty_arms(
         let node = crate::bench::energy_window::resolve_target_node(cfg, model);
 
         for &(role, facet_str, tier) in SPECIALTY_BENCH_ROLES {
+            if !runtime_matches_specialty_role(spec.runtime.as_deref(), role) {
+                continue;
+            }
             let req_mods = bench_role_required_modalities(role);
             if !model_satisfies_modalities(&model_mods, req_mods) {
                 continue;
@@ -152,9 +177,11 @@ pub fn find_uncalibrated_specialty_arms(
                 continue;
             };
             let affinity = facet_affinity_score(&target_fp, &model_facets);
+            let is_dedicated_media = matches!(role, "audio-stt" | "audio-tts" | "image-gen");
             // Skip tiny triage-only models for Medium/Large specialties unless
-            // the model explicitly claims affinity in that domain.
-            if m_tier == Tier::Small && tier > Tier::Small && affinity <= 0.0 {
+            // the model explicitly claims affinity in that domain or is a dedicated media model.
+            if !is_dedicated_media && m_tier == Tier::Small && tier > Tier::Small && affinity <= 0.0
+            {
                 continue;
             }
             total += 1;

@@ -23,6 +23,12 @@ pub struct BenchCase {
     pub tier: Option<crate::selector::Tier>,
     #[serde(default)]
     pub image_data_url: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub audio_wav_base64: Option<String>,
+    #[serde(default)]
+    pub image_size: Option<String>,
 }
 
 /// The suite file: role name -> case list.
@@ -113,10 +119,13 @@ mod tests {
                 "accounting",
                 "analytics",
                 "audio-speech",
+                "audio-stt",
+                "audio-tts",
                 "code",
                 "code-rust",
                 "code-typescript",
                 "gui-control",
+                "image-gen",
                 "openusd-3d",
                 "reasoning",
                 "research-synthesis",

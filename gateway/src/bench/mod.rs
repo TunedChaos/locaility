@@ -15,6 +15,7 @@ pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
 pub mod ladder;
+pub mod media_probe;
 mod promote;
 mod report;
 mod speed;

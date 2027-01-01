@@ -59,6 +59,14 @@ pub fn is_downloaded(model: &ModelSpec) -> bool {
     if model.has_external_url() {
         return true;
     }
+    if model
+        .runtime
+        .as_deref()
+        .and_then(super::engines::canonical_runtime)
+        == Some(super::engines::RT_PIPER)
+    {
+        return super::piper_tts::probe_cached_piper_onnx_path(model).is_some();
+    }
     let Some(src) = model.source.as_deref() else {
         return false;
     };
@@ -180,7 +188,7 @@ pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
     let mut files = Vec::new();
     collect_snapshot_gguf_files(&snap_dir, &mut files, "");
     if files.is_empty() {
-        return None;
+        return super::piper_tts::probe_cached_piper_onnx_size_gib(model);
     }
     let total_bytes: u64 = if let Some(q) = quant_opt {
         let q_low = q.to_ascii_lowercase();
@@ -357,7 +365,16 @@ pub fn render_models_ini(cfg: &Config) -> String {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
     for (name, m) in &cfg.models {
-        if m.has_external_url() {
+        let non_llamacpp_override = m
+            .runtime
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|rt| {
+                !super::engines::canonical_runtime(rt)
+                    .is_some_and(super::engines::is_llamacpp_family)
+            });
+        if m.has_external_url() || non_llamacpp_override {
             continue;
         }
         lines.extend(model_ini_section(cfg, name, m, false));

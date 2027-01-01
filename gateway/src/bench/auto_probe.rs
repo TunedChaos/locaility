@@ -209,6 +209,14 @@ pub fn find_uncalibrated_arms(
         let Some(spec) = cfg.models.get(model) else {
             continue;
         };
+        if matches!(
+            spec.runtime
+                .as_deref()
+                .and_then(crate::runtime::engines::canonical_runtime),
+            Some("whispercpp" | "sdcpp" | "piper")
+        ) {
+            continue;
+        }
         let m_tier = infer_tier(model, spec);
         for (role, tier) in ROLE_TIERS {
             let role_relevant = m_tier == tier
@@ -371,29 +379,70 @@ pub fn detect_pain_signals(
             }
         }
 
-        // Demand-driven facet gap detection: surface leaf specialties with high escalations.
+        // Demand-driven facet gap detection: filter to currently installed models,
+        // flag any installed model actively escalating (> 20%), and only flag low
+        // posterior mean (< 75%) when no installed model covers that (facet, tier).
+        let mut by_facet_tier: std::collections::BTreeMap<
+            (&str, Tier),
+            Vec<&crate::scorecard::facet_store::FacetScorecard>,
+        > = std::collections::BTreeMap::new();
         for fc in snap.facet_cards().values() {
-            if fc.key.node_id == "local"
+            let is_installed = installed.iter().any(|(n, _)| **n == fc.key.model_id);
+            if is_installed
+                && fc.key.node_id == "local"
                 && (fc.key.hardware_fingerprint == hw_fp
                     || fc.key.hardware_fingerprint.starts_with(&fp_prefix))
                 && fc.total_runs >= 5
                 && fc.key.facet.contains('/')
-                && (fc.escalation_rate() > 0.20 || fc.posterior_mean() < 0.75)
             {
-                signals.push(RadarPainSignal {
-                    kind: "facet_high_escalation".to_string(),
-                    tier: fc.key.task_tier.as_str().to_string(),
-                    role: fc.key.facet.clone(),
-                    summary: format!(
-                        "Model '{}' on facet '{}' ({}) has {:.0}% pass mean and {:.0}% escalation rate across {} runs.",
-                        fc.key.model_id,
-                        fc.key.facet,
-                        fc.key.task_tier.as_str(),
-                        fc.posterior_mean() * 100.0,
-                        fc.escalation_rate() * 100.0,
-                        fc.total_runs
-                    ),
-                });
+                by_facet_tier
+                    .entry((fc.key.facet.as_str(), fc.key.task_tier))
+                    .or_default()
+                    .push(fc);
+            }
+        }
+        for ((facet_name, tier), cards) in by_facet_tier {
+            let mut emitted_esc = false;
+            for fc in &cards {
+                if fc.escalation_rate() > 0.20 {
+                    emitted_esc = true;
+                    signals.push(RadarPainSignal {
+                        kind: "facet_high_escalation".to_string(),
+                        tier: tier.as_str().to_string(),
+                        role: facet_name.to_string(),
+                        summary: format!(
+                            "Model '{}' on facet '{}' ({}) has {:.0}% pass mean and {:.0}% escalation rate across {} runs.",
+                            fc.key.model_id,
+                            facet_name,
+                            tier.as_str(),
+                            fc.posterior_mean() * 100.0,
+                            fc.escalation_rate() * 100.0,
+                            fc.total_runs
+                        ),
+                    });
+                }
+            }
+            if !emitted_esc {
+                if let Some(best_fc) = cards
+                    .into_iter()
+                    .max_by(|a, b| a.posterior_mean().total_cmp(&b.posterior_mean()))
+                {
+                    if best_fc.posterior_mean() < 0.75 {
+                        signals.push(RadarPainSignal {
+                            kind: "facet_high_escalation".to_string(),
+                            tier: tier.as_str().to_string(),
+                            role: facet_name.to_string(),
+                            summary: format!(
+                                "Best calibrated model '{}' on facet '{}' ({}) has {:.0}% pass mean (< 75% target) across {} runs.",
+                                best_fc.key.model_id,
+                                facet_name,
+                                tier.as_str(),
+                                best_fc.posterior_mean() * 100.0,
+                                best_fc.total_runs
+                            ),
+                        });
+                    }
+                }
             }
         }
     }
