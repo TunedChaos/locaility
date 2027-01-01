@@ -262,6 +262,7 @@ pub(crate) async fn cmd_pick(
         max_latency_s,
         optimize,
         disable_downtier: false,
+        ..PickRequest::default()
     };
     let bctx = selector::BanditContext {
         state_dir: Some(state_dir.to_path_buf()),

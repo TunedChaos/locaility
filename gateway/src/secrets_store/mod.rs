@@ -27,14 +27,14 @@ const INDEX_FILE: &str = "secrets_index.json";
 const KEYRING_SERVICE: &str = "locaility";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SecretBackendKind {
+pub enum VaultBackendKind {
     #[serde(rename = "os_keyring")]
     OsKeyring,
     #[serde(rename = "local_vault_0600")]
     LocalVaultFile,
 }
 
-impl SecretBackendKind {
+impl VaultBackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OsKeyring => "os_keyring",
@@ -44,9 +44,9 @@ impl SecretBackendKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecretMetadata {
+pub struct VaultEntryMeta {
     pub name: String,
-    pub backend: SecretBackendKind,
+    pub backend: VaultBackendKind,
     pub updated_at_epoch: u64,
 }
 
@@ -54,7 +54,7 @@ pub struct SecretMetadata {
 pub struct BackendAvailability {
     pub os_keyring_available: bool,
     pub os_keyring_tool: Option<String>,
-    pub preferred: SecretBackendKind,
+    pub preferred: VaultBackendKind,
     pub local_vault_path: String,
 }
 
@@ -251,7 +251,7 @@ fn index_path(state_dir: &Path) -> PathBuf {
     state_dir.join(INDEX_FILE)
 }
 
-pub fn validate_secret_name(raw: &str) -> Result<String, String> {
+pub fn validate_entry_label(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let upper = trimmed.to_ascii_uppercase();
     if matches!(
@@ -308,8 +308,8 @@ fn save_vault_map(state_dir: &Path, map: &BTreeMap<String, String>) -> Result<()
     kit::atomic_write_private(&p, &bytes)
 }
 
-pub fn list_secret_names(state_dir: &Path) -> Vec<SecretMetadata> {
-    let mut items: Vec<SecretMetadata> = fs::read_to_string(index_path(state_dir))
+pub fn list_vault_entries(state_dir: &Path) -> Vec<VaultEntryMeta> {
+    let mut items: Vec<VaultEntryMeta> = fs::read_to_string(index_path(state_dir))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -318,7 +318,7 @@ pub fn list_secret_names(state_dir: &Path) -> Vec<SecretMetadata> {
     items
 }
 
-fn save_index(state_dir: &Path, mut items: Vec<SecretMetadata>) -> Result<(), String> {
+fn save_index(state_dir: &Path, mut items: Vec<VaultEntryMeta>) -> Result<(), String> {
     items.sort_by(|a, b| a.name.cmp(&b.name));
     items.dedup_by(|a, b| a.name == b.name);
     let bytes =
@@ -335,9 +335,9 @@ pub fn detect_backends_with_provider(
         os_keyring_available: avail,
         os_keyring_tool: provider.tool_name().map(str::to_string),
         preferred: if avail {
-            SecretBackendKind::OsKeyring
+            VaultBackendKind::OsKeyring
         } else {
-            SecretBackendKind::LocalVaultFile
+            VaultBackendKind::LocalVaultFile
         },
         local_vault_path: vault_path(state_dir).display().to_string(),
     }
@@ -348,13 +348,13 @@ pub fn detect_backends(state_dir: &Path) -> BackendAvailability {
     detect_backends_with_provider(state_dir, &kr)
 }
 
-pub fn set_secret_with_provider(
+pub fn store_vault_entry_with_provider(
     state_dir: &Path,
-    name: &str,
+    label: &str,
     value: &str,
     provider: &dyn KeyringProvider,
-) -> Result<SecretMetadata, String> {
-    let clean_name = validate_secret_name(name)?;
+) -> Result<VaultEntryMeta, String> {
+    let entry_label = validate_entry_label(label)?;
     let trimmed_val = value.trim_end_matches(&['\r', '\n'][..]);
     if trimmed_val.trim().is_empty() {
         return Err("secret value must not be empty".to_string());
@@ -365,44 +365,48 @@ pub fn set_secret_with_provider(
         );
     }
 
-    let backend = if provider.is_available() && provider.store(&clean_name, trimmed_val).is_ok() {
+    let backend = if provider.is_available() && provider.store(&entry_label, trimmed_val).is_ok() {
         let mut vmap = load_vault_map(state_dir);
-        if vmap.remove(&clean_name).is_some() {
+        if vmap.remove(&entry_label).is_some() {
             let _ = save_vault_map(state_dir, &vmap);
         }
-        SecretBackendKind::OsKeyring
+        VaultBackendKind::OsKeyring
     } else {
         let mut vmap = load_vault_map(state_dir);
-        vmap.insert(clean_name.clone(), trimmed_val.to_string());
+        vmap.insert(entry_label.clone(), trimmed_val.to_string());
         save_vault_map(state_dir, &vmap)?;
-        SecretBackendKind::LocalVaultFile
+        VaultBackendKind::LocalVaultFile
     };
 
-    let meta = SecretMetadata {
-        name: clean_name.clone(),
+    let meta = VaultEntryMeta {
+        name: entry_label.clone(),
         backend,
         updated_at_epoch: now_epoch().max(1),
     };
-    let mut idx: Vec<SecretMetadata> = list_secret_names(state_dir)
+    let mut idx: Vec<VaultEntryMeta> = list_vault_entries(state_dir)
         .into_iter()
-        .filter(|m| m.name != clean_name)
+        .filter(|m| m.name != entry_label)
         .collect();
     idx.push(meta.clone());
     save_index(state_dir, idx)?;
     Ok(meta)
 }
 
-pub fn set_secret(state_dir: &Path, name: &str, value: &str) -> Result<SecretMetadata, String> {
+pub fn store_vault_entry(
+    state_dir: &Path,
+    label: &str,
+    value: &str,
+) -> Result<VaultEntryMeta, String> {
     let kr = SystemKeyring::detect();
-    set_secret_with_provider(state_dir, name, value, &kr)
+    store_vault_entry_with_provider(state_dir, label, value, &kr)
 }
 
-pub fn delete_secret_with_provider(
+pub fn remove_vault_entry_with_provider(
     state_dir: &Path,
     name: &str,
     provider: &dyn KeyringProvider,
 ) -> Result<bool, String> {
-    let clean_name = validate_secret_name(name)?;
+    let clean_name = validate_entry_label(name)?;
     let mut removed = false;
     if provider.is_available() && provider.delete(&clean_name).unwrap_or(false) {
         removed = true;
@@ -412,8 +416,8 @@ pub fn delete_secret_with_provider(
         save_vault_map(state_dir, &vmap)?;
         removed = true;
     }
-    let prev = list_secret_names(state_dir);
-    let next: Vec<SecretMetadata> = prev
+    let prev = list_vault_entries(state_dir);
+    let next: Vec<VaultEntryMeta> = prev
         .iter()
         .filter(|m| m.name != clean_name)
         .cloned()
@@ -425,9 +429,9 @@ pub fn delete_secret_with_provider(
     Ok(removed)
 }
 
-pub fn delete_secret(state_dir: &Path, name: &str) -> Result<bool, String> {
+pub fn remove_vault_entry(state_dir: &Path, name: &str) -> Result<bool, String> {
     let kr = SystemKeyring::detect();
-    delete_secret_with_provider(state_dir, name, &kr)
+    remove_vault_entry_with_provider(state_dir, name, &kr)
 }
 
 pub(crate) fn resolve_secret_value_with_provider(
@@ -435,13 +439,13 @@ pub(crate) fn resolve_secret_value_with_provider(
     name: &str,
     provider: &dyn KeyringProvider,
 ) -> Result<String, String> {
-    let clean_name = validate_secret_name(name)?;
-    let indexed_backend = list_secret_names(state_dir)
+    let clean_name = validate_entry_label(name)?;
+    let indexed_backend = list_vault_entries(state_dir)
         .into_iter()
         .find(|m| m.name == clean_name)
         .map(|m| m.backend);
 
-    if indexed_backend != Some(SecretBackendKind::LocalVaultFile) && provider.is_available() {
+    if indexed_backend != Some(VaultBackendKind::LocalVaultFile) && provider.is_available() {
         if let Ok(Some(val)) = provider.lookup(&clean_name) {
             return Ok(val);
         }

@@ -111,6 +111,12 @@ pub struct PickRequest {
     pub optimize: Option<crate::config::OptimizationProfile>,
     /// Suppress lower-tier down-tiering on this pick (used by retry step-up).
     pub disable_downtier: bool,
+    /// Optional hierarchical capability facet path (e.g. "spatial-3d/scene/openusd").
+    pub facet: Option<String>,
+    /// Required input/output modalities and protocol capabilities.
+    pub required_modalities: Vec<crate::facets::Modality>,
+    /// Hard-fail instead of falling back to text-only models when media modalities are absent.
+    pub strict_modality_gate: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -173,6 +179,12 @@ pub struct PickResult {
     /// Cloud/third-party-backed prompt when an uninstalled vetted harness clearly outperforms installed ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_harness_install: Option<crate::harness::upgrade_advisor::HarnessInstallPrompt>,
+    /// Resolved hierarchical capability facet path when inferred or supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet: Option<String>,
+    /// Active modality and protocol requirements enforced during selection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_modalities: Vec<String>,
 }
 
 /// Parse `"auto"` or `"auto:<task-or-tier>"`. Returns `None` for explicit model names.
@@ -337,6 +349,14 @@ pub fn task_target_tier(task: &str) -> (Tier, Vec<String>) {
     }
     if norm.is_empty() {
         (Tier::Medium, Vec::new())
+    } else if let Some((fp, seed)) = crate::facets::resolve_freeform_facet(&norm) {
+        let tier = seed.map_or(Tier::Medium, |s| s.default_tier);
+        let mut kws = vec![norm, fp.as_str().to_string()];
+        let root = fp.root_domain().to_string();
+        if !kws.contains(&root) {
+            kws.push(root);
+        }
+        (tier, kws)
     } else {
         (Tier::Medium, vec![norm])
     }
@@ -352,6 +372,7 @@ pub(crate) fn capability_score(spec: &ModelSpec, keywords: &[String]) -> u8 {
             .iter()
             .chain(spec.tags.iter())
             .chain(spec.capabilities.iter())
+            .chain(spec.facets.iter())
             .any(|v| v.eq_ignore_ascii_case(kw));
         if in_meta {
             return 2;
@@ -364,6 +385,29 @@ pub(crate) fn capability_score(spec: &ModelSpec, keywords: &[String]) -> u8 {
         }
     }
     0
+}
+
+pub(crate) fn capability_score_for_model(
+    name: &str,
+    spec: &ModelSpec,
+    keywords: &[String],
+    target_facet: Option<&crate::facets::FacetPath>,
+) -> u8 {
+    let base = capability_score(spec, keywords);
+    let Some(fp) = target_facet.filter(|f| f.as_str() != "general") else {
+        return base;
+    };
+    let model_facets = crate::facets::effective_model_facets(name, spec);
+    let aff = crate::facets::facet_affinity_score(fp, &model_facets);
+    if aff >= 0.85 {
+        3
+    } else if aff >= 0.45 {
+        base.max(2)
+    } else if aff > 0.0 {
+        base.max(1)
+    } else {
+        base
+    }
 }
 
 #[path = "selector_rank.rs"]

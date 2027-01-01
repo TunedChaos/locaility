@@ -321,6 +321,10 @@ pub struct DecisionExplanation {
     pub effective_profile: String,
     pub inferred_task: String,
     pub inferred_tier: String,
+    #[serde(default)]
+    pub inferred_facet: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_modalities: Vec<String>,
     pub input_tokens: usize,
     pub signals: Vec<String>,
     pub quality_floor: f64,
@@ -370,6 +374,13 @@ pub fn explain_decision(
         min_context: (analysis.input_tokens > 32).then_some(analysis.min_context_tokens),
         urgency,
         optimize,
+        facet: (analysis.inferred_facet != "general").then(|| analysis.inferred_facet.clone()),
+        required_modalities: analysis
+            .required_modalities
+            .iter()
+            .filter_map(|m| crate::facets::Modality::parse(m))
+            .collect(),
+        strict_modality_gate: analysis.strict_modality_gate,
         ..PickRequest::default()
     };
     let bctx = BanditContext {
@@ -515,6 +526,8 @@ pub fn explain_decision(
         effective_profile: policy.profile.as_str().to_string(),
         inferred_task: eff_task,
         inferred_tier: target_tier.as_str().to_string(),
+        inferred_facet: analysis.inferred_facet,
+        required_modalities: analysis.required_modalities,
         input_tokens: analysis.input_tokens,
         signals: analysis.signals,
         quality_floor: (q_floor * 10000.0).round() / 10000.0,

@@ -101,6 +101,7 @@ fn migrate_usage_db_upgrades_minimal_v0_and_preserves_rows() {
         "monitor_samples",
         "monitor_events",
         "energy_samples",
+        "facet_scorecards",
         "harness_scorecards",
         "benchmarks",
         "downloads",

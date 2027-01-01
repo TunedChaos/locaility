@@ -9,7 +9,10 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::{delete_secret, detect_backends, list_secret_names, set_secret, validate_secret_name};
+use super::{
+    detect_backends, list_vault_entries, remove_vault_entry, store_vault_entry,
+    validate_entry_label,
+};
 
 const SECRET_USAGE: &str = "usage: locaility secret <list|set|delete|backends> [options]
 
@@ -68,7 +71,7 @@ impl Drop for NoEchoGuard {
     }
 }
 
-fn read_secret_interactive_or_stdin(name: &str, from_stdin: bool) -> Result<String, String> {
+fn read_hidden_entry_input(entry_label: &str, from_stdin: bool) -> Result<String, String> {
     if from_stdin {
         let mut line = String::new();
         io::stdin()
@@ -82,7 +85,7 @@ fn read_secret_interactive_or_stdin(name: &str, from_stdin: bool) -> Result<Stri
             "stdin is not a terminal; pass --stdin to pipe a secret value safely".to_string(),
         );
     }
-    eprint!("Enter secret value for {name} (input hidden): ");
+    eprint!("Enter secret value for {entry_label} (input hidden): ");
     let _ = io::stderr().flush();
     #[cfg(unix)]
     let _guard = NoEchoGuard::disable_stdin_echo();
@@ -101,7 +104,7 @@ pub fn cmd_secret(argv: &[String], state_dir: &Path) -> i32 {
     let as_json = argv.iter().any(|a| a == "--json");
     match argv[0].as_str() {
         "list" => {
-            let items = list_secret_names(state_dir);
+            let items = list_vault_entries(state_dir);
             if as_json {
                 println!(
                     "{}",
@@ -177,21 +180,21 @@ pub fn cmd_secret(argv: &[String], state_dir: &Path) -> i32 {
                 eprintln!("locaility secret set: missing <NAME>\n{SECRET_USAGE}");
                 return 2;
             };
-            let clean_name = match validate_secret_name(raw_name) {
+            let entry_label = match validate_entry_label(raw_name) {
                 Ok(n) => n,
                 Err(e) => {
                     eprintln!("locaility secret set: {e}");
                     return 2;
                 }
             };
-            let secret_val = match read_secret_interactive_or_stdin(&clean_name, from_stdin) {
+            let raw_input = match read_hidden_entry_input(&entry_label, from_stdin) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("locaility secret set: {e}");
                     return 2;
                 }
             };
-            match set_secret(state_dir, &clean_name, &secret_val) {
+            match store_vault_entry(state_dir, &entry_label, &raw_input) {
                 Ok(meta) => {
                     if as_json {
                         println!(
@@ -219,7 +222,7 @@ pub fn cmd_secret(argv: &[String], state_dir: &Path) -> i32 {
                 eprintln!("locaility secret delete: missing <NAME>");
                 return 2;
             };
-            match delete_secret(state_dir, raw_name) {
+            match remove_vault_entry(state_dir, raw_name) {
                 Ok(removed) => {
                     if as_json {
                         println!(

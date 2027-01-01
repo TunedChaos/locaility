@@ -13,7 +13,8 @@ use crate::harness::pty_prompts::InputSource;
 use crate::harness::pty_session::{global_session_manager, SendInputReq, StartSessionOpts};
 use crate::harness::upgrade_advisor::dismiss_harness_recommendation;
 use crate::secrets_store::{
-    delete_secret, detect_backends, list_secret_names, set_secret, validate_secret_name,
+    detect_backends, list_vault_entries, remove_vault_entry, store_vault_entry,
+    validate_entry_label,
 };
 
 fn str_field(args: &Value, key: &str) -> Option<String> {
@@ -153,7 +154,7 @@ pub(super) fn handle_pty_and_secrets_post(
         "secret_list" => Some(Ok((
             json!({
                 "backends": detect_backends(state_dir),
-                "items": list_secret_names(state_dir),
+                "items": list_vault_entries(state_dir),
             }),
             false,
         ))),
@@ -163,7 +164,7 @@ pub(super) fn handle_pty_and_secrets_post(
             };
             if dry_run {
                 return Some(
-                    validate_secret_name(&name)
+                    validate_entry_label(&name)
                         .map(|clean| (json!({"dry_run": true, "name": clean}), false)),
                 );
             }
@@ -171,7 +172,7 @@ pub(super) fn handle_pty_and_secrets_post(
                 return Some(Err("'value' field is required".to_string()));
             };
             Some(
-                set_secret(state_dir, &name, val)
+                store_vault_entry(state_dir, &name, val)
                     .map(|meta| (json!({"ok": true, "secret": meta}), false)),
             )
         }
@@ -181,12 +182,12 @@ pub(super) fn handle_pty_and_secrets_post(
             };
             if dry_run {
                 return Some(
-                    validate_secret_name(&name)
+                    validate_entry_label(&name)
                         .map(|clean| (json!({"dry_run": true, "name": clean}), false)),
                 );
             }
             Some(
-                delete_secret(state_dir, &name)
+                remove_vault_entry(state_dir, &name)
                     .map(|deleted| (json!({"ok": true, "name": name, "deleted": deleted}), false)),
             )
         }

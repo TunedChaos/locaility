@@ -84,6 +84,7 @@ struct ParsedHeader {
     kv_count: u64,
     templates: BTreeMap<String, String>,
     arch: GgufArchMeta,
+    model_meta: crate::facets::GgufModelMeta,
 }
 
 /// Architecture and MoE expert geometry extracted in O(1) streaming memory from a GGUF header.
@@ -201,12 +202,44 @@ impl<R: Read> HeaderReader<R> {
                 let len = self.read_u64()?;
                 if key == "general.architecture" && len <= 128 {
                     let s = self.read_utf8(len)?;
+                    if s.eq_ignore_ascii_case("clip") {
+                        out.model_meta.has_vision_projector = true;
+                    }
                     out.arch.arch = Some(s);
+                } else if matches!(
+                    key,
+                    "general.name"
+                        | "general.basename"
+                        | "general.finetune"
+                        | "general.description"
+                ) && len <= 4096
+                {
+                    let s = self.read_utf8(len)?;
+                    match key {
+                        "general.name" => out.model_meta.general_name = Some(s),
+                        "general.basename" => out.model_meta.basename = Some(s),
+                        "general.finetune" => out.model_meta.finetune = Some(s),
+                        "general.description" => out.model_meta.description = Some(s),
+                        _ => {}
+                    }
+                } else if matches!(key, "general.tags" | "general.languages")
+                    && depth > 0
+                    && len <= 256
+                {
+                    let s = self.read_utf8(len)?;
+                    if key == "general.tags" && out.model_meta.tags.len() < 64 {
+                        out.model_meta.tags.push(s);
+                    } else if key == "general.languages" && out.model_meta.languages.len() < 32 {
+                        out.model_meta.languages.push(s);
+                    }
                 } else if is_chat_template_key(key) {
                     if len > MAX_CAPTURED_STRING_BYTES {
                         return Err(ParseError::StringTooLong(len));
                     }
                     let s = self.read_utf8(len)?;
+                    if s.contains("tools") || s.contains("tool_call") {
+                        out.model_meta.chat_template_supports_tools = true;
+                    }
                     let slot_key = if out.templates.contains_key(key) {
                         format!("{key}#{}", out.templates.len())
                     } else {
@@ -257,9 +290,13 @@ impl<R: Read> HeaderReader<R> {
             kv_count,
             templates: BTreeMap::new(),
             arch: GgufArchMeta::default(),
+            model_meta: crate::facets::GgufModelMeta::default(),
         };
         for _ in 0..kv_count {
             let key = self.read_key()?;
+            if key.starts_with("clip.") || key.contains(".vision.") {
+                out.model_meta.has_vision_projector = true;
+            }
             let ty = self.read_u32()?;
             self.read_value(&key, ty, &mut out, 0)?;
         }
@@ -419,6 +456,18 @@ pub fn extract_gguf_arch_meta(path: &Path) -> Option<GgufArchMeta> {
         return None;
     }
     reader.parse_after_magic().ok().map(|h| h.arch)
+}
+
+/// Stream only the GGUF header metadata table (`O(1)` memory) to extract model-card specialty tags,
+/// fine-tune labels, languages, vision projector indicators, and tool-calling chat template support.
+pub fn extract_gguf_model_meta(path: &Path) -> Option<crate::facets::GgufModelMeta> {
+    let file = File::open(path).ok()?;
+    let mut reader = HeaderReader::new(BufReader::with_capacity(64 * 1024, file));
+    let magic = reader.read_bytes::<4>().ok()?;
+    if &magic != b"GGUF" {
+        return None;
+    }
+    reader.parse_after_magic().ok().map(|h| h.model_meta)
 }
 
 #[cfg(test)]

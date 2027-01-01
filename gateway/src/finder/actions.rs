@@ -472,6 +472,7 @@ pub struct RegisterGgufArgs<'a> {
     pub params_b: Option<f64>,
     pub pinned_revision: Option<&'a str>,
     pub sha256_digests: &'a std::collections::BTreeMap<String, String>,
+    pub hf_detail: Option<&'a Value>,
 }
 
 pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(), FindError> {
@@ -492,6 +493,65 @@ pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(),
         "added_by": "llm-find",
         "added": args.date,
     });
+    let mut facets: Vec<String> = Vec::new();
+    let mut modalities: Vec<String> = Vec::new();
+    if let Some((fp, seed)) = crate::facets::resolve_freeform_facet(args.cap) {
+        if fp.as_str() != "general" {
+            facets.push(fp.as_str().to_string());
+        }
+        if let Some(s) = seed {
+            for m in s.required_modalities {
+                let ms = m.as_str().to_string();
+                if !modalities.contains(&ms) {
+                    modalities.push(ms);
+                }
+            }
+        }
+    }
+    if let Some(det) = args.hf_detail {
+        let h = crate::facets::harvest_from_hf_detail(det);
+        for f in h.facets {
+            if !facets.contains(&f) {
+                facets.push(f);
+            }
+        }
+        for m in h.modalities {
+            if !modalities.contains(&m) {
+                modalities.push(m);
+            }
+        }
+        if let Some(bm) = h.base_model {
+            entry["base_model"] = json!(bm);
+        }
+    }
+    if let Some(first_rel) = args.sha256_digests.keys().next() {
+        let hub = crate::runtime::hf_hub_dir().join(format!("models--{}", repo_slug(args.repo)));
+        if let Ok(snaps) = fs::read_dir(hub.join("snapshots")) {
+            for snap in snaps.flatten() {
+                let cand = snap.path().join(first_rel);
+                if let Some(gmeta) = crate::finder::gguf_header::extract_gguf_model_meta(&cand) {
+                    let gh = crate::facets::harvest_from_gguf_meta(&gmeta);
+                    for f in gh.facets {
+                        if !facets.contains(&f) {
+                            facets.push(f);
+                        }
+                    }
+                    for m in gh.modalities {
+                        if !modalities.contains(&m) {
+                            modalities.push(m);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if !facets.is_empty() {
+        entry["facets"] = json!(facets);
+    }
+    if !modalities.is_empty() {
+        entry["modalities"] = json!(modalities);
+    }
     if let Some(pb) = args.params_b.filter(|&v| v > 0.0) {
         entry["params_b"] = json!((pb * 100.0).round() / 100.0);
     }

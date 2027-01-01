@@ -123,7 +123,7 @@ fn cap_score(detail: &Value, spec: &Value, cap_name: &str) -> f64 {
         );
     }
     let kw = words.iter().any(|w| term_matches(w, &text));
-    if detail.get("pipeline_tag").and_then(Value::as_str)
+    let base: f64 = if detail.get("pipeline_tag").and_then(Value::as_str)
         == spec.get("pipeline").and_then(Value::as_str)
     {
         if kw {
@@ -133,7 +133,20 @@ fn cap_score(detail: &Value, spec: &Value, cap_name: &str) -> f64 {
         }
     } else {
         0.3
-    }
+    };
+    let facet_boost = crate::facets::resolve_freeform_facet(cap_name)
+        .filter(|(fp, _)| fp.as_str() != "general")
+        .map(|(target_fp, _)| {
+            let harvested = crate::facets::harvest_from_hf_detail(detail);
+            let m_facets: Vec<crate::facets::FacetPath> = harvested
+                .facets
+                .iter()
+                .filter_map(|s| crate::facets::FacetPath::parse(s))
+                .collect();
+            crate::facets::facet_affinity_score(&target_fp, &m_facets)
+        })
+        .unwrap_or(0.0);
+    base.max(0.55 + 0.45 * facet_boost).min(1.0)
 }
 
 pub fn fit_flag(row: &CandidateRow) -> &'static str {

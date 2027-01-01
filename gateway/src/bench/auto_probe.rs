@@ -353,6 +353,32 @@ pub fn detect_pain_signals(
                 }
             }
         }
+
+        // Demand-driven facet gap detection: surface leaf specialties with high escalations.
+        for fc in snap.facet_cards().values() {
+            if fc.key.node_id == "local"
+                && (fc.key.hardware_fingerprint == hw_fp
+                    || fc.key.hardware_fingerprint.starts_with(&fp_prefix))
+                && fc.total_runs >= 5
+                && fc.key.facet.contains('/')
+                && (fc.escalation_rate() > 0.20 || fc.posterior_mean() < 0.75)
+            {
+                signals.push(RadarPainSignal {
+                    kind: "facet_high_escalation".to_string(),
+                    tier: fc.key.task_tier.as_str().to_string(),
+                    role: fc.key.facet.clone(),
+                    summary: format!(
+                        "Model '{}' on facet '{}' ({}) has {:.0}% pass mean and {:.0}% escalation rate across {} runs.",
+                        fc.key.model_id,
+                        fc.key.facet,
+                        fc.key.task_tier.as_str(),
+                        fc.posterior_mean() * 100.0,
+                        fc.escalation_rate() * 100.0,
+                        fc.total_runs
+                    ),
+                });
+            }
+        }
     }
     signals
 }

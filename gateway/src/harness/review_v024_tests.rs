@@ -25,7 +25,7 @@ use crate::config::Config;
 use crate::hooks::guards::{needs_user_approval, safe_locaility_auto_approve};
 use crate::hooks::harness_match::build_session_start_radar_notice;
 use crate::kit::test_env::unique_temp_dir;
-use crate::secrets_store::{set_secret_with_provider, KeyringProvider};
+use crate::secrets_store::{store_vault_entry_with_provider, KeyringProvider};
 use crate::selector::{SlotSnapshot, Tier};
 
 struct NoKeyring;
@@ -50,7 +50,8 @@ impl KeyringProvider for NoKeyring {
 #[test]
 fn review_rejects_multiline_secret_values_and_redacts_hf_tokens() {
     let dir = unique_temp_dir("locaility-rev-multiline");
-    let err = set_secret_with_provider(&dir, "HF_TOKEN", "first_line\ninjected_cmd", &NoKeyring);
+    let err =
+        store_vault_entry_with_provider(&dir, "HF_TOKEN", "first_line\ninjected_cmd", &NoKeyring);
     assert!(
         err.is_err(),
         "internal newline in secret value must be rejected"

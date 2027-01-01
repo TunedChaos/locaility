@@ -31,7 +31,7 @@ use crate::harness::{
     load_harness_config_block, load_harnesses, wire, AutonomyTier,
 };
 use crate::profiles::model_intel::{load_verified_model_intel, read_model_intel_meta};
-use crate::secrets_store::{detect_backends, list_secret_names};
+use crate::secrets_store::{detect_backends, list_vault_entries};
 use crate::selector::Tier;
 
 fn str_field(args: &Value, key: &str) -> Option<String> {
@@ -154,7 +154,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
         "active_pty_sessions": global_session_manager().list_active(),
         "secrets": {
             "backends": detect_backends(state_dir),
-            "items": list_secret_names(state_dir),
+            "items": list_vault_entries(state_dir),
         },
         "auto_sync_installed": h_block.auto_sync_installed,
         "auto_pool": pool_ids,
