@@ -499,3 +499,113 @@ fn passive_media_usage_records_facet_scorecards_only_and_honors_custom_tag() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn worker_health_facet_summaries_round_trip_additively_and_preserve_coordinator_escalations() {
+    use crate::node_health::parse_health_report;
+    use crate::scorecard::facet_store::{
+        get_facet_scorecard, merge_remote_worker_facet_summaries, record_facet_lineage_outcome,
+        record_retroactive_facet_escalation, FacetScorecardKey,
+    };
+    use crate::scorecard::FacetScorecardSummary;
+
+    // 1. Legacy worker `/health` JSON without `facet_scorecard_summaries` parses cleanly.
+    let legacy = parse_health_report(&serde_json::json!({
+        "status": "ok",
+        "version": "0.33.0",
+        "hardware_fingerprint": "fp_worker1"
+    }));
+    assert!(legacy.facet_scorecard_summaries.is_empty());
+
+    // 2. New worker `/health` JSON parses valid facet summaries and drops NaN/control-char entries.
+    let modern = parse_health_report(&serde_json::json!({
+        "status": "ok",
+        "version": "0.34.1",
+        "hardware_fingerprint": "fp_worker1",
+        "facet_scorecard_summaries": [
+            {
+                "facet": "audio/speech/tts",
+                "task_tier": "small",
+                "model_id": "piper-lessac",
+                "alpha": 5.5,
+                "beta": 2.5,
+                "mean_p_success": 0.688,
+                "ewma_latency_ms": 540.0,
+                "ewma_tok_s": 81.2,
+                "ewma_wh": 0.008,
+                "total_runs": 3
+            },
+            {
+                "facet": "not-a-valid-facet///",
+                "task_tier": "small",
+                "model_id": "bad",
+                "alpha": -1.0,
+                "beta": 2.0,
+                "mean_p_success": 0.5
+            }
+        ]
+    }));
+    assert_eq!(modern.facet_scorecard_summaries.len(), 1);
+    assert_eq!(modern.facet_scorecard_summaries[0].facet, "audio/speech/tts");
+
+    // 3. Coordinator merge keeps coordinator-recorded escalations authoritative.
+    let conn = Connection::open_in_memory().unwrap();
+    let rcfg = RouterConfig::default();
+    record_facet_lineage_outcome(
+        &conn,
+        "worker-a",
+        "fp_worker1",
+        "piper-lessac",
+        Some("audio/speech/tts"),
+        Tier::Small,
+        true,
+        false,
+        Some(600.0),
+        Some(70.0),
+        Some(0.01),
+        &rcfg,
+    )
+    .unwrap();
+    record_retroactive_facet_escalation(
+        &conn,
+        "worker-a",
+        "fp_worker1",
+        "piper-lessac",
+        Some("audio/speech/tts"),
+        Tier::Small,
+        true,
+        &rcfg,
+    )
+    .unwrap();
+
+    let incoming = vec![FacetScorecardSummary {
+        facet: "audio/speech/tts".into(),
+        task_tier: Tier::Small,
+        model_id: "piper-lessac".into(),
+        alpha: 8.5,
+        beta: 2.5,
+        mean_p_success: 0.773,
+        ewma_latency_ms: 510.0,
+        ewma_tok_s: 84.0,
+        ewma_wh: 0.007,
+        total_runs: 6,
+    }];
+    let merged =
+        merge_remote_worker_facet_summaries(&conn, "worker-a", "fp_worker1", &incoming).unwrap();
+    assert_eq!(merged, 1);
+    let saved = get_facet_scorecard(
+        &conn,
+        &FacetScorecardKey::new(
+            "worker-a",
+            "fp_worker1",
+            "piper-lessac",
+            "audio/speech/tts",
+            Tier::Small,
+        ),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(saved.escalations, 1, "coordinator escalations must not be wiped");
+    assert_eq!(saved.total_runs, 6);
+    assert!((saved.ewma_tok_s - 84.0).abs() < 1e-6);
+}

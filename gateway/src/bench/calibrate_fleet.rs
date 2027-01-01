@@ -336,6 +336,199 @@ pub fn community_tier_metadata(
     })
 }
 
+/// Validate and normalize `--nodes` target names (`"all"` expands to `"local"`
+/// plus every configured remote worker). Empty slice returns an empty Vec so
+/// default single-node model affinity routing is preserved.
+pub fn resolve_calibration_target_nodes(
+    cfg: &Config,
+    requested_nodes: &[String],
+) -> Result<Vec<String>, String> {
+    if requested_nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if requested_nodes
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case("all"))
+    {
+        let mut all = vec!["local".to_string()];
+        for k in cfg.nodes.keys() {
+            if k != "local" && !all.contains(k) {
+                all.push(k.clone());
+            }
+        }
+        return Ok(all);
+    }
+    let mut out = Vec::new();
+    for raw in requested_nodes {
+        let name = raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if name != "local" && !cfg.nodes.contains_key(name) {
+            return Err(format!("node '{name}' is not configured in config.json"));
+        }
+        if !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// True when `spec` fits at least one slot belonging to `node`.
+pub fn model_fits_target_node(
+    cfg: &Config,
+    node: &str,
+    spec: &crate::config::ModelSpec,
+    fallback_budget_gib: f64,
+) -> bool {
+    if spec.bypasses_mem_cap(&cfg.runtime) {
+        return true;
+    }
+    let sz = spec.size_gib.unwrap_or(0.0);
+    let need = if spec.memory_gib > 0.0 {
+        spec.memory_gib
+    } else if sz > 0.0 {
+        sz
+    } else {
+        0.0
+    };
+    if need <= 0.0 {
+        return true;
+    }
+    let node_slots: Vec<_> = cfg
+        .slots
+        .iter()
+        .filter(|s| s.node.as_deref().unwrap_or("local") == node)
+        .collect();
+    if node_slots.is_empty() {
+        return fallback_budget_gib <= 0.0 || need <= fallback_budget_gib;
+    }
+    node_slots
+        .iter()
+        .any(|s| s.memory_gib <= 0.0 || need <= s.memory_gib)
+}
+
+/// Expand `(model, target_node, strict_pin)` calibration work items.
+pub fn build_calibration_work_pairs(
+    cfg: &Config,
+    selected_models: &[String],
+    explicit_nodes: &[String],
+    fallback_budget_gib: f64,
+) -> Vec<(String, String, bool)> {
+    if explicit_nodes.is_empty() {
+        return selected_models
+            .iter()
+            .map(|m| {
+                (
+                    m.clone(),
+                    crate::bench::energy_window::resolve_target_node(cfg, m),
+                    false,
+                )
+            })
+            .collect();
+    }
+    let mut pairs = Vec::new();
+    for node in explicit_nodes {
+        for model in selected_models {
+            if let Some(spec) = cfg.models.get(model) {
+                if model_fits_target_node(cfg, node, spec, fallback_budget_gib) {
+                    pairs.push((model.clone(), node.clone(), true));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Resolve `node -> hardware_fingerprint` map using `GET /admin/nodes` for
+/// live remote workers, falling back to deterministic slot fingerprints.
+pub async fn fetch_node_fingerprints(
+    gateway_url: &str,
+    admin_hdrs: &[(&str, String)],
+    cfg: &Config,
+    local_fp: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    out.insert("local".to_string(), local_fp.to_string());
+    let url = format!("{}/admin/nodes", gateway_url.trim_end_matches('/'));
+    if let Ok((200..=299, body)) = crate::http_client::get_json(&url, admin_hdrs, 5.0).await {
+        let arr = body
+            .get("nodes")
+            .and_then(Value::as_array)
+            .or_else(|| body.as_array());
+        if let Some(items) = arr {
+            for item in items {
+                let Some(name) = item.get("name").and_then(Value::as_str).map(str::trim) else {
+                    continue;
+                };
+                if let Some(fp) = item
+                    .get("hardware_fingerprint")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.insert(name.to_string(), fp.to_string());
+                }
+            }
+        }
+    }
+    for name in cfg.nodes.keys() {
+        out.entry(name.clone()).or_insert_with(|| {
+            let remote_slots: Vec<crate::selector::SlotSnapshot> = cfg
+                .slots
+                .iter()
+                .filter(|s| s.node.as_deref() == Some(name.as_str()))
+                .map(|s| crate::selector::SlotSnapshot {
+                    name: s.name.clone(),
+                    memory_gib: s.memory_gib,
+                    device: s.device.clone().unwrap_or_else(|| "gpu".to_string()),
+                    node: name.clone(),
+                    ..crate::selector::SlotSnapshot::default()
+                })
+                .collect();
+            let refs: Vec<&_> = remote_slots.iter().collect();
+            crate::scorecard::fingerprint::compute_hardware_fingerprint(&cfg.runtime, None, &refs)
+        });
+    }
+    out
+}
+
+/// Query uninstalled hardware-eligible leaderboard challengers for `role`.
+pub async fn collect_uninstalled_suggestions(
+    role: &str,
+    max_challengers: usize,
+    seed_priors: bool,
+    state_dir: &Path,
+) -> Vec<crate::bench::calibrate::UninstalledSuggestion> {
+    let ch_opts = crate::finder::challengers::ChallengerOpts {
+        role: Some(role.to_string()),
+        source: "leaderboard".to_string(),
+        node: None,
+        limit: max_challengers,
+        max_gb: None,
+        seed_priors,
+    };
+    let Ok(rep) = crate::finder::challengers::discover_challengers(&ch_opts, state_dir).await
+    else {
+        return Vec::new();
+    };
+    rep.roles
+        .into_iter()
+        .flat_map(|r| r.candidates)
+        .filter(|c| c.fits_memory && c.fits_disk && !c.already_installed)
+        .take(max_challengers)
+        .map(|c| crate::bench::calibrate::UninstalledSuggestion {
+            name: c.name,
+            source: c.source,
+            hf_repo: c.hf_repo,
+            download_gib: c.download_gib,
+            est_memory_gib: c.est_memory_gib,
+            requires_user_confirmation: true,
+            dry_run_command: c.dry_run_command,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

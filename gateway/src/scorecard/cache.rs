@@ -20,7 +20,7 @@ use super::facet_store::{load_all_facet_scorecards, FacetScorecard, FacetScoreca
 use super::fingerprint::match_feasible_arms;
 use super::harness_store::{load_all_harness_scorecards, HarnessScorecard, HarnessScorecardKey};
 use super::store::{open_readonly, row_to_scorecard, table_exists, LoadScorecardsError};
-use super::{ModelScorecard, ScorecardKey, TierScorecardSummary};
+use super::{FacetScorecardSummary, ModelScorecard, ScorecardKey, TierScorecardSummary};
 use crate::selector::Tier;
 
 /// Map of `(node_id, arm_fingerprint, model_id)` to `ModelScorecard`.
@@ -408,6 +408,67 @@ pub fn top_summaries_for_node_cached(
                 ewma_cloud_reviews: (c.ewma_cloud_reviews * 100.0).round() / 100.0,
                 total_runs: c.total_runs,
                 is_seeded: c.is_seeded,
+            });
+        }
+    }
+    out
+}
+
+/// Build top `per_facet_limit` specialty/media facet summaries per `(facet, task_tier)`
+/// for `node_id` and `hardware_fingerprint` (including `:mode:runtime` arm suffixes).
+pub fn top_facet_summaries_for_node_cached(
+    state_dir: &Path,
+    node_id: &str,
+    hardware_fingerprint: &str,
+    per_facet_limit: usize,
+) -> Vec<FacetScorecardSummary> {
+    if per_facet_limit == 0 {
+        return Vec::new();
+    }
+    let Ok(Some(snap)) = snapshot_cached(state_dir) else {
+        return Vec::new();
+    };
+    let fp_prefix = format!("{hardware_fingerprint}:");
+    let mut by_facet: BTreeMap<(String, Tier), Vec<&FacetScorecard>> = BTreeMap::new();
+    for card in snap.facet_cards.values() {
+        if card.key.node_id == node_id
+            && card.total_runs > 0
+            && card.alpha.is_finite()
+            && card.beta.is_finite()
+            && card.alpha > 0.0
+            && card.beta > 0.0
+            && (card.key.hardware_fingerprint == hardware_fingerprint
+                || card.key.hardware_fingerprint.starts_with(&fp_prefix))
+        {
+            by_facet
+                .entry((card.key.facet.clone(), card.key.task_tier))
+                .or_default()
+                .push(card);
+        }
+    }
+    let mut out = Vec::new();
+    for ((facet, tier), mut cards) in by_facet {
+        cards.sort_by(|a, b| {
+            b.posterior_mean()
+                .total_cmp(&a.posterior_mean())
+                .then_with(|| b.ewma_tok_s.total_cmp(&a.ewma_tok_s))
+                .then_with(|| a.key.model_id.cmp(&b.key.model_id))
+        });
+        for c in cards.into_iter().take(per_facet_limit) {
+            if out.len() >= 32 {
+                return out;
+            }
+            out.push(FacetScorecardSummary {
+                facet: facet.clone(),
+                task_tier: tier,
+                model_id: c.key.model_id.clone(),
+                alpha: (c.alpha * 1000.0).round() / 1000.0,
+                beta: (c.beta * 1000.0).round() / 1000.0,
+                mean_p_success: (c.posterior_mean() * 1000.0).round() / 1000.0,
+                ewma_latency_ms: (c.ewma_latency_ms * 10.0).round() / 10.0,
+                ewma_tok_s: (c.ewma_tok_s * 10.0).round() / 10.0,
+                ewma_wh: (c.ewma_wh * 10_000.0).round() / 10_000.0,
+                total_runs: c.total_runs,
             });
         }
     }
