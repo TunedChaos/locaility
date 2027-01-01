@@ -409,3 +409,213 @@ fn non_finite_and_negative_telemetry_never_corrupt_stored_ewma_and_weak_prior_cl
     assert!((nan_prior.posterior_mean() - 0.50).abs() < 1e-9);
     assert!(nan_prior.alpha.is_finite() && nan_prior.beta.is_finite());
 }
+
+#[test]
+fn passive_media_usage_records_facet_scorecards_only_and_honors_custom_tag() {
+    use crate::kit::test_env::unique_temp_dir;
+    use crate::scorecard::facet_store::list_for_node_fingerprint as list_facets;
+    use crate::scorecard::fingerprint::{compute_arm_fingerprint, local_hardware_fingerprint};
+    use crate::scorecard::store::list_for_node_fingerprint as list_base;
+    use crate::usage::UsageRecord;
+
+    let dir = unique_temp_dir("locaility-passive-media-feedback");
+    let cfg_json = serde_json::json!({
+        "runtime": "llamacpp",
+        "slots": [{"name": "local-cpu", "device": "cpu", "memory_gib": 16.0}],
+        "models": {
+            "piper-lessac": {
+                "runtime": "piper",
+                "tier": "small",
+                "memory_gib": 0.5,
+                "modalities": ["audio_out"],
+                "facets": ["audio/speech/tts"]
+            },
+            "qwen3-4b": {
+                "tier": "small",
+                "memory_gib": 3.5
+            }
+        }
+    });
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&cfg_json).unwrap(),
+    )
+    .unwrap();
+    let cfg = crate::config::Config::from_value(&cfg_json).unwrap();
+    let base_fp = local_hardware_fingerprint(&cfg, &[]);
+    let piper_arm_fp = compute_arm_fingerprint(
+        &base_fp,
+        crate::config::ExecutionMode::Cpu,
+        "piper",
+        "llamacpp",
+    );
+
+    let conn = crate::scorecard::store::open_readwrite(&dir).unwrap();
+    let tts_rec = UsageRecord {
+        model: Some("piper-lessac".into()),
+        slot: Some("local-cpu".into()),
+        endpoint: Some("/v1/audio/speech".into()),
+        status: Some(200),
+        outcome: Some("ok".into()),
+        completion_tokens: Some(26),
+        latency_ms: Some(500),
+        ..UsageRecord::default()
+    };
+    crate::scorecard::feedback::on_local_usage_recorded(&conn, &dir, &tts_rec);
+
+    let base_rows = list_base(&conn, "local", &piper_arm_fp).unwrap();
+    assert!(
+        base_rows.is_empty(),
+        "dedicated media runtime must not write base model_scorecards: {base_rows:?}"
+    );
+    let facet_rows = list_facets(&conn, "local", &piper_arm_fp).unwrap();
+    assert!(
+        facet_rows.iter().any(|r| {
+            r.key.model_id == "piper-lessac"
+                && r.key.facet == "audio/speech/tts"
+                && r.total_runs == 1
+                && r.alpha > r.beta
+                && r.ewma_tok_s > 0.0
+        }),
+        "passive /v1/audio/speech must record passing audio/speech/tts facet scorecard: {facet_rows:?}"
+    );
+
+    // Caller-provided `tag` must take precedence over the default endpoint facet.
+    let custom_rec = UsageRecord {
+        model: Some("piper-lessac".into()),
+        slot: Some("local-cpu".into()),
+        endpoint: Some("/v1/audio/speech".into()),
+        tag: Some("audio/speech/postprocess".into()),
+        status: Some(200),
+        outcome: Some("ok".into()),
+        completion_tokens: Some(12),
+        latency_ms: Some(400),
+        ..UsageRecord::default()
+    };
+    crate::scorecard::feedback::on_local_usage_recorded(&conn, &dir, &custom_rec);
+    let facet_after = list_facets(&conn, "local", &piper_arm_fp).unwrap();
+    assert!(
+        facet_after
+            .iter()
+            .any(|r| r.key.facet == "audio/speech/postprocess" && r.total_runs == 1),
+        "explicit caller tag must override endpoint default facet: {facet_after:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn worker_health_facet_summaries_round_trip_additively_and_preserve_coordinator_escalations() {
+    use crate::node_health::parse_health_report;
+    use crate::scorecard::facet_store::{
+        get_facet_scorecard, merge_remote_worker_facet_summaries, record_facet_lineage_outcome,
+        record_retroactive_facet_escalation, FacetScorecardKey,
+    };
+    use crate::scorecard::FacetScorecardSummary;
+
+    // 1. Legacy worker `/health` JSON without `facet_scorecard_summaries` parses cleanly.
+    let legacy = parse_health_report(&serde_json::json!({
+        "status": "ok",
+        "version": "0.33.0",
+        "hardware_fingerprint": "fp_worker1"
+    }));
+    assert!(legacy.facet_scorecard_summaries.is_empty());
+
+    // 2. New worker `/health` JSON parses valid facet summaries and drops NaN/control-char entries.
+    let modern = parse_health_report(&serde_json::json!({
+        "status": "ok",
+        "version": "0.34.1",
+        "hardware_fingerprint": "fp_worker1",
+        "facet_scorecard_summaries": [
+            {
+                "facet": "audio/speech/tts",
+                "task_tier": "small",
+                "model_id": "piper-lessac",
+                "alpha": 5.5,
+                "beta": 2.5,
+                "mean_p_success": 0.688,
+                "ewma_latency_ms": 540.0,
+                "ewma_tok_s": 81.2,
+                "ewma_wh": 0.008,
+                "total_runs": 3
+            },
+            {
+                "facet": "not-a-valid-facet///",
+                "task_tier": "small",
+                "model_id": "bad",
+                "alpha": -1.0,
+                "beta": 2.0,
+                "mean_p_success": 0.5
+            }
+        ]
+    }));
+    assert_eq!(modern.facet_scorecard_summaries.len(), 1);
+    assert_eq!(
+        modern.facet_scorecard_summaries[0].facet,
+        "audio/speech/tts"
+    );
+
+    // 3. Coordinator merge keeps coordinator-recorded escalations authoritative.
+    let conn = Connection::open_in_memory().unwrap();
+    let rcfg = RouterConfig::default();
+    record_facet_lineage_outcome(
+        &conn,
+        "worker-a",
+        "fp_worker1",
+        "piper-lessac",
+        Some("audio/speech/tts"),
+        Tier::Small,
+        true,
+        false,
+        Some(600.0),
+        Some(70.0),
+        Some(0.01),
+        &rcfg,
+    )
+    .unwrap();
+    record_retroactive_facet_escalation(
+        &conn,
+        "worker-a",
+        "fp_worker1",
+        "piper-lessac",
+        Some("audio/speech/tts"),
+        Tier::Small,
+        true,
+        &rcfg,
+    )
+    .unwrap();
+
+    let incoming = vec![FacetScorecardSummary {
+        facet: "audio/speech/tts".into(),
+        task_tier: Tier::Small,
+        model_id: "piper-lessac".into(),
+        alpha: 8.5,
+        beta: 2.5,
+        mean_p_success: 0.773,
+        ewma_latency_ms: 510.0,
+        ewma_tok_s: 84.0,
+        ewma_wh: 0.007,
+        total_runs: 6,
+    }];
+    let merged =
+        merge_remote_worker_facet_summaries(&conn, "worker-a", "fp_worker1", &incoming).unwrap();
+    assert_eq!(merged, 1);
+    let saved = get_facet_scorecard(
+        &conn,
+        &FacetScorecardKey::new(
+            "worker-a",
+            "fp_worker1",
+            "piper-lessac",
+            "audio/speech/tts",
+            Tier::Small,
+        ),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        saved.escalations, 1,
+        "coordinator escalations must not be wiped"
+    );
+    assert_eq!(saved.total_runs, 6);
+    assert!((saved.ewma_tok_s - 84.0).abs() < 1e-6);
+}

@@ -469,3 +469,114 @@ pub fn record_retroactive_facet_escalation(
     }
     Ok(updated)
 }
+
+/// Merge worker-reported `/health` facet scorecard summaries into the coordinator's
+/// `facet_scorecards` table while keeping the coordinator authoritative for `escalations`.
+pub fn merge_remote_worker_facet_summaries(
+    conn: &Connection,
+    node_id: &str,
+    hardware_fingerprint: &str,
+    summaries: &[crate::scorecard::FacetScorecardSummary],
+) -> Result<usize, String> {
+    if node_id.trim().is_empty() || hardware_fingerprint.trim().is_empty() || summaries.is_empty() {
+        return Ok(0);
+    }
+    migrate(conn)?;
+    let now = clock::utc_now_iso();
+    let mut merged = 0usize;
+    for s in summaries {
+        if !s.alpha.is_finite()
+            || !s.beta.is_finite()
+            || s.alpha <= 0.0
+            || s.beta <= 0.0
+            || s.model_id.trim().is_empty()
+            || s.model_id.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let Some(fp_path) = FacetPath::parse(&s.facet) else {
+            continue;
+        };
+        if fp_path.as_str() == "general" {
+            continue;
+        }
+        let key = FacetScorecardKey::new(
+            node_id,
+            hardware_fingerprint,
+            s.model_id.trim(),
+            fp_path.as_str(),
+            s.task_tier,
+        );
+        let existing = get_facet_scorecard(conn, &key)?;
+        let (alpha, beta, escalations, total_runs) = match &existing {
+            Some(cur) if cur.escalations > 0 => {
+                let esc_f = cur.escalations as f64;
+                let adj_beta = s.beta.max(cur.beta).max(MIN_POSTERIOR_PARAM);
+                let adj_alpha = if s.alpha > esc_f {
+                    (s.alpha - esc_f).max(MIN_POSTERIOR_PARAM)
+                } else {
+                    cur.alpha.min(s.alpha).max(MIN_POSTERIOR_PARAM)
+                };
+                (
+                    adj_alpha,
+                    adj_beta,
+                    cur.escalations,
+                    s.total_runs.max(cur.total_runs),
+                )
+            }
+            Some(cur) => (s.alpha, s.beta, 0, s.total_runs.max(cur.total_runs)),
+            None => (s.alpha, s.beta, 0, s.total_runs),
+        };
+        let lat = if s.ewma_latency_ms.is_finite() && s.ewma_latency_ms >= 0.0 {
+            s.ewma_latency_ms
+        } else {
+            existing.as_ref().map_or(0.0, |c| c.ewma_latency_ms)
+        };
+        let tok_s = if s.ewma_tok_s.is_finite() && s.ewma_tok_s >= 0.0 {
+            s.ewma_tok_s
+        } else {
+            existing.as_ref().map_or(0.0, |c| c.ewma_tok_s)
+        };
+        let wh = if s.ewma_wh.is_finite() && s.ewma_wh >= 0.0 {
+            s.ewma_wh
+        } else {
+            existing.as_ref().map_or(0.0, |c| c.ewma_wh)
+        };
+        conn.execute(
+            "INSERT INTO facet_scorecards (
+               node_id, hardware_fingerprint, model_id, facet, task_tier,
+               alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh,
+               total_runs, escalations, last_used_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(node_id, hardware_fingerprint, model_id, facet, task_tier) DO UPDATE SET
+               alpha = excluded.alpha,
+               beta = excluded.beta,
+               ewma_latency_ms = excluded.ewma_latency_ms,
+               ewma_tok_s = excluded.ewma_tok_s,
+               ewma_wh = excluded.ewma_wh,
+               total_runs = excluded.total_runs,
+               escalations = excluded.escalations,
+               last_used_at = COALESCE(excluded.last_used_at, facet_scorecards.last_used_at),
+               updated_at = excluded.updated_at",
+            params![
+                key.node_id,
+                key.hardware_fingerprint,
+                key.model_id,
+                key.facet,
+                key.task_tier.as_str(),
+                alpha,
+                beta,
+                lat,
+                tok_s,
+                wh,
+                total_runs as i64,
+                escalations as i64,
+                existing.and_then(|c| c.last_used_at),
+                now,
+            ],
+        )
+        .map_err(|e| format!("merge_remote_worker_facet_summaries failed: {e}"))?;
+        merged += 1;
+    }
+    Ok(merged)
+}

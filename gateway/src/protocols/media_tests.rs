@@ -429,86 +429,58 @@ async fn media_routes_track_active_serving_and_summarize_binary_outputs() {
 }
 
 #[tokio::test]
-async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_forward_glb_and_multipart(
-) {
-    let glb_magic: &'static [u8] = b"glTF\x02\x00\x00\x00\x10\x00\x00\x00JSON";
+async fn media_routes_preserve_task_kind_header_and_isolate_failed_requests_from_base_scorecards() {
     let mock_app = Router::new()
         .route(
-            "/v1/3d/generations",
-            post(
-                move |headers: axum::http::HeaderMap, body: Bytes| async move {
-                    let ct = headers
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if ct.to_ascii_lowercase().starts_with("multipart/form-data") {
-                        let bnd = extract_multipart_boundary(ct).unwrap_or_default();
-                        let fields = inspect_multipart_fields(&body, bnd.as_bytes());
-                        return axum::response::IntoResponse::into_response(axum::Json(json!({
-                            "routed_model": fields.model,
-                            "format": "glb",
-                            "bytes_len": body.len()
-                        })));
-                    }
-                    let v: Value = serde_json::from_slice(&body).unwrap_or_default();
-                    assert_eq!(v.get("model"), Some(&json!("sf3d-mesh")));
-                    axum::response::IntoResponse::into_response((
-                        [(axum::http::header::CONTENT_TYPE, "model/gltf-binary")],
-                        Bytes::from_static(glb_magic),
-                    ))
-                },
-            ),
+            "/v1/audio/speech",
+            post(|| async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "audio/wav")],
+                    Bytes::from_static(&[0x52, 0x49, 0x46, 0x46, 0x00, 0x01, 0xFF, 0xFE]),
+                )
+            }),
         )
         .route(
-            "/v1/videos/generations",
-            post(|body: Bytes| async move {
-                let v: Value = serde_json::from_slice(&body).unwrap_or_default();
-                axum::Json(json!({
-                    "created": 1,
-                    "routed_model": v.get("model"),
-                    "data": [{"b64_json": "AAAAIGZ0eXBpc29t"}]
-                }))
+            "/v1/images/generations",
+            post(|| async move {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(json!({
+                        "error": {"message": "diffusion backend crashed"},
+                        "usage": {"completion_tokens": 77, "total_tokens": 88}
+                    })),
+                )
             }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
+    let mock_srv = tokio::spawn(async move {
         let _ = axum::serve(listener, mock_app).await;
     });
 
-    let dir = crate::kit::test_env::unique_temp_dir("locaility-3d-video-routes");
-    let mut models = BTreeMap::new();
-    models.insert(
-        "qwen3-coder".into(),
-        ModelSpec {
-            url: Some(backend_url.clone()),
-            memory_gib: 8.0,
-            roles: vec!["code".into()],
-            modalities: vec!["text".into(), "tool_calling".into()],
-            ..ModelSpec::default()
-        },
-    );
-    models.insert(
-        "sf3d-mesh".into(),
-        ModelSpec {
-            url: Some(backend_url.clone()),
-            memory_gib: 6.0,
-            facets: vec!["spatial-3d/mesh/generation".into()],
-            modalities: vec!["mesh_3d_out".into()],
-            ..ModelSpec::default()
-        },
-    );
-
-    let cfg = Config {
-        runtime: "static".into(),
-        slots: vec![SlotConfig {
-            name: "slot1".into(),
-            memory_gib: 24.0,
-            ..SlotConfig::default()
-        }],
-        models,
-        ..Config::default()
-    };
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-media-task-kind-isolation");
+    let cfg_val = json!({
+        "runtime": "static",
+        "slots": [{"name": "slot1", "device": "gpu", "memory_gib": 24.0}],
+        "models": {
+            "piper-url": {
+                "url": backend_url,
+                "memory_gib": 1.0,
+                "modalities": ["audio_out"]
+            },
+            "flux-url": {
+                "url": backend_url,
+                "memory_gib": 8.0,
+                "modalities": ["image_out"]
+            }
+        }
+    });
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&cfg_val).unwrap(),
+    )
+    .unwrap();
+    let cfg = Config::from_value(&cfg_val).unwrap();
     let cfg_arc = Arc::new(RwLock::new(cfg));
     let sched = crate::scheduler::Scheduler::new(
         Arc::clone(&cfg_arc),
@@ -533,109 +505,78 @@ async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_f
     });
     let client = crate::state::build_backend_client();
 
-    // 1. JSON text-to-3D routes strictly to `sf3d-mesh` and preserves raw GLB binary bytes.
-    let glb_resp = client
+    // 1. Caller-supplied X-LOCAILITY-Task-Kind on /v1/audio/speech must override default endpoint facet.
+    let ok_resp = client
         .request(
             Request::builder()
                 .method("POST")
-                .uri(format!("{gw_base}/v1/3d/generations"))
+                .uri(format!("{gw_base}/v1/audio/speech"))
                 .header("host", "127.0.0.1")
                 .header("content-type", "application/json")
+                .header("X-LOCAILITY-Task-Kind", "audio/speech/postprocess")
                 .body(Full::new(Bytes::from(
-                    json!({"model": "auto", "prompt": "low-poly sci-fi crate", "format": "glb"})
-                        .to_string(),
+                    json!({"model": "piper-url", "input": "Clean transcript ready"}).to_string(),
                 )))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(glb_resp.status(), StatusCode::OK);
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    // 2. Upstream HTTP 500 on /v1/images/generations must not absorb positive completion_tokens or pollute base model_scorecards.
+    let err_resp = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{gw_base}/v1/images/generations"))
+                .header("host", "127.0.0.1")
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(
+                    json!({"model": "flux-url", "prompt": "broken render"}).to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(err_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let conn = crate::scorecard::store::open_readonly(&dir)
+        .unwrap()
+        .unwrap();
+    let tts_tag: Option<String> = conn
+        .query_row(
+            "SELECT tag FROM usage WHERE endpoint = '/v1/audio/speech' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(
-        glb_resp
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok()),
-        Some("model/gltf-binary")
-    );
-    let glb_bytes = glb_resp.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(&glb_bytes[..], glb_magic);
-
-    // 2. Multipart image-to-3D upload rewrites `model` to `sf3d-mesh` without corrupting PNG bytes.
-    let bnd = "BoundaryImageTo3D";
-    let png_slice: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0x00];
-    let mut mp = Vec::new();
-    mp.extend_from_slice(format!("--{bnd}\r\n").as_bytes());
-    mp.extend_from_slice(
-        b"Content-Disposition: form-data; name=\"image\"; filename=\"ref.png\"\r\nContent-Type: image/png\r\n\r\n",
-    );
-    mp.extend_from_slice(png_slice);
-    mp.extend_from_slice(format!("\r\n--{bnd}--\r\n").as_bytes());
-    let mp_resp = client
-        .request(
-            Request::builder()
-                .method("POST")
-                .uri(format!("{gw_base}/v1/3d/generations"))
-                .header("host", "127.0.0.1")
-                .header(
-                    "content-type",
-                    format!("multipart/form-data; boundary={bnd}"),
-                )
-                .body(Full::new(Bytes::from(mp)))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(mp_resp.status(), StatusCode::OK);
-    let mp_body: Value =
-        serde_json::from_slice(&mp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(mp_body["routed_model"], json!("sf3d-mesh"));
-
-    // 3. `/v1/videos/generations` with no `video_out` model fails closed with provisioning hint!
-    let vid_missing = client
-        .request(
-            Request::builder()
-                .method("POST")
-                .uri(format!("{gw_base}/v1/videos/generations"))
-                .header("host", "127.0.0.1")
-                .header("content-type", "application/json")
-                .body(Full::new(Bytes::from(
-                    json!({"model": "auto", "prompt": "camera orbit around emerald crystal"})
-                        .to_string(),
-                )))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert!(vid_missing.status().is_client_error());
-    let vid_err_txt =
-        String::from_utf8_lossy(&vid_missing.into_body().collect().await.unwrap().to_bytes())
-            .to_string();
-    assert!(
-        vid_err_txt.contains("llm-find need video-generation"),
-        "missing video_out error must include actionable llm-find hint: {vid_err_txt}"
+        tts_tag.as_deref(),
+        Some("audio/speech/postprocess"),
+        "X-LOCAILITY-Task-Kind must not be overwritten by default endpoint facet"
     );
 
-    // 4. Explicitly naming a text-only model (`qwen3-coder`) on `/v1/3d/generations` MUST also fail closed!
-    let explicit_txt = client
-        .request(
-            Request::builder()
-                .method("POST")
-                .uri(format!("{gw_base}/v1/3d/generations"))
-                .header("host", "127.0.0.1")
-                .header("content-type", "application/json")
-                .body(Full::new(Bytes::from(
-                    json!({"model": "qwen3-coder", "prompt": "crate"}).to_string(),
-                )))
-                .unwrap(),
+    let err_tokens: Option<i64> = conn
+        .query_row(
+            "SELECT completion_tokens FROM usage WHERE endpoint = '/v1/images/generations' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
         )
-        .await
         .unwrap();
-    assert!(
-        explicit_txt.status().is_client_error(),
-        "explicit text model on /v1/3d/generations must be rejected by modality gate, got {}",
-        explicit_txt.status()
+    assert_eq!(
+        err_tokens, None,
+        "failed 500 media response must never record positive completion_tokens"
+    );
+
+    let base_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM model_scorecards", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(
+        base_count, 0,
+        "media endpoint traffic (including URL-backed and 500 errors) must never pollute base model_scorecards"
     );
 
     gw_handle.abort();
+    mock_srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

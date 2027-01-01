@@ -460,6 +460,9 @@ pub fn extract_request_facets(
                     analysis.primary_facet = fp;
                 }
             }
+            analysis.suggested_tier =
+                super::taxonomy::lookup_seed_facet(analysis.primary_facet.as_str())
+                    .map(|s| s.default_tier);
         }
     }
 

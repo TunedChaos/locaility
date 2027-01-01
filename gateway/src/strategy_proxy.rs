@@ -45,6 +45,7 @@ pub(crate) fn resolve_auto_target_for_request(
     if let Some((explicit_task, explicit_tier)) = selector::parse_auto_target(&model) {
         let header_facet = headers
             .get("X-LOCAILITY-Facet")
+            .or_else(|| headers.get("X-LOCAILITY-Task-Kind"))
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty())

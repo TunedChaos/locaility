@@ -223,6 +223,10 @@ fn specialty_role_mapping_and_idle_arm_discovery_populate_facet_scorecards() {
     );
     assert_eq!(
         bench_role_to_canonical_facet("audio-speech").as_deref(),
+        Some("audio/speech/postprocess")
+    );
+    assert_eq!(
+        bench_role_to_canonical_facet("audio-stt").as_deref(),
         Some("audio/speech/stt")
     );
 
