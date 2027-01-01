@@ -211,6 +211,10 @@ pub fn migrate_usage_db(conn: &Connection) -> Result<i64, String> {
     conn.execute_batch(crate::finder::actions::DOWNLOADS_SCHEMA)
         .map_err(|e| format!("downloads migration failed: {e}"))?;
 
+    // One-time data fix: reset the retry counters (rounds / is_retry) on
+    // existing rows after backing up the database. Usage rows are kept.
+    crate::usage::bench::reset_retry_counters_once(conn)?;
+
     // Record ordered migration milestones in `schema_migrations` (idempotent).
     let now = clock::utc_now_iso();
     for (ver, desc) in [
