@@ -206,9 +206,10 @@ fn glob_match_ci(pattern_lc: &str, text_lc: &str) -> bool {
     pi == p.len()
 }
 
-pub fn load_merged_profile_catalog(
+fn load_merged_profile_catalog(
     repo_root: Option<&Path>,
     state_dir: &Path,
+    bundle_override: Option<&Path>,
 ) -> BTreeMap<String, Value> {
     let mut merged = BTreeMap::new();
     let mut active_ver = String::new();
@@ -264,11 +265,14 @@ pub fn load_merged_profile_catalog(
         }
     }
 
-    let bundle_path = std::env::var("LOCAILITY_PROFILES_BUNDLE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| repo_root.map(|r| r.join("../locaility-profiles/dist/profiles-v1.json")));
+    let bundle_path = match bundle_override {
+        Some(p) => Some(p.to_path_buf()),
+        None => std::env::var("LOCAILITY_PROFILES_BUNDLE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| repo_root.map(|r| r.join("../locaility-profiles/dist/profiles-v1.json"))),
+    };
     if let Some(bp) = bundle_path {
         if let Ok(raw) = fs::read_to_string(bp) {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
@@ -318,7 +322,17 @@ pub fn resolve_model_profile(
     repo_root: Option<&Path>,
     state_dir: &Path,
 ) -> Option<ResolvedBenchProfile> {
-    let entries = load_merged_profile_catalog(repo_root, state_dir);
+    resolve_model_profile_with_bundle(model_id, posture, repo_root, state_dir, None)
+}
+
+pub fn resolve_model_profile_with_bundle(
+    model_id: &str,
+    posture: &str,
+    repo_root: Option<&Path>,
+    state_dir: &Path,
+    bundle_override: Option<&Path>,
+) -> Option<ResolvedBenchProfile> {
+    let entries = load_merged_profile_catalog(repo_root, state_dir, bundle_override);
     let target = model_id.trim().to_ascii_lowercase();
     if target.is_empty() || entries.is_empty() {
         return None;

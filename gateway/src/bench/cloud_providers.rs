@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
 
-use crate::bench::cloud_http::{request_json, stream_sse_with_retry};
+use crate::bench::cloud_http::{request_json, stream_sse_with_retry, truncate_utf8};
 use crate::bench::cloud_profiles::step_down_max_tokens;
 use crate::node_transport::sha256;
 
@@ -18,10 +18,20 @@ fn responses_only_models() -> &'static Mutex<HashSet<String>> {
     SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+pub fn bench_run_id() -> &'static str {
+    static RUN_ID: OnceLock<String> = OnceLock::new();
+    RUN_ID.get_or_init(|| crate::kit::random_hex(6))
+}
+
+pub fn bench_task_tag(task_id: &str) -> String {
+    format!("bench-{}-{task_id}", bench_run_id())
+}
+
 pub struct ProviderCallOpts<'a> {
     pub provider: &'a str,
     pub gateway_url: &'a str,
     pub gemini_base_url: Option<&'a str>,
+    pub api_key_override: Option<&'a str>,
     pub model: &'a str,
     pub messages: &'a [Value],
     pub max_tokens: u64,
@@ -117,8 +127,9 @@ pub fn release_local_task(gateway_url: &str, task_id: &str) {
             hdrs.push(("Authorization".into(), format!("Bearer {tok}")));
         }
     }
+    let tag = bench_task_tag(task_id);
     let url = format!(
-        "{}/admin/tasks/bench-{task_id}/release",
+        "{}/admin/tasks/{tag}/release",
         gateway_url.trim_end_matches('/')
     );
     let _ = request_json(&url, "POST", &hdrs, Some(&json!({})), 5);
@@ -273,7 +284,7 @@ fn call_openai_compat(
 
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     if is_local {
-        let task_tag = format!("bench-{}", opts.task_id);
+        let task_tag = bench_task_tag(opts.task_id);
         headers.push(("X-LOCAILITY-Agent".into(), "bench-cloud".into()));
         headers.push(("X-LOCAILITY-Task".into(), task_tag.clone()));
         headers.push((
@@ -290,8 +301,10 @@ fn call_openai_compat(
             headers.push(("X-LOCAILITY-Task-Kind".into(), opts.task_kind.into()));
         }
     } else if is_openrouter {
-        let key = std::env::var("OPENROUTER_API_KEY")
-            .ok()
+        let key = opts
+            .api_key_override
+            .map(str::to_string)
+            .or_else(|| std::env::var("OPENROUTER_API_KEY").ok())
             .filter(|s| !s.is_empty())
             .ok_or("OPENROUTER_API_KEY is not set")?;
         headers.push(("Authorization".into(), format!("Bearer {key}")));
@@ -301,8 +314,10 @@ fn call_openai_compat(
         ));
         headers.push(("X-Title".into(), "LocAIlity Benchmark".into()));
     } else {
-        let key = std::env::var("OPENAI_API_KEY")
-            .ok()
+        let key = opts
+            .api_key_override
+            .map(str::to_string)
+            .or_else(|| std::env::var("OPENAI_API_KEY").ok())
             .filter(|s| !s.is_empty())
             .ok_or("OPENAI_API_KEY is not set")?;
         headers.push(("Authorization".into(), format!("Bearer {key}")));
@@ -403,7 +418,7 @@ fn call_openai_compat(
                         .insert(opts.model.to_string());
                     return call_openai_responses(opts);
                 }
-                let snippet = &resp.raw_error_body[..resp.raw_error_body.len().min(400)];
+                let snippet = truncate_utf8(&resp.raw_error_body, 400);
                 return Err(format!("HTTP {}: {snippet}", resp.status));
             }
 
@@ -488,8 +503,10 @@ fn call_openai_compat(
 }
 
 fn call_openai_responses(opts: &ProviderCallOpts<'_>) -> Result<ProviderMetrics, String> {
-    let key = std::env::var("OPENAI_API_KEY")
-        .ok()
+    let key = opts
+        .api_key_override
+        .map(str::to_string)
+        .or_else(|| std::env::var("OPENAI_API_KEY").ok())
         .filter(|s| !s.is_empty())
         .ok_or("OPENAI_API_KEY is not set")?;
     let headers = vec![
@@ -555,7 +572,7 @@ fn call_openai_responses(opts: &ProviderCallOpts<'_>) -> Result<ProviderMetrics,
             continue;
         }
         if !(200..300).contains(&resp.status) {
-            let snippet = &resp.raw_error_body[..resp.raw_error_body.len().min(400)];
+            let snippet = truncate_utf8(&resp.raw_error_body, 400);
             return Err(format!("HTTP {}: {snippet}", resp.status));
         }
         let in_tok = usage

@@ -110,6 +110,12 @@ pub(super) fn maybe_run_bin_only(
             .split_once('=')
             .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
         match k {
+            "-h" | "--help" => {
+                println!(
+                    "Usage: locaility install --bin-only [--bin-dir DIR] [--stage-licenses-from DIR] [--dry-run] [--yes]"
+                );
+                return Some(0);
+            }
             "--bin-only" | "--yes" | "-y" => {}
             "--dry-run" => dry_run = true,
             "--bin-dir" => match crate::cli_kit::take_opt_val(argv, &mut i, inline, k) {
@@ -152,25 +158,42 @@ pub(super) fn maybe_run_bin_only(
     Some(0)
 }
 
-pub(crate) fn link_multicall_rust(bin_dir: &Path, gw_dest: &Path, dry_run: bool) {
+pub(crate) fn link_multicall_rust(
+    bin_dir: &Path,
+    gw_dest: &Path,
+    dry_run: bool,
+) -> Result<(), String> {
     for &(name, _subcmd) in MULTICALL_LINKS {
         let link = bin_dir.join(format!("{name}{}", if cfg!(windows) { ".exe" } else { "" }));
         if dry_run {
             println!("  {:<9} {} (Rust multi-call)", "would link", link.display());
             continue;
         }
-        let _ = fs::create_dir_all(bin_dir);
-        let _ = fs::remove_file(&link);
+        fs::create_dir_all(bin_dir)
+            .map_err(|e| format!("cannot create {}: {e}", bin_dir.display()))?;
         #[cfg(unix)]
         {
-            println!("  {:<9} {} (Rust multi-call)", "linked", link.display());
-            if let Err(e) = std::os::unix::fs::symlink(gw_dest.file_name().unwrap(), &link) {
-                eprintln!("locaility: symlink {} failed: {e}", link.display());
+            let tmp = bin_dir.join(format!(
+                ".locaility-link-{name}-{}-{}",
+                std::process::id(),
+                kit::random_hex(4)
+            ));
+            let _ = fs::remove_file(&tmp);
+            let target_name = gw_dest
+                .file_name()
+                .ok_or_else(|| format!("invalid gateway binary path: {}", gw_dest.display()))?;
+            std::os::unix::fs::symlink(target_name, &tmp)
+                .map_err(|e| format!("symlink {} failed: {e}", tmp.display()))?;
+            if let Err(e) = fs::rename(&tmp, &link) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("symlink {} failed: {e}", link.display()));
             }
+            println!("  {:<9} {} (Rust multi-call)", "linked", link.display());
         }
         #[cfg(windows)]
         {
-            match install_windows_entry(
+            let _ = fs::remove_file(&link);
+            let tier = install_windows_entry(
                 bin_dir,
                 gw_dest,
                 name,
@@ -181,12 +204,11 @@ pub(crate) fn link_multicall_rust(bin_dir: &Path, gw_dest: &Path, dry_run: bool)
                 |link_path, target| {
                     std::fs::hard_link(target, link_path).map_err(|e| e.to_string())
                 },
-            ) {
-                Ok(tier) => println!("  {:<9} {} (Rust multi-call)", tier, link.display()),
-                Err(e) => eprintln!("locaility: {e}"),
-            }
+            )?;
+            println!("  {:<9} {} (Rust multi-call)", tier, link.display());
         }
     }
+    Ok(())
 }
 
 pub(super) fn install_prebuilt_self(
@@ -218,7 +240,7 @@ pub(super) fn install_prebuilt_self(
                 dest.display()
             );
         }
-        link_multicall_rust(bin_dir, &dest, true);
+        link_multicall_rust(bin_dir, &dest, true)?;
         return Ok(());
     }
     if same_file {
@@ -234,7 +256,7 @@ pub(super) fn install_prebuilt_self(
         }
         println!("  installed {}", dest.display());
     }
-    link_multicall_rust(bin_dir, &dest, false);
+    link_multicall_rust(bin_dir, &dest, false)?;
 
     let gw_obj = cfg
         .entry("gateway")
@@ -291,7 +313,7 @@ pub(super) fn build_rust_gateway(
     );
     if dry_run {
         println!("  would install binary to {}", dest.display());
-        link_multicall_rust(bin_dir, &dest, true);
+        link_multicall_rust(bin_dir, &dest, true)?;
         return Ok(());
     }
 
@@ -326,7 +348,7 @@ pub(super) fn build_rust_gateway(
         let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
     }
     println!("  installed {}", dest.display());
-    link_multicall_rust(bin_dir, &dest, false);
+    link_multicall_rust(bin_dir, &dest, false)?;
 
     let gw_obj = cfg
         .entry("gateway")

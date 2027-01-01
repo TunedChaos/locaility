@@ -4,12 +4,14 @@
 
 use serde_json::{json, Value};
 
-use crate::bench::cloud_http::stream_sse_with_retry;
+use crate::bench::cloud_http::{stream_sse_with_retry, truncate_utf8};
 use crate::bench::cloud_providers::{finalize_metrics, ProviderCallOpts, ProviderMetrics};
 
 pub fn call_gemini(opts: &ProviderCallOpts<'_>) -> Result<ProviderMetrics, String> {
-    let key = std::env::var("GEMINI_API_KEY")
-        .ok()
+    let key = opts
+        .api_key_override
+        .map(str::to_string)
+        .or_else(|| std::env::var("GEMINI_API_KEY").ok())
         .filter(|s| !s.is_empty())
         .ok_or("GEMINI_API_KEY is not set")?;
     let base = opts
@@ -103,7 +105,7 @@ pub fn call_gemini(opts: &ProviderCallOpts<'_>) -> Result<ProviderMetrics, Strin
             continue;
         }
         if !(200..300).contains(&resp.status) {
-            let snippet = &resp.raw_error_body[..resp.raw_error_body.len().min(400)];
+            let snippet = truncate_utf8(&resp.raw_error_body, 400);
             return Err(format!("HTTP {}: {snippet}", resp.status));
         }
         let in_tok = meta
@@ -149,8 +151,10 @@ pub fn call_gemini(opts: &ProviderCallOpts<'_>) -> Result<ProviderMetrics, Strin
 }
 
 pub fn call_anthropic(opts: &ProviderCallOpts<'_>) -> Result<ProviderMetrics, String> {
-    let key = std::env::var("ANTHROPIC_API_KEY")
-        .ok()
+    let key = opts
+        .api_key_override
+        .map(str::to_string)
+        .or_else(|| std::env::var("ANTHROPIC_API_KEY").ok())
         .filter(|s| !s.is_empty())
         .ok_or("ANTHROPIC_API_KEY is not set")?;
     let headers = vec![
@@ -260,7 +264,7 @@ pub fn call_anthropic(opts: &ProviderCallOpts<'_>) -> Result<ProviderMetrics, St
             continue;
         }
         if !(200..300).contains(&resp.status) {
-            let snippet = &resp.raw_error_body[..resp.raw_error_body.len().min(400)];
+            let snippet = truncate_utf8(&resp.raw_error_body, 400);
             return Err(format!("HTTP {}: {snippet}", resp.status));
         }
         let think_est = think_chars > 0;

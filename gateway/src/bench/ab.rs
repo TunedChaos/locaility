@@ -9,9 +9,11 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use crate::bench::cloud_http::request_json;
+use crate::bench::cloud_http::{request_json, truncate_utf8};
+use crate::bench::cloud_providers::bench_task_tag;
 use crate::bench::task_verify::verify_task;
 use crate::cli_kit::take_opt_val;
+use crate::kit::SecureTempDir;
 
 const USAGE: &str = "Usage: locaility bench ab [options]
 
@@ -128,8 +130,9 @@ fn release_task(gateway_url: &str, tid: &str) {
             hdrs.push(("Authorization".into(), format!("Bearer {tok}")));
         }
     }
+    let tag = bench_task_tag(tid);
     let url = format!(
-        "{}/admin/tasks/bench-{tid}/release",
+        "{}/admin/tasks/{tag}/release",
         gateway_url.trim_end_matches('/')
     );
     let _ = request_json(&url, "POST", &hdrs, Some(&json!({})), 5);
@@ -146,7 +149,7 @@ fn call_endpoint(
     let mut hdrs = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
         ("X-LOCAILITY-Agent".to_string(), "bench-ab".to_string()),
-        ("X-LOCAILITY-Task".to_string(), format!("bench-{task_id}")),
+        ("X-LOCAILITY-Task".to_string(), bench_task_tag(task_id)),
     ];
     if let Some(tok) = bearer_token.filter(|s| !s.is_empty()) {
         hdrs.push(("Authorization".into(), format!("Bearer {tok}")));
@@ -160,7 +163,7 @@ fn call_endpoint(
     let url = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
     let (status, raw) = request_json(&url, "POST", &hdrs, Some(&body), 240)?;
     if !(200..300).contains(&status) {
-        return Err(format!("HTTP {status}: {}", &raw[..raw.len().min(300)]));
+        return Err(format!("HTTP {status}: {}", truncate_utf8(&raw, 300)));
     }
     serde_json::from_str(&raw).map_err(|e| format!("invalid JSON response: {e}"))
 }
@@ -231,9 +234,13 @@ pub fn cmd_bench_ab(argv: &[String], _state_dir: PathBuf) -> i32 {
         .cloned()
         .unwrap_or_default();
 
-    let workdir = std::env::temp_dir().join(format!("locaility-bench-ab-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&workdir);
-    let _ = fs::create_dir_all(&workdir);
+    let workdir = match SecureTempDir::new("locaility-bench-ab") {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("bench-ab: {e}");
+            return 1;
+        }
+    };
 
     let run_start = Instant::now();
     let mut results = Vec::new();
@@ -328,7 +335,7 @@ pub fn cmd_bench_ab(argv: &[String], _state_dir: PathBuf) -> i32 {
                 cloud_out += c_tok;
             }
 
-            let v = verify_task(task, reply_text, Some(&workdir.join(tid)));
+            let v = verify_task(task, reply_text, Some(&workdir.path.join(tid)));
             if v.ok {
                 passed = true;
                 if round == 1 {
@@ -360,7 +367,7 @@ pub fn cmd_bench_ab(argv: &[String], _state_dir: PathBuf) -> i32 {
                 "role": "user",
                 "content": format!("{prompt}\n\nLocal attempt failed deterministic verification with:\n{last_err}\nProvide the fixed final answer only."),
             })];
-            if let Ok(resp) = call_endpoint(
+            match call_endpoint(
                 &opts.cloud_url,
                 &opts.cloud_model,
                 &esc_msgs,
@@ -368,24 +375,33 @@ pub fn cmd_bench_ab(argv: &[String], _state_dir: PathBuf) -> i32 {
                 opts.max_tokens,
                 key.as_deref(),
             ) {
-                let reply_text = resp
-                    .pointer("/choices/0/message/content")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                cloud_in = resp
-                    .pointer("/usage/prompt_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                cloud_out = resp
-                    .pointer("/usage/completion_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let ev = verify_task(task, reply_text, Some(&workdir.join(format!("{tid}-esc"))));
-                if ev.ok {
-                    passed = true;
-                    last_err.clear();
-                } else {
-                    last_err = ev.error;
+                Ok(resp) => {
+                    let reply_text = resp
+                        .pointer("/choices/0/message/content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    cloud_in = resp
+                        .pointer("/usage/prompt_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    cloud_out = resp
+                        .pointer("/usage/completion_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let ev = verify_task(
+                        task,
+                        reply_text,
+                        Some(&workdir.path.join(format!("{tid}-esc"))),
+                    );
+                    if ev.ok {
+                        passed = true;
+                        last_err.clear();
+                    } else {
+                        last_err = ev.error;
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("escalation api error: {e}");
                 }
             }
         }
@@ -414,7 +430,7 @@ pub fn cmd_bench_ab(argv: &[String], _state_dir: PathBuf) -> i32 {
         }));
     }
 
-    let _ = fs::remove_dir_all(&workdir);
+    drop(workdir);
     let total_wall_ms = run_start.elapsed().as_millis() as u64;
     let sum_u64 = |k: &str| -> u64 {
         results

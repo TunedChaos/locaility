@@ -22,8 +22,8 @@ use crate::bench::cloud_energy::{
     summarize_run_energy, EnergySample, EnergyTare, TaskEnergyWindow, DEFAULT_BENCH_COST_PER_KWH,
 };
 use crate::bench::cloud_profiles::{
-    map_task_kind, resolve_model_profile, resolve_rates, resolve_task_params, step_down_max_tokens,
-    would_exceed_budget, Rates, TaskParamDefaults,
+    map_task_kind, resolve_model_profile, resolve_model_profile_with_bundle, resolve_rates,
+    resolve_task_params, step_down_max_tokens, would_exceed_budget, Rates, TaskParamDefaults,
 };
 use crate::bench::cloud_providers::{
     build_openai_responses_candidates, call_provider, ProviderCallOpts,
@@ -294,12 +294,11 @@ pub fn run_self_test(repo_root: Option<&Path>, state_dir: &Path) -> Result<(), S
         "Content-Type: text/plain\r\n",
         "model not found".into(),
     );
-    let prev_gem = std::env::var("GEMINI_API_KEY").ok();
-    std::env::set_var("GEMINI_API_KEY", "test-dummy");
     let gem_err = call_provider(&ProviderCallOpts {
         provider: "gemini",
         gateway_url: "",
         gemini_base_url: Some(&gem_url),
+        api_key_override: Some("test-dummy"),
         model: "gemini-nonexistent",
         messages: &[json!({"role": "user", "content": "x"})],
         max_tokens: 64,
@@ -308,77 +307,89 @@ pub fn run_self_test(repo_root: Option<&Path>, state_dir: &Path) -> Result<(), S
         profile_header: "off",
         task_kind: "",
     });
-    match prev_gem {
-        Some(v) => std::env::set_var("GEMINI_API_KEY", v),
-        None => std::env::remove_var("GEMINI_API_KEY"),
-    }
-    let err_msg = gem_err.expect_err("expected Gemini 404 error");
+    let Err(err_msg) = gem_err else {
+        return Err("expected Gemini 404 error".into());
+    };
     if !err_msg.contains("HTTP 404: model not found") {
         return Err(format!("unexpected Gemini error string: {err_msg}"));
     }
 
     // 9. Standalone Layer-0-only fallback (no Layer 1 dist/ or synced cache)
-    let empty_state =
-        std::env::temp_dir().join(format!("locaility-l0-test-{}", std::process::id()));
-    let prev_bundle = std::env::var("LOCAILITY_PROFILES_BUNDLE").ok();
-    std::env::set_var("LOCAILITY_PROFILES_BUNDLE", "/nonexistent-bundle.json");
-    let l0_res = (|| -> Result<(), String> {
-        let l0_helium = resolve_model_profile("gemini-4-helium", "balanced", None, &empty_state)
-            .ok_or("Layer 0 embedded profiles must resolve gemini-4-helium standalone")?;
-        req_eq(l0_helium.max_tokens, Some(8192), "l0 helium max_tokens")?;
-        for &(prov, model, exp_out) in ALL_33 {
-            let prof = resolve_model_profile(model, "balanced", None, &empty_state);
-            let r = resolve_rates(
-                prov,
-                model,
-                None,
-                None,
-                prof.as_ref().and_then(|p| p.pricing.as_ref()),
-                prof.as_ref().map(|p| p.pattern.as_str()).unwrap_or(""),
-            );
-            if (r.out_rate - exp_out).abs() > 1e-6 {
-                return Err(format!(
-                    "Layer-0 rate mismatch for {model}: got {}",
-                    r.out_rate
-                ));
-            }
-        }
-        let l0_qwen4b = resolve_model_profile("qwen3-4b", "balanced", None, &empty_state)
-            .ok_or("Layer-0 qwen3-4b missing")?;
-        req_eq(
-            l0_qwen4b.thinking_model,
-            Some(true),
-            "qwen3-4b thinking_model",
-        )?;
-        req_eq(l0_qwen4b.max_tokens, Some(4096), "qwen3-4b max_tokens")?;
-        let q4_code = resolve_task_params(
-            &TaskParamDefaults {
-                max_tokens: 4096,
-                max_tokens_explicit: false,
-                effort: "none",
-                effort_explicit: false,
-            },
-            Some(&l0_qwen4b),
-            "routine",
-            "coding",
-            "code-semver",
+    let empty_state = crate::kit::SecureTempDir::new("locaility-l0-test")?;
+    let missing_bundle = Path::new("/nonexistent-bundle.json");
+    let l0_helium = resolve_model_profile_with_bundle(
+        "gemini-4-helium",
+        "balanced",
+        None,
+        &empty_state.path,
+        Some(missing_bundle),
+    )
+    .ok_or("Layer 0 embedded profiles must resolve gemini-4-helium standalone")?;
+    req_eq(l0_helium.max_tokens, Some(8192), "l0 helium max_tokens")?;
+    for &(prov, model, exp_out) in ALL_33 {
+        let prof = resolve_model_profile_with_bundle(
+            model,
+            "balanced",
+            None,
+            &empty_state.path,
+            Some(missing_bundle),
         );
-        req_eq(q4_code.max_tokens, 6144, "qwen3-4b code max_tokens")?;
-        let l0_qwen14b = resolve_model_profile("qwen3-14b", "balanced", None, &empty_state)
-            .ok_or("Layer-0 qwen3-14b missing")?;
-        req_eq(
-            l0_qwen14b.thinking_model,
-            Some(true),
-            "qwen3-14b thinking_model",
-        )?;
-        req_eq(l0_qwen14b.max_tokens, Some(6144), "qwen3-14b max_tokens")?;
-        Ok(())
-    })();
-    match prev_bundle {
-        Some(v) => std::env::set_var("LOCAILITY_PROFILES_BUNDLE", v),
-        None => std::env::remove_var("LOCAILITY_PROFILES_BUNDLE"),
+        let r = resolve_rates(
+            prov,
+            model,
+            None,
+            None,
+            prof.as_ref().and_then(|p| p.pricing.as_ref()),
+            prof.as_ref().map(|p| p.pattern.as_str()).unwrap_or(""),
+        );
+        if (r.out_rate - exp_out).abs() > 1e-6 {
+            return Err(format!(
+                "Layer-0 rate mismatch for {model}: got {}",
+                r.out_rate
+            ));
+        }
     }
-    l0_res?;
+    let l0_qwen4b = resolve_model_profile_with_bundle(
+        "qwen3-4b",
+        "balanced",
+        None,
+        &empty_state.path,
+        Some(missing_bundle),
+    )
+    .ok_or("Layer-0 qwen3-4b missing")?;
+    req_eq(
+        l0_qwen4b.thinking_model,
+        Some(true),
+        "qwen3-4b thinking_model",
+    )?;
+    req_eq(l0_qwen4b.max_tokens, Some(4096), "qwen3-4b max_tokens")?;
+    let q4_code = resolve_task_params(
+        &TaskParamDefaults {
+            max_tokens: 4096,
+            max_tokens_explicit: false,
+            effort: "none",
+            effort_explicit: false,
+        },
+        Some(&l0_qwen4b),
+        "routine",
+        "coding",
+        "code-semver",
+    );
+    req_eq(q4_code.max_tokens, 6144, "qwen3-4b code max_tokens")?;
+    let l0_qwen14b = resolve_model_profile_with_bundle(
+        "qwen3-14b",
+        "balanced",
+        None,
+        &empty_state.path,
+        Some(missing_bundle),
+    )
+    .ok_or("Layer-0 qwen3-14b missing")?;
+    req_eq(
+        l0_qwen14b.thinking_model,
+        Some(true),
+        "qwen3-14b thinking_model",
+    )?;
+    req_eq(l0_qwen14b.max_tokens, Some(6144), "qwen3-14b max_tokens")?;
 
     // 10. Report Section 4 Hard Matrix TRUNC/FAIL parity when checkout file exists
     if let Some(root) = repo_root {
@@ -414,6 +425,7 @@ pub fn run_self_test(repo_root: Option<&Path>, state_dir: &Path) -> Result<(), S
         provider: "local",
         gateway_url: &local_url,
         gemini_base_url: None,
+        api_key_override: None,
         model: "qwen3-0.6b",
         messages: &[json!({"role": "user", "content": "hi"})],
         max_tokens: 16,

@@ -393,7 +393,7 @@ pub(crate) fn decide_pre_tool_outcome(
             reason,
         };
     }
-    if let Some(reason) = guards::zero_python_repo_write(tool, input) {
+    if let Some(reason) = guards::zero_python_repo_write(tool, input, payload) {
         return PreToolOutcome::Deny {
             rule: "zero_python".to_string(),
             reason,

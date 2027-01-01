@@ -480,5 +480,29 @@ fn bin_only_installs_binary_links_and_stages_licenses_without_touching_config() 
         "--bin-only must not write installed-version"
     );
 
+    // `--bin-only --help` must exit 0 rather than failing as unknown option.
+    let help_argv = vec!["--bin-only".to_string(), "--help".to_string()];
+    assert_eq!(cmd_install_with_info(&help_argv, &dir, false, None), 0);
+
+    // A non-empty directory colliding with a multi-call link name (`locaility`)
+    // causes symlink/link creation to fail and MUST fail closed (non-zero exit), not exit 0!
+    let blocked_bin = dir.join("blocked-bin");
+    if cfg!(windows) {
+        fs::create_dir_all(blocked_bin.join("locaility.exe").join("keep")).unwrap();
+        fs::create_dir_all(blocked_bin.join("locaility.cmd").join("keep")).unwrap();
+    } else {
+        fs::create_dir_all(blocked_bin.join("locaility").join("keep")).unwrap();
+    }
+    let blocked_argv = vec![
+        "--bin-only".to_string(),
+        "--bin-dir".to_string(),
+        blocked_bin.to_string_lossy().into_owned(),
+    ];
+    assert_ne!(
+        cmd_install_with_info(&blocked_argv, &dir, false, None),
+        0,
+        "link_multicall_rust failure must fail closed with non-zero exit"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

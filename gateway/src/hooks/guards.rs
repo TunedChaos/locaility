@@ -412,15 +412,6 @@ fn is_python_shebang(content: &str) -> bool {
     first_line.starts_with("#!") && first_line.to_ascii_lowercase().contains("python")
 }
 
-fn expand_parent(raw: &str) -> PathBuf {
-    let expanded = runtime::expand_home(raw);
-    expanded
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| expanded.clone())
-}
-
 const FORBIDDEN_RUST_CORE_SCRIPT_EXTS: &[&str] = &[
     "py", "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "rb", "js", "mjs", "cjs", "ts",
 ];
@@ -445,19 +436,67 @@ fn find_repo_language_root(start: &Path) -> Option<(PathBuf, bool)> {
     None
 }
 
+fn payload_workspace_root(payload: &Value) -> Option<PathBuf> {
+    for key in [
+        "cwd",
+        "Cwd",
+        "workspaceRoot",
+        "workspace_root",
+        "working_directory",
+        "rootPath",
+    ] {
+        if let Some(raw) = payload.get(key).and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(runtime::expand_home(trimmed));
+            }
+        }
+    }
+    None
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// Deny writing Python files/shebangs in zero-Python repositories, and deny
 /// non-Rust scripts or JS/TS files outside `dashboard/**` and
 /// `scripts/install.{sh,ps1}` in strict Rust-only `xtask` workspaces.
-pub fn zero_python_repo_write(tool: &str, input: &Value) -> Option<String> {
+pub fn zero_python_repo_write(tool: &str, input: &Value, payload: &Value) -> Option<String> {
     if !is_file_edit_tool(tool) {
         return None;
     }
     let raw_path = edit_file_path(input)?;
-    let expanded = runtime::expand_home(raw_path);
-    let start_dir = expand_parent(raw_path);
-    let (repo_root, strict_rust_only) = find_repo_language_root(&start_dir)?;
+    let expanded_raw = runtime::expand_home(raw_path);
+    let anchored = if expanded_raw.is_absolute() {
+        expanded_raw
+    } else if let Some(ws) = payload_workspace_root(payload) {
+        ws.join(expanded_raw)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(expanded_raw)
+    } else {
+        expanded_raw
+    };
+    let expanded = normalize_lexical(&anchored);
+    let start_dir = expanded
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(&expanded);
+    let (repo_root, strict_rust_only) = find_repo_language_root(start_dir)?;
+    let repo_root = normalize_lexical(&repo_root);
 
-    let lower_path = raw_path.to_ascii_lowercase();
+    let lower_path = expanded.to_string_lossy().to_ascii_lowercase();
     let is_py_path = lower_path.ends_with(".py");
     let content_opt = written_content(input);
     let is_py_shebang = content_opt.is_some_and(is_python_shebang);

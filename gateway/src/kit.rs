@@ -214,6 +214,79 @@ pub fn atomic_write(
     Ok(())
 }
 
+pub fn random_hex(byte_len: usize) -> String {
+    let mut raw = vec![0u8; byte_len];
+    #[cfg(unix)]
+    let filled = {
+        use std::io::Read;
+        fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut raw))
+            .is_ok()
+    };
+    #[cfg(not(unix))]
+    let filled = false;
+    if !filled {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let addr = (&raw as *const _ as usize) as u128;
+        let mut pos = 0;
+        while pos < byte_len {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed) as u128;
+            let seed = format!("{nanos:x}:{pid:x}:{seq:x}:{addr:x}");
+            let digest = crate::node_transport::sha256(seed.as_bytes());
+            let take = (byte_len - pos).min(digest.len());
+            raw[pos..pos + take].copy_from_slice(&digest[..take]);
+            pos += take;
+        }
+    }
+    raw.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub struct SecureTempDir {
+    pub path: PathBuf,
+}
+
+impl SecureTempDir {
+    pub fn new(prefix: &str) -> Result<Self, String> {
+        let base = std::env::temp_dir();
+        for _ in 0..32 {
+            let cand = base.join(format!("{prefix}-{}-{}", std::process::id(), random_hex(8)));
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut b = fs::DirBuilder::new();
+                b.mode(0o700);
+                b
+            };
+            #[cfg(not(unix))]
+            let builder = fs::DirBuilder::new();
+            match builder.create(&cand) {
+                Ok(()) => return Ok(Self { path: cand }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "cannot create exclusive temp dir {}: {e}",
+                        cand.display()
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "exhausted 32 attempts creating exclusive temp dir under {}",
+            base.display()
+        ))
+    }
+}
+
+impl Drop for SecureTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 /// Default number of backups retained per target file in `<state_dir>/backups/rules/`.
 pub const RULE_BACKUP_KEEP: usize = 5;
 
@@ -474,5 +547,29 @@ mod tests {
             sanitize_backup_prefix_str("/opt/workspace/.claude/CLAUDE.md"),
             "opt_workspace_.claude_CLAUDE.md"
         );
+    }
+
+    #[test]
+    fn secure_temp_dir_creates_exclusive_0700_unique_directories() {
+        let h1 = random_hex(6);
+        let h2 = random_hex(6);
+        assert_eq!(h1.len(), 12);
+        assert!(h1.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(h1, h2);
+
+        let d1 = SecureTempDir::new("locaility-sec-tmp").expect("create d1");
+        let d2 = SecureTempDir::new("locaility-sec-tmp").expect("create d2");
+        assert!(d1.path.is_dir());
+        assert!(d2.path.is_dir());
+        assert_ne!(d1.path, d2.path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&d1.path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "expected 0700 temp dir, got {mode:o}");
+        }
+        let p1 = d1.path.clone();
+        drop(d1);
+        assert!(!p1.exists(), "SecureTempDir must remove dir on drop");
     }
 }

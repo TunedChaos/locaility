@@ -109,10 +109,13 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
             .unwrap_or(""),
     );
 
-    let workdir =
-        std::env::temp_dir().join(format!("locaility-bench-cloud-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&workdir);
-    let _ = fs::create_dir_all(&workdir);
+    let workdir = match crate::kit::SecureTempDir::new("locaility-bench-cloud") {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("bench-cloud: {e}");
+            return 1;
+        }
+    };
 
     let energy_node = if cfg.provider == "local" {
         resolve_target_node_for_slot(&cfg.gateway_url, &cfg.expect_slot, &cfg.model)
@@ -211,11 +214,29 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
         let mut first_slot: Option<String> = None;
 
         for round in 1..=task_max_rounds {
+            if round > 1 && cfg.provider != "local" {
+                let cur_spend = read_ledger_spend(cfg.ledger_path.as_deref()).max(run_cost_usd);
+                let msg_chars: usize = messages
+                    .iter()
+                    .map(|m| m["content"].as_str().map_or(0, str::len))
+                    .sum();
+                let (halt, est_worst) =
+                    would_exceed_budget(cur_spend, cfg.budget_usd, msg_chars, tr.max_tokens, rates);
+                if halt {
+                    eprintln!(
+                        "bench-cloud: BUDGET HALT before {tid} round {round}: spent ${cur_spend:.4} + worst-case ${est_worst:.4} > limit ${:.2}",
+                        cfg.budget_usd
+                    );
+                    budget_halted = true;
+                    break;
+                }
+            }
             rounds = round;
             let res = match call_provider(&ProviderCallOpts {
                 provider: &cfg.provider,
                 gateway_url: &cfg.gateway_url,
                 gemini_base_url: None,
+                api_key_override: None,
                 model: &cfg.model,
                 messages: &messages,
                 max_tokens: tr.max_tokens,
@@ -235,7 +256,6 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
                     assert_expected_slot(&cfg.expect_slot, res.served_slot.as_deref())
                 {
                     release_local_task(&cfg.gateway_url, tid);
-                    let _ = fs::remove_dir_all(&workdir);
                     eprintln!("bench-cloud: fatal: {slot_err}");
                     return 1;
                 }
@@ -300,7 +320,7 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
                 cl_thk += res.thinking_tokens;
                 cl_ch += res.cached_tokens;
             }
-            let v = verify_task(task, &res.text, Some(&workdir.join(tid)));
+            let v = verify_task(task, &res.text, Some(&workdir.path.join(tid)));
             if v.ok {
                 passed = true;
                 if round == 1 {
@@ -350,23 +370,27 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
                 tid,
             );
             let cur_spend = read_ledger_spend(cfg.ledger_path.as_deref()).max(run_cost_usd);
-            if would_exceed_budget(
+            let (esc_halt, esc_worst) = would_exceed_budget(
                 cur_spend,
                 cfg.budget_usd,
                 esc_prompt.len(),
                 er.max_tokens,
                 esc_rates,
-            )
-            .0
-            {
+            );
+            if esc_halt {
+                eprintln!(
+                    "bench-cloud: BUDGET HALT before hybrid escalation on {tid}: spent ${cur_spend:.4} + worst-case ${esc_worst:.4} > limit ${:.2}",
+                    cfg.budget_usd
+                );
                 budget_halted = true;
             } else {
                 escalated = true;
                 let esc_id = format!("{tid}-esc");
-                if let Ok(eres) = call_provider(&ProviderCallOpts {
+                match call_provider(&ProviderCallOpts {
                     provider: &cfg.escalate_provider,
                     gateway_url: &cfg.gateway_url,
                     gemini_base_url: None,
+                    api_key_override: None,
                     model: &cfg.escalate_model,
                     messages: &[json!({"role": "user", "content": esc_prompt})],
                     max_tokens: er.max_tokens,
@@ -375,25 +399,43 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
                     profile_header: "off",
                     task_kind: er.task_kind,
                 }) {
-                    let esc_cost = compute_cost_usd(
-                        eres.input_tokens,
-                        eres.cached_tokens,
-                        eres.billed_output_tokens,
-                        esc_rates,
-                    );
-                    task_cost += esc_cost;
-                    run_cost_usd += esc_cost;
-                    cl_in += eres.input_tokens;
-                    cl_out += eres.billed_output_tokens;
-                    cl_vis += eres.visible_output_tokens;
-                    cl_thk += eres.thinking_tokens;
-                    cl_ch += eres.cached_tokens;
-                    let ev = verify_task(task, &eres.text, Some(&workdir.join(&esc_id)));
-                    if ev.ok {
-                        passed = true;
-                        last_err.clear();
-                    } else {
-                        last_err = ev.error;
+                    Ok(eres) => {
+                        let esc_cost = compute_cost_usd(
+                            eres.input_tokens,
+                            eres.cached_tokens,
+                            eres.billed_output_tokens,
+                            esc_rates,
+                        );
+                        task_cost += esc_cost;
+                        run_cost_usd += esc_cost;
+                        append_ledger(
+                            cfg.ledger_path.as_deref(),
+                            &json!({
+                                "ts": clock::utc_now_iso(),
+                                "provider": cfg.escalate_provider,
+                                "model": cfg.escalate_model,
+                                "task": esc_id,
+                                "round": 1,
+                                "cost_usd": esc_cost,
+                                "input_tokens": eres.input_tokens,
+                                "billed_output_tokens": eres.billed_output_tokens,
+                            }),
+                        );
+                        cl_in += eres.input_tokens;
+                        cl_out += eres.billed_output_tokens;
+                        cl_vis += eres.visible_output_tokens;
+                        cl_thk += eres.thinking_tokens;
+                        cl_ch += eres.cached_tokens;
+                        let ev = verify_task(task, &eres.text, Some(&workdir.path.join(&esc_id)));
+                        if ev.ok {
+                            passed = true;
+                            last_err.clear();
+                        } else {
+                            last_err = ev.error;
+                        }
+                    }
+                    Err(e) => {
+                        last_err = format!("escalation api error: {e}");
                     }
                 }
             }
@@ -446,9 +488,12 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
             }
         }
         results.push(row);
+        if budget_halted {
+            break;
+        }
     }
 
-    let _ = fs::remove_dir_all(&workdir);
+    drop(workdir);
     let total_wall_ms = run_start.elapsed().as_millis() as u64;
     let sum_u = |keys: &[&str]| -> u64 {
         results
@@ -563,9 +608,15 @@ pub fn cmd_bench_cloud(argv: &[String], state_dir: PathBuf) -> i32 {
     let rendered = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into());
     if let Some(op) = &cfg.out_path {
         if let Some(parent) = op.parent().filter(|p| !p.as_os_str().is_empty()) {
-            let _ = fs::create_dir_all(parent);
+            if let Err(e) = fs::create_dir_all(parent) {
+                eprintln!("bench-cloud: cannot create {}: {e}", parent.display());
+                return 1;
+            }
         }
-        let _ = fs::write(op, format!("{rendered}\n"));
+        if let Err(e) = fs::write(op, format!("{rendered}\n")) {
+            eprintln!("bench-cloud: cannot write {}: {e}", op.display());
+            return 1;
+        }
     }
     println!("{rendered}");
     if budget_halted {

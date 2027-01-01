@@ -9,13 +9,12 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+use crate::kit::SecureTempDir;
 
 fn escape_curl_quoted(raw: &str) -> Result<String, String> {
     if raw.contains('\r') || raw.contains('\n') {
@@ -71,26 +70,6 @@ fn parse_dumped_headers(raw: &str) -> (u16, HashMap<String, String>) {
     (status, map)
 }
 
-struct TempReqFiles {
-    dir: std::path::PathBuf,
-}
-
-impl TempReqFiles {
-    fn new() -> Result<Self, String> {
-        let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("locaility-curl-req-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir).map_err(|e| format!("cannot create temp req dir: {e}"))?;
-        Ok(Self { dir })
-    }
-}
-
-impl Drop for TempReqFiles {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
 pub struct SseResponse {
     pub status: u16,
     pub headers: HashMap<String, String>,
@@ -99,8 +78,8 @@ pub struct SseResponse {
 }
 
 /// Execute a streaming SSE POST/GET via `curl -K -` with 3-attempt retry on
-/// transient `429`, `503`, and `529` responses. Invokes `on_event(event_name, data, elapsed_ms)`
-/// incrementally as SSE lines arrive.
+/// transient `429`, `503`, `529`, and mid-stream transport drops. Buffers events
+/// per attempt so retried partial streams never pollute `on_event`.
 pub fn stream_sse_with_retry<F>(
     url: &str,
     method: &str,
@@ -112,13 +91,16 @@ pub fn stream_sse_with_retry<F>(
 where
     F: FnMut(&str, &str, f64),
 {
-    let tmp = TempReqFiles::new()?;
-    let body_path = body_bytes.map(|b| {
-        let p = tmp.dir.join("body.json");
-        let _ = fs::write(&p, b);
-        p
-    });
-    let hdr_path = tmp.dir.join("headers.txt");
+    let tmp = SecureTempDir::new("locaility-curl-req")?;
+    let body_path = match body_bytes {
+        Some(b) => {
+            let p = tmp.path.join("body.json");
+            fs::write(&p, b).map_err(|e| format!("cannot write temp request body: {e}"))?;
+            Some(p)
+        }
+        None => None,
+    };
+    let hdr_path = tmp.path.join("headers.txt");
 
     let max_attempts = 3usize;
     let mut last_err = String::new();
@@ -159,6 +141,8 @@ where
         let mut line = String::new();
         let mut event_name = String::new();
         let mut non_sse_buf = String::new();
+        let mut events: Vec<(String, String, f64)> = Vec::new();
+        let mut read_err: Option<String> = None;
 
         loop {
             line.clear();
@@ -178,7 +162,7 @@ where
                     if let Some(data) = trimmed.strip_prefix("data:") {
                         let d = data.trim();
                         if !d.is_empty() && d != "[DONE]" {
-                            on_event(&event_name, d, elapsed_ms);
+                            events.push((event_name.clone(), d.to_string(), elapsed_ms));
                         }
                         continue;
                     }
@@ -190,7 +174,7 @@ where
                     }
                 }
                 Err(e) => {
-                    last_err = format!("read error: {e}");
+                    read_err = Some(format!("read error: {e}"));
                     break;
                 }
             }
@@ -203,17 +187,22 @@ where
         let hdr_raw = fs::read_to_string(&hdr_path).unwrap_or_default();
         let (status, resp_headers) = parse_dumped_headers(&hdr_raw);
 
-        if status == 0 && !out.status.success() {
-            last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let transport_failed = read_err.is_some()
+            || (!out.status.success() && (status == 0 || (200..300).contains(&status)));
+        if transport_failed {
+            let stderr_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            last_err = read_err.unwrap_or_else(|| {
+                if !stderr_msg.is_empty() {
+                    stderr_msg
+                } else {
+                    format!("curl exited with {} (HTTP {status})", out.status)
+                }
+            });
             if attempt < max_attempts {
                 thread::sleep(Duration::from_millis((attempt as u64) * 200));
                 continue;
             }
-            return Err(if last_err.is_empty() {
-                "HTTP request failed".into()
-            } else {
-                last_err
-            });
+            return Err(last_err);
         }
 
         if matches!(status, 429 | 503 | 529) && attempt < max_attempts {
@@ -221,6 +210,9 @@ where
             continue;
         }
 
+        for (ev, d, ms) in events {
+            on_event(&ev, &d, ms);
+        }
         return Ok(SseResponse {
             status,
             headers: resp_headers,
@@ -239,13 +231,17 @@ pub fn request_json(
     body: Option<&Value>,
     timeout_s: u32,
 ) -> Result<(u16, String), String> {
-    let tmp = TempReqFiles::new()?;
-    let body_path = body.map(|b| {
-        let p = tmp.dir.join("body.json");
-        let _ = fs::write(&p, serde_json::to_vec(b).unwrap_or_default());
-        p
-    });
-    let hdr_path = tmp.dir.join("headers.txt");
+    let tmp = SecureTempDir::new("locaility-curl-req")?;
+    let body_path = match body {
+        Some(b) => {
+            let p = tmp.path.join("body.json");
+            fs::write(&p, serde_json::to_vec(b).unwrap_or_default())
+                .map_err(|e| format!("cannot write temp request body: {e}"))?;
+            Some(p)
+        }
+        None => None,
+    };
+    let hdr_path = tmp.path.join("headers.txt");
     let cfg_doc = format_curl_config(url, method, headers, body_path.as_deref(), Some(&hdr_path))?;
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "--max-time", &timeout_s.to_string()]);
@@ -267,8 +263,116 @@ pub fn request_json(
         .map_err(|e| format!("curl wait failed: {e}"))?;
     let hdr_raw = fs::read_to_string(&hdr_path).unwrap_or_default();
     let (status, _) = parse_dumped_headers(&hdr_raw);
-    if status == 0 && !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    if !out.status.success() && (status == 0 || (200..300).contains(&status)) {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("curl exited with {} (HTTP {status})", out.status)
+        } else {
+            err
+        });
     }
     Ok((status, String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn truncate_utf8_and_sse_retry_isolation_and_midstream_abort() {
+        let multi = format!("err: {}", "\u{00e9}".repeat(220));
+        let cut300 = truncate_utf8(&multi, 300);
+        assert!(cut300.len() <= 300);
+        let cut301 = truncate_utf8(&multi, 301);
+        assert!(cut301.len() <= 301);
+
+        // Retry isolation: attempt 1 emits a frame before 503; attempt 2 succeeds with 200.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let srv = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut req = [0u8; 2048];
+                let _ = s.read(&mut req);
+                let n = hits_bg.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let body = "data: {\"stale\":true}\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                } else {
+                    let body = "data: {\"ok\":true}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+        let mut seen = Vec::new();
+        let resp = stream_sse_with_retry(
+            &format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            "POST",
+            &[],
+            Some(b"{}"),
+            10,
+            |_ev, data, _ms| seen.push(data.to_string()),
+        )
+        .expect("retry should succeed");
+        srv.join().unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            seen,
+            vec!["{\"ok\":true}".to_string()],
+            "retried 503 attempt leaked stale SSE frame into caller accumulator"
+        );
+
+        // Mid-stream abort after HTTP 200 headers (Content-Length mismatch -> curl exit 18) must return Err!
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p2 = l2.local_addr().unwrap().port();
+        let srv2 = thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = l2.accept() {
+                    let mut req = [0u8; 2048];
+                    let _ = s.read(&mut req);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\nConnection: close\r\n\r\ndata: {\"partial\":1}\n\n",
+                    );
+                }
+            }
+        });
+        let bad = stream_sse_with_retry(
+            &format!("http://127.0.0.1:{p2}/v1/chat/completions"),
+            "POST",
+            &[],
+            Some(b"{}"),
+            5,
+            |_ev, _data, _ms| {},
+        );
+        let _ = srv2.join();
+        assert!(
+            bad.is_err(),
+            "mid-stream truncated HTTP 200 response must fail closed instead of scoring partial output"
+        );
+    }
 }

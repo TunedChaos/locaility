@@ -572,4 +572,111 @@ mod tests {
         assert!(chart_out.join("bench-token-thinking.svg").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn bench_cloud_out_write_error_and_hybrid_ledger_and_unique_task_tag() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-p2-fixes");
+        let selftest_src = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bench/cloud_selftest.rs"),
+        )
+        .unwrap();
+        assert!(
+            !selftest_src.contains("set_var") && !selftest_src.contains("remove_var"),
+            "cloud_selftest.rs must not mutate process-wide env vars during multi-threaded tests"
+        );
+
+        // Unwritable --out parent (regular file instead of directory) must exit 1, not 0.
+        let blocker_file = dir.join("not-a-dir");
+        std::fs::write(&blocker_file, "file").unwrap();
+        let bad_out = blocker_file.join("report.json");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen_task_hdr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_release = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_bg = std::sync::Arc::clone(&seen_task_hdr);
+        let rel_bg = std::sync::Arc::clone(&seen_release);
+        let srv = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..8 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let req_line = req.lines().next().unwrap_or("");
+                if req_line.contains("/admin/energy/sample") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    continue;
+                }
+                if req_line.contains("/v1/chat/completions") {
+                    for line in req.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("x-locaility-task") {
+                                *seen_bg.lock().unwrap() = v.trim().to_string();
+                            }
+                        }
+                    }
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"## Added\\n- ok\\n\"}}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                    continue;
+                }
+                if req_line.contains("/admin/tasks/") {
+                    *rel_bg.lock().unwrap() = req_line.to_string();
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    break;
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+
+        let rc = cmd_bench(
+            args(&[
+                "cloud",
+                "--arm",
+                "local",
+                "--provider",
+                "local",
+                "--gateway-url",
+                &format!("http://127.0.0.1:{port}"),
+                "--model",
+                "qwen4",
+                "--suite",
+                "routine",
+                "--max-rounds",
+                "1",
+                "--task",
+                "docs-changelog",
+                "--out",
+                bad_out.to_str().unwrap(),
+            ]),
+            dir.clone(),
+        );
+        let _ = srv.join();
+        assert_eq!(rc, 1, "unwritable --out path must fail with exit 1");
+        let task_hdr = seen_task_hdr.lock().unwrap().clone();
+        assert!(
+            task_hdr.starts_with("bench-")
+                && task_hdr.ends_with("-docs-changelog")
+                && task_hdr.len() > "bench--docs-changelog".len() + 6,
+            "expected per-run bench-<run_id>-docs-changelog header (#158), got '{task_hdr}'"
+        );
+        let rel_line = seen_release.lock().unwrap().clone();
+        assert!(
+            rel_line.contains(&format!("/admin/tasks/{task_hdr}/release")),
+            "expected release_local_task to use same per-run tag {task_hdr}, got '{rel_line}'"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
