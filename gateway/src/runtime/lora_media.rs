@@ -118,8 +118,80 @@ pub fn resolve_lora_mount(
     })
 }
 
-/// Emit the `[model]` source + optional `lora` / `lora-scaled` INI lines for a
-/// `llamacpp`-family preset section.
+fn is_ini_truthy(v: &Value) -> bool {
+    v == &Value::Bool(true)
+        || v.as_str()
+            .map(str::trim)
+            .is_some_and(|s| s.eq_ignore_ascii_case("true") || s == "1")
+}
+
+fn mmproj_suppressed(cfg: &Config, m: &ModelSpec) -> bool {
+    if m.preset.contains_key("mmproj") || m.preset.get("no-mmproj").is_some_and(is_ini_truthy) {
+        return true;
+    }
+    if m.preset.contains_key("no-mmproj") {
+        return false;
+    }
+    if let Some(base_spec) = m
+        .adapter_of
+        .as_deref()
+        .map(str::trim)
+        .and_then(|b| cfg.models.get(b))
+    {
+        if base_spec.preset.contains_key("mmproj")
+            || base_spec.preset.get("no-mmproj").is_some_and(is_ini_truthy)
+        {
+            return true;
+        }
+    }
+    cfg.defaults.contains_key("mmproj") || cfg.defaults.get("no-mmproj").is_some_and(is_ini_truthy)
+}
+
+fn scan_dir_for_mmproj(dir: &Path) -> Option<String> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut cands: Vec<(u8, String, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !std::fs::metadata(&path).ok()?.is_file() {
+                return None;
+            }
+            let low = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if !low.ends_with(".gguf") || !low.contains("mmproj") {
+                return None;
+            }
+            let rank = if low.contains("f16") && !low.contains("bf16") {
+                0
+            } else if !low.contains("bf16") {
+                1
+            } else {
+                2
+            };
+            Some((rank, low, path.to_string_lossy().to_string()))
+        })
+        .collect();
+    cands.sort();
+    cands.into_iter().next().map(|(_, _, full)| full)
+}
+
+fn find_sibling_mmproj_path(local_model_path: &str) -> Option<String> {
+    let parent = Path::new(local_model_path).parent()?;
+    if let Some(found) = scan_dir_for_mmproj(parent) {
+        return Some(found);
+    }
+    let snap_parent = parent.parent()?;
+    if snap_parent
+        .parent()
+        .and_then(|gp| gp.file_name())
+        .is_some_and(|n| n == "snapshots")
+    {
+        return scan_dir_for_mmproj(snap_parent);
+    }
+    None
+}
+
+/// Emit the `[model]` source + optional `mmproj` + `lora` / `lora-scaled` INI
+/// lines for a `llamacpp`-family preset section.
 pub fn render_llamacpp_source_and_lora_lines(
     cfg: &Config,
     m: &ModelSpec,
@@ -135,19 +207,30 @@ pub fn render_llamacpp_source_and_lora_lines(
             },
             mount.base_source
         )];
+        if mount.base_is_local && !mmproj_suppressed(cfg, m) {
+            if let Some(mmproj) = find_sibling_mmproj_path(&mount.base_source) {
+                out.push(format!("mmproj = {mmproj}"));
+            }
+        }
         if let Some(scale) = mount.lora_scale {
-            out.push(format!("lora-scaled = {} {:.4}", mount.adapter_path, scale));
+            out.push(format!("lora-scaled = {}:{:.4}", mount.adapter_path, scale));
         } else {
             out.push(format!("lora = {}", mount.adapter_path));
         }
         return out;
     }
     let src = m.source.as_deref().unwrap_or("");
-    let (is_local, src_str) = resolve_source_str(src, None, storage_dir);
-    vec![format!(
+    let (is_local, src_str) = resolve_source_str(src, Some(m), storage_dir);
+    let mut out = vec![format!(
         "{} = {src_str}",
         if is_local { "model" } else { "hf-repo" }
-    )]
+    )];
+    if is_local && !mmproj_suppressed(cfg, m) {
+        if let Some(mmproj) = find_sibling_mmproj_path(&src_str) {
+            out.push(format!("mmproj = {mmproj}"));
+        }
+    }
+    out
 }
 
 /// Append `--enable-lora --lora-modules <name>=<adapter>` to `vllm serve` argv
@@ -383,6 +466,10 @@ mod tests {
 
     #[test]
     fn resolves_lora_ini_memory_footprint_and_hot_swap_siblings() {
+        let _env = crate::kit::test_env::lock_env();
+        let empty_hub = crate::kit::test_env::unique_temp_dir("lora-empty-hf-hub");
+        let _hub = crate::kit::test_env::EnvGuard::set("HF_HUB_CACHE", &empty_hub);
+
         let mut cfg = Config::default();
         cfg.models.insert(
             "qwen3-coder".into(),
@@ -415,7 +502,7 @@ mod tests {
             ini_lines,
             vec![
                 "hf-repo = unsloth/Qwen3-Coder-30B-GGUF:UD-Q4_K_XL".to_string(),
-                "lora-scaled = /models/adapters/openusd-lora.gguf 0.8500".to_string(),
+                "lora-scaled = /models/adapters/openusd-lora.gguf:0.8500".to_string(),
             ]
         );
 
@@ -473,5 +560,74 @@ mod tests {
             .any(|w| w == ["--inference-path", "/v1/audio/transcriptions"]));
         assert!(wh_argv.iter().any(|a| a == "--no-gpu"));
         assert!(wh_argv.windows(2).any(|w| w == ["-l", "en"]));
+    }
+
+    #[test]
+    fn resolves_cached_hf_snapshot_sibling_mmproj_and_null_memory_gib() {
+        let _env = crate::kit::test_env::lock_env();
+        let hub = crate::kit::test_env::unique_temp_dir("lora-cached-mmproj-hub");
+        let snap = hub
+            .join("models--unsloth--Qwen3.8-27B-GGUF")
+            .join("snapshots")
+            .join("rev1");
+        std::fs::create_dir_all(&snap).unwrap();
+        let base_gguf = snap.join("Qwen3.8-27B-UD-Q4_K_M.gguf");
+        let mm_bf16 = snap.join("mmproj-BF16.gguf");
+        let mm_f16 = snap.join("mmproj-F16.gguf");
+        let adapter_gguf = hub.join("qwen-super-lora.gguf");
+        for p in [&base_gguf, &mm_bf16, &mm_f16, &adapter_gguf] {
+            std::fs::write(p, b"GGUF").unwrap();
+        }
+        let _hub_guard = crate::kit::test_env::EnvGuard::set("HF_HUB_CACHE", &hub);
+
+        let mut cfg = Config::default();
+        let base_spec = ModelSpec {
+            source: Some("unsloth/Qwen3.8-27B-GGUF:Q4_K_M".into()),
+            memory_gib: 16.5,
+            ..ModelSpec::default()
+        };
+        cfg.models.insert("qwen".into(), base_spec.clone());
+        let base_lines = render_llamacpp_source_and_lora_lines(&cfg, &base_spec, None);
+        assert_eq!(
+            base_lines,
+            vec![
+                format!("model = {}", base_gguf.display()),
+                format!("mmproj = {}", mm_f16.display()),
+            ]
+        );
+
+        let lora_spec = ModelSpec {
+            source: Some(adapter_gguf.to_string_lossy().to_string()),
+            adapter_of: Some("qwen".into()),
+            lora_scale: Some(0.85),
+            memory_gib: 0.47,
+            ..ModelSpec::default()
+        };
+        let lora_lines = render_llamacpp_source_and_lora_lines(&cfg, &lora_spec, None);
+        assert_eq!(
+            lora_lines,
+            vec![
+                format!("model = {}", base_gguf.display()),
+                format!("mmproj = {}", mm_f16.display()),
+                format!("lora-scaled = {}:0.8500", adapter_gguf.display()),
+            ]
+        );
+
+        let mut no_mm_spec = base_spec.clone();
+        no_mm_spec
+            .preset
+            .insert("no-mmproj".into(), Value::String("true".into()));
+        let suppressed_lines = render_llamacpp_source_and_lora_lines(&cfg, &no_mm_spec, None);
+        assert_eq!(
+            suppressed_lines,
+            vec![format!("model = {}", base_gguf.display())]
+        );
+
+        let null_mem: ModelSpec = serde_json::from_value(
+            json!({"source": "ggerganov/whisper.cpp:q5_0", "memory_gib": null}),
+        )
+        .unwrap();
+        assert_eq!(null_mem.memory_gib, 0.0);
+        let _ = std::fs::remove_dir_all(&hub);
     }
 }

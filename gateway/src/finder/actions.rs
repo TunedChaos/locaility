@@ -496,10 +496,15 @@ pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(),
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .unwrap();
+    let size_gib = ((args.size_bytes as f64 / GIB) * 100.0).round() / 100.0;
+    let mem_gib = args
+        .est
+        .map(|e| (e.total_gib * 100.0).round() / 100.0)
+        .unwrap_or_else(|| ((size_gib * 1.25).max(0.25) * 100.0).round() / 100.0);
     let mut entry = json!({
         "source": format!("{}:{}", args.repo, args.quant),
-        "memory_gib": args.est.map(|e| (e.total_gib * 100.0).round() / 100.0),
-        "size_gib": ((args.size_bytes as f64 / GIB) * 100.0).round() / 100.0,
+        "memory_gib": mem_gib,
+        "size_gib": size_gib,
         "context": args.ctx,
         "roles": [args.cap],
         "capabilities": [args.cap],

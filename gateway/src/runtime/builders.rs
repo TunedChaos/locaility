@@ -643,6 +643,9 @@ mod tests {
 
     #[test]
     fn renders_models_ini_with_defaults_and_presets() {
+        let _env = crate::kit::test_env::lock_env();
+        let empty_hub = crate::kit::test_env::unique_temp_dir("builders-empty-hf-hub");
+        let _hub = crate::kit::test_env::EnvGuard::set("HF_HUB_CACHE", &empty_hub);
         let mut cfg = Config::default();
         cfg.defaults
             .insert("flash-attn".into(), Value::String("on".into()));
