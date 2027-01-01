@@ -503,6 +503,15 @@ fn black_box_sharded_chat_completion_serves_over_two_rpc_tunnels_and_tears_down_
         let gw_port_probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base_backend_port = gw_port_probe.local_addr().unwrap().port();
         drop(gw_port_probe);
+        // Simulate macOS sequential ephemeral port allocation occupying backend_port+1..=backend_port+7.
+        let mut _occupied_window = Vec::new();
+        for off in 1..=7u16 {
+            if let Ok(l) =
+                std::net::TcpListener::bind(("127.0.0.1", base_backend_port.saturating_add(off)))
+            {
+                _occupied_window.push(l);
+            }
+        }
 
         let mut models = BTreeMap::new();
         models.insert(

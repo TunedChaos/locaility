@@ -11,6 +11,7 @@ pub(crate) mod engines;
 pub(crate) mod lora_media;
 pub(crate) mod piper_tts;
 mod proc;
+mod slot_port;
 #[cfg(test)]
 mod tests;
 pub(crate) mod thrash_guard;
@@ -35,9 +36,9 @@ pub use builders::{
     mlx_argv, probe_cached_gguf_path, probe_cached_model_size_gib, render_models_ini,
     render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, vllm_argv,
 };
-pub(crate) use cpu_slot::pick_isolated_slot_port;
+pub(crate) use slot_port::pick_isolated_slot_port;
 #[cfg(test)]
-pub(crate) use cpu_slot::{isolated_runtime_health_path, isolated_slot_port_offset};
+pub(crate) use slot_port::{isolated_runtime_health_path, isolated_slot_port_offset};
 
 #[derive(Debug, Clone)]
 pub struct RuntimeTarget {

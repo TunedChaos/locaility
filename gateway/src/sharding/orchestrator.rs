@@ -393,13 +393,27 @@ pub async fn load_sharded_slot(
         .filter(|s| s.name != slot_name)
         .filter_map(|s| rt.proc_port(&format!("server-{}", s.name)))
         .collect();
-    let port = pick_isolated_slot_port(
+    let preferred_port = pick_isolated_slot_port(
         &cfg.host,
         cfg.backend_port,
         slot_idx,
         all_slots.len(),
         &reserved_ports,
     );
+    let port = if crate::runtime::port_free(&cfg.host, preferred_port) {
+        preferred_port
+    } else {
+        let bind_host = if cfg.host.trim().is_empty() {
+            "127.0.0.1"
+        } else {
+            cfg.host.trim()
+        };
+        std::net::TcpListener::bind((bind_host, 0))
+            .ok()
+            .and_then(|l| l.local_addr().ok().map(|a| a.port()))
+            .filter(|p| !reserved_ports.contains(p))
+            .unwrap_or(preferred_port)
+    };
     let url = format!("http://{}:{port}", cfg.host);
     let storage_dir = resolve_storage_pool(cfg, Some(slot), model).map(|(_, _, p)| p);
     let ini_path = state_dir.join(format!("models-{slot_name}.ini"));
