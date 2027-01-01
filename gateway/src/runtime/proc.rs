@@ -84,9 +84,31 @@ fn is_zombie(pid: i64) -> bool {
     )
 }
 
+#[cfg(any(all(unix, not(target_os = "linux")), test))]
+pub(super) fn parse_ps_stat_is_zombie(output: &str) -> bool {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .and_then(|line| line.chars().next())
+        .is_some_and(|ch| matches!(ch, 'Z' | 'z' | 'X' | 'x'))
+}
+
 #[cfg(all(unix, not(target_os = "linux")))]
-fn is_zombie(_pid: i64) -> bool {
-    false
+fn is_zombie(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    parse_ps_stat_is_zombie(&String::from_utf8_lossy(&out.stdout))
 }
 
 pub(crate) fn pid_alive(pid: i64) -> bool {
@@ -121,6 +143,19 @@ fn pgid_alive(pid: i64) -> bool {
     }
     reap_children();
     unsafe { kill(-(pid as i32), 0) == 0 }
+}
+
+/// On macOS XNU, `kill(-pgid, 0)` returns `-1` with `EPERM` (instead of `0` or
+/// `ESRCH`) during the brief window where every remaining member of `pgid` has
+/// entered `SZOMB` and is waiting for `launchd` to reap it.
+#[cfg(unix)]
+fn pgid_zombie_reaping(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    reap_children();
+    let rc = unsafe { kill(-(pid as i32), 0) };
+    rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 pub(super) fn pid_or_pgid_alive(pid: i64) -> bool {
@@ -170,6 +205,10 @@ pub fn stop_pid(pid: i64) {
                 && (pid_alive(pid) || (pgid_alive(pid) && !is_zombie(pid)))
             {
                 std::thread::sleep(Duration::from_millis(100));
+            }
+            let reap_deadline = std::time::Instant::now() + Duration::from_millis(250);
+            while std::time::Instant::now() < reap_deadline && pgid_zombie_reaping(pid) {
+                std::thread::sleep(Duration::from_millis(25));
             }
         }
     }
