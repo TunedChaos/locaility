@@ -406,7 +406,36 @@ pub fn check_split_load_classified(
         .map(|reason| format!("; app guard: {reason}"))
         .unwrap_or_default();
     let device = split.device.as_str();
-    let ram_need = split.ram_gib.unwrap_or(0.0);
+    let skip_gpu = device.eq_ignore_ascii_case("cpu")
+        || (device.eq_ignore_ascii_case("nvme") && split.vram_gib.is_none());
+    let hw_info = (!skip_gpu)
+        .then(|| crate::hardware::cached_detect_info().ok())
+        .flatten();
+    let discrete_gpu_vram = hw_info.as_ref().is_some_and(|info| {
+        if info.profile == "cpu" {
+            return false;
+        }
+        let accel: Vec<_> = info
+            .gpus
+            .iter()
+            .filter(|g| is_vram_vendor(&g.vendor) || g.unified == Some(true))
+            .collect();
+        let total_vram: f64 = accel.iter().map(|g| g.vram_total_mib as f64 / 1024.0).sum();
+        let unified = accel.iter().any(|g| g.unified == Some(true));
+        total_vram > 0.0 && !unified
+    });
+    let raw_ram = split.ram_gib.unwrap_or(0.0);
+    let ram_need = if device.eq_ignore_ascii_case("gpu")
+        && discrete_gpu_vram
+        && split.ram_gib == split.vram_gib
+        && raw_ram > 0.0
+    {
+        // Weights upload into discrete GDDR VRAM (`mmap` page cache is reclaimable);
+        // reserve bounded host RAM for backend process + Vulkan/CUDA staging overhead.
+        (raw_ram * 0.15).clamp(0.5, 1.5).min(raw_ram)
+    } else {
+        raw_ram
+    };
     if let Some((total, free)) = crate::hardware::live_ram_gib() {
         let reserve = r.ram.gib(total);
         classify_memory_check(
@@ -421,13 +450,11 @@ pub fn check_split_load_classified(
             device,
         )?;
     }
-    if device.eq_ignore_ascii_case("cpu")
-        || (device.eq_ignore_ascii_case("nvme") && split.vram_gib.is_none())
-    {
+    if skip_gpu {
         return Ok(());
     }
     let vram_need = split.vram_gib.unwrap_or(0.0);
-    if let Ok(info) = crate::hardware::detect_info() {
+    if let Some(info) = hw_info {
         if info.profile != "cpu" {
             let accel: Vec<_> = info
                 .gpus
