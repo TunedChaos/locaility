@@ -365,11 +365,16 @@ pub fn render_models_ini(cfg: &Config) -> String {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
     for (name, m) in &cfg.models {
-        if m.has_external_url()
-            || !super::engines::is_llamacpp_family(
-                &super::engines::resolve_effective_runtime(cfg, None, m).0,
-            )
-        {
+        let non_llamacpp_override = m
+            .runtime
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|rt| {
+                !super::engines::canonical_runtime(rt)
+                    .is_some_and(super::engines::is_llamacpp_family)
+            });
+        if m.has_external_url() || non_llamacpp_override {
             continue;
         }
         lines.extend(model_ini_section(cfg, name, m, false));
