@@ -39,7 +39,9 @@ pub use builders::{
     render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, vllm_argv,
 };
 #[cfg(test)]
-pub(crate) use cpu_slot::{isolated_runtime_health_path, isolated_slot_port_offset};
+pub(crate) use cpu_slot::{
+    isolated_runtime_health_path, isolated_slot_port_offset, pick_isolated_slot_port,
+};
 
 #[derive(Debug, Clone)]
 pub struct RuntimeTarget {
