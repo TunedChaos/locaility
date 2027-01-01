@@ -18,6 +18,8 @@ use crate::scorecard::RoutingSource;
 use crate::selector::{self, BanditContext, PickRequest, SlotSnapshot, Tier};
 use crate::strategy_history::ModelPerfStats;
 
+#[path = "strategy_creative.rs"]
+mod creative;
 #[path = "strategy_proxy.rs"]
 mod proxy_resolve;
 #[path = "strategy_signals.rs"]
@@ -90,6 +92,8 @@ pub struct StrategyPlan {
     pub cloud_bypass: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_harness_install: Option<HarnessInstallPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_bridge_install: Option<crate::harness::bridge_advisor::BridgeInstallPrompt>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -283,6 +287,7 @@ pub fn select_plan(
                     expected_cost_usd: None,
                     cloud_bypass: None,
                     recommended_harness_install: None,
+                    recommended_bridge_install: None,
                 });
             }
         }
@@ -336,6 +341,27 @@ pub fn select_plan(
             crate::energy::ups::latest_ups_snapshot().on_battery_active,
         )
         .allow_auto_chain;
+
+    // 2a. Multi-role creative & 3D/DCC/shader/CAD render-critique pipeline.
+    if eff_allow_chain {
+        if let Some(creative_plan) = creative::try_plan_creative_vlm_chain(
+            cfg,
+            slots,
+            is_downloaded,
+            req,
+            &primary,
+            primary_dev.clone(),
+            primary_swap,
+            primary_gen,
+            effective_tier,
+            min_context,
+            &analysis.signals,
+            &history,
+        ) {
+            return Ok(creative_plan);
+        }
+    }
+
     if eff_allow_chain && (analysis.is_complex() || effective_tier == Tier::Large) {
         let critic_candidates: Vec<(&String, &ModelSpec)> = cfg
             .models
@@ -501,6 +527,7 @@ pub fn select_plan(
                         expected_cost_usd: primary.expected_cost_usd,
                         cloud_bypass: primary.cloud_bypass,
                         recommended_harness_install: None,
+                        recommended_bridge_install: None,
                     });
                 }
             }
@@ -545,6 +572,7 @@ pub fn select_plan(
         expected_cost_usd: primary.expected_cost_usd,
         cloud_bypass: primary.cloud_bypass,
         recommended_harness_install: None,
+        recommended_bridge_install: None,
     })
 }
 

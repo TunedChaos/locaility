@@ -145,6 +145,9 @@ fn populate_execution_hints(
             for b in &sec_entry.execution_needs.companion_bridges {
                 push_unique_str(&mut analysis.bridge_hints, b);
             }
+            if sec_entry.execution_needs.prefers_vlm_critic {
+                analysis.prefers_vlm_critic = true;
+            }
         }
     }
 }
@@ -157,7 +160,7 @@ pub fn extract_prompt_facets_with_catalog(
     catalog: &[FacetCatalogEntry],
 ) -> RequestFacetAnalysis {
     let mut mods = vec![Modality::Text];
-    let mut candidates: Vec<(FacetPath, usize, Option<Tier>)> = Vec::new();
+    let mut candidates: Vec<(FacetPath, bool, usize, Option<Tier>)> = Vec::new();
 
     // 1. Explicit facet or task hint takes highest priority when non-generic.
     if let Some(hint) = facet_or_task_hint.map(str::trim).filter(|s| !s.is_empty()) {
@@ -168,7 +171,7 @@ pub fn extract_prompt_facets_with_catalog(
                         push_unique_mod(&mut mods, m);
                     }
                 }
-                candidates.push((fp, 1_000, seed.map(|s| s.default_tier)));
+                candidates.push((fp, true, 1_000, seed.map(|s| s.default_tier)));
             }
         }
     }
@@ -186,7 +189,7 @@ pub fn extract_prompt_facets_with_catalog(
         || (lower.contains("def xform ") && lower.contains("prepend references"))
     {
         if let Some(fp) = FacetPath::parse("spatial-3d/scene/openusd") {
-            candidates.push((fp, 650, Some(Tier::Large)));
+            candidates.push((fp, true, 650, Some(Tier::Large)));
         }
     }
 
@@ -234,19 +237,28 @@ pub fn extract_prompt_facets_with_catalog(
         }
 
         if entry_score > 0 {
-            candidates.push((fp, entry_score, Some(entry.default_tier)));
+            let text_capable = entry.required_modalities.contains(&Modality::Text);
+            candidates.push((fp, text_capable, entry_score, Some(entry.default_tier)));
         }
     }
 
-    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.depth().cmp(&a.0.depth())));
+    let any_text_candidate = candidates.iter().any(|(_, text_ok, _, _)| *text_ok);
+    candidates.sort_by(|a, b| {
+        let a_pri = !any_text_candidate || a.1;
+        let b_pri = !any_text_candidate || b.1;
+        b_pri
+            .cmp(&a_pri)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.0.depth().cmp(&a.0.depth()))
+    });
 
     let (primary, suggested_tier) = match candidates.first() {
-        Some((fp, _, tier)) => (fp.clone(), *tier),
+        Some((fp, _, _, tier)) => (fp.clone(), *tier),
         None => (FacetPath::parse("general").expect("general facet"), None),
     };
 
     let mut secondary = Vec::new();
-    for (fp, _, _) in candidates.into_iter().skip(1) {
+    for (fp, _, _, _) in candidates.into_iter().skip(1) {
         if fp != primary && secondary.len() < 4 {
             push_unique_facet(&mut secondary, fp);
         }

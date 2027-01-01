@@ -4,6 +4,7 @@
 //! two-stage prerequisite/installer wiring.
 
 pub mod auto_select;
+pub mod bridge_advisor;
 pub mod bridges;
 pub mod bridges_detect;
 mod cli;
