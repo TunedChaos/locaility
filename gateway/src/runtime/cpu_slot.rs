@@ -254,7 +254,7 @@ impl NativeRuntime {
     /// /models status until the model reports loaded. Shared by the GPU
     /// router and the dedicated CPU slot servers (issue #27); `key` names the
     /// process whose log file to point at on failure.
-    pub(super) async fn wait_llamacpp_loaded(
+    pub(crate) async fn wait_llamacpp_loaded(
         &self,
         base: &str,
         model_name: &str,

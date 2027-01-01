@@ -108,7 +108,8 @@ pub fn explicit_cpu(slot: &SlotConfig) -> bool {
 /// or a per-slot `runtime` / `server_bin` override) instead of sharing the single
 /// GPU `llama-server` router.
 pub fn isolated_slot(slot: &SlotConfig) -> bool {
-    explicit_cpu(slot)
+    slot.is_sharded()
+        || explicit_cpu(slot)
         || matches!(
             slot.execution_mode,
             Some(ExecutionMode::Hybrid | ExecutionMode::Nvme)

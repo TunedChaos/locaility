@@ -58,6 +58,9 @@ fn slot(name: &str, node: &str, in_flight: usize, max_conc: usize) -> Slot {
         last_error: None,
         last_agent: None,
         last_task: None,
+        shard_nodes: Vec::new(),
+        allow_cpu_shards: false,
+        shard_plan: None,
     }
 }
 

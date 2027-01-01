@@ -268,15 +268,17 @@ impl Scheduler {
                     if eff_mem < mem {
                         continue;
                     }
-                    if let Some(cap_err) =
-                        self.inner
-                            .node_caps
-                            .capacity_block_error(&slot.node, &slot.device, mem)
-                    {
-                        if blocked_cap.is_none() {
-                            blocked_cap = Some(cap_err);
+                    if slot.shard_nodes.is_empty() {
+                        if let Some(cap_err) =
+                            self.inner
+                                .node_caps
+                                .capacity_block_error(&slot.node, &slot.device, mem)
+                        {
+                            if blocked_cap.is_none() {
+                                blocked_cap = Some(cap_err);
+                            }
+                            continue;
                         }
-                        continue;
                     }
                 }
                 any_fit = true;
@@ -285,11 +287,12 @@ impl Scheduler {
                     if slot_matches_target(slot, hint) && usable_for(slot, task) {
                         target_fits_placeable = true;
                     }
-                } else if (st.down_nodes.contains(&slot.node)
-                    || st.disabled_nodes.contains(&slot.node))
-                    && !down_fit_nodes.contains(&slot.node)
-                {
-                    down_fit_nodes.push(slot.node.clone());
+                } else {
+                    crate::sharding::co_tenancy::collect_unavailable_slot_nodes(
+                        &st,
+                        slot,
+                        &mut down_fit_nodes,
+                    );
                 }
             }
             if !any_fit {

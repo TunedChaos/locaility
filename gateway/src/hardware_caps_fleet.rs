@@ -21,9 +21,33 @@ pub(crate) fn effective_slot_mem(
     slots: &[crate::scheduler::Slot],
     slot: &crate::scheduler::Slot,
 ) -> f64 {
+    if !slot.shard_nodes.is_empty() {
+        let mut pooled = 0.0f64;
+        for n in &slot.shard_nodes {
+            let Some(snap) = caps.get_snapshot(n).filter(|c| c.verified) else {
+                return slot.memory_gib;
+            };
+            let dev = if slot.allow_cpu_shards || slot.device.eq_ignore_ascii_case("cpu") {
+                &slot.device
+            } else {
+                "gpu"
+            };
+            let Some(b) =
+                crate::hardware_caps::node_live_device_budget_gib(&snap.info, dev, reserves)
+            else {
+                return slot.memory_gib;
+            };
+            pooled += b;
+        }
+        return pooled;
+    }
     let same_dev = slots
         .iter()
-        .filter(|s| s.node == slot.node && s.device.eq_ignore_ascii_case(&slot.device))
+        .filter(|s| {
+            s.shard_nodes.is_empty()
+                && s.node == slot.node
+                && s.device.eq_ignore_ascii_case(&slot.device)
+        })
         .count()
         .max(1);
     caps.effective_slot_memory_gib(
@@ -53,7 +77,9 @@ pub(crate) fn fits_model_live(
     } else {
         let reserves = cfg.reserves();
         let eff = effective_slot_mem(caps, &reserves, &st.slots, slot);
-        eff >= mem && !caps.is_blocked_for(&slot.node, &slot.device, mem)
+        let blocked =
+            slot.shard_nodes.is_empty() && caps.is_blocked_for(&slot.node, &slot.device, mem);
+        eff >= mem && !blocked
     };
     mem_ok
         && spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &slot.device))

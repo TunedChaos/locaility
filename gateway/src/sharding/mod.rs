@@ -1,0 +1,16 @@
+// gateway/src/sharding/mod.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Mode B cross-node model sharding: RPC-first `--tensor-split` & layer range
+//! planner (`split`), Mode A / Mode B scheduler mutual exclusion (`co_tenancy`),
+//! and coordinator-side `llama-server --rpc` + `RpcTunnelForwarder` lifecycle (`orchestrator`).
+
+pub mod co_tenancy;
+pub mod orchestrator;
+pub mod split;
+
+#[cfg(test)]
+mod e2e_tests;
+#[cfg(test)]
+mod tests;
+
+pub use split::ShardPlan;

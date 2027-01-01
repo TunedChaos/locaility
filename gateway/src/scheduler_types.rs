@@ -78,6 +78,12 @@ pub(crate) struct Slot {
     pub(crate) last_agent: Option<String>,
     /// Task (X-LOCAILITY-Task) of the most recent request dispatched here.
     pub(crate) last_task: Option<String>,
+    /// Participating node names when this is a Mode B sharded slot.
+    pub(crate) shard_nodes: Vec<String>,
+    /// Whether GPU hosts in `shard_nodes` may contribute CPU RAM shards.
+    pub(crate) allow_cpu_shards: bool,
+    /// Active Mode B shard plan while loaded.
+    pub(crate) shard_plan: Option<crate::sharding::ShardPlan>,
 }
 
 impl Slot {
@@ -125,6 +131,13 @@ impl Slot {
         if let Some(task) = &self.held_by {
             obj.insert("held_by".into(), json!(task));
         }
+        if !self.shard_nodes.is_empty() {
+            obj.insert("sharded".into(), json!(true));
+            obj.insert("shard_nodes".into(), json!(self.shard_nodes));
+        }
+        if let Some(plan) = &self.shard_plan {
+            obj.insert("shard_plan".into(), json!(plan));
+        }
         Value::Object(obj)
     }
 }
@@ -160,6 +173,13 @@ pub(super) fn slot_from_cfg(slot: &SlotConfig, hardware_profile: &str, cfg: &Con
         last_error: None,
         last_agent: None,
         last_task: None,
+        shard_nodes: if slot.is_sharded() {
+            crate::sharding::split::normalize_shard_nodes(&slot.shard_nodes)
+        } else {
+            Vec::new()
+        },
+        allow_cpu_shards: slot.allow_cpu_shards,
+        shard_plan: None,
     }
 }
 
@@ -242,8 +262,14 @@ pub(crate) fn slot_matches_target(slot: &Slot, hint: Option<&crate::lb::RoutingH
 /// Failover retries exclude the slot that just failed so the retry lands on
 /// a healthy sibling.
 pub(crate) fn placeable(st: &State, slot: &Slot, exclude: &[String]) -> bool {
-    !st.down_nodes.contains(&slot.node)
-        && !st.disabled_nodes.contains(&slot.node)
+    let nodes_ok = if slot.shard_nodes.is_empty() {
+        !st.down_nodes.contains(&slot.node) && !st.disabled_nodes.contains(&slot.node)
+    } else {
+        slot.shard_nodes
+            .iter()
+            .all(|n| !st.down_nodes.contains(n) && !st.disabled_nodes.contains(n))
+    };
+    nodes_ok
         && !exclude
             .iter()
             .any(|s| crate::slot_identity::matches_entity_ref(&slot.name, &slot.uuid, s))

@@ -27,6 +27,7 @@ use crate::runtime;
 pub struct LoadOutcome {
     pub base_url: String,
     pub api_model: Option<String>,
+    pub shard_plan: Option<crate::sharding::ShardPlan>,
 }
 
 /// The controller flavor, chosen from the config "runtime" key.
@@ -110,6 +111,7 @@ impl Controller {
                 Ok(LoadOutcome {
                     base_url: url.to_string(),
                     api_model: None,
+                    shard_plan: None,
                 })
             }
             Self::Hook {
@@ -145,16 +147,20 @@ impl Controller {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string),
+                        shard_plan: None,
                     });
                 }
-                let (cfg_snap, node_name, remote) = {
+                let (cfg_snap, slot_cfg, node_name, remote) = {
                     let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
                     let slot_cfg = guard.slots.iter().find(|s| s.name == slot_name).cloned();
+                    let is_sharded = slot_cfg
+                        .as_ref()
+                        .is_some_and(crate::config::SlotConfig::is_sharded);
                     let node_name = slot_cfg
                         .as_ref()
                         .and_then(|s| s.node.clone())
                         .unwrap_or_else(|| "local".to_string());
-                    let remote = if node_name != "local" {
+                    let remote = if !is_sharded && node_name != "local" {
                         let node = guard
                             .nodes
                             .get(&node_name)
@@ -164,12 +170,25 @@ impl Controller {
                                 ))
                             })?
                             .clone();
-                        Some((node, slot_cfg))
+                        Some((node, slot_cfg.clone()))
                     } else {
                         None
                     };
-                    (guard.clone(), node_name, remote)
+                    (guard.clone(), slot_cfg, node_name, remote)
                 };
+                if let Some(ref s) = slot_cfg {
+                    if s.is_sharded() {
+                        let (target, plan) = crate::sharding::orchestrator::load_sharded_slot(
+                            &cfg_snap, state_dir, None, model_name, model, slot_name, s,
+                        )
+                        .await?;
+                        return Ok(LoadOutcome {
+                            base_url: target.url,
+                            api_model: target.api_model,
+                            shard_plan: Some(plan),
+                        });
+                    }
+                }
                 if let Some((node, slot_cfg)) = remote {
                     let mut payload = serde_json::Map::new();
                     payload.insert("model".into(), json!(model_name));
@@ -277,6 +296,7 @@ impl Controller {
                     return Ok(LoadOutcome {
                         base_url: backend_url,
                         api_model,
+                        shard_plan: None,
                     });
                 }
                 let rt = runtime::NativeRuntime::new(cfg_snap, state_dir.clone());
@@ -284,6 +304,7 @@ impl Controller {
                 Ok(LoadOutcome {
                     base_url: target.url,
                     api_model: target.api_model,
+                    shard_plan: None,
                 })
             }
         }
@@ -310,28 +331,36 @@ impl Controller {
                 }
             }
             Self::Native { cfg, state_dir } => {
-                let (cfg_snap, is_external, node_name, remote) = {
+                let (cfg_snap, is_external, is_sharded, node_name, remote) = {
                     let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
                     let is_external = guard
                         .models
                         .get(model_name)
                         .is_some_and(ModelSpec::has_external_url);
-                    let node_name = guard
-                        .slots
-                        .iter()
-                        .find(|s| s.name == slot_name)
+                    let slot_cfg = guard.slots.iter().find(|s| s.name == slot_name);
+                    let is_sharded = slot_cfg.is_some_and(crate::config::SlotConfig::is_sharded);
+                    let node_name = slot_cfg
                         .and_then(|s| s.node.clone())
                         .unwrap_or_else(|| "local".to_string());
-                    let remote = if !is_external && node_name != "local" {
+                    let remote = if !is_external && !is_sharded && node_name != "local" {
                         guard.nodes.get(&node_name).cloned()
                     } else {
                         None
                     };
-                    (guard.clone(), is_external, node_name, remote)
+                    (guard.clone(), is_external, is_sharded, node_name, remote)
                 };
                 if is_external {
                     // External OpenAI servers are managed outside LocAIlity;
                     // clearing the slot leaves the remote server untouched.
+                    return;
+                }
+                if is_sharded
+                    || crate::sharding::orchestrator::has_active_sharded_slot(slot_name).await
+                {
+                    crate::sharding::orchestrator::unload_sharded_slot(
+                        &cfg_snap, state_dir, slot_name,
+                    )
+                    .await;
                     return;
                 }
                 if let Some(node) = remote {
@@ -394,16 +423,21 @@ impl Controller {
             return;
         }
         if let Self::Native { cfg, state_dir } = self {
-            let (cfg_snap, is_local) = {
+            let (cfg_snap, is_sharded, is_local) = {
                 let guard = cfg.read().unwrap_or_else(|e| e.into_inner());
-                let is_local = guard
-                    .slots
-                    .iter()
-                    .find(|s| s.name == slot_name)
+                let slot_cfg = guard.slots.iter().find(|s| s.name == slot_name);
+                let is_sharded = slot_cfg.is_some_and(crate::config::SlotConfig::is_sharded);
+                let is_local = slot_cfg
                     .and_then(|s| s.node.as_deref())
                     .is_none_or(|n| n.is_empty() || n == "local");
-                (guard.clone(), is_local)
+                (guard.clone(), is_sharded, is_local)
             };
+            if is_sharded || crate::sharding::orchestrator::has_active_sharded_slot(slot_name).await
+            {
+                crate::sharding::orchestrator::unload_sharded_slot(&cfg_snap, state_dir, slot_name)
+                    .await;
+                return;
+            }
             if is_local {
                 let rt = runtime::NativeRuntime::new(cfg_snap, state_dir.clone());
                 let _ = rt.unload_slot(None, slot_name).await;
@@ -483,6 +517,7 @@ fn parse_load_line(stdout: &str) -> Result<LoadOutcome, String> {
                 .and_then(Value::as_str)
                 .filter(|m| !m.is_empty())
                 .map(str::to_string),
+            shard_plan: None,
         });
     }
     fallback.ok_or_else(|| "hook load printed no JSON line with a url".to_string())
