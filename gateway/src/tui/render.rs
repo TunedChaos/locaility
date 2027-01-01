@@ -76,7 +76,7 @@ pub fn render_frame(state: &TuiState, data: &TuiData, max_cols: usize) -> String
     }
     push_clipped(
         &mut out,
-        "Keys: [1-3/Tab] tab  [j/k] move  [a] Auto  [w] wire  [i] install  [d] down  [q] quit",
+        "Keys: [1-3/Tab] tab  [j/k] move  [a] Auto  [h] harvest  [w] wire  [i] install  [d] down  [q] quit",
         cols,
     );
     out
@@ -181,9 +181,37 @@ fn render_models_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: u
     } else {
         for (idx, (name, tier, mem)) in data.configured_models.iter().enumerate() {
             let mark = if idx == state.cursor { ">" } else { " " };
+            let fsum = data
+                .model_facets
+                .get(name)
+                .map(String::as_str)
+                .unwrap_or("text");
             push_clipped(
                 out,
-                &format!("{mark} {name:<28} tier={tier:<8} mem={mem:.1} GiB"),
+                &format!("{mark} {name:<22} tier={tier:<7} mem={mem:>4.1}G facets=[{fsum}]"),
+                cols,
+            );
+        }
+    }
+    if !data.facet_leaders.is_empty() {
+        push_clipped(out, "", cols);
+        push_clipped(
+            out,
+            "SPECIALTY FACET LEADERS ([h] to backfill local GGUF headers)",
+            cols,
+        );
+        for fl in &data.facet_leaders {
+            let tps = if fl.tok_s > 0.0 {
+                format!("{:.1}t/s", fl.tok_s)
+            } else {
+                "-".to_string()
+            };
+            push_clipped(
+                out,
+                &format!(
+                    "  {:<30} -> {:<18} {:>5.1}% [{:<9}] ({}, runs={})",
+                    fl.facet, fl.leader_model, fl.mean_pct, fl.source, tps, fl.runs
+                ),
                 cols,
             );
         }

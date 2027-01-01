@@ -26,6 +26,9 @@
 		downloaded?: boolean;
 		installed?: boolean;
 		capabilities?: string[];
+		facets?: string[];
+		modalities?: string[];
+		quant_quality?: string | null;
 		loaded?: boolean;
 		slot?: string | null;
 		execution_mode?: string | null;
@@ -298,11 +301,20 @@
 								{/if}
 							</td>
 							<td>
-								<div class="flex flex-wrap gap-1">
+								<div class="flex min-w-0 flex-wrap gap-1">
 									{#each m.capabilities ?? [] as cap (cap)}
-										<span class="badge badge-ghost badge-xs font-mono text-[10px]">{cap}</span>
+										<span class="badge badge-ghost badge-xs whitespace-normal font-mono text-[10px] [overflow-wrap:anywhere]">{cap}</span>
 									{/each}
-									{#if (m.capabilities ?? []).length === 0}
+									{#each (m.modalities ?? []).filter((x) => x !== 'text') as mod (mod)}
+										<span class="badge badge-outline badge-xs whitespace-normal font-mono text-[10px] [overflow-wrap:anywhere]">{mod}</span>
+									{/each}
+									{#each (m.facets ?? []).slice(0, 4) as facet (facet)}
+										<span class="badge badge-xs border-primary/35 bg-primary/10 whitespace-normal font-mono text-[10px] text-primary [overflow-wrap:anywhere]">{facet}</span>
+									{/each}
+									{#if m.quant_quality}
+										<span class="badge badge-xs border-info/35 bg-info/10 whitespace-normal font-mono text-[10px] text-info [overflow-wrap:anywhere]">{m.quant_quality}</span>
+									{/if}
+									{#if (m.capabilities ?? []).length === 0 && (m.facets ?? []).length === 0}
 										<span class="text-xs text-base-content/45">-</span>
 									{/if}
 								</div>

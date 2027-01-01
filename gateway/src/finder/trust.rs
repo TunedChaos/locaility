@@ -62,7 +62,7 @@ pub enum ProvenanceStatus {
     Unverified { org: String, warning: String },
 }
 
-/// Normalized OpenRouter capability, pricing, and weak-prior metadata entry.
+/// Normalized OpenRouter capability, pricing, facet, and weak-prior metadata entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenRouterPrior {
     pub id: String,
@@ -70,6 +70,10 @@ pub struct OpenRouterPrior {
     pub supports_tools: bool,
     #[serde(default)]
     pub supported_parameters: Vec<String>,
+    #[serde(default)]
+    pub facets: Vec<String>,
+    #[serde(default)]
+    pub modalities: Vec<String>,
     #[serde(default)]
     pub is_free_tier: bool,
     pub prompt_usd_per_1m: Option<f64>,
@@ -403,6 +407,7 @@ fn parse_openrouter_models(val: &Value) -> Vec<OpenRouterPrior> {
         let completion_usd_per_1m = raw_completion
             .filter(|v| v.is_finite() && *v > 0.0)
             .map(|per_tok| per_tok * 1_000_000.0);
+        let harvested = crate::facets::harvest_from_openrouter_entry(&item);
         // Conservative weak prior signal in [0.45, 0.78] from context + tool support.
         let mut score: f64 = 55.0;
         if supports_tools {
@@ -418,6 +423,8 @@ fn parse_openrouter_models(val: &Value) -> Vec<OpenRouterPrior> {
             context_length,
             supports_tools,
             supported_parameters,
+            facets: harvested.facets,
+            modalities: harvested.modalities,
             is_free_tier,
             prompt_usd_per_1m,
             completion_usd_per_1m,

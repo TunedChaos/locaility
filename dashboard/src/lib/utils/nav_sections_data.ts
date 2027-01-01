@@ -197,6 +197,23 @@ export const MODELS_SECTIONS: readonly SectionEntry[] = [
 		keywords: ['scorecards', 'bandit', 'posteriors', 'alpha', 'beta', 'priors', 'calibrate']
 	},
 	{
+		id: 'facet-leaderboard',
+		label: 'Specialty Facet Leaderboard & GGUF Harvester',
+		shortLabel: 'Specialty Facets',
+		route: '/models',
+		keywords: [
+			'facets',
+			'specialty',
+			'leaderboard',
+			'harvest',
+			'gguf',
+			'modalities',
+			'openusd',
+			'accounting',
+			'vision'
+		]
+	},
+	{
 		id: 'profiles',
 		label: 'Parameter Profiles & Posture',
 		shortLabel: 'Profiles',

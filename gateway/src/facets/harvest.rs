@@ -7,7 +7,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::taxonomy::{contains_token_phrase, resolve_freeform_facet, SEED_FACETS};
+use super::registry_tags::{
+    harvest_unsloth_and_quant_signals, map_hf_pipeline, map_registry_category_or_tag,
+};
+use super::taxonomy::{all_seed_facets, contains_token_phrase, resolve_freeform_facet};
 use super::{FacetPath, Modality};
 use crate::config::ModelSpec;
 
@@ -19,13 +22,17 @@ pub struct GgufModelMeta {
     pub basename: Option<String>,
     pub finetune: Option<String>,
     pub description: Option<String>,
+    pub quantized_by: Option<String>,
+    pub base_model_name: Option<String>,
+    pub base_model_org: Option<String>,
     pub tags: Vec<String>,
     pub languages: Vec<String>,
     pub has_vision_projector: bool,
     pub chat_template_supports_tools: bool,
+    pub is_adapter: bool,
 }
 
-/// Harvested facets, modalities, and optional adapter/base-model lineage.
+/// Harvested facets, modalities, quantization tier, and optional adapter/base-model lineage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarvestedModelFacets {
     pub facets: Vec<String>,
@@ -33,6 +40,8 @@ pub struct HarvestedModelFacets {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_model: Option<String>,
     pub is_lora: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_quality: Option<String>,
 }
 
 fn add_mod(out: &mut Vec<Modality>, m: Modality) {
@@ -47,11 +56,15 @@ fn add_facet(out: &mut Vec<FacetPath>, fp: FacetPath) {
     }
 }
 
-fn harvest_free_text(text_lower: &str, facets: &mut Vec<FacetPath>, mods: &mut Vec<Modality>) {
+pub(crate) fn harvest_free_text(
+    text_lower: &str,
+    facets: &mut Vec<FacetPath>,
+    mods: &mut Vec<Modality>,
+) {
     if text_lower.trim().is_empty() {
         return;
     }
-    for seed in SEED_FACETS {
+    for seed in all_seed_facets() {
         if seed
             .aliases
             .iter()
@@ -107,113 +120,19 @@ fn harvest_free_text(text_lower: &str, facets: &mut Vec<FacetPath>, mods: &mut V
     }
 }
 
-fn pipeline_to_modalities_and_facet(
-    pipeline: &str,
-    facets: &mut Vec<FacetPath>,
-    mods: &mut Vec<Modality>,
-) {
-    match pipeline.trim().to_ascii_lowercase().as_str() {
-        "text-generation" | "text2text-generation" => {
-            add_mod(mods, Modality::Text);
-        }
-        "image-text-to-text" | "visual-question-answering" | "document-question-answering" => {
-            add_mod(mods, Modality::Text);
-            add_mod(mods, Modality::ImageIn);
-            if let Some(fp) = FacetPath::parse("vision/understanding/vqa") {
-                add_facet(facets, fp);
-            }
-        }
-        "image-to-text" => {
-            add_mod(mods, Modality::Text);
-            add_mod(mods, Modality::ImageIn);
-        }
-        "text-to-image" => {
-            add_mod(mods, Modality::ImageOut);
-            if let Some(fp) = FacetPath::parse("art-2d/raster/illustration") {
-                add_facet(facets, fp);
-            }
-        }
-        "image-to-image" => {
-            add_mod(mods, Modality::ImageIn);
-            add_mod(mods, Modality::ImageOut);
-            if let Some(fp) = FacetPath::parse("art-2d/editing/inpaint") {
-                add_facet(facets, fp);
-            }
-        }
-        "automatic-speech-recognition" => {
-            add_mod(mods, Modality::AudioIn);
-            add_mod(mods, Modality::Text);
-            if let Some(fp) = FacetPath::parse("audio/speech/stt") {
-                add_facet(facets, fp);
-            }
-        }
-        "text-to-speech" => {
-            add_mod(mods, Modality::AudioOut);
-            if let Some(fp) = FacetPath::parse("audio/speech/tts") {
-                add_facet(facets, fp);
-            }
-        }
-        "text-to-audio" => {
-            add_mod(mods, Modality::AudioOut);
-            if let Some(fp) = FacetPath::parse("music/waveform/generation") {
-                add_facet(facets, fp);
-            }
-        }
-        "audio-to-audio" => {
-            add_mod(mods, Modality::AudioIn);
-            add_mod(mods, Modality::AudioOut);
-            if let Some(fp) = FacetPath::parse("audio/processing/stems") {
-                add_facet(facets, fp);
-            }
-        }
-        "text-to-video" | "image-to-video" => {
-            add_mod(mods, Modality::VideoOut);
-            if let Some(fp) = FacetPath::parse("video/generative/clip") {
-                add_facet(facets, fp);
-            }
-        }
-        "image-to-3d" | "text-to-3d" => {
-            add_mod(mods, Modality::Mesh3dOut);
-            if let Some(fp) = FacetPath::parse("spatial-3d/mesh/generation") {
-                add_facet(facets, fp);
-            }
-        }
-        "feature-extraction" | "sentence-similarity" => {
-            add_mod(mods, Modality::Embeddings);
-            if let Some(fp) = FacetPath::parse("retrieval/embeddings/vector") {
-                add_facet(facets, fp);
-            }
-        }
-        "text-ranking" => {
-            add_mod(mods, Modality::Rerank);
-        }
-        "translation" => {
-            add_mod(mods, Modality::Text);
-            if let Some(fp) = FacetPath::parse("writing/localization/translation") {
-                add_facet(facets, fp);
-            }
-        }
-        "time-series-forecasting" => {
-            add_mod(mods, Modality::Text);
-            if let Some(fp) = FacetPath::parse("analytics/data/time-series") {
-                add_facet(facets, fp);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn finalize_harvest(
+pub(crate) fn finalize_harvest_with_quant(
     facets: Vec<FacetPath>,
     mods: Vec<Modality>,
     base_model: Option<String>,
     is_lora: bool,
+    quant_quality: Option<String>,
 ) -> HarvestedModelFacets {
     HarvestedModelFacets {
         facets: facets.into_iter().map(|f| f.as_str().to_string()).collect(),
         modalities: mods.into_iter().map(|m| m.as_str().to_string()).collect(),
         base_model,
         is_lora,
+        quant_quality,
     }
 }
 
@@ -234,7 +153,16 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
             add_facet(&mut facets, fp);
             if let Some(s) = seed {
                 for &m in s.required_modalities {
-                    add_mod(&mut mods, m);
+                    if !matches!(
+                        m,
+                        Modality::ToolCalling
+                            | Modality::ImageIn
+                            | Modality::GuiGrounding
+                            | Modality::AudioIn
+                            | Modality::VideoIn
+                    ) {
+                        add_mod(&mut mods, m);
+                    }
                 }
             }
         }
@@ -261,6 +189,9 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
         }
     }
 
+    let quant_probe = spec.source.as_deref().unwrap_or(name);
+    let quant_quality =
+        harvest_unsloth_and_quant_signals(quant_probe, None, &mut facets, &mut mods);
     let mut combined = name.to_ascii_lowercase().replace(['/', '_', ':'], " ");
     if let Some(src) = spec.source.as_deref() {
         combined.push(' ');
@@ -307,7 +238,7 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
         spec.adapter_of.is_some() || spec.tags.iter().any(|t| t.eq_ignore_ascii_case("lora"));
     let base_model = spec.adapter_of.clone().or_else(|| spec.base_model.clone());
 
-    finalize_harvest(facets, mods, base_model, is_lora)
+    finalize_harvest_with_quant(facets, mods, base_model, is_lora, quant_quality)
 }
 
 /// Harvest canonical facets, modalities, and LoRA/base-model metadata from a
@@ -320,7 +251,7 @@ pub fn harvest_from_hf_detail(detail: &Value) -> HarvestedModelFacets {
     let mut is_lora = false;
 
     if let Some(pipe) = detail.get("pipeline_tag").and_then(Value::as_str) {
-        pipeline_to_modalities_and_facet(pipe, &mut facets, &mut mods);
+        map_hf_pipeline(pipe, &mut facets, &mut mods);
     }
     if let Some(lib) = detail.get("library_name").and_then(Value::as_str) {
         if matches!(
@@ -332,8 +263,10 @@ pub fn harvest_from_hf_detail(detail: &Value) -> HarvestedModelFacets {
     }
 
     let mut text_blob = String::new();
-    if let Some(id) = detail.get("id").and_then(Value::as_str) {
-        text_blob.push_str(&id.to_ascii_lowercase().replace(['/', '_'], " "));
+    let id_raw = detail.get("id").and_then(Value::as_str).unwrap_or("");
+    let quant_quality = harvest_unsloth_and_quant_signals(id_raw, None, &mut facets, &mut mods);
+    if !id_raw.is_empty() {
+        text_blob.push_str(&id_raw.to_ascii_lowercase().replace(['/', '_'], " "));
         text_blob.push(' ');
     }
 
@@ -377,14 +310,7 @@ pub fn harvest_from_hf_detail(detail: &Value) -> HarvestedModelFacets {
             {
                 continue;
             }
-            if let Some(m) = Modality::parse(&tl) {
-                add_mod(&mut mods, m);
-            }
-            if let Some((fp, _)) = resolve_freeform_facet(&tl) {
-                if !fp.as_str().starts_with("specialty/") {
-                    add_facet(&mut facets, fp);
-                }
-            }
+            map_registry_category_or_tag(&tl, &mut facets, &mut mods);
             text_blob.push_str(&tl.replace('_', " "));
             text_blob.push(' ');
         }
@@ -431,7 +357,7 @@ pub fn harvest_from_hf_detail(detail: &Value) -> HarvestedModelFacets {
         add_mod(&mut mods, Modality::Text);
     }
 
-    finalize_harvest(facets, mods, base_model, is_lora)
+    finalize_harvest_with_quant(facets, mods, base_model, is_lora, quant_quality)
 }
 
 /// Harvest canonical facets and modalities from streaming GGUF header metadata.
@@ -454,6 +380,18 @@ pub fn harvest_from_gguf_meta(meta: &GgufModelMeta) -> HarvestedModelFacets {
         }
     }
 
+    let id_probe = meta
+        .general_name
+        .as_deref()
+        .or(meta.basename.as_deref())
+        .unwrap_or("");
+    let quant_quality = harvest_unsloth_and_quant_signals(
+        id_probe,
+        meta.quantized_by.as_deref(),
+        &mut facets,
+        &mut mods,
+    );
+
     let mut blob = String::new();
     for opt in [
         meta.general_name.as_deref(),
@@ -468,17 +406,28 @@ pub fn harvest_from_gguf_meta(meta: &GgufModelMeta) -> HarvestedModelFacets {
         blob.push(' ');
     }
     for t in &meta.tags {
-        if let Some((fp, _)) = resolve_freeform_facet(t) {
-            if !fp.as_str().starts_with("specialty/") {
-                add_facet(&mut facets, fp);
-            }
-        }
+        map_registry_category_or_tag(t, &mut facets, &mut mods);
         blob.push_str(&t.to_ascii_lowercase().replace('_', " "));
         blob.push(' ');
     }
     harvest_free_text(&blob, &mut facets, &mut mods);
 
-    finalize_harvest(facets, mods, None, false)
+    let base_model = match (
+        meta.base_model_org
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        meta.base_model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(org), Some(nm)) if !nm.contains('/') => Some(format!("{org}/{nm}")),
+        (_, Some(nm)) => Some(nm.to_string()),
+        _ => None,
+    };
+
+    finalize_harvest_with_quant(facets, mods, base_model, meta.is_adapter, quant_quality)
 }
 
 /// Return parsed `FacetPath` list for a configured model.
