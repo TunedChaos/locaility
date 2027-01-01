@@ -22,6 +22,19 @@
 			nodeSlots: grouped.byNode.get(node) ?? []
 		}))
 	);
+	const totalSectionSlots = $derived(
+		sectionedNodes.reduce((sum, entry) => sum + entry.nodeSlots.length, 0)
+	);
+
+	function sectionSpanClass(slotCount: number): string {
+		if (slotCount >= 3) {
+			return '@min-[936px]/live-grid:col-span-2 @min-[1412px]/live-grid:col-span-3';
+		}
+		if (slotCount === 2) {
+			return '@min-[936px]/live-grid:col-span-2';
+		}
+		return '';
+	}
 </script>
 
 <div class="flex min-w-0 flex-col gap-4">
@@ -44,7 +57,7 @@
 		{/snippet}
 		<LiveNodeFilterBar />
 
-		<div id="live-grid" class="min-w-0">
+		<div id="live-grid" class="@container/live-grid min-w-0">
 			{#if gatewayStore.liveRestricted || live?.enabled === false}
 				<div class="live-note py-6 text-center text-xs text-base-content/60">
 					Live content disabled or restricted.
@@ -58,9 +71,17 @@
 					Live view loading...
 				</div>
 			{:else if grouped.sectioned}
-				<div class="flex min-w-0 flex-col gap-4">
+				<div
+					class="live-node-sections grid min-w-0 grid-flow-row-dense grid-cols-1 items-start gap-4 @min-[936px]/live-grid:grid-cols-2 {totalSectionSlots >=
+					3
+						? '@min-[1412px]/live-grid:grid-cols-3'
+						: ''}"
+				>
 					{#each sectionedNodes as { node, nodeSlots } (node)}
-						<div class="live-node-section min-w-0" data-node={node}>
+						<div
+							class="live-node-section min-w-0 {sectionSpanClass(nodeSlots.length)}"
+							data-node={node}
+						>
 							<div class="live-node-heading mb-2 flex flex-wrap items-center gap-2 text-xs">
 								<NodeBadge {node} />
 								<span class="font-medium text-base-content/80">
@@ -71,7 +92,7 @@
 								</span>
 							</div>
 							<div
-								class="live-node-grid grid grid-cols-1 gap-3 lg:grid-cols-[repeat(auto-fill,minmax(min(100%,460px),1fr))]"
+								class="live-node-grid grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,460px),1fr))] gap-3"
 							>
 								{#each nodeSlots as slot (slot.slot)}
 									<LiveSlotColumn {slot} {maxLines} />
@@ -83,7 +104,7 @@
 			{:else}
 				{#if grouped.flatSlots.length > 0}
 					<div
-						class="live-grid grid grid-cols-1 gap-3 lg:grid-cols-[repeat(auto-fill,minmax(min(100%,460px),1fr))]"
+						class="live-grid grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,460px),1fr))] gap-3"
 					>
 						{#each grouped.flatSlots as slot (slot.slot)}
 							<LiveSlotColumn {slot} {maxLines} />

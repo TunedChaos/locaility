@@ -70,9 +70,14 @@
 	);
 </script>
 
-<CollapsibleCard id="routing-sources" title="Bandit &amp; failover routing" class="xl:col-span-12">
-	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-		<div class="min-w-0 xl:col-span-7">
+<CollapsibleCard
+	id="routing-sources"
+	title="Bandit &amp; failover routing"
+	class="@min-[900px]/history:col-span-12"
+>
+	<div class="@container/routing min-w-0">
+		<div class="grid grid-cols-1 gap-4 @min-[860px]/routing:grid-cols-12">
+			<div class="min-w-0 @min-[860px]/routing:col-span-7">
 			<div
 				id="lg-routing"
 				class="mb-2 flex flex-wrap items-center gap-3 text-xs text-base-content/75"
@@ -93,7 +98,7 @@
 			/>
 		</div>
 
-		<div class="min-w-0 xl:col-span-5">
+		<div class="min-w-0 @min-[860px]/routing:col-span-5">
 			{#if chartEmptyMsg || !routing}
 				<div
 					class="flex min-h-36 items-center justify-center rounded-md border border-dashed border-base-300/80 px-4 py-6 text-center text-xs text-base-content/55"
@@ -136,6 +141,7 @@
 					{/if}
 				</div>
 			{/if}
+		</div>
 		</div>
 	</div>
 </CollapsibleCard>

@@ -13,7 +13,11 @@ import {
 	resolveBatchDismissSummary,
 	resolveBatchRetryIds,
 	formatBatchDismissPrompt,
-	formatBatchRetryPrompt
+	formatBatchRetryPrompt,
+	toggleInterruptedExpanded,
+	buildRetryModelOptions,
+	normalizeRetryModelOverride,
+	formatInspectorTimestamp
 } from '../src/lib/utils/interrupted_helpers.ts';
 
 const SAMPLE_ENTRIES = [
@@ -142,5 +146,43 @@ test('resolveBatchDismissSummary, resolveBatchRetryIds, and confirmation copy in
 		resolveBatchRetryIds(SAMPLE_ENTRIES, ['req-inc-1', 'req-done-3', 'req-audio-4']),
 		['req-inc-1']
 	);
-	assert.match(formatBatchRetryPrompt(2), /Retry 2 selected incomplete prompts/);
+	assert.match(formatBatchRetryPrompt(2), /Retry 2 selected incomplete prompts on the gateway now/);
+	assert.match(
+		formatBatchRetryPrompt(2, 'qwen3-8b'),
+		/Retry 2 selected incomplete prompts with model qwen3-8b on the gateway now/
+	);
+});
+
+test('inspector expansion, model override options, and timestamp formatting stay resilient across state refreshes', () => {
+	let exp = toggleInterruptedExpanded([], 'req-inc-1');
+	assert.deepEqual(exp, ['req-inc-1']);
+	exp = toggleInterruptedExpanded(exp, 'req-ret-2');
+	assert.deepEqual(exp, ['req-inc-1', 'req-ret-2']);
+	assert.deepEqual(toggleInterruptedExpanded(exp, 'req-inc-1'), ['req-ret-2']);
+
+	// Expanded rows remain open even while retrying or complete, and drop only vanished IDs.
+	const rec = reconcileInterruptedUiState(
+		{
+			...INITIAL_INTERRUPTED_UI_STATE,
+			expandedIds: ['req-ret-2', 'req-done-3', 'req-vanished'],
+			retryModelOverride: 'auto'
+		},
+		SAMPLE_ENTRIES
+	);
+	assert.deepEqual(rec.expandedIds, ['req-ret-2', 'req-done-3']);
+	assert.equal(rec.retryModelOverride, 'auto');
+
+	assert.equal(normalizeRetryModelOverride(''), null);
+	assert.equal(normalizeRetryModelOverride('  original  '), null);
+	assert.equal(normalizeRetryModelOverride('  auto '), 'auto');
+	assert.equal(normalizeRetryModelOverride('qwen3-8b'), 'qwen3-8b');
+
+	assert.deepEqual(
+		buildRetryModelOptions({ 'qwen3-8b': {}, auto: {}, 'qwen3-4b': {} }, { 'fast-pool': {} }),
+		['auto', 'fast-pool', 'qwen3-4b', 'qwen3-8b']
+	);
+
+	assert.equal(formatInspectorTimestamp(0), 'unknown');
+	assert.equal(formatInspectorTimestamp(null), 'unknown');
+	assert.equal(formatInspectorTimestamp(Date.UTC(2027, 0, 1, 18, 30, 5)), '2027-01-01 18:30:05 UTC');
 });

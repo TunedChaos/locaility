@@ -26,7 +26,34 @@ pub enum BatchRetryTarget {
     Ids(Vec<String>),
 }
 
-pub fn parse_batch_retry_body(body: &Bytes) -> Result<BatchRetryTarget, GatewayError> {
+fn parse_optional_model_field(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<Option<String>, GatewayError> {
+    let Some(val) = obj.get("model") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = val.as_str() else {
+        return Err(GatewayError::invalid_request("model must be a string"));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("original") {
+        return Ok(None);
+    }
+    if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return Err(GatewayError::invalid_request(
+            "model override must be <= 128 non-control characters",
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+pub fn parse_single_retry_body(body: &Bytes) -> Result<Option<String>, GatewayError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
     let val: Value =
         crate::safe_json::parse_bounded_json_object(body, super::MAX_QUEUE_ADMIN_BODY_BYTES)
             .map_err(GatewayError::invalid_request)?;
@@ -35,6 +62,26 @@ pub fn parse_batch_retry_body(body: &Bytes) -> Result<BatchRetryTarget, GatewayE
             "request body must be a JSON object",
         ));
     };
+    parse_optional_model_field(obj)
+}
+
+#[cfg(test)]
+pub fn parse_batch_retry_body(body: &Bytes) -> Result<BatchRetryTarget, GatewayError> {
+    parse_batch_retry_request(body).map(|(target, _)| target)
+}
+
+pub fn parse_batch_retry_request(
+    body: &Bytes,
+) -> Result<(BatchRetryTarget, Option<String>), GatewayError> {
+    let val: Value =
+        crate::safe_json::parse_bounded_json_object(body, super::MAX_QUEUE_ADMIN_BODY_BYTES)
+            .map_err(GatewayError::invalid_request)?;
+    let Some(obj) = val.as_object() else {
+        return Err(GatewayError::invalid_request(
+            "request body must be a JSON object",
+        ));
+    };
+    let model_override = parse_optional_model_field(obj)?;
     let all_inc = obj
         .get("all_incomplete")
         .and_then(Value::as_bool)
@@ -67,14 +114,14 @@ pub fn parse_batch_retry_body(body: &Bytes) -> Result<BatchRetryTarget, GatewayE
         ));
     }
     if all_inc {
-        return Ok(BatchRetryTarget::AllIncomplete);
+        return Ok((BatchRetryTarget::AllIncomplete, model_override));
     }
     if ids.is_empty() {
         return Err(GatewayError::invalid_request(
             "specify {\"all_incomplete\": true} or a non-empty \"request_ids\" array",
         ));
     }
-    Ok(BatchRetryTarget::Ids(ids))
+    Ok((BatchRetryTarget::Ids(ids), model_override))
 }
 
 fn reconstruct_messages_from_transcript(prompt_full: &str, prompt_preview: &str) -> Vec<Value> {
@@ -132,8 +179,8 @@ pub fn build_replay_payload(rec: &QueuedPromptRecord) -> Result<(String, Value),
     if let Some(ref stored) = rec.replay_body {
         if let Ok(mut parsed) = serde_json::from_str::<Value>(stored) {
             if let Some(obj) = parsed.as_object_mut() {
-                if !rec.model.trim().is_empty() && !obj.contains_key("model") {
-                    obj.insert("model".into(), json!(rec.model));
+                if !rec.model.trim().is_empty() {
+                    obj.insert("model".into(), json!(rec.model.trim()));
                 }
                 if matches!(
                     target_ep.as_str(),
@@ -218,14 +265,46 @@ pub fn extract_reply_text(endpoint: &str, payload: &[u8]) -> Option<String> {
         .and_then(Value::as_array)
         .and_then(|a| a.first())
     {
-        if let Some(content) = choice
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(content.to_string());
+        if let Some(msg) = choice.get("message") {
+            if let Some(content) = msg
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(content.to_string());
+            }
+            if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+                let formatted: Vec<String> = calls
+                    .iter()
+                    .filter_map(|tc| {
+                        let func = tc.get("function").unwrap_or(tc);
+                        let name = func.get("name").and_then(Value::as_str)?.trim();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        let args = func
+                            .get("arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}");
+                        Some(format!("tool_call: {name}({args})"))
+                    })
+                    .collect();
+                if !formatted.is_empty() {
+                    return Some(formatted.join("\n"));
+                }
+            }
+            if let Some(fc) = msg.get("function_call") {
+                if let Some(name) = fc
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let args = fc.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+                    return Some(format!("tool_call: {name}({args})"));
+                }
+            }
         }
         if let Some(text) = choice
             .get("text")
@@ -444,13 +523,22 @@ pub async fn queue_retry(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(request_id): Path<String>,
+    body: Bytes,
 ) -> Response {
     if !authorized(&state, &headers) {
         return unauthorized_response();
     }
-    match state.queue_store.claim_for_forced_retry(&request_id) {
+    let model_override = match parse_single_retry_body(&body) {
+        Ok(m) => m,
+        Err(err) => return axum::response::IntoResponse::into_response(err),
+    };
+    match state
+        .queue_store
+        .claim_for_forced_retry_with_model(&request_id, model_override.as_deref())
+    {
         Ok(ClaimRetryOutcome::Claimed(rec)) => {
             let uuid = rec.prompt_uuid.clone();
+            let model = rec.model.clone();
             let job = ClaimedRetryJob::new(Arc::clone(&state.queue_store), *rec);
             spawn_forced_retries(state, vec![job]);
             json_response(
@@ -459,6 +547,7 @@ pub async fn queue_retry(
                     "retrying": true,
                     "request_id": request_id,
                     "prompt_uuid": uuid,
+                    "model": model,
                 }),
             )
         }
@@ -521,8 +610,8 @@ pub async fn queue_retry_batch(
     if !authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let target = match parse_batch_retry_body(&body) {
-        Ok(t) => t,
+    let (target, model_override) = match parse_batch_retry_request(&body) {
+        Ok(pair) => pair,
         Err(err) => return axum::response::IntoResponse::into_response(err),
     };
     let candidate_ids: Vec<String> = match target {
@@ -539,7 +628,10 @@ pub async fn queue_retry_batch(
     let mut claimed_ids = Vec::new();
     let mut skipped = 0usize;
     for id in candidate_ids {
-        match state.queue_store.claim_for_forced_retry(&id) {
+        match state
+            .queue_store
+            .claim_for_forced_retry_with_model(&id, model_override.as_deref())
+        {
             Ok(ClaimRetryOutcome::Claimed(rec)) => {
                 claimed_ids.push(rec.request_id.clone());
                 claimed_jobs.push(ClaimedRetryJob::new(Arc::clone(&state.queue_store), *rec));
@@ -565,127 +657,5 @@ pub async fn queue_retry_batch(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_batch_retry_validates_all_incomplete_and_id_lists() {
-        assert_eq!(
-            parse_batch_retry_body(&Bytes::from_static(br#"{"all_incomplete":true}"#)).unwrap(),
-            BatchRetryTarget::AllIncomplete
-        );
-        assert_eq!(
-            parse_batch_retry_body(&Bytes::from_static(br#"{"request_ids":["r1"," r2 "]}"#))
-                .unwrap(),
-            BatchRetryTarget::Ids(vec!["r1".into(), "r2".into()])
-        );
-        assert!(parse_batch_retry_body(&Bytes::from_static(b"{}")).is_err());
-        assert!(parse_batch_retry_body(&Bytes::from_static(br#"{"request_ids":[]}"#)).is_err());
-        assert!(parse_batch_retry_body(&Bytes::from_static(
-            br#"{"all_incomplete":true,"request_ids":["r1"]}"#
-        ))
-        .is_err());
-    }
-
-    #[test]
-    fn build_replay_payload_uses_stored_json_or_reconstructs_legacy_chat() {
-        let mut stored = QueuedPromptRecord::new(
-            "r1".into(),
-            "qwen3-4b".into(),
-            "/v1/responses".into(),
-            "coder".into(),
-            Some("task-9".into()),
-            Some(1),
-            Some(2),
-            "hello".into(),
-            "user: hello".into(),
-        );
-        stored.replay_body = Some(
-            json!({
-                "model": "qwen3-4b",
-                "messages": [{"role": "user", "content": "hello"}],
-                "stream": true
-            })
-            .to_string(),
-        );
-        let (ep, body) = build_replay_payload(&stored).unwrap();
-        assert_eq!(ep, "/v1/chat/completions");
-        assert_eq!(body["stream"], json!(false));
-        assert_eq!(body["messages"][0]["content"], json!("hello"));
-
-        let legacy = QueuedPromptRecord::new(
-            "r-leg".into(),
-            "qwen3-coder".into(),
-            "/v1/chat/completions".into(),
-            "unknown".into(),
-            None,
-            None,
-            None,
-            "Classify ticket".into(),
-            "system: Be concise.\nuser: Classify ticket".into(),
-        );
-        let (leg_ep, leg_body) = build_replay_payload(&legacy).unwrap();
-        assert_eq!(leg_ep, "/v1/chat/completions");
-        assert_eq!(leg_body["model"], json!("qwen3-coder"));
-        assert_eq!(leg_body["stream"], json!(false));
-        assert_eq!(leg_body["messages"].as_array().unwrap().len(), 2);
-        assert_eq!(leg_body["messages"][0]["role"], json!("system"));
-        assert_eq!(leg_body["messages"][1]["content"], json!("Classify ticket"));
-    }
-
-    #[test]
-    fn extract_reply_text_reads_chat_completions_and_fallbacks() {
-        let chat = serde_json::to_vec(&json!({
-            "choices": [{"message": {"role": "assistant", "content": "  {\"category\":\"bug\"}  "}}]
-        }))
-        .unwrap();
-        assert_eq!(
-            extract_reply_text("/v1/chat/completions", &chat).as_deref(),
-            Some("{\"category\":\"bug\"}")
-        );
-
-        let comp = serde_json::to_vec(&json!({
-            "choices": [{"text": "plain completion reply"}]
-        }))
-        .unwrap();
-        assert_eq!(
-            extract_reply_text("/v1/completions", &comp).as_deref(),
-            Some("plain completion reply")
-        );
-    }
-
-    #[test]
-    fn json_audio_transcription_preserves_endpoint_extracts_text_and_finalizers_drop_cleanly() {
-        let mut audio_json = QueuedPromptRecord::new(
-            "r-aud".into(),
-            "whisper".into(),
-            "/v1/audio/transcriptions".into(),
-            "tester".into(),
-            None,
-            None,
-            None,
-            "audio".into(),
-            "audio".into(),
-        );
-        audio_json.replay_body =
-            Some(json!({"model": "whisper", "audio_base64": "AAAA"}).to_string());
-        let (ep, body) = build_replay_payload(&audio_json).unwrap();
-        assert_eq!(ep, "/v1/audio/transcriptions");
-        assert!(body.get("stream").is_none());
-
-        let asr_reply = serde_json::to_vec(&json!({"text": "  transcribed speech  "})).unwrap();
-        assert_eq!(
-            extract_reply_text("/v1/audio/transcriptions", &asr_reply).as_deref(),
-            Some("transcribed speech")
-        );
-    }
-
-    #[test]
-    fn parse_batch_retry_enforces_bounded_json_limits() {
-        let oversized = format!(
-            r#"{{"all_incomplete":true,"pad":"{}"}}"#,
-            "x".repeat(300 * 1024)
-        );
-        assert!(parse_batch_retry_body(&Bytes::from(oversized)).is_err());
-    }
-}
+#[path = "admin_queue_retry_tests.rs"]
+mod tests;

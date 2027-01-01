@@ -275,6 +275,9 @@ export interface UsagePayload {
 	est_cloud_spend_usd?: number;
 	est_net_saved_usd?: number;
 	est_retry_churn_usd?: number;
+	benchmark_requests?: number;
+	benchmark_tokens?: number;
+	est_benchmark_usd?: number;
 	est_electricity_cost_usd?: number | null;
 	est_net_after_power_usd?: number | null;
 	is_estimate?: boolean;
@@ -340,6 +343,7 @@ export interface InterruptedEntry {
 	retry_output?: string | null;
 	model: string;
 	model_detail?: string | null;
+	endpoint?: string | null;
 	slot?: string | null;
 	node?: string | null;
 	execution_mode?: string | null;
@@ -347,6 +351,10 @@ export interface InterruptedEntry {
 	urgency?: string | null;
 	agent?: string | null;
 	task?: string | null;
+	step?: number | null;
+	steps_declared?: number | null;
+	enqueued_at_ms?: number | null;
+	updated_at_ms?: number | null;
 	prompt_preview?: string;
 	prompt?: string;
 	interrupted_at?: string;
@@ -390,6 +398,9 @@ export interface HistorySavings {
 	is_estimate?: boolean;
 	retry_pct?: number;
 	retry_tokens?: number;
+	benchmark_requests?: number;
+	benchmark_tokens?: number;
+	est_benchmark_usd?: number;
 	new_prompt_tokens?: number;
 	cached_prompt_tokens?: number;
 	cloud_tokens_in?: number;

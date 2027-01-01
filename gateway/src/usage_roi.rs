@@ -33,6 +33,13 @@ pub struct RoiTotals {
     pub retry_prompt: i64,
     pub retry_cached: i64,
     pub retry_completion: i64,
+    /// Benchmark traffic (locaility-bench, bench-cloud, bench-* task ids).
+    /// Counted in usage totals, kept out of savings and retry stats, and
+    /// reported on its own line at cloud rates.
+    pub benchmark_requests: i64,
+    pub benchmark_prompt: i64,
+    pub benchmark_cached: i64,
+    pub benchmark_completion: i64,
     /// Recorded cloud-side usage rows (issue #18), for the dashboard's
     /// "cloud tokens alongside local tokens" figures.
     pub cloud_requests: i64,
@@ -230,7 +237,11 @@ pub fn roi_fields_with_cloud_spend(
         retry_prompt,
         retry_cached_raw,
         retry_comp,
-    ) = if t.first_pass_requests == 0 && t.retry_requests == 0 && t.ok > 0 {
+    ) = if t.first_pass_requests == 0
+        && t.retry_requests == 0
+        && t.benchmark_requests == 0
+        && t.ok > 0
+    {
         (t.ok, t.prompt, cached, t.completion, 0, 0, 0, 0)
     } else {
         (
@@ -285,7 +296,17 @@ pub fn roi_fields_with_cloud_spend(
     };
 
     let net_saved_usd = first_pass_saved - cloud_spend_usd;
-    let total_local = (fp_req + retry_req).max(t.ok);
+    // Retry ratio is over non-benchmark local work only.
+    let total_local = fp_req + retry_req;
+    let bench_cached = t.benchmark_cached.min(t.benchmark_prompt.max(0));
+    let bench_new_prompt = (t.benchmark_prompt - bench_cached).max(0);
+    let benchmark_usd = price_local_savings(
+        bench_new_prompt,
+        bench_cached,
+        t.benchmark_completion,
+        in_rate,
+        out_rate,
+    );
     let retry_ratio = if total_local > 0 {
         retry_req as f64 / total_local as f64
     } else {
@@ -312,6 +333,12 @@ pub fn roi_fields_with_cloud_spend(
         "est_first_pass_saved_usd": round4(first_pass_saved),
         "est_gross_cloud_saved_usd": round4(first_pass_saved),
         "est_retry_churn_usd": round4(retry_churn_usd),
+        "benchmark_requests": t.benchmark_requests,
+        "benchmark_prompt_tokens": t.benchmark_prompt,
+        "benchmark_completion_tokens": t.benchmark_completion,
+        "benchmark_tokens": t.benchmark_prompt + t.benchmark_completion,
+        "est_benchmark_usd": round4(benchmark_usd),
+        "benchmark_note": "benchmark traffic is counted in usage totals and power cost, not in savings or retry stats",
         "est_cloud_spend_usd": round4(cloud_spend_usd),
         "est_escalation_spend_usd": round4(escalation_spend_usd),
         "est_net_saved_usd": round4(net_saved_usd),
@@ -356,16 +383,16 @@ pub(super) fn build_report(
         None => ("", vec![]),
     };
     let local_sql = format!(
-        "SELECT COUNT(*) FROM usage WHERE kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' AND (outcome IS NULL OR outcome = 'ok'){}",
+        "SELECT COUNT(*) FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){}",
         where_sql
     );
     let skipped_sql = format!(
-        "SELECT COUNT(*) FROM usage WHERE kind = 'skip' AND COALESCE(agent, '') != 'locaility-bench'{}",
+        "SELECT COUNT(*) FROM usage WHERE kind = 'skip'{}",
         where_sql
     );
     let group_sql = format!(
         "SELECT {}, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), AVG(queue_ms), AVG(latency_ms) \
-         FROM usage WHERE kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' AND (outcome IS NULL OR outcome = 'ok'){} GROUP BY 1 ORDER BY 1",
+         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){} GROUP BY 1 ORDER BY 1",
         key, where_sql
     );
 
@@ -420,21 +447,27 @@ pub(super) fn build_report(
         .collect();
 
     let retry_expr = "(COALESCE(rounds, 1) > 1 OR COALESCE(is_retry, 0) = 1)";
+    let bench_expr = crate::usage::BENCHMARK_SQL;
     let roi_sql = format!(
         "SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), \
          COALESCE(SUM(latency_ms), 0), \
          COALESCE(SUM(CASE WHEN queue_ms < 500 THEN 1 ELSE 0 END), 0), \
          COALESCE(SUM(cached_prompt_tokens), 0), \
-         COALESCE(SUM(CASE WHEN NOT {r} THEN 1 ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN NOT {r} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN NOT {r} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN NOT {r} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN {r} THEN 1 ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN {r} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN {r} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
-         COALESCE(SUM(CASE WHEN {r} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0) \
-         FROM usage WHERE kind = 'local' AND COALESCE(agent, '') != 'locaility-bench' AND (outcome IS NULL OR outcome = 'ok'){where_sql}",
+         COALESCE(SUM(CASE WHEN NOT {b} AND NOT {r} THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {b} AND NOT {r} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {b} AND NOT {r} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {b} AND NOT {r} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {b} AND {r} THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {b} AND {r} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {b} AND {r} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN NOT {b} AND {r} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {b} THEN 1 ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {b} THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {b} THEN COALESCE(cached_prompt_tokens, 0) ELSE 0 END), 0), \
+         COALESCE(SUM(CASE WHEN {b} THEN COALESCE(completion_tokens, 0) ELSE 0 END), 0) \
+         FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){where_sql}",
         r = retry_expr,
+        b = bench_expr,
     );
     let mut roi = conn
         .query_row(&roi_sql, rusqlite::params_from_iter(args.iter()), |row| {
@@ -453,6 +486,10 @@ pub(super) fn build_report(
                 retry_prompt: row.get(11)?,
                 retry_cached: row.get(12)?,
                 retry_completion: row.get(13)?,
+                benchmark_requests: row.get(14)?,
+                benchmark_prompt: row.get(15)?,
+                benchmark_cached: row.get(16)?,
+                benchmark_completion: row.get(17)?,
                 ..Default::default()
             })
         })

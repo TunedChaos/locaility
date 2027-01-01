@@ -301,7 +301,8 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		description: 'Claims eligible incomplete entries into retrying state and replays them asynchronously on the gateway.',
 		bodyFields: [
 			{ name: 'all_incomplete', type: 'boolean', description: 'Retry all incomplete replayable interrupted prompts.' },
-			{ name: 'request_ids', type: 'string[]', description: 'Specific incomplete interrupted request IDs to retry.' }
+			{ name: 'request_ids', type: 'string[]', description: 'Specific incomplete interrupted request IDs to retry.' },
+			{ name: 'model', type: 'string', description: 'Optional model override (such as "auto" or another configured model name).' }
 		],
 		sampleBody: { all_incomplete: true },
 		responses: [{ status: 202, label: 'Accepted', description: 'Batch retry scheduled.', example: { retrying: 2, request_ids: ['req-1', 'req-2'], skipped: 0 } }]
@@ -330,6 +331,9 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		summary: 'Force-retry one incomplete crash-recovered prompt',
 		description: 'Claims an incomplete crash-recovered prompt into retrying state, replays it asynchronously, and stores bounded retry_output on completion.',
 		params: [{ name: 'request_id', in: 'path', type: 'string', required: true, sampleVal: 'req-1735680000-1', description: 'Interrupted request ID.' }],
+		bodyFields: [
+			{ name: 'model', type: 'string', description: 'Optional model override (such as "auto" or another configured model name).' }
+		],
 		sampleBody: {},
 		responses: [
 			{ status: 202, label: 'Accepted', description: 'Retry started.', example: { retrying: true, request_id: 'req-1735680000-1' } },

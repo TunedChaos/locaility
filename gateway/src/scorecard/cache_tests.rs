@@ -392,7 +392,7 @@ fn warm_cache_allows_zero_wal_compact_and_reset_and_concurrent_writes_stay_intac
             for i in 0..60 {
                 let ts = 1_700_000_000 + (w * 1000) + i;
                 let _ = conn.execute(
-                    "INSERT OR REPLACE INTO monitor_samples (ts, sample_json) VALUES (?1, '{\"ok\":true}')",
+                    "INSERT OR REPLACE INTO monitor_samples (ts, resolution_s, cpu_pct) VALUES (?1, 5, 12.5)",
                     [ts],
                 );
                 let _ = conn.execute(

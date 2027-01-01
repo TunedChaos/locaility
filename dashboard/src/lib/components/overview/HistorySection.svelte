@@ -78,11 +78,11 @@
 </script>
 
 <CollapsibleCard id="history" title="History Analytics" countBadge={gatewayStore.historyRange}>
-	<div class="flex flex-col gap-4">
+	<div class="@container/history flex min-w-0 flex-col gap-4">
 		<RangeToolbar />
 
-		<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-			<CollapsibleCard id="share" title="Local vs cloud share" class="xl:col-span-7">
+		<div class="grid grid-cols-1 gap-4 @min-[900px]/history:grid-cols-12">
+			<CollapsibleCard id="share" title="Local vs cloud share" class="@min-[900px]/history:col-span-7">
 				<div id="lg-share" class="mb-2 flex flex-wrap items-center gap-3 text-xs text-base-content/75">
 					{#each shareLegend as item (item.label)}
 						<span class="inline-flex items-center gap-1.5">
@@ -114,7 +114,7 @@
 				/>
 			</CollapsibleCard>
 
-			<CollapsibleCard id="savings" title="Savings" class="xl:col-span-5">
+			<CollapsibleCard id="savings" title="Savings" class="@min-[900px]/history:col-span-5">
 				<div id="ch-savings">
 					{#if chartEmptyMsg || !savingsRollup}
 						<div
@@ -152,6 +152,16 @@
 							</div>
 							<div class="rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2">
 								<div class="v font-mono text-xs font-semibold tabular-nums">
+									benchmarks: {hist?.savings?.benchmark_requests ?? 0} requests, {fmtUsd(
+										hist?.savings?.est_benchmark_usd ?? 0
+									)} at cloud rates (not counted)
+								</div>
+								<div class="l text-[11px] text-base-content/60">
+									benchmark traffic, left out of savings and retries
+								</div>
+							</div>
+							<div class="rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2">
+								<div class="v font-mono text-xs font-semibold tabular-nums">
 									{fmtNum(savingsRollup.newPrompt)} new / {fmtNum(savingsRollup.cachedPrompt)} cached
 								</div>
 								<div class="l text-[11px] text-base-content/60">prompt tokens</div>
@@ -173,7 +183,7 @@
 				scopeId="load-scope"
 				showScope={gatewayStore.hasRemoteNodes}
 				scopeTitle="RAM and VRAM metrics from the local coordinator host"
-				class="xl:col-span-7"
+				class="@min-[900px]/history:col-span-7"
 			>
 				<div id="lg-load" class="mb-2 flex flex-wrap items-center gap-3 text-xs text-base-content/75">
 					{#each loadLegend as item (item.label)}
@@ -206,7 +216,7 @@
 				/>
 			</CollapsibleCard>
 
-			<CollapsibleCard id="effort" title="Effort" class="xl:col-span-5">
+			<CollapsibleCard id="effort" title="Effort" class="@min-[900px]/history:col-span-5">
 				<div id="ch-effort">
 					{#if unavailable}
 						<div
@@ -263,7 +273,7 @@
 				</div>
 			</CollapsibleCard>
 
-			<CollapsibleCard id="models" title="Model performance" class="xl:col-span-12">
+			<CollapsibleCard id="models" title="Model performance" class="@min-[900px]/history:col-span-12">
 				<div id="ch-models" class="min-w-0 overflow-x-auto">
 					{#if unavailable}
 						<div

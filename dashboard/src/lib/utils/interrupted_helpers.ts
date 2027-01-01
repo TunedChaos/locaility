@@ -9,6 +9,8 @@ export interface InterruptedUiState {
 	pendingRowDismissId: string | null;
 	pendingBatchDismissMode: BatchDismissMode;
 	pendingBatchRetry: boolean;
+	expandedIds: string[];
+	retryModelOverride: string;
 }
 
 export interface BatchDismissSummary {
@@ -22,7 +24,9 @@ export const INITIAL_INTERRUPTED_UI_STATE: InterruptedUiState = {
 	selectedIds: [],
 	pendingRowDismissId: null,
 	pendingBatchDismissMode: null,
-	pendingBatchRetry: false
+	pendingBatchRetry: false,
+	expandedIds: [],
+	retryModelOverride: ''
 };
 
 export function entryRetryState(
@@ -113,12 +117,15 @@ export function resolveBatchDismissSummary(
 }
 
 export function reconcileInterruptedUiState(
-	prev: InterruptedUiState,
+	prev: Partial<InterruptedUiState> & Pick<InterruptedUiState, 'selectedIds' | 'pendingRowDismissId' | 'pendingBatchDismissMode' | 'pendingBatchRetry'>,
 	entries: readonly InterruptedEntry[]
 ): InterruptedUiState {
 	if (entries.length === 0) return { ...INITIAL_INTERRUPTED_UI_STATE };
+	const existingIdSet = new Set(entries.map((e) => e.request_id).filter(Boolean));
 	const selectableSet = new Set(selectableInterruptedIds(entries));
 	const selectedIds = prev.selectedIds.filter((id) => selectableSet.has(id));
+	const expandedIds = (prev.expandedIds ?? []).filter((id) => existingIdSet.has(id));
+	const retryModelOverride = String(prev.retryModelOverride ?? '');
 	const pendingRowDismissId =
 		prev.pendingRowDismissId && selectableSet.has(prev.pendingRowDismissId)
 			? prev.pendingRowDismissId
@@ -138,8 +145,47 @@ export function reconcileInterruptedUiState(
 		selectedIds,
 		pendingRowDismissId,
 		pendingBatchDismissMode,
-		pendingBatchRetry
+		pendingBatchRetry,
+		expandedIds,
+		retryModelOverride
 	};
+}
+
+export function toggleInterruptedExpanded(
+	expandedIds: readonly string[],
+	requestId: string
+): string[] {
+	if (!requestId) return [...expandedIds];
+	return expandedIds.includes(requestId)
+		? expandedIds.filter((id) => id !== requestId)
+		: [...expandedIds, requestId];
+}
+
+export function normalizeRetryModelOverride(raw: string | null | undefined): string | null {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed || trimmed.toLowerCase() === 'original') return null;
+	return trimmed;
+}
+
+export function buildRetryModelOptions(
+	queueModels: Record<string, unknown> | null | undefined,
+	pools?: Record<string, unknown> | null | undefined
+): string[] {
+	const seen = new Set<string>();
+	for (const src of [queueModels, pools]) {
+		if (!src) continue;
+		for (const key of Object.keys(src)) {
+			const clean = key.trim();
+			if (clean && clean !== 'auto') seen.add(clean);
+		}
+	}
+	return ['auto', ...Array.from(seen).sort()];
+}
+
+export function formatInspectorTimestamp(ms: number | null | undefined): string {
+	if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'unknown';
+	const iso = new Date(ms).toISOString();
+	return `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
 }
 
 export function formatBatchDismissPrompt(
@@ -162,7 +208,11 @@ export function formatBatchDismissPrompt(
 	return `Dismiss ${scope}${detail}? This permanently removes the crash-recovered records.`;
 }
 
-export function formatBatchRetryPrompt(count: number): string {
+export function formatBatchRetryPrompt(count: number, modelOverride?: string | null): string {
 	const noun = count === 1 ? 'prompt' : 'prompts';
+	const model = normalizeRetryModelOverride(modelOverride);
+	if (model) {
+		return `Retry ${count} selected incomplete ${noun} with model ${model} on the gateway now?`;
+	}
 	return `Retry ${count} selected incomplete ${noun} on the gateway now?`;
 }

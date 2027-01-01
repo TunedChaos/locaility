@@ -174,6 +174,7 @@ pub(crate) async fn run_translated_chat(
         &chat_body,
         headers,
     );
+    let prompt_uuid = queue_guard.prompt_uuid().to_string();
 
     let (mut dispatch, _guard, inference_started) = match proxy::acquire_dispatch_for_request(
         state,
@@ -254,6 +255,9 @@ pub(crate) async fn run_translated_chat(
     let live_req_id = in_flight.live_req_id();
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    if let Ok(hv) = HeaderValue::from_str(&prompt_uuid) {
+        let _ = resp_headers.insert("X-LOCAILITY-Prompt-Id", hv);
+    }
     crate::lb::stamp_lb_headers(
         &mut resp_headers,
         dispatch.route_kind,

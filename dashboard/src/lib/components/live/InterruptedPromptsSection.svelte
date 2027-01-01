@@ -1,22 +1,26 @@
 <!-- dashboard/src/lib/components/live/InterruptedPromptsSection.svelte -->
 <script lang="ts">
 	import { apiPost } from '$lib/api/client';
+	import InterruptedPromptInspector from '$lib/components/live/InterruptedPromptInspector.svelte';
 	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { InterruptedEntry } from '$lib/types/gateway';
 	import {
+		buildRetryModelOptions,
 		entryRetryState,
 		formatBatchDismissPrompt,
 		formatBatchRetryPrompt,
 		INITIAL_INTERRUPTED_UI_STATE,
 		isEntryReplayable,
 		isEntrySelectable,
+		normalizeRetryModelOverride,
 		reconcileInterruptedUiState,
 		resolveBatchDismissSummary,
 		resolveBatchRetryIds,
 		selectableInterruptedIds,
 		selectInterruptedByState,
 		shortPromptUuid,
+		toggleInterruptedExpanded,
 		toggleSelectAllInterrupted,
 		type InterruptedUiState
 	} from '$lib/utils/interrupted_helpers';
@@ -56,6 +60,9 @@
 			next.pendingRowDismissId !== uiState.pendingRowDismissId ||
 			next.pendingBatchDismissMode !== uiState.pendingBatchDismissMode ||
 			next.pendingBatchRetry !== uiState.pendingBatchRetry ||
+			next.retryModelOverride !== uiState.retryModelOverride ||
+			next.expandedIds.length !== uiState.expandedIds.length ||
+			next.expandedIds.some((id, i) => id !== uiState.expandedIds[i]) ||
 			next.selectedIds.length !== uiState.selectedIds.length ||
 			next.selectedIds.some((id, i) => id !== uiState.selectedIds[i])
 		) {
@@ -67,6 +74,11 @@
 	const incompleteIds = $derived(selectInterruptedByState(interrupted, 'incomplete'));
 	const completeIds = $derived(selectInterruptedByState(interrupted, 'complete'));
 	const selectedSet = $derived(new Set(uiState.selectedIds));
+	const expandedSet = $derived(new Set(uiState.expandedIds));
+	const modelOptions = $derived(
+		buildRetryModelOptions(gatewayStore.queue?.models, gatewayStore.queue?.pools)
+	);
+	const toolbarModelOverride = $derived(normalizeRetryModelOverride(uiState.retryModelOverride));
 	const selectedReplayableIds = $derived(resolveBatchRetryIds(interrupted, uiState.selectedIds));
 	const allChecked = $derived(
 		selectableIds.length > 0 && selectableIds.every((id) => selectedSet.has(id))
@@ -79,15 +91,6 @@
 			? resolveBatchDismissSummary(interrupted, uiState.selectedIds, uiState.pendingBatchDismissMode)
 			: null
 	);
-
-	function syncIndeterminate(node: HTMLInputElement, ind: boolean) {
-		node.indeterminate = ind;
-		return {
-			update(nextInd: boolean) {
-				node.indeterminate = nextInd;
-			}
-		};
-	}
 
 	function toggleRowSelection(reqId: string): void {
 		const nextIds = selectedSet.has(reqId)
@@ -158,6 +161,21 @@
 		};
 	}
 
+	function toggleRowExpanded(reqId: string): void {
+		uiState = {
+			...uiState,
+			expandedIds: toggleInterruptedExpanded(uiState.expandedIds, reqId)
+		};
+	}
+
+	function handleModelOverrideChange(ev: Event): void {
+		const val = (ev.currentTarget as HTMLSelectElement).value;
+		uiState = {
+			...uiState,
+			retryModelOverride: val
+		};
+	}
+
 	async function confirmSingleDismiss(reqId: string): Promise<void> {
 		if (!reqId || busyAction) return;
 		onBusyChange(true);
@@ -186,7 +204,7 @@
 		onBusyChange(false);
 		uiState = {
 			...uiState,
-			selectedIds: mode === 'selected' ? [] : uiState.selectedIds,
+			selectedIds: [],
 			pendingRowDismissId: null,
 			pendingBatchDismissMode: null,
 			pendingBatchRetry: false
@@ -202,27 +220,40 @@
 		await gatewayStore.refreshCore();
 	}
 
-	async function triggerSingleRetry(reqId: string): Promise<void> {
+	async function triggerSingleRetry(
+		reqId: string,
+		explicitOverride?: string | null
+	): Promise<void> {
 		if (!reqId || busyAction) return;
+		const modelOverride =
+			explicitOverride !== undefined ? explicitOverride : toolbarModelOverride;
+		const payload = modelOverride ? { model: modelOverride } : {};
 		onBusyChange(true);
 		clearConfirmations();
-		const res = await apiPost<{ retrying?: boolean }>(
+		const res = await apiPost<{ retrying?: boolean; model?: string }>(
 			`/admin/queue/${encodeURIComponent(reqId)}/retry`,
-			{}
+			payload
 		);
 		onBusyChange(false);
-		if (res.ok) onStatus('Started retrying interrupted prompt.');
-		else onStatus(res.message || `Retry failed (HTTP ${res.status}).`);
+		if (res.ok) {
+			const suffix = modelOverride ? ` with model ${modelOverride}` : '';
+			onStatus(`Started retrying interrupted prompt${suffix}.`);
+		} else {
+			onStatus(res.message || `Retry failed (HTTP ${res.status}).`);
+		}
 		await gatewayStore.refreshCore();
 	}
 
 	async function confirmBatchRetry(): Promise<void> {
 		const ids = selectedReplayableIds;
 		if (ids.length === 0 || busyAction) return;
+		const payload: { request_ids: string[]; model?: string } = { request_ids: ids };
+		if (toolbarModelOverride) payload.model = toolbarModelOverride;
 		onBusyChange(true);
-		const res = await apiPost<{ retrying?: number; skipped?: number }>('/admin/queue/retry', {
-			request_ids: ids
-		});
+		const res = await apiPost<{ retrying?: number; skipped?: number }>(
+			'/admin/queue/retry',
+			payload
+		);
 		onBusyChange(false);
 		uiState = {
 			...uiState,
@@ -233,7 +264,8 @@
 		};
 		if (res.ok) {
 			const count = res.data?.retrying ?? ids.length;
-			onStatus(`Started retrying ${count} interrupted prompt${count === 1 ? '' : 's'}.`);
+			const suffix = toolbarModelOverride ? ` with model ${toolbarModelOverride}` : '';
+			onStatus(`Started retrying ${count} interrupted prompt${count === 1 ? '' : 's'}${suffix}.`);
 		} else {
 			onStatus(res.message || `Batch retry failed (HTTP ${res.status}).`);
 		}
@@ -283,7 +315,9 @@
 					type="checkbox"
 					checked={allChecked}
 					disabled={selectableIds.length === 0 || busyAction}
-					use:syncIndeterminate={isIndeterminate}
+					{@attach (node) => {
+						node.indeterminate = isIndeterminate;
+					}}
 					aria-label="Select all interrupted prompts"
 					class="checkbox checkbox-xs border-base-content/45 disabled:opacity-35"
 					onchange={handleSelectAll}
@@ -300,6 +334,19 @@
 
 			<div class="live-int-toolbar flex min-w-0 flex-wrap items-center gap-1.5">
 				{#if incompleteIds.length > 0}
+					<select
+						id="live-int-model-override"
+						aria-label="Model override for interrupted prompt retries"
+						disabled={busyAction}
+						value={uiState.retryModelOverride}
+						onchange={handleModelOverrideChange}
+						class="select select-bordered select-xs max-w-44 min-w-0 font-mono text-[11px]"
+					>
+						<option value="">Retry: original model</option>
+						{#each modelOptions as opt (opt)}
+							<option value={opt}>Retry: {opt === 'auto' ? 'auto (router)' : opt}</option>
+						{/each}
+					</select>
 					<button
 						id="live-int-select-incomplete"
 						type="button"
@@ -362,7 +409,7 @@
 				role="alert"
 			>
 				<span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
-					{formatBatchRetryPrompt(selectedReplayableIds.length)}
+					{formatBatchRetryPrompt(selectedReplayableIds.length, uiState.retryModelOverride)}
 				</span>
 				<button
 					id="live-int-batch-retry-confirm"
@@ -517,6 +564,15 @@
 							<button
 								type="button"
 								data-req-id={item.request_id}
+								aria-expanded={expandedSet.has(item.request_id)}
+								class="live-int-inspect btn btn-ghost btn-xs"
+								onclick={() => toggleRowExpanded(item.request_id)}
+							>
+								{expandedSet.has(item.request_id) ? 'Hide details' : 'Inspect'}
+							</button>
+							<button
+								type="button"
+								data-req-id={item.request_id}
 								class="live-int-copy btn btn-outline btn-xs"
 								onclick={() =>
 									copyText(
@@ -570,6 +626,21 @@
 							</button>
 						{/if}
 					</div>
+
+					{#if expandedSet.has(item.request_id)}
+						<InterruptedPromptInspector
+							{item}
+							retryState={state}
+							{replayable}
+							{modelOptions}
+							defaultModelOverride={uiState.retryModelOverride}
+							{busyAction}
+							{copiedKey}
+							{copyFailedKey}
+							onCopy={copyText}
+							onRetryWithModel={(id, override) => triggerSingleRetry(id, override)}
+						/>
+					{/if}
 				</li>
 			{/each}
 		</ul>

@@ -116,13 +116,15 @@
 			</div>
 		{/if}
 
-		<div id="nodes" class="min-w-0">
+		<div id="nodes" class="@container/nodes min-w-0">
 			{#if !host && workers.length === 0 && gatewayStore.authRequired}
 				<span class="text-xs text-warning">Admin token required to view nodes.</span>
 			{:else if !host && workers.length === 0}
 				<span class="text-xs text-base-content/55">unavailable</span>
 			{:else}
-				<div class="node-list flex min-w-0 flex-col gap-2.5">
+				<div
+					class="node-list grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,540px),1fr))] items-start gap-3"
+				>
 					{#if host}
 						<NodeCard kind="host" {host} {hostVersion} />
 					{/if}

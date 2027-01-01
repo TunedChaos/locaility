@@ -373,10 +373,28 @@ pub fn dismiss_batch_in_map(
     res
 }
 
+/// True when an `Interrupted` (`incomplete`) or `InterruptedComplete` (`complete`)
+/// entry has aged past its respective configured TTL (`0` disables that state's TTL).
+pub fn is_record_ttl_expired(
+    status: PromptStatus,
+    updated_at_ms: i64,
+    now_ms: i64,
+    interrupted_ttl_s: u64,
+    completed_ttl_s: u64,
+) -> bool {
+    let ttl_s = match status {
+        PromptStatus::Interrupted => interrupted_ttl_s,
+        PromptStatus::InterruptedComplete => completed_ttl_s,
+        PromptStatus::Queued | PromptStatus::Running | PromptStatus::InterruptedRetrying => 0,
+    };
+    ttl_s > 0 && updated_at_ms < now_ms.saturating_sub((ttl_s.saturating_mul(1_000)) as i64)
+}
+
 /// Claim a single interrupted row for dashboard-forced retry in a record map.
 pub fn claim_retry_in_map(
     map: &mut HashMap<String, QueuedPromptRecord>,
     request_id: &str,
+    model_override: Option<&str>,
     now: i64,
 ) -> ClaimRetryOutcome {
     let Some(rec) = map.get_mut(request_id) else {
@@ -390,6 +408,9 @@ pub fn claim_retry_in_map(
                 return ClaimRetryOutcome::NonReplayable;
             }
             ensure_record_uuid(rec);
+            if let Some(m) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
+                rec.model = m.to_string();
+            }
             rec.status = PromptStatus::InterruptedRetrying;
             rec.retry_count = rec.retry_count.saturating_add(1);
             rec.updated_at_ms = now;

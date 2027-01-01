@@ -57,12 +57,12 @@
 	);
 </script>
 
-<div class="flex min-w-0 flex-col gap-4">
+<div class="@container/overview flex min-w-0 flex-col gap-4">
 	<PageSectionsBar sections={PAGE_SECTIONS.overview} />
 
 	<!-- 1. Top KPI Bento Row: Health & Usage ROI -->
-	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-		<CollapsibleCard id="health" title="Health" class="xl:col-span-4">
+	<div class="grid grid-cols-1 gap-4 @min-[920px]/overview:grid-cols-12">
+		<CollapsibleCard id="health" title="Health" class="@min-[920px]/overview:col-span-4">
 			<div id="health">
 				{#if gatewayStore.connectionState === 'unreachable' && !health}
 					<span class="err text-xs font-medium text-error">gateway not responding</span>
@@ -124,7 +124,7 @@
 			</div>
 		</CollapsibleCard>
 
-		<CollapsibleCard id="usage" title="Usage ROI & Net Savings" class="xl:col-span-8">
+		<CollapsibleCard id="usage" title="Usage ROI & Net Savings" class="@min-[920px]/overview:col-span-8">
 			<div id="usage">
 				{#if gatewayStore.authRequired && !usage}
 					<span class="text-xs text-warning">Admin token required to view usage metrics.</span>
@@ -217,6 +217,16 @@
 						</div>
 						<div class="rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2">
 							<div class="v font-mono text-xs font-semibold tabular-nums">
+								benchmarks: {usage.benchmark_requests ?? 0} requests, {fmtUsd(
+									usage.est_benchmark_usd ?? 0
+								)} at cloud rates (not counted)
+							</div>
+							<div class="l text-[11px] text-base-content/60">
+								benchmark traffic, left out of savings and retries
+							</div>
+						</div>
+						<div class="rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2">
+							<div class="v font-mono text-xs font-semibold tabular-nums">
 								{fmtNum(usage.new_prompt_tokens ?? 0)} new / {fmtNum(
 									usage.cached_prompt_tokens ?? 0
 								)} cached
@@ -242,12 +252,12 @@
 	</div>
 
 	<!-- 2. Middle Live & Fleet Summary Row -->
-	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+	<div class="grid grid-cols-1 gap-4 @min-[920px]/overview:grid-cols-12">
 		<CollapsibleCard
 			id="overview-live"
 			title="Active Live Streams"
 			countBadge={liveSlots.length > 0 ? liveSlots.length : null}
-			class="xl:col-span-6"
+			class="@min-[920px]/overview:col-span-6"
 		>
 			{#snippet headerActions()}
 				{#if upcomingCount > 0}
@@ -296,7 +306,11 @@
 			{/if}
 		</CollapsibleCard>
 
-		<CollapsibleCard id="overview-fleet" title="Fleet & Power Snapshot" class="xl:col-span-6">
+		<CollapsibleCard
+			id="overview-fleet"
+			title="Fleet & Power Snapshot"
+			class="@min-[920px]/overview:col-span-6"
+		>
 			{#snippet headerActions()}
 				<a href={resolve('/nodes')} class="btn btn-ghost btn-xs text-xs text-info no-underline">
 					Nodes & Slots
@@ -306,8 +320,10 @@
 				</a>
 			{/snippet}
 
-			<div class="flex flex-col gap-3">
-				<div class="flex flex-col gap-1.5">
+			<div class="flex min-w-0 flex-col gap-3">
+				<div
+					class="overview-fleet-nodes grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] gap-1.5"
+				>
 					{#if hostNode}
 						<div
 							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base-300/80 bg-base-100/75 px-3 py-2 text-xs"
