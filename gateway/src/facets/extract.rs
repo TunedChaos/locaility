@@ -6,7 +6,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::taxonomy::{contains_token_phrase, resolve_freeform_facet, SEED_FACETS};
+use super::taxonomy::{all_seed_facets, contains_token_phrase, resolve_freeform_facet};
 use super::{FacetPath, Modality};
 use crate::selector::Tier;
 
@@ -138,7 +138,7 @@ pub fn extract_prompt_facets(
     }
 
     // 4. Scan seed ontology aliases across the prompt text, preferring specific deep leaves.
-    for seed in SEED_FACETS {
+    for seed in all_seed_facets() {
         let mut matched_len = 0usize;
         let mut hit_count = 0usize;
         for &alias in seed.aliases {

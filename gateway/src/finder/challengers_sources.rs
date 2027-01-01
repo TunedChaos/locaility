@@ -532,18 +532,36 @@ pub(super) async fn collect_ollama_entries(
                 continue;
             }
             let lower = name.to_ascii_lowercase();
-            let matched_role = roles.iter().find(|r| match r.as_str() {
-                "code" => lower.contains("code") || lower.contains("devstral"),
-                "reasoning" => {
-                    lower.contains("r1") || lower.contains("reason") || lower.contains("think")
-                }
-                "triage" => {
-                    lower.contains("mini") || lower.contains("small") || lower.contains("8b")
-                }
-                "writing" => {
-                    lower.contains("mistral") || lower.contains("gemma") || lower.contains("llama")
-                }
-                other => lower.contains(other),
+            let harvested = crate::facets::harvest_from_ollama_entry(m);
+            let h_facets: Vec<crate::facets::FacetPath> = harvested
+                .facets
+                .iter()
+                .filter_map(|s| crate::facets::FacetPath::parse(s))
+                .collect();
+            let matched_role = roles.iter().find(|r| {
+                let by_facet = crate::facets::resolve_freeform_facet(r).is_some_and(|(fp, _)| {
+                    crate::facets::facet_affinity_score(&fp, &h_facets) >= 0.45
+                });
+                by_facet
+                    || match r.as_str() {
+                        "code" => lower.contains("code") || lower.contains("devstral"),
+                        "reasoning" => {
+                            lower.contains("r1")
+                                || lower.contains("reason")
+                                || lower.contains("think")
+                        }
+                        "triage" => {
+                            lower.contains("mini")
+                                || lower.contains("small")
+                                || lower.contains("8b")
+                        }
+                        "writing" => {
+                            lower.contains("mistral")
+                                || lower.contains("gemma")
+                                || lower.contains("llama")
+                        }
+                        other => lower.contains(other),
+                    }
             });
             let Some(role) = matched_role else {
                 continue;
@@ -582,16 +600,32 @@ pub(super) async fn collect_openrouter_entries(
     let mut out = Vec::new();
     for p in priors {
         let lower = p.id.to_ascii_lowercase();
-        let matched_role = roles.iter().find(|r| match r.as_str() {
-            "code" => lower.contains("code") || lower.contains("qwen") || lower.contains("claude"),
-            "reasoning" => {
-                lower.contains("r1") || lower.contains("reason") || lower.contains("think")
-            }
-            "triage" => lower.contains("mini") || lower.contains("flash") || lower.contains("8b"),
-            "writing" => {
-                lower.contains("mistral") || lower.contains("llama") || lower.contains("gemma")
-            }
-            other => lower.contains(other),
+        let p_facets: Vec<crate::facets::FacetPath> = p
+            .facets
+            .iter()
+            .filter_map(|s| crate::facets::FacetPath::parse(s))
+            .collect();
+        let matched_role = roles.iter().find(|r| {
+            let by_facet = crate::facets::resolve_freeform_facet(r)
+                .is_some_and(|(fp, _)| crate::facets::facet_affinity_score(&fp, &p_facets) >= 0.45);
+            by_facet
+                || match r.as_str() {
+                    "code" => {
+                        lower.contains("code") || lower.contains("qwen") || lower.contains("claude")
+                    }
+                    "reasoning" => {
+                        lower.contains("r1") || lower.contains("reason") || lower.contains("think")
+                    }
+                    "triage" => {
+                        lower.contains("mini") || lower.contains("flash") || lower.contains("8b")
+                    }
+                    "writing" => {
+                        lower.contains("mistral")
+                            || lower.contains("llama")
+                            || lower.contains("gemma")
+                    }
+                    other => lower.contains(other),
+                }
         });
         let Some(role) = matched_role else {
             continue;

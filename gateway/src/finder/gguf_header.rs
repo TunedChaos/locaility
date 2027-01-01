@@ -212,6 +212,10 @@ impl<R: Read> HeaderReader<R> {
                         | "general.basename"
                         | "general.finetune"
                         | "general.description"
+                        | "general.quantized_by"
+                        | "general.base_model.0.name"
+                        | "general.base_model.0.organization"
+                        | "general.type"
                 ) && len <= 4096
                 {
                     let s = self.read_utf8(len)?;
@@ -220,6 +224,17 @@ impl<R: Read> HeaderReader<R> {
                         "general.basename" => out.model_meta.basename = Some(s),
                         "general.finetune" => out.model_meta.finetune = Some(s),
                         "general.description" => out.model_meta.description = Some(s),
+                        "general.quantized_by" => out.model_meta.quantized_by = Some(s),
+                        "general.base_model.0.name" => out.model_meta.base_model_name = Some(s),
+                        "general.base_model.0.organization" => {
+                            out.model_meta.base_model_org = Some(s)
+                        }
+                        "general.type"
+                            if s.eq_ignore_ascii_case("adapter")
+                                || s.eq_ignore_ascii_case("lora") =>
+                        {
+                            out.model_meta.is_adapter = true;
+                        }
                         _ => {}
                     }
                 } else if matches!(key, "general.tags" | "general.languages")

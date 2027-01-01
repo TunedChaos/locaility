@@ -84,6 +84,11 @@ test('Control Panel exposes unified RouterControlCard (including ewma_alpha, min
 
 	assert.match(routerCard, /router\.default_urgency/);
 	assert.match(routerCard, /router\.interactive_max_latency_s/);
+
+	const facetCard = readSrc('lib/components/models/FacetLeaderboardCard.svelte');
+	assert.match(facetCard, /\[overflow-wrap:anywhere\]/);
+	assert.match(facetCard, /\bmin-w-0\b/);
+	assert.match(facetCard, /action:\s*'harvest'/);
 });
 
 test('app.css enforces pointer cursor on enabled interactive buttons/links/tabs/options/disclosures while modal backdrops keep cursor-default', () => {

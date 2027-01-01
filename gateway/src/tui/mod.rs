@@ -4,6 +4,7 @@
 //! `llm-use tui`, `llm-use top`) with RAII raw-mode terminal restoration,
 //! `ISIG` + panic-hook safety, and `--once` / non-TTY snapshot fallback.
 
+pub mod facets_tui;
 pub mod render;
 #[cfg(test)]
 mod tests;
@@ -103,6 +104,8 @@ pub struct TuiData {
     pub top: Snapshot,
     pub default_model: String,
     pub configured_models: Vec<(String, String, f64)>,
+    pub model_facets: std::collections::BTreeMap<String, String>,
+    pub facet_leaders: Vec<facets_tui::TuiFacetLeader>,
     pub top_model_challenger: Option<String>,
     pub default_harness: String,
     pub auto_pool: Vec<String>,
@@ -129,6 +132,7 @@ pub enum TuiAction {
     Quit,
     Refresh,
     SetAutoModel,
+    HarvestModelFacets,
     SetAutoHarness,
     WireSelectedHarness(String),
     InstallSelectedHarness(String),
@@ -209,6 +213,7 @@ impl TuiState {
                 TuiTab::Harnesses => TuiAction::SetAutoHarness,
                 TuiTab::Slots => TuiAction::None,
             },
+            KeyInput::Char('h') if self.tab == TuiTab::Models => TuiAction::HarvestModelFacets,
             KeyInput::Char('w') if self.tab == TuiTab::Harnesses => data
                 .harnesses
                 .get(self.cursor)
@@ -244,6 +249,12 @@ pub fn collect_local_tui_data(state_dir: &Path, top: Snapshot) -> TuiData {
         })
         .collect();
     configured_models.sort_by(|a, b| a.0.cmp(&b.0));
+    let model_facets: std::collections::BTreeMap<String, String> = parsed_cfg
+        .models
+        .iter()
+        .map(|(n, s)| (n.clone(), facets_tui::summarize_model_facets(n, s)))
+        .collect();
+    let facet_leaders = facets_tui::collect_tui_facet_leaders(state_dir, &parsed_cfg);
 
     let top_model_challenger = load_verified_model_intel(state_dir)
         .and_then(|b| b.top_model_challenger)
@@ -303,6 +314,8 @@ pub fn collect_local_tui_data(state_dir: &Path, top: Snapshot) -> TuiData {
         top,
         default_model,
         configured_models,
+        model_facets,
+        facet_leaders,
         top_model_challenger,
         default_harness,
         auto_pool,
@@ -615,6 +628,18 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
                             Ok(()) => "Default Model set to Auto".to_string(),
                             Err(e) => format!("Failed setting Auto model: {e}"),
                         });
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
+                    }
+                    TuiAction::HarvestModelFacets => {
+                        state.status_msg = Some(facets_tui::apply_local_facet_harvest(state_dir));
+                        let _ = http_client::post_json(
+                            &format!("{base}/admin/reload"),
+                            &headers,
+                            &json!({}),
+                            5.0,
+                        )
+                        .await;
                         data =
                             collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                     }

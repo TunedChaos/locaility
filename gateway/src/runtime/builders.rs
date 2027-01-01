@@ -120,19 +120,8 @@ fn is_safe_revision_segment(s: &str) -> bool {
         && !s.contains('\0')
 }
 
-/// Probe the on-disk GGUF weight size in GiB for a local file or Hugging Face
-/// hub cached `org/repo[:quant]` model without double-counting multiple snapshot
-/// revisions or auxiliary `mmproj`/`mtp-` files.
-pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
+fn resolve_hf_snapshot_dir(model: &ModelSpec) -> Option<(PathBuf, Option<&str>)> {
     let src = model.source.as_deref()?.trim();
-    if src.is_empty() {
-        return None;
-    }
-    let direct = expand_home(src);
-    if direct.is_file() {
-        let len = std::fs::metadata(&direct).ok()?.len();
-        return (len > 0).then(|| len as f64 / 1024.0_f64.powi(3));
-    }
     let (repo, quant_opt) = match src.split_once(':') {
         Some((r, q)) => (r.trim(), Some(q.trim()).filter(|s| !s.is_empty())),
         None => (src, None),
@@ -171,7 +160,23 @@ pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
                 ma.cmp(&mb).then_with(|| a.cmp(b))
             })
     })?;
+    Some((snap_dir, quant_opt))
+}
 
+/// Probe the on-disk GGUF weight size in GiB for a local file or Hugging Face
+/// hub cached `org/repo[:quant]` model without double-counting multiple snapshot
+/// revisions or auxiliary `mmproj`/`mtp-` files.
+pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
+    let src = model.source.as_deref()?.trim();
+    if src.is_empty() {
+        return None;
+    }
+    let direct = expand_home(src);
+    if direct.is_file() {
+        let len = std::fs::metadata(&direct).ok()?.len();
+        return (len > 0).then(|| len as f64 / 1024.0_f64.powi(3));
+    }
+    let (snap_dir, quant_opt) = resolve_hf_snapshot_dir(model)?;
     let mut files = Vec::new();
     collect_snapshot_gguf_files(&snap_dir, &mut files, "");
     if files.is_empty() {
@@ -193,6 +198,51 @@ pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
         files.iter().map(|(_, len)| *len).sum()
     };
     (total_bytes > 0).then(|| total_bytes as f64 / 1024.0_f64.powi(3))
+}
+
+fn dir_has_mmproj_gguf(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            name.ends_with(".gguf") && name.contains("mmproj")
+        })
+    })
+}
+
+/// Resolve the primary cached `.gguf` weight path (first shard or single file)
+/// and whether an `mmproj*.gguf` vision projector exists alongside it on disk,
+/// without reading tensor weights.
+pub fn probe_cached_gguf_path(model: &ModelSpec) -> Option<(PathBuf, bool)> {
+    let src = model.source.as_deref()?.trim();
+    if src.is_empty() {
+        return None;
+    }
+    let direct = expand_home(src);
+    if direct.is_file()
+        && direct
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+    {
+        let has_mmproj = direct.parent().is_some_and(dir_has_mmproj_gguf);
+        return Some((direct, has_mmproj));
+    }
+    let (snap_dir, quant_opt) = resolve_hf_snapshot_dir(model)?;
+    let mut files = Vec::new();
+    collect_snapshot_gguf_files(&snap_dir, &mut files, "");
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let chosen_rel = if let Some(q) = quant_opt {
+        let q_low = q.to_ascii_lowercase();
+        files
+            .iter()
+            .find(|(rel, _)| rel.to_ascii_lowercase().contains(&q_low))
+            .or_else(|| files.first())
+            .map(|(rel, _)| rel.as_str())?
+    } else {
+        files.first().map(|(rel, _)| rel.as_str())?
+    };
+    let has_mmproj = dir_has_mmproj_gguf(&snap_dir);
+    Some((snap_dir.join(chosen_rel), has_mmproj))
 }
 
 fn fmt_ini_value(val: &Value) -> String {

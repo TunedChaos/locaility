@@ -9,7 +9,10 @@ import {
 	scorecardSourceBadge,
 	escalationTone,
 	filterScorecardRows,
-	shortFingerprint
+	shortFingerprint,
+	facetDomainGroup,
+	facetLeaderSourceBadge,
+	filterFacetLeaderRows
 } from '../src/lib/utils/scorecard_helpers.ts';
 
 test('DEFAULT_TRUSTED_HF_ORGS has all 23 orgs and key members', () => {
@@ -194,4 +197,39 @@ test('shortFingerprint truncates fp_ hashes and handles empty inputs', () => {
 	assert.equal(shortFingerprint('fp_short'), 'fp_short');
 	// Non-fp_ strings fall back to first 8 chars.
 	assert.equal(shortFingerprint('abcdefghijkl'), 'abcdefgh');
+});
+
+test('facetDomainGroup, facetLeaderSourceBadge, and filterFacetLeaderRows classify and filter specialty facets', () => {
+	assert.equal(facetDomainGroup('code/systems/rust'), 'code');
+	assert.equal(facetDomainGroup('safety/moderation/guardrail'), 'code');
+	assert.equal(facetDomainGroup('spatial-3d/scene/openusd'), 'spatial-3d');
+	assert.equal(facetDomainGroup('business/accounting/reconciliation'), 'business');
+	assert.equal(facetDomainGroup('research/medical/clinical'), 'science-data');
+	assert.equal(facetDomainGroup('vision/document/ocr-vqa'), 'vision-2d');
+	assert.equal(facetDomainGroup('music/waveform/generation'), 'media');
+	assert.equal(facetDomainGroup('control/gui/desktop'), 'control');
+
+	assert.deepEqual(facetLeaderSourceBadge('empirical'), { label: 'empirical', tone: 'success' });
+	assert.deepEqual(facetLeaderSourceBadge('configured_affinity'), {
+		label: 'model card / spec',
+		tone: 'neutral'
+	});
+
+	const sample = [
+		{ facet: 'code/systems/rust', total_runs: 12 },
+		{ facet: 'spatial-3d/scene/openusd', total_runs: 0 },
+		{ facet: 'business/accounting/reconciliation', total_runs: 6 }
+	];
+	assert.deepEqual(
+		filterFacetLeaderRows(sample, 'spatial-3d', 'all').map((r) => r.facet),
+		['spatial-3d/scene/openusd']
+	);
+	assert.deepEqual(
+		filterFacetLeaderRows(sample, 'all', 'empirical').map((r) => r.facet),
+		['code/systems/rust', 'business/accounting/reconciliation']
+	);
+	assert.deepEqual(
+		filterFacetLeaderRows(sample, 'all', 'configured').map((r) => r.facet),
+		['spatial-3d/scene/openusd']
+	);
 });

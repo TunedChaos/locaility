@@ -323,6 +323,10 @@ pub struct ModelProfileSpec {
     pub avoid_tasks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_hints: Option<ExecutionHints>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub facets: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modalities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub licensing: Option<crate::licensing::ModelLicensing>,
     #[serde(skip_serializing_if = "Option::is_none")]

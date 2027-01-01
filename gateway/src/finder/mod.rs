@@ -11,6 +11,7 @@ pub mod estimate;
 pub mod fit_tiers;
 pub mod get;
 pub mod gguf_header;
+pub mod harvest_cmd;
 pub mod hf;
 pub mod hf_rank;
 pub mod prune;
@@ -56,6 +57,7 @@ const USAGE: &str = "llm-find: workload-based model finder and downloader.
   llm-find installed [--json]                 configured models and tools, installed or not
   llm-find caps [--json]                      capability catalog and who covers it
   llm-find fit [MODEL_OR_REPO] [--weight-gib X] [--moe TOTAL:USED] [--json]
+  llm-find harvest [MODEL] [--apply] [--remote] [--json]
   llm-find need <words...> [--node N] [--limit N] [--all] [--json] [--gated] [--max-gb X] [--explain]
   llm-find challengers [--role ROLE] [--source all|hf|ollama|leaderboard|openrouter] [--node N] [--limit N] [--max-gb X] [--json]
   llm-find get <repo> --capability CAP [--node N] [--quant Q] [--name N] [--ctx N] [--slot S]
@@ -95,6 +97,7 @@ pub async fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "installed" => commands::cmd_installed(&argv[1..], &state_dir),
         "caps" => commands::cmd_caps(&argv[1..], &state_dir),
         "fit" => fit_tiers::cmd_fit(&argv[1..], &state_dir),
+        "harvest" => harvest_cmd::cmd_harvest(&argv[1..], &state_dir).await,
         "need" => commands::cmd_need(&argv[1..], &state_dir).await,
         "challengers" => challengers::cmd_challengers(&argv[1..], &state_dir).await,
         "get" => commands_write::cmd_get(&argv[1..], &state_dir).await,

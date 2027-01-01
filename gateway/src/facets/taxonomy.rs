@@ -7,6 +7,12 @@ use super::{sanitize_slug, FacetPath, Modality};
 use crate::selector::Tier;
 
 pub use super::taxonomy_seeds::SEED_FACETS;
+pub use super::taxonomy_seeds_ext::EXTENDED_SEED_FACETS;
+
+/// Iterator across all built-in seed facets (core + extended multi-registry definitions).
+pub fn all_seed_facets() -> impl Iterator<Item = &'static SeedFacet> {
+    SEED_FACETS.iter().chain(EXTENDED_SEED_FACETS.iter())
+}
 
 /// Built-in metadata for a well-known facet in the seed ontology.
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +27,7 @@ pub struct SeedFacet {
 /// Look up an exact seed facet by its canonical path.
 pub fn lookup_seed_facet(path: &str) -> Option<&'static SeedFacet> {
     let norm = path.trim().to_ascii_lowercase();
-    SEED_FACETS.iter().find(|f| f.path == norm)
+    all_seed_facets().find(|f| f.path == norm)
 }
 
 /// Resolve an arbitrary free-form task, role, tag, or user specialty string into
@@ -52,7 +58,7 @@ pub fn resolve_freeform_facet(raw: &str) -> Option<(FacetPath, Option<&'static S
 
     // 3. Alias or phrase match (prefer longest matching alias so specific leaves beat generic roots).
     let mut best_match: Option<(&'static SeedFacet, usize)> = None;
-    for seed in SEED_FACETS {
+    for seed in all_seed_facets() {
         for &alias in seed.aliases {
             if lower == alias || contains_token_phrase(&lower, alias) {
                 let weight = alias.len() * 2 + if lower == alias { 100 } else { 0 };
