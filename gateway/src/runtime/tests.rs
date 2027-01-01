@@ -613,3 +613,14 @@ fn stop_pid_escalates_sigkill_to_sigterm_ignoring_grandchild_in_process_group() 
         "stop_pid returned after group leader exited on SIGTERM while SIGTERM-ignoring grandchild pid={gc_pid} survived"
     );
 }
+
+#[test]
+fn parse_ps_stat_detects_macos_bsd_zombie_states() {
+    assert!(super::proc::parse_ps_stat_is_zombie("Z\n"));
+    assert!(super::proc::parse_ps_stat_is_zombie("  Z+ \n"));
+    assert!(super::proc::parse_ps_stat_is_zombie("ZN\n"));
+    assert!(super::proc::parse_ps_stat_is_zombie("X\n"));
+    assert!(!super::proc::parse_ps_stat_is_zombie("S+\n"));
+    assert!(!super::proc::parse_ps_stat_is_zombie("R\n"));
+    assert!(!super::proc::parse_ps_stat_is_zombie("   \n"));
+}
