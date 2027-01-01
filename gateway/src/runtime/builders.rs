@@ -292,19 +292,10 @@ const DISK_OFFLOAD_STRIP_INI_KEYS: &[&str] = &["no-mmap", "mlock", "mmap"];
 
 /// The INI block for one model in a models preset (shared by the full preset
 /// and the per-slot CPU preset, issue #27).
-fn model_ini_section(name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
-    let src = m.source.as_deref().unwrap_or("");
-    let expanded = expand_home(src);
-    let is_local = src.ends_with(".gguf") || expanded.exists();
-    let src_str = if is_local && expanded.exists() {
-        expanded.to_string_lossy().to_string()
-    } else {
-        src.to_string()
-    };
+fn model_ini_section(cfg: &Config, name: &str, m: &ModelSpec, cpu_only: bool) -> Vec<String> {
     let mut lines = vec![String::new(), format!("[{name}]")];
-    lines.push(format!(
-        "{} = {src_str}",
-        if is_local { "model" } else { "hf-repo" }
+    lines.extend(super::lora_media::render_llamacpp_source_and_lora_lines(
+        cfg, m, None,
     ));
     if let Some(ctx) = m.context {
         lines.push(format!("ctx-size = {ctx}"));
@@ -369,7 +360,7 @@ pub fn render_models_ini(cfg: &Config) -> String {
         if m.has_external_url() {
             continue;
         }
-        lines.extend(model_ini_section(name, m, false));
+        lines.extend(model_ini_section(cfg, name, m, false));
     }
     lines.push(String::new());
     lines.join("\n")
@@ -404,7 +395,7 @@ pub fn render_slot_models_ini(cfg: &Config, model_name: &str) -> String {
     for (k, v) in &defaults {
         lines.push(format!("{k} = {}", fmt_ini_value(v)));
     }
-    lines.extend(model_ini_section(model_name, m, true));
+    lines.extend(model_ini_section(cfg, model_name, m, true));
     lines.push(String::new());
     lines.join("\n")
 }
@@ -529,10 +520,11 @@ pub fn vllm_argv(
         .pipeline_parallel_size
         .unwrap_or(s.pipeline_parallel_size)
         .max(1);
+    let (vllm_src, lora_args) = super::lora_media::resolve_vllm_source_and_lora_args(cfg, name, m);
     let mut a = vec![
         cfg.server_bin.as_deref().unwrap_or("vllm").to_string(),
         "serve".to_string(),
-        m.source.clone().unwrap_or_default(),
+        vllm_src,
         "--host".to_string(),
         cfg.host.clone(),
         "--port".to_string(),
@@ -544,6 +536,7 @@ pub fn vllm_argv(
         "--max-num-seqs".to_string(),
         s.max_concurrency.max(1).to_string(),
     ];
+    a.extend(lora_args);
     if pp > 1 {
         a.push("--pipeline-parallel-size".to_string());
         a.push(pp.to_string());

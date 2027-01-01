@@ -20,10 +20,12 @@ use super::{
     engines::{
         airllm_argv, is_llamacpp_family, isolated_llamacpp_argv, ktransformers_argv,
         render_isolated_models_ini, resolve_effective_runtime, resolve_storage_pool, RT_AIRLLM,
-        RT_KTRANSFORMERS, RT_MLX, RT_SGLANG, RT_VLLM,
+        RT_KTRANSFORMERS, RT_MLX, RT_SDCPP, RT_SGLANG, RT_VLLM, RT_WHISPERCPP,
     },
-    llamacpp_cpu_env, mlx_argv, render_slot_models_ini, sglang_argv, slot_gpu_env,
-    slots_or_default, thrash_guard, vllm_argv, NativeRuntime, RuntimeTarget,
+    llamacpp_cpu_env,
+    lora_media::{sdcpp_argv, whispercpp_argv},
+    mlx_argv, render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, thrash_guard,
+    vllm_argv, NativeRuntime, RuntimeTarget,
 };
 use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;
@@ -342,30 +344,65 @@ impl NativeRuntime {
             }
             (a, "/models", true)
         } else {
-            let a = match eff_rt.as_str() {
-                RT_KTRANSFORMERS => ktransformers_argv(
-                    &self.cfg,
-                    &self.state_dir,
-                    model_name,
-                    model,
-                    port,
-                    thread_cap,
+            let (a, hp) = match eff_rt.as_str() {
+                RT_KTRANSFORMERS => (
+                    ktransformers_argv(
+                        &self.cfg,
+                        &self.state_dir,
+                        model_name,
+                        model,
+                        port,
+                        thread_cap,
+                    ),
+                    "/v1/models",
                 ),
-                RT_AIRLLM => airllm_argv(
-                    &self.cfg,
-                    &self.state_dir,
-                    model_name,
-                    model,
-                    slot,
-                    port,
-                    storage_dir.as_deref(),
+                RT_AIRLLM => (
+                    airllm_argv(
+                        &self.cfg,
+                        &self.state_dir,
+                        model_name,
+                        model,
+                        slot,
+                        port,
+                        storage_dir.as_deref(),
+                    ),
+                    "/v1/models",
                 ),
-                RT_VLLM => vllm_argv(&self.cfg, model_name, model, port, slot),
-                RT_SGLANG => sglang_argv(&self.cfg, model_name, model, port, slot),
-                RT_MLX => mlx_argv(&self.cfg, model, port),
+                RT_VLLM => (
+                    vllm_argv(&self.cfg, model_name, model, port, slot),
+                    "/v1/models",
+                ),
+                RT_SGLANG => (
+                    sglang_argv(&self.cfg, model_name, model, port, slot),
+                    "/v1/models",
+                ),
+                RT_MLX => (mlx_argv(&self.cfg, model, port), "/v1/models"),
+                RT_SDCPP => (
+                    sdcpp_argv(
+                        &self.cfg,
+                        eff_bin.as_deref(),
+                        model,
+                        port,
+                        storage_dir.as_deref(),
+                        thread_cap,
+                    ),
+                    "/",
+                ),
+                RT_WHISPERCPP => (
+                    whispercpp_argv(
+                        &self.cfg,
+                        eff_bin.as_deref(),
+                        model,
+                        port,
+                        storage_dir.as_deref(),
+                        matches!(mode, ExecutionMode::Cpu | ExecutionMode::Nvme),
+                        thread_cap,
+                    ),
+                    "/",
+                ),
                 other => return Err(format!("unknown runtime '{other}'")),
             };
-            (a, "/v1/models", false)
+            (a, hp, false)
         };
 
         if mode == ExecutionMode::Nvme || model.allow_disk_offload {

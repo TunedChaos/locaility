@@ -1,0 +1,288 @@
+// gateway/src/bench/auto_probe_tests.rs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Unit tests for cooperative idle micro-calibration, Challenger Radar pain
+//! signals, and specialty facet idle arm discovery.
+
+use super::*;
+use crate::bench::auto_probe_facets::{
+    bench_role_required_modalities, bench_role_to_canonical_facet, find_uncalibrated_specialty_arms,
+};
+use crate::bench::calibrate::record_bench_cases_with_role;
+use crate::bench::stream::CaseResult;
+use crate::config::ModelSpec;
+use crate::facets::Modality;
+use crate::scorecard::facet_store::{get_facet_scorecard, FacetScorecardKey};
+use crate::scorecard::store::{apply_task_outcome, open_readonly, open_readwrite};
+use crate::scorecard::TaskOutcome;
+
+#[test]
+fn eligibility_pauses_on_battery_and_traffic_and_boosts_in_quiet_hours() {
+    let cfg = Config::default();
+    assert_eq!(
+        check_idle_probe_eligibility(&cfg, 0, 0, 0, 500, true, true, 2000, 0, false),
+        Err("ups_on_battery")
+    );
+    assert_eq!(
+        check_idle_probe_eligibility(&cfg, 1, 0, 0, 500, false, false, 2000, 0, false),
+        Err("traffic_active")
+    );
+    assert_eq!(
+        check_idle_probe_eligibility(&cfg, 0, 0, 0, 200, false, false, 2000, 1500, false),
+        Err("cooldown_active")
+    );
+    assert_eq!(
+        check_idle_probe_eligibility(&cfg, 0, 0, 0, 200, false, false, 2500, 1500, false),
+        Ok(1)
+    );
+    assert_eq!(
+        check_idle_probe_eligibility(&cfg, 0, 0, 0, 100, false, true, 1650, 1500, false),
+        Ok(2)
+    );
+}
+
+#[test]
+fn pain_signals_detect_missing_medium_tier_and_underutilized_worker() {
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-radar-pain");
+    let mut cfg = Config {
+        runtime: "static".into(),
+        ..Config::default()
+    };
+    cfg.models.insert(
+        "tiny-1b".into(),
+        ModelSpec {
+            params_b: Some(1.0),
+            memory_gib: 1.5,
+            roles: vec!["triage".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "big-35b".into(),
+        ModelSpec {
+            params_b: Some(35.0),
+            memory_gib: 19.5,
+            roles: vec!["code".into(), "writing".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let slots = vec![
+        SlotSnapshot {
+            name: "slot1".into(),
+            memory_gib: 20.4,
+            ..SlotSnapshot::default()
+        },
+        SlotSnapshot {
+            name: "worker-gpu".into(),
+            node: "worker-3900x".into(),
+            memory_gib: 6.0,
+            ..SlotSnapshot::default()
+        },
+    ];
+    let sigs = detect_pain_signals(&cfg, &slots, &dir);
+    assert!(sigs
+        .iter()
+        .any(|s| s.kind == "missing_tier" && s.tier == "medium"));
+    assert!(sigs.iter().any(|s| s.kind == "worker_slot_underutilized"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pain_signals_ignore_out_of_tier_benchmarks_when_tier_has_strong_incumbent() {
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-radar-tier-scoped");
+    let mut cfg = Config {
+        runtime: "static".into(),
+        ..Config::default()
+    };
+    cfg.models.insert(
+        "tiny-0.6b".into(),
+        ModelSpec {
+            tier: Some("small".into()),
+            memory_gib: 2.65,
+            roles: vec!["triage".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "writer-14b".into(),
+        ModelSpec {
+            tier: Some("medium".into()),
+            memory_gib: 11.5,
+            roles: vec!["writing".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "coder-30b".into(),
+        ModelSpec {
+            tier: Some("large".into()),
+            memory_gib: 18.9,
+            roles: vec!["code".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        memory_gib: 20.4,
+        ..SlotSnapshot::default()
+    }];
+    let hw_fp = local_hardware_fingerprint(&cfg, &slots);
+    let conn = open_readwrite(&dir).unwrap();
+    for i in 0..10 {
+        for (m, t, pass) in [
+            ("tiny-0.6b", Tier::Small, true),
+            ("tiny-0.6b", Tier::Large, i < 3),
+            ("writer-14b", Tier::Medium, true),
+            ("coder-30b", Tier::Large, true),
+            ("coder-30b", Tier::Small, i < 5),
+        ] {
+            apply_task_outcome(
+                &conn,
+                &TaskOutcome {
+                    key: ScorecardKey::new("local", &hw_fp, m, t),
+                    local_passed: pass,
+                    cloud_reviews: 0,
+                    escalated_to_cloud: false,
+                    latency_ms: Some(500.0),
+                    tok_s: Some(120.0),
+                    measured_wh: Some(0.05),
+                    is_bootstrap_seed: true,
+                    prior_source: Some("bench_calibrate".into()),
+                },
+                &cfg.router,
+            )
+            .unwrap();
+        }
+    }
+    drop(conn);
+
+    let sigs = detect_pain_signals(&cfg, &slots, &dir);
+    assert!(
+        sigs.is_empty(),
+        "healthy native-tier leaders must not emit out-of-tier high_escalation noise: {sigs:?}"
+    );
+
+    let conn = open_readwrite(&dir).unwrap();
+    for _ in 0..20 {
+        apply_task_outcome(
+            &conn,
+            &TaskOutcome {
+                key: ScorecardKey::new("local", &hw_fp, "coder-30b", Tier::Large),
+                local_passed: false,
+                cloud_reviews: 1,
+                escalated_to_cloud: true,
+                latency_ms: Some(900.0),
+                tok_s: Some(90.0),
+                measured_wh: Some(0.08),
+                is_bootstrap_seed: false,
+                prior_source: None,
+            },
+            &cfg.router,
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let degraded = detect_pain_signals(&cfg, &slots, &dir);
+    assert!(
+        degraded
+            .iter()
+            .any(|s| s.kind == "high_escalation" && s.tier == "large"),
+        "degraded native-tier leader must emit high_escalation: {degraded:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn specialty_role_mapping_and_idle_arm_discovery_populate_facet_scorecards() {
+    assert_eq!(
+        bench_role_to_canonical_facet("openusd-3d-v1").as_deref(),
+        Some("spatial-3d/scene/openusd")
+    );
+    assert_eq!(
+        bench_role_to_canonical_facet("accounting").as_deref(),
+        Some("business/accounting/reconciliation")
+    );
+    assert_eq!(
+        bench_role_required_modalities("vision-v1"),
+        &[Modality::Text, Modality::ImageIn]
+    );
+
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-specialty-probe");
+    let mut cfg = Config {
+        runtime: "static".into(),
+        ..Config::default()
+    };
+    cfg.models.insert(
+        "tiny-triage".into(),
+        ModelSpec {
+            tier: Some("small".into()),
+            memory_gib: 2.0,
+            roles: vec!["triage".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "usd-coder".into(),
+        ModelSpec {
+            tier: Some("large".into()),
+            memory_gib: 18.0,
+            roles: vec!["code".into()],
+            facets: vec!["spatial-3d/scene/openusd".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let slots = vec![SlotSnapshot {
+        name: "slot1".into(),
+        memory_gib: 20.4,
+        ready: true,
+        model: Some("usd-coder".into()),
+        ..SlotSnapshot::default()
+    }];
+
+    let (cal_before, total, uncal) = find_uncalibrated_specialty_arms(&cfg, &slots, &dir);
+    assert_eq!(cal_before, 0);
+    assert_eq!(total, 6); // tiny-triage skipped for Medium/Large specialties
+    assert_eq!(uncal[0].0, "usd-coder");
+    assert_eq!(uncal[0].1, "openusd-3d"); // warm + explicit facet affinity prioritized first!
+
+    let hw_fp = local_hardware_fingerprint(&cfg, &slots);
+    let base_key = ScorecardKey::new("local", &hw_fp, "usd-coder", Tier::Large);
+    let sample_results = vec![CaseResult {
+        case_id: "usd-stage-header".into(),
+        model: "usd-coder".into(),
+        passed: true,
+        detail: "ok".into(),
+        ttft_ms: 25.0,
+        elapsed_ms: 120.0,
+        completion_tokens: 8,
+        tok_s: 66.7,
+        error: None,
+    }];
+    record_bench_cases_with_role(
+        &dir,
+        &cfg,
+        &base_key,
+        Some("openusd-3d"),
+        &sample_results,
+        None,
+    );
+
+    let conn = open_readonly(&dir).unwrap().unwrap();
+    let leaf = get_facet_scorecard(
+        &conn,
+        &FacetScorecardKey::new(
+            "local",
+            &hw_fp,
+            "usd-coder",
+            "spatial-3d/scene/openusd",
+            Tier::Large,
+        ),
+    )
+    .unwrap()
+    .expect("leaf facet scorecard recorded");
+    assert_eq!(leaf.total_runs, 1);
+    assert!(leaf.posterior_mean() > 0.55);
+
+    let (cal_after, _, _) = find_uncalibrated_specialty_arms(&cfg, &slots, &dir);
+    assert_eq!(cal_after, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

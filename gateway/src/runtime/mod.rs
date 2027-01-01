@@ -8,6 +8,7 @@ mod adopt;
 pub(crate) mod builders;
 mod cpu_slot;
 pub(crate) mod engines;
+pub(crate) mod lora_media;
 mod proc;
 #[cfg(test)]
 mod tests;
@@ -476,7 +477,12 @@ impl NativeRuntime {
                     .map(str::to_string),
             });
         }
-        if !allow_download && !is_downloaded(model) {
+        let base_missing = model
+            .adapter_of
+            .as_deref()
+            .and_then(|b| self.cfg.models.get(b.trim()))
+            .is_some_and(|base_spec| !is_downloaded(base_spec));
+        if !allow_download && (!is_downloaded(model) || base_missing) {
             let size = model
                 .size_gib
                 .map(|s| format!(" (about {s} GiB)"))
