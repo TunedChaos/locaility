@@ -42,6 +42,7 @@ fn model_spec(mem: f64, pin: Option<Value>, max_replicas: usize) -> ModelSpec {
 fn node_cfg(url: &str) -> NodeConfig {
     NodeConfig {
         url: url.to_string(),
+        uuid: None,
         token_env: "LOCAILITY_NODE_TOKEN".to_string(),
         timeout_s: 900.0,
         node_id: None,

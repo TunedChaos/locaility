@@ -1,5 +1,6 @@
 // dashboard/src/lib/utils/format.ts
 import type { ExecutionLock, LockScope, MutabilityTier } from '../types/control';
+import { compareNodePriority } from './slot_order.ts';
 
 export const ALL_HISTORY_RANGES = ['1m', '5m', '15m', '30m', '1h', '24h', '7d', '30d'] as const;
 export const ALL_ENERGY_RANGES = ['today', '24h', '7d', '30d'] as const;
@@ -56,10 +57,7 @@ export function cleanVersion(ver: string | null | undefined): string {
 }
 
 export function nodeSort(a: string, b: string): number {
-	if (a === b) return 0;
-	if (a === 'local') return -1;
-	if (b === 'local') return 1;
-	return a.localeCompare(b);
+	return compareNodePriority(a, b);
 }
 
 export function guardVisibleRanges(

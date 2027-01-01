@@ -77,6 +77,7 @@ fn model_spec(mem_gib: f64, url: Option<&str>) -> ModelSpec {
 fn node_cfg(url: String) -> NodeConfig {
     NodeConfig {
         url,
+        uuid: None,
         token_env: "LOCAILITY_TEST_UNUSED_NODE_TOKEN".to_string(),
         timeout_s: 5.0,
         node_id: None,

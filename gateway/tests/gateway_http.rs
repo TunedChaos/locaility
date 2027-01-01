@@ -582,3 +582,107 @@ async fn secret_guard_dashboard_and_thought_signature_sanitization() {
         "thought_signature should be kept when sanitize_thought_signatures=false"
     );
 }
+
+#[tokio::test]
+async fn slot_uuids_priority_ordering_uuid_targeting_and_openapi_docs() {
+    let fake = FakeBackend::start().await;
+    let cfg = json!({
+        "runtime": "static",
+        "gateway": {
+            "idle_timeout_s": 0
+        },
+        "slots": [
+            {"name": "custom-slot", "role": "general", "device": "gpu", "memory_gib": 16},
+            {"name": "worker-gpu", "role": "general", "device": "gpu", "memory_gib": 16},
+            {"name": "local-cpu", "role": "small", "device": "cpu", "memory_gib": 16},
+            {"name": "local-gpu", "role": "general", "device": "gpu", "memory_gib": 16}
+        ],
+        "models": {
+            "alpha": {"memory_gib": 6, "url": fake.url}
+        }
+    });
+    let gw = GatewayProc::start("uuid-openapi", cfg, &[]).await;
+
+    // 1. GET /openapi.json serves OpenAPI 3.1.0, GET /llms.txt (/LLM.txt) serves unified Markdown,
+    //    and GET /docs redirects to /dashboard/api.
+    let spec_resp = get_req(gw.port, "/openapi.json", &[]).await;
+    assert_eq!(spec_resp.status, 200);
+    let spec = spec_resp.json();
+    assert_eq!(spec["openapi"], json!("3.1.0"));
+    assert!(spec["paths"]["/llms.txt"]["get"].is_object());
+    assert!(spec["paths"]["/admin/slots"]["get"].is_object());
+    assert!(spec["paths"]["/v1/chat/completions"]["post"].is_object());
+
+    for llm_path in ["/llms.txt", "/LLM.txt", "/llms-full.txt"] {
+        let llms_resp = get_req(gw.port, llm_path, &[]).await;
+        assert_eq!(llms_resp.status, 200);
+        assert!(llms_resp
+            .header("content-type")
+            .unwrap_or("")
+            .contains("text/plain"));
+        let body_txt = String::from_utf8_lossy(&llms_resp.body);
+        assert!(body_txt.starts_with("# LocAIlity Gateway HTTP API"));
+        assert!(body_txt.contains("#### `POST /v1/chat/completions`"));
+        assert!(body_txt.contains("#### `GET /admin/slots`"));
+        assert!(body_txt.contains("X-LOCAILITY-Slot-UUID"));
+    }
+
+    let docs_redir = get_req(gw.port, "/docs", &[]).await;
+    assert_eq!(docs_redir.status, 307);
+    assert_eq!(docs_redir.header("location"), Some("/dashboard/api"));
+
+    let api_spa = get_req(gw.port, "/dashboard/api", &[]).await;
+    assert_eq!(api_spa.status, 200);
+    assert!(api_spa
+        .header("content-type")
+        .unwrap_or("")
+        .contains("text/html"));
+
+    // 2. GET /admin/slots returns priority-sorted slots (local-* -> worker-* -> custom) with UUIDs.
+    let slots_resp = get_req(gw.port, "/admin/slots", &[]).await;
+    assert_eq!(slots_resp.status, 200);
+    let slots = slots_resp.json()["slots"].as_array().cloned().unwrap();
+    let ordered_names: Vec<&str> = slots.iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        ordered_names,
+        vec!["local-gpu", "local-cpu", "worker-gpu", "custom-slot"]
+    );
+    let worker_uuid = slots[2]["uuid"].as_str().unwrap().to_string();
+    assert_eq!(worker_uuid.len(), 36);
+
+    // 3. POST /admin/load and /v1/chat/completions accept slot UUID (and 8-char prefix) and stamp UUID headers.
+    let short_prefix = &worker_uuid[..8];
+    let loaded = post_json(
+        gw.port,
+        "/admin/load",
+        &json!({"model": "alpha", "slot": short_prefix}),
+        &[],
+    )
+    .await;
+    assert_eq!(loaded.status, 200);
+    assert_eq!(loaded.json()["name"], json!("worker-gpu"));
+
+    let chat_resp = chat(
+        gw.port,
+        "alpha",
+        "uuid route test",
+        Value::Null,
+        &[
+            ("X-LOCAILITY-Slot", &worker_uuid),
+            ("X-LOCAILITY-Pin-Mode", "strict"),
+        ],
+    )
+    .await;
+    assert_eq!(chat_resp.status, 200);
+    assert_eq!(chat_resp.header("x-locaility-slot"), Some("worker-gpu"));
+    assert_eq!(
+        chat_resp.header("x-locaility-slot-uuid"),
+        Some(worker_uuid.as_str())
+    );
+    assert!(chat_resp
+        .header("x-locaility-node-uuid")
+        .is_some_and(|u| u.len() == 36));
+
+    let unloaded = post_json(gw.port, "/admin/unload", &json!({"slot": worker_uuid}), &[]).await;
+    assert_eq!(unloaded.status, 200);
+}

@@ -60,9 +60,9 @@ test('fmtUsd, fmtDurationS, fmtWaitMs, fmtKwh, cleanVersion, fmtClockTime', () =
 	assert.equal(fmtClockTime(sampleTs, '30d'), '12/28');
 });
 
-test('nodeSort orders local first then alphabetical', () => {
+test('nodeSort orders local / local-* first, then worker / worker-*, then custom names', () => {
 	const list = ['worker-z', 'worker-a', 'local', 'alpha-node'];
-	assert.deepEqual([...list].sort(nodeSort), ['local', 'alpha-node', 'worker-a', 'worker-z']);
+	assert.deepEqual([...list].sort(nodeSort), ['local', 'worker-a', 'worker-z', 'alpha-node']);
 	assert.equal(nodeSort('local', 'local'), 0);
 });
 

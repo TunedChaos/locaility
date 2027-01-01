@@ -4,6 +4,7 @@
 	import { resolve } from '$app/paths';
 	import { apiPost } from '$lib/api/client';
 	import LockBadge from '$lib/components/shell/LockBadge.svelte';
+	import UuidCopyPill from '$lib/components/shell/UuidCopyPill.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { HostNodeSummary, WorkerNodeEntry } from '$lib/types/gateway';
@@ -43,6 +44,7 @@
 	let busy = $state(false);
 
 	const name = $derived(kind === 'host' ? host?.name || 'local' : worker?.name || 'worker');
+	const nodeUuid = $derived((kind === 'host' ? host?.uuid : worker?.uuid) || '');
 	const rawState = $derived(kind === 'host' ? host?.state || 'healthy' : worker?.state || 'healthy');
 	const isDown = $derived(rawState === 'down');
 	const nodeVer = $derived(cleanVersion(kind === 'host' ? host?.version : worker?.version));
@@ -336,6 +338,14 @@
 		<span class="node-metric {models.length > 0 ? 'text-base-content/65' : 'text-base-content/50'}">
 			{models.length > 0 ? `models: ${models.join(', ')}` : 'idle'}
 		</span>
+		{#if nodeUuid}
+			<UuidCopyPill
+				uuid={nodeUuid}
+				mode="full"
+				label="uuid"
+				testId={`node-uuid-${name}`}
+			/>
+		{/if}
 	</div>
 
 	<div class="node-meta node-badges flex min-w-0 flex-wrap items-center gap-1.5">

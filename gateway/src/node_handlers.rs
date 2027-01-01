@@ -17,13 +17,14 @@ use crate::node::{
 use crate::runtime;
 
 pub(crate) async fn health(State(state): State<NodeState>) -> Response {
-    let (runtime_name, slots_len, loaded_slots, base_url, hw_fp) = {
+    let (runtime_name, worker_uuid, slots_len, loaded_slots, base_url, hw_fp) = {
         let guard = state.rt.lock().await;
         let slots = runtime::slots_or_default(&guard.cfg);
         let assignments = guard.assignments().await;
         let fp = crate::scorecard::fingerprint::local_hardware_fingerprint(&guard.cfg, &[]);
         (
             guard.cfg.runtime.clone(),
+            guard.cfg.host_uuid(),
             slots.len(),
             assignments.len(),
             guard.base_url(),
@@ -55,6 +56,7 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
     let mut payload = json!({
         "status": "ok",
         "version": crate::kit::VERSION,
+        "worker_uuid": worker_uuid,
         "runtime": runtime_name,
         "slots": slots_len,
         "loaded_slots": loaded_slots,
@@ -117,17 +119,30 @@ pub(crate) async fn slots_info(
         return resp;
     }
     let guard = state.rt.lock().await;
+    let worker_uuid = guard.cfg.host_uuid();
+    let hw_profile = guard.cfg.profile.clone().unwrap_or_default();
     let assignments = guard.assignments().await;
     let slots: Vec<Value> = runtime::slots_or_default(&guard.cfg)
         .into_iter()
-        .map(
-            |s| json!({"name": s.name, "role": s.role, "memory_gib": s.memory_gib, "gpus": s.gpus}),
-        )
+        .map(|s| {
+            let dev = crate::device::effective_device(&s, &hw_profile);
+            let uuid = s.uuid.unwrap_or_else(|| {
+                crate::slot_identity::deterministic_uuid("slot", &format!("worker:{}", s.name))
+            });
+            json!({
+                "name": s.name,
+                "uuid": uuid,
+                "role": s.role,
+                "device": dev,
+                "memory_gib": s.memory_gib,
+                "gpus": s.gpus,
+            })
+        })
         .collect();
     reply(
         &state,
         StatusCode::OK,
-        json!({"slots": slots, "assignments": assignments}),
+        json!({"worker_uuid": worker_uuid, "slots": slots, "assignments": assignments}),
     )
 }
 

@@ -10,6 +10,7 @@
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { WorkerNodeEntry } from '$lib/types/gateway';
 	import { PAGE_SECTIONS } from '$lib/utils/nav_catalog';
+	import { sortNodesPriority } from '$lib/utils/slot_order';
 
 	interface DiscoverResponse {
 		discovery?: {
@@ -28,7 +29,7 @@
 	let bannerMsg = $state<{ text: string; isError: boolean } | null>(null);
 
 	const host = $derived(gatewayStore.host);
-	const workers = $derived(gatewayStore.nodes);
+	const workers = $derived(sortNodesPriority(gatewayStore.nodes));
 	const hostVersion = $derived(host?.version ?? gatewayStore.health?.version ?? '');
 
 	async function runDiscover(): Promise<void> {
@@ -126,7 +127,7 @@
 						<NodeCard kind="host" {host} {hostVersion} />
 					{/if}
 
-					{#each workers as worker (worker.name)}
+					{#each workers as worker (worker.uuid || worker.name)}
 						<NodeCard
 							kind="worker"
 							{worker}
