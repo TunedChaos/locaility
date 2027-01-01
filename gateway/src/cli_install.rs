@@ -8,18 +8,18 @@ use serde_json::{json, Value};
 
 use crate::cli_kit::{
     load_config_json, load_platforms, render_rules_for, saved_rules_choice, select_platforms,
-    take_opt_val,
 };
 use crate::cli_rules::write_rules_list_with_roles;
 use crate::config::Config;
 use crate::hardware;
 use crate::hardware_caps::{self, FleetDriftReport};
 use crate::kit;
-use crate::planner::{self, LayoutOption, DEFAULT_CONTEXT};
+use crate::planner::{self, LayoutOption};
 use crate::rules;
-use crate::runtime;
 use crate::version;
 
+#[path = "cli_install_args.rs"]
+mod args;
 #[path = "cli_install_bin.rs"]
 mod bin_install;
 #[path = "cli_install_role.rs"]
@@ -54,249 +54,47 @@ pub(crate) fn cmd_install_with_info(
             version::kit_version(state_dir)
         );
     }
-    let mut layout_arg: Option<String> = None;
-    let mut profile_arg: Option<String> = None;
-    let mut resources_arg: Option<String> = None;
-    let mut runtime_arg: Option<String> = None;
-    let mut context = DEFAULT_CONTEXT;
-    let mut platforms = Vec::new();
-    let mut worker_platforms = Vec::new();
-    let mut exclude_platforms = Vec::new();
-    let mut role_arg: Option<String> = None;
-    let mut force_rules = false;
-    let mut no_rules = false;
-    let mut no_link = false;
-    let mut bin_dir = runtime::expand_home("~/.local/bin");
-    let mut level_arg: Option<&'static str> = None;
-    let mut rounds_arg: Option<usize> = None;
-    let mut send_backs_arg: Option<usize> = None;
-    let mut prune_unused_arg: Option<bool> = None;
-    let mut from_source = false;
-    let mut no_build = false;
-    let mut harness_arg: Option<String> = None;
-    let mut install_harness = false;
-    let mut install_prereqs = false;
-    let mut yes = false;
-    let mut reconfigure = false;
-    let mut dry_run = false;
-    let (mut offline, mut advertise_coordinator, mut enable_lan_listener) = (false, false, false);
-    let mut self_update = false;
-    let mut self_version: Option<String> = None;
-
-    let mut i = 0;
-    while i < argv.len() {
-        let (k, inline) = argv[i]
-            .split_once('=')
-            .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
-        match k {
-            "--layout" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => layout_arg = Some(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--resources" => {
-                match take_opt_val(argv, &mut i, inline, k) {
-                    Ok(v) if crate::resources::preset(&v).is_some() => resources_arg = Some(v),
-                    Ok(v) => {
-                        eprintln!("locaility: --resources must be dedicated, shared, or light (got '{v}')");
-                        return 2;
-                    }
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--profile" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => profile_arg = Some(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--runtime" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => runtime_arg = Some(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--context" => match take_opt_val(argv, &mut i, inline, k)
-                .and_then(|v| v.parse().map_err(|_| "bad --context".into()))
-            {
-                Ok(n) => context = n,
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--platform" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => platforms.push(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--worker-platform" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => worker_platforms.push(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--exclude-platform" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => exclude_platforms.push(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--bin-dir" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => bin_dir = runtime::expand_home(&v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--iteration-level" => {
-                let res =
-                    take_opt_val(argv, &mut i, inline, k).and_then(|v| rules::normalize_level(&v));
-                match res {
-                    Ok(l) => level_arg = Some(l),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--max-rounds" => {
-                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
-                    v.parse::<usize>()
-                        .ok()
-                        .filter(|&n| n >= 1)
-                        .ok_or_else(|| format!("--max-rounds must be >= 1, got {v}"))
-                });
-                match res {
-                    Ok(n) => rounds_arg = Some(n),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--max-send-backs" => {
-                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
-                    v.parse::<usize>()
-                        .map_err(|_| format!("--max-send-backs must be >= 0, got {v}"))
-                });
-                match res {
-                    Ok(n) => send_backs_arg = Some(n),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--prune-unused" => {
-                let res = take_opt_val(argv, &mut i, inline, k).and_then(|v| {
-                    match v.trim().to_ascii_lowercase().as_str() {
-                        "true" | "yes" | "on" | "1" => Ok(true),
-                        "false" | "no" | "off" | "0" => Ok(false),
-                        _ => Err(format!("--prune-unused must be true or false, got '{v}'")),
-                    }
-                });
-                match res {
-                    Ok(b) => prune_unused_arg = Some(b),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            "--gateway" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) if matches!(v.as_str(), "rust" | "auto") => {}
-                Ok(v) if v == "python" => {
-                    eprintln!(
-                        "locaility: the Python backup gateway was removed in 0.7.2 (last shipped in v0.7.0); use the standalone Rust binary or --from-source"
-                    );
-                    return 2;
-                }
-                Ok(v) => {
-                    eprintln!("locaility: invalid --gateway '{v}' (use rust or auto)");
-                    return 2;
-                }
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--from-source" => from_source = true,
-            "--no-build" => no_build = true,
-            "--install-rust" => {}
-            "--harness" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => harness_arg = Some(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--install-harness" => install_harness = true,
-            "--install-prereqs" => install_prereqs = true,
-            "--role" => match take_opt_val(argv, &mut i, inline, k) {
-                Ok(v) => role_arg = Some(v),
-                Err(e) => {
-                    eprintln!("locaility: {e}");
-                    return 2;
-                }
-            },
-            "--rules" => force_rules = true,
-            "--no-rules" => no_rules = true,
-            "--no-link" => no_link = true,
-            "--yes" => yes = true,
-            "--reconfigure" => reconfigure = true,
-            "--dry-run" => dry_run = true,
-            "--offline" => offline = true,
-            "--advertise-coordinator" => advertise_coordinator = true,
-            "--enable-lan-listener" => enable_lan_listener = true,
-            "--self" => {
-                if !is_update {
-                    eprintln!("locaility: --self is only valid with `locaility update`");
-                    return 2;
-                }
-                self_update = true;
-            }
-            "--version" => {
-                if !is_update {
-                    eprintln!("locaility: --version is only valid with `locaility update --self`");
-                    return 2;
-                }
-                match take_opt_val(argv, &mut i, inline, k) {
-                    Ok(v) => self_version = Some(v),
-                    Err(e) => {
-                        eprintln!("locaility: {e}");
-                        return 2;
-                    }
-                }
-            }
-            other => {
-                eprintln!("locaility: unknown option {other}");
-                return 2;
-            }
-        }
-        i += 1;
-    }
+    let args::InstallCliOpts {
+        layout_arg,
+        profile_arg,
+        resources_arg,
+        runtime_arg,
+        context,
+        platforms,
+        worker_platforms,
+        exclude_platforms,
+        role_arg,
+        force_rules,
+        mut no_rules,
+        no_link,
+        bin_dir,
+        mut level_arg,
+        mut rounds_arg,
+        mut send_backs_arg,
+        mut prune_unused_arg,
+        from_source,
+        no_build,
+        harness_arg,
+        install_harness,
+        install_prereqs,
+        yes,
+        reconfigure,
+        dry_run,
+        offline,
+        advertise_coordinator,
+        enable_lan_listener,
+        self_update,
+        self_version,
+    } = match args::parse_install_cli_args(argv, is_update) {
+        Ok(o) => o,
+        Err(rc) => return rc,
+    };
 
     if is_update && !dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         if let Err(msg) = crate::setup::enforce::check_unattended_update(state_dir, yes) {
             eprintln!("locaility: {msg}");
             return 3;
         }
-    }
-    if self_version.is_some() && !self_update {
-        eprintln!("locaility: --version requires --self");
-        return 2;
     }
     if self_update {
         return crate::cli_self_update::handle_self_update_cmd(

@@ -9,17 +9,20 @@
 //! rule (no in-flight work, no waiters for the model), so it never cuts off
 //! active work.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, MutexGuard};
 
 use serde_json::{json, Value};
 
-use crate::config::ModelSpec;
 use crate::error::GatewayError;
 use crate::scheduler::{
-    epoch_now, evictable, pick_slot, ready_slot, slot_by_name, Inner, Scheduler, Slot, SlotState,
-    State, ADMIN_POLL_INTERVAL, ADMIN_WAIT_S,
+    epoch_now, evictable, pick_slot, ready_slot, slot_by_name, Scheduler, Slot, SlotState, State,
+    ADMIN_WAIT_S,
 };
+
+#[path = "sched_load.rs"]
+mod sched_load;
+use sched_load::wait_idle;
+pub(crate) use sched_load::{run_load_with_origin, run_unload};
 
 /// Whether a slot is due for idle reaping (issue #27): the slot's own
 /// `idle_timeout_s` overrides the gateway-level default, `keep_warm` slots
@@ -527,188 +530,5 @@ impl Scheduler {
             unloaded.push(slot_name);
         }
         unloaded
-    }
-}
-
-/// Load model into slot; the controller runs outside the lock. Any model
-/// previously held by the slot is unloaded first (a swap, spec 5.5).
-pub(crate) async fn run_load_with_origin(
-    inner: Arc<Inner>,
-    slot_idx: usize,
-    model: String,
-    spec: ModelSpec,
-    previous: Option<String>,
-    slot_name: String,
-    is_admin: bool,
-) {
-    let mut load_guard =
-        crate::sched_load_guard::SlotLoadingGuard::new(Arc::clone(&inner), slot_idx);
-    let mut error = None;
-    let mut outcome = None;
-    if let Some(prev) = previous.as_deref() {
-        if prev != model {
-            inner.lb.invalidate_slot(&slot_name);
-            inner.controller.unload(prev, &slot_name).await;
-        }
-    }
-    if !crate::sched_load_guard::has_active_waiters_or_admin(&inner, &model, is_admin) {
-        return;
-    }
-    crate::sharding::co_tenancy::evict_conflicting_idle_slots(&inner, slot_idx).await;
-    let load_started = std::time::Instant::now();
-    match crate::sched_load_guard::load_with_disconnect_watch(
-        &inner, &model, &spec, &slot_name, is_admin,
-    )
-    .await
-    {
-        crate::sched_load_guard::WatchedLoadOutcome::WaitersDisconnected => return,
-        crate::sched_load_guard::WatchedLoadOutcome::Loaded(Ok(loaded)) => {
-            inner.lb.record_load_ms(
-                &slot_name,
-                &model,
-                load_started.elapsed().as_secs_f64() * 1000.0,
-            );
-            outcome = Some(loaded);
-        }
-        crate::sched_load_guard::WatchedLoadOutcome::Loaded(Err(e)) => error = Some(e),
-    }
-    {
-        let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        match (error, outcome) {
-            (None, Some(loaded)) => {
-                {
-                    let slot = &mut st.slots[slot_idx];
-                    slot.state = SlotState::Ready;
-                    slot.base_url = Some(loaded.base_url);
-                    slot.api_model = loaded.api_model;
-                    slot.shard_plan = loaded.shard_plan;
-                    slot.loaded_at = Some(epoch_now());
-                    slot.last_error = None;
-                }
-                // Issue #34: the load finished, the slot is ready.
-                crate::events_sched::emit_slot_ready(&inner, &st, &st.slots[slot_idx]);
-            }
-            (err, _) => {
-                let failed_node = st.slots[slot_idx].node.clone();
-                let is_sharded = !st.slots[slot_idx].shard_nodes.is_empty();
-                let (is_capacity, detail, gw_error) =
-                    crate::sched_load_guard::classify_load_failure(
-                        &inner,
-                        &failed_node,
-                        is_sharded,
-                        &model,
-                        err,
-                    );
-                {
-                    st.slots[slot_idx].state = SlotState::Error;
-                    // Issue #34: report the failure while the model is
-                    // still on the slot, then clear it.
-                    crate::events_sched::emit_slot(
-                        &inner,
-                        &st,
-                        crate::events_sched::SLOT_ERROR,
-                        &st.slots[slot_idx],
-                        detail,
-                    );
-                    let slot = &mut st.slots[slot_idx];
-                    slot.model = None;
-                    slot.base_url = None;
-                    slot.api_model = None;
-                    slot.shard_plan = None;
-                    slot.loaded_at = None;
-                    slot.last_error = Some(gw_error.clone());
-                }
-                st.slots[slot_idx].state = SlotState::Empty;
-                let has_failover = is_capacity && {
-                    let cfg = inner.cfg.read().unwrap_or_else(|e| e.into_inner());
-                    crate::hardware_caps::has_other_fitting_slot(
-                        &cfg,
-                        &inner.node_caps,
-                        &st,
-                        &model,
-                        slot_idx,
-                    )
-                };
-                if has_failover {
-                    eprintln!(
-                        "locaility-gateway: node '{failed_node}' lacks hardware capacity for '{model}'; failing over to another healthy node"
-                    );
-                } else {
-                    fail_model_waiters(&mut st, &model, gw_error);
-                }
-                // Issue #34: the failed slot is empty and placeable again.
-                let slot = &st.slots[slot_idx];
-                crate::events_sched::emit_slot_open(&inner, &st, slot);
-            }
-        }
-    }
-    load_guard.disarm();
-    inner.notify.notify_waiters();
-}
-
-/// Unload whatever the slot holds; the controller runs outside the lock.
-pub(crate) async fn run_unload(
-    inner: Arc<Inner>,
-    slot_idx: usize,
-    model: Option<String>,
-    slot_name: String,
-) {
-    inner
-        .controller
-        .unload_or_reap(model.as_deref(), &slot_name)
-        .await;
-    inner.lb.invalidate_slot(&slot_name);
-    {
-        let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let slot = &mut st.slots[slot_idx];
-            slot.model = None;
-            slot.base_url = None;
-            slot.api_model = None;
-            slot.shard_plan = None;
-            slot.state = SlotState::Empty;
-            slot.loaded_at = None;
-        }
-        // Issue #34: the slot is empty and placeable again.
-        crate::events_sched::emit_slot_open(&inner, &st, &st.slots[slot_idx]);
-    }
-    inner.notify.notify_waiters();
-}
-
-/// Stamp every queued ticket of `model` with the load error. The tickets stay
-/// in the queue; each waiter finds its own ticket, sees the error, and raises
-/// it. Its drop guard then removes it (spec 5.6).
-fn fail_model_waiters(st: &mut State, model: &str, error: GatewayError) {
-    if let Some(queue) = st.queues.get_mut(model) {
-        for ticket in queue.iter_mut() {
-            ticket.error = Some(error.clone());
-        }
-    }
-}
-
-/// Wait until slot `idx` is idle: not loading or unloading, no in-flight
-/// work, and no queue for its model. Returns false on timeout.
-async fn wait_idle(inner: &Arc<Inner>, idx: usize, deadline: tokio::time::Instant) -> bool {
-    loop {
-        let idle = {
-            let st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let slot = &st.slots[idx];
-            let state_ok = slot.state != SlotState::Loading && slot.state != SlotState::Unloading;
-            let queue_empty = match slot.model.as_deref() {
-                Some(model) => st.queues.get(model).is_none_or(VecDeque::is_empty),
-                None => true,
-            };
-            state_ok && slot.in_flight == 0 && queue_empty
-        };
-        if idle {
-            return true;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        tokio::select! {
-            _ = inner.notify.notified() => {}
-            _ = tokio::time::sleep(ADMIN_POLL_INTERVAL) => {}
-        }
     }
 }
