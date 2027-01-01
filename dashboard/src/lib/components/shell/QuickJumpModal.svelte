@@ -62,6 +62,8 @@
 				return 'energy';
 			case '/control':
 				return 'control';
+			case '/api':
+				return 'api';
 			default:
 				return 'overview';
 		}
@@ -73,6 +75,8 @@
 				return 'View';
 			case 'control-tab':
 				return 'Control Tab';
+			case 'api-endpoint':
+				return 'API';
 			default:
 				return 'Section';
 		}
@@ -175,6 +179,7 @@
 				<input
 					bind:this={inputEl}
 					bind:value={query}
+					oninput={() => (selectedIndex = 0)}
 					type="text"
 					role="combobox"
 					aria-expanded="true"
@@ -216,7 +221,9 @@
 									aria-selected={idx === selectedIndex}
 									data-testid="quick-jump-option"
 									data-jump-id={item.id}
-									onmouseenter={() => (selectedIndex = idx)}
+									onmousemove={() => {
+										if (selectedIndex !== idx) selectedIndex = idx;
+									}}
 									onclick={() => void selectTarget(item)}
 									class="flex w-full min-w-0 items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-xs transition-colors {idx ===
 									selectedIndex

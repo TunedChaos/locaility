@@ -105,8 +105,12 @@ fn node_slots(slots: &[Value], name: &str) -> Vec<Value> {
 
 fn node_view(name: &str, node: &Value, slots: &[Value]) -> Value {
     let token_env = token_env_of(node);
+    let uuid = str_field(node, "uuid")
+        .filter(|u| crate::slot_identity::is_valid_uuid(u))
+        .unwrap_or_else(|| crate::slot_identity::deterministic_uuid("node", name));
     json!({
         "name": name,
+        "uuid": uuid,
         "url": str_field(node, "url").unwrap_or_default(),
         "enabled": node.get("enabled").and_then(Value::as_bool).unwrap_or(true),
         "token_env": token_env,
@@ -162,14 +166,19 @@ pub fn list_nodes_json(state_dir: &Path) -> Value {
     let cfg = load_cfg(state_dir);
     let slots = slots_array(&cfg);
     let nodes = nodes_map(&cfg);
-    let out: Vec<Value> = nodes
+    let mut out: Vec<Value> = nodes
         .iter()
         .map(|(name, node)| node_view(name, node, &slots))
         .collect();
+    out.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        crate::slot_identity::priority_node_cmp(na, nb)
+    });
     json!({"nodes": out})
 }
 
-/// Listing plus a live `/health` probe per selected node.
+/// Listing plus a live `/health` probe per selected node (accepts name or UUID).
 pub fn status_nodes_json(state_dir: &Path, filter_name: Option<&str>) -> Result<Value, String> {
     let listing = list_nodes_json(state_dir);
     let nodes = listing
@@ -179,13 +188,21 @@ pub fn status_nodes_json(state_dir: &Path, filter_name: Option<&str>) -> Result<
         .unwrap_or_default();
     let selected: Vec<Value> = match filter_name {
         Some(want) => {
-            let name = validate_node_name(want)?;
+            let q = want.trim();
+            if q.is_empty() {
+                return Err("node name must not be empty".to_string());
+            }
             let found: Vec<Value> = nodes
                 .into_iter()
-                .filter(|n| n.get("name").and_then(Value::as_str) == Some(name.as_str()))
+                .filter(|n| {
+                    let nm = n.get("name").and_then(Value::as_str).unwrap_or("");
+                    let uu = n.get("uuid").and_then(Value::as_str).unwrap_or("");
+                    crate::slot_identity::matches_entity_ref(nm, uu, q)
+                })
                 .collect();
             if found.is_empty() {
-                return Err(format!("node '{name}' is not configured"));
+                let _ = validate_node_name(q)?;
+                return Err(format!("node '{q}' is not configured"));
             }
             found
         }
@@ -246,10 +263,11 @@ fn parse_url_host_port(url: &str) -> Option<(String, Option<u16>)> {
     (!host.is_empty()).then_some((host, uri.port_u16()))
 }
 
-fn default_slot(name: &str) -> Value {
+fn default_slot(_name: &str) -> Value {
     json!({
-        "name": format!("{name}-slot1"),
+        "name": "worker-gpu",
         "role": "general",
+        "device": "gpu",
         "memory_gib": DEFAULT_SLOT_GIB,
         "max_concurrency": 1,
         "tensor_parallel_size": 1,
@@ -335,58 +353,69 @@ pub fn add_node_exec(state_dir: &Path, req: &NodeAddReq) -> Result<Value, String
     };
     upsert_remote_node_token(&token_env, &token, false)?;
 
-    let (mut slots, remote_info) = if let Some(target) = ssh_target.as_deref() {
-        let out = provision_remote_worker(&RemoteProvisionReq {
-            ssh: SshOpts {
-                target: target.to_string(),
-                port: req.ssh_port,
-                batch_mode: req.batch_mode,
-            },
-            node_id: name.clone(),
-            token,
-            node_port: port,
-            advertise_host,
-            service_scope: req.service_scope.clone(),
-            allow_downloads: req.allow_downloads,
-            layout: req.layout.clone(),
-            from_source: req.from_source,
-        })?;
-        let info = json!({
-            "os": out.os,
-            "arch": out.arch,
-            "delivery": out.delivery,
-            "version": out.version,
-        });
-        (normalize_slots(out.slots, &name), Some(info))
-    } else {
-        let slots_url = format!("{}/slots", url.trim_end_matches('/'));
-        let discovered = probe_signed_get(&slots_url, &token_env)
-            .and_then(|v| v.get("slots").and_then(Value::as_array).cloned())
-            .unwrap_or_default();
-        (normalize_slots(discovered, &name), None)
-    };
+    let (mut slots, remote_info, discovered_worker_uuid) =
+        if let Some(target) = ssh_target.as_deref() {
+            let out = provision_remote_worker(&RemoteProvisionReq {
+                ssh: SshOpts {
+                    target: target.to_string(),
+                    port: req.ssh_port,
+                    batch_mode: req.batch_mode,
+                },
+                node_id: name.clone(),
+                token,
+                node_port: port,
+                advertise_host,
+                service_scope: req.service_scope.clone(),
+                allow_downloads: req.allow_downloads,
+                layout: req.layout.clone(),
+                from_source: req.from_source,
+            })?;
+            let info = json!({
+                "os": out.os,
+                "arch": out.arch,
+                "delivery": out.delivery,
+                "version": out.version,
+            });
+            (
+                normalize_slots(out.slots, &name),
+                Some(info),
+                out.worker_uuid,
+            )
+        } else {
+            let slots_url = format!("{}/slots", url.trim_end_matches('/'));
+            let resp = probe_signed_get(&slots_url, &token_env);
+            let w_uuid = resp
+                .as_ref()
+                .and_then(|v| v.get("worker_uuid"))
+                .and_then(Value::as_str)
+                .filter(|u| crate::slot_identity::is_valid_uuid(u))
+                .map(str::to_ascii_lowercase);
+            let discovered = resp
+                .and_then(|v| v.get("slots").and_then(Value::as_array).cloned())
+                .unwrap_or_default();
+            (normalize_slots(discovered, &name), None, w_uuid)
+        };
 
     let mut cfg = load_cfg(state_dir);
-    let existing = slots_array(&cfg);
-    let taken: Vec<String> = existing
-        .iter()
+    let other_slots: Vec<Value> = slots_array(&cfg)
+        .into_iter()
         .filter(|s| s.get("node").and_then(Value::as_str) != Some(name.as_str()))
-        .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
         .collect();
-    for slot in &mut slots {
-        let slot_name = slot
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("slot1")
-            .to_string();
-        if taken.iter().any(|t| t == &slot_name) {
-            slot["name"] = json!(format!("{name}-{slot_name}"));
-        }
-        slot["node"] = json!(name);
-    }
+    crate::slot_identity::assign_registered_worker_slots(&name, &mut slots, &other_slots)?;
+
+    let existing_node_uuid = nodes_map(&cfg)
+        .get(&name)
+        .and_then(|n| str_field(n, "uuid"))
+        .filter(|u| crate::slot_identity::is_valid_uuid(u))
+        .map(|u| u.to_ascii_lowercase());
+    let worker_uuid = match existing_node_uuid.or(discovered_worker_uuid) {
+        Some(u) => u,
+        None => crate::slot_identity::generate_uuid_v4()?,
+    };
 
     let mut node = json!({
         "url": url,
+        "uuid": worker_uuid,
         "token_env": token_env,
         "node_id": name,
         "allow_plaintext": allow_plaintext,
@@ -410,11 +439,15 @@ pub fn add_node_exec(state_dir: &Path, req: &NodeAddReq) -> Result<Value, String
     let mut nodes = nodes_map(&cfg);
     nodes.insert(name.clone(), node);
     cfg["nodes"] = Value::Object(nodes);
-    let mut all_slots: Vec<Value> = existing
-        .into_iter()
-        .filter(|s| s.get("node").and_then(Value::as_str) != Some(name.as_str()))
-        .collect();
+    let mut all_slots = other_slots;
     all_slots.extend(slots.clone());
+    all_slots.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        let da = a.get("device").and_then(Value::as_str).unwrap_or("gpu");
+        let db = b.get("device").and_then(Value::as_str).unwrap_or("gpu");
+        crate::slot_identity::priority_slot_cmp(na, da, nb, db)
+    });
     cfg["slots"] = Value::Array(all_slots);
 
     save_cfg(state_dir, cfg)?;

@@ -132,7 +132,10 @@ pub(super) fn pick_slot<'a>(
     if let Some(w) = wanted {
         let s = slots
             .iter()
-            .find(|s| s.name == w)
+            .find(|s| {
+                let u = s.uuid.as_deref().unwrap_or("");
+                crate::slot_identity::matches_entity_ref(&s.name, u, w)
+            })
             .ok_or_else(|| format!("unknown slot '{w}'"))?;
         if s.memory_gib < mem {
             return Err(format!(
@@ -463,9 +466,16 @@ pub async fn print_gateway_status(cfg: &Config) {
                     .filter(|&w| w > 0)
                     .map(|w| format!("  wait={w}ms"))
                     .unwrap_or_default();
+                let uuid_part = s
+                    .get("uuid")
+                    .and_then(Value::as_str)
+                    .filter(|u| !u.is_empty())
+                    .map(|u| format!("  uuid={u}"))
+                    .unwrap_or_default();
                 println!(
-                    "  {}  role={}{}  budget={}G  cap={}  {}  {}  in_flight={}{}{}{}",
+                    "  {}{}  role={}{}  budget={}G  cap={}  {}  {}  in_flight={}{}{}{}",
                     s.get("name").and_then(Value::as_str).unwrap_or("-"),
+                    uuid_part,
                     s.get("role").and_then(Value::as_str).unwrap_or("-"),
                     mode_part,
                     s.get("memory_gib")

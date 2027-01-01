@@ -89,7 +89,7 @@
 	$effect(() => {
 		const rawHash = page.url.hash;
 		const normPath = page.url.pathname.replace(/\/+$/, '');
-		if (!rawHash || normPath.endsWith('/control')) {
+		if (!rawHash || normPath.endsWith('/control') || normPath.endsWith('/api')) {
 			lastHandledHashKey = '';
 			return;
 		}

@@ -97,6 +97,12 @@ fn render_slots_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: us
             for (idx, s) in arr.iter().enumerate() {
                 let mark = if idx == state.cursor { ">" } else { " " };
                 let name = s.get("name").and_then(Value::as_str).unwrap_or("?");
+                let short_id = s
+                    .get("uuid")
+                    .and_then(Value::as_str)
+                    .map(crate::slot_identity::short_uuid)
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or("-");
                 let model = s.get("model").and_then(Value::as_str).unwrap_or("-");
                 let st = s.get("state").and_then(Value::as_str).unwrap_or("?");
                 let inf = s.get("in_flight").and_then(Value::as_i64).unwrap_or(0);
@@ -104,7 +110,7 @@ fn render_slots_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: us
                 push_clipped(
                     out,
                     &format!(
-                        "{mark} {name:<10} model={model:<22} state={st:<8} run={inf} idle={idle}s"
+                        "{mark} {name:<12} [{short_id}] model={model:<20} state={st:<8} run={inf} idle={idle}s"
                     ),
                     cols,
                 );

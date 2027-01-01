@@ -45,6 +45,8 @@ impl SlotState {
 
 pub(crate) struct Slot {
     pub(crate) name: String,
+    pub(crate) uuid: String,
+    pub(crate) node_uuid: String,
     pub(crate) role: String,
     pub(crate) node: String,
     pub(crate) gpus: Vec<Value>,
@@ -101,6 +103,8 @@ impl Slot {
     pub(crate) fn entry_with_memory(&self, memory_gib: f64) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("name".into(), json!(self.name));
+        obj.insert("uuid".into(), json!(self.uuid));
+        obj.insert("node_uuid".into(), json!(self.node_uuid));
         obj.insert("role".into(), json!(self.role));
         obj.insert("node".into(), json!(self.node));
         obj.insert("memory_gib".into(), json!(memory_gib));
@@ -127,11 +131,18 @@ impl Slot {
 
 /// Build the runtime Slot view from a configured slot: resolves the
 /// effective device (issue #27) and copies keep_warm / idle_timeout_s.
-pub(super) fn slot_from_cfg(slot: &SlotConfig, hardware_profile: &str) -> Slot {
+pub(super) fn slot_from_cfg(slot: &SlotConfig, hardware_profile: &str, cfg: &Config) -> Slot {
+    let node = slot.node.clone().unwrap_or_else(|| "local".to_string());
+    let uuid = slot.uuid.clone().unwrap_or_else(|| {
+        crate::slot_identity::deterministic_uuid("slot", &format!("{node}:{}", slot.name))
+    });
+    let node_uuid = cfg.node_uuid(&node);
     Slot {
         name: slot.name.clone(),
+        uuid,
+        node_uuid,
         role: slot.role.clone(),
-        node: slot.node.clone().unwrap_or_else(|| "local".to_string()),
+        node,
         gpus: slot.gpus.clone(),
         memory_gib: slot.memory_gib,
         max_concurrency: slot.max_concurrency,
@@ -209,7 +220,7 @@ pub(crate) fn slot_matches_target(slot: &Slot, hint: Option<&crate::lb::RoutingH
         return true;
     };
     if let Some(ref ts) = h.target_slot {
-        if &slot.name != ts {
+        if !crate::slot_identity::matches_entity_ref(&slot.name, &slot.uuid, ts) {
             return false;
         }
     }
@@ -219,7 +230,7 @@ pub(crate) fn slot_matches_target(slot: &Slot, hint: Option<&crate::lb::RoutingH
         } else {
             slot.node.as_str()
         };
-        if eff_node != tn {
+        if !crate::slot_identity::matches_entity_ref(eff_node, &slot.node_uuid, tn) {
             return false;
         }
     }
@@ -233,7 +244,9 @@ pub(crate) fn slot_matches_target(slot: &Slot, hint: Option<&crate::lb::RoutingH
 pub(crate) fn placeable(st: &State, slot: &Slot, exclude: &[String]) -> bool {
     !st.down_nodes.contains(&slot.node)
         && !st.disabled_nodes.contains(&slot.node)
-        && !exclude.iter().any(|s| s == &slot.name)
+        && !exclude
+            .iter()
+            .any(|s| crate::slot_identity::matches_entity_ref(&slot.name, &slot.uuid, s))
 }
 
 pub(crate) struct State {
@@ -281,7 +294,9 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Dispatch {
     pub slot_name: String,
+    pub slot_uuid: String,
     pub node_name: String,
+    pub node_uuid: String,
     pub base_url: String,
     pub queue_ms: i64,
     pub api_model: Option<String>,

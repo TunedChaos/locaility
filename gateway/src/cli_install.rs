@@ -28,7 +28,6 @@ pub(crate) mod role;
 use bin_install::build_rust_gateway;
 pub(crate) use bin_install::link_multicall_rust;
 pub use bin_install::prompt_line;
-pub(crate) use role::build_layout_slots_json;
 use role::MachineRole;
 
 pub fn cmd_install(argv: &[String], state_dir: &Path, is_update: bool) -> i32 {
@@ -486,25 +485,21 @@ pub(crate) fn cmd_install_with_info(
     ] {
         gw.entry(k).or_insert(v);
     }
-    if !preserve_existing_slots {
-        obj.insert(
-            "layout".into(),
-            json!({"id": chosen.id, "name": chosen.name, "context": chosen.context, "examples": chosen.examples}),
-        );
-        let mut slots_json = build_layout_slots_json(chosen);
-        // Never drop configured remote worker slots when rebuilding local slots.
-        for slot in &existing_slots {
-            if slot
-                .get("node")
-                .and_then(Value::as_str)
-                .is_some_and(|n| !n.is_empty() && n != "local")
-            {
-                slots_json.push(slot.clone());
-            }
-        }
-        obj.insert("slots".into(), Value::Array(slots_json));
-    }
+    let active_profile = obj
+        .get("profile")
+        .and_then(Value::as_str)
+        .unwrap_or(&chosen.profile)
+        .to_string();
     obj.entry("models").or_insert_with(|| json!({}));
+    role::apply_install_slot_layout_and_migration(
+        &mut cfg_val,
+        chosen,
+        &existing_slots,
+        preserve_existing_slots,
+        machine_role,
+        &active_profile,
+    );
+    let obj = cfg_val.as_object_mut().unwrap();
     let mut rules_map = obj
         .get("rules")
         .and_then(Value::as_object)

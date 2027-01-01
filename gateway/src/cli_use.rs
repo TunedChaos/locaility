@@ -187,9 +187,11 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     BTreeMap::new()
                 };
                 for s in runtime::slots_or_default(&cfg) {
+                    let u = s.uuid.as_deref().unwrap_or("-");
                     println!(
-                        "  {}  role={}  budget={}G  cap={}  {}",
+                        "  {}  uuid={}  role={}  budget={}G  cap={}  {}",
                         s.name,
+                        u,
                         s.role,
                         s.memory_gib,
                         s.max_concurrency,
