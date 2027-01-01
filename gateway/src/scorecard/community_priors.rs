@@ -623,19 +623,18 @@ pub fn seed_priors_from_cached_bundle(
 
             // Also seed per-specialty `facet_scorecards` priors when entries carry a specialty suite or facet!
             for entry in &chosen {
-                let inferred_facet = entry.facet.as_deref().or_else(|| {
-                    match entry.suite_version.as_deref().unwrap_or("") {
-                        s if s.starts_with("openusd-3d") => Some("spatial-3d/scene/openusd"),
-                        s if s.starts_with("gui-control") => Some("control/gui/desktop"),
-                        s if s.starts_with("vector-2d") => Some("art-2d/vector/svg"),
-                        s if s.starts_with("analytics") => Some("analytics/data/statistics"),
-                        s if s.starts_with("accounting") => {
-                            Some("business/accounting/reconciliation")
-                        }
-                        _ => None,
-                    }
-                });
-                if let Some(fp) = inferred_facet.and_then(crate::facets::FacetPath::parse) {
+                let inferred_facet = entry
+                    .facet
+                    .clone()
+                    .or_else(|| {
+                        entry.suite_version.as_deref().and_then(
+                            crate::bench::auto_probe_facets::bench_role_to_canonical_facet,
+                        )
+                    });
+                if let Some(fp) = inferred_facet
+                    .as_deref()
+                    .and_then(crate::facets::FacetPath::parse)
+                {
                     for anc in fp.ancestors_leaf_to_root() {
                         let fkey = crate::scorecard::facet_store::FacetScorecardKey::new(
                             "local",

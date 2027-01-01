@@ -202,7 +202,10 @@ pub(crate) fn extract_prompt_id_header(headers: &axum::http::HeaderMap) -> Optio
 fn is_multipart_binary_upload(headers: &axum::http::HeaderMap, endpoint: &str) -> bool {
     if !matches!(
         endpoint.trim(),
-        "/v1/audio/transcriptions" | "/v1/audio/translations"
+        "/v1/audio/transcriptions"
+            | "/v1/audio/translations"
+            | "/v1/3d/generations"
+            | "/v1/videos/generations"
     ) {
         return false;
     }

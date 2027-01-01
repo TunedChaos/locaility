@@ -1,7 +1,9 @@
 // gateway/src/protocols/media.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! OpenAI-compatible generative media and speech proxy handlers:
+//! OpenAI-compatible generative media, 3D, video, and speech proxy handlers:
 //! - `POST /v1/images/generations` (`Modality::ImageOut`)
+//! - `POST /v1/3d/generations` (`Modality::Mesh3dOut`, JSON text-to-3D + multipart image-to-3D, binary `.glb`/`.obj`/`.ply` or JSON passthrough)
+//! - `POST /v1/videos/generations` (`Modality::VideoOut`, JSON text-to-video + multipart image-to-video)
 //! - `POST /v1/audio/speech` (`Modality::AudioOut`, binary audio reply passthrough)
 //! - `POST /v1/audio/transcriptions` and `POST /v1/audio/translations`
 //!   (`Modality::AudioIn`, supporting binary `multipart/form-data` uploads
@@ -12,6 +14,8 @@ use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::Router;
 use bytes::{Bytes, BytesMut};
 use serde_json::{json, Value};
 
@@ -30,6 +34,20 @@ mod tests;
 /// `audio_in`, `audio_out`) during `auto` model selection.
 pub const INTERNAL_MEDIA_MODALITY_KEY: &str = "__locaility_media_modality";
 
+/// Build the sub-router mounting all `/v1/{images,3d,videos,audio}/*` generative media routes.
+pub fn media_router() -> Router<AppState> {
+    Router::new()
+        .route("/v1/images/generations", post(handle_images_generations))
+        .route("/v1/3d/generations", post(handle_3d_generations))
+        .route("/v1/videos/generations", post(handle_videos_generations))
+        .route(
+            "/v1/audio/transcriptions",
+            post(handle_audio_transcriptions),
+        )
+        .route("/v1/audio/translations", post(handle_audio_transcriptions))
+        .route("/v1/audio/speech", post(handle_audio_speech))
+}
+
 /// POST `/v1/images/generations`
 pub async fn handle_images_generations(
     State(state): State<AppState>,
@@ -38,6 +56,60 @@ pub async fn handle_images_generations(
     body: Bytes,
 ) -> Response {
     handle_json_media_route(&state, uri.path(), headers, body, "image_out", "prompt").await
+}
+
+/// POST `/v1/3d/generations` (`Modality::Mesh3dOut`, text-to-3D JSON or image-to-3D multipart)
+pub async fn handle_3d_generations(
+    State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ct = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if ct.to_ascii_lowercase().starts_with("multipart/form-data") {
+        return handle_multipart_media_route(
+            &state,
+            uri.path(),
+            headers,
+            body,
+            &ct,
+            "mesh_3d_out",
+            "[multipart image-to-3D upload]",
+        )
+        .await;
+    }
+    handle_json_media_route(&state, uri.path(), headers, body, "mesh_3d_out", "prompt").await
+}
+
+/// POST `/v1/videos/generations` (`Modality::VideoOut`, text-to-video JSON or image-to-video multipart)
+pub async fn handle_videos_generations(
+    State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ct = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if ct.to_ascii_lowercase().starts_with("multipart/form-data") {
+        return handle_multipart_media_route(
+            &state,
+            uri.path(),
+            headers,
+            body,
+            &ct,
+            "video_out",
+            "[multipart image-to-video upload]",
+        )
+        .await;
+    }
+    handle_json_media_route(&state, uri.path(), headers, body, "video_out", "prompt").await
 }
 
 /// POST `/v1/audio/speech`
@@ -63,7 +135,16 @@ pub async fn handle_audio_transcriptions(
         .unwrap_or("")
         .to_string();
     if ct.to_ascii_lowercase().starts_with("multipart/form-data") {
-        return handle_multipart_audio_route(&state, uri.path(), headers, body, &ct).await;
+        return handle_multipart_media_route(
+            &state,
+            uri.path(),
+            headers,
+            body,
+            &ct,
+            "audio_in",
+            "[multipart audio upload]",
+        )
+        .await;
     }
     handle_json_media_route(&state, uri.path(), headers, body, "audio_in", "prompt").await
 }
@@ -140,12 +221,14 @@ async fn handle_json_media_route(
     .await
 }
 
-async fn handle_multipart_audio_route(
+async fn handle_multipart_media_route(
     state: &AppState,
     path: &str,
     headers: HeaderMap,
     body: Bytes,
     content_type: &str,
+    modality_token: &str,
+    default_label: &str,
 ) -> Response {
     if body.is_empty() {
         return GatewayError::invalid_request("empty multipart request body").into_response();
@@ -158,7 +241,7 @@ async fn handle_multipart_audio_route(
     let mut routing_env = json!({
         "model": meta.model.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("auto"),
         "prompt": meta.prompt.as_deref().unwrap_or(""),
-        INTERNAL_MEDIA_MODALITY_KEY: "audio_in",
+        INTERNAL_MEDIA_MODALITY_KEY: modality_token,
     });
     let target = match proxy::resolve_model_and_rewrite(state, &headers, &mut routing_env) {
         Ok(t) => t,
@@ -175,7 +258,7 @@ async fn handle_multipart_audio_route(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("[multipart audio upload]");
+        .unwrap_or(default_label);
     let meta_json = json!({
         "model": resolved_model,
         "prompt": prompt_label,

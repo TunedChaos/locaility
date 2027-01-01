@@ -392,7 +392,10 @@ pub async fn gateway_guard(
     let allow_multipart = *request.method() == Method::POST
         && matches!(
             request.uri().path(),
-            "/v1/audio/transcriptions" | "/v1/audio/translations"
+            "/v1/audio/transcriptions"
+                | "/v1/audio/translations"
+                | "/v1/3d/generations"
+                | "/v1/videos/generations"
         );
     match enforce_security(
         request.method(),

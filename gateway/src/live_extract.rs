@@ -380,9 +380,29 @@ pub fn summarize_media_output(endpoint: &str, content_type: Option<&str>, body: 
                 return format!("[generated {n} image{}]", if n == 1 { "" } else { "s" });
             }
         }
+        if endpoint == "/v1/3d/generations" {
+            if let Some(arr) = obj.get("data").and_then(Value::as_array) {
+                let n = arr.len();
+                return format!("[generated {n} 3D mesh{}]", if n == 1 { "" } else { "es" });
+            }
+        }
+        if endpoint == "/v1/videos/generations" {
+            if let Some(arr) = obj.get("data").and_then(Value::as_array) {
+                let n = arr.len();
+                return format!("[generated {n} video{}]", if n == 1 { "" } else { "s" });
+            }
+        }
     }
-    let is_audio = endpoint == "/v1/audio/speech"
-        || content_type.is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("audio/"));
+    let ct_low = content_type
+        .map(|ct| ct.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if (endpoint == "/v1/3d/generations" || ct_low.starts_with("model/")) && !body.is_empty() {
+        return format!("[generated 3D mesh ({} bytes)]", body.len());
+    }
+    if (endpoint == "/v1/videos/generations" || ct_low.starts_with("video/")) && !body.is_empty() {
+        return format!("[generated video ({} bytes)]", body.len());
+    }
+    let is_audio = endpoint == "/v1/audio/speech" || ct_low.starts_with("audio/");
     if is_audio && !body.is_empty() {
         return format!("[generated audio ({} bytes)]", body.len());
     }

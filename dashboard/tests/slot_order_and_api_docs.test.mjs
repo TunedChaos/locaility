@@ -105,6 +105,8 @@ test('API Reference catalog covers 100% of frozen docs/interface-contract.json /
 		['POST', '/v1/completions'],
 		['POST', '/v1/embeddings'],
 		['POST', '/v1/images/generations'],
+		['POST', '/v1/3d/generations'],
+		['POST', '/v1/videos/generations'],
 		['POST', '/v1/audio/transcriptions'],
 		['POST', '/v1/audio/translations'],
 		['POST', '/v1/audio/speech'],

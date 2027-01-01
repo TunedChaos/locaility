@@ -122,6 +122,8 @@ pub fn build_replay_payload(rec: &QueuedPromptRecord) -> Result<(String, Value),
         "/v1/completions"
         | "/v1/embeddings"
         | "/v1/images/generations"
+        | "/v1/3d/generations"
+        | "/v1/videos/generations"
         | "/v1/audio/speech"
         | "/v1/audio/transcriptions"
         | "/v1/audio/translations" => raw_ep.to_string(),
@@ -165,7 +167,7 @@ pub fn build_replay_payload(rec: &QueuedPromptRecord) -> Result<(String, Value),
                 "input": if !rec.prompt_full.is_empty() { &rec.prompt_full } else { &rec.prompt_preview },
             }),
         )),
-        "/v1/images/generations" => Ok((
+        "/v1/images/generations" | "/v1/3d/generations" | "/v1/videos/generations" => Ok((
             target_ep,
             json!({
                 "model": model,
@@ -194,6 +196,13 @@ pub fn build_replay_payload(rec: &QueuedPromptRecord) -> Result<(String, Value),
 pub fn extract_reply_text(endpoint: &str, payload: &[u8]) -> Option<String> {
     if endpoint == "/v1/audio/speech" {
         return (!payload.is_empty()).then(|| format!("Generated audio ({} bytes)", payload.len()));
+    }
+    if endpoint == "/v1/3d/generations" && serde_json::from_slice::<Value>(payload).is_err() {
+        return (!payload.is_empty())
+            .then(|| format!("Generated 3D mesh ({} bytes)", payload.len()));
+    }
+    if endpoint == "/v1/videos/generations" && serde_json::from_slice::<Value>(payload).is_err() {
+        return (!payload.is_empty()).then(|| format!("Generated video ({} bytes)", payload.len()));
     }
     let val: Value = serde_json::from_slice(payload).ok()?;
     if let Some(text) = val
@@ -240,6 +249,12 @@ pub fn extract_reply_text(endpoint: &str, payload: &[u8]) -> Option<String> {
                 return Some(url.to_string());
             }
             return Some(format!("Generated {} image(s)", arr.len()));
+        }
+        if endpoint == "/v1/3d/generations" {
+            return Some(format!("Generated {} 3D mesh(es)", arr.len()));
+        }
+        if endpoint == "/v1/videos/generations" {
+            return Some(format!("Generated {} video(s)", arr.len()));
         }
     }
     None
@@ -339,6 +354,24 @@ async fn run_single_forced_retry(state: AppState, mut job: ClaimedRetryJob) {
                     crate::protocols::media::handle_images_generations(
                         State(st),
                         Uri::from_static("/v1/images/generations"),
+                        headers,
+                        bytes,
+                    )
+                    .await
+                }
+                "/v1/3d/generations" => {
+                    crate::protocols::media::handle_3d_generations(
+                        State(st),
+                        Uri::from_static("/v1/3d/generations"),
+                        headers,
+                        bytes,
+                    )
+                    .await
+                }
+                "/v1/videos/generations" => {
+                    crate::protocols::media::handle_videos_generations(
+                        State(st),
+                        Uri::from_static("/v1/videos/generations"),
                         headers,
                         bytes,
                     )

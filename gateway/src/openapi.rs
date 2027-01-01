@@ -171,6 +171,8 @@ mod tests {
             "/v1/completions",
             "/v1/embeddings",
             "/v1/images/generations",
+            "/v1/3d/generations",
+            "/v1/videos/generations",
             "/v1/audio/transcriptions",
             "/v1/audio/translations",
             "/v1/audio/speech",

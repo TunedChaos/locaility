@@ -260,7 +260,7 @@ fn specialty_role_mapping_and_idle_arm_discovery_populate_facet_scorecards() {
 
     let (cal_before, total, uncal) = find_uncalibrated_specialty_arms(&cfg, &slots, &dir);
     assert_eq!(cal_before, 0);
-    assert_eq!(total, 10); // tiny-triage skipped; text-only usd-coder excludes vision-vqa (11 - 1 = 10)
+    assert_eq!(total, 17); // tiny-triage skipped; text-only usd-coder excludes vision-vqa (18 - 1 = 17)
     assert_eq!(uncal[0].0, "usd-coder");
     assert_eq!(uncal[0].1, "openusd-3d"); // warm + explicit facet affinity prioritized first!
 
@@ -272,7 +272,7 @@ fn specialty_role_mapping_and_idle_arm_discovery_populate_facet_scorecards() {
         .modalities
         .extend(["text".into(), "image_in".into()]);
     let (_, vlm_total, _) = find_uncalibrated_specialty_arms(&vlm_cfg, &slots, &dir);
-    assert_eq!(vlm_total, 11); // vision-capable model unlocks vision-vqa too
+    assert_eq!(vlm_total, 18); // vision-capable model unlocks vision-vqa too
 
     let hw_fp = local_hardware_fingerprint(&cfg, &slots);
     let base_key = ScorecardKey::new("local", &hw_fp, "usd-coder", Tier::Large);
