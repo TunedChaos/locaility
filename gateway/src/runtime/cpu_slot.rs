@@ -28,6 +28,62 @@ use super::{
 use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;
 
+/// RAII guard releasing a slot's per-drive NVMe I/O stream lease on error or task cancellation.
+pub(super) struct DriveLeaseGuard<'a> {
+    slot_name: Option<&'a str>,
+}
+
+impl<'a> DriveLeaseGuard<'a> {
+    pub(super) fn new(slot_name: &'a str) -> Self {
+        Self {
+            slot_name: Some(slot_name),
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.slot_name = None;
+    }
+}
+
+impl Drop for DriveLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot_name.take() {
+            crate::reserve_gate::release_drive_slot(slot);
+        }
+    }
+}
+
+struct IsolatedSpawnGuard<'a> {
+    rt: &'a NativeRuntime,
+    key: String,
+    slot_name: &'a str,
+    armed: bool,
+}
+
+impl<'a> IsolatedSpawnGuard<'a> {
+    fn new(rt: &'a NativeRuntime, key: String, slot_name: &'a str) -> Self {
+        Self {
+            rt,
+            key,
+            slot_name,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for IsolatedSpawnGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.rt.stop_proc(&self.key);
+            crate::reserve_gate::release_drive_slot(self.slot_name);
+        }
+    }
+}
+
 /// Compute the port offset from `backend_port` for an isolated slot server.
 /// Under `llamacpp`-family runtimes, offset `0` (`backend_port`) is reserved
 /// for the shared GPU router so `idx == 0` isolated slots bind `+50`.
@@ -337,9 +393,11 @@ impl NativeRuntime {
             env_extra,
         )
         .await?;
+        let mut spawn_guard = IsolatedSpawnGuard::new(self, key.clone(), slot_name);
         if needs_llamacpp_load {
             self.wait_llamacpp_loaded(&url, model_name, &key).await?;
         }
+        spawn_guard.disarm();
         Ok(RuntimeTarget {
             url,
             api_model: Some(self.api_model_for(&eff_rt, model_name)),
