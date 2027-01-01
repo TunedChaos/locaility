@@ -3,17 +3,23 @@
 //! Unit tests for weekly harness health/flag verification, sharding, and
 //! isolated RAII sandbox PTY installation trials.
 
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use serde_json::json;
 
+use super::{extract_template_cli_flags, has_runtime_crash_signature, select_shard_indices};
+#[cfg(unix)]
 use super::{
-    extract_template_cli_flags, has_runtime_crash_signature, load_weekly_verify_report,
-    run_weekly_ecosystem_pass, select_shard_indices, verify_harness_sandbox_install,
+    load_weekly_verify_report, run_weekly_ecosystem_pass, verify_harness_sandbox_install,
     verify_installed_harness,
 };
+#[cfg(unix)]
 use crate::harness::HarnessEntry;
+#[cfg(unix)]
 use crate::kit::test_env::unique_temp_dir;
 
 #[test]
