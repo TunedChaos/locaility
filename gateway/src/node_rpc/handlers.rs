@@ -79,7 +79,7 @@ fn find_matching_signing_key(
     None
 }
 
-async fn authorize_rpc_request(
+pub(crate) async fn authorize_rpc_request(
     state: &NodeState,
     req: Request<Body>,
     path: &str,
@@ -183,7 +183,7 @@ async fn authorize_rpc_request(
     Ok((parts, body_bytes, peer_ip, hdr_coord, matched_key))
 }
 
-fn validate_session_id(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_session_id(raw: &str) -> Result<String, String> {
     let s = raw.trim();
     if s.len() < 16 || s.len() > 128 {
         return Err("session_id must be 16..=128 characters".to_string());
@@ -265,6 +265,19 @@ pub(crate) async fn rpc_start(State(state): State<NodeState>, req: Request<Body>
             );
         }
         *active_guard = None;
+    }
+
+    if state.distributed.has_active_session().await {
+        return json_reply(
+            StatusCode::CONFLICT,
+            json!({
+                "error": {
+                    "code": "node_busy",
+                    "reason": "distributed_shard_active",
+                    "message": "worker is already serving an experimental distributed session"
+                }
+            }),
+        );
     }
 
     let budget = match check_worker_busy_for_shard(&state, &start_req).await {
@@ -406,6 +419,7 @@ pub(super) async fn rpc_status(State(state): State<NodeState>, req: Request<Body
         json!({
             "active": alive,
             "alive": alive,
+            "pid_alive": alive,
             "session_id": sess.session_id,
             "coordinator_id": sess.coordinator_id,
             "model": sess.model,

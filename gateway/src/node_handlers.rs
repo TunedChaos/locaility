@@ -382,6 +382,7 @@ pub(crate) async fn down_all(
         _slot_guards.push(lk.lock_owned().await);
     }
     state.rpc.stop_all().await;
+    state.distributed.stop_all().await;
     let guard = state.rt.lock().await;
     guard.down();
     reply(&state, StatusCode::OK, json!({"ok": true}))

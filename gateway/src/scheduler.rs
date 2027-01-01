@@ -305,11 +305,12 @@ impl Scheduler {
                 )));
             }
             if !fits_elsewhere && !down_fit_nodes.is_empty() {
-                return Err(GatewayError::node_unavailable(format!(
-                    "model '{}' fits only on unavailable node(s): {}",
+                return Err(crate::sharding::co_tenancy::unavailable_fit_error(
+                    &st,
+                    mem,
                     model,
-                    down_fit_nodes.join(", ")
-                )));
+                    &down_fit_nodes,
+                ));
             }
             if let Some(h) = hint.filter(|h| h.has_target() && h.strict_pin) {
                 if !target_fits_placeable {

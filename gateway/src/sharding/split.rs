@@ -43,6 +43,10 @@ pub struct ShardSlice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShardPlan {
     pub session_id: String,
+    #[serde(default = "default_shard_runtime")]
+    pub runtime: String,
+    #[serde(default)]
+    pub experimental: bool,
     pub pooled_usable_gib: f64,
     pub required_gib: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,6 +56,10 @@ pub struct ShardPlan {
     pub tensor_split_arg: String,
     pub rpc_arg: String,
     pub slices: Vec<ShardSlice>,
+}
+
+fn default_shard_runtime() -> String {
+    "llamacpp".to_string()
 }
 
 pub fn normalize_shard_nodes(raw: &[String]) -> Vec<String> {
@@ -294,6 +302,8 @@ pub fn compute_shard_plan(
 
     Ok(ShardPlan {
         session_id,
+        runtime: "llamacpp".to_string(),
+        experimental: false,
         pooled_usable_gib: round2(pooled),
         required_gib: round2(req),
         total_layers,

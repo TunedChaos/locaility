@@ -93,6 +93,7 @@ const NODE_FLAGS: &[&str] = &[
     "--advertise-host",
     "--allow-coordinator",
     "--allow-downloads",
+    "--allow-experimental-distributed",
     "--allow-insecure-lan",
     "--allow-plaintext",
     "--allow-remote-host-priv",

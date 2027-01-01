@@ -105,6 +105,7 @@ mod node_control_ops;
 #[cfg(test)]
 mod node_control_tests;
 mod node_discovery;
+mod node_distributed;
 mod node_energy;
 mod node_failover;
 mod node_handlers;

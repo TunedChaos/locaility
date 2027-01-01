@@ -32,6 +32,35 @@ pub(crate) fn collect_unavailable_slot_nodes(
     }
 }
 
+pub(crate) fn unavailable_fit_error(
+    st: &State,
+    mem: f64,
+    model: &str,
+    down_fit_nodes: &[String],
+) -> crate::error::GatewayError {
+    let has_single_down = st.slots.iter().any(|s| {
+        s.shard_nodes.is_empty()
+            && s.memory_gib >= mem
+            && down_fit_nodes.iter().any(|n| n == &s.node)
+    });
+    let has_sharded_down = st.slots.iter().any(|s| {
+        !s.shard_nodes.is_empty()
+            && s.memory_gib >= mem
+            && s.shard_nodes.iter().any(|n| down_fit_nodes.contains(n))
+    });
+    if has_sharded_down && !has_single_down {
+        crate::error::GatewayError::shard_node_unavailable(format!(
+            "sharded model '{model}' requires unavailable shard node(s): {}",
+            down_fit_nodes.join(", ")
+        ))
+    } else {
+        crate::error::GatewayError::node_unavailable(format!(
+            "model '{model}' fits only on unavailable node(s): {}",
+            down_fit_nodes.join(", ")
+        ))
+    }
+}
+
 fn slot_uses_only_pure_cpu(slot: &Slot) -> bool {
     slot.shard_nodes.is_empty() && slot.device.eq_ignore_ascii_case("cpu")
 }

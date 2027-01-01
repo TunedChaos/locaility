@@ -200,6 +200,7 @@ async fn probe_one_worker_rpc_status(
     let active = body.get("active").and_then(Value::as_bool).unwrap_or(false);
     let alive = body
         .get("pid_alive")
+        .or_else(|| body.get("alive"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let reported_sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
@@ -218,6 +219,7 @@ pub async fn probe_active_worker_rpc_sessions(
     scheduler: &Scheduler,
     health: &NodeHealth,
 ) {
+    super::distributed_exec::probe_active_experimental_sessions(cfg, scheduler, health).await;
     let sessions = super::orchestrator::snapshot_active_shards().await;
     if sessions.is_empty() {
         return;

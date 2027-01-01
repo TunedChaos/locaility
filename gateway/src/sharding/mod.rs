@@ -5,6 +5,7 @@
 //! and coordinator-side `llama-server --rpc` + `RpcTunnelForwarder` lifecycle (`orchestrator`).
 
 pub mod co_tenancy;
+pub mod distributed_exec;
 pub mod health;
 pub mod orchestrator;
 pub mod split;
@@ -17,6 +18,10 @@ mod m3_drop_tests;
 mod m3_tests;
 #[cfg(test)]
 mod m4_tests;
+#[cfg(test)]
+mod m5_fixtures;
+#[cfg(test)]
+mod m5_tests;
 #[cfg(test)]
 mod tests;
 
