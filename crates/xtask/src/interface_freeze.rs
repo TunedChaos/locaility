@@ -109,13 +109,17 @@ fn extract_admin_routes(sources: &[PathBuf]) -> BTreeSet<String> {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
-        if !text.contains(".route(\"/admin/") && !text.contains(".route(\n            \"/admin/") {
-            continue;
-        }
-        for lit in extract_quoted_literals(&text) {
-            if lit.starts_with("/admin/") {
-                routes.insert(lit);
+        let mut rest = text.as_str();
+        while let Some(pos) = rest.find(".route(") {
+            let after = rest[pos + ".route(".len()..].trim_start();
+            if after.starts_with("\"/admin/") {
+                if let Some(lit) = extract_quoted_literals(after).into_iter().next() {
+                    if lit.starts_with("/admin/") {
+                        routes.insert(lit);
+                    }
+                }
             }
+            rest = &rest[pos + ".route(".len()..];
         }
     }
     routes
@@ -550,4 +554,33 @@ pub fn run_check_interface_freeze(root: &Path, args: &[String]) -> Result<(), (i
         cv["mcp_contract_version"]
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_admin_routes_handles_arbitrary_indentation() {
+        let dir =
+            std::env::temp_dir().join(format!("locaility-xtask-ifreeze-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("router_sub.rs");
+        fs::write(
+            &src,
+            "pub fn sub() -> Router {\n    Router::new()\n        .route(\n                \"/admin/custom\",\n                get(h),\n        )\n        .route( \"/admin/inline\", post(h2))\n}\n",
+        )
+        .unwrap();
+        let found = extract_admin_routes(&[src]);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            found.contains("/admin/custom"),
+            "missing /admin/custom: {found:?}"
+        );
+        assert!(
+            found.contains("/admin/inline"),
+            "missing /admin/inline: {found:?}"
+        );
+    }
 }

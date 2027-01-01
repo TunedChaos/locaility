@@ -4,169 +4,95 @@
 //! model slots, per-model queues, swaps, and usage logging.
 //! See docs/gateway-spec.md for the normative behavior.
 
-mod admin;
-mod admin_bench;
-mod admin_licenses;
-mod admin_node_models;
-mod admin_plan;
-mod admin_queue;
-mod admin_tasks;
-mod app_guard;
-#[cfg(test)]
-mod app_guard_tests;
-mod app_identity;
-mod bandit;
-mod bandit_facets;
-mod bandit_joint;
-mod bandit_priors;
-mod bandit_rightsize;
+#[path = "admin/mod.rs"]
+mod admin_group;
+#[path = "bandit/mod.rs"]
+mod bandit_group;
 mod bench;
-mod cli_ask;
-mod cli_completions;
-mod cli_db;
-mod cli_entry;
-mod cli_install;
-pub(crate) mod cli_install_win;
-mod cli_kit;
-mod cli_pipe;
-mod cli_plan;
-mod cli_review;
-mod cli_rules;
-mod cli_run;
-mod cli_run_unload;
-mod cli_self_update;
-mod cli_top;
-mod cli_usage;
-mod cli_use;
-mod cli_wait;
+#[path = "cli/mod.rs"]
+mod cli_group;
 mod clock;
-mod config;
-mod config_normalize;
-mod contention;
+#[path = "config/mod.rs"]
+mod config_group;
 mod control;
-mod controller;
-#[cfg(test)]
-#[path = "cpu_slot_tests.rs"]
-mod cpu_slot_tests;
-mod dashboard;
-mod dashboard_ws;
-mod db_maint;
-mod db_ops;
-mod db_pragmas;
-mod device;
 mod doctor;
 mod energy;
-mod error;
-mod error_slice;
-mod events;
-mod events_admin;
-mod events_http;
-mod events_io;
-mod events_node;
-mod events_sched;
-#[cfg(test)]
-#[path = "events_tests.rs"]
-mod events_tests;
+#[path = "events/mod.rs"]
+mod events_group;
 mod facets;
 mod finder;
 mod gateway_boot;
-mod hardware;
-mod hardware_caps;
-mod hardware_caps_fleet;
-#[cfg(test)]
-#[path = "hardware_caps_sched_tests.rs"]
-mod hardware_caps_sched_tests;
-#[cfg(test)]
-#[path = "hardware_caps_tests.rs"]
-mod hardware_caps_tests;
-mod hardware_live;
-mod hardware_net;
-mod hardware_storage;
+#[path = "hardware/mod.rs"]
+mod hardware_group;
 mod harness;
-mod history;
-mod history_routing;
 mod hooks;
-mod http_client;
-mod http_security;
-mod inflight_cancel;
+#[path = "http/mod.rs"]
+mod http_group;
 mod kit;
 mod lan;
-mod lb;
 mod licensing;
-mod live;
-#[cfg(test)]
-mod loop_cancel_e2e_tests;
-mod loop_guard;
 mod mcp;
-mod mem_diet;
-mod mode_display;
-mod model_display;
 mod monitor;
-mod node;
-mod node_auth;
-mod node_busy;
-mod node_control;
-mod node_control_ops;
-#[cfg(test)]
-mod node_control_tests;
-mod node_discovery;
-mod node_distributed;
-mod node_energy;
-mod node_failover;
-mod node_handlers;
-mod node_health;
-mod node_models;
-mod node_rpc;
-#[cfg(test)]
-mod node_rpc_tests;
-mod node_staging;
-mod node_transport;
-mod node_view;
-mod openapi;
-mod optimization;
-mod placement;
-mod planner;
-mod planner_sharded;
-mod pools;
+#[path = "node/mod.rs"]
+mod node_group;
 mod profiles;
 mod protocols;
-mod proxy;
+#[path = "proxy/mod.rs"]
+mod proxy_group;
 mod queue_store;
-mod reaper;
-mod release_notes;
-mod reserve_gate;
-mod resources;
-mod rpc_tunnel;
-mod rules;
-mod rules_audit;
+#[path = "rules/mod.rs"]
+mod rules_group;
 mod runtime;
-mod safe_json;
-mod sanitize;
-mod sched_admin;
-mod sched_load_guard;
-mod sched_nodes;
-mod scheduler;
-mod schema;
+#[path = "scheduler/mod.rs"]
+mod scheduler_group;
 mod scorecard;
-mod secrets;
 mod secrets_store;
-mod selector;
 mod service;
 mod setup;
 mod sharding;
-mod slot_identity;
-mod slot_migration;
-mod staging;
-mod state;
-mod strategy;
-mod strategy_history;
-mod strategy_hybrid;
-mod task_holds;
 mod tui;
-mod usage;
-mod usage_actors;
-mod verify_receipt;
 mod version;
+
+pub(crate) use admin_group::{
+    admin, admin_bench, admin_licenses, admin_node_models, admin_plan, admin_queue, admin_tasks,
+    dashboard, dashboard_ws, history, history_routing, live, mode_display, model_display, openapi,
+};
+pub(crate) use bandit_group::{
+    bandit, bandit_facets, bandit_joint, bandit_priors, bandit_rightsize, optimization, selector,
+    strategy, strategy_history, strategy_hybrid,
+};
+pub(crate) use cli_group::{
+    cli_ask, cli_completions, cli_db, cli_entry, cli_install, cli_install_win, cli_kit, cli_pipe,
+    cli_plan, cli_review, cli_rules, cli_run, cli_run_unload, cli_self_update, cli_top, cli_usage,
+    cli_use, cli_wait, release_notes,
+};
+pub(crate) use config_group::{
+    config, config_normalize, planner, planner_sharded, schema, slot_identity, slot_migration,
+};
+#[path = "db/mod.rs"]
+mod db_group;
+pub(crate) use db_group::{db_maint, db_ops, db_pragmas, task_holds, usage, usage_actors};
+pub(crate) use events_group::{
+    events, events_admin, events_http, events_io, events_node, events_sched,
+};
+pub(crate) use hardware_group::{
+    device, hardware, hardware_caps, hardware_caps_fleet, hardware_live, hardware_net,
+    hardware_storage, mem_diet, reserve_gate, resources,
+};
+pub(crate) use http_group::{
+    error, error_slice, http_client, http_security, safe_json, sanitize, secrets,
+};
+pub(crate) use node_group::{
+    node, node_auth, node_busy, node_control, node_control_ops, node_discovery, node_distributed,
+    node_energy, node_failover, node_handlers, node_health, node_models, node_rpc, node_staging,
+    node_transport, node_view, rpc_tunnel, staging,
+};
+pub(crate) use proxy_group::{app_guard, app_identity, inflight_cancel, lb, loop_guard, proxy};
+pub(crate) use rules_group::{rules, rules_audit, verify_receipt};
+pub(crate) use scheduler_group::{
+    contention, controller, placement, pools, reaper, sched_admin, sched_load_guard, sched_nodes,
+    scheduler, state,
+};
 
 use axum::routing::{get, post};
 use axum::Router;
@@ -453,8 +379,6 @@ fn main() {
     }
 }
 
-#[cfg(test)]
-mod node_energy_tests;
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod tests;
