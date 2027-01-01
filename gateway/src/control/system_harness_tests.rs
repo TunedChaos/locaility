@@ -228,7 +228,10 @@ fn declarative_migrate_mcp_supports_toml_mcp_servers_for_codex_without_leaking_s
 
 #[test]
 fn doctor_checks_auto_pool_and_detects_tampered_intel_cache() {
-    let dir = std::env::temp_dir().join(format!("locaility-doctor-harness-intel-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "locaility-doctor-harness-intel-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
