@@ -628,9 +628,52 @@ mod tests {
         let _ = fs::remove_dir_all(&hub);
     }
 
+    #[tokio::test]
+    async fn piper_tts_router_serves_health_models_and_400_guards_cross_platform() {
+        let cfg = Arc::new(TtsServeArgs {
+            host: "127.0.0.1".into(),
+            port: 0,
+            model_id: "piper-lessac".into(),
+            model_path: "voice.onnx".into(),
+            piper_bin: "piper".into(),
+            speaker: None,
+            noise_scale: None,
+            noise_w: None,
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_tts_router(cfg)).await;
+        });
+        let base = format!("http://{addr}");
+
+        let (st, _, hb) = call_http(&base, "GET", "/health", &[]).await;
+        assert_eq!(st, StatusCode::OK);
+        let hjson: Value = serde_json::from_slice(&hb).unwrap();
+        assert_eq!(hjson["status"], "ok");
+
+        let (mst, _, mb) = call_http(&base, "GET", "/v1/models", &[]).await;
+        assert_eq!(mst, StatusCode::OK);
+        let mjson: Value = serde_json::from_slice(&mb).unwrap();
+        assert_eq!(mjson["data"][0]["id"], "piper-lessac");
+
+        let (est, _, _) = call_http(&base, "POST", "/v1/audio/speech", br#"{"input":"   "}"#).await;
+        assert_eq!(est, StatusCode::BAD_REQUEST);
+
+        let (fst, _, _) = call_http(
+            &base,
+            "POST",
+            "/v1/audio/speech",
+            br#"{"input":"Hello","response_format":"mp3"}"#,
+        )
+        .await;
+        assert_eq!(fst, StatusCode::BAD_REQUEST);
+        srv.abort();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn piper_tts_router_serves_health_models_wav_speech_and_400_guards() {
+    async fn piper_tts_router_synthesizes_multiline_wav_via_canonicalized_symlink() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = crate::kit::test_env::unique_temp_dir("piper-fake-bin-test");
@@ -640,8 +683,6 @@ mod tests {
         fs::create_dir_all(&rt_dir).unwrap();
         fs::create_dir_all(&bin_dir).unwrap();
         let real_piper = rt_dir.join("piper-real.sh");
-        // Simulate upstream `piper --output_file -` emitting one RIFF/WAVE stream per stdin line,
-        // and require `LD_LIBRARY_PATH` to include the canonicalized `rt_dir` (not just symlink `bin_dir`).
         let script = format!(
             "#!/usr/bin/env sh\n\
 case \":${{LD_LIBRARY_PATH:-}}:\" in\n\
@@ -673,35 +714,12 @@ done\n",
             noise_scale: None,
             noise_w: None,
         });
-        let app = build_tts_router(cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(listener, build_tts_router(cfg)).await;
         });
         let base = format!("http://{addr}");
-
-        let (st, _, hb) = call_http(&base, "GET", "/health", &[]).await;
-        assert_eq!(st, StatusCode::OK);
-        let hjson: Value = serde_json::from_slice(&hb).unwrap();
-        assert_eq!(hjson["status"], "ok");
-
-        let (mst, _, mb) = call_http(&base, "GET", "/v1/models", &[]).await;
-        assert_eq!(mst, StatusCode::OK);
-        let mjson: Value = serde_json::from_slice(&mb).unwrap();
-        assert_eq!(mjson["data"][0]["id"], "piper-lessac");
-
-        let (est, _, _) = call_http(&base, "POST", "/v1/audio/speech", br#"{"input":"   "}"#).await;
-        assert_eq!(est, StatusCode::BAD_REQUEST);
-
-        let (fst, _, _) = call_http(
-            &base,
-            "POST",
-            "/v1/audio/speech",
-            br#"{"input":"Hello","response_format":"mp3"}"#,
-        )
-        .await;
-        assert_eq!(fst, StatusCode::BAD_REQUEST);
 
         let (wst, wct, wav) = call_http(
             &base,
