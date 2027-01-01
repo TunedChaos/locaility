@@ -21,6 +21,8 @@ pub struct BenchCase {
     pub verifier: Verifier,
     #[serde(default)]
     pub tier: Option<crate::selector::Tier>,
+    #[serde(default)]
+    pub image_data_url: Option<String>,
 }
 
 /// The suite file: role name -> case list.
@@ -110,12 +112,17 @@ mod tests {
             vec![
                 "accounting",
                 "analytics",
+                "audio-speech",
                 "code",
+                "code-rust",
+                "code-typescript",
                 "gui-control",
                 "openusd-3d",
                 "reasoning",
+                "research-synthesis",
                 "triage",
                 "vector-2d",
+                "vision-vqa",
                 "writing",
             ]
         );

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::builders::{expand_home, probe_cached_gguf_path};
+use super::builders::{expand_home, probe_cached_gguf_path, resolve_hf_snapshot_dir};
 use crate::config::{Config, ModelSpec};
 
 pub const RT_SDCPP: &str = "sdcpp";
@@ -44,9 +44,39 @@ fn resolve_source_str(
         if let Some((cached, _)) = probe_cached_gguf_path(sp) {
             return (true, cached.to_string_lossy().to_string());
         }
+        if let Some(bin_path) = probe_cached_whisper_bin_path(sp) {
+            return (true, bin_path.to_string_lossy().to_string());
+        }
     }
-    let is_local = trimmed.ends_with(".gguf");
+    let is_local = trimmed.ends_with(".gguf") || trimmed.ends_with(".bin");
     (is_local, trimmed.to_string())
+}
+
+fn probe_cached_whisper_bin_path(spec: &ModelSpec) -> Option<std::path::PathBuf> {
+    if spec.runtime.as_deref() != Some(RT_WHISPERCPP) {
+        return None;
+    }
+    let (snap_dir, quant_opt) = resolve_hf_snapshot_dir(spec)?;
+    let mut bins: Vec<String> = std::fs::read_dir(&snap_dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| {
+            let low = n.to_ascii_lowercase();
+            low.starts_with("ggml-") && low.ends_with(".bin")
+        })
+        .collect();
+    bins.sort();
+    let chosen = if let Some(q) = quant_opt {
+        let q_low = q.to_ascii_lowercase();
+        bins.iter()
+            .find(|n| n.to_ascii_lowercase().contains(&q_low))
+            .or_else(|| bins.first())?
+    } else {
+        bins.first()?
+    };
+    Some(snap_dir.join(chosen))
 }
 
 /// Resolve a LoRA adapter mount when `m.adapter_of` references either another
@@ -207,6 +237,36 @@ pub fn hot_lora_swap_s(spec: &ModelSpec) -> f64 {
         .unwrap_or(0.35)
         .clamp(0.15, 2.5);
     (0.15 + adapter_gib * 0.35).clamp(0.20, 1.50)
+}
+
+/// Search `PATH` plus `~/.local/bin` (so systemd user services with minimal
+/// `PATH` still locate user-installed `whisper-server` / `sd-server` binaries).
+pub fn resolve_binary_on_path_or_user_local(bin: &str) -> Option<std::path::PathBuf> {
+    let p = Path::new(bin);
+    if bin.contains(std::path::MAIN_SEPARATOR) || bin.contains('/') {
+        return p.is_file().then(|| p.to_path_buf());
+    }
+    let mut search_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|pv| std::env::split_paths(&pv).collect())
+        .unwrap_or_default();
+    let user_local = expand_home("~/.local/bin");
+    if !search_dirs.iter().any(|d| d == &user_local) {
+        search_dirs.push(user_local);
+    }
+    for dir in search_dirs {
+        let cand = dir.join(bin);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{bin}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
 }
 
 /// Build `argv` for a managed `stable-diffusion.cpp` HTTP server (`sd-server`),

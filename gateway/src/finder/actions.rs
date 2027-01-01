@@ -452,6 +452,16 @@ pub fn verify_files_and_hygiene(
                     ));
                 }
             }
+        } else if rel.to_ascii_lowercase().ends_with(".bin") {
+            if let Err(reason) = crate::finder::media_lora::verify_ggml_bin_magic(&file_path) {
+                let _ = fs::remove_file(&file_path);
+                return Err(FindError::new(
+                    format!(
+                        "GGML binary verification failed for {rel}: {reason}; nothing registered"
+                    ),
+                    9,
+                ));
+            }
         }
         verified_digests.insert(rel.clone(), actual_sha);
     }
@@ -474,6 +484,9 @@ pub struct RegisterGgufArgs<'a> {
     pub sha256_digests: &'a std::collections::BTreeMap<String, String>,
     pub hf_detail: Option<&'a Value>,
     pub license_id: Option<&'a str>,
+    pub runtime: Option<&'a str>,
+    pub adapter_of: Option<&'a str>,
+    pub lora_scale: Option<f64>,
 }
 
 pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(), FindError> {
@@ -526,26 +539,12 @@ pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(),
         }
     }
     if let Some(first_rel) = args.sha256_digests.keys().next() {
-        let hub = crate::runtime::hf_hub_dir().join(format!("models--{}", repo_slug(args.repo)));
-        if let Ok(snaps) = fs::read_dir(hub.join("snapshots")) {
-            for snap in snaps.flatten() {
-                let cand = snap.path().join(first_rel);
-                if let Some(gmeta) = crate::finder::gguf_header::extract_gguf_model_meta(&cand) {
-                    let gh = crate::facets::harvest_from_gguf_meta(&gmeta);
-                    for f in gh.facets {
-                        if !facets.contains(&f) {
-                            facets.push(f);
-                        }
-                    }
-                    for m in gh.modalities {
-                        if !modalities.contains(&m) {
-                            modalities.push(m);
-                        }
-                    }
-                    break;
-                }
-            }
-        }
+        crate::finder::media_lora::harvest_cached_gguf_facets(
+            args.repo,
+            first_rel,
+            &mut facets,
+            &mut modalities,
+        );
     }
     if !facets.is_empty() {
         entry["facets"] = json!(facets);
@@ -553,6 +552,12 @@ pub fn register_gguf(cfg: &mut Value, args: &RegisterGgufArgs<'_>) -> Result<(),
     if !modalities.is_empty() {
         entry["modalities"] = json!(modalities);
     }
+    crate::finder::media_lora::apply_media_lora_registration_fields(
+        &mut entry,
+        args.runtime,
+        args.adapter_of,
+        args.lora_scale,
+    );
     if let Some(pb) = args.params_b.filter(|&v| v > 0.0) {
         entry["params_b"] = json!((pb * 100.0).round() / 100.0);
     }

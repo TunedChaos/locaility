@@ -30,7 +30,16 @@ pub const SPECIALTY_BENCH_ROLES: &[(&str, &str, Tier)] = &[
         "business/accounting/reconciliation",
         Tier::Medium,
     ),
-    ("reasoning", "research/synthesis/literature", Tier::Large),
+    ("reasoning", "research/math/symbolic", Tier::Large),
+    ("code-rust", "code/systems/rust", Tier::Large),
+    ("code-typescript", "code/web/typescript", Tier::Large),
+    (
+        "research-synthesis",
+        "research/synthesis/literature",
+        Tier::Large,
+    ),
+    ("vision-vqa", "vision/understanding/vqa", Tier::Medium),
+    ("audio-speech", "audio/speech/stt", Tier::Medium),
 ];
 
 /// Map a benchmark suite or role identifier (`"openusd-3d"`, `"openusd-3d-v1"`,
@@ -45,14 +54,18 @@ pub fn bench_role_to_canonical_facet(role: &str) -> Option<String> {
         "triage" => Some("triage".to_string()),
         "writing" => Some("writing".to_string()),
         "code" | "coding" => Some("code".to_string()),
-        "reasoning" => Some("research/synthesis/literature".to_string()),
+        "reasoning" => Some("research/math/symbolic".to_string()),
+        "code-rust" => Some("code/systems/rust".to_string()),
+        "code-typescript" => Some("code/web/typescript".to_string()),
+        "research-synthesis" => Some("research/synthesis/literature".to_string()),
         "openusd-3d" | "openusd" => Some("spatial-3d/scene/openusd".to_string()),
         "gui-control" | "gui" => Some("control/gui/desktop".to_string()),
         "vector-2d" | "svg" => Some("art-2d/vector/svg".to_string()),
         "analytics" => Some("analytics/data/statistics".to_string()),
         "accounting" => Some("business/accounting/reconciliation".to_string()),
-        "vision" | "vqa" => Some("vision/understanding/vqa".to_string()),
+        "vision" | "vqa" | "vision-vqa" => Some("vision/understanding/vqa".to_string()),
         "ocr" => Some("vision/document/ocr-vqa".to_string()),
+        "audio-speech" => Some("audio/speech/stt".to_string()),
         other => resolve_freeform_facet(other).map(|(fp, _)| fp.as_str().to_string()),
     }?;
     (mapped != "general").then_some(mapped)
@@ -63,7 +76,7 @@ pub fn bench_role_required_modalities(role: &str) -> &'static [Modality] {
     let low = role.trim().to_ascii_lowercase();
     let base = low.strip_suffix("-v1").unwrap_or(low.as_str());
     match base {
-        "vision" | "vqa" | "ocr" => M_VISION_VQA,
+        "vision" | "vqa" | "ocr" | "vision-vqa" => M_VISION_VQA,
         _ => M_TEXT_ONLY,
     }
 }
