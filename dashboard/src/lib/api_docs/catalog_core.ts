@@ -226,6 +226,138 @@ export const CORE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		keywords: ['responses', 'openai', 'protocol']
 	},
 	{
+		id: 'post-v1-images-generations',
+		group: 'inference',
+		method: 'POST',
+		path: '/v1/images/generations',
+		auth: 'public',
+		summary: 'Generate images from a text prompt',
+		description:
+			'OpenAI-compatible image generation endpoint enforcing a strict Tier-1 image_out modality gate during auto model selection and routing to managed sdcpp or compatible diffusion slots.',
+		params: ROUTING_HEADERS,
+		bodyFields: [
+			{ name: 'model', type: 'string', description: 'Image model alias or "auto" (defaults to "auto" with image_out modality gate).' },
+			{ name: 'prompt', type: 'string', required: true, description: 'Text description of the desired image.' },
+			{ name: 'size', type: 'string', description: 'Output dimensions (default "1024x1024", e.g. 512x512, 1024x1024).' },
+			{ name: 'n', type: 'integer', description: 'Number of images to generate (default 1).' },
+			{ name: 'response_format', type: '"b64_json" | "url"', description: 'Image payload format returned by the backend (default "b64_json").' }
+		],
+		sampleBody: {
+			model: 'auto',
+			prompt: 'Isometric 16-bit pixel-art server rack glowing emerald green',
+			size: '512x512',
+			n: 1
+		},
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'OpenAI ImagesResponse payload.',
+				example: {
+					created: 1767225600,
+					data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAA...' }]
+				}
+			},
+			{ status: 400, label: 'Bad Request', description: 'No configured model satisfies the image_out modality gate.' }
+		],
+		keywords: ['images', 'generations', 'diffusion', 'sdcpp', 'flux', 'media', 'image_out']
+	},
+	{
+		id: 'post-v1-audio-transcriptions',
+		group: 'inference',
+		method: 'POST',
+		path: '/v1/audio/transcriptions',
+		auth: 'public',
+		summary: 'Transcribe speech audio to text (multipart or JSON)',
+		description:
+			'OpenAI-compatible automatic speech recognition (ASR) endpoint enforcing a strict Tier-1 audio_in modality gate. Accepts binary multipart/form-data file uploads (rewriting the model field in-flight without touching binary audio bytes) as well as application/json requests.',
+		params: ROUTING_HEADERS,
+		bodyFields: [
+			{ name: 'file', type: 'binary (multipart) | base64', required: true, description: 'Audio file part (WAV, MP3, FLAC, OGG, WebM) in multipart/form-data.' },
+			{ name: 'model', type: 'string', description: 'ASR model alias (e.g. whisper-large-v3-turbo) or "auto".' },
+			{ name: 'language', type: 'string', description: 'Optional ISO-639-1 source language code (e.g. "en").' },
+			{ name: 'prompt', type: 'string', description: 'Optional vocabulary or style hint.' },
+			{ name: 'response_format', type: '"json" | "verbose_json" | "text" | "srt" | "vtt"', description: 'Transcript output format (default "json").' }
+		],
+		sampleBody: {
+			model: 'auto',
+			language: 'en',
+			prompt: 'LocAIlity, GGUF, OpenUSD'
+		},
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Transcribed text object.',
+				example: { text: 'Route OpenUSD scene tasks to the calibrated local model.' }
+			},
+			{ status: 400, label: 'Bad Request', description: 'Empty body, missing multipart boundary, or no audio_in model configured.' }
+		],
+		keywords: ['audio', 'transcriptions', 'whisper', 'whispercpp', 'asr', 'speech-to-text', 'multipart', 'audio_in']
+	},
+	{
+		id: 'post-v1-audio-translations',
+		group: 'inference',
+		method: 'POST',
+		path: '/v1/audio/translations',
+		auth: 'public',
+		summary: 'Translate speech audio into English text',
+		description:
+			'OpenAI-compatible speech translation endpoint enforcing a strict Tier-1 audio_in modality gate and supporting binary-preserving multipart/form-data audio uploads or JSON payloads.',
+		params: ROUTING_HEADERS,
+		bodyFields: [
+			{ name: 'file', type: 'binary (multipart) | base64', required: true, description: 'Source audio file part in multipart/form-data.' },
+			{ name: 'model', type: 'string', description: 'ASR translation model alias or "auto".' },
+			{ name: 'prompt', type: 'string', description: 'Optional English style or domain terminology hint.' }
+		],
+		sampleBody: {
+			model: 'auto',
+			prompt: 'Technical speech translation'
+		},
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Translated English transcript object.',
+				example: { text: 'All worker nodes completed binary synchronization.' }
+			}
+		],
+		keywords: ['audio', 'translations', 'whisper', 'whispercpp', 'multipart', 'audio_in']
+	},
+	{
+		id: 'post-v1-audio-speech',
+		group: 'inference',
+		method: 'POST',
+		path: '/v1/audio/speech',
+		auth: 'public',
+		summary: 'Synthesize spoken audio from text (TTS)',
+		description:
+			'OpenAI-compatible text-to-speech endpoint enforcing a strict Tier-1 audio_out modality gate and streaming or buffering raw binary audio bytes back with upstream Content-Type preserved.',
+		params: ROUTING_HEADERS,
+		bodyFields: [
+			{ name: 'model', type: 'string', description: 'TTS model alias or "auto" (enforces audio_out modality gate).' },
+			{ name: 'input', type: 'string', required: true, description: 'Text to synthesize into spoken audio.' },
+			{ name: 'voice', type: 'string', description: 'Voice preset identifier supported by the TTS runtime (default "alloy").' },
+			{ name: 'response_format', type: '"mp3" | "wav" | "opus" | "flac" | "pcm"', description: 'Binary audio container format (default "wav").' },
+			{ name: 'speed', type: 'number', description: 'Playback speed multiplier (default 1.0).' }
+		],
+		sampleBody: {
+			model: 'auto',
+			input: 'Local specialty calibration finished with zero cloud escalations.',
+			voice: 'alloy',
+			response_format: 'wav'
+		},
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Binary audio stream (audio/wav, audio/mpeg, or audio/opus).',
+				example: '<binary audio bytes>'
+			}
+		],
+		keywords: ['audio', 'speech', 'tts', 'voice', 'media', 'audio_out']
+	},
+	{
 		id: 'get-health',
 		group: 'events',
 		method: 'GET',
