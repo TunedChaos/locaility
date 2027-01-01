@@ -104,12 +104,22 @@ export async function callProvider(opts) {
   }
 }
 
+// One id per bench-cloud process (one benchmark run). Every request and fix
+// round of a task within this run shares bench-<run>-<task>, so real fix
+// rounds still count as rounds, while a rerun or a run on another model is a
+// new process with a new run id and starts again at round 1.
+export const benchRunId = crypto.randomBytes(6).toString('hex');
+
+export function benchTaskTag(taskId) {
+  return 'bench-' + benchRunId + '-' + taskId;
+}
+
 export async function releaseLocalTask(gatewayUrl, taskId) {
   const headers = { 'Content-Type': 'application/json' };
   if (process.env.LOCAILITY_ADMIN_TOKEN) {
     headers.Authorization = 'Bearer ' + process.env.LOCAILITY_ADMIN_TOKEN;
   }
-  const url = gatewayUrl.replace(/\/$/, '') + '/admin/tasks/bench-' + encodeURIComponent(taskId) + '/release';
+  const url = gatewayUrl.replace(/\/$/, '') + '/admin/tasks/' + encodeURIComponent(benchTaskTag(taskId)) + '/release';
   try {
     await fetch(url, { method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(5000) });
   } catch {
@@ -197,7 +207,7 @@ async function callOpenAiCompat({
       : 'https://api.openai.com/v1/chat/completions';
   const headers = { 'Content-Type': 'application/json' };
   if (isLocal) {
-    const taskTag = 'bench-' + taskId;
+    const taskTag = benchTaskTag(taskId);
     const hash = crypto.createHash('sha256').update('prompt-task:' + taskTag).digest();
     hash[6] = (hash[6] & 0x0f) | 0x50;
     hash[8] = (hash[8] & 0x3f) | 0x80;

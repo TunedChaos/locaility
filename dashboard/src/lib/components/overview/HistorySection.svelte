@@ -152,6 +152,16 @@
 							</div>
 							<div class="rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2">
 								<div class="v font-mono text-xs font-semibold tabular-nums">
+									benchmarks: {hist?.savings?.benchmark_requests ?? 0} requests, {fmtUsd(
+										hist?.savings?.est_benchmark_usd ?? 0
+									)} at cloud rates (not counted)
+								</div>
+								<div class="l text-[11px] text-base-content/60">
+									benchmark traffic, left out of savings and retries
+								</div>
+							</div>
+							<div class="rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2">
+								<div class="v font-mono text-xs font-semibold tabular-nums">
 									{fmtNum(savingsRollup.newPrompt)} new / {fmtNum(savingsRollup.cachedPrompt)} cached
 								</div>
 								<div class="l text-[11px] text-base-content/60">prompt tokens</div>

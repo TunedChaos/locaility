@@ -652,6 +652,13 @@ async fn run_calibrate(
         if *strict_pin {
             case_hdrs.push(("X-LOCAILITY-Pin-Mode".to_string(), "strict".to_string()));
         }
+        // Tag calibration samples as benchmark traffic so they never count as
+        // agent retries or savings. The shared hold id is kept for the slot hold.
+        case_hdrs.retain(|(k, _)| !k.eq_ignore_ascii_case("X-LOCAILITY-Agent"));
+        case_hdrs.push((
+            "X-LOCAILITY-Agent".to_string(),
+            crate::bench::speed_served::BENCH_AGENT.to_string(),
+        ));
         let (tare, rate) =
             energy_window::measure_http_idle_tare(&gateway, &admin_hdrs, node, 2).await;
         let pwin =
