@@ -446,15 +446,19 @@ pub(crate) fn check_allowed_keys(
     Ok(())
 }
 
+pub const MAX_PROFILE_FACETS: usize = 32;
+
 pub const ALLOWED_PROFILE_MODALITIES: &[&str] = &[
     "text",
     "image_in",
     "audio_in",
     "video_in",
+    "mesh_3d_in",
     "image_out",
     "audio_out",
     "video_out",
     "mesh_3d_out",
+    "action_out",
     "tool_calling",
     "gui_grounding",
     "structured_json",
@@ -462,13 +466,15 @@ pub const ALLOWED_PROFILE_MODALITIES: &[&str] = &[
     "rerank",
 ];
 
-/// Validate optional `facets` array (`1..=16` canonical lowercase `domain/subdomain/specialty` paths).
+/// Validate optional `facets` array (`1..=32` canonical lowercase `domain/subdomain/specialty` paths).
 pub(crate) fn parse_profile_facets(val: &Value, where_path: &str) -> Result<Vec<String>, String> {
     let arr = val
         .as_array()
         .ok_or_else(|| format!("{where_path}: expected array"))?;
-    if arr.is_empty() || arr.len() > 16 {
-        return Err(format!("{where_path}: non-empty array (1..=16) required"));
+    if arr.is_empty() || arr.len() > MAX_PROFILE_FACETS {
+        return Err(format!(
+            "{where_path}: non-empty array (1..={MAX_PROFILE_FACETS}) required"
+        ));
     }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
@@ -490,7 +496,7 @@ pub(crate) fn parse_profile_facets(val: &Value, where_path: &str) -> Result<Vec<
     Ok(out)
 }
 
-/// Validate optional `modalities` array (`1..=13` unique canonical modality tokens).
+/// Validate optional `modalities` array (`1..=15` unique canonical modality tokens).
 pub(crate) fn parse_profile_modalities(
     val: &Value,
     where_path: &str,
@@ -498,8 +504,11 @@ pub(crate) fn parse_profile_modalities(
     let arr = val
         .as_array()
         .ok_or_else(|| format!("{where_path}: expected array"))?;
-    if arr.is_empty() || arr.len() > 13 {
-        return Err(format!("{where_path}: non-empty array (1..=13) required"));
+    if arr.is_empty() || arr.len() > ALLOWED_PROFILE_MODALITIES.len() {
+        return Err(format!(
+            "{where_path}: non-empty array (1..={}) required",
+            ALLOWED_PROFILE_MODALITIES.len()
+        ));
     }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {

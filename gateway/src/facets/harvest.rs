@@ -160,6 +160,7 @@ pub fn harvest_from_model_spec(name: &str, spec: &ModelSpec) -> HarvestedModelFa
                             | Modality::GuiGrounding
                             | Modality::AudioIn
                             | Modality::VideoIn
+                            | Modality::Mesh3dIn
                     ) {
                         add_mod(&mut mods, m);
                     }

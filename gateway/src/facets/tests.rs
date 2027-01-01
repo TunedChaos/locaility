@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::harvest::harvest_from_model_spec;
 use super::*;
@@ -239,4 +239,34 @@ fn harvests_openrouter_categories_ollama_badges_and_gguf_base_model_lineage() {
     assert!(h_gguf.modalities.iter().any(|m| m == "gui_grounding"));
     assert!(h_gguf.modalities.iter().any(|m| m == "image_in"));
     assert!(h_gguf.modalities.iter().any(|m| m == "tool_calling"));
+}
+
+#[test]
+fn mesh_3d_in_and_action_out_modalities_enforce_hard_gates_and_32_profile_facets() {
+    let m3d_in = Modality::parse("mesh_3d_in").expect("mesh_3d_in modality");
+    let act_out = Modality::parse("action_out").expect("action_out modality");
+    assert_eq!(m3d_in.as_str(), "mesh_3d_in");
+    assert_eq!(act_out.as_str(), "action_out");
+    assert!(m3d_in.is_hard_media_gate());
+    assert!(act_out.is_hard_media_gate());
+
+    let text_only = vec![Modality::Text, Modality::ToolCalling];
+    assert!(!model_satisfies_modalities(&text_only, &[m3d_in]));
+    assert!(!model_satisfies_modalities(&text_only, &[act_out]));
+    assert!(model_satisfies_modalities(&[Modality::Text, m3d_in], &[m3d_in]));
+    assert!(model_satisfies_modalities(&[Modality::Text, act_out], &[act_out]));
+
+    let twenty_facets: Vec<Value> = (0..20)
+        .map(|i| json!(format!("spatial-3d/dcc/tool-{i}")))
+        .collect();
+    let parsed_facets =
+        crate::profiles::sanitize::parse_profile_facets(&Value::Array(twenty_facets), "facets")
+            .expect("20 facets within 32-item limit");
+    assert_eq!(parsed_facets.len(), 20);
+
+    let mods_val = json!(["text", "mesh_3d_in", "action_out", "mesh_3d_out"]);
+    let parsed_mods =
+        crate::profiles::sanitize::parse_profile_modalities(&mods_val, "modalities")
+            .expect("mesh_3d_in and action_out allowlisted in profiles");
+    assert_eq!(parsed_mods.len(), 4);
 }

@@ -37,10 +37,12 @@ pub enum Modality {
     ImageIn,
     AudioIn,
     VideoIn,
+    Mesh3dIn,
     ImageOut,
     AudioOut,
     VideoOut,
     Mesh3dOut,
+    ActionOut,
     ToolCalling,
     GuiGrounding,
     StructuredJson,
@@ -55,10 +57,12 @@ impl Modality {
             Self::ImageIn => "image_in",
             Self::AudioIn => "audio_in",
             Self::VideoIn => "video_in",
+            Self::Mesh3dIn => "mesh_3d_in",
             Self::ImageOut => "image_out",
             Self::AudioOut => "audio_out",
             Self::VideoOut => "video_out",
             Self::Mesh3dOut => "mesh_3d_out",
+            Self::ActionOut => "action_out",
             Self::ToolCalling => "tool_calling",
             Self::GuiGrounding => "gui_grounding",
             Self::StructuredJson => "structured_json",
@@ -77,6 +81,9 @@ impl Modality {
                 Some(Self::AudioIn)
             }
             "video_in" | "video_understanding" => Some(Self::VideoIn),
+            "mesh_3d_in" | "3d_in" | "point_cloud_in" | "point_cloud" | "3d_understanding" => {
+                Some(Self::Mesh3dIn)
+            }
             "image_out" | "image_gen" | "image_generation" | "text_to_image" | "image_to_image" => {
                 Some(Self::ImageOut)
             }
@@ -88,6 +95,7 @@ impl Modality {
             "mesh_3d_out" | "3d_out" | "image_to_3d" | "text_to_3d" | "mesh_gen" => {
                 Some(Self::Mesh3dOut)
             }
+            "action_out" | "vla" | "robot_action" | "embodied_action" => Some(Self::ActionOut),
             "tool_calling" | "tools" | "tool_use" | "function_calling" | "mcp" => {
                 Some(Self::ToolCalling)
             }
@@ -111,10 +119,12 @@ impl Modality {
             Self::ImageIn
                 | Self::AudioIn
                 | Self::VideoIn
+                | Self::Mesh3dIn
                 | Self::ImageOut
                 | Self::AudioOut
                 | Self::VideoOut
                 | Self::Mesh3dOut
+                | Self::ActionOut
                 | Self::Embeddings
                 | Self::Rerank
         )
