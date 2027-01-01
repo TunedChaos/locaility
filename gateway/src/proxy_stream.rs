@@ -54,6 +54,12 @@ pub(crate) struct StreamFinalizer {
     max_rounds_override: Option<i64>,
 }
 
+struct LiveTrackingCtx {
+    prompt_text: String,
+    task_req: Option<crate::task_holds::TaskRequest>,
+    headers: axum::http::HeaderMap,
+}
+
 /// RAII cancellation guard covering the window between `acquire_dispatch`
 /// (which increments `in_flight` and may bind a task hold) and either stream
 /// handoff (`StreamFinalizer`) or explicit `scheduler.release`. If the client
@@ -67,6 +73,7 @@ pub(crate) struct InFlightGuard {
     live: std::sync::Arc<crate::live::LiveTracker>,
     slot_name: String,
     live_req_id: Option<u64>,
+    live_ctx: Option<LiveTrackingCtx>,
     record: UsageRecord,
     started: Instant,
     armed: bool,
@@ -88,6 +95,7 @@ impl InFlightGuard {
             live: std::sync::Arc::clone(&state.live),
             slot_name,
             live_req_id: None,
+            live_ctx: None,
             record,
             started,
             armed: true,
@@ -108,19 +116,57 @@ impl InFlightGuard {
         self
     }
 
-    pub(crate) fn set_live_req_id(&mut self, id: Option<u64>) {
-        self.live_req_id = id;
+    /// Start live-view tracking as soon as the slot is acquired (before awaiting
+    /// upstream response headers) so non-streamed and prefilling requests appear
+    /// actively serving immediately, and retain context for sibling failover.
+    pub(crate) fn begin_live(
+        &mut self,
+        state: &AppState,
+        dispatch: &crate::scheduler::Dispatch,
+        model: &str,
+        task_req: &Option<crate::task_holds::TaskRequest>,
+        prompt_text: Option<String>,
+        headers: &axum::http::HeaderMap,
+    ) -> Option<u64> {
+        let prompt = prompt_text?;
+        let id = super::start_live_tracking(state, dispatch, model, task_req, &prompt, headers);
+        self.live_req_id = Some(id);
+        self.live_ctx = Some(LiveTrackingCtx {
+            prompt_text: prompt,
+            task_req: task_req.clone(),
+            headers: headers.clone(),
+        });
+        Some(id)
     }
 
-    pub(crate) fn rearm(&mut self, slot_name: &str, started: Instant) {
-        self.slot_name = slot_name.to_string();
-        self.record.slot = Some(slot_name.to_string());
-        self.live_req_id = None;
+    pub(crate) fn live_req_id(&self) -> Option<u64> {
+        self.live_req_id
+    }
+
+    pub(crate) fn rearm_with_live(
+        &mut self,
+        state: &AppState,
+        dispatch: &crate::scheduler::Dispatch,
+        model: &str,
+        started: Instant,
+    ) {
+        self.slot_name = dispatch.slot_name.clone();
+        self.record.slot = Some(dispatch.slot_name.clone());
+        self.live_req_id = self.live_ctx.as_ref().map(|ctx| {
+            super::start_live_tracking(
+                state,
+                dispatch,
+                model,
+                &ctx.task_req,
+                &ctx.prompt_text,
+                &ctx.headers,
+            )
+        });
         self.started = started;
         self.armed = true;
         if let Some(ref qg) = self.queue_guard {
-            let node = self.scheduler.slot_node(slot_name);
-            qg.mark_running(slot_name, &node);
+            let node = self.scheduler.slot_node(&dispatch.slot_name);
+            qg.mark_running(&dispatch.slot_name, &node);
         }
     }
 
@@ -128,8 +174,11 @@ impl InFlightGuard {
         self.record.model = Some(model.to_string());
     }
 
-    pub(crate) fn disarm(&mut self) {
+    pub(crate) fn disarm_and_clear_live(&mut self) {
         self.armed = false;
+        if let Some(id) = self.live_req_id.take() {
+            self.live.remove_slot_if(&self.slot_name, Some(id));
+        }
     }
 
     /// Transfer queue-store and running-request ownership to `StreamFinalizer`.

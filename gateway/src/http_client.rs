@@ -106,16 +106,6 @@ pub async fn post_json(
     http_json("POST", url, headers, Some(body), timeout_s).await
 }
 
-pub async fn post_json_with_headers(
-    url: &str,
-    headers: &[(&str, String)],
-    body: &Value,
-    timeout_s: f64,
-) -> Result<(u16, Value, axum::http::HeaderMap), String> {
-    let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
-    http_json_bytes_with_headers("POST", url, headers, payload, timeout_s).await
-}
-
 /// Detect whether a gateway response represents a user-cancelled queued prompt
 /// (issue #46). Returns `Some(cancel_reason)` when non-retryable cancellation
 /// is signaled via status 410, `X-LOCAILITY-Cancelled`, or JSON error fields.

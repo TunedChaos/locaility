@@ -448,7 +448,9 @@ mod extract;
 #[cfg(test)]
 pub use extract::extract_prompt_text;
 use extract::{count_delta_pieces, preview_trim, truncate_bounded};
-pub use extract::{extract_delta_text, extract_final_text, prompt_parts, trim_lines_tail};
+pub use extract::{
+    extract_delta_text, extract_final_text, prompt_parts, summarize_media_output, trim_lines_tail,
+};
 
 /// Whether live content may be served to a client: the dashboard.live_content
 /// setting must be on, and access then depends on whether an admin token is

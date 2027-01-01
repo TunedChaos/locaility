@@ -175,10 +175,12 @@ pub async fn proxy(
         raw = rewritten;
     }
 
-    // Live view (issue #17): capture the prompt text before raw is moved into
-    // the backend post; tracking itself starts only once the backend accepted
-    // the request, so failed sends leave nothing behind.
+    // Live view (issue #17): register active serving immediately once the slot
+    // is dispatched (before awaiting upstream response headers) so non-streamed
+    // and prefilling requests appear in /admin/live and /dashboard/ws right away;
+    // transport failures clear the slot entry via InFlightGuard.
     let live_prompt = live_enabled(&state).then(|| String::from_utf8_lossy(&raw).into_owned());
+    in_flight.begin_live(&state, &dispatch, &model, &task_req, live_prompt, &headers);
     // Issue #2: a transport failure from a configured remote node marks the
     // node down and retries the request once on a healthy sibling; the local
     // backend keeps the plain 502 behavior.
@@ -202,7 +204,7 @@ pub async fn proxy(
         {
             Ok(sent) => sent,
             Err(err_resp) => {
-                in_flight.disarm();
+                in_flight.disarm_and_clear_live();
                 let node = state.scheduler.slot_node(&dispatch.slot_name);
                 emit_task_outcome(
                     &state.events,
@@ -216,10 +218,7 @@ pub async fn proxy(
                 return err_resp;
             }
         };
-    let live_req_id = live_prompt.map(|prompt_text| {
-        start_live_tracking(&state, &dispatch, &model, &task_req, &prompt_text, &headers)
-    });
-    in_flight.set_live_req_id(live_req_id);
+    let live_req_id = in_flight.live_req_id();
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
     if let Ok(hv) = HeaderValue::from_str(&prompt_uuid) {
@@ -379,10 +378,7 @@ pub async fn proxy(
     {
         Ok(result) => result,
         Err(err_resp) => {
-            in_flight.disarm();
-            if let Some(id) = live_req_id {
-                state.live.remove_slot_if(&dispatch.slot_name, Some(id));
-            }
+            in_flight.disarm_and_clear_live();
             let node = state.scheduler.slot_node(&dispatch.slot_name);
             emit_task_outcome(
                 &state.events,
@@ -396,6 +392,7 @@ pub async fn proxy(
             return err_resp;
         }
     };
+    let live_req_id = in_flight.live_req_id();
     // Issue #2 / #78: the body collect failed over to a sibling or pool member,
     // so refresh model/slot/queue/LB headers and stamp the failover.
     if let Some(ref failed_slot) = collect_failed_slot {

@@ -170,7 +170,27 @@ async fn handle_multipart_audio_route(
     } else {
         body
     };
-    forward_media_payload(state, path, headers, raw, None, Some(boundary), target, 0).await
+    let prompt_label = meta
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("[multipart audio upload]");
+    let meta_json = json!({
+        "model": resolved_model,
+        "prompt": prompt_label,
+    });
+    forward_media_payload(
+        state,
+        path,
+        headers,
+        raw,
+        Some(meta_json),
+        Some(boundary),
+        target,
+        0,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,18 +270,23 @@ async fn forward_media_payload(
         json!({ "endpoint": path, "stream": false }),
     );
 
-    if let Some(ref mut jb) = json_opt {
-        if let Some(rewritten) = proxy::rewrite_api_model(jb, dispatch.api_model.as_deref(), &model)
-        {
-            raw = rewritten;
-        }
-    } else if let (Some(ref bnd), Some(api_m)) =
-        (&multipart_boundary, dispatch.api_model.as_deref())
-    {
+    if let (Some(ref bnd), Some(api_m)) = (&multipart_boundary, dispatch.api_model.as_deref()) {
         if !api_m.is_empty() && api_m != model {
             raw = rewrite_multipart_model_field(&raw, bnd.as_bytes(), api_m);
         }
+    } else if multipart_boundary.is_none() {
+        if let Some(ref mut jb) = json_opt {
+            if let Some(rewritten) =
+                proxy::rewrite_api_model(jb, dispatch.api_model.as_deref(), &model)
+            {
+                raw = rewritten;
+            }
+        }
     }
+
+    let live_prompt =
+        proxy::live_enabled(state).then(|| serde_json::to_string(&record_env).unwrap_or_default());
+    in_flight.begin_live(state, &dispatch, &model, &task_req, live_prompt, &headers);
 
     let (resp, mut dispatch, inference_started, failed_over_slot) =
         match node_failover::send_with_failover(
@@ -283,7 +308,7 @@ async fn forward_media_payload(
         {
             Ok(sent) => sent,
             Err(err_resp) => {
-                in_flight.disarm();
+                in_flight.disarm_and_clear_live();
                 let node = state.scheduler.slot_node(&dispatch.slot_name);
                 proxy::emit_task_outcome(
                     &state.events,
@@ -345,7 +370,7 @@ async fn forward_media_payload(
     {
         Ok(res) => res,
         Err(err_resp) => {
-            in_flight.disarm();
+            in_flight.disarm_and_clear_live();
             let node = state.scheduler.slot_node(&dispatch.slot_name);
             proxy::emit_task_outcome(
                 &state.events,
@@ -359,6 +384,7 @@ async fn forward_media_payload(
             return err_resp;
         }
     };
+    let live_req_id = in_flight.live_req_id();
     if let Some(ref failed_slot) = collect_failed_slot {
         let _ = resp_headers.insert(
             "X-LOCAILITY-Failover",
@@ -394,6 +420,17 @@ async fn forward_media_payload(
         record.status.is_some_and(|s| s >= 400),
     );
     state.usage.append_record(record).await;
+    if proxy::live_enabled(state) {
+        if status.is_success() {
+            let resp_ct = resp_headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
+            let summary = crate::live::summarize_media_output(path, resp_ct, &payload);
+            state
+                .live
+                .finish_request_if(&dispatch.slot_name, live_req_id, Some(summary));
+        } else if let Some(id) = live_req_id {
+            state.live.remove_slot_if(&dispatch.slot_name, Some(id));
+        }
+    }
     in_flight.finish_queue_tracking(status.as_u16() < 400);
     state.scheduler.release(&dispatch.slot_name);
     if let Some(task) = task_id {
