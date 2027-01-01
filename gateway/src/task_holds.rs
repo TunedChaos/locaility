@@ -28,6 +28,7 @@ use crate::usage::TASK_TABLE_DDL;
 /// id, recorded for crash detection on local holds; `steps_declared` and
 /// `step` are the optional X-LOCAILITY-Task-Steps count and the
 /// X-LOCAILITY-Task-Step progress marker.
+#[derive(Debug, Clone)]
 pub struct TaskRequest {
     pub id: String,
     pub pid: Option<u32>,

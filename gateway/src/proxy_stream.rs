@@ -23,6 +23,7 @@ pub(crate) struct StreamFinalizer {
     task_holds: crate::task_holds::TaskHolds,
     /// Event bus for the terminal task event (issue #34).
     events: std::sync::Arc<crate::events::EventBus>,
+    queue_store: std::sync::Arc<crate::queue_store::QueueStore>,
     /// Live view tracker (issue #17): the finished stream is marked done
     /// (with frozen elapsed/rate) before the slot is released so back-to-back
     /// turns update the column in place instead of flashing.
@@ -53,6 +54,12 @@ pub(crate) struct StreamFinalizer {
     max_rounds_override: Option<i64>,
 }
 
+struct LiveTrackingCtx {
+    prompt_text: String,
+    task_req: Option<crate::task_holds::TaskRequest>,
+    headers: axum::http::HeaderMap,
+}
+
 /// RAII cancellation guard covering the window between `acquire_dispatch`
 /// (which increments `in_flight` and may bind a task hold) and either stream
 /// handoff (`StreamFinalizer`) or explicit `scheduler.release`. If the client
@@ -66,6 +73,7 @@ pub(crate) struct InFlightGuard {
     live: std::sync::Arc<crate::live::LiveTracker>,
     slot_name: String,
     live_req_id: Option<u64>,
+    live_ctx: Option<LiveTrackingCtx>,
     record: UsageRecord,
     started: Instant,
     armed: bool,
@@ -87,6 +95,7 @@ impl InFlightGuard {
             live: std::sync::Arc::clone(&state.live),
             slot_name,
             live_req_id: None,
+            live_ctx: None,
             record,
             started,
             armed: true,
@@ -107,19 +116,57 @@ impl InFlightGuard {
         self
     }
 
-    pub(crate) fn set_live_req_id(&mut self, id: Option<u64>) {
-        self.live_req_id = id;
+    /// Start live-view tracking as soon as the slot is acquired (before awaiting
+    /// upstream response headers) so non-streamed and prefilling requests appear
+    /// actively serving immediately, and retain context for sibling failover.
+    pub(crate) fn begin_live(
+        &mut self,
+        state: &AppState,
+        dispatch: &crate::scheduler::Dispatch,
+        model: &str,
+        task_req: &Option<crate::task_holds::TaskRequest>,
+        prompt_text: Option<String>,
+        headers: &axum::http::HeaderMap,
+    ) -> Option<u64> {
+        let prompt = prompt_text?;
+        let id = super::start_live_tracking(state, dispatch, model, task_req, &prompt, headers);
+        self.live_req_id = Some(id);
+        self.live_ctx = Some(LiveTrackingCtx {
+            prompt_text: prompt,
+            task_req: task_req.clone(),
+            headers: headers.clone(),
+        });
+        Some(id)
     }
 
-    pub(crate) fn rearm(&mut self, slot_name: &str, started: Instant) {
-        self.slot_name = slot_name.to_string();
-        self.record.slot = Some(slot_name.to_string());
-        self.live_req_id = None;
+    pub(crate) fn live_req_id(&self) -> Option<u64> {
+        self.live_req_id
+    }
+
+    pub(crate) fn rearm_with_live(
+        &mut self,
+        state: &AppState,
+        dispatch: &crate::scheduler::Dispatch,
+        model: &str,
+        started: Instant,
+    ) {
+        self.slot_name = dispatch.slot_name.clone();
+        self.record.slot = Some(dispatch.slot_name.clone());
+        self.live_req_id = self.live_ctx.as_ref().map(|ctx| {
+            super::start_live_tracking(
+                state,
+                dispatch,
+                model,
+                &ctx.task_req,
+                &ctx.prompt_text,
+                &ctx.headers,
+            )
+        });
         self.started = started;
         self.armed = true;
         if let Some(ref qg) = self.queue_guard {
-            let node = self.scheduler.slot_node(slot_name);
-            qg.mark_running(slot_name, &node);
+            let node = self.scheduler.slot_node(&dispatch.slot_name);
+            qg.mark_running(&dispatch.slot_name, &node);
         }
     }
 
@@ -127,8 +174,11 @@ impl InFlightGuard {
         self.record.model = Some(model.to_string());
     }
 
-    pub(crate) fn disarm(&mut self) {
+    pub(crate) fn disarm_and_clear_live(&mut self) {
         self.armed = false;
+        if let Some(id) = self.live_req_id.take() {
+            self.live.remove_slot_if(&self.slot_name, Some(id));
+        }
     }
 
     /// Transfer queue-store and running-request ownership to `StreamFinalizer`.
@@ -139,13 +189,13 @@ impl InFlightGuard {
     }
 
     /// Clear running-request and queue-store bookkeeping on non-stream finish.
-    pub(crate) fn finish_queue_tracking(&mut self) {
+    pub(crate) fn finish_queue_tracking(&mut self, succeeded: bool) {
         self.armed = false;
         if let Some(rid) = self.request_id.take() {
             self.scheduler.clear_running(&rid);
         }
         if let Some(mut qg) = self.queue_guard.take() {
-            qg.finish();
+            qg.finish_with_outcome(succeeded, None);
         }
     }
 }
@@ -191,6 +241,7 @@ impl StreamFinalizer {
             lb: std::sync::Arc::clone(&state.lb),
             task_holds: state.task_holds.clone(),
             events: std::sync::Arc::clone(&state.events),
+            queue_store: std::sync::Arc::clone(&state.queue_store),
             live: std::sync::Arc::clone(&state.live),
             live_req_id,
             slot_name,
@@ -273,9 +324,12 @@ impl StreamFinalizer {
             self.live
                 .finish_request_if(&self.slot_name, self.live_req_id, None);
         }
+        let succeeded = !self.failed
+            && !self.disconnected
+            && !self.record.status.is_some_and(|status| status >= 400);
         self.scheduler.clear_running(&self.request_id);
         if let Some(mut qg) = self.queue_guard.take() {
-            qg.finish();
+            qg.finish_with_outcome(succeeded, None);
         }
         self.scheduler.release(&self.slot_name);
         // Task hold (issue #16 / #55): on normal completion count one round and
@@ -292,6 +346,7 @@ impl StreamFinalizer {
                 self.max_rounds_override,
             ) {
                 self.scheduler.release_task_hold(&released);
+                self.queue_store.mark_interrupted_task_complete(&released);
             }
         }
         // Task lifecycle (issue #34): terminal event + one-shot callback.

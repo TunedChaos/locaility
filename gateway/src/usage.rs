@@ -547,15 +547,17 @@ fn insert_cloud_record(conn: &Connection, record: &CloudUsageRecord) -> bool {
 /// The same definition the reports and the rounds counter use.
 const OK_LOCAL: &str = "kind = 'local' AND (outcome IS NULL OR outcome = 'ok')";
 
-/// The number of earlier successful local rows with the same task_id. The
-/// caller adds 1 for the row that is about to be inserted.
+/// The number of earlier successful local rows with the same task_id, counting
+/// only rows after the retry-reset baseline. The caller adds 1 for the row
+/// that is about to be inserted.
 fn count_task_rounds(conn: &Connection, task_id: &str) -> i64 {
+    let baseline = retry_baseline_usage_id(conn);
     conn.query_row(
         &format!(
-            "SELECT COUNT(*) FROM usage WHERE task_id = ?1 AND {}",
+            "SELECT COUNT(*) FROM usage WHERE task_id = ?1 AND id > ?2 AND {}",
             OK_LOCAL
         ),
-        params![task_id],
+        params![task_id, baseline],
         |row| row.get::<_, i64>(0),
     )
     .unwrap_or(0)
@@ -675,6 +677,11 @@ fn upsert_effort(conn: &Connection, task_id: &str, rounds: i64) {
     }
 }
 
+#[path = "usage_bench.rs"]
+pub(crate) mod bench;
+use bench::retry_baseline_usage_id;
+pub(crate) use bench::{is_benchmark_traffic, BENCHMARK_SQL};
+
 #[path = "usage_roi.rs"]
 mod roi;
 
@@ -683,6 +690,9 @@ pub use roi::roi_fields;
 use roi::{build_report, empty_report, import_jsonl};
 pub use roi::{price_local_savings, roi_fields_with_cloud_spend, RoiTotals};
 pub(crate) use roi::{query_cloud_totals, round4, CloudTotals};
+
+#[path = "usage_interrupted.rs"]
+mod interrupted;
 
 #[cfg(test)]
 #[path = "usage_tests.rs"]

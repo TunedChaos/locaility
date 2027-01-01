@@ -555,23 +555,29 @@ export async function controlAndEnergySuite(browser, sink, url, helpers) {
     };
     await page.route('**/admin/control/system', ptyMockHandler);
     try {
-      const firstInstallBtn = page.locator('[data-testid^="install-harness-btn-"]').first();
-      await firstInstallBtn.waitFor({ state: 'visible', timeout: 10000 });
-      await firstInstallBtn.click();
-      const ptyDrawer = page.locator('[data-testid="harness-pty-drawer"]');
-      await ptyDrawer.waitFor({ state: 'visible', timeout: 10000 });
-      const confirmPrereq = ptyDrawer.locator('[data-testid="confirm-pty-prereqs-btn"]');
-      if (await confirmPrereq.isVisible()) {
-        await confirmPrereq.click();
+      const installBtns = page.locator('[data-testid^="install-harness-btn-"]');
+      if ((await installBtns.count()) > 0) {
+        const firstInstallBtn = installBtns.first();
+        await firstInstallBtn.waitFor({ state: 'visible', timeout: 10000 });
+        await firstInstallBtn.click();
+        const ptyDrawer = page.locator('[data-testid="harness-pty-drawer"]');
+        await ptyDrawer.waitFor({ state: 'visible', timeout: 10000 });
+        const confirmPrereq = ptyDrawer.locator('[data-testid="confirm-pty-prereqs-btn"]');
+        if (await confirmPrereq.isVisible()) {
+          await confirmPrereq.click();
+        }
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="harness-pty-drawer"]')
+              ?.innerText.includes('Mock PTY installer completed cleanly.'),
+          null,
+          { timeout: 10000 },
+        );
+      } else {
+        const installedRows = await page.locator('[data-testid="installed-harnesses-section"] tbody tr').count();
+        assert(installedRows > 0, 'Expected installed harness rows when 0 uninstalled harnesses remain');
       }
-      await page.waitForFunction(
-        () =>
-          document
-            .querySelector('[data-testid="harness-pty-drawer"]')
-            ?.innerText.includes('Mock PTY installer completed cleanly.'),
-        null,
-        { timeout: 10000 },
-      );
     } finally {
       await page.unroute('**/admin/control/system', ptyMockHandler);
     }

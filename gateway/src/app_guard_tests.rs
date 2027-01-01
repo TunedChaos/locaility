@@ -328,6 +328,46 @@ fn token_boundary_matches_real_binaries_and_versions() {
 }
 
 #[test]
+fn mcp_and_lsp_stdio_wrappers_never_trigger_heavy_app_guard() {
+    for (proc_name, pat) in [
+        ("blender-mcp", "blender"),
+        ("blender_mcp", "blender"),
+        ("godot-mcp-pro", "godot"),
+        ("obs-mcp", "obs"),
+        ("blender-lsp", "blender"),
+        ("unity_lsp_server", "unity"),
+    ] {
+        assert!(
+            !matches_process_name(proc_name, pat),
+            "MCP/LSP helper '{proc_name}' must not match heavy app '{pat}'"
+        );
+    }
+    let a = assess_for_test(
+        &builtin(),
+        &[
+            proc(
+                877474,
+                "blender-mcp",
+                "/opt/blender-mcp/bin/python /opt/blender-mcp/bin/blender-mcp --transport stdio",
+                0.02,
+            ),
+            proc(
+                877475,
+                "blender",
+                "/usr/bin/python3 -m blender_addon_bridge --transport stdio",
+                0.02,
+            ),
+        ],
+        true,
+    );
+    assert!(
+        a.detected.is_empty(),
+        "MCP stdio helpers must never reserve heavy RAM/VRAM: {:?}",
+        a.detected
+    );
+}
+
+#[test]
 fn desktop_lookup_and_cache_detect_version_and_reject_unrelated_apps() {
     use crate::kit::test_env::{lock_env, EnvGuard};
     let _lock = lock_env();

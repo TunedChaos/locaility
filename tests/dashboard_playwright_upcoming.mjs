@@ -16,6 +16,47 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
   let phase = 'empty';
   let cancelCalls = [];
   let dismissCalls = [];
+  let batchDismissCalls = [];
+  let retryCalls = [];
+  let retryPayloads = [];
+  let batchRetryCalls = [];
+  let interruptedItems = [
+    {
+      request_id: 'req-int-1',
+      prompt_uuid: '11111111-2222-5333-8444-555555555555',
+      retry_count: 0,
+      retry_state: 'incomplete',
+      retrying: false,
+      completed: false,
+      replayable: true,
+      model: 'qwen4',
+      endpoint: '/v1/chat/completions',
+      agent: 'crash-agent',
+      task: 'task-crash',
+      prompt_preview: 'Interrupted prompt preview text',
+      prompt: 'FULL INTERRUPTED PROMPT TO COPY',
+      status: 'interrupted',
+      wait_ms: 9000,
+    },
+    {
+      request_id: 'req-int-2',
+      prompt_uuid: '22222222-3333-5444-8555-666666666666',
+      retry_count: 1,
+      retry_state: 'complete',
+      retrying: false,
+      completed: true,
+      replayable: true,
+      retry_output: '{"category":"bug"}',
+      model: 'qwen3-coder',
+      endpoint: '/v1/chat/completions',
+      agent: 'bench-cloud',
+      task: 'bench-code-json-escape',
+      prompt_preview: 'Completed retried prompt preview',
+      prompt: 'FULL COMPLETED RETRIED PROMPT',
+      status: 'interrupted',
+      wait_ms: 4500,
+    },
+  ];
 
   function livePayload() {
     if (phase === 'empty') {
@@ -51,21 +92,7 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
         wait_ms: 1900,
       },
     ];
-    const interrupted = phase === 'dismissed'
-      ? []
-      : [
-          {
-            request_id: 'req-int-1',
-            model: 'qwen4',
-            endpoint: '/v1/chat/completions',
-            agent: 'crash-agent',
-            task: 'task-crash',
-            prompt_preview: 'Interrupted prompt preview text',
-            prompt: 'FULL INTERRUPTED PROMPT TO COPY',
-            status: 'interrupted',
-            wait_ms: 9000,
-          },
-        ];
+    const interrupted = phase === 'dismissed' ? [] : interruptedItems;
     if (phase === 'shifted') {
       return {
         enabled: true,
@@ -101,16 +128,97 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
     });
   });
 
+  await page.route('**/admin/queue/dismiss', async (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    batchDismissCalls.push(body);
+    let dismissedIds = [];
+    let skipped = 0;
+    if (body.all) {
+      const keep = [];
+      for (const item of interruptedItems) {
+        if (item.retrying || item.retry_state === 'retrying') {
+          skipped += 1;
+          keep.push(item);
+        } else {
+          dismissedIds.push(item.request_id);
+        }
+      }
+      interruptedItems = keep;
+    } else if (Array.isArray(body.request_ids)) {
+      const idSet = new Set(body.request_ids);
+      interruptedItems = interruptedItems.filter((item) => {
+        if (!idSet.has(item.request_id)) return true;
+        if (item.retrying || item.retry_state === 'retrying') {
+          skipped += 1;
+          return true;
+        }
+        dismissedIds.push(item.request_id);
+        return false;
+      });
+    }
+    if (interruptedItems.length === 0) phase = 'dismissed';
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        dismissed: dismissedIds.length,
+        request_ids: dismissedIds,
+        skipped_retrying: skipped,
+      }),
+    });
+  });
+
   await page.route('**/admin/queue/*/dismiss', (route) => {
     const reqUrl = route.request().url();
     const m = reqUrl.match(/\/admin\/queue\/([^/]+)\/dismiss/);
     const reqId = m ? decodeURIComponent(m[1]) : '';
     dismissCalls.push(reqId);
-    phase = 'dismissed';
+    interruptedItems = interruptedItems.filter((i) => i.request_id !== reqId);
+    if (interruptedItems.length === 0) phase = 'dismissed';
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ dismissed: true, request_id: reqId }),
+    });
+  });
+
+  await page.route('**/admin/queue/retry', (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    batchRetryCalls.push(body);
+    const idSet = new Set(body.request_ids || []);
+    interruptedItems = interruptedItems.map((i) =>
+      idSet.has(i.request_id)
+        ? Object.assign({}, i, { retry_state: 'retrying', retrying: true, retry_count: (i.retry_count || 0) + 1 })
+        : i
+    );
+    return route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({ retrying: idSet.size, request_ids: Array.from(idSet), skipped: 0 }),
+    });
+  });
+
+  await page.route('**/admin/queue/*/retry', (route) => {
+    const reqUrl = route.request().url();
+    const m = reqUrl.match(/\/admin\/queue\/([^/]+)\/retry/);
+    const reqId = m ? decodeURIComponent(m[1]) : '';
+    const body = JSON.parse(route.request().postData() || '{}');
+    retryCalls.push(reqId);
+    retryPayloads.push(body);
+    interruptedItems = interruptedItems.map((i) =>
+      i.request_id === reqId
+        ? Object.assign({}, i, {
+            model: body.model || i.model,
+            retry_state: 'retrying',
+            retrying: true,
+            retry_count: (i.retry_count || 0) + 1,
+          })
+        : i
+    );
+    return route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({ retrying: true, request_id: reqId, model: body.model || null }),
     });
   });
 
@@ -190,22 +298,106 @@ export async function liveUpcomingCard(browser, sink, url, helpers) {
   await page.waitForFunction(() => !document.querySelector('#live-upcoming-select'), null, { timeout: 10000 });
   assert(cancelCalls.length === 1 && cancelCalls[0] === 'req-beta', 'cancel API call mismatch: ' + cancelCalls.join(','));
 
-  // 6. Crash-recovered interrupted Copy + Dismiss flow.
-  await page.waitForSelector('button.live-int-copy', { state: 'visible', timeout: 5000 });
-  await page.click('button.live-int-copy');
-  await page.waitForSelector('button.live-int-dismiss', { state: 'visible', timeout: 5000 });
-  await page.click('button.live-int-dismiss');
+  // 6. Crash-recovered interrupted 3-state pills, Retry lock, Copy output, and confirmed single + batch Dismiss.
+  await page.waitForSelector('.live-int-status-pill[data-retry-state="incomplete"]', { state: 'visible', timeout: 5000 });
+  await page.waitForSelector('.live-int-status-pill[data-retry-state="complete"]', { state: 'visible', timeout: 5000 });
+  await page.waitForSelector('button.live-int-copy-output[data-req-id="req-int-2"]', { state: 'visible', timeout: 5000 });
+  await page.click('button.live-int-copy[data-req-id="req-int-1"]');
+
+  // Expandable Inspect drawer displays full prompt, retry output, and UUID.
+  await page.click('button.live-int-inspect[data-req-id="req-int-2"]');
+  await page.waitForSelector('.live-int-inspector[data-req-id="req-int-2"]', { state: 'visible', timeout: 5000 });
+  const inspectorText = await page.innerText('.live-int-inspector[data-req-id="req-int-2"]');
+  assert(
+    inspectorText.includes('FULL COMPLETED RETRIED PROMPT') &&
+      inspectorText.includes('{"category":"bug"}') &&
+      inspectorText.includes('22222222-3333-5444-8555-666666666666'),
+    'Inspector did not render full prompt, retry output, and UUID: ' + inspectorText
+  );
+
+  // Per-row Dismiss requires inline confirmation (Keep aborts, Confirm dismiss executes).
+  await page.click('button.live-int-dismiss[data-req-id="req-int-2"]');
+  await page.waitForSelector('button.live-int-keep[data-req-id="req-int-2"]', { state: 'visible', timeout: 5000 });
+  await page.click('button.live-int-keep[data-req-id="req-int-2"]');
+  assert(dismissCalls.length === 0, 'Keep on per-row dismiss must not call dismiss API');
+
+  // Select model override "auto" and 1-click Retry on incomplete row -> flips to retrying & locks Dismiss/checkbox.
+  await page.selectOption('#live-int-model-override', 'auto');
+  await page.click('button.live-int-retry[data-req-id="req-int-1"]');
+  await page.waitForSelector('.live-int-status-pill[data-retry-state="retrying"]', { state: 'visible', timeout: 5000 });
+  assert(retryCalls.length === 1 && retryCalls[0] === 'req-int-1', 'single retry API call mismatch');
+  assert(retryPayloads[0] && retryPayloads[0].model === 'auto', 'retry model override was not sent');
+  assert(
+    await page.locator('button.live-int-dismiss[data-req-id="req-int-1"]').isDisabled(),
+    'Dismiss must be disabled while prompt is retrying'
+  );
+  assert(
+    await page.locator('input.live-int-checkbox[data-req-id="req-int-1"]').isDisabled(),
+    'Checkbox must be disabled while prompt is retrying'
+  );
+
+  // Batch Dismiss All skips the active retrying prompt and dismisses req-int-2 after confirmation.
+  await page.click('#live-int-dismiss-all');
+  await page.waitForSelector('#live-int-batch-confirm-bar', { state: 'visible', timeout: 5000 });
+  assert(
+    (await page.innerText('#live-int-batch-confirm-bar')).includes('skipping 1 currently retrying'),
+    'Batch confirm bar should note skipped retrying count'
+  );
+  await page.click('#live-int-batch-confirm');
+  await page.waitForFunction(
+    () => document.querySelectorAll('li.live-int-item').length === 1,
+    null,
+    { timeout: 10000 }
+  );
+  assert(batchDismissCalls.length === 1 && batchDismissCalls[0].all === true, 'batch dismiss all mismatch');
+
+  // Simulate retry completion on req-int-1 -> Copy output appears, Select All + Dismiss Selected removes last row.
+  interruptedItems = [
+    Object.assign({}, interruptedItems[0], {
+      retry_state: 'complete',
+      retrying: false,
+      completed: true,
+      retry_output: 'recovered answer',
+    }),
+  ];
+  await page.evaluate(() => { if (typeof refresh === 'function') refresh(); });
+  await page.waitForSelector('button.live-int-copy-output[data-req-id="req-int-1"]', { state: 'visible', timeout: 5000 });
+  await page.click('#live-int-select-all');
+  await page.waitForSelector('#live-int-dismiss-selected', { state: 'visible', timeout: 5000 });
+  await page.click('#live-int-dismiss-selected');
+  await page.waitForSelector('#live-int-batch-confirm', { state: 'visible', timeout: 5000 });
+  await page.click('#live-int-batch-confirm');
   await page.waitForFunction(
     () => (document.querySelector('#live-upcoming-toggle') || {}).getAttribute('aria-expanded') === 'false',
     null,
     { timeout: 10000 }
   );
-  assert(dismissCalls.length === 1 && dismissCalls[0] === 'req-int-1', 'dismiss API call mismatch');
 
-  // 7. Zero horizontal overflow at desktop and mobile when populated.
+  // 7. Zero horizontal overflow at desktop and mobile when populated (with interrupted rows restored).
+  interruptedItems = [
+    {
+      request_id: 'req-int-overflow',
+      prompt_uuid: '99999999-aaaa-5bbb-8ccc-dddddddddddd',
+      retry_count: 2,
+      retry_state: 'incomplete',
+      retrying: false,
+      completed: false,
+      replayable: true,
+      model: 'qwen3-coder',
+      endpoint: '/v1/chat/completions',
+      agent: 'bench-cloud',
+      task: 'bench-very-long-task-identifier-for-containment-audit',
+      prompt_preview: 'Long interrupted prompt snippet verifying clean flex wrapping and zero overflow',
+      prompt: 'FULL INTERRUPTED PROMPT',
+      status: 'interrupted',
+      wait_ms: 9000,
+    },
+  ];
   phase = 'populated';
   await page.evaluate(() => { if (typeof refresh === 'function') refresh(); });
   await page.waitForSelector('#live-upcoming-select', { state: 'visible', timeout: 10000 });
+  await page.click('button.live-int-inspect[data-req-id="req-int-overflow"]');
+  await page.waitForSelector('.live-int-inspector[data-req-id="req-int-overflow"]', { state: 'visible', timeout: 5000 });
   await assertNoOverflow(page, 'upcoming desktop');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(150);

@@ -321,7 +321,11 @@
           "enqueued_at_ms",
           "updated_at_ms",
           "slot",
-          "node"
+          "node",
+          "prompt_uuid",
+          "retry_count",
+          "replay_body",
+          "retry_output"
         ],
         "schema_migrations": [
           "version",
@@ -376,8 +380,11 @@
       { "path": "/admin/plan/{task_id}/release", "methods": ["POST"] },
       { "path": "/admin/profiles", "methods": ["GET", "POST"] },
       { "path": "/admin/queue", "methods": ["GET"] },
+      { "path": "/admin/queue/dismiss", "methods": ["POST"] },
+      { "path": "/admin/queue/retry", "methods": ["POST"] },
       { "path": "/admin/queue/{request_id}/cancel", "methods": ["POST"] },
       { "path": "/admin/queue/{request_id}/dismiss", "methods": ["POST"] },
+      { "path": "/admin/queue/{request_id}/retry", "methods": ["POST"] },
       { "path": "/admin/reload", "methods": ["POST"] },
       { "path": "/admin/resources", "methods": ["GET"] },
       { "path": "/admin/router/decide", "methods": ["POST"] },

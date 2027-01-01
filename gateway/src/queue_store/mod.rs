@@ -8,15 +8,24 @@
 //! variable, never plaintext in config). Set `gateway.persist_queued_prompts`
 //! to `false` for strict memory-only operation.
 
+pub mod completion;
+mod config;
+mod guard;
 mod memory;
 pub mod sqlite;
 pub mod valkey;
 
+pub use completion::{
+    BulkDismissResult, BulkDismissTarget, ClaimRetryOutcome, CompletionMatchMeta,
+    DismissSingleOutcome,
+};
+pub(crate) use config::validate_url;
+pub use config::{QueueBackendKind, QueueStoreConfig, QueueStoreError};
+pub use guard::QueueGuard;
 use memory::MemoryBackend;
 
 use std::collections::HashMap;
-use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,229 +41,11 @@ pub const PREVIEW_MAX_BYTES: usize = 400;
 pub const DB_FILENAME: &str = "queue.db";
 const BROADCAST_CAP: usize = 256;
 
-#[derive(Debug)]
-pub enum QueueStoreError {
-    Config(String),
-    Io(std::io::Error),
-    Sql(rusqlite::Error),
-    Json(serde_json::Error),
-    Backend(String),
-}
-
-impl fmt::Display for QueueStoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Config(m) => write!(f, "queue store config: {m}"),
-            Self::Io(e) => write!(f, "queue store io: {e}"),
-            Self::Sql(e) => write!(f, "queue store sqlite: {e}"),
-            Self::Json(e) => write!(f, "queue store json: {e}"),
-            Self::Backend(m) => write!(f, "queue store backend: {m}"),
-        }
-    }
-}
-
-impl std::error::Error for QueueStoreError {}
-
-impl From<std::io::Error> for QueueStoreError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-impl From<rusqlite::Error> for QueueStoreError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Sql(e)
-    }
-}
-
-impl From<serde_json::Error> for QueueStoreError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Json(e)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueueBackendKind {
-    Sqlite,
-    Valkey,
-    Memory,
-}
-
-#[derive(Clone, Debug)]
-pub struct QueueStoreConfig {
-    pub persist_queued_prompts: bool,
-    pub backend: QueueBackendKind,
-    pub url: Option<String>,
-    pub auth_token_env: Option<String>,
-    pub key_prefix: String,
-    pub interrupted_ttl_s: u64,
-    pub max_entries: usize,
-    pub max_prompt_bytes: usize,
-    pub ca_cert: Option<PathBuf>,
-}
-
-impl Default for QueueStoreConfig {
-    fn default() -> Self {
-        Self {
-            persist_queued_prompts: true,
-            backend: QueueBackendKind::Sqlite,
-            url: None,
-            auth_token_env: None,
-            key_prefix: DEFAULT_KEY_PREFIX.to_string(),
-            interrupted_ttl_s: DEFAULT_INTERRUPTED_TTL_S,
-            max_entries: DEFAULT_MAX_ENTRIES,
-            max_prompt_bytes: DEFAULT_MAX_PROMPT_BYTES,
-            ca_cert: None,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(default)]
-struct RawQueueStore {
-    backend: String,
-    url: Option<String>,
-    auth_token_env: Option<String>,
-    key_prefix: String,
-    interrupted_ttl_s: u64,
-    max_entries: usize,
-    max_prompt_bytes: usize,
-    ca_cert: Option<String>,
-}
-
-impl Default for RawQueueStore {
-    fn default() -> Self {
-        Self {
-            backend: "sqlite".to_string(),
-            url: None,
-            auth_token_env: None,
-            key_prefix: DEFAULT_KEY_PREFIX.to_string(),
-            interrupted_ttl_s: DEFAULT_INTERRUPTED_TTL_S,
-            max_entries: DEFAULT_MAX_ENTRIES,
-            max_prompt_bytes: DEFAULT_MAX_PROMPT_BYTES,
-            ca_cert: None,
-        }
-    }
-}
-
-impl QueueStoreConfig {
-    /// Load `gateway.persist_queued_prompts` and `queue_store` from a config file.
-    /// Missing files fall back to defaults.
-    pub fn from_file(path: &Path) -> Result<Self, QueueStoreError> {
-        if !path.is_file() {
-            return Ok(Self::default());
-        }
-        let text = std::fs::read_to_string(path)?;
-        let root: Value = serde_json::from_str(&text)?;
-        Self::from_value(&root)
-    }
-
-    pub fn from_value(root: &Value) -> Result<Self, QueueStoreError> {
-        let persist = root
-            .get("gateway")
-            .and_then(|g| g.get("persist_queued_prompts"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let raw: RawQueueStore = match root.get("queue_store") {
-            Some(v) if !v.is_null() => serde_json::from_value(v.clone())?,
-            _ => RawQueueStore::default(),
-        };
-        if raw.max_entries == 0 || raw.max_prompt_bytes < 160 {
-            return Err(QueueStoreError::Config(
-                "queue_store.max_entries must be > 0 and max_prompt_bytes >= 160".into(),
-            ));
-        }
-        let mut backend = match raw.backend.trim().to_ascii_lowercase().as_str() {
-            "" | "sqlite" => QueueBackendKind::Sqlite,
-            "valkey" | "redis" => QueueBackendKind::Valkey,
-            "memory" => QueueBackendKind::Memory,
-            other => {
-                return Err(QueueStoreError::Config(format!(
-                    "queue_store.backend must be sqlite, valkey, or memory; got '{other}'"
-                )));
-            }
-        };
-        let url = raw
-            .url
-            .map(|u| u.trim().to_string())
-            .filter(|u| !u.is_empty());
-        // Allow inferring Valkey when queue_store.url uses valkey:// or valkeys://.
-        if let Some(ref u) = url {
-            let lower = u.to_ascii_lowercase();
-            if lower.starts_with("valkey://")
-                || lower.starts_with("valkeys://")
-                || lower.starts_with("redis://")
-                || lower.starts_with("rediss://")
-            {
-                backend = QueueBackendKind::Valkey;
-            }
-            validate_url(backend, u)?;
-        } else if backend == QueueBackendKind::Valkey {
-            return Err(QueueStoreError::Config(
-                "queue_store.url is required when queue_store.backend is valkey".into(),
-            ));
-        }
-        let auth_token_env = raw
-            .auth_token_env
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        if let Some(ref env_name) = auth_token_env {
-            if !env_name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                return Err(QueueStoreError::Config(
-                    "queue_store.auth_token_env must be a valid environment variable name".into(),
-                ));
-            }
-        }
-        let key_prefix = if raw.key_prefix.trim().is_empty() {
-            DEFAULT_KEY_PREFIX.to_string()
-        } else {
-            raw.key_prefix
-        };
-        Ok(Self {
-            persist_queued_prompts: persist,
-            backend,
-            url,
-            auth_token_env,
-            key_prefix,
-            interrupted_ttl_s: raw.interrupted_ttl_s,
-            max_entries: raw.max_entries,
-            max_prompt_bytes: raw.max_prompt_bytes,
-            ca_cert: raw
-                .ca_cert
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
-        })
-    }
-}
-
-pub(crate) fn validate_url(backend: QueueBackendKind, url: &str) -> Result<(), QueueStoreError> {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return Err(QueueStoreError::Config(
-            "queue_store.url must include a scheme (e.g. valkey:// or valkeys://)".into(),
-        ));
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
-        return Err(QueueStoreError::Config(
-            "queue_store.url must not embed credentials; configure queue_store.auth_token_env"
-                .into(),
-        ));
-    }
-    match backend {
-        QueueBackendKind::Valkey => match scheme.to_ascii_lowercase().as_str() {
-            "valkey" | "valkeys" | "redis" | "rediss" => Ok(()),
-            other => Err(QueueStoreError::Config(format!(
-                "unsupported valkey URL scheme '{other}'"
-            ))),
-        },
-        QueueBackendKind::Sqlite | QueueBackendKind::Memory => Err(QueueStoreError::Config(
-            "queue_store.url is only valid when using the valkey backend".into(),
-        )),
-    }
+tokio::task_local! {
+    /// Scoped exclusively around in-process dashboard-forced retries so
+    /// `enqueue_guarded` attaches as a non-mutating `forced_observer` and
+    /// external TCP requests can never steal or spoof forced-retry claims.
+    pub static FORCED_RETRY_CLAIM_ID: String;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +54,8 @@ pub enum PromptStatus {
     Queued,
     Running,
     Interrupted,
+    InterruptedRetrying,
+    InterruptedComplete,
 }
 
 impl PromptStatus {
@@ -271,6 +64,8 @@ impl PromptStatus {
             Self::Queued => "queued",
             Self::Running => "running",
             Self::Interrupted => "interrupted",
+            Self::InterruptedRetrying => "interrupted_retrying",
+            Self::InterruptedComplete => "interrupted_complete",
         }
     }
 
@@ -278,7 +73,25 @@ impl PromptStatus {
         match s {
             "running" => Self::Running,
             "interrupted" => Self::Interrupted,
+            "interrupted_retrying" => Self::InterruptedRetrying,
+            "interrupted_complete" => Self::InterruptedComplete,
             _ => Self::Queued,
+        }
+    }
+
+    pub fn is_interrupted_family(self) -> bool {
+        matches!(
+            self,
+            Self::Interrupted | Self::InterruptedRetrying | Self::InterruptedComplete
+        )
+    }
+
+    pub fn retry_state_label(self) -> Option<&'static str> {
+        match self {
+            Self::Interrupted => Some("incomplete"),
+            Self::InterruptedRetrying => Some("retrying"),
+            Self::InterruptedComplete => Some("complete"),
+            Self::Queued | Self::Running => None,
         }
     }
 }
@@ -299,6 +112,14 @@ pub struct QueuedPromptRecord {
     pub updated_at_ms: i64,
     pub slot: Option<String>,
     pub node: Option<String>,
+    #[serde(default)]
+    pub prompt_uuid: String,
+    #[serde(default)]
+    pub retry_count: u32,
+    #[serde(default)]
+    pub replay_body: Option<String>,
+    #[serde(default)]
+    pub retry_output: Option<String>,
 }
 
 impl QueuedPromptRecord {
@@ -315,6 +136,15 @@ impl QueuedPromptRecord {
         prompt_full: String,
     ) -> Self {
         let now = now_ms();
+        let prompt_uuid = completion::derive_prompt_uuid(
+            None,
+            &agent,
+            &endpoint,
+            task_id.as_deref(),
+            step,
+            &prompt_full,
+            &prompt_preview,
+        );
         Self {
             request_id,
             model,
@@ -330,21 +160,57 @@ impl QueuedPromptRecord {
             updated_at_ms: now,
             slot: None,
             node: None,
+            prompt_uuid,
+            retry_count: 0,
+            replay_body: None,
+            retry_output: None,
         }
     }
 
     pub fn bounded(&self, max_prompt_bytes: usize) -> Self {
         let mut out = self.clone();
+        completion::ensure_record_uuid(&mut out);
         out.prompt_preview = truncate_utf8(&out.prompt_preview, PREVIEW_MAX_BYTES);
         out.prompt_full = truncate_utf8(&out.prompt_full, max_prompt_bytes);
+        // Never slice JSON mid-payload: oversized bodies fall back to transcript reconstruction.
+        out.replay_body = out
+            .replay_body
+            .filter(|b| !b.is_empty() && b.len() <= max_prompt_bytes);
+        out.retry_output = out
+            .retry_output
+            .map(|b| truncate_utf8(&b, max_prompt_bytes))
+            .filter(|b| !b.is_empty());
         out
     }
 
     /// Dashboard/API JSON representation including computed wait_ms and queue position.
     pub fn to_api_json(&self, position: Option<usize>, now: i64) -> Value {
         let wait_ms = now.saturating_sub(self.enqueued_at_ms).max(0);
+        let api_status = if self.status.is_interrupted_family() {
+            "interrupted"
+        } else {
+            self.status.as_str()
+        };
+        let uuid = if crate::slot_identity::is_valid_uuid(&self.prompt_uuid) {
+            self.prompt_uuid.clone()
+        } else {
+            completion::derive_prompt_uuid(
+                None,
+                &self.agent,
+                &self.endpoint,
+                self.task_id.as_deref(),
+                self.step,
+                &self.prompt_full,
+                &self.prompt_preview,
+            )
+        };
+        let replayable =
+            completion::is_endpoint_replayable(&self.endpoint, self.replay_body.is_some());
         let mut obj = serde_json::Map::new();
         obj.insert("request_id".into(), json!(self.request_id));
+        obj.insert("prompt_uuid".into(), json!(uuid));
+        obj.insert("retry_count".into(), json!(self.retry_count));
+        obj.insert("replayable".into(), json!(replayable));
         obj.insert("model".into(), json!(self.model));
         obj.insert("endpoint".into(), json!(self.endpoint));
         obj.insert("agent".into(), json!(self.agent));
@@ -353,12 +219,24 @@ impl QueuedPromptRecord {
         obj.insert("steps_declared".into(), json!(self.steps_declared));
         obj.insert("prompt_preview".into(), json!(self.prompt_preview));
         obj.insert("prompt".into(), json!(self.prompt_full));
-        obj.insert("status".into(), json!(self.status.as_str()));
+        obj.insert("status".into(), json!(api_status));
         obj.insert("enqueued_at_ms".into(), json!(self.enqueued_at_ms));
         obj.insert("updated_at_ms".into(), json!(self.updated_at_ms));
         obj.insert("wait_ms".into(), json!(wait_ms));
         obj.insert("slot".into(), json!(self.slot));
         obj.insert("node".into(), json!(self.node));
+        if let Some(state_label) = self.status.retry_state_label() {
+            obj.insert("retry_state".into(), json!(state_label));
+            obj.insert(
+                "retrying".into(),
+                json!(self.status == PromptStatus::InterruptedRetrying),
+            );
+            obj.insert(
+                "completed".into(),
+                json!(self.status == PromptStatus::InterruptedComplete),
+            );
+            obj.insert("retry_output".into(), json!(self.retry_output));
+        }
         if let Some(pos) = position {
             obj.insert("position".into(), json!(pos));
         }
@@ -385,14 +263,45 @@ pub fn now_ms() -> i64 {
 }
 
 pub trait QueueStoreBackend: Send + Sync {
-    fn enqueue(&self, record: &QueuedPromptRecord) -> Result<(), QueueStoreError>;
-    fn mark_running(&self, request_id: &str, slot: &str, node: &str)
-        -> Result<(), QueueStoreError>;
+    fn enqueue_or_attach_retry(
+        &self,
+        record: &QueuedPromptRecord,
+    ) -> Result<(String, bool), QueueStoreError>;
+    fn mark_running(
+        &self,
+        request_id: &str,
+        slot: &str,
+        node: &str,
+        preserve_retrying: bool,
+    ) -> Result<(), QueueStoreError>;
     fn remove(&self, request_id: &str) -> Result<bool, QueueStoreError>;
     fn list_upcoming(&self) -> Result<Vec<QueuedPromptRecord>, QueueStoreError>;
     fn list_interrupted(&self) -> Result<Vec<QueuedPromptRecord>, QueueStoreError>;
     fn recover_interrupted(&self) -> Result<usize, QueueStoreError>;
-    fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError>;
+    fn dismiss_interrupted_checked(
+        &self,
+        request_id: &str,
+    ) -> Result<DismissSingleOutcome, QueueStoreError>;
+    fn dismiss_interrupted_batch(
+        &self,
+        target: &BulkDismissTarget,
+    ) -> Result<BulkDismissResult, QueueStoreError>;
+    fn mark_interrupted_complete(
+        &self,
+        request_ids: &[String],
+        output: Option<&str>,
+    ) -> Result<usize, QueueStoreError>;
+    fn claim_for_forced_retry(
+        &self,
+        request_id: &str,
+        model_override: Option<&str>,
+    ) -> Result<ClaimRetryOutcome, QueueStoreError>;
+    fn finish_interrupted_retry(
+        &self,
+        request_id: &str,
+        succeeded: bool,
+        output: Option<&str>,
+    ) -> Result<bool, QueueStoreError>;
     fn compact(&self) -> Result<(), QueueStoreError> {
         Ok(())
     }
@@ -465,22 +374,38 @@ impl QueueStore {
         let _ = self.tx.send(());
     }
 
-    /// Record a queued prompt and return an RAII guard that removes it on drop.
-    pub fn enqueue_guarded(self: &Arc<Self>, record: QueuedPromptRecord) -> QueueGuard {
-        if let Err(err) = self.backend.enqueue(&record) {
-            eprintln!("locaility: queue_store enqueue failed: {err}");
-            return QueueGuard::inactive(Arc::clone(self));
+    /// Record a queued prompt (or attach in-place to an existing interrupted
+    /// record with the same zero-token `prompt_uuid`) and return an RAII guard.
+    pub fn enqueue_guarded(self: &Arc<Self>, mut record: QueuedPromptRecord) -> QueueGuard {
+        completion::ensure_record_uuid(&mut record);
+        let prompt_uuid = record.prompt_uuid.clone();
+        if let Ok(claimed_id) = FORCED_RETRY_CLAIM_ID.try_with(|id| id.clone()) {
+            return QueueGuard::forced_observer(Arc::clone(self), claimed_id, prompt_uuid);
         }
-        self.notify();
-        QueueGuard {
-            store: Arc::clone(self),
-            request_id: record.request_id,
-            active: true,
+        let match_meta = CompletionMatchMeta::from_record(&record);
+        match self.backend.enqueue_or_attach_retry(&record) {
+            Ok((effective_id, attached_retry)) => {
+                self.notify();
+                QueueGuard::standard_or_attached(
+                    Arc::clone(self),
+                    effective_id,
+                    prompt_uuid,
+                    attached_retry,
+                    match_meta,
+                )
+            }
+            Err(err) => {
+                eprintln!("locaility: queue_store enqueue failed: {err}");
+                QueueGuard::inactive(Arc::clone(self), prompt_uuid)
+            }
         }
     }
 
-    pub fn mark_running(&self, request_id: &str, slot: &str, node: &str) {
-        if let Err(err) = self.backend.mark_running(request_id, slot, node) {
+    pub fn mark_running(&self, request_id: &str, slot: &str, node: &str, preserve_retrying: bool) {
+        if let Err(err) = self
+            .backend
+            .mark_running(request_id, slot, node, preserve_retrying)
+        {
             eprintln!("locaility: queue_store mark_running failed: {err}");
             return;
         }
@@ -520,16 +445,171 @@ impl QueueStore {
         }
     }
 
-    pub fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError> {
-        self.urgencies
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(request_id);
-        let removed = self.backend.dismiss_interrupted(request_id)?;
-        if removed {
+    pub fn dismiss_interrupted_checked(
+        &self,
+        request_id: &str,
+    ) -> Result<DismissSingleOutcome, QueueStoreError> {
+        let out = self.backend.dismiss_interrupted_checked(request_id)?;
+        if out == DismissSingleOutcome::Dismissed {
+            self.urgencies
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(request_id);
             self.notify();
         }
-        Ok(removed)
+        Ok(out)
+    }
+
+    pub fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError> {
+        Ok(self.dismiss_interrupted_checked(request_id)? == DismissSingleOutcome::Dismissed)
+    }
+
+    pub fn dismiss_interrupted_batch(
+        &self,
+        target: &BulkDismissTarget,
+    ) -> Result<BulkDismissResult, QueueStoreError> {
+        let res = self.backend.dismiss_interrupted_batch(target)?;
+        if !res.dismissed_ids.is_empty() {
+            {
+                let mut urg = self.urgencies.lock().unwrap_or_else(|e| e.into_inner());
+                for id in &res.dismissed_ids {
+                    urg.remove(id);
+                }
+            }
+            self.notify();
+        }
+        Ok(res)
+    }
+
+    pub fn claim_for_forced_retry(
+        &self,
+        request_id: &str,
+    ) -> Result<ClaimRetryOutcome, QueueStoreError> {
+        self.claim_for_forced_retry_with_model(request_id, None)
+    }
+
+    pub fn claim_for_forced_retry_with_model(
+        &self,
+        request_id: &str,
+        model_override: Option<&str>,
+    ) -> Result<ClaimRetryOutcome, QueueStoreError> {
+        let out = self
+            .backend
+            .claim_for_forced_retry(request_id, model_override)?;
+        if matches!(out, ClaimRetryOutcome::Claimed(_)) {
+            self.notify();
+        }
+        Ok(out)
+    }
+
+    pub fn finish_interrupted_retry(
+        &self,
+        request_id: &str,
+        succeeded: bool,
+        output: Option<&str>,
+    ) -> Result<bool, QueueStoreError> {
+        let changed = self
+            .backend
+            .finish_interrupted_retry(request_id, succeeded, output)?;
+        if changed {
+            self.notify();
+        }
+        Ok(changed)
+    }
+
+    pub fn mark_completed_by_meta(
+        &self,
+        meta: &CompletionMatchMeta,
+        output: Option<&str>,
+    ) -> usize {
+        let now = now_ms();
+        let ids: Vec<String> = self
+            .list_interrupted()
+            .into_iter()
+            .filter(|r| completion::record_matches_completion(r, meta, now))
+            .map(|r| r.request_id)
+            .collect();
+        self.mark_interrupted_completed_ids_with_output(&ids, output)
+    }
+
+    pub fn mark_interrupted_task_complete(&self, task_id: &str) -> usize {
+        let needle = task_id.trim();
+        if needle.is_empty() {
+            return 0;
+        }
+        let ids: Vec<String> = self
+            .list_interrupted()
+            .into_iter()
+            .filter(|r| {
+                r.status == PromptStatus::Interrupted
+                    && r.task_id.as_deref().map(str::trim) == Some(needle)
+            })
+            .map(|r| r.request_id)
+            .collect();
+        self.mark_interrupted_completed_ids(&ids)
+    }
+
+    pub fn mark_interrupted_task_prefix_complete(&self, task_or_batch: &str) -> usize {
+        let needle = task_or_batch.trim();
+        if needle.is_empty() {
+            return 0;
+        }
+        let prefix = format!("{needle}:");
+        let ids: Vec<String> = self
+            .list_interrupted()
+            .into_iter()
+            .filter(|r| {
+                r.status == PromptStatus::Interrupted
+                    && r.task_id
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|t| t == needle || t.starts_with(&prefix))
+            })
+            .map(|r| r.request_id)
+            .collect();
+        self.mark_interrupted_completed_ids(&ids)
+    }
+
+    pub fn unresolved_interrupted_tasks(&self) -> Vec<(String, String, i64)> {
+        self.list_interrupted()
+            .into_iter()
+            .filter_map(|r| {
+                if r.status != PromptStatus::Interrupted {
+                    return None;
+                }
+                let t = r.task_id?.trim().to_string();
+                if t.is_empty() {
+                    return None;
+                }
+                Some((r.request_id, t, r.enqueued_at_ms))
+            })
+            .collect()
+    }
+
+    pub fn mark_interrupted_completed_ids(&self, request_ids: &[String]) -> usize {
+        self.mark_interrupted_completed_ids_with_output(request_ids, None)
+    }
+
+    fn mark_interrupted_completed_ids_with_output(
+        &self,
+        request_ids: &[String],
+        output: Option<&str>,
+    ) -> usize {
+        if request_ids.is_empty() {
+            return 0;
+        }
+        match self.backend.mark_interrupted_complete(request_ids, output) {
+            Ok(n) => {
+                if n > 0 {
+                    self.notify();
+                }
+                n
+            }
+            Err(err) => {
+                eprintln!("locaility: queue_store mark_interrupted_complete failed: {err}");
+                0
+            }
+        }
     }
 
     pub fn list_upcoming(&self) -> Vec<QueuedPromptRecord> {
@@ -604,50 +684,7 @@ impl QueueStore {
 /// RAII cleanup guard for a tracked prompt in `QueueStore`.
 /// Transitions `queued -> running` via `mark_running`, and deletes the row
 /// automatically when dropped (on completion, error, timeout, disconnect, or cancel).
-pub struct QueueGuard {
-    store: Arc<QueueStore>,
-    request_id: String,
-    active: bool,
-}
-
-impl QueueGuard {
-    fn inactive(store: Arc<QueueStore>) -> Self {
-        Self {
-            store,
-            request_id: String::new(),
-            active: false,
-        }
-    }
-
-    pub fn mark_running(&self, slot: &str, node: &str) {
-        if self.active && !self.request_id.is_empty() {
-            self.store.mark_running(&self.request_id, slot, node);
-        }
-    }
-
-    pub fn finish(&mut self) {
-        if self.active && !self.request_id.is_empty() {
-            self.active = false;
-            self.store.remove(&self.request_id);
-        }
-    }
-
-    /// Disarm without removing the row (used in crash-recovery tests to simulate
-    /// abrupt process termination).
-    #[cfg(test)]
-    pub fn leak_for_crash_test(mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for QueueGuard {
-    fn drop(&mut self) {
-        if self.active && !self.request_id.is_empty() {
-            self.active = false;
-            self.store.remove(&self.request_id);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ttl_override;

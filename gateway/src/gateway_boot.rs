@@ -118,3 +118,48 @@ pub(crate) fn spawn_sighup_reload(state: state::AppState) -> tokio::task::JoinHa
 pub(crate) fn spawn_sighup_reload(_state: state::AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(std::future::pending::<()>())
 }
+
+pub(crate) fn spawn_event_fanout(
+    app_state: &state::AppState,
+    state_dir: &std::path::Path,
+) -> (
+    tokio::task::JoinHandle<()>,
+    Option<PathBuf>,
+    Option<tokio::task::JoinHandle<()>>,
+) {
+    let webhook_dispatcher = crate::events_io::spawn_webhook_dispatcher(
+        app_state.events.clone(),
+        app_state.webhooks.clone(),
+    );
+    let event_socket = app_state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .gateway
+        .event_socket
+        .clone();
+    let event_socket_path: Option<PathBuf> = match event_socket.as_deref() {
+        Some("") | Some("none") => None,
+        Some(p) => Some(PathBuf::from(p)),
+        None => Some(state_dir.join("events.sock")),
+    };
+    let event_socket_task = event_socket_path
+        .as_deref()
+        .and_then(|p| crate::events_io::spawn_unix_socket(app_state.events.clone(), p));
+    let (coordinator_url, coordinator_key_env) = {
+        let cfg = app_state.config.read().unwrap_or_else(|e| e.into_inner());
+        (
+            cfg.gateway.coordinator_event_url.clone(),
+            cfg.gateway.coordinator_signing_key_env.clone(),
+        )
+    };
+    if let Some(url) = coordinator_url {
+        let signing_key = coordinator_key_env
+            .as_deref()
+            .and_then(|env| std::env::var(env).ok())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        crate::events_io::spawn_worker_event_pusher(app_state.events.clone(), url, signing_key);
+    }
+    (webhook_dispatcher, event_socket_path, event_socket_task)
+}

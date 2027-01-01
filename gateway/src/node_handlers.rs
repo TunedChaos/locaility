@@ -541,17 +541,56 @@ mod tests {
             "isolated CPU slot must not share GPU router lock"
         );
         assert_eq!(
-            crate::runtime::isolated_slot_port_offset(0, "llamacpp"),
-            50,
-            "idx 0 isolated llamacpp slot must never bind backend_port + 0"
+            crate::runtime::isolated_slot_port_offset(0, 1),
+            1,
+            "1-slot idx 0 isolated slot must bind backend_port + 1"
         );
-        for media_rt in ["sdcpp", "whispercpp", "piper"] {
+        assert_eq!(
+            crate::runtime::isolated_slot_port_offset(0, 2),
+            2,
+            "2-slot worker idx 0 isolated slot must bind backend_port + 2 (inside 18771..=18778)"
+        );
+        assert_eq!(crate::runtime::isolated_slot_port_offset(1, 2), 1);
+        assert_eq!(crate::runtime::isolated_slot_port_offset(0, 3), 3);
+        assert_eq!(
+            crate::runtime::isolated_runtime_health_path("llamacpp"),
+            "/models"
+        );
+        assert_eq!(
+            crate::runtime::isolated_runtime_health_path("sdcpp"),
+            "/v1/models"
+        );
+        for media_rt in ["whispercpp", "piper"] {
             assert_eq!(
-                crate::runtime::isolated_slot_port_offset(0, media_rt),
-                50,
-                "idx 0 isolated {media_rt} slot must also reserve backend_port + 0 for shared router"
+                crate::runtime::isolated_runtime_health_path(media_rt),
+                "/health",
+                "{media_rt} warm-reuse probe must target /health"
             );
         }
+
+        // Bind a temporary listener on `base + 1` to simulate an active or TIME_WAIT
+        // socket on `worker-cpu`'s preferred port; `pick_isolated_slot_port` must
+        // rotate cleanly inside `base + 1..=base + 7` without colliding with `base + 2`
+        // (`idx == 0` isolated slot) or any reserved sibling port.
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = held.local_addr().unwrap().port();
+        let base_port = busy_port.saturating_sub(1);
+        let picked =
+            crate::runtime::pick_isolated_slot_port("127.0.0.1", base_port, 1, 2, &[base_port + 2]);
+        assert_ne!(picked, busy_port, "must skip busy/TIME_WAIT preferred port");
+        assert_ne!(picked, base_port, "must never pick shared GPU router port");
+        assert_ne!(
+            picked,
+            base_port + 2,
+            "must skip reserved sibling slot port"
+        );
+        assert!(
+            picked >= base_port + 3 && picked <= base_port + 7,
+            "rotated port {picked} must stay inside contiguous worker block {}..={}",
+            base_port + 3,
+            base_port + 7
+        );
+        drop(held);
 
         let g_cpu = state.slot_lock(&key_cpu).lock_owned().await;
         assert!(

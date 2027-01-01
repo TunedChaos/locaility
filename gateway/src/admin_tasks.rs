@@ -131,6 +131,7 @@ pub async fn release(
                 state.scheduler.release_task_hold(task_id);
             }
             state.scheduler.release_task_hold(&task);
+            state.queue_store.mark_interrupted_task_complete(&task);
             state.scheduler.wake();
             json_response(StatusCode::OK, &json!({"released": freed, "task": task}))
         }

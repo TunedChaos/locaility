@@ -148,7 +148,7 @@ async fn wait_until_idle_times_out_without_interrupting() {
 }
 
 #[test]
-fn bench_agent_excluded_from_usage_roi_and_effort() {
+fn bench_agent_counted_in_usage_but_not_savings_and_excluded_from_effort() {
     let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-usage-excl");
     let db = crate::usage::UsageDb::new(&dir).unwrap();
     let mut real = crate::usage::UsageRecord {
@@ -182,8 +182,12 @@ fn bench_agent_excluded_from_usage_roi_and_effort() {
         .build()
         .unwrap();
     let rep = rt.block_on(db.report(None, "model"));
-    assert_eq!(rep["local_requests"], 1);
-    assert_eq!(rep["completion_tokens"], 50);
+    // Benchmark rows count in usage totals but not in savings or retries.
+    assert_eq!(rep["local_requests"], 2);
+    assert_eq!(rep["completion_tokens"], 9050);
+    assert_eq!(rep["benchmark_requests"], 1);
+    assert_eq!(rep["first_pass_requests"], 1);
+    assert_eq!(rep["retry_requests"], 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

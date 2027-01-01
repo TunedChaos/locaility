@@ -125,7 +125,7 @@ pub(crate) async fn send_with_failover(
     // No failover for the local node, unconfigured slots, or strict node pins:
     // the reference's 502 backend_error path (record appended, slot released there).
     if hint.is_some_and(|h| h.strict_pin) || !failover_applies(state, &dispatch.slot_name) {
-        in_flight.disarm();
+        in_flight.disarm_and_clear_live();
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
     let cleared = hint.map(crate::lb::RoutingHint::without_target);
@@ -185,7 +185,7 @@ pub(crate) async fn collect_or_failover(
         || hint.is_some_and(|h| h.strict_pin)
         || !failover_applies(state, &dispatch.slot_name)
     {
-        in_flight.disarm();
+        in_flight.disarm_and_clear_live();
         return Err(proxy::backend_unreachable(state, record, dispatch, started).await);
     }
     let cleared = hint.map(crate::lb::RoutingHint::without_target);
@@ -213,7 +213,7 @@ pub(crate) async fn collect_or_failover(
     match retry_resp.into_body().collect().await {
         Ok(collected) => Ok((collected.to_bytes(), failed_slot)),
         Err(_) => {
-            in_flight.disarm();
+            in_flight.disarm_and_clear_live();
             Err(proxy::backend_unreachable(state, record, dispatch, retry_started).await)
         }
     }
@@ -252,7 +252,7 @@ async fn retry_on_sibling(
     // Record the failed attempt, then clean the slot up: release first
     // (in-flight count back to zero), then mark the node down so release's
     // down-node cleanup empties the slot, and invalidate it as well.
-    in_flight.disarm();
+    in_flight.disarm_and_clear_live();
     state.lb.record_error(&failed.slot_name, model);
     record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
     record.outcome = Some("backend_error".to_string());
@@ -319,7 +319,7 @@ async fn retry_on_sibling(
         retry_dispatch.route_kind = crate::lb::ROUTE_POOL_OVERFLOW;
         in_flight.set_model(model);
     }
-    in_flight.rearm(&retry_dispatch.slot_name, retry_started);
+    in_flight.rearm_with_live(state, &retry_dispatch, model, retry_started);
     // The retry slot may serve the model under a different name (hook
     // runtimes) or a different pool member; rewrite the body's model field
     // using bounded RFC 8259 parsing (skips binary multipart payloads cleanly).
@@ -368,7 +368,7 @@ async fn retry_on_sibling(
         }
         // The retry failed too: no further failover, plain 502.
         Ok(None) | Err(_) => {
-            in_flight.disarm();
+            in_flight.disarm_and_clear_live();
             Err(proxy::backend_unreachable(state, record, &retry_dispatch, retry_started).await)
         }
     }

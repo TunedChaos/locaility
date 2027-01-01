@@ -19,7 +19,7 @@ use crate::bench::energy_window;
 use crate::bench::promote::{promote_role, stats_note};
 use crate::bench::report::aggregate;
 use crate::bench::speed_safety;
-use crate::bench::stream::{run_case, CaseResult};
+use crate::bench::stream::{build_bench_case_headers, run_case_with_headers, CaseResult};
 use crate::bench::suites::{load_suites, BenchCase};
 use crate::cli_kit::take_opt_val;
 use crate::cli_use;
@@ -320,8 +320,11 @@ pub async fn run_challenge_ladder(
         let all_installed: Vec<String> = cfg
             .models
             .iter()
-            .filter(|(_, m)| {
-                cfg.runtime == "static" || m.url.is_some() || crate::runtime::is_downloaded(m)
+            .filter(|(n, m)| {
+                crate::bench::calibrate::model_eligible_for_bench_role(&role, n, m)
+                    && (cfg.runtime == "static"
+                        || m.url.is_some()
+                        || crate::runtime::is_downloaded(m))
             })
             .map(|(n, _)| n.clone())
             .collect();
@@ -369,9 +372,12 @@ pub async fn run_challenge_ladder(
             )
             .await;
 
+            let case_hdrs =
+                build_bench_case_headers(&admin_hdrs, None, None, Some(target_node.as_str()));
             let mut case_results: Vec<CaseResult> = Vec::with_capacity(cases.len());
             for case in &cases {
-                case_results.push(run_case(&client, &gateway, model, case).await);
+                case_results
+                    .push(run_case_with_headers(&client, &gateway, &case_hdrs, model, case).await);
             }
             let stats = aggregate(&case_results);
             let energy = pwin
@@ -626,5 +632,62 @@ mod tests {
         assert!((opts.quality_floor - 0.95).abs() < 1e-6);
         assert!(opts.promote);
         assert!(opts.dry_run);
+    }
+
+    #[tokio::test]
+    async fn challenge_dry_run_filters_dedicated_media_runtimes_by_role_modality() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-ladder-media-filter");
+        let cfg_val = serde_json::json!({
+            "runtime": "static",
+            "default_model": "qwen3-4b",
+            "slots": [{"name": "gpu0", "memory_gib": 24.0}],
+            "models": {
+                "qwen3-4b": {"memory_gib": 3.5, "capabilities": ["code"]},
+                "piper-lessac": {
+                    "runtime": "piper",
+                    "memory_gib": 0.5,
+                    "modalities": ["audio_out"],
+                    "facets": ["audio/speech/tts"]
+                },
+                "whisper-turbo": {
+                    "runtime": "whispercpp",
+                    "memory_gib": 1.5,
+                    "modalities": ["audio_in"],
+                    "facets": ["audio/stt"]
+                },
+                "sd15-q4": {
+                    "runtime": "sdcpp",
+                    "memory_gib": 3.5,
+                    "modalities": ["image_out"],
+                    "facets": ["creative/image_gen"]
+                }
+            }
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&cfg_val).unwrap(),
+        )
+        .unwrap();
+        let cfg = Config::from_value(&cfg_val).unwrap();
+
+        let code_opts =
+            parse_challenge_args(&["--role".into(), "code".into(), "--dry-run".into()]).unwrap();
+        let code_rep = run_challenge_ladder(&code_opts, &dir, &cfg).await.unwrap();
+        assert_eq!(
+            code_rep.roles[0].ordered_models,
+            vec!["qwen3-4b".to_string()],
+            "chat role ladder must exclude piper/whispercpp/sdcpp dedicated media runtimes"
+        );
+
+        let tts_opts =
+            parse_challenge_args(&["--role".into(), "audio-tts".into(), "--dry-run".into()])
+                .unwrap();
+        let tts_rep = run_challenge_ladder(&tts_opts, &dir, &cfg).await.unwrap();
+        assert_eq!(
+            tts_rep.roles[0].ordered_models,
+            vec!["piper-lessac".to_string()],
+            "audio-tts ladder must include only audio_out piper runtime models"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

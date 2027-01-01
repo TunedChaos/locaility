@@ -241,9 +241,6 @@ fn summarize_rows(rows: &[UsageRecord]) -> UsageSummary {
     let mut roi = crate::usage::RoiTotals::default();
 
     for r in rows {
-        if r.agent.as_deref() == Some("locaility-bench") {
-            continue;
-        }
         if r.kind == "local" && !matches!(r.outcome.as_deref(), None | Some("ok")) {
             continue;
         }
@@ -267,7 +264,12 @@ fn summarize_rows(rows: &[UsageRecord]) -> UsageSummary {
             roi.completion += ct;
             roi.latency_ms += latency;
             roi.cached += cached;
-            if r.rounds.unwrap_or(1) > 1 || r.is_retry.unwrap_or(0) != 0 {
+            if crate::usage::is_benchmark_traffic(r.agent.as_deref(), r.task_id.as_deref()) {
+                roi.benchmark_requests += 1;
+                roi.benchmark_prompt += pt;
+                roi.benchmark_cached += cached;
+                roi.benchmark_completion += ct;
+            } else if r.rounds.unwrap_or(1) > 1 || r.is_retry.unwrap_or(0) != 0 {
                 roi.retry_requests += 1;
                 roi.retry_prompt += pt;
                 roi.retry_cached += cached;
@@ -425,6 +427,11 @@ pub fn cmd_usage(argv: &[String], db: &UsageDb) -> i32 {
         roi["est_retry_churn_usd"].as_f64().unwrap_or(0.0),
         roi["avg_tok_s"].as_f64().unwrap_or(0.0),
         roi["warm_hit_pct"].as_f64().unwrap_or(0.0),
+    );
+    println!(
+        "benchmarks: {} requests, ${:.4} at cloud rates (not counted)",
+        roi["benchmark_requests"].as_i64().unwrap_or(0),
+        roi["est_benchmark_usd"].as_f64().unwrap_or(0.0),
     );
     println!();
     if !window.agents.is_empty() {

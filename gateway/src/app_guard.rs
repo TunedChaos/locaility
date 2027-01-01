@@ -89,6 +89,9 @@ impl AppProfile {
             return None;
         }
         let cmdline = proc.cmdline.to_lowercase();
+        if cmdline.contains("--transport stdio") || cmdline.contains("--transport=stdio") {
+            return None;
+        }
         let is_export = !self.export_args.is_empty()
             && self.export_args.iter().any(|tok| cmdline.contains(tok));
         if is_export {

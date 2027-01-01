@@ -519,6 +519,9 @@ pub(crate) async fn admin_plan_release(
     }
     let _ = state.task_holds.release_prefix(&task_id).await;
     let holds_cleared = state.scheduler.release_task_hold_prefix(&task_id).len();
+    state
+        .queue_store
+        .mark_interrupted_task_prefix_complete(&task_id);
     let leases = state.placement_leases.release(&task_id);
     let mut results = Vec::new();
     for lease in &leases {

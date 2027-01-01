@@ -404,3 +404,94 @@ fn breakpoint_traps_are_ignored_but_real_faults_stay_crashes() {
     assert_eq!(events[1].kind, "crash");
     assert_eq!(events[3].kind, "oom");
 }
+
+#[test]
+fn migration_upgrades_legacy_sample_json_and_partial_tables_losslessly() {
+    // 1. Pre-freeze 0.x schema: `(ts INTEGER PRIMARY KEY, sample_json TEXT NOT NULL)`.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE monitor_samples (ts INTEGER PRIMARY KEY, sample_json TEXT NOT NULL);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO monitor_samples (ts, sample_json) VALUES (1500, ?1)",
+        [r#"{"resolution_s":10,"cpu_pct":42.5,"ram_total_gib":32.0,"ram_used_gib":12.25,"top_procs":[{"name":"llama-server","pid":77,"rss_mib":2048.0}]}"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO monitor_samples (ts, sample_json) VALUES (1505, '{\"ok\":true}')",
+        [],
+    )
+    .unwrap();
+
+    migrate(&conn).unwrap();
+    // Idempotent second run.
+    migrate(&conn).unwrap();
+
+    // Exact frozen v1 column list (no leftover NOT NULL `sample_json` column).
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(monitor_samples)")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(
+        cols,
+        vec![
+            "ts",
+            "resolution_s",
+            "cpu_pct",
+            "ram_total_gib",
+            "ram_used_gib",
+            "ram_avail_gib",
+            "swap_total_gib",
+            "swap_used_gib",
+            "vram_total_gib",
+            "vram_used_gib",
+            "gpu_util_pct",
+            "gpu_power_w",
+            "top_procs_json",
+        ]
+    );
+
+    // Legacy rows survived and parsed JSON fields where present, and new inserts succeed!
+    insert_sample(&conn, &sample_at(1600, Some(9.5), None), 5).unwrap();
+    let payload = build_payload(
+        &conn,
+        &MonitorConfig::default(),
+        "latest",
+        200,
+        50,
+        10,
+        1605,
+    )
+    .expect("build_payload succeeds after legacy migration");
+    assert_eq!(payload["latest_sample"]["ts"], 1600);
+    let samples = payload["window"]["samples"].as_array().unwrap();
+    assert_eq!(samples.len(), 3);
+    assert_eq!(samples[0]["ts"], 1500);
+    assert_eq!(samples[0]["resolution_s"], 10);
+    assert_eq!(samples[0]["cpu_pct"], 42.5);
+    assert_eq!(samples[0]["ram_used_gib"], 12.25);
+    assert_eq!(samples[0]["top_procs"][0]["name"], "llama-server");
+    assert_eq!(samples[1]["ts"], 1505);
+    assert_eq!(samples[1]["resolution_s"], 5);
+
+    // 2. Partial table missing `resolution_s` and `gpu_power_w` without `sample_json`.
+    let conn2 = Connection::open_in_memory().unwrap();
+    conn2
+        .execute_batch("CREATE TABLE monitor_samples (ts INTEGER PRIMARY KEY, cpu_pct REAL);")
+        .unwrap();
+    conn2
+        .execute(
+            "INSERT INTO monitor_samples (ts, cpu_pct) VALUES (2000, 15.0)",
+            [],
+        )
+        .unwrap();
+    migrate(&conn2).unwrap();
+    insert_sample(&conn2, &sample_at(2005, Some(6.0), None), 5).unwrap();
+    let latest2 = latest_sample(&conn2).unwrap().unwrap();
+    assert_eq!(latest2["ts"], 2005);
+    assert_eq!(latest2["resolution_s"], 5);
+}

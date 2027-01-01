@@ -211,6 +211,10 @@ pub fn migrate_usage_db(conn: &Connection) -> Result<i64, String> {
     conn.execute_batch(crate::finder::actions::DOWNLOADS_SCHEMA)
         .map_err(|e| format!("downloads migration failed: {e}"))?;
 
+    // One-time data fix: reset the retry counters (rounds / is_retry) on
+    // existing rows after backing up the database. Usage rows are kept.
+    crate::usage::bench::reset_retry_counters_once(conn)?;
+
     // Record ordered migration milestones in `schema_migrations` (idempotent).
     let now = clock::utc_now_iso();
     for (ver, desc) in [
@@ -258,6 +262,26 @@ pub fn migrate_queue_db(conn: &Connection) -> Result<i64, String> {
         return Err(format!(
             "queue.db schema_version {existing} is newer than supported version {QUEUE_DB_SCHEMA_VERSION}; upgrade LocAIlity or see docs/migrations.md"
         ));
+    }
+    if table_exists(conn, "queue_entries") {
+        for (col, ty) in [
+            ("prompt_uuid", "TEXT"),
+            ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("replay_body", "TEXT"),
+            ("retry_output", "TEXT"),
+        ] {
+            if !has_column(conn, "queue_entries", col) {
+                conn.execute(
+                    &format!("ALTER TABLE queue_entries ADD COLUMN {col} {ty}"),
+                    [],
+                )
+                .map_err(|e| format!("queue.db migration add column {col}: {e}"))?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_queue_prompt_uuid ON queue_entries (prompt_uuid);",
+        )
+        .map_err(|e| format!("queue.db prompt_uuid index failed: {e}"))?;
     }
     conn.execute_batch(SCHEMA_MIGRATIONS_DDL)
         .map_err(|e| format!("queue.db schema_migrations DDL failed: {e}"))?;

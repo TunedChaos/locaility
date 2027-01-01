@@ -131,7 +131,8 @@ async fn run_single_step(
         "model": api_model,
         "messages": msgs,
         "max_tokens": eff_max_tokens,
-        "stream": false,
+        "stream": true,
+        "stream_options": {"include_usage": true},
     });
     if let Some(t) = step
         .temp
@@ -173,7 +174,9 @@ async fn run_single_step(
 
     let url = format!("{endpoint}/v1/chat/completions");
     let (status, res, resp_hdrs) =
-        match http_client::post_json_with_headers(&url, &hdrs, &body, TIMEOUT_S).await {
+        match crate::cli_ask::stream_http::post_chat_stream_or_json(&url, &hdrs, &body, TIMEOUT_S)
+            .await
+        {
             Ok(triple) => triple,
             Err(e) => {
                 return DagStepOutcome {

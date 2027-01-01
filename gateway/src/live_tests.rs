@@ -360,3 +360,38 @@ fn live_allowed_matrix() {
     assert!(!is_live_allowed(false, true, true, true));
     assert!(!is_live_allowed(false, false, false, false));
 }
+
+#[test]
+fn extracts_input_prompts_completions_deltas_and_top_level_text() {
+    // /v1/audio/speech and /v1/embeddings carry top-level `input` string or string array.
+    let (latest_tts, full_tts) =
+        prompt_parts(r#"{"model":"piper-lessac","input":"Synthesize this sentence."}"#);
+    assert_eq!(latest_tts, "Synthesize this sentence.");
+    assert_eq!(full_tts, "Synthesize this sentence.");
+
+    let (latest_emb, full_emb) =
+        prompt_parts(r#"{"model":"bge","input":["first chunk","second chunk"]}"#);
+    assert_eq!(latest_emb, "second chunk");
+    assert_eq!(full_emb, "first chunk\n\nsecond chunk");
+
+    // SSE deltas with `delta.reasoning`, `delta.text`, and completions `choices[].text`.
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"step1 \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"text\":\"step2 \"}}]}\n\n",
+        "data: {\"choices\":[{\"text\":\"step3\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    assert_eq!(extract_delta_text(sse.as_bytes()), "step1 step2 step3");
+
+    // Top-level `text` (Whisper /v1/audio/transcriptions) and reasoning-only final message.
+    assert_eq!(
+        extract_final_text(br#"{"text":"transcribed audio transcript"}"#),
+        "transcribed audio transcript"
+    );
+    assert_eq!(
+        extract_final_text(
+            br#"{"choices":[{"message":{"content":"","reasoning_content":"thought only"}}]}"#
+        ),
+        "thought only"
+    );
+}

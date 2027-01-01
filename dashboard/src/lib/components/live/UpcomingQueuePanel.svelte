@@ -1,10 +1,10 @@
 <!-- dashboard/src/lib/components/live/UpcomingQueuePanel.svelte -->
 <script lang="ts">
 	import { apiPost } from '$lib/api/client';
+	import InterruptedPromptsSection from '$lib/components/live/InterruptedPromptsSection.svelte';
 	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
-	import type { InterruptedEntry } from '$lib/types/gateway';
 	import {
 		batchQueuedRequestIds,
 		formatPromptSnippet,
@@ -21,8 +21,6 @@
 	let uiState = $state<UpcomingUiState>({ ...INITIAL_UPCOMING_STATE });
 	let busyAction = $state(false);
 	let statusMsg = $state('');
-	let copiedId = $state<string | null>(null);
-	let copyFailedId = $state<string | null>(null);
 	let statusTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const liveAllowed = $derived(
@@ -32,13 +30,6 @@
 	);
 	const upcoming = $derived(liveAllowed ? (gatewayStore.live?.upcoming ?? []) : []);
 	const interrupted = $derived(liveAllowed ? (gatewayStore.live?.interrupted ?? []) : []);
-	const interruptedRows = $derived(
-		interrupted.map((item) => ({
-			item,
-			meta: formatUpcomingMetaLabel(item),
-			snippet: formatPromptSnippet(item)
-		}))
-	);
 
 	$effect(() => {
 		const ids = upcoming.map((u) => u.request_id);
@@ -66,6 +57,15 @@
 		batchQueuedRequestIds(upcoming, selectedBatch?.batchId ?? null)
 	);
 	const headerLabel = $derived(formatUpcomingHeaderLabel(upcoming.length, interrupted.length));
+	const upcomingRailRows = $derived(
+		upcoming.map((item, idx) => ({
+			item,
+			idx,
+			active: item.request_id === uiState.selectedRequestId,
+			meta: formatUpcomingMetaLabel(item),
+			snippet: formatPromptSnippet(item)
+		}))
+	);
 
 	function showStatus(msg: string): void {
 		statusMsg = msg;
@@ -137,58 +137,12 @@
 		showStatus(`Cancelled ${cancelledCount}/${reqIds.length} queued batch prompt(s).`);
 		await gatewayStore.refreshCore();
 	}
-
-	async function dismissInterrupted(reqId: string): Promise<void> {
-		if (!reqId || busyAction) return;
-		busyAction = true;
-		const res = await apiPost<{ dismissed?: boolean }>(
-			`/admin/queue/${encodeURIComponent(reqId)}/dismiss`,
-			{}
-		);
-		busyAction = false;
-		showStatus(res.ok ? 'Dismissed interrupted prompt.' : res.message || `Dismiss failed (HTTP ${res.status}).`);
-		await gatewayStore.refreshCore();
-	}
-
-	async function copyInterruptedPrompt(entry: InterruptedEntry): Promise<void> {
-		const text = String(entry.prompt || entry.prompt_preview || '');
-		let ok = false;
-		try {
-			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(text);
-				ok = true;
-			}
-		} catch {
-			ok = false;
-		}
-		if (!ok && typeof document !== 'undefined') {
-			const ta = document.createElement('textarea');
-			ta.value = text;
-			ta.setAttribute('readonly', '');
-			ta.style.position = 'fixed';
-			ta.style.opacity = '0';
-			document.body.appendChild(ta);
-			ta.select();
-			try {
-				ok = document.execCommand('copy');
-			} catch {
-				ok = false;
-			}
-			document.body.removeChild(ta);
-		}
-		copiedId = ok ? entry.request_id : null;
-		copyFailedId = ok ? null : entry.request_id;
-		setTimeout(() => {
-			if (copiedId === entry.request_id) copiedId = null;
-			if (copyFailedId === entry.request_id) copyFailedId = null;
-		}, 1_200);
-	}
 </script>
 
 <div
 	id="live-upcoming"
 	hidden={!liveAllowed}
-	class="live-upcoming mt-3 min-w-0 border-t border-base-300/80 pt-3"
+	class="live-upcoming @container/upcoming mt-3 min-w-0 border-t border-base-300/80 pt-3"
 >
 	<div id="live-upcoming-headwrap" class="live-up-head flex flex-wrap items-center gap-2">
 		<button
@@ -250,195 +204,199 @@
 					</button>
 				</div>
 
-				<div class="live-up-meta flex flex-wrap items-center gap-1.5">
-					<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
-						<span class="text-base-content/55">model</span>
-						<span class="ml-1 font-semibold">{selectedEntry.model || '?'}</span>
-					</span>
-					<ModeBadges
-						mode={selectedEntry.execution_mode}
-						runtime={selectedEntry.runtime}
-						urgency={selectedEntry.urgency}
-						showUrgencyPrefix={true}
-						size="sm"
-					/>
-					{#if selectedEntry.node}
-						<NodeBadge node={selectedEntry.node} />
-					{/if}
-					{#if selectedEntry.slot}
-						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
-							<span class="text-base-content/55">slot</span>
-							<span class="ml-1">{selectedEntry.slot}</span>
-						</span>
-					{/if}
-					<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
-						<span class="text-base-content/55">wait</span>
-						<span class="ml-1">{formatUpcomingWait(selectedEntry.wait_ms)}</span>
-					</span>
-					{#if selectedEntry.agent}
-						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
-							<span class="text-base-content/55">agent</span>
-							<span class="ml-1">{selectedEntry.agent}</span>
-						</span>
-					{/if}
-					{#if selectedBatch?.batchId}
-						<span
-							class="pill badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent"
+				<div
+					class="live-up-split grid min-w-0 grid-cols-1 items-start gap-3 {upcoming.length > 1
+						? '@min-[900px]/upcoming:grid-cols-[minmax(260px,340px)_minmax(0,1fr)]'
+						: ''}"
+				>
+					{#if upcoming.length > 1}
+						<div
+							class="live-up-rail hidden max-h-72 min-w-0 flex-col gap-1.5 overflow-y-auto pr-0.5 @min-[900px]/upcoming:flex"
+							role="listbox"
+							aria-label="Queued prompts"
 						>
-							batch {selectedBatch.batchId}
-						</span>
-						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
-							<span class="text-base-content/55">subtask</span>
-							<span class="ml-1">{selectedBatch.subtaskId}</span>
-						</span>
-					{:else if selectedEntry.task}
-						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
-							<span class="text-base-content/55">task</span>
-							<span class="ml-1">{selectedEntry.task}</span>
-						</span>
+							{#each upcomingRailRows as { item, idx, active, meta, snippet } (item.request_id)}
+								<button
+									type="button"
+									role="option"
+									aria-selected={active}
+									data-upcoming-item={item.request_id}
+									class="flex min-w-0 flex-col gap-1 rounded-md border px-2.5 py-2 text-left text-xs transition-colors {active
+										? 'border-primary/60 bg-primary/10 text-base-content'
+										: 'border-base-300 bg-base-100/70 text-base-content/80 hover:bg-base-200/70'}"
+									onclick={() => selectByIndex(idx)}
+								>
+									<div class="flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[11px]">
+										<span class="font-semibold text-primary">#{idx + 1}</span>
+										<span class="font-semibold">{item.model || '?'}</span>
+										{#if item.node}
+											<NodeBadge node={item.node} />
+										{/if}
+										<span class="ml-auto text-base-content/60 tabular-nums">
+											{formatUpcomingWait(item.wait_ms)}
+										</span>
+									</div>
+									{#if meta}
+										<div
+											class="min-w-0 font-mono text-[11px] text-base-content/55 [overflow-wrap:anywhere]"
+										>
+											{meta}
+										</div>
+									{/if}
+									<div class="min-w-0 text-xs text-base-content/80 [overflow-wrap:anywhere]">
+										{snippet || '(empty prompt)'}
+									</div>
+								</button>
+							{/each}
+						</div>
 					{/if}
-					{#if selectedEntry.step != null}
-						<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
-							<span class="text-base-content/55">step</span>
-							<span class="ml-1">
-								{selectedEntry.steps_declared != null
-									? `${selectedEntry.step}/${selectedEntry.steps_declared}`
-									: String(selectedEntry.step)}
+
+					<div class="live-up-detail flex min-w-0 flex-col gap-2.5">
+						<div class="live-up-meta flex flex-wrap items-center gap-1.5">
+							<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+								<span class="text-base-content/55">model</span>
+								<span class="ml-1 font-semibold">{selectedEntry.model || '?'}</span>
 							</span>
-						</span>
-					{/if}
-				</div>
+							<ModeBadges
+								mode={selectedEntry.execution_mode}
+								runtime={selectedEntry.runtime}
+								urgency={selectedEntry.urgency}
+								showUrgencyPrefix={true}
+								size="sm"
+							/>
+							{#if selectedEntry.node}
+								<NodeBadge node={selectedEntry.node} />
+							{/if}
+							{#if selectedEntry.slot}
+								<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+									<span class="text-base-content/55">slot</span>
+									<span class="ml-1">{selectedEntry.slot}</span>
+								</span>
+							{/if}
+							<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+								<span class="text-base-content/55">wait</span>
+								<span class="ml-1">{formatUpcomingWait(selectedEntry.wait_ms)}</span>
+							</span>
+							{#if selectedEntry.agent}
+								<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+									<span class="text-base-content/55">agent</span>
+									<span class="ml-1">{selectedEntry.agent}</span>
+								</span>
+							{/if}
+							{#if selectedBatch?.batchId}
+								<span
+									class="pill badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent"
+								>
+									batch {selectedBatch.batchId}
+								</span>
+								<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+									<span class="text-base-content/55">subtask</span>
+									<span class="ml-1">{selectedBatch.subtaskId}</span>
+								</span>
+							{:else if selectedEntry.task}
+								<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+									<span class="text-base-content/55">task</span>
+									<span class="ml-1">{selectedEntry.task}</span>
+								</span>
+							{/if}
+							{#if selectedEntry.step != null}
+								<span class="pill badge badge-sm border-base-300 bg-base-100 font-mono text-[11px]">
+									<span class="text-base-content/55">step</span>
+									<span class="ml-1">
+										{selectedEntry.steps_declared != null
+											? `${selectedEntry.step}/${selectedEntry.steps_declared}`
+											: String(selectedEntry.step)}
+									</span>
+								</span>
+							{/if}
+						</div>
 
-				<div class="live-pane flex min-w-0 flex-col">
-					<div
-						class="live-pane-head flex flex-wrap items-center gap-2 rounded-t-md border border-b-0 border-base-300 bg-base-200/80 px-2.5 py-1 text-xs"
-					>
-						<span class="live-pane-title font-semibold text-base-content">Queued prompt</span>
-						<button
-							id="live-upcoming-expand"
-							type="button"
-							aria-expanded={uiState.promptExpanded}
-							class="live-up-expand btn btn-ghost btn-xs ml-auto h-6 min-h-0 px-2 text-xs"
-							onclick={() => (uiState = { ...uiState, promptExpanded: !uiState.promptExpanded })}
-						>
-							{uiState.promptExpanded ? 'Show latest message' : 'Show full prompt'}
-						</button>
-					</div>
-					<div
-						id="live-upcoming-promptbox"
-						class="live-prompt overflow-y-auto rounded-b-md border border-base-300 bg-base-100/80 p-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap {uiState.promptExpanded
-							? 'expanded h-64'
-							: 'h-28'}"
-					>{uiState.promptExpanded
-							? String(selectedEntry.prompt || selectedEntry.prompt_preview || '')
-							: String(selectedEntry.prompt_preview || selectedEntry.prompt || '')}</div>
-				</div>
-
-				{#if uiState.pendingCancelId === selectedEntry.request_id}
-					<div
-						class="live-up-confirm flex flex-wrap items-center gap-2 rounded-md border border-error/50 bg-error/15 px-3 py-2 text-xs text-error"
-						role="alert"
-					>
-						<span>Cancel this queued prompt? The waiting client receives a non-retryable cancellation.</span>
-						<button
-							id="live-upcoming-confirm"
-							type="button"
-							disabled={busyAction}
-							class="btn btn-error btn-xs"
-							onclick={confirmCancel}
-						>
-							Confirm cancel
-						</button>
-						<button
-							id="live-upcoming-keep"
-							type="button"
-							disabled={busyAction}
-							class="btn btn-ghost btn-xs text-base-content"
-							onclick={() => (uiState = { ...uiState, pendingCancelId: null })}
-						>
-							Keep
-						</button>
-					</div>
-				{:else}
-					<div class="live-up-actions flex flex-wrap items-center gap-2">
-						<button
-							id="live-upcoming-cancel"
-							type="button"
-							class="btn btn-outline btn-error btn-xs"
-							onclick={() => (uiState = { ...uiState, pendingCancelId: selectedEntry.request_id })}
-						>
-							Cancel queued prompt
-						</button>
-						{#if siblingQueuedIds.length > 1}
-							<button
-								id="live-upcoming-cancel-batch"
-								type="button"
-								disabled={busyAction}
-								class="btn btn-outline btn-warning btn-xs"
-								onclick={() => cancelBatchQueued(siblingQueuedIds)}
+						<div class="live-pane flex min-w-0 flex-col">
+							<div
+								class="live-pane-head flex flex-wrap items-center gap-2 rounded-t-md border border-b-0 border-base-300 bg-base-200/80 px-2.5 py-1 text-xs"
 							>
-								Cancel batch ({siblingQueuedIds.length})
-							</button>
+								<span class="live-pane-title font-semibold text-base-content">Queued prompt</span>
+								<button
+									id="live-upcoming-expand"
+									type="button"
+									aria-expanded={uiState.promptExpanded}
+									class="live-up-expand btn btn-ghost btn-xs ml-auto h-6 min-h-0 px-2 text-xs"
+									onclick={() => (uiState = { ...uiState, promptExpanded: !uiState.promptExpanded })}
+								>
+									{uiState.promptExpanded ? 'Show latest message' : 'Show full prompt'}
+								</button>
+							</div>
+							<div
+								id="live-upcoming-promptbox"
+								class="live-prompt overflow-y-auto rounded-b-md border border-base-300 bg-base-100/80 p-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere] {uiState.promptExpanded
+									? 'expanded h-64'
+									: 'h-28'}"
+							>{uiState.promptExpanded
+									? String(selectedEntry.prompt || selectedEntry.prompt_preview || '')
+									: String(selectedEntry.prompt_preview || selectedEntry.prompt || '')}</div>
+						</div>
+
+						{#if uiState.pendingCancelId === selectedEntry.request_id}
+							<div
+								class="live-up-confirm flex flex-wrap items-center gap-2 rounded-md border border-error/50 bg-error/15 px-3 py-2 text-xs text-error"
+								role="alert"
+							>
+								<span>Cancel this queued prompt? The waiting client receives a non-retryable cancellation.</span>
+								<button
+									id="live-upcoming-confirm"
+									type="button"
+									disabled={busyAction}
+									class="btn btn-error btn-xs"
+									onclick={confirmCancel}
+								>
+									Confirm cancel
+								</button>
+								<button
+									id="live-upcoming-keep"
+									type="button"
+									disabled={busyAction}
+									class="btn btn-ghost btn-xs text-base-content"
+									onclick={() => (uiState = { ...uiState, pendingCancelId: null })}
+								>
+									Keep
+								</button>
+							</div>
+						{:else}
+							<div class="live-up-actions flex flex-wrap items-center gap-2">
+								<button
+									id="live-upcoming-cancel"
+									type="button"
+									class="btn btn-outline btn-error btn-xs"
+									onclick={() =>
+										(uiState = { ...uiState, pendingCancelId: selectedEntry.request_id })}
+								>
+									Cancel queued prompt
+								</button>
+								{#if siblingQueuedIds.length > 1}
+									<button
+										id="live-upcoming-cancel-batch"
+										type="button"
+										disabled={busyAction}
+										class="btn btn-outline btn-warning btn-xs"
+										onclick={() => cancelBatchQueued(siblingQueuedIds)}
+									>
+										Cancel batch ({siblingQueuedIds.length})
+									</button>
+								{/if}
+							</div>
 						{/if}
 					</div>
-				{/if}
+				</div>
 			{:else if interrupted.length === 0}
 				<div class="live-up-empty text-xs text-base-content/55">No queued prompts.</div>
 			{/if}
 
-			{#if interruptedRows.length > 0}
-				<div class="live-interrupted border-t border-base-300/80 pt-2.5">
-					<div class="live-int-title mb-2 text-xs font-semibold text-warning">
-						Interrupted (crash recovered)
-					</div>
-					<ul class="live-int-list m-0 flex list-none flex-col gap-2 p-0">
-						{#each interruptedRows as { item, meta, snippet } (item.request_id)}
-							<li
-								class="live-int-item flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-base-300 bg-base-100/80 px-2.5 py-2"
-							>
-								<div class="live-int-info flex min-w-0 flex-1 flex-col gap-0.5">
-									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-										<span class="live-int-meta font-mono text-[11px] text-base-content/60">
-											{item.model || '?'}{meta ? ` | ${meta}` : ''}
-										</span>
-										<ModeBadges
-											mode={item.execution_mode}
-											runtime={item.runtime}
-											urgency={item.urgency}
-										/>
-									</div>
-									<span class="live-int-preview text-xs break-words text-base-content">
-										{snippet}
-									</span>
-								</div>
-								<div class="live-int-btns flex shrink-0 items-center gap-1.5">
-									<button
-										type="button"
-										data-req-id={item.request_id}
-										class="live-int-copy btn btn-outline btn-xs"
-										onclick={() => copyInterruptedPrompt(item)}
-									>
-										{copiedId === item.request_id
-											? 'Copied'
-											: copyFailedId === item.request_id
-												? 'Copy failed'
-												: 'Copy prompt'}
-									</button>
-									<button
-										type="button"
-										data-req-id={item.request_id}
-										disabled={busyAction}
-										class="live-int-dismiss btn btn-ghost btn-xs text-warning"
-										onclick={() => dismissInterrupted(item.request_id)}
-									>
-										Dismiss
-									</button>
-								</div>
-							</li>
-						{/each}
-					</ul>
-				</div>
-			{/if}
+			<InterruptedPromptsSection
+				{interrupted}
+				{busyAction}
+				onBusyChange={(next) => (busyAction = next)}
+				onStatus={showStatus}
+			/>
 		</div>
 	{/if}
 </div>

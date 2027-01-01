@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use crate::bench::energy_window;
 use crate::bench::report::aggregate;
 use crate::bench::speed_safety;
-use crate::bench::stream::{run_case, CaseResult};
+use crate::bench::stream::{build_bench_case_headers, run_case_with_headers, CaseResult};
 use crate::bench::suites::{load_suites, BenchCase};
 use crate::cli_kit::take_opt_val;
 use crate::cli_use;
@@ -235,6 +235,21 @@ fn model_matches_role(name: &str, spec: &ModelSpec, role: &str, tier: Tier) -> b
     has_cap || has_facet || infer_tier(name, spec) == tier
 }
 
+/// True when `spec` is runtime- and modality-compatible with benchmark `role`.
+pub(crate) fn model_eligible_for_bench_role(role: &str, name: &str, spec: &ModelSpec) -> bool {
+    if !(spec.has_external_url() && spec.runtime.is_none())
+        && !crate::bench::auto_probe_facets::runtime_matches_specialty_role(
+            spec.runtime.as_deref(),
+            role,
+        )
+    {
+        return false;
+    }
+    let req_mods = crate::bench::auto_probe_facets::bench_role_required_modalities(role);
+    let model_mods = crate::facets::effective_model_modalities(name, spec);
+    crate::facets::model_satisfies_modalities(&model_mods, req_mods)
+}
+
 /// Select baseline + up to `max_challengers` hardware-eligible installed models.
 pub fn pick_calibration_models(
     cfg: &Config,
@@ -266,16 +281,7 @@ pub fn pick_calibration_models(
     let req_mods = crate::bench::auto_probe_facets::bench_role_required_modalities(role);
     let mut eligible: Vec<(bool, bool, String)> = Vec::new();
     for (name, spec) in &cfg.models {
-        if !(spec.has_external_url() && spec.runtime.is_none())
-            && !crate::bench::auto_probe_facets::runtime_matches_specialty_role(
-                spec.runtime.as_deref(),
-                role,
-            )
-        {
-            continue;
-        }
-        let model_mods = crate::facets::effective_model_modalities(name, spec);
-        if !crate::facets::model_satisfies_modalities(&model_mods, req_mods) {
+        if !model_eligible_for_bench_role(role, name, spec) {
             continue;
         }
         if !model_fits_any_slot(cfg, spec, fallback_budget_gib) {
@@ -627,7 +633,7 @@ async fn run_calibrate(
     }
     let admin_hdrs = cli_use::admin_headers(cfg);
     let hold_id = format!("bench-calibrate-{}", std::process::id());
-    let total_steps = (selected.len() * cases.len()) as u32;
+    let total_steps = (selected.len() * cases.len()) as u32 + 2;
     let held = match speed_safety::acquire_local_bench_hold(
         &gateway,
         &admin_hdrs,
@@ -648,13 +654,27 @@ async fn run_calibrate(
     let mut summaries = Vec::with_capacity(selected.len());
     for model in &selected {
         let node = energy_window::resolve_target_node(cfg, model);
+        let case_hdrs = build_bench_case_headers(
+            &admin_hdrs,
+            held.then_some(hold_id.as_str()),
+            Some(total_steps),
+            Some(node.as_str()),
+        );
+        // Tag calibration samples as benchmark traffic so they never count as
+        // agent retries or savings. The shared hold id is kept for the slot hold.
+        let mut case_hdrs = case_hdrs;
+        case_hdrs.retain(|(k, _)| !k.eq_ignore_ascii_case("X-LOCAILITY-Agent"));
+        case_hdrs.push((
+            "X-LOCAILITY-Agent".to_string(),
+            crate::bench::speed_served::BENCH_AGENT.to_string(),
+        ));
         let (tare, rate) =
             energy_window::measure_http_idle_tare(&gateway, &admin_hdrs, &node, 2).await;
         let pwin =
             energy_window::HttpPowerWindow::start(&gateway, &admin_hdrs, &node, tare, rate).await;
         let mut results = Vec::with_capacity(cases.len());
         for case in &cases {
-            results.push(run_case(&client, &gateway, model, case).await);
+            results.push(run_case_with_headers(&client, &gateway, &case_hdrs, model, case).await);
         }
         let stats = aggregate(&results);
         let energy_val = pwin

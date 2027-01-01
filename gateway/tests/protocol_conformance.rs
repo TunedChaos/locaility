@@ -633,3 +633,48 @@ async fn client_disconnect_releases_slot_and_task_hold_on_protocols() {
     .await;
     assert_eq!(ok.status, 200, "follow-up failed: {}", ok.text());
 }
+
+#[tokio::test]
+async fn translated_messages_and_responses_echo_prompt_id_header() {
+    let (_fake, gw) = start_harness("proto-prompt-id").await;
+    let custom_uuid = "12345678-1234-4123-8123-123456789abc";
+
+    let msg = post_json(
+        gw.port,
+        "/v1/messages",
+        &json!({
+            "model": "coder",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "hello anthropic"}]
+        }),
+        &[("X-LOCAILITY-Prompt-Id", custom_uuid)],
+    )
+    .await;
+    assert_eq!(msg.status, 200, "messages failed: {}", msg.text());
+    assert_eq!(
+        msg.header("x-locaility-prompt-id"),
+        Some(custom_uuid),
+        "expected X-LOCAILITY-Prompt-Id on /v1/messages response: {:?}",
+        msg.headers
+    );
+
+    let resp = post_json(
+        gw.port,
+        "/v1/responses",
+        &json!({
+            "model": "coder",
+            "input": "hello responses"
+        }),
+        &[],
+    )
+    .await;
+    assert_eq!(resp.status, 200, "responses failed: {}", resp.text());
+    let derived = resp
+        .header("x-locaility-prompt-id")
+        .expect("expected derived X-LOCAILITY-Prompt-Id on /v1/responses");
+    assert_eq!(
+        derived.len(),
+        36,
+        "must be canonical 36-char UUID: {derived}"
+    );
+}

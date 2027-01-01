@@ -277,16 +277,69 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		]
 	},
 	{
+		id: 'post-admin-queue-dismiss-batch',
+		group: 'queue_tasks',
+		method: 'POST',
+		path: '/admin/queue/dismiss',
+		auth: 'admin_bearer',
+		summary: 'Batch-dismiss selected or all crash-recovered interrupted prompts',
+		description: 'Atomically deletes selected (request_ids) or all (all: true) non-retrying interrupted entries, skipping entries currently retrying.',
+		bodyFields: [
+			{ name: 'all', type: 'boolean', description: 'Dismiss all non-retrying interrupted prompts.' },
+			{ name: 'request_ids', type: 'string[]', description: 'Specific interrupted request IDs to dismiss.' }
+		],
+		sampleBody: { all: true },
+		responses: [{ status: 200, label: 'OK', description: 'Batch dismiss result.', example: { dismissed: 2, request_ids: ['req-1', 'req-2'], skipped_retrying: 0 } }]
+	},
+	{
+		id: 'post-admin-queue-retry-batch',
+		group: 'queue_tasks',
+		method: 'POST',
+		path: '/admin/queue/retry',
+		auth: 'admin_bearer',
+		summary: 'Batch-retry selected or all incomplete crash-recovered prompts',
+		description: 'Claims eligible incomplete entries into retrying state and replays them asynchronously on the gateway.',
+		bodyFields: [
+			{ name: 'all_incomplete', type: 'boolean', description: 'Retry all incomplete replayable interrupted prompts.' },
+			{ name: 'request_ids', type: 'string[]', description: 'Specific incomplete interrupted request IDs to retry.' },
+			{ name: 'model', type: 'string', description: 'Optional model override (such as "auto" or another configured model name).' }
+		],
+		sampleBody: { all_incomplete: true },
+		responses: [{ status: 202, label: 'Accepted', description: 'Batch retry scheduled.', example: { retrying: 2, request_ids: ['req-1', 'req-2'], skipped: 0 } }]
+	},
+	{
 		id: 'post-admin-queue-dismiss',
 		group: 'queue_tasks',
 		method: 'POST',
 		path: '/admin/queue/{request_id}/dismiss',
 		auth: 'admin_bearer',
-		summary: 'Dismiss a finished or cancelled queue entry',
-		description: 'Removes a completed/cancelled entry from the dashboard upcoming/recent queue feed.',
+		summary: 'Dismiss one crash-recovered interrupted prompt',
+		description: 'Removes a crash-recovered entry from the queue store (returns 409 Conflict if currently retrying).',
 		params: [{ name: 'request_id', in: 'path', type: 'string', required: true, sampleVal: 'req-1735680000-1', description: 'Request ID.' }],
 		sampleBody: {},
-		responses: [{ status: 200, label: 'OK', description: 'Entry dismissed.', example: { dismissed: true } }]
+		responses: [
+			{ status: 200, label: 'OK', description: 'Entry dismissed.', example: { dismissed: true } },
+			{ status: 409, label: 'Conflict', description: 'Entry is currently retrying and cannot be dismissed.' }
+		]
+	},
+	{
+		id: 'post-admin-queue-retry',
+		group: 'queue_tasks',
+		method: 'POST',
+		path: '/admin/queue/{request_id}/retry',
+		auth: 'admin_bearer',
+		summary: 'Force-retry one incomplete crash-recovered prompt',
+		description: 'Claims an incomplete crash-recovered prompt into retrying state, replays it asynchronously, and stores bounded retry_output on completion.',
+		params: [{ name: 'request_id', in: 'path', type: 'string', required: true, sampleVal: 'req-1735680000-1', description: 'Interrupted request ID.' }],
+		bodyFields: [
+			{ name: 'model', type: 'string', description: 'Optional model override (such as "auto" or another configured model name).' }
+		],
+		sampleBody: {},
+		responses: [
+			{ status: 202, label: 'Accepted', description: 'Retry started.', example: { retrying: true, request_id: 'req-1735680000-1' } },
+			{ status: 409, label: 'Conflict', description: 'Prompt is already retrying or already complete.' },
+			{ status: 422, label: 'Unprocessable Entity', description: 'Binary multipart upload cannot be replayed.' }
+		]
 	},
 	{
 		id: 'post-admin-tasks-hold',

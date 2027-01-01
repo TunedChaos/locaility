@@ -7,16 +7,16 @@
 	import { PAGE_SECTIONS } from '$lib/utils/nav_catalog';
 </script>
 
-<div class="flex min-w-0 flex-col gap-4">
+<div class="@container/energy flex min-w-0 flex-col gap-4">
 	<PageSectionsBar sections={PAGE_SECTIONS.energy} />
 
 	<EnergyOverview />
 
-	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-		<div class="min-w-0 xl:col-span-6">
+	<div class="grid grid-cols-1 gap-4 @min-[860px]/energy:grid-cols-12">
+		<div class="min-w-0 @min-[860px]/energy:col-span-6">
 			<UpsStatusCard />
 		</div>
-		<div class="min-w-0 xl:col-span-6">
+		<div class="min-w-0 @min-[860px]/energy:col-span-6">
 			<UtilityRateCard />
 		</div>
 	</div>

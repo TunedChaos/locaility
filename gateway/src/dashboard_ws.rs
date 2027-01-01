@@ -122,6 +122,9 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
 /// fixed disabled shape that leaks nothing.
 pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
     if allowed {
+        state
+            .usage
+            .reconcile_interrupted_completions(&state.queue_store);
         let (mut upcoming, mut interrupted) = state.queue_store.snapshot_json();
         let details = {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
@@ -287,8 +290,13 @@ async fn serve(
             // A task started, completed, or failed (issue #34): mark the
             // snapshot dirty. The throttled tick below pushes it at most
             // every BUS_THROTTLE, so a burst of events cannot spin the socket.
-            _ = bus_rx.recv() => {
-                bus_dirty = true;
+            bus_ev = bus_rx.recv() => {
+                match bus_ev {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        bus_dirty = true;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
             }
             _ = bus_tick.tick(), if bus_dirty => {
                 bus_dirty = false;
@@ -297,17 +305,24 @@ async fn serve(
                 }
             }
             // A slot started, streamed, or finished: mark the live view dirty.
-            // The throttled tick below pushes it at most every LIVE_THROTTLE.
+            // Lagged receivers must still mark dirty so bursts of >128 token
+            // chunks never drop the latest live state.
             live = live_rx.recv(), if live_allowed => {
-                if live.is_ok() {
-                    live_dirty = true;
+                match live {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        live_dirty = true;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             // A queued prompt arrived, started, cancelled, or was dismissed
             // (issues #45, #46): mark the live view dirty so Upcoming updates.
             q_ev = queue_rx.recv(), if live_allowed => {
-                if q_ev.is_ok() {
-                    live_dirty = true;
+                match q_ev {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        live_dirty = true;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             _ = live_tick.tick(), if live_allowed => {

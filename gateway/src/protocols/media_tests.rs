@@ -241,3 +241,189 @@ async fn media_routes_enforce_strict_modality_gates_and_forward_binary_and_multi
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn media_routes_track_active_serving_and_summarize_binary_outputs() {
+    let mock_app = Router::new()
+        .route(
+            "/v1/audio/transcriptions",
+            post(|| async move {
+                tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+                axum::Json(json!({"text": "hello from whisper"}))
+            }),
+        )
+        .route(
+            "/v1/audio/speech",
+            post(|| async move {
+                tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+                (
+                    [(axum::http::header::CONTENT_TYPE, "audio/wav")],
+                    Bytes::from_static(&[0x52, 0x49, 0x46, 0x46, 0x00, 0x01, 0xFF, 0xFE]),
+                )
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-media-live");
+    let mut models = BTreeMap::new();
+    models.insert(
+        "whisper-turbo".into(),
+        ModelSpec {
+            url: Some(backend_url.clone()),
+            memory_gib: 3.0,
+            modalities: vec!["audio_in".into()],
+            ..ModelSpec::default()
+        },
+    );
+    models.insert(
+        "piper-lessac".into(),
+        ModelSpec {
+            url: Some(backend_url),
+            memory_gib: 1.0,
+            modalities: vec!["audio_out".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let cfg = Config {
+        runtime: "static".into(),
+        slots: vec![SlotConfig {
+            name: "slot1".into(),
+            memory_gib: 24.0,
+            ..SlotConfig::default()
+        }],
+        models,
+        ..Config::default()
+    };
+    let cfg_arc = Arc::new(RwLock::new(cfg));
+    let sched = crate::scheduler::Scheduler::new(
+        Arc::clone(&cfg_arc),
+        crate::controller::Controller::Static,
+    );
+    let usage = Arc::new(crate::usage::UsageDb::new(&dir).unwrap());
+    let holds =
+        crate::task_holds::TaskHolds::new(&dir.join("holds.db"), 3600, 60, 120, 300, 5).unwrap();
+    let state = AppState::new(
+        cfg_arc,
+        sched,
+        crate::controller::Controller::Static,
+        usage,
+        holds,
+        None,
+    );
+    let live_tracker = Arc::clone(&state.live);
+    let app = crate::router(state);
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_base = format!("http://{}", gw_listener.local_addr().unwrap());
+    let gw_handle = tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, app).await;
+    });
+    let client = crate::state::build_backend_client();
+
+    // 1. Speech synthesis (/v1/audio/speech) reports active=true while running, then clean summary.
+    let tts_url = format!("{gw_base}/v1/audio/speech");
+    let client_c = client.clone();
+    let tts_fut = tokio::spawn(async move {
+        client_c
+            .request(
+                Request::builder()
+                    .method("POST")
+                    .uri(tts_url)
+                    .header("host", "127.0.0.1")
+                    .header("content-type", "application/json")
+                    .body(Full::new(Bytes::from(
+                        json!({"model": "piper-lessac", "input": "Welcome aboard"}).to_string(),
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    });
+
+    let mut saw_tts_active = false;
+    for _ in 0..15 {
+        let snap = live_tracker.snapshot();
+        if snap.iter().any(|s| {
+            s["slot"] == json!("slot1")
+                && s["model"] == json!("piper-lessac")
+                && s["active"] == json!(true)
+                && s["done"] == json!(false)
+                && s["prompt_preview"] == json!("Welcome aboard")
+        }) {
+            saw_tts_active = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let tts_resp = tts_fut.await.unwrap();
+    assert_eq!(tts_resp.status(), StatusCode::OK);
+    assert!(
+        saw_tts_active,
+        "LiveTracker must show active=true during /v1/audio/speech inference"
+    );
+    let after_tts = live_tracker.snapshot();
+    assert_eq!(after_tts[0]["done"], json!(true));
+    assert!(
+        after_tts[0]["output"]
+            .as_str()
+            .is_some_and(|o| o.contains("audio")),
+        "expected readable audio output summary, got {:?}",
+        after_tts[0]["output"]
+    );
+
+    // 2. Multipart audio transcription (/v1/audio/transcriptions) reports active=true and final transcript.
+    let bnd = "LiveAudioBoundary";
+    let mut mp = Vec::new();
+    mp.extend_from_slice(format!("--{bnd}\r\n").as_bytes());
+    mp.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\xFF\x00\r\n",
+    );
+    mp.extend_from_slice(format!("--{bnd}--\r\n").as_bytes());
+    let stt_url = format!("{gw_base}/v1/audio/transcriptions");
+    let client_c2 = client.clone();
+    let stt_fut = tokio::spawn(async move {
+        client_c2
+            .request(
+                Request::builder()
+                    .method("POST")
+                    .uri(stt_url)
+                    .header("host", "127.0.0.1")
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={bnd}"),
+                    )
+                    .body(Full::new(Bytes::from(mp)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    });
+
+    let mut saw_stt_active = false;
+    for _ in 0..15 {
+        let snap = live_tracker.snapshot();
+        if snap.iter().any(|s| {
+            s["model"] == json!("whisper-turbo")
+                && s["active"] == json!(true)
+                && s["done"] == json!(false)
+        }) {
+            saw_stt_active = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let stt_resp = stt_fut.await.unwrap();
+    assert_eq!(stt_resp.status(), StatusCode::OK);
+    assert!(
+        saw_stt_active,
+        "LiveTracker must show active=true during /v1/audio/transcriptions inference"
+    );
+    let after_stt = live_tracker.snapshot();
+    assert_eq!(after_stt[0]["output"], json!("hello from whisper"));
+
+    gw_handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

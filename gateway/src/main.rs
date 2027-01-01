@@ -153,7 +153,6 @@ mod verify_receipt;
 mod version;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use axum::routing::{get, post};
@@ -274,12 +273,21 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/live", get(admin::live))
         .route("/admin/queue", get(admin::queue))
         .route(
+            "/admin/queue/dismiss",
+            post(admin_queue::queue_dismiss_batch),
+        )
+        .route("/admin/queue/retry", post(admin_queue::queue_retry_batch))
+        .route(
             "/admin/queue/{request_id}/cancel",
             post(admin_queue::queue_cancel),
         )
         .route(
             "/admin/queue/{request_id}/dismiss",
             post(admin_queue::queue_dismiss),
+        )
+        .route(
+            "/admin/queue/{request_id}/retry",
+            post(admin_queue::queue_retry),
         )
         .route("/admin/bench/speed", get(admin_bench::speed))
         .route(
@@ -639,44 +647,9 @@ async fn run_gateway(args_vec: Vec<String>) {
     db_maint::spawn_maintenance_loop(app_state.clone());
     let control_worker = app_state.control.spawn_idle_worker(app_state.clone());
     // Event bus fan-out (issue #34): webhook dispatcher, optional NDJSON unix
-    // socket, and the worker-mode pusher when coordinator_event_url is set.
-    // Each is best-effort; a failure to start one is logged and the others
-    // keep running.
-    let webhook_dispatcher =
-        events_io::spawn_webhook_dispatcher(app_state.events.clone(), app_state.webhooks.clone());
-    let event_socket = app_state
-        .config
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .gateway
-        .event_socket
-        .clone();
-    // None means the default <state-dir>/events.sock; an empty string or
-    // "none" disables the socket entirely (issue #34).
-    let event_socket_path: Option<PathBuf> = match event_socket.as_deref() {
-        Some("") | Some("none") => None,
-        Some(p) => Some(PathBuf::from(p)),
-        None => Some(state_dir.join("events.sock")),
-    };
-    let event_socket_task = event_socket_path
-        .as_deref()
-        .and_then(|p| events_io::spawn_unix_socket(app_state.events.clone(), p));
-    let (coordinator_url, coordinator_key_env) = {
-        let cfg = app_state.config.read().unwrap_or_else(|e| e.into_inner());
-        (
-            cfg.gateway.coordinator_event_url.clone(),
-            cfg.gateway.coordinator_signing_key_env.clone(),
-        )
-    };
-    if let Some(url) = coordinator_url {
-        // The signing key lives in an env var, read now and never stored.
-        let signing_key = coordinator_key_env
-            .as_deref()
-            .and_then(|env| std::env::var(env).ok())
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty());
-        events_io::spawn_worker_event_pusher(app_state.events.clone(), url, signing_key);
-    }
+    // socket, and worker-mode pusher when coordinator_event_url is set.
+    let (webhook_dispatcher, event_socket_path, event_socket_task) =
+        gateway_boot::spawn_event_fanout(&app_state, &state_dir);
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,

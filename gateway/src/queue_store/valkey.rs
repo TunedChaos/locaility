@@ -7,292 +7,21 @@
 //! verification for `valkeys://` (and `rediss://`). Credentials are never
 //! permitted in the URL; auth tokens are read strictly from `auth_token_env`.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::process::{Child, Command, Stdio};
+#[path = "valkey_conn.rs"]
+mod conn_io;
+
 use std::sync::Mutex;
-use std::time::Duration;
 
-use super::{
-    now_ms, validate_url, PromptStatus, QueueBackendKind, QueueStoreBackend, QueueStoreConfig,
-    QueueStoreError, QueuedPromptRecord,
+use super::completion::{
+    apply_attach_retry, collapse_duplicate_interrupted, ensure_record_uuid, is_endpoint_replayable,
+    is_record_ttl_expired, BulkDismissResult, BulkDismissTarget, ClaimRetryOutcome,
+    DismissSingleOutcome,
 };
-
-const DEFAULT_PORT: u16 = 6379;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[derive(Debug, Clone)]
-struct ParsedValkeyUrl {
-    tls: bool,
-    host: String,
-    port: u16,
-    db: u16,
-}
-
-fn parse_valkey_url(url: &str) -> Result<ParsedValkeyUrl, QueueStoreError> {
-    validate_url(QueueBackendKind::Valkey, url)?;
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or_else(|| QueueStoreError::Config("missing URL scheme".into()))?;
-    let tls = matches!(scheme.to_ascii_lowercase().as_str(), "valkeys" | "rediss");
-    let (authority, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], Some(&rest[idx + 1..])),
-        None => (rest, None),
-    };
-    if authority.is_empty() {
-        return Err(QueueStoreError::Config("empty valkey host".into()));
-    }
-    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
-        let (h, after) = bracketed
-            .split_once(']')
-            .ok_or_else(|| QueueStoreError::Config("unclosed IPv6 host".into()))?;
-        let p = match after.strip_prefix(':') {
-            Some(ps) => ps
-                .parse::<u16>()
-                .map_err(|_| QueueStoreError::Config("invalid valkey port".into()))?,
-            None if after.is_empty() => DEFAULT_PORT,
-            None => return Err(QueueStoreError::Config("invalid IPv6 authority".into())),
-        };
-        (h.to_string(), p)
-    } else if let Some((h, ps)) = authority.rsplit_once(':') {
-        let p = ps
-            .parse::<u16>()
-            .map_err(|_| QueueStoreError::Config("invalid valkey port".into()))?;
-        (h.to_string(), p)
-    } else {
-        (authority.to_string(), DEFAULT_PORT)
-    };
-    if host.is_empty() {
-        return Err(QueueStoreError::Config("empty valkey host".into()));
-    }
-    let db = match path.map(|p| p.split(['?', '#']).next().unwrap_or("")) {
-        None | Some("") => 0,
-        Some(raw) => raw
-            .parse::<u16>()
-            .map_err(|_| QueueStoreError::Config("invalid valkey database index".into()))?,
-    };
-    Ok(ParsedValkeyUrl {
-        tls,
-        host,
-        port,
-        db,
-    })
-}
-
-fn resolve_auth_token(cfg: &QueueStoreConfig) -> Result<Option<String>, QueueStoreError> {
-    let Some(env_name) = cfg.auth_token_env.as_deref() else {
-        return Ok(None);
-    };
-    match std::env::var(env_name) {
-        Ok(tok) if !tok.trim().is_empty() => Ok(Some(tok)),
-        Ok(_) => Err(QueueStoreError::Config(format!(
-            "valkey auth env var '{env_name}' is empty"
-        ))),
-        Err(_) => Err(QueueStoreError::Config(format!(
-            "valkey auth env var '{env_name}' is not set"
-        ))),
-    }
-}
-
-#[derive(Debug)]
-enum RespReply {
-    Simple(String),
-    Int(i64),
-    Bulk(Option<String>),
-    Array(Option<Vec<RespReply>>),
-}
-
-impl RespReply {
-    fn into_text(self) -> Result<Option<String>, QueueStoreError> {
-        match self {
-            Self::Simple(s) => Ok(Some(s)),
-            Self::Bulk(opt) => Ok(opt),
-            Self::Int(n) => Ok(Some(n.to_string())),
-            other => Err(QueueStoreError::Backend(format!(
-                "unexpected RESP2 text reply: {other:?}"
-            ))),
-        }
-    }
-
-    fn into_int(self) -> Result<i64, QueueStoreError> {
-        match self {
-            Self::Int(n) => Ok(n),
-            Self::Simple(s) => s
-                .parse::<i64>()
-                .map_err(|_| QueueStoreError::Backend(format!("non-integer reply '{s}'"))),
-            other => Err(QueueStoreError::Backend(format!(
-                "unexpected RESP2 int reply: {other:?}"
-            ))),
-        }
-    }
-
-    fn into_array(self) -> Result<Vec<RespReply>, QueueStoreError> {
-        match self {
-            Self::Array(Some(items)) => Ok(items),
-            Self::Array(None) => Ok(Vec::new()),
-            other => Err(QueueStoreError::Backend(format!(
-                "unexpected RESP2 array reply: {other:?}"
-            ))),
-        }
-    }
-}
-
-struct ValkeyConn {
-    reader: BufReader<Box<dyn Read + Send>>,
-    writer: Box<dyn Write + Send>,
-    child: Option<Child>,
-}
-
-impl Drop for ValkeyConn {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-impl ValkeyConn {
-    fn cmd(&mut self, args: &[&[u8]]) -> Result<RespReply, QueueStoreError> {
-        let mut buf = format!("*{}\r\n", args.len()).into_bytes();
-        for arg in args {
-            buf.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
-            buf.extend_from_slice(arg);
-            buf.extend_from_slice(b"\r\n");
-        }
-        self.writer.write_all(&buf)?;
-        self.writer.flush()?;
-        read_reply(&mut self.reader)
-    }
-}
-
-fn read_line(reader: &mut BufReader<Box<dyn Read + Send>>) -> Result<String, QueueStoreError> {
-    let mut line = String::new();
-    let n = reader.read_line(&mut line)?;
-    if n == 0 {
-        return Err(QueueStoreError::Backend(
-            "valkey connection closed unexpectedly".into(),
-        ));
-    }
-    Ok(line)
-}
-
-fn read_reply(reader: &mut BufReader<Box<dyn Read + Send>>) -> Result<RespReply, QueueStoreError> {
-    let line = read_line(reader)?;
-    let trimmed = line.trim_end_matches(['\r', '\n']);
-    let mut bytes = trimmed.bytes();
-    let prefix = bytes
-        .next()
-        .ok_or_else(|| QueueStoreError::Backend("empty RESP2 line".into()))?;
-    let body = &trimmed[1..];
-    match prefix {
-        b'+' => Ok(RespReply::Simple(body.to_string())),
-        b'-' => Err(QueueStoreError::Backend(format!("valkey error: {body}"))),
-        b':' => body
-            .parse::<i64>()
-            .map(RespReply::Int)
-            .map_err(|_| QueueStoreError::Backend(format!("invalid RESP2 int '{body}'"))),
-        b'$' => {
-            let len: i64 = body.parse().map_err(|_| {
-                QueueStoreError::Backend(format!("invalid RESP2 bulk len '{body}'"))
-            })?;
-            if len < 0 {
-                return Ok(RespReply::Bulk(None));
-            }
-            let mut data = vec![0u8; len as usize];
-            reader.read_exact(&mut data)?;
-            let mut crlf = [0u8; 2];
-            reader.read_exact(&mut crlf)?;
-            let text = String::from_utf8(data)
-                .map_err(|_| QueueStoreError::Backend("non-UTF-8 RESP2 bulk string".into()))?;
-            Ok(RespReply::Bulk(Some(text)))
-        }
-        b'*' => {
-            let count: i64 = body.parse().map_err(|_| {
-                QueueStoreError::Backend(format!("invalid RESP2 array len '{body}'"))
-            })?;
-            if count < 0 {
-                return Ok(RespReply::Array(None));
-            }
-            let mut items = Vec::with_capacity(count as usize);
-            for _ in 0..count {
-                items.push(read_reply(reader)?);
-            }
-            Ok(RespReply::Array(Some(items)))
-        }
-        _ => Err(QueueStoreError::Backend(format!(
-            "unexpected RESP2 prefix in '{trimmed}'"
-        ))),
-    }
-}
-
-fn connect(
-    cfg: &QueueStoreConfig,
-    parsed: &ParsedValkeyUrl,
-) -> Result<ValkeyConn, QueueStoreError> {
-    let target = format!("{}:{}", parsed.host, parsed.port);
-    let mut conn = if parsed.tls {
-        let mut cmd = Command::new("openssl");
-        cmd.args([
-            "s_client",
-            "-quiet",
-            "-verify_return_error",
-            "-servername",
-            &parsed.host,
-            "-connect",
-            &target,
-        ]);
-        if let Some(ca) = cfg.ca_cert.as_deref() {
-            cmd.arg("-CAfile").arg(ca);
-        }
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = cmd.spawn().map_err(|e| {
-            QueueStoreError::Backend(format!(
-                "failed to start openssl s_client for valkeys://: {e}"
-            ))
-        })?;
-        let writer = child
-            .stdin
-            .take()
-            .ok_or_else(|| QueueStoreError::Backend("openssl stdin missing".into()))?;
-        let reader = child
-            .stdout
-            .take()
-            .ok_or_else(|| QueueStoreError::Backend("openssl stdout missing".into()))?;
-        ValkeyConn {
-            reader: BufReader::new(Box::new(reader)),
-            writer: Box::new(writer),
-            child: Some(child),
-        }
-    } else {
-        let addr = target
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| QueueStoreError::Backend(format!("cannot resolve {target}")))?;
-        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
-        stream.set_read_timeout(Some(IO_TIMEOUT))?;
-        stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        let _ = stream.set_nodelay(true);
-        let reader_stream = stream.try_clone()?;
-        reader_stream.set_read_timeout(Some(IO_TIMEOUT))?;
-        ValkeyConn {
-            reader: BufReader::new(Box::new(reader_stream)),
-            writer: Box::new(stream),
-            child: None,
-        }
-    };
-    if let Some(tok) = resolve_auth_token(cfg)? {
-        conn.cmd(&[b"AUTH", tok.as_bytes()])?.into_text()?;
-    }
-    if parsed.db != 0 {
-        let db_s = parsed.db.to_string();
-        conn.cmd(&[b"SELECT", db_s.as_bytes()])?.into_text()?;
-    }
-    Ok(conn)
-}
+use super::{
+    now_ms, truncate_utf8, PromptStatus, QueueStoreBackend, QueueStoreConfig, QueueStoreError,
+    QueuedPromptRecord,
+};
+use conn_io::{connect, parse_valkey_url, ParsedValkeyUrl, ValkeyConn};
 
 pub struct ValkeyQueueStore {
     cfg: QueueStoreConfig,
@@ -348,11 +77,7 @@ impl ValkeyQueueStore {
         let flat = conn.cmd(&[b"HGETALL", key.as_bytes()])?.into_array()?;
         let mut iter = flat.into_iter();
         let now = now_ms();
-        let cutoff = if self.cfg.interrupted_ttl_s > 0 {
-            Some(now.saturating_sub((self.cfg.interrupted_ttl_s * 1000) as i64))
-        } else {
-            None
-        };
+        let completed_ttl_s = self.cfg.effective_completed_ttl_s();
         let mut keep = Vec::new();
         let mut expired_ids: Vec<String> = Vec::new();
         while let Some(k) = iter.next() {
@@ -363,13 +88,18 @@ impl ValkeyQueueStore {
             let Some(raw) = v.into_text()? else {
                 continue;
             };
-            let Ok(rec) = serde_json::from_str::<QueuedPromptRecord>(&raw) else {
+            let Ok(mut rec) = serde_json::from_str::<QueuedPromptRecord>(&raw) else {
                 expired_ids.push(key_id);
                 continue;
             };
-            if rec.status == PromptStatus::Interrupted
-                && cutoff.is_some_and(|c| rec.updated_at_ms < c)
-            {
+            ensure_record_uuid(&mut rec);
+            if is_record_ttl_expired(
+                rec.status,
+                rec.updated_at_ms,
+                now,
+                self.cfg.interrupted_ttl_s,
+                completed_ttl_s,
+            ) {
                 expired_ids.push(rec.request_id);
                 continue;
             }
@@ -389,15 +119,35 @@ impl ValkeyQueueStore {
     fn enforce_bounds(&self, conn: &mut ValkeyConn) -> Result<(), QueueStoreError> {
         let all = self.load_all_and_prune(conn)?;
         let mut to_drop: Vec<String> = Vec::new();
-        for status in [PromptStatus::Queued, PromptStatus::Interrupted] {
-            let mut group: Vec<&QueuedPromptRecord> =
-                all.iter().filter(|r| r.status == status).collect();
+        for is_interrupted in [false, true] {
+            let mut group: Vec<&QueuedPromptRecord> = all
+                .iter()
+                .filter(|r| {
+                    if is_interrupted {
+                        matches!(
+                            r.status,
+                            PromptStatus::Interrupted | PromptStatus::InterruptedComplete
+                        )
+                    } else {
+                        r.status == PromptStatus::Queued
+                    }
+                })
+                .collect();
             if group.len() > self.cfg.max_entries {
-                group.sort_by(|a, b| {
-                    a.enqueued_at_ms
-                        .cmp(&b.enqueued_at_ms)
-                        .then_with(|| a.request_id.cmp(&b.request_id))
-                });
+                if is_interrupted {
+                    group.sort_by(|a, b| {
+                        b.updated_at_ms
+                            .cmp(&a.updated_at_ms)
+                            .then_with(|| b.enqueued_at_ms.cmp(&a.enqueued_at_ms))
+                            .then_with(|| b.request_id.cmp(&a.request_id))
+                    });
+                } else {
+                    group.sort_by(|a, b| {
+                        a.enqueued_at_ms
+                            .cmp(&b.enqueued_at_ms)
+                            .then_with(|| a.request_id.cmp(&b.request_id))
+                    });
+                }
                 for rec in group.into_iter().skip(self.cfg.max_entries) {
                     to_drop.push(rec.request_id.clone());
                 }
@@ -417,19 +167,35 @@ impl ValkeyQueueStore {
 }
 
 impl QueueStoreBackend for ValkeyQueueStore {
-    fn enqueue(&self, record: &QueuedPromptRecord) -> Result<(), QueueStoreError> {
-        let bounded = record.bounded(self.cfg.max_prompt_bytes);
-        let payload = serde_json::to_vec(&bounded)?;
+    fn enqueue_or_attach_retry(
+        &self,
+        record: &QueuedPromptRecord,
+    ) -> Result<(String, bool), QueueStoreError> {
+        let mut bounded = record.bounded(self.cfg.max_prompt_bytes);
+        ensure_record_uuid(&mut bounded);
         let key = self.items_key();
         self.with_conn(|conn| {
-            conn.cmd(&[
-                b"HSET",
-                key.as_bytes(),
-                bounded.request_id.as_bytes(),
-                payload.as_slice(),
-            ])?
-            .into_int()?;
-            self.enforce_bounds(conn)
+            let all = self.load_all_and_prune(conn)?;
+            if let Some(mut existing) = all.into_iter().find(|r| {
+                r.prompt_uuid == bounded.prompt_uuid
+                    && matches!(
+                        r.status,
+                        PromptStatus::Interrupted | PromptStatus::InterruptedComplete
+                    )
+            }) {
+                let eid = existing.request_id.clone();
+                apply_attach_retry(&mut existing, &bounded, now_ms());
+                let payload = serde_json::to_vec(&existing)?;
+                conn.cmd(&[b"HSET", key.as_bytes(), eid.as_bytes(), payload.as_slice()])?
+                    .into_int()?;
+                return Ok((eid, true));
+            }
+            let id = bounded.request_id.clone();
+            let payload = serde_json::to_vec(&bounded)?;
+            conn.cmd(&[b"HSET", key.as_bytes(), id.as_bytes(), payload.as_slice()])?
+                .into_int()?;
+            self.enforce_bounds(conn)?;
+            Ok((id, false))
         })
     }
 
@@ -438,6 +204,7 @@ impl QueueStoreBackend for ValkeyQueueStore {
         request_id: &str,
         slot: &str,
         node: &str,
+        preserve_retrying: bool,
     ) -> Result<(), QueueStoreError> {
         let key = self.items_key();
         self.with_conn(|conn| {
@@ -448,7 +215,9 @@ impl QueueStoreBackend for ValkeyQueueStore {
                 return Ok(());
             };
             let mut rec: QueuedPromptRecord = serde_json::from_str(&raw)?;
-            rec.status = PromptStatus::Running;
+            if !preserve_retrying || !rec.status.is_interrupted_family() {
+                rec.status = PromptStatus::Running;
+            }
             rec.slot = Some(slot.to_string());
             rec.node = Some(node.to_string());
             rec.updated_at_ms = now_ms();
@@ -495,7 +264,7 @@ impl QueueStoreBackend for ValkeyQueueStore {
             let mut out: Vec<QueuedPromptRecord> = self
                 .load_all_and_prune(conn)?
                 .into_iter()
-                .filter(|r| r.status == PromptStatus::Interrupted)
+                .filter(|r| r.status.is_interrupted_family())
                 .collect();
             out.sort_by(|a, b| {
                 b.updated_at_ms
@@ -512,28 +281,195 @@ impl QueueStoreBackend for ValkeyQueueStore {
             let all = self.load_all_and_prune(conn)?;
             let now = now_ms();
             let mut changed = 0usize;
+            let mut int_rows = Vec::new();
             for mut rec in all {
-                if matches!(rec.status, PromptStatus::Queued | PromptStatus::Running) {
+                ensure_record_uuid(&mut rec);
+                if matches!(
+                    rec.status,
+                    PromptStatus::Queued
+                        | PromptStatus::Running
+                        | PromptStatus::InterruptedRetrying
+                ) {
                     rec.status = PromptStatus::Interrupted;
                     rec.updated_at_ms = now;
-                    let payload = serde_json::to_vec(&rec)?;
-                    conn.cmd(&[
-                        b"HSET",
-                        key.as_bytes(),
-                        rec.request_id.as_bytes(),
-                        payload.as_slice(),
-                    ])?
-                    .into_int()?;
                     changed += 1;
                 }
+                if rec.status.is_interrupted_family() {
+                    int_rows.push(rec);
+                }
+            }
+            let (winners, dropped) = collapse_duplicate_interrupted(int_rows);
+            for id in dropped {
+                let _ = conn.cmd(&[b"HDEL", key.as_bytes(), id.as_bytes()])?;
+            }
+            for w in winners {
+                let payload = serde_json::to_vec(&w)?;
+                conn.cmd(&[
+                    b"HSET",
+                    key.as_bytes(),
+                    w.request_id.as_bytes(),
+                    payload.as_slice(),
+                ])?
+                .into_int()?;
             }
             self.enforce_bounds(conn)?;
             Ok(changed)
         })
     }
 
-    fn dismiss_interrupted(&self, request_id: &str) -> Result<bool, QueueStoreError> {
+    fn dismiss_interrupted_checked(
+        &self,
+        request_id: &str,
+    ) -> Result<DismissSingleOutcome, QueueStoreError> {
         let key = self.items_key();
+        self.with_conn(|conn| {
+            let Some(raw) = conn
+                .cmd(&[b"HGET", key.as_bytes(), request_id.as_bytes()])?
+                .into_text()?
+            else {
+                return Ok(DismissSingleOutcome::NotFound);
+            };
+            let rec: QueuedPromptRecord = serde_json::from_str(&raw)?;
+            match rec.status {
+                PromptStatus::InterruptedRetrying => Ok(DismissSingleOutcome::CurrentlyRetrying),
+                PromptStatus::Interrupted | PromptStatus::InterruptedComplete => {
+                    let n = conn
+                        .cmd(&[b"HDEL", key.as_bytes(), request_id.as_bytes()])?
+                        .into_int()?;
+                    Ok(if n > 0 {
+                        DismissSingleOutcome::Dismissed
+                    } else {
+                        DismissSingleOutcome::NotFound
+                    })
+                }
+                PromptStatus::Queued | PromptStatus::Running => Ok(DismissSingleOutcome::NotFound),
+            }
+        })
+    }
+
+    fn dismiss_interrupted_batch(
+        &self,
+        target: &BulkDismissTarget,
+    ) -> Result<BulkDismissResult, QueueStoreError> {
+        let key = self.items_key();
+        self.with_conn(|conn| {
+            let all = self.load_all_and_prune(conn)?;
+            let mut res = BulkDismissResult::default();
+            let candidates: Vec<&QueuedPromptRecord> = match target {
+                BulkDismissTarget::All => all
+                    .iter()
+                    .filter(|r| r.status.is_interrupted_family())
+                    .collect(),
+                BulkDismissTarget::Ids(ids) => {
+                    all.iter().filter(|r| ids.contains(&r.request_id)).collect()
+                }
+            };
+            for rec in candidates {
+                match rec.status {
+                    PromptStatus::InterruptedRetrying => res.skipped_retrying += 1,
+                    PromptStatus::Interrupted | PromptStatus::InterruptedComplete => {
+                        let n = conn
+                            .cmd(&[b"HDEL", key.as_bytes(), rec.request_id.as_bytes()])?
+                            .into_int()?;
+                        if n > 0 {
+                            res.dismissed_ids.push(rec.request_id.clone());
+                        }
+                    }
+                    PromptStatus::Queued | PromptStatus::Running => {}
+                }
+            }
+            Ok(res)
+        })
+    }
+
+    fn mark_interrupted_complete(
+        &self,
+        request_ids: &[String],
+        output: Option<&str>,
+    ) -> Result<usize, QueueStoreError> {
+        let key = self.items_key();
+        let bounded_out = output
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8(s, self.cfg.max_prompt_bytes));
+        self.with_conn(|conn| {
+            let mut count = 0usize;
+            for id in request_ids {
+                let Some(raw) = conn
+                    .cmd(&[b"HGET", key.as_bytes(), id.as_bytes()])?
+                    .into_text()?
+                else {
+                    continue;
+                };
+                let mut rec: QueuedPromptRecord = serde_json::from_str(&raw)?;
+                if rec.status == PromptStatus::Interrupted {
+                    rec.status = PromptStatus::InterruptedComplete;
+                    rec.updated_at_ms = now_ms();
+                    if bounded_out.is_some() {
+                        rec.retry_output = bounded_out.clone();
+                    }
+                    let payload = serde_json::to_vec(&rec)?;
+                    conn.cmd(&[b"HSET", key.as_bytes(), id.as_bytes(), payload.as_slice()])?
+                        .into_int()?;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        })
+    }
+
+    fn claim_for_forced_retry(
+        &self,
+        request_id: &str,
+        model_override: Option<&str>,
+    ) -> Result<ClaimRetryOutcome, QueueStoreError> {
+        let key = self.items_key();
+        self.with_conn(|conn| {
+            let Some(raw) = conn
+                .cmd(&[b"HGET", key.as_bytes(), request_id.as_bytes()])?
+                .into_text()?
+            else {
+                return Ok(ClaimRetryOutcome::NotFound);
+            };
+            let mut rec: QueuedPromptRecord = serde_json::from_str(&raw)?;
+            ensure_record_uuid(&mut rec);
+            match rec.status {
+                PromptStatus::InterruptedRetrying => Ok(ClaimRetryOutcome::AlreadyRetrying),
+                PromptStatus::InterruptedComplete => Ok(ClaimRetryOutcome::AlreadyComplete),
+                PromptStatus::Interrupted => {
+                    if !is_endpoint_replayable(&rec.endpoint, rec.replay_body.is_some()) {
+                        return Ok(ClaimRetryOutcome::NonReplayable);
+                    }
+                    if let Some(m) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
+                        rec.model = m.to_string();
+                    }
+                    rec.status = PromptStatus::InterruptedRetrying;
+                    rec.retry_count = rec.retry_count.saturating_add(1);
+                    rec.updated_at_ms = now_ms();
+                    let payload = serde_json::to_vec(&rec)?;
+                    conn.cmd(&[
+                        b"HSET",
+                        key.as_bytes(),
+                        request_id.as_bytes(),
+                        payload.as_slice(),
+                    ])?
+                    .into_int()?;
+                    Ok(ClaimRetryOutcome::Claimed(Box::new(rec)))
+                }
+                PromptStatus::Queued | PromptStatus::Running => Ok(ClaimRetryOutcome::NotFound),
+            }
+        })
+    }
+
+    fn finish_interrupted_retry(
+        &self,
+        request_id: &str,
+        succeeded: bool,
+        output: Option<&str>,
+    ) -> Result<bool, QueueStoreError> {
+        let key = self.items_key();
+        let bounded_out = output
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8(s, self.cfg.max_prompt_bytes));
         self.with_conn(|conn| {
             let Some(raw) = conn
                 .cmd(&[b"HGET", key.as_bytes(), request_id.as_bytes()])?
@@ -541,14 +477,28 @@ impl QueueStoreBackend for ValkeyQueueStore {
             else {
                 return Ok(false);
             };
-            let rec: QueuedPromptRecord = serde_json::from_str(&raw)?;
-            if rec.status != PromptStatus::Interrupted {
+            let mut rec: QueuedPromptRecord = serde_json::from_str(&raw)?;
+            if !rec.status.is_interrupted_family() {
                 return Ok(false);
             }
-            let n = conn
-                .cmd(&[b"HDEL", key.as_bytes(), request_id.as_bytes()])?
-                .into_int()?;
-            Ok(n > 0)
+            rec.status = if succeeded {
+                PromptStatus::InterruptedComplete
+            } else {
+                PromptStatus::Interrupted
+            };
+            if bounded_out.is_some() {
+                rec.retry_output = bounded_out.clone();
+            }
+            rec.updated_at_ms = now_ms();
+            let payload = serde_json::to_vec(&rec)?;
+            conn.cmd(&[
+                b"HSET",
+                key.as_bytes(),
+                request_id.as_bytes(),
+                payload.as_slice(),
+            ])?
+            .into_int()?;
+            Ok(true)
         })
     }
 
