@@ -228,6 +228,80 @@ pub(super) fn insert_core_paths(paths: &mut Map<String, Value>) {
     );
 
     paths.insert(
+        "/v1/images/generations".into(),
+        json!({
+            "post": {
+                "tags": ["Inference & Protocols"],
+                "summary": "Generate 2D images (`Modality::ImageOut`)",
+                "description": "OpenAI-compatible `/v1/images/generations` endpoint enforcing a strict Tier-1 `image_out` modality gate across managed `sdcpp` (`stable-diffusion.cpp`) slots and external image backends.",
+                "parameters": routing_header_refs(),
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": { "type": "object", "required": ["prompt"] } } }
+                },
+                "responses": inference_responses("OpenAI image generation JSON response.")
+            }
+        }),
+    );
+
+    paths.insert(
+        "/v1/audio/transcriptions".into(),
+        json!({
+            "post": {
+                "tags": ["Inference & Protocols"],
+                "summary": "Transcribe speech audio (`Modality::AudioIn`)",
+                "description": "OpenAI-compatible `/v1/audio/transcriptions` speech-to-text endpoint accepting `multipart/form-data` binary audio uploads and JSON bodies under a strict Tier-1 `audio_in` modality gate.",
+                "parameters": routing_header_refs(),
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": { "schema": { "type": "object", "required": ["file"] } },
+                        "application/json": { "schema": { "type": "object" } }
+                    }
+                },
+                "responses": inference_responses("Transcription JSON or text payload.")
+            }
+        }),
+    );
+
+    paths.insert(
+        "/v1/audio/translations".into(),
+        json!({
+            "post": {
+                "tags": ["Inference & Protocols"],
+                "summary": "Translate speech audio to English (`Modality::AudioIn`)",
+                "description": "OpenAI-compatible `/v1/audio/translations` endpoint accepting `multipart/form-data` audio uploads under a strict Tier-1 `audio_in` modality gate.",
+                "parameters": routing_header_refs(),
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "multipart/form-data": { "schema": { "type": "object", "required": ["file"] } },
+                        "application/json": { "schema": { "type": "object" } }
+                    }
+                },
+                "responses": inference_responses("Translated transcription payload.")
+            }
+        }),
+    );
+
+    paths.insert(
+        "/v1/audio/speech".into(),
+        json!({
+            "post": {
+                "tags": ["Inference & Protocols"],
+                "summary": "Synthesize speech or audio (`Modality::AudioOut`)",
+                "description": "OpenAI-compatible `/v1/audio/speech` text-to-speech endpoint enforcing a strict Tier-1 `audio_out` modality gate and returning raw binary audio (`audio/mpeg`, `audio/wav`, etc.).",
+                "parameters": routing_header_refs(),
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": { "type": "object", "required": ["input"] } } }
+                },
+                "responses": inference_responses("Binary synthesized audio payload.")
+            }
+        }),
+    );
+
+    paths.insert(
         "/v1/messages".into(),
         json!({
             "post": {

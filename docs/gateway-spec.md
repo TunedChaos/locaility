@@ -43,6 +43,10 @@ All bodies are JSON unless noted. The gateway binds to 127.0.0.1 by default. Err
 | POST | /v1/chat/completions | Queued and proxied. "stream": true is passed through as server-sent events without buffering. |
 | POST | /v1/completions | Same as above. |
 | POST | /v1/embeddings | Same as above. |
+| POST | /v1/images/generations | OpenAI-compatible image generation (`Modality::ImageOut`, strict Tier-1 modality gate). Routes `auto` or named models to managed `sdcpp` (`stable-diffusion.cpp`) slots or per-model OpenAI-compatible HTTP endpoints (ComfyUI/Forge/Ollama shims). |
+| POST | /v1/audio/transcriptions | OpenAI-compatible speech-to-text (`Modality::AudioIn`, strict Tier-1 modality gate). Accepts binary `multipart/form-data` uploads (rewriting `model=auto` without altering audio bytes) and JSON bodies; routes to managed `whispercpp` (`whisper.cpp`) slots or external STT servers. |
+| POST | /v1/audio/translations | Same queue, `multipart/form-data`, and `Modality::AudioIn` gate as `/v1/audio/transcriptions`. |
+| POST | /v1/audio/speech | OpenAI-compatible text-to-speech (`Modality::AudioOut`, strict Tier-1 modality gate); streams or buffers binary audio (`audio/mpeg`, `audio/wav`, etc.) with exact backend `Content-Type` preserved. |
 | GET | /v1/models | Lists configured models (not only loaded ones): {"object": "list", "data": [{"id", "object": "model", "owned_by": "local", "loaded": bool, "slot": str or null}]}. |
 
 ### 3.1b Anthropic and Responses APIs
