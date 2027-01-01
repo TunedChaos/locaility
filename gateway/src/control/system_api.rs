@@ -416,7 +416,16 @@ pub async fn post_system(
                 scrub_home_paths(&mut val);
                 json_response(StatusCode::OK, &val)
             }
-            Ok(Err(e)) => GatewayError::invalid_request(e).into_response(),
+            Ok(Err(e)) => {
+                if e.starts_with("license_consent_required:") {
+                    json_response(
+                        StatusCode::PRECONDITION_REQUIRED,
+                        &json!({"error": {"code": "license_consent_required", "message": e}}),
+                    )
+                } else {
+                    GatewayError::invalid_request(e).into_response()
+                }
+            }
             Err(e) => GatewayError::internal(format!("service task failed: {e}")).into_response(),
         };
     }
@@ -522,7 +531,16 @@ pub async fn post_system(
             scrub_home_paths(&mut val);
             json_response(StatusCode::OK, &val)
         }
-        Ok(Err(e)) => GatewayError::invalid_request(e).into_response(),
+        Ok(Err(e)) => {
+            if e.starts_with("license_consent_required:") {
+                json_response(
+                    StatusCode::PRECONDITION_REQUIRED,
+                    &json!({"error": {"code": "license_consent_required", "message": e}}),
+                )
+            } else {
+                GatewayError::invalid_request(e).into_response()
+            }
+        }
         Err(e) => GatewayError::internal(format!("system task failed: {e}")).into_response(),
     }
 }

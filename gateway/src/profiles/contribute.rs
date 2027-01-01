@@ -298,6 +298,32 @@ pub fn synthesize_family_doc(
             "measured_date": measured_date
         }),
     );
+    let builtin_cat = super::Catalog::from_json_str(kit::EMBEDDED_MODEL_PROFILES_JSON);
+    let lic_val = if let Some(existing) = builtin_cat
+        .lookup(family, None, None)
+        .and_then(|(_, s, k)| (k != super::catalog::MatchKind::Wildcard).then_some(s))
+        .and_then(|s| s.licensing.as_ref())
+    {
+        serde_json::to_value(existing).unwrap_or_else(|_| {
+            json!({
+                "license_id": "custom-review",
+                "commercial_use": "custom_review",
+                "redistribution": "restricted",
+                "attribution_required": true
+            })
+        })
+    } else {
+        let inferred_id =
+            crate::licensing::infer_family_license_from_text(family).unwrap_or("custom-review");
+        let meta = crate::licensing::canonical_license_meta(inferred_id);
+        json!({
+            "license_id": meta.id,
+            "commercial_use": meta.commercial_use,
+            "redistribution": meta.redistribution,
+            "attribution_required": meta.attribution_required
+        })
+    };
+    doc.insert("licensing".to_string(), lic_val);
     Value::Object(doc)
 }
 

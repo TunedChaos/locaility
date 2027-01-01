@@ -490,4 +490,129 @@ async fn authenticated_lan_staging_happy_path_tamper_and_unauth() {
     .await;
     assert_eq!(synth_resp.status, 200, "got: {}", synth_resp.text());
     assert_eq!(synth_resp.json()["gguf_header_unverified"], true);
+
+    // 8. Worker POST /models/stage directly enforces 428 cluster_attestation_required
+    // on restricted/non-commercial sidecars without same_entity_cluster=1, and rejects
+    // sidecars whose weight_sha256 disagrees with the uploaded payload digest.
+    fn b64_test(bytes: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b0 = bytes[i];
+            let b1 = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
+            let b2 = if i + 2 < bytes.len() { bytes[i + 2] } else { 0 };
+            let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+            out.push(T[((n >> 18) & 0x3f) as usize] as char);
+            out.push(T[((n >> 12) & 0x3f) as usize] as char);
+            out.push(if i + 1 < bytes.len() {
+                T[((n >> 6) & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if i + 2 < bytes.len() {
+                T[(n & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+            i += 3;
+        }
+        out
+    }
+    let nc_sidecar = json!({
+        "schema_version": 1,
+        "model_name": "nc-model",
+        "source_repo": "CohereLabs/aya-expanse-32b",
+        "pinned_revision": "abcdef0123456789abcdef0123456789abcdef01",
+        "weight_sha256": synth_sha,
+        "license": {
+            "license_id": "cc-by-nc-4.0",
+            "display_name": "Creative Commons Attribution-NonCommercial 4.0 International",
+            "official_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+            "commercial_use": "non_commercial",
+            "redistribution": "restricted",
+            "attribution_required": true,
+            "required_ui_badge": "Non-Commercial Only",
+            "requires_explicit_consent": true,
+            "gated": false,
+            "provenance_sources": ["profile:cc-by-nc-4.0"],
+            "summary": "Non-commercial research and personal use only; commercial deployment requires a separate upstream agreement.",
+            "informational_disclaimer": "Informational metadata only."
+        },
+        "informational_disclaimer": "Informational metadata only.",
+        "recorded_at": "2026-12-31T00:00:00Z"
+    });
+    let nc_b64 = b64_test(&serde_json::to_vec(&nc_sidecar).unwrap());
+
+    let nc_unattested = http_req(
+        node_no_sign.port,
+        "POST",
+        "/models/stage?model=nc-model&filename=nc-model.gguf",
+        &[
+            ("Authorization", &format!("Bearer {node_token}")),
+            ("Content-Type", "application/octet-stream"),
+            ("X-Locaility-Sha256", synth_sha),
+            ("x-locaility-license-b64", &nc_b64),
+        ],
+        synth_bytes,
+    )
+    .await;
+    assert_eq!(
+        nc_unattested.status,
+        428,
+        "restricted/non-commercial worker stage without same_entity_cluster=1 must 428, got {}",
+        nc_unattested.text()
+    );
+    assert_eq!(
+        nc_unattested.json()["error"]["code"],
+        "cluster_attestation_required"
+    );
+
+    let nc_attested = http_req(
+        node_no_sign.port,
+        "POST",
+        "/models/stage?model=nc-model&filename=nc-model.gguf&same_entity_cluster=1",
+        &[
+            ("Authorization", &format!("Bearer {node_token}")),
+            ("Content-Type", "application/octet-stream"),
+            ("X-Locaility-Sha256", synth_sha),
+            ("x-locaility-license-b64", &nc_b64),
+        ],
+        synth_bytes,
+    )
+    .await;
+    assert_eq!(
+        nc_attested.status,
+        200,
+        "attested stage failed: {}",
+        nc_attested.text()
+    );
+    assert!(
+        bad_dir.join("nc-model.gguf.license.json").is_file(),
+        "worker must write <staged>.license.json sidecar"
+    );
+
+    let mut wrong_sha_sc = nc_sidecar.clone();
+    wrong_sha_sc["weight_sha256"] =
+        json!("0000000000000000000000000000000000000000000000000000000000000000");
+    let wrong_sha_b64 = b64_test(&serde_json::to_vec(&wrong_sha_sc).unwrap());
+    let wrong_sha_resp = http_req(
+        node_no_sign.port,
+        "POST",
+        "/models/stage?model=nc-bad&filename=nc-bad.gguf&same_entity_cluster=1",
+        &[
+            ("Authorization", &format!("Bearer {node_token}")),
+            ("Content-Type", "application/octet-stream"),
+            ("X-Locaility-Sha256", synth_sha),
+            ("x-locaility-license-b64", &wrong_sha_b64),
+        ],
+        synth_bytes,
+    )
+    .await;
+    assert_eq!(
+        wrong_sha_resp.status,
+        400,
+        "mismatched sidecar weight_sha256 must 400, got {}",
+        wrong_sha_resp.text()
+    );
 }

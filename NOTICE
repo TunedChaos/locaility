@@ -6,7 +6,9 @@ License split:
   bin/, scripts/, packaging/, tests/, and .github/. The full license text is in LICENSE.
 - Apache-2.0: the rules and documentation, meaning rules/, docs/, profiles/,
   README.md, INSTALL.md, STABILITY.md, SECURITY.md, COMMERCIAL-LICENSE.md,
-  CONTRIBUTING.md, TRADEMARK.md, and gateway/README.md. The full license text is in LICENSE-APACHE.
+  CONTRIBUTING.md, TRADEMARK.md, ATTRIBUTIONS.md, DISCLAIMER.md,
+  THIRD_PARTY_NOTICES.md, and gateway/README.md. The full license text is in
+  LICENSE-APACHE.
 
 Commercial licensing: Tuned Chaos LLC offers commercial licenses for
 organizations that cannot meet the AGPL's copyleft or network-use source
@@ -42,3 +44,12 @@ Third-party intelligence, rubric research, and optional user-space integrations:
     (`https://github.com/The-Best-Codes/ai-model-directory`, MIT License) and
     ClawLabsAI/free-ai-models (`https://github.com/ClawLabsAI/free-ai-models`,
     MIT License).
+
+Complete attributions, binary dependency notices, and liability boundaries:
+- ATTRIBUTIONS.md: full third-party dataset TASL notices, intelligence feeds,
+  external user-space coding harnesses, inference runtimes, and open-weight
+  model family license summaries (including conditional "Built with Llama" notices).
+- THIRD_PARTY_NOTICES.md: compiled Rust crate, bundled SQLite, and embedded
+  Dashboard frontend dependency notices and permissive license texts.
+- DISCLAIMER.md: non-redistribution posture, user license/ToS compliance
+  responsibilities, autonomous execution risk allocation, and warranty disclaimers.

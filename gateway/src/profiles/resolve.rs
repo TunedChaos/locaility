@@ -76,6 +76,12 @@ fn apply_spec_base(
     if !spec.avoid_tasks.is_empty() {
         out.avoid_tasks = spec.avoid_tasks.clone();
     }
+    if spec.licensing.is_some() {
+        out.licensing = spec.licensing.clone();
+    }
+    if spec.harness_hints.as_ref().is_some_and(|h| !h.is_empty()) {
+        out.harness_hints = spec.harness_hints.clone();
+    }
     if spec.notes.is_some() {
         out.notes = spec.notes.clone();
     }

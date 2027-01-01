@@ -38,8 +38,9 @@
 	} = $props();
 
 	let sessionId = $state('');
-	let status = $state<PtySnapshot['status'] | 'awaiting_prereqs' | 'starting'>('starting');
+	let status = $state<PtySnapshot['status'] | 'awaiting_license' | 'awaiting_prereqs' | 'starting'>('starting');
 	let stage = $state('init');
+	let licenseAccepted = $state(false);
 	let promptState = $state<PromptState>({ kind: 'none' });
 	let transcript = $state('');
 	let sinceSeq = $state(0);
@@ -128,6 +129,7 @@
 			harness: target.id,
 			install_prereqs: installPrereqs,
 			auto_answer_routine: true,
+			accept_license: licenseAccepted,
 			dry_run: false
 		});
 		if (!res.ok) {
@@ -161,7 +163,10 @@
 			transcript = '';
 			errorMsg = null;
 			wireAction = null;
-			if ((target?.missing_prereqs?.length ?? 0) > 0) {
+			licenseAccepted = Boolean(target?.consent_recorded);
+			if (target?.requires_explicit_consent && !target?.consent_recorded) {
+				status = 'awaiting_license';
+			} else if ((target?.missing_prereqs?.length ?? 0) > 0) {
 				status = 'awaiting_prereqs';
 			} else {
 				void startPty(false);
@@ -250,7 +255,42 @@
 			</div>
 		{/if}
 
-		{#if status === 'awaiting_prereqs'}
+		{#if status === 'awaiting_license'}
+			<div class="flex min-w-0 flex-col gap-2 rounded-md border border-warning/45 bg-warning/15 p-2.5">
+				<div class="min-w-0 text-[11px] [overflow-wrap:anywhere]">
+					<strong>Third-Party License &amp; Terms Acknowledgement Required:</strong>
+					{target.name} (<span class="font-mono">{target.licensing?.spdx_id ?? 'Custom'}</span>,
+					{target.licensing?.copyright_owner ?? 'Upstream Author'}) is fetched directly from upstream by your machine.
+					{target.licensing?.tos_notice ?? 'Review and accept upstream license and Terms of Service before installing.'}
+				</div>
+				<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+					<label class="flex min-w-0 cursor-pointer items-center gap-2 text-[11px]">
+						<input
+							type="checkbox"
+							data-testid="pty-accept-license-checkbox"
+							bind:checked={licenseAccepted}
+							class="checkbox checkbox-warning checkbox-xs"
+						/>
+						<span class="[overflow-wrap:anywhere]">I accept the upstream third-party license and Terms of Service</span>
+					</label>
+					<button
+						type="button"
+						data-testid="confirm-pty-license-btn"
+						disabled={!licenseAccepted}
+						class="btn btn-warning btn-xs"
+						onclick={() => {
+							if ((target?.missing_prereqs?.length ?? 0) > 0) {
+								status = 'awaiting_prereqs';
+							} else {
+								void startPty(false);
+							}
+						}}
+					>
+						Continue Install
+					</button>
+				</div>
+			</div>
+		{:else if status === 'awaiting_prereqs'}
 			<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-warning/45 bg-warning/15 p-2.5">
 				<div class="min-w-0 text-[11px] [overflow-wrap:anywhere]">
 					<strong>Stage 1 Prerequisite Consent Required:</strong> Missing runtime(s):

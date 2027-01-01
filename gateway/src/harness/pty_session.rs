@@ -74,6 +74,7 @@ pub struct StartSessionOpts {
     pub harness_id: String,
     pub install_prereqs: bool,
     pub auto_answer_routine: bool,
+    pub accept_license: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -370,6 +371,15 @@ impl InstallSessionManager {
             .into_iter()
             .find(|e| e.id == opts.harness_id)
             .ok_or_else(|| format!("unknown harness '{}'", opts.harness_id))?;
+
+        crate::licensing::ensure_harness_consent(
+            state_dir,
+            &entry,
+            opts.accept_license,
+            crate::licensing::ConsentMethod::ApiConfirmation,
+            false,
+        )
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
 
         let (initial_stage, script) = build_combined_install_script(&entry, opts.install_prereqs)?;
 

@@ -380,6 +380,9 @@ pub fn rank_joint_arms(
         });
         let params_b = estimate_model_params_b(m_name, spec, m_entry);
         let strong_tools = model_supports_strong_tools(m_name, spec, params_b, m_entry);
+        let resolved_prof =
+            crate::profiles::resolve_for_config(cfg, Some(state_dir), m_name, None, None, None);
+        let m_hints = resolved_prof.harness_hints.as_ref();
 
         // Layer 2: model_scorecards posterior (or neutral prior).
         let base_mcard = sc_snap
@@ -402,6 +405,20 @@ pub fn rank_joint_arms(
                 "openai" | "responses" | "anthropic"
             ) {
                 continue;
+            }
+            if let Some(hints) = m_hints {
+                if hints
+                    .avoid_harnesses
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(&harness.id))
+                {
+                    continue;
+                }
+                if hints.open_source_harnesses_only == Some(true)
+                    && harness.rubric.license_class != crate::harness::LicenseClass::OpenSource
+                {
+                    continue;
+                }
             }
             let mut fallback_reason: Option<String> = None;
             if !strong_tools && !harness.capabilities.weak_tool_call_fallback {
@@ -441,7 +458,7 @@ pub fn rank_joint_arms(
             let remote_h_score = harness_intel
                 .as_ref()
                 .and_then(|hi| hi.remote_scores.get(&harness.id).copied());
-            let p_harness_ext = harness_pairing_prior_01(
+            let mut p_harness_ext = harness_pairing_prior_01(
                 harness,
                 intent,
                 params_b,
@@ -449,6 +466,24 @@ pub fn rank_joint_arms(
                 strong_tools,
                 remote_h_score,
             );
+            if let Some(hints) = m_hints {
+                if hints
+                    .recommended_harnesses
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(&harness.id))
+                {
+                    p_harness_ext = (p_harness_ext + 0.06).clamp(0.15, 0.94);
+                }
+                if let Some(ref pref_fmt) = hints.preferred_edit_format {
+                    let h_fmt = harness.pairing_hints.edit_format.as_str();
+                    let fmt_matches = (pref_fmt == "edit_diff"
+                        && matches!(h_fmt, "edit_diff" | "hash_anchored"))
+                        || (pref_fmt == "native_tools" && h_fmt == "tool_call");
+                    if fmt_matches {
+                        p_harness_ext = (p_harness_ext + 0.04).clamp(0.15, 0.94);
+                    }
+                }
+            }
             let p_joint_ext = (0.55 * p_model_ext + 0.45 * p_harness_ext).clamp(0.12, 0.94);
             let w_ext = decayed_external_weight(total_runs);
 

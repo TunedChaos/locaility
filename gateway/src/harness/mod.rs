@@ -11,6 +11,7 @@ mod docs;
 mod docs_ext;
 mod intel_parse;
 pub mod intel_sync;
+pub mod licensing;
 pub mod mcp_advisor;
 pub mod mcp_clients;
 mod migrate;
@@ -31,6 +32,7 @@ pub mod test_drive;
 pub mod upgrade_advisor;
 pub mod wire;
 
+pub use licensing::HarnessLicensing;
 pub use rubric::*;
 
 #[cfg(test)]
@@ -112,6 +114,8 @@ pub struct HarnessEntry {
     pub source_repo: Option<String>,
     #[serde(default)]
     pub rubric: HarnessRubric,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licensing: Option<HarnessLicensing>,
     #[serde(default)]
     pub pairing_hints: PairingHints,
     #[serde(default)]
@@ -246,6 +250,17 @@ pub fn load_catalog_with_dropins(
     );
     let mut catalog: HarnessesCatalog =
         serde_json::from_str(&raw).map_err(|e| format!("bad harnesses.json: {e}"))?;
+    if let Ok(embedded) = serde_json::from_str::<HarnessesCatalog>(kit::EMBEDDED_HARNESSES_JSON) {
+        for entry in &mut catalog.harnesses {
+            if entry.licensing.is_none() {
+                entry.licensing = embedded
+                    .harnesses
+                    .iter()
+                    .find(|b| b.id == entry.id)
+                    .and_then(|b| b.licensing.clone());
+            }
+        }
+    }
 
     let cfg = load_config_json(state_dir);
     let cfg_block = load_harness_config_block(&cfg);

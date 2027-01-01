@@ -15,6 +15,19 @@
 		fits?: boolean;
 		blocked?: Array<{ code?: number | string; message?: string; reason?: string }>;
 		files?: string[];
+		licensing?: {
+			license_id: string;
+			display_name: string;
+			official_url: string;
+			commercial_use: string;
+			redistribution: string;
+			required_ui_badge?: string | null;
+			requires_explicit_consent: boolean;
+			summary: string;
+		} | null;
+		harness_hints?: {
+			recommended_harnesses?: string[];
+		} | null;
 	}
 
 	let {
@@ -28,20 +41,30 @@
 		targetNode?: string;
 		busy?: boolean;
 		onCancel: () => void;
-		onConfirm: () => void;
+		onConfirm: (acceptLicense: boolean) => void;
 	} = $props();
+
+	let licenseAccepted = $state(false);
+	const needsLicenseConsent = $derived(Boolean(plan.licensing?.requires_explicit_consent));
 </script>
 
 <div class="mt-2.5 min-w-0 rounded-lg border border-info/45 bg-info/10 p-3">
 	<div class="mb-1.5 flex min-w-0 flex-wrap items-center justify-between gap-2">
 		<span class="min-w-0 font-semibold text-info [overflow-wrap:anywhere]">Dry-Run Fit Check: {plan.repo}</span>
-		<span
-			class="badge badge-sm font-mono {plan.fits !== false
-				? 'border-success/45 bg-success/15 text-success'
-				: 'border-error/45 bg-error/15 text-error'}"
-		>
-			{plan.fits !== false ? 'Fits hardware budget' : 'Blocked'}
-		</span>
+		<div class="flex flex-wrap items-center gap-1.5">
+			{#if plan.licensing}
+				<span class="badge badge-sm border border-base-300 font-mono [overflow-wrap:anywhere]">
+					{plan.licensing.display_name}
+				</span>
+			{/if}
+			<span
+				class="badge badge-sm font-mono {plan.fits !== false
+					? 'border-success/45 bg-success/15 text-success'
+					: 'border-error/45 bg-error/15 text-error'}"
+			>
+				{plan.fits !== false ? 'Fits hardware budget' : 'Blocked'}
+			</span>
+		</div>
 	</div>
 
 	<div class="grid grid-cols-2 gap-2 font-mono text-xs sm:grid-cols-4">
@@ -69,6 +92,28 @@
 		</div>
 	</div>
 
+	{#if plan.licensing}
+		<div class="mt-2 rounded border border-base-300 bg-base-100/75 p-2 text-[11px] [overflow-wrap:anywhere]">
+			<div>
+				<strong>Upstream License:</strong> {plan.licensing.display_name} (<span class="font-mono">{plan.licensing.license_id}</span>, commercial: <span class="font-mono">{plan.licensing.commercial_use}</span>, redistribution: <span class="font-mono">{plan.licensing.redistribution}</span>)
+			</div>
+			<div class="mt-0.5 text-base-content/75">{plan.licensing.summary}</div>
+			{#if (plan.harness_hints?.recommended_harnesses?.length ?? 0) > 0}
+				<div class="mt-0.5 text-info">
+					Recommended harnesses: <span class="font-mono">{plan.harness_hints?.recommended_harnesses?.join(', ')}</span>
+				</div>
+			{/if}
+			{#if needsLicenseConsent}
+				<label class="mt-1.5 flex min-w-0 items-start gap-2 font-medium text-warning">
+					<input type="checkbox" bind:checked={licenseAccepted} class="checkbox checkbox-xs mt-0.5" />
+					<span class="[overflow-wrap:anywhere]">
+						I acknowledge the upstream {plan.licensing.display_name} terms ({plan.licensing.official_url}) and understand Tuned Chaos LLC does not distribute weights or grant third-party model licenses.
+					</span>
+				</label>
+			{/if}
+		</div>
+	{/if}
+
 	{#if (plan.blocked ?? []).length > 0}
 		<ul class="mt-2 list-disc pl-4 text-xs text-error [overflow-wrap:anywhere]">
 			{#each plan.blocked ?? [] as b, idx (idx)}
@@ -81,9 +126,9 @@
 		<button type="button" class="btn btn-ghost btn-xs" onclick={onCancel}>Cancel</button>
 		<button
 			type="button"
-			disabled={busy || plan.fits === false}
+			disabled={busy || plan.fits === false || (needsLicenseConsent && !licenseAccepted)}
 			class="btn btn-primary btn-xs"
-			onclick={onConfirm}
+			onclick={() => onConfirm(licenseAccepted)}
 		>
 			{busy ? 'Downloading...' : 'Confirm Download'}
 		</button>

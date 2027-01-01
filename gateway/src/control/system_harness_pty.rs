@@ -44,6 +44,10 @@ pub(super) fn handle_pty_and_secrets_post(
                 .get("auto_answer_routine")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            let accept_license = req
+                .get("accept_license")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if dry_run {
                 let res = load_harnesses(state_dir).and_then(|entries| {
                     let entry = entries
@@ -51,6 +55,8 @@ pub(super) fn handle_pty_and_secrets_post(
                         .find(|e| e.id == hid)
                         .ok_or_else(|| format!("unknown harness '{hid}'"))?;
                     let prereq_rep = check_prereqs(Some(&entry.id), &entry.prereqs);
+                    let req_consent =
+                        crate::licensing::consent::harness_requires_explicit_consent(entry);
                     Ok((
                         json!({
                             "dry_run": true,
@@ -58,6 +64,8 @@ pub(super) fn handle_pty_and_secrets_post(
                             "missing_prereqs": prereq_rep.missing,
                             "any_requires_sudo": prereq_rep.any_requires_sudo,
                             "install_cmd": entry.effective_install_cmd(),
+                            "licensing": entry.licensing,
+                            "requires_explicit_consent": req_consent,
                         }),
                         false,
                     ))
@@ -71,6 +79,7 @@ pub(super) fn handle_pty_and_secrets_post(
                         harness_id: hid,
                         install_prereqs,
                         auto_answer_routine,
+                        accept_license,
                     },
                 )
                 .and_then(|snap| {

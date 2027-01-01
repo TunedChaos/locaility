@@ -88,6 +88,24 @@ fn embedded_catalog_has_44_vetted_harnesses_across_four_tiers_with_rubrics() {
             "[{}] rubric.context_memory must be explicitly rated",
             e.id
         );
+        let lic = e
+            .licensing
+            .as_ref()
+            .unwrap_or_else(|| panic!("[{}] must declare structured licensing metadata", e.id));
+        assert!(!lic.spdx_id.trim().is_empty(), "[{}] spdx_id empty", e.id);
+        assert!(
+            !lic.copyright_owner.trim().is_empty(),
+            "[{}] copyright_owner empty",
+            e.id
+        );
+        assert_eq!(lic.redistribution_policy, "user_fetched_only");
+        if e.rubric.license_class != LicenseClass::OpenSource {
+            assert!(
+                lic.tos_notice.as_deref().is_some_and(|s| !s.is_empty()),
+                "[{}] non-open-source harness must include tos_notice",
+                e.id
+            );
+        }
     }
 
     assert_eq!(rec_count, 2);

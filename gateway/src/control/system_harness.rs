@@ -13,19 +13,20 @@ mod pty_actions;
 use crate::cli_kit;
 use crate::config::Config;
 use crate::control::staged::backup_and_write_config;
-use crate::harness::auto_select::{resolve_auto_harness_pool, AutoHarnessIntent};
+use crate::harness::auto_select::{resolve_auto_harness_pool_with_detected, AutoHarnessIntent};
 use crate::harness::intel_sync::{
     load_verified_harness_intel, read_harness_intel_meta, sync_weekly_intel_live,
 };
 use crate::harness::portability::audit_project_portability;
 use crate::harness::prereqs::{
-    check_prereqs, execute_headless_zero_sudo, run_cmd_with_augmented_path,
+    check_prereqs, current_home_dir, current_path_dirs, execute_headless_zero_sudo,
+    plan_prereqs_with_env, run_cmd_with_augmented_path, HostPlatform,
 };
 use crate::harness::pty_session::global_session_manager;
 use crate::harness::recommend::{
     compare_harnesses, recommend_harness, walk_away_score, RecommendReq,
 };
-use crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade;
+use crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade_with_detected;
 use crate::harness::{
     detect_all, find_graveyard_match, is_valid_auto_selector, load_catalog,
     load_harness_config_block, load_harnesses, wire, AutonomyTier,
@@ -59,7 +60,12 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
     let catalog = load_catalog(state_dir).unwrap_or_default();
     let h_block = load_harness_config_block(cfg);
     let gw_base = wire::gateway_base_url(cfg);
-    let pool = resolve_auto_harness_pool(state_dir, cfg);
+    let installed_ids: Vec<String> = detected
+        .iter()
+        .filter(|d| d.installed)
+        .map(|d| d.id.clone())
+        .collect();
+    let pool = resolve_auto_harness_pool_with_detected(state_dir, cfg, Some(&installed_ids));
 
     let h_meta = read_harness_intel_meta(state_dir);
     let m_meta = read_model_intel_meta(state_dir);
@@ -87,6 +93,10 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
         })
         .collect();
 
+    let path_dirs = current_path_dirs();
+    let home_dir = current_home_dir();
+    let platform = HostPlatform::detect_with_env(&path_dirs, home_dir.as_deref());
+
     let catalog_json: Vec<Value> = catalog
         .harnesses
         .iter()
@@ -98,13 +108,29 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
                 .exclude
                 .iter()
                 .any(|ex| ex.eq_ignore_ascii_case(&e.id));
-            let prereq_rep = check_prereqs(Some(&e.id), &e.prereqs);
+            let prereq_rep = plan_prereqs_with_env(
+                Some(&e.id),
+                &e.prereqs,
+                &platform,
+                &path_dirs,
+                home_dir.as_deref(),
+            );
             let cmd_sudo = e
                 .effective_install_cmd()
                 .is_some_and(|c| c.contains("sudo "));
             let third_party_score = h_intel
                 .as_ref()
                 .and_then(|hi| hi.remote_scores.get(&e.id).copied());
+            let req_consent = crate::licensing::consent::harness_requires_explicit_consent(e);
+            let consent_ok = !req_consent
+                || e.licensing.as_ref().is_some_and(|l| {
+                    crate::licensing::has_consent(
+                        state_dir,
+                        crate::licensing::ConsentSubjectKind::Harness,
+                        &e.id,
+                        &l.spdx_id,
+                    )
+                });
             json!({
                 "id": e.id,
                 "name": e.display_name(),
@@ -126,6 +152,9 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
                 "edit_format": e.pairing_hints.edit_format,
                 "capabilities": e.capabilities,
                 "rubric": e.rubric,
+                "licensing": e.licensing,
+                "requires_explicit_consent": req_consent,
+                "consent_recorded": consent_ok,
             })
         })
         .collect();
@@ -133,7 +162,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
     let active_raw = cfg.pointer("/harness/id").cloned().unwrap_or(Value::Null);
     let mode = if h_block.is_auto() { "auto" } else { "pinned" };
     let parsed_cfg = Config::from_value(cfg).unwrap_or_default();
-    let recommended_install = evaluate_uninstalled_upgrade(
+    let recommended_install = evaluate_uninstalled_upgrade_with_detected(
         state_dir,
         cfg,
         &parsed_cfg,
@@ -143,6 +172,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
         AutoHarnessIntent::General,
         Tier::Medium,
         None,
+        Some(&installed_ids),
     );
 
     json!({
@@ -267,6 +297,20 @@ fn exec_harness_select_or_sync(
         .iter()
         .find(|e| e.id == hid)
         .ok_or_else(|| format!("unknown harness '{hid}'"))?;
+    let accept_lic = req
+        .get("accept_license")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !dry_run {
+        crate::licensing::ensure_harness_consent(
+            state_dir,
+            entry,
+            accept_lic,
+            crate::licensing::ConsentMethod::ApiConfirmation,
+            false,
+        )
+        .map_err(|e| e.message)?;
+    }
 
     let res = wire::sync_harness_config(entry, &cfg, dry_run)?;
     let mut out = json!({
@@ -328,6 +372,17 @@ fn exec_harness_install(
         entry.id
     );
 
+    let req_consent = crate::licensing::consent::harness_requires_explicit_consent(entry);
+    let consent_ok = !req_consent
+        || entry.licensing.as_ref().is_some_and(|l| {
+            crate::licensing::has_consent(
+                state_dir,
+                crate::licensing::ConsentSubjectKind::Harness,
+                &entry.id,
+                &l.spdx_id,
+            )
+        });
+
     if prereq_rep.any_requires_sudo || cmd_needs_sudo {
         return Ok((
             json!({
@@ -338,6 +393,9 @@ fn exec_harness_install(
                 "prereq_steps": prereq_rep.steps,
                 "install_cmd": install_cmd,
                 "cli_fallback_cmd": fallback_cmd,
+                "licensing": entry.licensing,
+                "requires_explicit_consent": req_consent,
+                "consent_recorded": consent_ok,
             }),
             false,
         ));
@@ -353,10 +411,26 @@ fn exec_harness_install(
                 "missing_prereqs": prereq_rep.missing,
                 "prereq_steps": prereq_rep.steps,
                 "install_cmd": install_cmd,
+                "licensing": entry.licensing,
+                "requires_explicit_consent": req_consent,
+                "consent_recorded": consent_ok,
             }),
             false,
         ));
     }
+
+    let accept_lic = req
+        .get("accept_license")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    crate::licensing::ensure_harness_consent(
+        state_dir,
+        entry,
+        accept_lic,
+        crate::licensing::ConsentMethod::ApiConfirmation,
+        false,
+    )
+    .map_err(|e| format!("{}: {}", e.code, e.message))?;
 
     let allow_prereqs = req
         .get("install_prereqs")

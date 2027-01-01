@@ -201,6 +201,7 @@ fn unix_pty_interactive_session_injects_blind_secret_scrubs_echo_and_autowires()
                 harness_id: "mock-pty-cli".to_string(),
                 install_prereqs: false,
                 auto_answer_routine: true,
+                accept_license: false,
             },
         )
         .expect("start_session must succeed");
@@ -342,6 +343,7 @@ fn unix_pty_ephemeral_sudo_blocks_agent_and_allows_human_without_persisting() {
                 harness_id: "mock-sudo-cli".to_string(),
                 install_prereqs: false,
                 auto_answer_routine: false,
+                accept_license: false,
             },
         )
         .unwrap();
@@ -452,5 +454,101 @@ async fn mcp_locaility_harness_tool_lists_secrets_blindly_and_respects_read_only
         .unwrap();
     assert_eq!(ro_resp["result"]["isError"], json!(true));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pty_start_session_gates_proprietary_harness_until_license_accepted() {
+    let dir = unique_temp_dir("pty_license_gate");
+    fs::create_dir_all(dir.join("harnesses.d")).unwrap();
+    fs::write(
+        dir.join("harnesses.d").join("mock_prop.json"),
+        serde_json::to_vec_pretty(&json!({
+            "harnesses": [{
+                "id": "mock-prop-cli",
+                "name": "Mock Proprietary CLI",
+                "tier": "verified",
+                "protocol": "openai",
+                "footprint": "tiny",
+                "fit": "mock proprietary test",
+                "binaries": ["sh"],
+                "prereqs": [],
+                "config_path": dir.join("mock_prop.env").to_string_lossy(),
+                "install_cmd": "printf 'installed\\n'",
+                "install_cmd_windows": "echo installed",
+                "run_template": "sh -c {prompt}",
+                "wire_strategy": "env_profile",
+                "capabilities": {
+                    "multi_model": true,
+                    "non_interactive": true,
+                    "read_only_agent": false,
+                    "rules": true,
+                    "skills": false,
+                    "mcp": false,
+                    "custom_agents": false,
+                    "weak_tool_call_fallback": false
+                },
+                "rubric": { "license_class": "proprietary" },
+                "licensing": {
+                    "spdx_id": "LicenseRef-Proprietary",
+                    "copyright_owner": "Acme Corp",
+                    "license_url": "https://example.com/terms",
+                    "redistribution_policy": "user_fetched_only",
+                    "tos_notice": "Proprietary commercial CLI governed by Acme Terms."
+                }
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(dir.join("config.json"), b"{}\n").unwrap();
+
+    let mgr = InstallSessionManager::new();
+    let blocked = mgr.start_session(
+        &dir,
+        StartSessionOpts {
+            harness_id: "mock-prop-cli".to_string(),
+            install_prereqs: false,
+            auto_answer_routine: false,
+            accept_license: false,
+        },
+    );
+    let err = blocked.expect_err("proprietary PTY install without consent must fail closed");
+    assert!(
+        err.contains("license_consent_required"),
+        "expected license_consent_required error, got: {err}"
+    );
+
+    let mcp_blocked = crate::mcp::handle_request(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "locaility_harness",
+                "arguments": {"action": "install_start", "harness": "mock-prop-cli"}
+            }
+        }),
+        &dir,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(mcp_blocked["result"]["isError"], json!(true));
+    assert!(mcp_blocked.to_string().contains("license_consent_required"));
+
+    let allowed = mgr
+        .start_session(
+            &dir,
+            StartSessionOpts {
+                harness_id: "mock-prop-cli".to_string(),
+                install_prereqs: false,
+                auto_answer_routine: false,
+                accept_license: true,
+            },
+        )
+        .expect("proprietary PTY install with accept_license=true must start");
+    let _ = mgr.cancel(&allowed.session_id);
     let _ = fs::remove_dir_all(&dir);
 }

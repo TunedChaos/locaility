@@ -44,7 +44,14 @@ pub struct HostPlatform {
 }
 
 impl HostPlatform {
+    #[allow(dead_code)]
     pub fn detect() -> Self {
+        let path_dirs = current_path_dirs();
+        let home = current_home_dir();
+        Self::detect_with_env(&path_dirs, home.as_deref())
+    }
+
+    pub fn detect_with_env(path_dirs: &[PathBuf], home: Option<&Path>) -> Self {
         let os = if cfg!(target_os = "linux") {
             HostOs::Linux
         } else if cfg!(target_os = "macos") {
@@ -54,26 +61,28 @@ impl HostPlatform {
         } else {
             HostOs::Other
         };
-        let path_dirs = current_path_dirs();
-        let home = current_home_dir();
-        let has_bin = |b: &str| detect_binary_in(b, &path_dirs, home.as_deref()).is_some();
-        let pkg_manager = [
-            ("pacman", PkgManager::Pacman),
-            ("apt-get", PkgManager::Apt),
-            ("dnf", PkgManager::Dnf),
-            ("zypper", PkgManager::Zypper),
-            ("apk", PkgManager::Apk),
-        ]
-        .into_iter()
-        .find_map(|(bin, mgr)| has_bin(bin).then_some(mgr));
+        let has_bin = |b: &str| detect_binary_in(b, path_dirs, home).is_some();
+        let pkg_manager = if os == HostOs::Linux {
+            [
+                ("pacman", PkgManager::Pacman),
+                ("apt-get", PkgManager::Apt),
+                ("dnf", PkgManager::Dnf),
+                ("zypper", PkgManager::Zypper),
+                ("apk", PkgManager::Apk),
+            ]
+            .into_iter()
+            .find_map(|(bin, mgr)| has_bin(bin).then_some(mgr))
+        } else {
+            None
+        };
         Self {
             os,
             pkg_manager,
-            has_brew: has_bin("brew"),
-            has_winget: has_bin("winget"),
-            has_scoop: has_bin("scoop"),
-            has_uv: detect_prereq_in("uv", &path_dirs, home.as_deref()).is_some(),
-            has_python3: detect_prereq_in("python3", &path_dirs, home.as_deref()).is_some(),
+            has_brew: (os == HostOs::MacOs || os == HostOs::Linux) && has_bin("brew"),
+            has_winget: os == HostOs::Windows && has_bin("winget"),
+            has_scoop: os == HostOs::Windows && has_bin("scoop"),
+            has_uv: detect_prereq_in("uv", path_dirs, home).is_some(),
+            has_python3: detect_prereq_in("python3", path_dirs, home).is_some(),
         }
     }
 }
@@ -416,6 +425,15 @@ pub fn plan_prereqs_with_env(
     path_dirs: &[PathBuf],
     home_dir: Option<&Path>,
 ) -> PrereqReport {
+    if prereq_ids.is_empty() {
+        return PrereqReport {
+            statuses: Vec::new(),
+            missing: Vec::new(),
+            steps: Vec::new(),
+            any_requires_sudo: false,
+            cli_fallback_cmd: None,
+        };
+    }
     let mut statuses = Vec::new();
     let mut missing = Vec::new();
     let mut missing_groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -504,9 +522,9 @@ pub fn plan_prereqs_with_env(
 }
 
 pub fn check_prereqs(harness_id: Option<&str>, prereq_ids: &[String]) -> PrereqReport {
-    let platform = HostPlatform::detect();
     let path_dirs = current_path_dirs();
     let home_dir = current_home_dir();
+    let platform = HostPlatform::detect_with_env(&path_dirs, home_dir.as_deref());
     plan_prereqs_with_env(
         harness_id,
         prereq_ids,
