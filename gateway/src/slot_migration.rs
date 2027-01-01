@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value};
 
 use crate::slot_identity::{
-    generate_uuid_v4, is_valid_uuid, normalize_device_slug, priority_slot_cmp,
+    generate_uuid_v4, is_valid_uuid, normalize_device_slug, priority_slot_node_cmp,
     unique_worker_slot_name,
 };
 
@@ -206,9 +206,11 @@ pub fn migrate_config_identities_and_slots(
         slots_arr.sort_by(|a, b| {
             let na = a.get("name").and_then(Value::as_str).unwrap_or("");
             let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+            let node_a = a.get("node").and_then(Value::as_str).unwrap_or("local");
+            let node_b = b.get("node").and_then(Value::as_str).unwrap_or("local");
             let da = slot_json_device(a, hardware_profile);
             let db = slot_json_device(b, hardware_profile);
-            priority_slot_cmp(na, da, nb, db)
+            priority_slot_node_cmp(na, node_a, da, nb, node_b, db)
         });
     }
 

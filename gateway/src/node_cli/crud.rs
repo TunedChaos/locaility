@@ -444,9 +444,11 @@ pub fn add_node_exec(state_dir: &Path, req: &NodeAddReq) -> Result<Value, String
     all_slots.sort_by(|a, b| {
         let na = a.get("name").and_then(Value::as_str).unwrap_or("");
         let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        let node_a = a.get("node").and_then(Value::as_str).unwrap_or("local");
+        let node_b = b.get("node").and_then(Value::as_str).unwrap_or("local");
         let da = a.get("device").and_then(Value::as_str).unwrap_or("gpu");
         let db = b.get("device").and_then(Value::as_str).unwrap_or("gpu");
-        crate::slot_identity::priority_slot_cmp(na, da, nb, db)
+        crate::slot_identity::priority_slot_node_cmp(na, node_a, da, nb, node_b, db)
     });
     cfg["slots"] = Value::Array(all_slots);
 

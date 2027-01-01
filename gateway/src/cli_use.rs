@@ -187,11 +187,12 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     BTreeMap::new()
                 };
                 for s in runtime::slots_or_default(&cfg) {
-                    let u = s.uuid.as_deref().unwrap_or("-");
+                    let slot_ref = crate::slot_identity::public_slot_ref(s.uuid.as_deref());
+                    let ref_display = slot_ref.as_deref().unwrap_or("-");
                     println!(
                         "  {}  uuid={}  role={}  budget={}G  cap={}  {}",
                         s.name,
-                        u,
+                        ref_display,
                         s.role,
                         s.memory_gib,
                         s.max_concurrency,

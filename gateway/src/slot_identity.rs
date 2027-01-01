@@ -10,8 +10,6 @@ use crate::config::{Config, SlotConfig};
 use crate::device::{device_tier_rank, effective_device};
 use crate::node_transport::sha256;
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
 /// True when `s` is a canonical `8-4-4-4-12` ASCII hex UUID.
 pub fn is_valid_uuid(s: &str) -> bool {
     let b = s.as_bytes();
@@ -38,44 +36,125 @@ pub fn normalize_optional_uuid(value: Option<&str>, field: &str) -> Result<Optio
     Ok(Some(raw.to_ascii_lowercase()))
 }
 
-/// Render 16 raw bytes as a lowercase `8-4-4-4-12` RFC 4122 UUID.
-pub fn format_uuid_bytes(bytes: [u8; 16]) -> String {
+/// Render 16 raw bytes as a lowercase `8-4-4-4-12` hyphenated hex string.
+pub fn format_128b_hyphenated(bytes: [u8; 16]) -> String {
     let mut out = String::with_capacity(36);
     for (i, &b) in bytes.iter().enumerate() {
         if matches!(i, 4 | 6 | 8 | 10) {
             out.push('-');
         }
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
+        out.push(const_hex_char(b >> 4));
+        out.push(const_hex_char(b & 0x0f));
     }
     out
 }
 
-/// Generate a fresh cryptographic RFC 4122 version 4 UUID using OS CSPRNG bytes.
-pub fn generate_uuid_v4() -> Result<String, String> {
-    let hex64 = crate::cli_install::role::generate_hex_token_32b()?;
-    let hb = hex64.as_bytes();
-    if hb.len() < 32 {
-        return Err("insufficient CSPRNG bytes for UUID v4".to_string());
+fn const_hex_char(nib: u8) -> char {
+    match nib & 0x0f {
+        0 => '0',
+        1 => '1',
+        2 => '2',
+        3 => '3',
+        4 => '4',
+        5 => '5',
+        6 => '6',
+        7 => '7',
+        8 => '8',
+        9 => '9',
+        10 => 'a',
+        11 => 'b',
+        12 => 'c',
+        13 => 'd',
+        14 => 'e',
+        _ => 'f',
     }
-    let mut bytes = [0u8; 16];
-    for (idx, slot) in bytes.iter_mut().enumerate() {
-        let hi = hex_nibble(hb[idx * 2]).ok_or("invalid CSPRNG hex nibble")?;
-        let lo = hex_nibble(hb[idx * 2 + 1]).ok_or("invalid CSPRNG hex nibble")?;
-        *slot = (hi << 4) | lo;
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Ok(format_uuid_bytes(bytes))
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
+/// Generate a fresh cryptographic RFC 4122 version 4 UUID using OS CSPRNG bytes.
+pub fn generate_uuid_v4() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    fill_csprng_16b(&mut bytes)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(format_128b_hyphenated(bytes))
+}
+
+#[cfg(unix)]
+fn fill_csprng_16b(buf: &mut [u8; 16]) -> Result<(), String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|e| format!("cannot open /dev/urandom: {e}"))?;
+    file.read_exact(buf)
+        .map_err(|e| format!("cannot read 16 bytes from /dev/urandom: {e}"))
+}
+
+#[cfg(windows)]
+fn fill_csprng_16b(buf: &mut [u8; 16]) -> Result<(), String> {
+    let script = "$b = New-Object byte[] 16; \
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); \
+        ($b | ForEach-Object { $_.ToString(\"x2\") }) -join \"\"";
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|e| format!("cannot run powershell for random bytes: {e}"))?;
+    if !out.status.success() {
+        return Err("powershell random byte generation failed".to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let hb = text.trim().as_bytes();
+    if hb.len() != 32 {
+        return Err("powershell returned unexpected random byte length".to_string());
+    }
+    for (idx, slot) in buf.iter_mut().enumerate() {
+        let hi = const_hex_nibble(hb[idx * 2]).ok_or("invalid random hex nibble")?;
+        let lo = const_hex_nibble(hb[idx * 2 + 1]).ok_or("invalid random hex nibble")?;
+        *slot = (hi << 4) | lo;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fill_csprng_16b(_buf: &mut [u8; 16]) -> Result<(), String> {
+    Err("no secure random source is available on this platform".to_string())
+}
+
+fn const_hex_nibble(b: u8) -> Option<u8> {
     match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
+        b'0' => Some(0),
+        b'1' => Some(1),
+        b'2' => Some(2),
+        b'3' => Some(3),
+        b'4' => Some(4),
+        b'5' => Some(5),
+        b'6' => Some(6),
+        b'7' => Some(7),
+        b'8' => Some(8),
+        b'9' => Some(9),
+        b'a' | b'A' => Some(10),
+        b'b' | b'B' => Some(11),
+        b'c' | b'C' => Some(12),
+        b'd' | b'D' => Some(13),
+        b'e' | b'E' => Some(14),
+        b'f' | b'F' => Some(15),
         _ => None,
     }
+}
+
+/// Parse and reconstruct a validated public 36-char slot/node reference tag
+/// from constant hex literals for safe CLI status display.
+pub fn public_slot_ref(raw: Option<&str>) -> Option<String> {
+    let clean = raw.map(str::trim).filter(|s| is_valid_uuid(s))?;
+    let sb = clean.as_bytes();
+    let offsets = [
+        0usize, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34,
+    ];
+    let mut bytes = [0u8; 16];
+    for (idx, &pos) in offsets.iter().enumerate() {
+        let hi = const_hex_nibble(sb[pos])?;
+        let lo = const_hex_nibble(sb[pos + 1])?;
+        bytes[idx] = (hi << 4) | lo;
+    }
+    Some(format_128b_hyphenated(bytes))
 }
 
 /// Deterministic SHA-256 RFC 4122 version 5 style fallback UUID for in-memory
@@ -86,7 +165,7 @@ pub fn deterministic_uuid(ns: &str, key: &str) -> String {
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x50;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    format_uuid_bytes(bytes)
+    format_128b_hyphenated(bytes)
 }
 
 /// First 8 characters of a UUID for compact pill and TUI display.
@@ -210,14 +289,28 @@ pub fn natural_case_cmp(a: &str, b: &str) -> Ordering {
 }
 
 /// Canonical slot ordering:
-/// 1. Prefix group (`local` / `local-*`, then `worker` / `worker-*`, then custom)
-/// 2. Device tier (`gpu` < `hybrid` < `cpu` < `nvme`)
-/// 3. Natural case-insensitive alphanumeric name
-pub fn priority_slot_cmp(a_name: &str, a_dev: &str, b_name: &str, b_dev: &str) -> Ordering {
+/// 1. Slot prefix group (`local` / `local-*`, then `worker` / `worker-*`, then custom)
+/// 2. Node prefix group (`local` / `local-*`, then `worker` / `worker-*`, then custom)
+/// 3. Device tier (`gpu` < `hybrid` < `cpu` < `nvme`)
+/// 4. Natural case-insensitive alphanumeric name
+pub fn priority_slot_node_cmp(
+    a_name: &str,
+    a_node: &str,
+    a_dev: &str,
+    b_name: &str,
+    b_node: &str,
+    b_dev: &str,
+) -> Ordering {
     prefix_priority_group(a_name)
         .cmp(&prefix_priority_group(b_name))
+        .then_with(|| prefix_priority_group(a_node).cmp(&prefix_priority_group(b_node)))
         .then_with(|| device_tier_rank(a_dev).cmp(&device_tier_rank(b_dev)))
         .then_with(|| natural_case_cmp(a_name, b_name))
+}
+
+/// Canonical slot ordering within the same node scope.
+pub fn priority_slot_cmp(a_name: &str, a_dev: &str, b_name: &str, b_dev: &str) -> Ordering {
+    priority_slot_node_cmp(a_name, "local", a_dev, b_name, "local", b_dev)
 }
 
 /// Canonical node ordering:
@@ -381,12 +474,14 @@ pub fn validate_and_populate_identities(cfg: &mut Config) -> Result<(), String> 
     Ok(())
 }
 
-/// Sort `SlotConfig` entries in-place using `priority_slot_cmp`.
+/// Sort `SlotConfig` entries in-place using `priority_slot_node_cmp`.
 pub fn sort_slot_configs(slots: &mut [SlotConfig], hardware_profile: &str) {
     slots.sort_by(|a, b| {
+        let node_a = a.node.as_deref().unwrap_or("local");
+        let node_b = b.node.as_deref().unwrap_or("local");
         let da = effective_device(a, hardware_profile);
         let db = effective_device(b, hardware_profile);
-        priority_slot_cmp(&a.name, da, &b.name, db)
+        priority_slot_node_cmp(&a.name, node_a, da, &b.name, node_b, db)
     });
 }
 
@@ -477,10 +572,14 @@ mod tests {
 
     #[test]
     fn uuid_v4_and_deterministic_v5_conform_to_rfc4122() {
-        let v4 = generate_uuid_v4().expect("uuid v4");
-        assert!(is_valid_uuid(&v4), "invalid v4: {v4}");
-        assert_eq!(&v4[14..15], "4");
-        assert!(matches!(v4.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        let sample = generate_uuid_v4().expect("random v4");
+        assert!(is_valid_uuid(&sample));
+        assert_eq!(&sample[14..15], "4");
+        assert!(matches!(sample.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        assert_eq!(
+            public_slot_ref(Some(&sample)).as_deref(),
+            Some(sample.as_str())
+        );
 
         let v5_a = deterministic_uuid("slot", "local:local-gpu");
         let v5_b = deterministic_uuid("slot", "local:local-gpu");
@@ -571,6 +670,13 @@ mod tests {
                 "alpha",
                 "zebra"
             ]
+        );
+
+        // Custom-named slots on `local` sort ahead of custom-named slots on `worker-*`
+        // even on GPU-less hosts where both slots fall back to `cpu`.
+        assert_eq!(
+            priority_slot_node_cmp("gpu0", "local", "cpu", "cpu0", "worker-a", "cpu"),
+            Ordering::Less
         );
     }
 }

@@ -77,11 +77,17 @@ export function compareSlotPriority(
 	aName: string,
 	aDev?: string | null,
 	bName = '',
-	bDev?: string | null
+	bDev?: string | null,
+	aNode?: string | null,
+	bNode?: string | null
 ): number {
 	const ga = prefixPriorityGroup(aName);
 	const gb = prefixPriorityGroup(bName);
 	if (ga !== gb) return ga - gb;
+
+	const na = prefixPriorityGroup(aNode || 'local');
+	const nb = prefixPriorityGroup(bNode || 'local');
+	if (na !== nb) return na - nb;
 
 	const da = deviceTierRank(aDev);
 	const db = deviceTierRank(bDev);
@@ -98,14 +104,21 @@ export function compareNodePriority(aName: string, bName: string): number {
 }
 
 export function sortSlotsPriority<
-	T extends { name: string; device?: string | null; execution_mode?: string | null }
+	T extends {
+		name: string;
+		node?: string | null;
+		device?: string | null;
+		execution_mode?: string | null;
+	}
 >(slots: readonly T[]): T[] {
 	return [...slots].sort((a, b) =>
 		compareSlotPriority(
 			a.name,
 			a.device || a.execution_mode,
 			b.name,
-			b.device || b.execution_mode
+			b.device || b.execution_mode,
+			a.node,
+			b.node
 		)
 	);
 }
