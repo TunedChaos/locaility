@@ -412,3 +412,164 @@ fn slot_transition_guard_detects_loading_or_unloading_slots() {
         serde_json::from_str(r#"[{"state":"unloading"}]"#).unwrap();
     assert!(any_slot_transitioning(&unloading));
 }
+
+#[test]
+fn facet_pain_signals_ignore_uninstalled_and_dominated_non_escalating_models() {
+    use crate::scorecard::facet_store::record_facet_lineage_outcome;
+
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-radar-facet-filter");
+    let mut cfg = Config {
+        runtime: "static".into(),
+        ..Config::default()
+    };
+    cfg.models.insert(
+        "qwen4".into(),
+        ModelSpec {
+            tier: Some("large".into()),
+            memory_gib: 18.0,
+            roles: vec!["code".into()],
+            ..ModelSpec::default()
+        },
+    );
+    cfg.models.insert(
+        "qwen3-4b".into(),
+        ModelSpec {
+            tier: Some("small".into()),
+            memory_gib: 4.5,
+            roles: vec!["triage".into(), "writing".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let slots = vec![SlotSnapshot {
+        name: "local-gpu".into(),
+        memory_gib: 22.0,
+        ..SlotSnapshot::default()
+    }];
+    let hw_fp = local_hardware_fingerprint(&cfg, &slots);
+    let conn = open_readwrite(&dir).unwrap();
+
+    // 1. Deleted/uninstalled model with poor historical probes and 0 escalations -> must be ignored.
+    for _ in 0..6 {
+        record_facet_lineage_outcome(
+            &conn,
+            "local",
+            &hw_fp,
+            "deleted-swift-qwen4",
+            Some("analytics/data/statistics"),
+            Tier::Medium,
+            false,
+            false,
+            Some(200.0),
+            Some(40.0),
+            Some(0.01),
+            &cfg.router,
+        )
+        .unwrap();
+    }
+
+    // 2. Dominated secondary model (`qwen3-4b` 2/7 pass, 0 escalations) while `qwen4` passes 6/6 -> no signal.
+    for i in 0..7 {
+        record_facet_lineage_outcome(
+            &conn,
+            "local",
+            &hw_fp,
+            "qwen3-4b",
+            Some("research/synthesis/literature"),
+            Tier::Large,
+            i < 2,
+            false,
+            Some(200.0),
+            Some(80.0),
+            Some(0.01),
+            &cfg.router,
+        )
+        .unwrap();
+    }
+    for _ in 0..6 {
+        record_facet_lineage_outcome(
+            &conn,
+            "local",
+            &hw_fp,
+            "qwen4",
+            Some("research/synthesis/literature"),
+            Tier::Large,
+            true,
+            false,
+            Some(300.0),
+            Some(60.0),
+            Some(0.03),
+            &cfg.router,
+        )
+        .unwrap();
+    }
+
+    // 3. Genuine uncovered weak facet (best installed model < 75% across >= 5 runs) -> must emit signal.
+    for _ in 0..6 {
+        record_facet_lineage_outcome(
+            &conn,
+            "local",
+            &hw_fp,
+            "qwen4",
+            Some("code/formal/proof"),
+            Tier::Large,
+            false,
+            false,
+            Some(350.0),
+            Some(55.0),
+            Some(0.03),
+            &cfg.router,
+        )
+        .unwrap();
+    }
+
+    // 4. Installed model actively escalating (> 20% escalations) -> must emit signal.
+    for i in 0..5 {
+        record_facet_lineage_outcome(
+            &conn,
+            "local",
+            &hw_fp,
+            "qwen3-4b",
+            Some("research/synthesis/literature"),
+            Tier::Medium,
+            i < 2,
+            i >= 2,
+            Some(220.0),
+            Some(75.0),
+            Some(0.01),
+            &cfg.router,
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let signals = detect_pain_signals(&cfg, &slots, &dir);
+    let facet_sigs: Vec<_> = signals
+        .iter()
+        .filter(|s| s.kind == "facet_high_escalation")
+        .collect();
+    assert!(
+        !facet_sigs
+            .iter()
+            .any(|s| s.summary.contains("deleted-swift-qwen4")),
+        "uninstalled model must not trigger radar pain signal: {facet_sigs:?}"
+    );
+    assert!(
+        !facet_sigs
+            .iter()
+            .any(|s| s.role.starts_with("research/synthesis") && s.tier == "large"),
+        "facet covered >=75% by installed leader with 0 escalations must not alert: {facet_sigs:?}"
+    );
+    assert!(
+        facet_sigs
+            .iter()
+            .any(|s| s.role == "code/formal/proof" && s.tier == "large"),
+        "genuine weak facet must alert: {facet_sigs:?}"
+    );
+    assert!(
+        facet_sigs
+            .iter()
+            .any(|s| s.role == "research/synthesis/literature" && s.tier == "medium"),
+        "actively escalating installed model (>20%) must alert: {facet_sigs:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -545,6 +545,13 @@ mod tests {
             50,
             "idx 0 isolated llamacpp slot must never bind backend_port + 0"
         );
+        for media_rt in ["sdcpp", "whispercpp", "piper"] {
+            assert_eq!(
+                crate::runtime::isolated_slot_port_offset(0, media_rt),
+                50,
+                "idx 0 isolated {media_rt} slot must also reserve backend_port + 0 for shared router"
+            );
+        }
 
         let g_cpu = state.slot_lock(&key_cpu).lock_owned().await;
         assert!(

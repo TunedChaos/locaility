@@ -89,10 +89,11 @@ impl Drop for IsolatedSpawnGuard<'_> {
 }
 
 /// Compute the port offset from `backend_port` for an isolated slot server.
-/// Under `llamacpp`-family runtimes, offset `0` (`backend_port`) is reserved
-/// for the shared GPU router so `idx == 0` isolated slots bind `+50`.
-pub(crate) fn isolated_slot_port_offset(idx: usize, eff_runtime: &str) -> u16 {
-    if idx == 0 && is_llamacpp_family(eff_runtime) {
+/// Offset `0` (`backend_port`) is reserved for the shared GPU router so any
+/// `idx == 0` isolated slot (`cpu`, `hybrid`, `nvme`, `sdcpp`, `whispercpp`,
+/// `piper`, etc.) binds `+50` without port collision.
+pub(crate) fn isolated_slot_port_offset(idx: usize, _eff_runtime: &str) -> u16 {
+    if idx == 0 {
         50
     } else {
         idx as u16
