@@ -172,6 +172,17 @@ export async function runSelfTest() {
       8192,
       'Layer-0 standalone Haiku 5.5 hard tasks must step up to 8192',
     );
+    const l0Qwen4b = resolveModelProfile('qwen3-4b', 'balanced');
+    assert.equal(l0Qwen4b?.thinking_model, true, 'Layer-0 standalone qwen3-4b must mark thinking_model=true');
+    assert.equal(l0Qwen4b?.max_tokens, 4096, 'Layer-0 standalone qwen3-4b must default max_tokens to 4096');
+    assert.equal(
+      resolveTaskParams({ maxTokens: 4096, maxTokensExplicit: false, effort: 'none', effortExplicit: false }, l0Qwen4b, { tier: 'routine', category: 'coding', id: 'code-semver' }).maxTokens,
+      6144,
+      'Layer-0 standalone qwen3-4b code tasks must step up to 6144',
+    );
+    const l0Qwen14b = resolveModelProfile('qwen3-14b', 'balanced');
+    assert.equal(l0Qwen14b?.thinking_model, true, 'Layer-0 standalone qwen3-14b must mark thinking_model=true');
+    assert.equal(l0Qwen14b?.max_tokens, 6144, 'Layer-0 standalone qwen3-14b must default max_tokens to 6144');
   } finally {
     if (origBundle === undefined) delete process.env.LOCAILITY_PROFILES_BUNDLE;
     else process.env.LOCAILITY_PROFILES_BUNDLE = origBundle;

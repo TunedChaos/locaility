@@ -283,6 +283,12 @@ pub fn pick_calibration_models(
         .collect())
 }
 
+/// True when a benchmark case failed before generating any tokens due to an HTTP,
+/// load, or hardware-capacity refusal rather than a model answer failure.
+pub fn is_pre_inference_transport_error(r: &CaseResult) -> bool {
+    !r.passed && r.error.is_some() && r.completion_tokens == 0
+}
+
 /// Record benchmark case outcomes into `model_scorecards` and, when `role` maps to
 /// a canonical specialty facet, into `facet_scorecards` across its ancestor lineage.
 pub fn record_bench_cases_with_role(
@@ -293,7 +299,11 @@ pub fn record_bench_cases_with_role(
     results: &[CaseResult],
     energy_json: Option<&Value>,
 ) {
-    if results.is_empty() {
+    let evaluable: Vec<&CaseResult> = results
+        .iter()
+        .filter(|r| !is_pre_inference_transport_error(r))
+        .collect();
+    if evaluable.is_empty() {
         return;
     }
     let Ok(conn) = open_readwrite(state_dir) else {
@@ -306,10 +316,10 @@ pub fn record_bench_cases_with_role(
                 .or_else(|| e.get("total_wh").and_then(Value::as_f64))
         })
         .filter(|v| v.is_finite() && *v >= 0.0);
-    let per_case_wh = total_wh.map(|w| w / (results.len() as f64));
+    let per_case_wh = total_wh.map(|w| w / (evaluable.len() as f64));
     let canonical_facet =
         role.and_then(crate::bench::auto_probe_facets::bench_role_to_canonical_facet);
-    for r in results {
+    for r in evaluable {
         let latency_ms = (r.elapsed_ms > 0.0).then_some(r.elapsed_ms);
         let tok_s = (r.tok_s > 0.0).then_some(r.tok_s);
         let _ = apply_task_outcome(
@@ -356,7 +366,11 @@ pub fn record_facet_only_cases(
     role_or_facet: &str,
     results: &[CaseResult],
 ) {
-    if results.is_empty() {
+    let evaluable: Vec<&CaseResult> = results
+        .iter()
+        .filter(|r| !is_pre_inference_transport_error(r))
+        .collect();
+    if evaluable.is_empty() {
         return;
     }
     let Some(facet) = crate::bench::auto_probe_facets::bench_role_to_canonical_facet(role_or_facet)
@@ -366,7 +380,7 @@ pub fn record_facet_only_cases(
     let Ok(conn) = open_readwrite(state_dir) else {
         return;
     };
-    for r in results {
+    for r in evaluable {
         let latency_ms = (r.elapsed_ms > 0.0).then_some(r.elapsed_ms);
         let tok_s = (r.tok_s > 0.0).then_some(r.tok_s);
         let _ = crate::scorecard::facet_store::record_facet_lineage_outcome(
