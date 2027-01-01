@@ -99,6 +99,12 @@ pub(crate) fn pin_matches_slot(
         slot_node
     };
     let node_pin = format!("node:{norm_node}");
+    let node_uuid = cfg.node_uuid(norm_node);
+    let slot_uuid = cfg
+        .slots
+        .iter()
+        .find(|s| s.name == slot_name)
+        .and_then(|s| s.uuid.as_deref());
     let tags = if !extra_tags.is_empty() {
         extra_tags
     } else {
@@ -106,7 +112,11 @@ pub(crate) fn pin_matches_slot(
     };
     pins.iter().any(|&p| {
         p == slot_name
+            || slot_uuid.is_some_and(|u| crate::slot_identity::matches_entity_ref(slot_name, u, p))
             || p == node_pin.as_str()
+            || p.strip_prefix("node:").is_some_and(|np| {
+                crate::slot_identity::matches_entity_ref(norm_node, &node_uuid, np)
+            })
             || crate::device::pin_targets_device(p, slot_device)
             || p.strip_prefix("tag:")
                 .is_some_and(|tag| tags.iter().any(|t| t == tag))
@@ -158,6 +168,9 @@ pub(crate) fn sync_node_meta(cfg: &Config, st: &mut State) {
         .filter(|(_, node)| !node.enabled)
         .map(|(name, _)| name.clone())
         .collect::<HashSet<String>>();
+    for slot in &mut st.slots {
+        slot.node_uuid = cfg.node_uuid(&slot.node);
+    }
 }
 
 /// Dispatch rank of one candidate slot (issues #1, #78): lower sorts first.
@@ -205,6 +218,14 @@ pub(crate) fn replica_rank(st: &State, policy: &str, model: &str, a: &Slot, b: &
                 .cmp(&crate::device::device_tier_rank(&b.device))
         })
         .then_with(|| a.memory_gib.total_cmp(&b.memory_gib))
+        .then_with(|| {
+            crate::slot_identity::prefix_priority_group(&a.name)
+                .cmp(&crate::slot_identity::prefix_priority_group(&b.name))
+        })
+        .then_with(|| {
+            crate::slot_identity::prefix_priority_group(&a.node)
+                .cmp(&crate::slot_identity::prefix_priority_group(&b.node))
+        })
 }
 
 /// Scheduler methods for node routing (issue #1). Inherent impl block: the

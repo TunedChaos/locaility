@@ -39,7 +39,8 @@ impl Scheduler {
         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
         let reserves = cfg.reserves();
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.slots
+        let mut out: Vec<Value> = st
+            .slots
             .iter()
             .map(|s| {
                 let eff = crate::hardware_caps::effective_slot_mem(
@@ -81,7 +82,17 @@ impl Scheduler {
                 }
                 val
             })
-            .collect()
+            .collect();
+        out.sort_by(|a, b| {
+            let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+            let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+            let node_a = a.get("node").and_then(Value::as_str).unwrap_or("local");
+            let node_b = b.get("node").and_then(Value::as_str).unwrap_or("local");
+            let da = a.get("device").and_then(Value::as_str).unwrap_or("gpu");
+            let db = b.get("device").and_then(Value::as_str).unwrap_or("gpu");
+            crate::slot_identity::priority_slot_node_cmp(na, node_a, da, nb, node_b, db)
+        });
+        out
     }
 
     /// Lightweight slot snapshots for swap-aware, multi-node model selection.

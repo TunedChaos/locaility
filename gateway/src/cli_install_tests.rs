@@ -80,9 +80,16 @@ fn update_preserves_user_pinned_slots_and_remote_worker_slots() {
     let after: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
     let slots = after["slots"].as_array().expect("slots array");
     assert_eq!(slots.len(), 2);
-    assert_eq!(slots[0]["name"], "slot1");
+    // Legacy "slot1" auto-migrates to descriptive "local-gpu" while preserving custom memory_gib and custom worker slot names.
+    assert_eq!(slots[0]["name"], "local-gpu");
+    assert!(crate::slot_identity::is_valid_uuid(
+        slots[0]["uuid"].as_str().unwrap_or("")
+    ));
     assert!((slots[0]["memory_gib"].as_f64().unwrap() - 10.5).abs() < 1e-9);
     assert_eq!(slots[1]["name"], "worker-slot");
+    assert!(crate::slot_identity::is_valid_uuid(
+        slots[1]["uuid"].as_str().unwrap_or("")
+    ));
     assert_eq!(slots[1]["node"], "worker-a");
     assert!((slots[1]["memory_gib"].as_f64().unwrap() - 14.0).abs() < 1e-9);
 

@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize)]
 pub struct NodeConfig {
     pub url: String,
+    /// Optional stable RFC 4122 UUID identifying this worker across renames/UI.
+    #[serde(default)]
+    pub uuid: Option<String>,
     #[serde(default = "default_node_token_env")]
     pub token_env: String,
     #[serde(default = "default_node_timeout")]
@@ -144,6 +147,9 @@ fn default_discovery_mode() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct GatewayConfig {
+    /// Optional stable RFC 4122 UUID identifying this coordinator gateway host.
+    #[serde(default)]
+    pub uuid: Option<String>,
     pub host: String,
     pub port: u16,
     pub queue_timeout_s: f64,
@@ -235,6 +241,7 @@ pub struct GatewayConfig {
 impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
+            uuid: None,
             host: "127.0.0.1".to_string(),
             port: 18765,
             queue_timeout_s: 600.0,

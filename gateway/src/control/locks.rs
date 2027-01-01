@@ -94,6 +94,7 @@ pub(crate) const RESTART_REQUIRED_PREFIXES: &[&str] = &["slots", "gpus", "layout
 pub(crate) const RESTART_REQUIRED_EXACT: &[&str] = &[
     "gateway.host",
     "gateway.port",
+    "gateway.uuid",
     "gateway.admin_token_env",
     "gateway.allow_insecure_lan",
     "gateway.event_socket",
@@ -167,6 +168,7 @@ const MODEL_SPEC_FIELDS: &[&str] = &[
 
 const NODE_SPEC_FIELDS: &[&str] = &[
     "url",
+    "uuid",
     "token_env",
     "timeout_s",
     "node_id",

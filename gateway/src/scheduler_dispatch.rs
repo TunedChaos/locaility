@@ -100,7 +100,23 @@ pub(super) fn loading_slot(st: &State, model: &str) -> Option<usize> {
 }
 
 pub(crate) fn slot_by_name(st: &State, name: &str) -> Option<usize> {
-    st.slots.iter().position(|s| s.name == name)
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(exact) = st.slots.iter().position(|s| s.name == trimmed) {
+        return Some(exact);
+    }
+    let mut matched: Option<usize> = None;
+    for (idx, s) in st.slots.iter().enumerate() {
+        if crate::slot_identity::matches_entity_ref(&s.name, &s.uuid, trimmed) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(idx);
+        }
+    }
+    matched
 }
 
 /// A slot is evictable when it has no in-flight work and its model has no
@@ -220,6 +236,14 @@ pub(crate) fn pick_slot_targeted(
             .cmp(&b_own)
             .then_with(|| a_none.cmp(&b_none))
             .then_with(|| a_used.total_cmp(&b_used))
+            .then_with(|| {
+                crate::slot_identity::priority_slot_cmp(
+                    &st.slots[a].name,
+                    &st.slots[a].device,
+                    &st.slots[b].name,
+                    &st.slots[b].device,
+                )
+            })
     })
 }
 
@@ -364,7 +388,9 @@ pub(super) fn try_dispatch_targeted(
     let slot = &st.slots[idx];
     Some(Dispatch {
         slot_name: slot.name.clone(),
+        slot_uuid: slot.uuid.clone(),
         node_name: node_label(slot),
+        node_uuid: slot.node_uuid.clone(),
         base_url: slot.base_url.clone().unwrap_or_default(),
         queue_ms: arrival.elapsed().as_millis() as i64,
         api_model: slot.api_model.clone(),

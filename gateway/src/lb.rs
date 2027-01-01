@@ -464,7 +464,9 @@ impl LoadBalancer {
                         );
                         sa.total_cmp(&sb)
                             .then_with(|| b.node_priority.cmp(&a.node_priority))
-                            .then_with(|| a.slot_name.cmp(&b.slot_name))
+                            .then_with(|| {
+                                crate::slot_identity::priority_node_cmp(&a.slot_name, &b.slot_name)
+                            })
                     })
                     .unwrap()
             } else {
@@ -477,6 +479,9 @@ impl LoadBalancer {
                         ua.total_cmp(&ub)
                             .then_with(|| b.node_priority.cmp(&a.node_priority))
                             .then_with(|| a.in_flight.cmp(&b.in_flight))
+                            .then_with(|| {
+                                crate::slot_identity::priority_node_cmp(&a.slot_name, &b.slot_name)
+                            })
                     })
                     .unwrap()
             }
