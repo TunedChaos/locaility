@@ -6,7 +6,7 @@ One standalone Rust binary, seven command names. Install a signed prebuilt relea
 |---|---|
 | `locaility-gateway` | The gateway: one endpoint for all agents, plus the MCP host via `locaility-gateway mcp`. |
 | `locaility` | Installer and kit CLI: detect, plan, install, config, rule files, `doctor`, `bench`. |
-| `locaility-node` | Worker node agent for networked GPU pooling. See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md). |
+| `locaility-node` | Worker node agent for networked GPU pooling and Mode B loopback `rpc-server` sharding (`--allow-coordinator`). See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md). |
 | `locaility-mcp` | The same MCP server as `locaility-gateway mcp`. |
 | `llm-use` | Load, unload, queue, hold, and watch models inside the slot budget. |
 | `llm-ask` | Local text passes that print only the answer. |

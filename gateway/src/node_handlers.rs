@@ -59,6 +59,7 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
         2,
     );
 
+    let active_rpc_shards = state.rpc.active_shard_count().await;
     let mut payload = json!({
         "status": "ok",
         "version": crate::kit::VERSION,
@@ -67,6 +68,7 @@ pub(crate) async fn health(State(state): State<NodeState>) -> Response {
         "slots": slots_len,
         "loaded_slots": loaded_slots,
         "busy_slots": busy_slots,
+        "active_rpc_shards": active_rpc_shards,
         "hardware_fingerprint": hw_fp,
     });
     if !summaries.is_empty() {
@@ -379,6 +381,7 @@ pub(crate) async fn down_all(
     for lk in state.all_slot_locks_sorted() {
         _slot_guards.push(lk.lock_owned().await);
     }
+    state.rpc.stop_all().await;
     let guard = state.rt.lock().await;
     guard.down();
     reply(&state, StatusCode::OK, json!({"ok": true}))

@@ -52,6 +52,8 @@ fn parses_node_flags() {
             "--port",
             "18771",
             "--allow-insecure-lan",
+            "--allow-coordinator",
+            "81ca569b-272b-4cbf-862c-c2802f4416c4",
         ]
         .into_iter()
         .map(str::to_string),
@@ -60,6 +62,10 @@ fn parses_node_flags() {
     assert_eq!(a.host, "0.0.0.0");
     assert_eq!(a.port, 18771);
     assert!(a.allow_insecure_lan);
+    assert_eq!(
+        a.allowed_coordinators,
+        vec!["81ca569b-272b-4cbf-862c-c2802f4416c4".to_string()]
+    );
 }
 
 #[test]

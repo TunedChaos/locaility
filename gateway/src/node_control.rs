@@ -37,19 +37,39 @@ use crate::control::{
 use crate::error::{not_found_response, GatewayError};
 use crate::node::{json_reply, reply, signature_guard, unauthorized, NodeState, MAX_REQUEST_BYTES};
 
-const SELF_PRIVILEGE_KEYS: [&str; 5] = [
+const SELF_PRIVILEGE_KEYS: &[&str] = &[
     "node",
     "allow_remote_host_priv",
     "node.allow_remote_host_priv",
     "allow_downloads",
     "node.allow_downloads",
+    "allowed_coordinators",
+    "node.allowed_coordinators",
+    "allow_experimental_distributed",
+    "node.allow_experimental_distributed",
+    "rpc_server_bin",
+    "node.rpc_server_bin",
+    "protected_processes",
+    "node.protected_processes",
+    "busy_guard",
+    "node.busy_guard",
 ];
 
-const SELF_PRIVILEGE_POINTERS: [&str; 4] = [
+const SELF_PRIVILEGE_POINTERS: &[&str] = &[
     "/allow_remote_host_priv",
     "/allow_downloads",
+    "/allowed_coordinators",
+    "/allow_experimental_distributed",
+    "/rpc_server_bin",
+    "/protected_processes",
+    "/busy_guard",
     "/node/allow_remote_host_priv",
     "/node/allow_downloads",
+    "/node/allowed_coordinators",
+    "/node/allow_experimental_distributed",
+    "/node/rpc_server_bin",
+    "/node/protected_processes",
+    "/node/busy_guard",
 ];
 
 pub(crate) fn node_host_priv_forbidden(detail: &str) -> Response {
@@ -141,16 +161,19 @@ pub(crate) async fn compute_worker_locks(state: &NodeState) -> Vec<ExecutionLock
         rt.active_busy_assignments().await
     };
     let download_active = state.download_gate.try_lock().is_err();
-    if busy_assignments.is_empty() && !download_active {
+    let rpc_active = state.rpc.has_active_session().await;
+    if busy_assignments.is_empty() && !download_active && !rpc_active {
         return Vec::new();
     }
     let mut locks = Vec::new();
     let reason = if download_active {
         "worker model download in progress"
+    } else if rpc_active {
+        "worker Mode B RPC shard session is active"
     } else {
         "worker slots have active inference or loading"
     };
-    let running = busy_assignments.len();
+    let running = busy_assignments.len() + usize::from(rpc_active);
     let holds = usize::from(download_active);
     locks.push(ExecutionLock {
         scope: "global".into(),

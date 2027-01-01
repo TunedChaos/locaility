@@ -152,6 +152,7 @@ pub struct RemoteProvisionReq {
     pub ssh: SshOpts,
     pub node_id: String,
     pub token: String,
+    pub coordinator_uuid: Option<String>,
     pub node_port: u16,
     pub advertise_host: String,
     pub service_scope: String,
@@ -316,6 +317,53 @@ pub fn provision_remote_worker(req: &RemoteProvisionReq) -> Result<RemoteProvisi
     }
     run_remote_cmd(&req.ssh, &install_cmd, &[])?;
 
+    let mut cfg_raw = run_remote_cmd(
+        &req.ssh,
+        "cat \"$HOME/.local/state/locaility/config.json\" 2>/dev/null || printf '{}'",
+        &[],
+    )?;
+    if let Some(coord_uuid) = req
+        .coordinator_uuid
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| crate::slot_identity::is_valid_uuid(u))
+    {
+        if let Ok(mut cfg_val) = serde_json::from_str::<Value>(&cfg_raw) {
+            if let Some(root) = cfg_val.as_object_mut() {
+                let node_obj = root.entry("node".to_string()).or_insert_with(|| json!({}));
+                if !node_obj.is_object() {
+                    *node_obj = json!({});
+                }
+                if let Some(nm) = node_obj.as_object_mut() {
+                    let arr = nm
+                        .entry("allowed_coordinators".to_string())
+                        .or_insert_with(|| json!([]));
+                    if !arr.is_array() {
+                        *arr = json!([]);
+                    }
+                    if let Some(list) = arr.as_array_mut() {
+                        if !list
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|x| x.eq_ignore_ascii_case(coord_uuid))
+                        {
+                            list.push(json!(coord_uuid.to_ascii_lowercase()));
+                        }
+                    }
+                }
+                if let Ok(updated) = serde_json::to_string_pretty(&cfg_val) {
+                    let write_cfg =
+                        "set -eu; umask 077; mkdir -p \"$HOME/.local/state/locaility\"; \
+                        tmp=\"$HOME/.local/state/locaility/.config.json.$$\"; cat > \"$tmp\"; \
+                        mv -f \"$tmp\" \"$HOME/.local/state/locaility/config.json\"";
+                    if run_remote_cmd(&req.ssh, write_cfg, updated.as_bytes()).is_ok() {
+                        cfg_raw = updated;
+                    }
+                }
+            }
+        }
+    }
+
     if req.service_scope == "user" || req.service_scope == "system" {
         validate_clean_token(&req.advertise_host, "advertise_host")?;
         let prefix = if req.service_scope == "system" {
@@ -335,11 +383,6 @@ pub fn provision_remote_worker(req: &RemoteProvisionReq) -> Result<RemoteProvisi
         run_remote_cmd(&req.ssh, &svc_cmd, &[])?;
     }
 
-    let cfg_raw = run_remote_cmd(
-        &req.ssh,
-        "cat \"$HOME/.local/state/locaility/config.json\" 2>/dev/null || printf '{}'",
-        &[],
-    )?;
     let parsed_cfg = serde_json::from_str::<Value>(&cfg_raw).ok();
     let cfg_worker_uuid = parsed_cfg
         .as_ref()
