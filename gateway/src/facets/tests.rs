@@ -562,6 +562,12 @@ fn ambiguous_short_english_words_do_not_false_trigger_dcc_or_language_facets() {
             .as_str(),
         "spatial-3d/dcc/3dsmax"
     );
+    assert_eq!(
+        extract_prompt_facets("Load dataset/climate_era5.nc variables", None, None)
+            .primary_facet
+            .as_str(),
+        "research/science/gis-earth"
+    );
 
     // (b) Parametric CAD prompts (OpenSCAD, Build123d, CadQuery, FreeCAD) unify onto `engineering/cad/parametric`.
     for cad_prompt in [

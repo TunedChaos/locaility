@@ -394,7 +394,9 @@ pub fn enrich_plan_steps(
     } else if let Ok(entries) = super::load_harnesses(state_dir) {
         if let Some(entry) = entries.iter().find(|e| e.id == sel) {
             for step in &mut plan.steps {
-                let ro = step.role == "critique" || step.role == "review";
+                let ro = step.role == "critique"
+                    || step.role == "review"
+                    || step.role == "render_critic";
                 step.harness = Some(entry.id.clone());
                 step.harness_mode = Some("pinned".to_string());
                 step.harness_cmd_hint = Some(format_harness_cmd_hint(entry, &step.model, ro));

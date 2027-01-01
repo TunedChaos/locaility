@@ -703,6 +703,26 @@ fn facet_and_bridge_aware_joint_router_handles_wired_mcp_offline_dcc_and_bridge_
             .any(|s| s.model == "huge-vlm-72b"),
         "48 GiB VLM must not be scheduled onto a 24 GiB slot in creative chain"
     );
+    let mut ro_entry = entries[0].clone();
+    ro_entry.read_only_template = Some("opencode run --read-only -m {model} {prompt}".into());
+    std::fs::write(
+        dropins.join("ro.json"),
+        json!({"harnesses": [ro_entry]}).to_string(),
+    )
+    .unwrap();
+    let mut pinned_plan = plan_oversized.clone();
+    pinned_plan.steps[0].role = "render_critic".into();
+    crate::harness::auto_select::enrich_plan_steps(
+        &mut pinned_plan,
+        &chain_cfg,
+        &slots,
+        &dir,
+        Some("opencode"),
+    );
+    assert!(pinned_plan.steps[0]
+        .harness_cmd_hint
+        .as_deref()
+        .is_some_and(|h| h.contains("--read-only")));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

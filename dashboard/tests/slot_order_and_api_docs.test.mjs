@@ -146,6 +146,11 @@ test('API Reference snippets, filters, Quick Jump integration, and UI containmen
 	const sdk = buildSdkSnippet(chatEp, 'http://127.0.0.1:18765');
 	assert.equal(sdk.label, 'OpenAI SDK (JS)');
 
+	const meshEp = findApiEndpointById('post-v1-3d-generations');
+	assert.ok(meshEp);
+	const meshFetch = buildFetchSnippet(meshEp, 'http://127.0.0.1:18765');
+	assert.match(meshFetch, /arrayBuffer\(\)/, '3D generation fetch snippet must handle binary GLB responses');
+
 	const streamHits = filterApiEndpoints('', 'STREAM');
 	assert.ok(streamHits.some((e) => e.path === '/events'));
 	assert.ok(streamHits.some((e) => e.path === '/events/ws'));
