@@ -685,10 +685,12 @@ mod tests {
         let real_piper = rt_dir.join("piper-real.sh");
         let script = format!(
             "#!/usr/bin/env sh\n\
-case \":${{LD_LIBRARY_PATH:-}}:\" in\n\
-  *\":{}:\"* ) ;;\n\
-  * ) echo 'missing canonicalized rt_dir in LD_LIBRARY_PATH' >&2; exit 3 ;;\n\
-esac\n\
+if [ \"$(uname -s)\" = \"Linux\" ]; then\n\
+  case \":${{LD_LIBRARY_PATH:-}}:\" in\n\
+    *\":{}:\"* ) ;;\n\
+    * ) echo 'missing canonicalized rt_dir in LD_LIBRARY_PATH' >&2; exit 3 ;;\n\
+  esac\n\
+fi\n\
 while IFS= read -r line || [ -n \"$line\" ]; do\n\
   printf 'RIFF(\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\"V\\000\\000D\\254\\000\\000\\002\\000\\020\\000data\\004\\000\\000\\000\\000@\\000\\300'\n\
 done\n",
