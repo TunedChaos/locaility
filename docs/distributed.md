@@ -496,8 +496,8 @@ For complex tasks with multiple non-conflicting subtasks (for example heavy codi
 Run everything without GPUs or multiple machines:
 
 ```sh
-cargo test --manifest-path gateway/Cargo.toml --locked
-cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
 ```
 
 The Rust unit and integration test suites cover:
@@ -536,10 +536,10 @@ On a 2, 3, or 4 GPU machine (for example 2-4x NVIDIA H100):
 
 1. **Inspect version, rules, and planner output**:
    ```sh
-   bin/locaility --version
-   bin/locaility rules check
-   bin/locaility detect
-   bin/locaility plan
+   locaility --version
+   locaility rules check
+   locaility detect
+   locaility plan
    ```
    Confirm the version matches `VERSION` (`0.4.1+`), rule files are up to date, and `3x H100` proposes `1` (PP=3), `2-mixed` (`[0,1]` + `[2]`), and `3` (3x 1-GPU).
 2. **Verify GPU isolation (`nvidia-smi`)**:
@@ -557,7 +557,7 @@ On a 2, 3, or 4 GPU machine (for example 2-4x NVIDIA H100):
    - On Worker (`198.51.100.20`):
      ```sh
      export LOCAILITY_NODE_TOKEN="test-cluster-secret"
-     bin/locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
+     locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
      ```
    - On Coordinator (`198.51.100.10`): configure `nodes.worker-a` and a slot with `"node": "worker-a"`, export the same `LOCAILITY_NODE_TOKEN`, start `llm-use gateway start`, and run `llm-ask <model> "Reply ready."`.
    - Confirm `GET /admin/slots` shows `"node": "worker-a"` and the request succeeds with `X-LOCAILITY-Slot` pointing to the remote slot.

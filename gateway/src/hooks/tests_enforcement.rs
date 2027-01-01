@@ -441,9 +441,10 @@ fn pre_tool_blocks_unwrapped_preflight_bash_false_positive_and_unverified_push_a
     );
     assert_eq!(py_write["decision"], "deny");
 
-    // 2. Unwrapped release-preflight.sh and node --test are redirected to llm-use run.
+    // 2. Unwrapped release-preflight.sh, cargo xtask preflight, and node --test are redirected to llm-use run.
     for raw_cmd in [
         "./scripts/release-preflight.sh --base origin/main",
+        "cargo xtask preflight --base origin/main",
         "node --test dashboard/tests/*.test.mjs",
     ] {
         let out = eval_fmt(

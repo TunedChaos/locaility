@@ -211,14 +211,20 @@ EOF
   ARCHIVE_NAME="locaility-v${VERSION}-${TARGET_TRIPLE}.tar.gz"
 }
 
+is_locaility_checkout() {
+  [ -f "$1/VERSION" ] && [ -f "$1/rules/local-first.md" ] && {
+    [ -f "$1/Cargo.toml" ] || [ -f "$1/gateway/Cargo.toml" ]
+  }
+}
+
 find_local_checkout() {
-  local dir
-  dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)" || return 1
-  if [ -f "$dir/gateway/Cargo.toml" ]; then
+  local dir=""
+  dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)" || dir=""
+  if [ -n "$dir" ] && is_locaility_checkout "$dir"; then
     printf '%s' "$dir"
     return 0
   fi
-  if [ -f "$PWD/gateway/Cargo.toml" ]; then
+  if is_locaility_checkout "$PWD"; then
     printf '%s' "$PWD"
     return 0
   fi
@@ -253,7 +259,10 @@ build_from_source() {
     info "Building from local checkout at $checkout"
   fi
 
-  local crate_dir="$checkout/gateway"
+  local crate_dir="$checkout"
+  if [ ! -f "$crate_dir/Cargo.toml" ]; then
+    crate_dir="$checkout/gateway"
+  fi
   local jobs=2
   if command -v nproc >/dev/null 2>&1; then
     jobs="$(nproc | awk '{ n = int($1 / 2); if (n < 1) n = 1; if (n > 8) n = 8; print n }')"
@@ -269,7 +278,7 @@ build_from_source() {
     return 0
   fi
 
-  [ -f "$crate_dir/Cargo.toml" ] || die "no gateway/Cargo.toml in $checkout"
+  [ -f "$crate_dir/Cargo.toml" ] || die "no Cargo.toml in $crate_dir"
   if command -v nice >/dev/null 2>&1; then
     (cd "$crate_dir" && nice -n 19 cargo build --release --locked -j "$jobs") || die "cargo build failed"
   else

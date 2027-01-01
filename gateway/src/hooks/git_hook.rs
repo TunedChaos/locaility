@@ -1,11 +1,12 @@
 // gateway/src/hooks/git_hook.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Install, check, and remove the LocAIlity-managed POSIX Git `pre-push` hook
-//! (`locaility hooks <install|check|remove> --platform git [--project DIR]`),
-//! plus internal `locaility hook <drain-local|record-verify|pre-push-verify>`
-//! execution helpers.
+//! Install, check, and remove the LocAIlity-managed Git `pre-push` hook
+//! (`locaility hooks <install|check|remove> --platform git [--project DIR]`)
+//! as a direct multi-call link to `locaility-gateway` (`argv[0] == "pre-push"`),
+//! plus `locaility hook <drain-local|record-verify|pre-push-verify>` helpers.
 
 use std::fs;
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::cli_kit::{load_config_json, take_opt_val};
-use crate::kit;
+use crate::runtime;
 use crate::setup::enforce::{bypass_hooks_env_active, resolve_hooks_policy, EnforcementLevel};
 use crate::verify_receipt::{
     check_repo_verified_for_push, has_code_changes_against_base, record_explicit_receipt,
@@ -22,45 +23,185 @@ use crate::verify_receipt::{
 
 pub const MANAGED_MARKER: &str = "# locaility-managed-git-hook: pre-push";
 
-const PRE_PUSH_SCRIPT: &str = r#"#!/bin/sh
-# locaility-managed-git-hook: pre-push
-# Verifies a matching passing local compile/test receipt for the current code
-# tree (or runs the repository suite via llm-use run when missing or stale).
+/// Returns `true` when Git `pre-push` stdin lists one or more ref updates and
+/// every single update is a ref deletion (`local_sha` starts with 40 zeros).
+pub fn should_skip_pre_push_refs(stdin_text: &str) -> bool {
+    let mut saw_ref = false;
+    let mut has_non_delete = false;
+    for line in stdin_text.lines() {
+        let mut cols = line.split_whitespace();
+        let _local_ref = cols.next();
+        let Some(local_sha) = cols.next() else {
+            continue;
+        };
+        saw_ref = true;
+        let is_zero =
+            local_sha.len() >= 40 && local_sha.as_bytes().iter().take(40).all(|&b| b == b'0');
+        if !is_zero {
+            has_non_delete = true;
+        }
+    }
+    saw_ref && !has_non_delete
+}
 
-if [ "${LOCAILITY_BYPASS_HOOKS:-0}" = "1" ]; then
-  exit 0
-fi
+/// Entrypoint invoked directly when `locaility-gateway` is executed via a
+/// `.git/hooks/pre-push` symlink or binary link (`argv[0] == "pre-push"`).
+pub fn run_pre_push_entrypoint(state_dir: PathBuf) -> i32 {
+    if bypass_hooks_env_active() {
+        return 0;
+    }
+    if !io::stdin().is_terminal() {
+        let mut raw = String::new();
+        let _ = io::stdin().take(256 * 1024).read_to_string(&mut raw);
+        if should_skip_pre_push_refs(&raw) {
+            return 0;
+        }
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("locaility pre-push: runtime error: {e}");
+            return 1;
+        }
+    };
+    rt.block_on(exec_pre_push_verify(&state_dir, None))
+}
 
-saw_ref=0
-has_non_delete=0
-while read -r _local_ref local_sha _remote_ref _remote_sha; do
-  [ -n "$local_sha" ] || continue
-  saw_ref=1
-  case "$local_sha" in
-    0000000000000000000000000000000000000000*) ;;
-    *) has_non_delete=1 ;;
-  esac
-done
+fn resolve_managed_hook_binary() -> Result<PathBuf, String> {
+    let exe_name = if cfg!(windows) {
+        "locaility-gateway.exe"
+    } else {
+        "locaility-gateway"
+    };
+    let home_bin = runtime::expand_home(&format!("~/.local/bin/{exe_name}"));
+    if home_bin.is_file() {
+        return Ok(home_bin);
+    }
+    if let Some(found) = runtime::which("locaility-gateway") {
+        return Ok(found);
+    }
+    std::env::current_exe().map_err(|e| format!("cannot locate locaility-gateway binary: {e}"))
+}
 
-if [ "$saw_ref" -eq 1 ] && [ "$has_non_delete" -eq 0 ]; then
-  exit 0
-fi
+fn is_legacy_managed_shell_hook(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    if meta.len() > 16 * 1024 {
+        return false;
+    }
+    fs::read_to_string(path)
+        .ok()
+        .is_some_and(|t| t.lines().any(|l| l.trim() == MANAGED_MARKER))
+}
 
-LOC_BIN=""
-if command -v locaility >/dev/null 2>&1; then
-  LOC_BIN="$(command -v locaility)"
-elif [ -n "${HOME:-}" ] && [ -x "$HOME/.local/bin/locaility" ]; then
-  LOC_BIN="$HOME/.local/bin/locaility"
-fi
+fn files_equal_fast(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    if ma.len() == 0 || ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = [0u8; 16 * 1024];
+    let mut bb = [0u8; 16 * 1024];
+    loop {
+        let Ok(n) = fa.read(&mut ba) else {
+            return false;
+        };
+        if n == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+    }
+}
 
-if [ -z "$LOC_BIN" ]; then
-  echo "locaility pre-push: 'locaility' binary not found; skipping verification gate" >&2
-  exit 0
-fi
+fn is_stale_managed_binary_hook(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink()
+        || !meta.is_file()
+        || meta.len() < 64
+        || meta.len() > 64 * 1024 * 1024
+    {
+        return false;
+    }
+    let Ok(f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if f.take(64 * 1024 * 1024).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let is_exec = buf.starts_with(b"MZ")
+        || buf.starts_with(b"\x7fELF")
+        || buf.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+        || buf.starts_with(&[0xfe, 0xed, 0xfa, 0xcf]);
+    is_exec && buf.windows(17).any(|w| w == b"locaility-gateway")
+}
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-exec "$LOC_BIN" hook pre-push-verify --project "$REPO_ROOT"
-"#;
+fn is_current_managed_link(path: &Path, expected_bin: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        let Ok(dest) = fs::read_link(path) else {
+            return false;
+        };
+        if dest == expected_bin {
+            return true;
+        }
+        let base = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        return matches!(
+            base,
+            "locaility-gateway" | "locaility-gateway.exe" | "locaility" | "locaility.exe"
+        ) && path.exists();
+    }
+    meta.is_file() && files_equal_fast(path, expected_bin)
+}
+
+fn install_direct_hook_link(target: &Path, bin: &Path) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let tmp = target.with_extension(format!("locaility-tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(bin, &tmp)
+            .map_err(|e| format!("cannot symlink {} -> {}: {e}", tmp.display(), bin.display()))?;
+        fs::rename(&tmp, target)
+            .map_err(|e| format!("cannot install {}: {e}", target.display()))?;
+    }
+    #[cfg(windows)]
+    {
+        let linked = std::os::windows::fs::symlink_file(bin, &tmp).is_ok()
+            || fs::hard_link(bin, &tmp).is_ok();
+        if !linked {
+            fs::copy(bin, &tmp)
+                .map_err(|e| format!("cannot copy {} -> {}: {e}", bin.display(), tmp.display()))?;
+        }
+        let _ = fs::remove_file(target);
+        fs::rename(&tmp, target)
+            .map_err(|e| format!("cannot install {}: {e}", target.display()))?;
+    }
+    Ok(())
+}
 
 fn resolve_target_hook_path(
     project: Option<&Path>,
@@ -95,35 +236,6 @@ fn resolve_target_hook_path(
     Ok(git_dir.join("hooks").join("pre-push"))
 }
 
-fn is_managed_content(text: &str) -> bool {
-    text.lines().any(|l| l.trim() == MANAGED_MARKER)
-}
-
-fn backup_hook(state_dir: &Path, hook_path: &Path) -> Result<PathBuf, String> {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let dir = state_dir.join("backups").join("hooks");
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let dest = dir.join(format!("git-pre-push.{ts}.bak"));
-    fs::copy(hook_path, &dest)
-        .map_err(|e| format!("cannot back up {}: {e}", hook_path.display()))?;
-    Ok(dest)
-}
-
-#[cfg(unix)]
-fn mark_executable(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("cannot chmod 0755 {}: {e}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn mark_executable(_path: &Path) -> Result<(), String> {
-    Ok(())
-}
-
 pub fn run_git_hook_action(
     project: Option<&Path>,
     out_path: Option<&Path>,
@@ -132,13 +244,19 @@ pub fn run_git_hook_action(
     dry_run: bool,
 ) -> Result<Value, String> {
     let target = resolve_target_hook_path(project, out_path)?;
-    let existing = fs::read_to_string(&target).ok();
-    let managed = existing.as_deref().is_some_and(is_managed_content);
+    let hook_bin = resolve_managed_hook_binary()?;
+    let exists_any = fs::symlink_metadata(&target).is_ok();
+    let current_link = is_current_managed_link(&target, &hook_bin);
+    let stale_managed = !current_link
+        && (is_legacy_managed_shell_hook(&target) || is_stale_managed_binary_hook(&target));
+    let managed = current_link || stale_managed;
 
     match action {
         "check" => {
-            let status = if existing.as_deref() == Some(PRE_PUSH_SCRIPT) || managed {
+            let status = if current_link {
                 "ok"
+            } else if stale_managed {
+                "stale"
             } else {
                 "missing"
             };
@@ -150,7 +268,7 @@ pub fn run_git_hook_action(
             }))
         }
         "install" => {
-            if existing.as_deref() == Some(PRE_PUSH_SCRIPT) {
+            if current_link {
                 return Ok(json!({
                     "platform": "git",
                     "path": target.display().to_string(),
@@ -158,19 +276,14 @@ pub fn run_git_hook_action(
                     "dry_run": dry_run,
                 }));
             }
-            let verb = if existing.is_some() {
-                "update"
-            } else {
-                "create"
-            };
+            let verb = if exists_any { "update" } else { "create" };
             let mut backup_str: Option<String> = None;
             if !dry_run {
-                if existing.is_some() && !managed {
+                if exists_any && !managed {
                     let bak = backup_hook(state_dir, &target)?;
                     backup_str = Some(bak.display().to_string());
                 }
-                kit::atomic_write(&target, PRE_PUSH_SCRIPT.as_bytes(), None)?;
-                mark_executable(&target)?;
+                install_direct_hook_link(&target, &hook_bin)?;
             }
             let mut out = json!({
                 "platform": "git",
@@ -184,7 +297,7 @@ pub fn run_git_hook_action(
             Ok(out)
         }
         "remove" => {
-            if existing.is_none() || !managed {
+            if !exists_any || !managed {
                 return Ok(json!({
                     "platform": "git",
                     "path": target.display().to_string(),
@@ -246,7 +359,29 @@ pub fn append_git_cli_result(
     }
 }
 
+fn backup_hook(state_dir: &Path, hook_path: &Path) -> Result<PathBuf, String> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dir = state_dir.join("backups").join("hooks");
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let dest = dir.join(format!("git-pre-push.{ts}.bak"));
+    fs::copy(hook_path, &dest)
+        .map_err(|e| format!("cannot back up {}: {e}", hook_path.display()))?;
+    Ok(dest)
+}
+
 fn recommended_verify_argv(repo_root: &Path) -> Vec<String> {
+    if repo_root.join("crates/xtask/Cargo.toml").is_file() {
+        return vec![
+            "cargo".into(),
+            "xtask".into(),
+            "preflight".into(),
+            "--base".into(),
+            "origin/main".into(),
+        ];
+    }
     if repo_root.join("scripts/release-preflight.sh").is_file() {
         return vec![
             "bash".into(),
@@ -268,6 +403,9 @@ fn recommended_verify_argv(repo_root: &Path) -> Vec<String> {
         }
         return vec!["npm".into(), "test".into()];
     }
+    if repo_root.join("Cargo.toml").is_file() {
+        return vec!["cargo".into(), "test".into(), "--locked".into()];
+    }
     if repo_root.join("gateway/Cargo.toml").is_file() {
         return vec![
             "cargo".into(),
@@ -276,9 +414,6 @@ fn recommended_verify_argv(repo_root: &Path) -> Vec<String> {
             "gateway/Cargo.toml".into(),
             "--locked".into(),
         ];
-    }
-    if repo_root.join("Cargo.toml").is_file() {
-        return vec!["cargo".into(), "test".into(), "--locked".into()];
     }
     if repo_root.join("go.mod").is_file() {
         return vec!["go".into(), "test".into(), "./...".into()];
@@ -472,15 +607,14 @@ mod tests {
         assert_eq!(ins["action"], "update");
         let bak = ins["backup"].as_str().expect("backup path");
         assert!(Path::new(bak).is_file());
-        let installed_body = fs::read_to_string(&hook_path).unwrap();
-        assert!(installed_body.contains("# locaility-managed-git-hook: pre-push"));
-        assert!(installed_body.contains("pre-push-verify"));
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&hook_path).unwrap().permissions().mode();
-            assert_ne!(mode & 0o111, 0, "pre-push must be executable");
+            let meta = fs::symlink_metadata(&hook_path).unwrap();
+            assert!(
+                meta.file_type().is_symlink(),
+                "pre-push must be a direct symlink to Rust binary"
+            );
         }
 
         let ins2 = run_git_hook_action(Some(&repo), None, &state, "install", false).unwrap();
@@ -491,6 +625,38 @@ mod tests {
         let rem = run_git_hook_action(Some(&repo), None, &state, "remove", false).unwrap();
         assert_eq!(rem["action"], "remove");
         assert!(!hook_path.exists());
+
+        // Legacy managed shell stub upgrades in-place without writing a second user backup.
+        fs::write(&hook_path, format!("#!/bin/sh\n{MANAGED_MARKER}\nexit 0\n")).unwrap();
+        let chk_stale = run_git_hook_action(Some(&repo), None, &state, "check", true).unwrap();
+        assert_eq!(chk_stale["status"], "stale");
+        assert_eq!(chk_stale["managed"], true);
+        let upg = run_git_hook_action(Some(&repo), None, &state, "install", false).unwrap();
+        assert_eq!(upg["action"], "update");
+        assert!(upg.get("backup").is_none());
+
+        assert!(should_skip_pre_push_refs(
+            "(delete) 0000000000000000000000000000000000000000 refs/heads/old abcdef123456\n"
+        ));
+        assert!(!should_skip_pre_push_refs(
+            "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000\n"
+        ));
+        assert!(!should_skip_pre_push_refs(""));
+
+        // Stale hardlinked/copied managed binary hook (>16 KiB with embedded binary marker)
+        // stays recognized as managed/stale without generating a bogus user backup.
+        let _ = fs::remove_file(&hook_path);
+        let mut fake_pe = vec![b'M', b'Z'];
+        fake_pe.extend(vec![0u8; 20_000]);
+        fake_pe.extend_from_slice(b"locaility-gateway");
+        fake_pe.extend(vec![0u8; 128]);
+        fs::write(&hook_path, &fake_pe).unwrap();
+        let chk_pe = run_git_hook_action(Some(&repo), None, &state, "check", true).unwrap();
+        assert_eq!(chk_pe["status"], "stale");
+        assert_eq!(chk_pe["managed"], true);
+        let upg_pe = run_git_hook_action(Some(&repo), None, &state, "install", false).unwrap();
+        assert_eq!(upg_pe["action"], "update");
+        assert!(upg_pe.get("backup").is_none());
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&state);

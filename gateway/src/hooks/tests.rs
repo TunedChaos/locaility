@@ -564,6 +564,22 @@ fn antigravity_rejects_python_write_in_zero_python_repo() {
     assert_eq!(rs["decision"], "allow");
 
     let _ = std::fs::remove_dir_all(&dir);
+
+    let ws = unique_temp_dir("locaility-hook-xtask-zeropy");
+    std::fs::create_dir_all(ws.join("crates/xtask")).unwrap();
+    std::fs::write(
+        ws.join("crates/xtask/Cargo.toml"),
+        "[package]\nname = \"xtask\"\n",
+    )
+    .unwrap();
+    let py_ws = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({"toolCall": {"name": "write_file", "args": {"Path": format!("{}/bad.py", ws.display()), "Content": "x = 1"}}}),
+        &ws,
+        &opts,
+    );
+    assert_eq!(py_ws["decision"], "deny");
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[test]

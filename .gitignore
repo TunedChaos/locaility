@@ -1,4 +1,5 @@
 *.locaility-bak-*
+/target/
 gateway/target/
 scripts/scrub-extra.txt
 dashboard/node_modules/

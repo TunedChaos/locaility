@@ -8,7 +8,7 @@ When something misbehaves, do not guess. Run the deterministic checks first, rea
 | `llm-use status` | Slots, loaded models, and the gateway URL agents should point at. |
 | `llm-use top` | Live slot, queue, and load view. |
 | `locaility rules check` | Whether every rule file is current. A non-zero exit lists the files to update. |
-| `locaility --version` | Installed version (or `bin/locaility --version` in a checkout to compare repository versus installed version). |
+| `locaility --version` | Installed version (compare against `VERSION` in a checkout). |
 | `llm-ask usage --days 7` | How much work stayed local over the last week. |
 
 Run `locaility doctor` before changing anything. It is the fastest triage path.
@@ -76,19 +76,19 @@ See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs
 
 ### Installing without a Rust toolchain
 
-- Prebuilt signed release binaries are published for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`) with `SHA256SUMS` and SLSA build-provenance attestations. Use `scripts/install.sh`, `scripts/install.ps1`, or Homebrew (`packaging/homebrew/locaility.rb`).
-- Building from source remains a first-class option via `--from-source` (`cargo build --release --locked` checking `rust-version` in `gateway/Cargo.toml`).
+- Prebuilt signed release binaries are published for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`) with `SHA256SUMS` and SLSA build-provenance attestations. Use `scripts/install.sh`, `scripts/install.ps1`, or the release-rendered Homebrew formula (`locaility.rb` attached to GitHub Releases).
+- Building from source remains a first-class option via `--from-source` (`cargo build --release --locked` checking `rust-version` in `Cargo.toml`).
 - The legacy Python backup gateway (`--gateway python`) was removed in `0.7.2`. If you specifically need the old Python prototype, check out release tag `v0.7.0`.
 
 ## FAQ
 
 **Does LocAIlity log my prompts?** `locaility.db` and logs never store prompt or response text; the `usage` table records timestamps, agent, model, slot, token counts, timings, and outcome only, and active live output stays in a bounded in-memory buffer per slot. Waiting queued prompts are mirrored after `secret_guard` redaction in the separate private (`0600`) `queue.db` store for dashboard inspection and crash recovery, and are removed immediately via RAII guards when finished, cancelled, disconnected, or timed out; set `queue_store.persist_queued_prompts: false` to keep queued prompts strictly in memory.
 
-**Can I verify prebuilt binaries or build from source?** Yes. Every release ships `SHA256SUMS` plus SLSA build-provenance attestations verifiable with `gh attestation verify`, and `--from-source` compiles `gateway/` locally with `cargo build --release --locked` whenever you prefer a local build.
+**Can I verify prebuilt binaries or build from source?** Yes. Every release ships `SHA256SUMS` plus SLSA build-provenance attestations verifiable with `gh attestation verify`, and `--from-source` compiles the Cargo workspace locally with `cargo build --release --locked` whenever you prefer a local build.
 
 **Can I use several agents at once?** Yes, that is the point. All agents point at one OpenAI-compatible base URL. The gateway keeps loaded models inside the slot budget, queues per model in FIFO order, caps concurrency per slot, swaps only when a slot is idle, and attributes usage via `X-LOCAILITY-Agent`. See [docs/gateway-spec.md](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md).
 
-**How do I update?** Run `locaility update --self` on a standalone prebuilt install (downloads the release archive, verifies `SHA256SUMS` fail-closed, atomically swaps the binary, and refreshes rules and links; pass `--version X.Y.Z` to pin a version), or `locaility update` inside a checkout (`--from-source` rebuilds `gateway/`). Rule backups are stored under `<state_dir>/backups/rules/` (5 newest per target); legacy inline `*.locaility-bak-*` backups can be cleaned up with `locaility rules audit --prune-backups --dry-run` followed by `locaility rules audit --prune-backups`. `locaility update-check` runs once per day and never downloads models.
+**How do I update?** Run `locaility update --self` on a standalone prebuilt install (downloads the release archive, verifies `SHA256SUMS` fail-closed, atomically swaps the binary, and refreshes rules and links; pass `--version X.Y.Z` to pin a version), or `locaility update` inside a checkout (`--from-source` rebuilds the workspace). Rule backups are stored under `<state_dir>/backups/rules/` (5 newest per target); legacy inline `*.locaility-bak-*` backups can be cleaned up with `locaility rules audit --prune-backups --dry-run` followed by `locaility rules audit --prune-backups`. `locaility update-check` runs once per day and never downloads models.
 
 **How do I uninstall?** Remove the rules with `locaility rules remove --all` (it strips only the marked block from each file), then delete the state directory. See the Undo section of [INSTALL.md](https://github.com/TunedChaos/locaility/blob/main/INSTALL.md).
 

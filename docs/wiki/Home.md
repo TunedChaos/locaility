@@ -39,7 +39,7 @@ llm-ask my-model "Summarize this file" -f notes.md
 llm-use down                         # free the GPU when done
 ```
 
-Running from a source checkout before linking onto `PATH`? Prefix the first four commands with `bin/` (`bin/locaility ...`). If you are an agent, follow [`INSTALL.md`](https://github.com/TunedChaos/locaility/blob/main/INSTALL.md) in the repository instead.
+Running from a source checkout before linking onto `PATH`? Build and link first with `./scripts/install.sh --from-source` (or `locaility install --from-source`). If you are an agent, follow [`INSTALL.md`](https://github.com/TunedChaos/locaility/blob/main/INSTALL.md) in the repository instead.
 
 ## Where the real docs live
 
