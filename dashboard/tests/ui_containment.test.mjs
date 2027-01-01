@@ -130,3 +130,116 @@ test('app.css enforces pointer cursor on enabled interactive buttons/links/tabs/
 		'DiffBackupDrawer dimmed backdrop button must declare cursor-default'
 	);
 });
+
+test('Live Streams lays out multi-node feeds and wide single-slot Prompt/Output panes side-by-side based on card container width', () => {
+	const livePage = readSrc('routes/live/+page.svelte');
+	assert.match(
+		livePage,
+		/id="live-grid"\s+class="@container\/live-grid\s+min-w-0"/,
+		'#live-grid must declare a named @container/live-grid with min-w-0'
+	);
+	assert.doesNotMatch(
+		livePage,
+		/auto-fill/,
+		'Live Streams grids must use auto-fit instead of auto-fill so single feeds do not leave blank half-card tracks'
+	);
+	assert.match(
+		livePage,
+		/live-node-sections[^"]*\bgrid\b[^"]*@min-\[936px\]\/live-grid:grid-cols-2/,
+		'Sectioned multi-node wrapper must switch to a multi-column grid when the Live Streams card is wide enough'
+	);
+	assert.match(
+		livePage,
+		/repeat\(auto-fit,minmax\(min\(100%,460px\),1fr\)\)/,
+		'Slot grids must use auto-fit tracks sized to at least 460px (clamped to 100%)'
+	);
+
+	const liveSlot = readSrc('lib/components/live/LiveSlotColumn.svelte');
+	assert.match(
+		liveSlot,
+		/@container\/slot\b[^"]*\bmin-w-0\b/,
+		'LiveSlotColumn must declare a named @container/slot with min-w-0'
+	);
+	assert.match(
+		liveSlot,
+		/live-panes[^"]*\bgrid\b[^"]*@min-\[880px\]\/slot:grid-cols-2/,
+		'LiveSlotColumn must place Prompt and Output panes side-by-side when a single slot card spans wide containers'
+	);
+	assert.match(
+		liveSlot,
+		/\[overflow-wrap:anywhere\]/,
+		'LiveSlotColumn must wrap unbroken tokens and task strings inside grid columns'
+	);
+});
+
+test('Nodes, Upcoming, Queue, Overview, and Energy cards use container-responsive grids and Svelte 5 attachments', () => {
+	const nodesPage = readSrc('routes/nodes/+page.svelte');
+	assert.match(
+		nodesPage,
+		/id="nodes"\s+class="@container\/nodes\s+min-w-0"/,
+		'Nodes container must declare @container/nodes with min-w-0'
+	);
+	assert.match(
+		nodesPage,
+		/node-list[^"]*\bgrid\b[^"]*repeat\(auto-fit,minmax\(min\(100%,540px\),1fr\)\)/,
+		'Nodes list must lay out multi-node cards side-by-side via auto-fit'
+	);
+
+	const upcoming = readSrc('lib/components/live/UpcomingQueuePanel.svelte');
+	assert.match(
+		upcoming,
+		/@container\/upcoming\b/,
+		'UpcomingQueuePanel must declare @container/upcoming'
+	);
+	assert.match(
+		upcoming,
+		/@min-\[900px\]\/upcoming:grid-cols-\[minmax\(260px,340px\)_minmax\(0,1fr\)\]/,
+		'UpcomingQueuePanel must pair the clickable queue rail beside the prompt preview on wide cards'
+	);
+
+	const queueCard = readSrc('lib/components/live/QueueAndHoldsCard.svelte');
+	assert.match(
+		queueCard,
+		/pool-list[^"]*\bgrid\b[^"]*repeat\(auto-fit,minmax\(min\(100%,360px\),1fr\)\)/,
+		'QueueAndHoldsCard pool-list must use auto-fit columns'
+	);
+	assert.match(
+		queueCard,
+		/queue-compact-tables[^"]*\bgrid\b[^"]*repeat\(auto-fit,minmax\(min\(100%,460px\),1fr\)\)/,
+		'QueueAndHoldsCard must pair compact reserveWaiting and taskQueue tables side-by-side when wide'
+	);
+
+	const overview = readSrc('routes/+page.svelte');
+	assert.match(overview, /@container\/overview\b/, 'Overview must declare @container/overview');
+	assert.match(overview, /@min-\[920px\]\/overview:grid-cols-12/, 'Overview bento grids must respond to container width');
+	assert.match(
+		overview,
+		/overview-fleet-nodes[^"]*\bgrid\b[^"]*repeat\(auto-fit,minmax\(min\(100%,280px\),1fr\)\)/,
+		'Overview Fleet & Power Snapshot node rows must use an auto-fit grid'
+	);
+
+	const energy = readSrc('routes/energy/+page.svelte');
+	assert.match(energy, /@container\/energy\b/, 'Energy route must declare @container/energy');
+	assert.match(energy, /@min-\[860px\]\/energy:grid-cols-12/, 'Energy bottom cards must respond to container width');
+
+	const monitor = readSrc('lib/components/overview/MonitorForensicsCard.svelte');
+	assert.match(monitor, /@container\/monitor\b/, 'MonitorForensicsCard must declare @container/monitor');
+
+	const history = readSrc('lib/components/overview/HistorySection.svelte');
+	assert.match(history, /@container\/history\b/, 'HistorySection must declare @container/history');
+
+	const routing = readSrc('lib/components/overview/RoutingHistoryCard.svelte');
+	assert.match(routing, /@container\/routing\b/, 'RoutingHistoryCard must declare @container/routing');
+
+	const interrupted = readSrc('lib/components/live/InterruptedPromptsSection.svelte');
+	assert.match(
+		interrupted,
+		/\{@attach\b/,
+		'InterruptedPromptsSection must use Svelte 5 {@attach ...} for checkbox indeterminate sync'
+	);
+	assert.doesNotMatch(
+		interrupted,
+		/\buse:/,
+		'InterruptedPromptsSection must not use deprecated Svelte use: actions'
+	);
+});

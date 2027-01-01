@@ -57,12 +57,12 @@
 	);
 </script>
 
-<div class="flex min-w-0 flex-col gap-4">
+<div class="@container/overview flex min-w-0 flex-col gap-4">
 	<PageSectionsBar sections={PAGE_SECTIONS.overview} />
 
 	<!-- 1. Top KPI Bento Row: Health & Usage ROI -->
-	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-		<CollapsibleCard id="health" title="Health" class="xl:col-span-4">
+	<div class="grid grid-cols-1 gap-4 @min-[920px]/overview:grid-cols-12">
+		<CollapsibleCard id="health" title="Health" class="@min-[920px]/overview:col-span-4">
 			<div id="health">
 				{#if gatewayStore.connectionState === 'unreachable' && !health}
 					<span class="err text-xs font-medium text-error">gateway not responding</span>
@@ -124,7 +124,7 @@
 			</div>
 		</CollapsibleCard>
 
-		<CollapsibleCard id="usage" title="Usage ROI & Net Savings" class="xl:col-span-8">
+		<CollapsibleCard id="usage" title="Usage ROI & Net Savings" class="@min-[920px]/overview:col-span-8">
 			<div id="usage">
 				{#if gatewayStore.authRequired && !usage}
 					<span class="text-xs text-warning">Admin token required to view usage metrics.</span>
@@ -242,12 +242,12 @@
 	</div>
 
 	<!-- 2. Middle Live & Fleet Summary Row -->
-	<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+	<div class="grid grid-cols-1 gap-4 @min-[920px]/overview:grid-cols-12">
 		<CollapsibleCard
 			id="overview-live"
 			title="Active Live Streams"
 			countBadge={liveSlots.length > 0 ? liveSlots.length : null}
-			class="xl:col-span-6"
+			class="@min-[920px]/overview:col-span-6"
 		>
 			{#snippet headerActions()}
 				{#if upcomingCount > 0}
@@ -296,7 +296,11 @@
 			{/if}
 		</CollapsibleCard>
 
-		<CollapsibleCard id="overview-fleet" title="Fleet & Power Snapshot" class="xl:col-span-6">
+		<CollapsibleCard
+			id="overview-fleet"
+			title="Fleet & Power Snapshot"
+			class="@min-[920px]/overview:col-span-6"
+		>
 			{#snippet headerActions()}
 				<a href={resolve('/nodes')} class="btn btn-ghost btn-xs text-xs text-info no-underline">
 					Nodes & Slots
@@ -306,8 +310,10 @@
 				</a>
 			{/snippet}
 
-			<div class="flex flex-col gap-3">
-				<div class="flex flex-col gap-1.5">
+			<div class="flex min-w-0 flex-col gap-3">
+				<div
+					class="overview-fleet-nodes grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] gap-1.5"
+				>
 					{#if hostNode}
 						<div
 							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base-300/80 bg-base-100/75 px-3 py-2 text-xs"

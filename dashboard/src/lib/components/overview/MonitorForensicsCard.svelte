@@ -25,7 +25,7 @@
 	{:else if !sample}
 		<p class="text-xs text-base-content/60">no samples yet</p>
 	{:else}
-		<div class="flex flex-col gap-3.5">
+		<div class="@container/monitor flex min-w-0 flex-col gap-3.5">
 			<div id="monitor-stats" class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
 				<div class="rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2">
 					<div class="v font-mono text-sm font-semibold tabular-nums">
@@ -65,9 +65,9 @@
 				</div>
 			</div>
 
-			<div class="grid grid-cols-1 gap-3.5 xl:grid-cols-12">
+			<div class="grid grid-cols-1 gap-3.5 @min-[880px]/monitor:grid-cols-12">
 				{#if procs.length > 0}
-					<div id="monitor-procs" class="min-w-0 overflow-x-auto xl:col-span-5">
+					<div id="monitor-procs" class="min-w-0 overflow-x-auto @min-[880px]/monitor:col-span-5">
 						<table class="table table-xs w-full">
 							<thead>
 								<tr class="text-[11px] text-base-content/60 uppercase">
@@ -95,7 +95,9 @@
 
 				<div
 					id="monitor-events"
-					class="min-w-0 overflow-x-auto {procs.length > 0 ? 'xl:col-span-7' : 'xl:col-span-12'}"
+					class="min-w-0 overflow-x-auto {procs.length > 0
+						? '@min-[880px]/monitor:col-span-7'
+						: '@min-[880px]/monitor:col-span-12'}"
 				>
 					<table class="table table-xs w-full">
 						<thead>

@@ -143,7 +143,7 @@
 </script>
 
 <article
-	class="live-col flex min-w-0 flex-col gap-2.5 rounded-lg border border-base-300 bg-base-100/90 p-3"
+	class="live-col @container/slot flex min-w-0 flex-col gap-2.5 rounded-lg border border-base-300 bg-base-100/90 p-3"
 	data-slot={slot.slot}
 >
 	<div class="live-head flex min-w-0 flex-wrap items-center gap-2 text-xs">
@@ -170,8 +170,8 @@
 		<div class="live-model min-w-0">
 			<ModelCell alias={slot.model} detail={slot.model_detail} />
 		</div>
-		<span class="live-slot font-mono text-xs font-medium text-info">{slot.slot}</span>
-		<span class="live-meta live-task flex flex-wrap items-center gap-1 text-xs text-base-content/60">
+		<span class="live-slot font-mono text-xs font-medium text-info [overflow-wrap:anywhere]">{slot.slot}</span>
+		<span class="live-meta live-task flex min-w-0 flex-wrap items-center gap-1 text-xs text-base-content/60 [overflow-wrap:anywhere]">
 			{#if parsedTask?.batchId}
 				<span
 					class="pill badge badge-sm live-batch border-accent/40 bg-accent/15 font-mono text-[11px] text-accent"
@@ -207,68 +207,72 @@
 		</span>
 	</div>
 
-	<div class="live-pane relative flex min-w-0 flex-col">
-		<div
-			class="live-pane-head flex flex-wrap items-center gap-2 rounded-t-md border border-b-0 border-base-300 bg-base-200/80 px-2.5 py-1 text-xs"
-		>
-			<span class="live-pane-title font-semibold text-base-content">Prompt</span>
-			<span class="live-pane-sub text-base-content/60">
-				{promptExpanded ? 'full prompt' : 'latest message'}
-			</span>
+	<div class="live-panes grid min-w-0 grid-cols-1 gap-2.5 @min-[880px]/slot:grid-cols-2">
+		<div class="live-pane relative flex min-w-0 flex-col">
+			<div
+				class="live-pane-head flex min-h-8 flex-wrap items-center gap-2 rounded-t-md border border-b-0 border-base-300 bg-base-200/80 px-2.5 py-1 text-xs"
+			>
+				<span class="live-pane-title font-semibold text-base-content">Prompt</span>
+				<span class="live-pane-sub text-base-content/60">
+					{promptExpanded ? 'full prompt' : 'latest message'}
+				</span>
+				<button
+					type="button"
+					class="live-expand btn btn-ghost btn-xs ml-auto h-6 min-h-0 px-2 text-xs"
+					aria-expanded={promptExpanded}
+					onclick={togglePromptExpanded}
+				>
+					{promptExpanded ? 'Show latest message' : 'Show full prompt'}
+				</button>
+			</div>
+			<div
+				bind:this={promptPaneEl}
+				onscroll={handlePromptScroll}
+				class="live-prompt overflow-y-auto rounded-b-md border border-base-300 bg-base-200/40 p-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere] {promptExpanded
+					? 'expanded h-72'
+					: 'h-28 @min-[880px]/slot:h-52'}"
+			></div>
 			<button
 				type="button"
-				class="live-expand btn btn-ghost btn-xs ml-auto h-6 min-h-0 px-2 text-xs"
-				aria-expanded={promptExpanded}
-				onclick={togglePromptExpanded}
+				hidden={promptPinned}
+				class="live-jump btn btn-primary btn-xs absolute right-3 bottom-2 z-10 rounded-full px-2.5 shadow-sm"
+				onclick={jumpPromptLatest}
 			>
-				{promptExpanded ? 'Show latest message' : 'Show full prompt'}
+				Jump to latest
 			</button>
 		</div>
-		<div
-			bind:this={promptPaneEl}
-			onscroll={handlePromptScroll}
-			class="live-prompt overflow-y-auto rounded-b-md border border-base-300 bg-base-200/40 p-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap {promptExpanded
-				? 'expanded h-72'
-				: 'h-28'}"
-		></div>
-		<button
-			type="button"
-			hidden={promptPinned}
-			class="live-jump btn btn-primary btn-xs absolute right-3 bottom-2 z-10 rounded-full px-2.5 shadow-sm"
-			onclick={jumpPromptLatest}
-		>
-			Jump to latest
-		</button>
-	</div>
 
-	<div class="live-pane relative flex min-w-0 flex-col">
-		<div
-			class="live-pane-head flex items-center gap-2 rounded-t-md border border-b-0 border-base-300 bg-base-200/80 px-2.5 py-1 text-xs"
-		>
-			<span class="live-pane-title font-semibold text-base-content">Output</span>
+		<div class="live-pane relative flex min-w-0 flex-col">
+			<div
+				class="live-pane-head flex min-h-8 items-center gap-2 rounded-t-md border border-b-0 border-base-300 bg-base-200/80 px-2.5 py-1 text-xs"
+			>
+				<span class="live-pane-title font-semibold text-base-content">Output</span>
+			</div>
+			<div
+				bind:this={outputPaneEl}
+				onscroll={handleOutputScroll}
+				class="live-output overflow-y-auto rounded-b-md border border-base-300 bg-base-300/35 p-2.5 {promptExpanded
+					? 'h-52 @min-[880px]/slot:h-72'
+					: 'h-52'}"
+			>
+				<pre
+					bind:this={outputPreEl}
+					class="m-0 min-w-0 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere]"
+				></pre>
+				{#if !trimmedOutput && isProcessing}
+					<div class="live-wait py-1 font-mono text-xs text-base-content/55">
+						processing prompt...
+					</div>
+				{/if}
+			</div>
+			<button
+				type="button"
+				hidden={outputPinned}
+				class="live-jump btn btn-primary btn-xs absolute right-3 bottom-2 z-10 rounded-full px-2.5 shadow-sm"
+				onclick={jumpOutputLatest}
+			>
+				Jump to latest
+			</button>
 		</div>
-		<div
-			bind:this={outputPaneEl}
-			onscroll={handleOutputScroll}
-			class="live-output h-52 overflow-y-auto rounded-b-md border border-base-300 bg-base-300/35 p-2.5"
-		>
-			<pre
-				bind:this={outputPreEl}
-				class="m-0 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"
-			></pre>
-			{#if !trimmedOutput && isProcessing}
-				<div class="live-wait py-1 font-mono text-xs text-base-content/55">
-					processing prompt...
-				</div>
-			{/if}
-		</div>
-		<button
-			type="button"
-			hidden={outputPinned}
-			class="live-jump btn btn-primary btn-xs absolute right-3 bottom-2 z-10 rounded-full px-2.5 shadow-sm"
-			onclick={jumpOutputLatest}
-		>
-			Jump to latest
-		</button>
 	</div>
 </article>

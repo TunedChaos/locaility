@@ -78,11 +78,11 @@
 </script>
 
 <CollapsibleCard id="history" title="History Analytics" countBadge={gatewayStore.historyRange}>
-	<div class="flex flex-col gap-4">
+	<div class="@container/history flex min-w-0 flex-col gap-4">
 		<RangeToolbar />
 
-		<div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-			<CollapsibleCard id="share" title="Local vs cloud share" class="xl:col-span-7">
+		<div class="grid grid-cols-1 gap-4 @min-[900px]/history:grid-cols-12">
+			<CollapsibleCard id="share" title="Local vs cloud share" class="@min-[900px]/history:col-span-7">
 				<div id="lg-share" class="mb-2 flex flex-wrap items-center gap-3 text-xs text-base-content/75">
 					{#each shareLegend as item (item.label)}
 						<span class="inline-flex items-center gap-1.5">
@@ -114,7 +114,7 @@
 				/>
 			</CollapsibleCard>
 
-			<CollapsibleCard id="savings" title="Savings" class="xl:col-span-5">
+			<CollapsibleCard id="savings" title="Savings" class="@min-[900px]/history:col-span-5">
 				<div id="ch-savings">
 					{#if chartEmptyMsg || !savingsRollup}
 						<div
@@ -173,7 +173,7 @@
 				scopeId="load-scope"
 				showScope={gatewayStore.hasRemoteNodes}
 				scopeTitle="RAM and VRAM metrics from the local coordinator host"
-				class="xl:col-span-7"
+				class="@min-[900px]/history:col-span-7"
 			>
 				<div id="lg-load" class="mb-2 flex flex-wrap items-center gap-3 text-xs text-base-content/75">
 					{#each loadLegend as item (item.label)}
@@ -206,7 +206,7 @@
 				/>
 			</CollapsibleCard>
 
-			<CollapsibleCard id="effort" title="Effort" class="xl:col-span-5">
+			<CollapsibleCard id="effort" title="Effort" class="@min-[900px]/history:col-span-5">
 				<div id="ch-effort">
 					{#if unavailable}
 						<div
@@ -263,7 +263,7 @@
 				</div>
 			</CollapsibleCard>
 
-			<CollapsibleCard id="models" title="Model performance" class="xl:col-span-12">
+			<CollapsibleCard id="models" title="Model performance" class="@min-[900px]/history:col-span-12">
 				<div id="ch-models" class="min-w-0 overflow-x-auto">
 					{#if unavailable}
 						<div
