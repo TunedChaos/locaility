@@ -295,7 +295,7 @@ End-to-end, adding one more machine to the pool:
    locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20 \
      --signing-key-env LOCAILITY_NODE_SIGNING_KEY
    ```
-2. **Network path**: prefer Tailscale or WireGuard (encrypted, no firewall holes). On a raw LAN, open the worker port in the host firewall only for the coordinator's address (for example `ufw allow from 198.51.100.10 to any port 18770`), and never expose the worker port to the whole internet.
+2. **Network path**: prefer Tailscale or WireGuard (encrypted, no firewall holes). On a raw LAN, open the worker control port and contiguous backend port block (`backend_port..=backend_port+slots`, default `18771:18778/tcp` covering shared GPU plus per-slot isolated CPU, hybrid, NVMe, and media servers) in the host firewall only for the coordinator's address (for example `ufw allow from 198.51.100.10 to any port 18770 proto tcp` and `ufw allow from 198.51.100.10 to any port 18771:18778 proto tcp`), and never expose the worker ports to the whole internet.
 3. **Transport**: either bearer + HMAC signing (keys in env vars only, rotation via comma-separated lists), or TLS with `ca_cert` for internal-CA certificates, or plain http with `"allow_plaintext": true` on a trusted link only (section 6 has the hardened example).
 4. **Coordinator**: add the node to `nodes` (or to the discovery source), export the same `LOCAILITY_NODE_TOKEN` (and signing key variable), and point a slot at it with `"node": "worker-a"`.
 5. **Verify**: `POST /admin/nodes/discover` (if discovery is on) or `/admin/reload`, confirm the node shows `state: healthy` in `GET /admin/nodes`, then load a model into the slot and check `X-LOCAILITY-Slot` on a test request.

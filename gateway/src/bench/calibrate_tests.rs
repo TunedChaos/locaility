@@ -273,3 +273,218 @@ fn live_calibration_seeds_scorecards_respects_contention_and_drives_bandit_selec
     srv.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn calibrate_forwards_task_hold_and_node_headers_to_chat_and_media_cases() {
+    use axum::extract::Path as AxumPath;
+    use axum::http::{HeaderMap, StatusCode};
+    use std::sync::Mutex;
+
+    let _env = crate::kit::test_env::lock_env();
+    let dir = unique_temp_dir("locaility-calibrate-hold-headers");
+    let suite_path = dir.join("suite-hold.json");
+    fs::write(
+        &suite_path,
+        serde_json::to_string_pretty(&json!({
+            "roles": {
+                "code": [
+                    {"id": "c1", "prompt": "Return 42", "verifier": {"type": "exact", "expected": "42"}}
+                ],
+                "audio-tts": [
+                    {
+                        "id": "tts1",
+                        "prompt": "System ready.",
+                        "endpoint": "/v1/audio/speech",
+                        "verifier": {"type": "wav_audio", "min_duration_ms": 100, "min_sample_rate": 16000, "min_rms": 0.05}
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let held_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let held_chat = held_id.clone();
+    let held_tts = held_id.clone();
+    let hold_store = held_id.clone();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (port, srv) = rt.block_on(async move {
+        let app = Router::new()
+            .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
+            .route("/admin/slots", get(|| async { Json(json!([])) }))
+            .route(
+                "/admin/queue",
+                get(|| async { Json(json!({"models": {}, "holds": []})) }),
+            )
+            .route(
+                "/admin/tasks/{id}/hold",
+                post(move |AxumPath(id): AxumPath<String>| {
+                    let store = hold_store.clone();
+                    async move {
+                        *store.lock().unwrap() = Some(id);
+                        Json(json!({"ok": true}))
+                    }
+                }),
+            )
+            .route(
+                "/admin/tasks/{id}/release",
+                post(|| async { Json(json!({"ok": true})) }),
+            )
+            .route(
+                "/admin/energy/sample",
+                get(|| async { Json(json!({"total_w": 120.0})) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |hdrs: HeaderMap| {
+                    let expected = held_chat.lock().unwrap().clone();
+                    async move {
+                        let got_task = hdrs
+                            .get("x-locaility-task")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let got_pid = hdrs
+                            .get("x-locaility-task-pid")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        let got_node = hdrs
+                            .get("x-locaility-node")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if got_task != expected || got_pid.is_empty() || got_node != "local" {
+                            return (
+                                StatusCode::CONFLICT,
+                                [("content-type", "text/plain")],
+                                format!(
+                                    "missing hold headers: task={got_task:?} expected={expected:?} pid={got_pid} node={got_node}"
+                                ),
+                            )
+                                .into_response();
+                        }
+                        let sse = format!(
+                            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                            json!({"choices": [{"delta": {"content": "42"}}]}),
+                            json!({"choices": [{"delta": {}}], "usage": {"prompt_tokens": 8, "completion_tokens": 2}})
+                        );
+                        ([("content-type", "text/event-stream")], sse).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/audio/speech",
+                post(move |hdrs: HeaderMap| {
+                    let expected = held_tts.lock().unwrap().clone();
+                    async move {
+                        let got_task = hdrs
+                            .get("x-locaility-task")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let got_node = hdrs
+                            .get("x-locaility-node")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if got_task != expected || got_node != "local" {
+                            return (StatusCode::CONFLICT, "slot held by another task")
+                                .into_response();
+                        }
+                        let wav = crate::bench::media_probe::synthesize_sine_wav_16k_mono(
+                            440.0, 220, 0.4,
+                        );
+                        ([("content-type", "audio/wav")], wav).into_response()
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (port, handle)
+    });
+
+    let cfg_val = json!({
+        "runtime": "static",
+        "default_model": "local-coder",
+        "gateway": {"host": "127.0.0.1", "port": port},
+        "slots": [
+            {"name": "gpu0", "device": "gpu", "memory_gib": 24.0},
+            {"name": "cpu0", "device": "cpu", "memory_gib": 16.0}
+        ],
+        "models": {
+            "local-coder": {
+                "tier": "large",
+                "memory_gib": 10.0,
+                "capabilities": ["code"]
+            },
+            "piper-test": {
+                "runtime": "piper",
+                "url": format!("http://127.0.0.1:{port}"),
+                "tier": "small",
+                "memory_gib": 0.5,
+                "modalities": ["audio_out"],
+                "facets": ["audio/speech/tts"]
+            }
+        }
+    });
+    fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&cfg_val).unwrap(),
+    )
+    .unwrap();
+
+    let rc_chat = cmd_bench_calibrate(
+        &[
+            "--role".into(),
+            "code".into(),
+            "--suite".into(),
+            suite_path.display().to_string(),
+            "--now".into(),
+            "--json".into(),
+        ],
+        dir.clone(),
+    );
+    assert_eq!(rc_chat, 0);
+
+    let rc_tts = cmd_bench_calibrate(
+        &[
+            "--role".into(),
+            "audio-tts".into(),
+            "--suite".into(),
+            suite_path.display().to_string(),
+            "--now".into(),
+            "--json".into(),
+        ],
+        dir.clone(),
+    );
+    assert_eq!(rc_tts, 0);
+
+    let conn = open_readonly(&dir).unwrap().unwrap();
+    let mut parsed_cfg = Config::from_value(&cfg_val).unwrap();
+    parsed_cfg.source_path = Some(dir.join("config.json"));
+    let fp = local_hardware_fingerprint(&parsed_cfg, &[]);
+    let base_rows = list_for_node_fingerprint(&conn, "local", &fp).unwrap();
+    assert_eq!(
+        base_rows.len(),
+        1,
+        "chat calibration must pass 200 OK with task-hold headers and record 1 base row (skipping HTTP 409 pre-inference transport errors)"
+    );
+    assert!(base_rows[0].alpha > base_rows[0].beta);
+
+    let facet_rows =
+        crate::scorecard::facet_store::list_for_node_fingerprint(&conn, "local", &fp).unwrap();
+    assert!(
+        facet_rows
+            .iter()
+            .any(|r| r.key.model_id == "piper-test" && r.total_runs == 1 && r.alpha > r.beta),
+        "media calibration must pass 200 OK with task-hold headers and record passing facet scorecard row, got: {facet_rows:?}"
+    );
+
+    srv.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

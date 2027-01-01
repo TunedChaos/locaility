@@ -184,11 +184,51 @@ pub async fn run_raw_stream_probe(
     Ok(sample)
 }
 
+/// Build benchmark request headers combining gateway admin auth, an optional
+/// local task hold (`X-LOCAILITY-Task*`), and an optional target node pin.
+pub fn build_bench_case_headers(
+    admin_hdrs: &[(&str, String)],
+    hold_id: Option<&str>,
+    total_steps: Option<u32>,
+    target_node: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = admin_hdrs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect();
+    if let Some(tid) = hold_id.filter(|s| !s.trim().is_empty()) {
+        out.push(("X-LOCAILITY-Task".to_string(), tid.to_string()));
+        out.push((
+            "X-LOCAILITY-Task-Pid".to_string(),
+            std::process::id().to_string(),
+        ));
+        if let Some(steps) = total_steps {
+            out.push(("X-LOCAILITY-Task-Steps".to_string(), steps.to_string()));
+        }
+    }
+    if let Some(n) = target_node.filter(|s| !s.trim().is_empty()) {
+        out.push(("X-LOCAILITY-Node".to_string(), n.to_string()));
+    }
+    out
+}
+
 /// Run one case against the gateway and verify the answer. Never panics;
 /// transport failures come back as a failed CaseResult with an error string.
 pub async fn run_case(
     client: &BackendClient,
     gateway_url: &str,
+    model: &str,
+    case: &BenchCase,
+) -> CaseResult {
+    run_case_with_headers(client, gateway_url, &[], model, case).await
+}
+
+/// Run one case against the gateway forwarding custom request headers (such as
+/// `Authorization`, `X-LOCAILITY-Task`, and `X-LOCAILITY-Node`).
+pub async fn run_case_with_headers(
+    client: &BackendClient,
+    gateway_url: &str,
+    headers: &[(String, String)],
     model: &str,
     case: &BenchCase,
 ) -> CaseResult {
@@ -198,11 +238,18 @@ pub async fn run_case(
         .map(str::trim)
         .is_some_and(|ep| !ep.is_empty() && ep != "/v1/chat/completions")
     {
-        return crate::bench::media_probe::run_media_case(client, gateway_url, model, case).await;
+        return crate::bench::media_probe::run_media_case_with_headers(
+            client,
+            gateway_url,
+            headers,
+            model,
+            case,
+        )
+        .await;
     }
     let start = Instant::now();
     let body = build_case_request_body(model, case);
-    match run_raw_stream_probe(client, gateway_url, &[], &body, CASE_TIMEOUT_S).await {
+    match run_raw_stream_probe(client, gateway_url, headers, &body, CASE_TIMEOUT_S).await {
         Err(err) => failed(case, model, start, err),
         Ok(sample) => {
             let elapsed_s = sample.elapsed_ms / 1000.0;
