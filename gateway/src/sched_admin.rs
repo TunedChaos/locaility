@@ -547,6 +547,7 @@ pub(crate) async fn run_load(
             inner.controller.unload(prev, &slot_name).await;
         }
     }
+    crate::sharding::co_tenancy::evict_conflicting_idle_slots(&inner, slot_idx).await;
     let load_started = std::time::Instant::now();
     match inner.controller.load(&model, &spec, &slot_name).await {
         Ok(loaded) => {
@@ -568,6 +569,7 @@ pub(crate) async fn run_load(
                     slot.state = SlotState::Ready;
                     slot.base_url = Some(loaded.base_url);
                     slot.api_model = loaded.api_model;
+                    slot.shard_plan = loaded.shard_plan;
                     slot.loaded_at = Some(epoch_now());
                     slot.last_error = None;
                 }
@@ -585,7 +587,9 @@ pub(crate) async fn run_load(
                     matches!(err, Some(crate::runtime::LoadError::HardwareCapacity(_)));
                 let (detail, gw_error) = match err {
                     Some(crate::runtime::LoadError::HardwareCapacity(ref cap)) => {
-                        inner.node_caps.record_capacity_failure(&failed_node, cap);
+                        if st.slots[slot_idx].shard_nodes.is_empty() {
+                            inner.node_caps.record_capacity_failure(&failed_node, cap);
+                        }
                         (
                             json!({
                                 "error": cap.message.clone(),
@@ -626,6 +630,7 @@ pub(crate) async fn run_load(
                     slot.model = None;
                     slot.base_url = None;
                     slot.api_model = None;
+                    slot.shard_plan = None;
                     slot.loaded_at = None;
                     slot.last_error = Some(gw_error.clone());
                 }
@@ -675,6 +680,7 @@ pub(crate) async fn run_unload(
             slot.model = None;
             slot.base_url = None;
             slot.api_model = None;
+            slot.shard_plan = None;
             slot.state = SlotState::Empty;
             slot.loaded_at = None;
         }

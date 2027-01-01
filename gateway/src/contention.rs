@@ -117,6 +117,9 @@ mod tests {
             last_error: None,
             last_agent: Some("opencode".into()),
             last_task: None,
+            shard_nodes: Vec::new(),
+            allow_cpu_shards: false,
+            shard_plan: None,
         }
     }
 

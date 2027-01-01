@@ -11,6 +11,7 @@ pub(crate) mod engines;
 pub(crate) mod lora_media;
 pub(crate) mod piper_tts;
 mod proc;
+mod slot_port;
 #[cfg(test)]
 mod tests;
 pub(crate) mod thrash_guard;
@@ -35,10 +36,9 @@ pub use builders::{
     mlx_argv, probe_cached_gguf_path, probe_cached_model_size_gib, render_models_ini,
     render_slot_models_ini, sglang_argv, slot_gpu_env, slots_or_default, vllm_argv,
 };
+pub(crate) use slot_port::pick_isolated_slot_port;
 #[cfg(test)]
-pub(crate) use cpu_slot::{
-    isolated_runtime_health_path, isolated_slot_port_offset, pick_isolated_slot_port,
-};
+pub(crate) use slot_port::{isolated_runtime_health_path, isolated_slot_port_offset};
 
 #[derive(Debug, Clone)]
 pub struct RuntimeTarget {
@@ -148,21 +148,21 @@ impl NativeRuntime {
             .is_some_and(proc::pid_or_pgid_alive)
     }
 
-    fn proc_port(&self, key: &str) -> Option<u16> {
+    pub(crate) fn proc_port(&self, key: &str) -> Option<u16> {
         self.proc_state(key)
             .get("port")
             .and_then(Value::as_u64)
             .map(|p| p as u16)
     }
 
-    fn stop_proc(&self, key: &str) {
+    pub(crate) fn stop_proc(&self, key: &str) {
         if let Some(pid) = self.proc_state(key).get("pid").and_then(Value::as_i64) {
             stop_pid(pid);
         }
         let _ = fs::remove_file(self.state_dir.join(format!("{key}.json")));
     }
 
-    async fn spawn_proc(
+    pub(crate) async fn spawn_proc(
         &self,
         key: &str,
         argv: Vec<String>,

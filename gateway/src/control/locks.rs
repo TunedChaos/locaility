@@ -316,6 +316,7 @@ pub fn classify_config_path(dotted_path: &str) -> (MutabilityTier, Vec<LockScope
 #[derive(Default)]
 struct SlotAcc {
     node: String,
+    shard_nodes: Vec<String>,
     model: Option<String>,
     running: usize,
     loading: bool,
@@ -379,10 +380,22 @@ pub async fn compute_locks(state: &AppState) -> Vec<ExecutionLock> {
         {
             holds_map.insert(task.to_string(), 0);
         }
+        let shard_nodes: Vec<String> = s
+            .get("shard_nodes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         slot_map.insert(
             name.to_string(),
             SlotAcc {
                 node,
+                shard_nodes,
                 model,
                 running,
                 loading,
@@ -436,15 +449,19 @@ pub async fn compute_locks(state: &AppState) -> Vec<ExecutionLock> {
     }
 
     for (slot_name, sa) in &slot_map {
-        let node_key = if sa.node.is_empty() {
-            "local".to_string()
+        let participating: Vec<String> = if !sa.shard_nodes.is_empty() {
+            sa.shard_nodes.clone()
+        } else if sa.node.is_empty() {
+            vec!["local".to_string()]
         } else {
-            sa.node.clone()
+            vec![sa.node.clone()]
         };
-        let na = node_map.entry(node_key).or_default();
-        na.running += sa.running;
-        na.loading |= sa.loading;
-        na.holds += sa.holds.len();
+        for node_key in participating {
+            let na = node_map.entry(node_key).or_default();
+            na.running += sa.running;
+            na.loading |= sa.loading;
+            na.holds += sa.holds.len();
+        }
 
         if let Some(ref m) = sa.model {
             let ma = model_map.entry(m.clone()).or_default();

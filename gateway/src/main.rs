@@ -144,6 +144,7 @@ mod secrets_store;
 mod selector;
 mod service;
 mod setup;
+mod sharding;
 mod slot_identity;
 mod slot_migration;
 mod staging;

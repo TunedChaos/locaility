@@ -165,6 +165,7 @@ fn target_has_healthy_fit(
             && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
             && usable_for(slot, task)
             && placeable(st, slot, exclude)
+            && !crate::sharding::co_tenancy::blocked_by_co_tenancy(st, slot, task)
     })
 }
 
@@ -190,10 +191,12 @@ pub(crate) fn pick_slot_targeted(
                 && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
                 && usable_for(slot, task)
                 && placeable(st, slot, exclude)
+                && !crate::sharding::co_tenancy::blocked_by_co_tenancy(st, slot, task)
         })
         .map(|(idx, _)| idx)
         .collect();
-    // Own-claimed slots sort first, then the model's replica placement policy
+    // Own-claimed slots sort first, then single-node Mode A slots before
+    // Mode B cross-node sharded slots, then the model's replica placement policy
     // (issue #1): the policy key, the node's weighted load ratio, and finally
     // smallest memory, which keeps single-node behavior identical.
     let policy = cfg
@@ -207,9 +210,13 @@ pub(crate) fn pick_slot_targeted(
         .collect();
     if let Some(idx) = empty.into_iter().min_by(|&a, &b| {
         let own = |i: usize| st.slots[i].held_by.as_deref() == task && task.is_some();
-        own(b).cmp(&own(a)).then_with(|| {
-            crate::sched_nodes::replica_rank(st, policy, model, &st.slots[a], &st.slots[b])
-        })
+        let sharded = |i: usize| !st.slots[i].shard_nodes.is_empty();
+        own(b)
+            .cmp(&own(a))
+            .then_with(|| sharded(a).cmp(&sharded(b)))
+            .then_with(|| {
+                crate::sched_nodes::replica_rank(st, policy, model, &st.slots[a], &st.slots[b])
+            })
     }) {
         return Some(idx);
     }
@@ -219,21 +226,24 @@ pub(crate) fn pick_slot_targeted(
         .filter(|&idx| st.slots[idx].state == SlotState::Ready && evictable(st, &st.slots[idx]))
         .collect();
     candidates.into_iter().min_by(|&a, &b| {
-        // Own-claimed slots first, then Python's sort on (last_used is None,
-        // last_used or 0.0).
+        // Own-claimed slots first, single-node Mode A before sharded Mode B,
+        // then Python's sort on (last_used is None, last_used or 0.0).
         let key = |idx: usize| {
             let slot = &st.slots[idx];
             let own = slot.held_by.as_deref() == task && task.is_some();
+            let sharded = !slot.shard_nodes.is_empty();
             (
                 !own,
+                sharded,
                 slot.last_used.is_none(),
                 slot.last_used.unwrap_or(0.0),
             )
         };
-        let (a_own, a_none, a_used) = key(a);
-        let (b_own, b_none, b_used) = key(b);
+        let (a_own, a_sharded, a_none, a_used) = key(a);
+        let (b_own, b_sharded, b_none, b_used) = key(b);
         a_own
             .cmp(&b_own)
+            .then_with(|| a_sharded.cmp(&b_sharded))
             .then_with(|| a_none.cmp(&b_none))
             .then_with(|| a_used.total_cmp(&b_used))
             .then_with(|| {
@@ -483,6 +493,7 @@ pub(super) fn try_place_targeted(
                     && crate::hardware_caps::fits_model_live(cfg, caps, st, s, model)
                     && usable_for(s, task)
                     && placeable(st, s, exclude)
+                    && !crate::sharding::co_tenancy::blocked_by_co_tenancy(st, s, task)
             })
             .min_by(|(_, a), (_, b)| {
                 // Own-claimed slots first, then the replica placement policy
