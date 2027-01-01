@@ -36,6 +36,26 @@ pub fn canonical_suite_meta(suite_version: &str) -> (&'static str, Option<&'stat
             "61a2e28b1fac9b5b38e4e438caa5d0b39362b099170df3e3a2edc7d03a47737c",
             Some("business/accounting/reconciliation"),
         ),
+        "code-rust-v1" => (
+            "cdb1fe59c8361f57c4826040fdaae32894f8373d92ece9ebaf6bc342cfb285ba",
+            Some("code/systems/rust"),
+        ),
+        "code-typescript-v1" => (
+            "5bcbf37683e1c1a35023a8e7119cf563e2ec69add0834a765345f093f3d3a95d",
+            Some("code/web/typescript"),
+        ),
+        "research-synthesis-v1" => (
+            "b1a1bf5da55a3d31c59dcbf38bbb38d8b5863fe54d429695eebcd9d23b7f935d",
+            Some("research/synthesis/literature"),
+        ),
+        "vision-vqa-v1" => (
+            "28ea7a349ac485e657c041311d00df6567ff8964a33d39750ffefb864fb88940",
+            Some("vision/understanding/vqa"),
+        ),
+        "audio-speech-v1" => (
+            "c39099b1f8d9490ab3a1e33b12dad423ef80a7d84e784cdfb9e5711765dc92e7",
+            Some("audio/speech/stt"),
+        ),
         _ => (CANONICAL_AB_TASKS_SHA256, None),
     }
 }

@@ -43,6 +43,9 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
     let mut revision_arg: Option<String> = None;
     let mut allow_unverified_org = false;
     let mut accept_license = false;
+    let mut runtime_arg: Option<String> = None;
+    let mut adapter_of_arg: Option<String> = None;
+    let mut lora_scale_arg: Option<f64> = None;
 
     let mut i = 0;
     while i < argv.len() {
@@ -105,6 +108,21 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
                 revision_arg =
                     Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?)
             }
+            "--runtime" => {
+                runtime_arg =
+                    Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?)
+            }
+            "--adapter-of" => {
+                adapter_of_arg =
+                    Some(take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?)
+            }
+            "--lora-scale" => {
+                let s = take_opt_val(argv, &mut i, inline, k).map_err(|e| FindError::new(e, 2))?;
+                lora_scale_arg = Some(
+                    s.parse()
+                        .map_err(|_| FindError::new("bad --lora-scale", 2))?,
+                );
+            }
             "--allow-unverified-org" => allow_unverified_org = true,
             "--accept-license" => accept_license = true,
             _ if k.starts_with('-') => {
@@ -145,6 +163,9 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         allow_unverified_org,
         accept_license,
         allow_tty_prompt,
+        runtime: runtime_arg,
+        adapter_of: adapter_of_arg,
+        lora_scale: lora_scale_arg,
     };
 
     if node_arg.is_some() && download {

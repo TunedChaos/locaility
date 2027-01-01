@@ -12,15 +12,13 @@ use serde_json::{json, Value};
 use crate::clock;
 use crate::config::Config;
 use crate::finder::actions::{
-    acquire_download_lock, derive_name, gguf_files, hf_cmd_argv_rev, hf_cmd_display_rev,
-    load_state_config, log_download, machine_state, name_taken, notify_gateway_msg, quant_size,
-    queue_pending, register_gguf, repo_slug, run_download_cmd, sync_harness_msg, tool_files,
-    verify_files_and_hygiene, LogDownloadArgs, RegisterGgufArgs,
+    acquire_download_lock, derive_name, hf_cmd_argv_rev, hf_cmd_display_rev, load_state_config,
+    log_download, machine_state, name_taken, notify_gateway_msg, queue_pending, register_gguf,
+    repo_slug, run_download_cmd, sync_harness_msg, verify_files_and_hygiene, LogDownloadArgs,
+    RegisterGgufArgs,
 };
 use crate::finder::estimate::parse_params;
-use crate::finder::hf::{
-    fetch_details, load_catalog, pick_quant, pick_quant_by_estimate, quant_groups, tool_size,
-};
+use crate::finder::hf::{fetch_details, load_catalog};
 use crate::finder::tool_recipe::{register_tool, run_tool_steps, tool_steps, RegisterToolArgs};
 use crate::finder::trust::{
     check_hf_repo_provenance, extract_expected_sha256, resolve_pinned_revision,
@@ -58,6 +56,12 @@ pub struct GetRequest {
     pub accept_license: bool,
     /// Allow interactive `[y/N]` terminal prompting when invoked from a human CLI TTY (`false` for HTTP/MCP/JSON).
     pub allow_tty_prompt: bool,
+    /// Optional managed runtime override (`whispercpp`, `sdcpp`, `llamacpp`, `vllm`, etc.).
+    pub runtime: Option<String>,
+    /// Optional base model alias (or `<org>/<repo>`) when registering a hot-mounted GGUF LoRA adapter.
+    pub adapter_of: Option<String>,
+    /// Optional positive LoRA adapter scaling weight (`> 0.0`).
+    pub lora_scale: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,12 +225,30 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
                 2,
             )
         })?;
-    let kind = spec.get("kind").and_then(Value::as_str).unwrap_or("gguf");
+    let requested_rt =
+        crate::finder::media_lora::normalize_requested_runtime(req.runtime.as_deref())
+            .map_err(|e| FindError::new(e, 2))?;
+    if let Some(sc) = req.lora_scale {
+        if !sc.is_finite() || sc <= 0.0 {
+            return Err(FindError::new(
+                "--lora-scale must be a finite number > 0.0",
+                2,
+            ));
+        }
+    }
+    let kind = if requested_rt.is_some() || req.adapter_of.is_some() {
+        "gguf"
+    } else {
+        spec.get("kind").and_then(Value::as_str).unwrap_or("gguf")
+    };
     let date = clock::utc_today_iso();
     let name = req.name.clone().unwrap_or_else(|| derive_name(&req.repo));
 
     // Validate any explicit --include filenames before hitting remote APIs.
     for inc in &req.includes {
+        if crate::finder::media_lora::is_allowed_whisper_ggml_bin(inc, requested_rt) {
+            continue;
+        }
         let low = inc.trim().to_ascii_lowercase();
         for bad in crate::finder::trust::DISALLOWED_ARTIFACT_EXTENSIONS {
             if low.ends_with(bad) {
@@ -347,54 +369,39 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         }
     }
 
-    let (quant, size_bytes, files, est, fitres) = if kind == "gguf" {
-        let (groups, _) = quant_groups(siblings);
-        let picked = if let Some(ref q) = req.quant {
-            let sz = quant_size(siblings, q);
-            if sz == 0 {
-                return Err(FindError::new(
-                    format!("quant '{q}' not found in {}", req.repo),
-                    2,
-                ));
-            }
-            let mut one = std::collections::BTreeMap::new();
-            one.insert(q.clone(), sz);
-            pick_quant_by_estimate(&one, &params, &st.slots, st.kv_factor, st.ram_free_gib, ctx)
-        } else {
-            pick_quant_by_estimate(
-                &groups,
-                &params,
-                &st.slots,
-                st.kv_factor,
-                st.ram_free_gib,
-                ctx,
-            )
-        };
-        if let Some((q, sz, _, e, fr)) = picked {
-            let fl = gguf_files(siblings, &q, cap == "vision");
-            (Some(q), sz, fl, Some(e), Some(fr))
-        } else if let Some((q, sz, _)) = pick_quant(&groups, (budget_gib * GIB) as u64) {
-            let fl = gguf_files(siblings, &q, cap == "vision");
-            (Some(q), sz, fl, None, None)
-        } else {
-            return Err(FindError::new(format!("no gguf files in {}", req.repo), 2));
-        }
-    } else {
-        let fl = tool_files(siblings, &req.includes);
-        if fl.is_empty() {
-            return Err(FindError::new(
-                format!(
-                    "no weight files found in {} (only .gguf and .safetensors are allowed)",
-                    req.repo
-                ),
-                2,
-            ));
-        }
-        (None, tool_size(siblings), fl, None, None)
-    };
+    let (quant, size_bytes, files, est, fitres) =
+        crate::finder::media_lora::resolve_get_plan_artifacts(
+            req,
+            kind,
+            cap,
+            requested_rt,
+            siblings,
+            &params,
+            &st.slots,
+            st.kv_factor,
+            st.ram_free_gib,
+            budget_gib,
+            ctx,
+        )?;
 
-    // Enforce format allowlisting across all selected artifacts.
-    validate_plan_files(&files, kind != "gguf").map_err(|e| FindError::new(e, 2))?;
+    // Enforce format allowlisting across all selected artifacts (permitting ggml-*.bin solely under whispercpp).
+    let non_whisper_files: Vec<String> = files
+        .iter()
+        .filter(|f| !crate::finder::media_lora::is_allowed_whisper_ggml_bin(f, requested_rt))
+        .cloned()
+        .collect();
+    if !non_whisper_files.is_empty() {
+        validate_plan_files(&non_whisper_files, kind != "gguf")
+            .map_err(|e| FindError::new(e, 2))?;
+    }
+    let lora_combined_mem_gib = if let Some(ref base_ref) = req.adapter_of {
+        crate::finder::media_lora::validate_and_estimate_lora_base(
+            &cfg, &name, base_ref, size_bytes,
+        )
+        .map_err(|e| FindError::new(e, 2))?
+    } else {
+        None
+    };
 
     let commands: Vec<String> = if kind == "gguf" {
         vec![hf_cmd_display_rev(
@@ -412,7 +419,18 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
     let size_gib = size_bytes as f64 / GIB;
     let mut blocked: Vec<BlockedItem> = Vec::new();
     // guard 3: memory budget
-    if let (Some(e), Some(fr)) = (&est, &fitres) {
+    if let Some(combined_gib) = lora_combined_mem_gib {
+        if combined_gib > budget_gib {
+            blocked.push(BlockedItem {
+                code: 6,
+                message: format!(
+                    "combined base + LoRA memory {} GiB exceeds slot budget {} GiB",
+                    fmt_gib(combined_gib),
+                    fmt_gib(budget_gib)
+                ),
+            });
+        }
+    } else if let (Some(e), Some(fr)) = (&est, &fitres) {
         if fr.fits != "slot" && fr.fits != "offload" {
             blocked.push(BlockedItem {
                 code: 6,
@@ -479,7 +497,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         notify_msg: None,
         profile_matched: None,
         profile_contribute_hint: None,
-        est_memory_gib: est.as_ref().map(|e| e.total_gib),
+        est_memory_gib: lora_combined_mem_gib.or_else(|| est.as_ref().map(|e| e.total_gib)),
         memory_budget_gib: budget_gib,
         disk_free_gib: st.disk_free_gib,
         disk_margin_gib: st.disk_margin_gib,
@@ -599,40 +617,13 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             &expected_sha256,
             trust_cfg.inspect_gguf_templates,
         )?;
-        let snaps_dir = runtime::hf_hub_dir()
-            .join(repo_slug(&req.repo))
-            .join("snapshots");
-        let mut snap_dirs: Vec<std::path::PathBuf> = Vec::new();
-        if let Some(ref rev) = pinned_revision {
-            let p = snaps_dir.join(rev);
-            if p.is_dir() {
-                snap_dirs.push(p);
-            }
-        }
-        if let Ok(rd) = std::fs::read_dir(&snaps_dir) {
-            for d in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-                if !snap_dirs.contains(&d) {
-                    snap_dirs.push(d);
-                }
-            }
-        }
-        for (rel, sha) in &verified_digests {
-            if let Some(weight_file) = snap_dirs
-                .iter()
-                .map(|snap| snap.join(rel))
-                .find(|p| p.is_file())
-            {
-                let sc = crate::licensing::WeightLicenseSidecar::new(
-                    &name,
-                    Some(req.repo.clone()),
-                    pinned_revision.clone(),
-                    Some(sha.clone()),
-                    resolved_license.clone(),
-                );
-                crate::licensing::write_weight_sidecar(&weight_file, &sc)
-                    .map_err(|e| FindError::new(format!("license sidecar write failed: {e}"), 9))?;
-            }
-        }
+        crate::finder::media_lora::write_verified_license_sidecars(
+            &name,
+            &req.repo,
+            pinned_revision.as_deref(),
+            &verified_digests,
+            &resolved_license,
+        )?;
         register_gguf(
             &mut cfg,
             &RegisterGgufArgs {
@@ -651,6 +642,9 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
                 sha256_digests: &verified_digests,
                 hf_detail: Some(&detail),
                 license_id: Some(resolved_license.license_id.as_str()),
+                runtime: requested_rt,
+                adapter_of: req.adapter_of.as_deref(),
+                lora_scale: req.lora_scale,
             },
         )?;
         out.registered = true;

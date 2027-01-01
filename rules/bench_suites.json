@@ -240,6 +240,109 @@
         "prompt": "Bank statement ending balance is 18500. Deposits in transit are 2400 and outstanding checks are 1900. What is the adjusted bank balance? Reply with only the integer number.",
         "verifier": { "type": "exact", "expected": "19000", "case_sensitive": true }
       }
+    ],
+    "code-rust": [
+      {
+        "id": "rust-option-ok-or",
+        "tier": "small",
+        "prompt": "Write a single-line Rust expression converting `opt: Option<u32>` into `Result<u32, &'static str>` with error `\"missing\"` using `.ok_or(...)` and no `.unwrap()`. Reply with only the Rust expression.",
+        "verifier": { "type": "contains_all", "contains": ["opt.ok_or", "missing"], "not_contains": ["unwrap"], "case_sensitive": true }
+      },
+      {
+        "id": "rust-saturating-sub",
+        "tier": "medium",
+        "prompt": "Write a public Rust function `pub fn safe_delta(a: u64, b: u64) -> u64` that returns `a` minus `b` clamped at `0` on underflow using `saturating_sub`. Reply with only the Rust function.",
+        "verifier": { "type": "contains_all", "contains": ["pub fn safe_delta", "u64", "saturating_sub"], "case_sensitive": true }
+      },
+      {
+        "id": "rust-lifetime-longest",
+        "tier": "large",
+        "prompt": "Write a public Rust function `pub fn longest<'a>(x: &'a str, y: &'a str) -> &'a str` returning `x` when `x.len() >= y.len()` and `y` otherwise. Reply with only the Rust function.",
+        "verifier": { "type": "contains_all", "contains": ["pub fn longest<'a>", "&'a str", "-> &'a str", ".len()"], "case_sensitive": true }
+      }
+    ],
+    "code-typescript": [
+      {
+        "id": "ts-readonly-record",
+        "tier": "small",
+        "prompt": "Write a TypeScript type alias `export type ScoreMap = Readonly<Record<string, number>>;` for an immutable string-to-number dictionary. Reply with only the TypeScript declaration.",
+        "verifier": { "type": "contains_all", "contains": ["type ScoreMap", "Readonly<", "Record<string, number>"], "case_sensitive": true }
+      },
+      {
+        "id": "ts-discriminated-union",
+        "tier": "medium",
+        "prompt": "Write a TypeScript function `export function unwrapOrZero(r: { kind: \"ok\"; value: number } | { kind: \"err\"; reason: string }): number` returning `r.value` when `r.kind === \"ok\"` and `0` otherwise without using `any`. Reply with only TypeScript code.",
+        "verifier": { "type": "contains_all", "contains": ["unwrapOrZero", "r.kind", "r.value"], "not_contains": [": any"], "case_sensitive": true }
+      },
+      {
+        "id": "ts-type-guard-is",
+        "tier": "large",
+        "prompt": "Write a TypeScript type-predicate function `export function isNonEmptyString(v: unknown): v is string` returning true only when `typeof v === \"string\"` and `v.trim().length > 0`. Reply with only TypeScript code.",
+        "verifier": { "type": "contains_all", "contains": ["isNonEmptyString", "unknown", "v is string", "typeof v", "trim()"], "case_sensitive": true }
+      }
+    ],
+    "research-synthesis": [
+      {
+        "id": "research-contradiction-id",
+        "tier": "small",
+        "prompt": "Three trials evaluated caching latency: S1 (n=120) reported -18% p99 latency; S2 (n=95) reported +14% p99 latency regression; S3 (n=200) reported -22% p99 latency. Which study ID contradicts a latency reduction? Reply with only S1, S2, or S3.",
+        "verifier": { "type": "exact", "expected": "S2", "case_sensitive": true }
+      },
+      {
+        "id": "research-study-synthesis-json",
+        "tier": "medium",
+        "prompt": "Synthesize three cohort sample sizes (Cohort A n=120, Cohort B n=85, Cohort C n=210) into a JSON object with exact keys \"cohort_count\" (3) and \"total_participants\" (415). Reply with only the JSON object.",
+        "verifier": { "type": "contains_all", "contains": ["cohort_count", "total_participants", "415"], "case_sensitive": false }
+      },
+      {
+        "id": "research-prisma-screening",
+        "tier": "large",
+        "prompt": "In a PRISMA systematic review, database search yielded 420 records. Exactly 95 duplicates were removed before screening. Of the screened records, 240 were excluded by title/abstract and 58 full-text articles were excluded. How many studies remain included? Reply with only the integer number.",
+        "verifier": { "type": "exact", "expected": "27", "case_sensitive": true }
+      }
+    ],
+    "vision-vqa": [
+      {
+        "id": "vqa-solid-red-rgb",
+        "tier": "small",
+        "image_data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsAtx/eOZwwi+hcEKLNO+FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywItD+Dx+ECPrQAAAABJRU5ErkJggg==",
+        "prompt": "What is the single dominant color filling this square image? Reply with only one lowercase word from: red, blue, green, white.",
+        "verifier": { "type": "exact", "expected": "red", "case_sensitive": false }
+      },
+      {
+        "id": "vqa-left-blue-right-green",
+        "tier": "medium",
+        "image_data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAVUlEQVR42u3PMQ0AMAgAMESgZCKQjSFMTAIXX5MaaGTNrX6nQkBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBg8wHmhEkPTZYwBgAAAABJRU5ErkJggg==",
+        "prompt": "This image is split vertically into two colored halves. Return a JSON object with exact keys \"left\" and \"right\" naming the color of each half (choose from blue, green, red). Reply with only JSON.",
+        "verifier": { "type": "contains_all", "contains": ["\"left\"", "blue", "\"right\"", "green"], "case_sensitive": false }
+      },
+      {
+        "id": "vqa-top-left-yellow-quadrant",
+        "tier": "large",
+        "image_data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAXElEQVR42u3PMQ0AIBAEwXdA8w3+HaEECWj44hKKSbbfTN2zonXvaAUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAakBwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3/UAidBQlxoS/NIAAAAASUVORK5CYII=",
+        "prompt": "Three quadrants of this 2x2 image are dark near-black and one bright quadrant is yellow. Which quadrant is yellow? Reply with only one of: top-left, top-right, bottom-left, bottom-right.",
+        "verifier": { "type": "exact", "expected": "top-left", "case_sensitive": false }
+      }
+    ],
+    "audio-speech": [
+      {
+        "id": "asr-word-error-rate",
+        "tier": "small",
+        "prompt": "A reference transcript has 20 words. An ASR hypothesis makes 1 substitution, 1 deletion, and 1 insertion (3 word errors total). What is the Word Error Rate as an integer percentage without a percent sign? Reply with only the integer.",
+        "verifier": { "type": "exact", "expected": "15", "case_sensitive": true }
+      },
+      {
+        "id": "asr-webvtt-cue-format",
+        "tier": "medium",
+        "prompt": "Write a minimal valid WebVTT file starting with `WEBVTT` containing one cue from `00:00:01.000` to `00:00:03.500` with text `System ready.`. Reply with only the WebVTT text.",
+        "verifier": { "type": "contains_all", "contains": ["WEBVTT", "00:00:01.000 --> 00:00:03.500", "System ready."], "case_sensitive": true }
+      },
+      {
+        "id": "asr-diarization-turn-merge-json",
+        "tier": "large",
+        "prompt": "Merge consecutive same-speaker ASR segments `[{\"speaker\":\"S1\",\"text\":\"Hello\"},{\"speaker\":\"S1\",\"text\":\"world\"},{\"speaker\":\"S2\",\"text\":\"Hi\"}]` into two turns as a JSON array of objects with keys \"speaker\" and \"text\" (joining consecutive text with a single space). Reply with only JSON.",
+        "verifier": { "type": "contains_all", "contains": ["Hello world", "S1", "S2", "Hi"], "case_sensitive": true }
+      }
     ]
   }
 }

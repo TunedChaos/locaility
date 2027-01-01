@@ -120,7 +120,7 @@ fn is_safe_revision_segment(s: &str) -> bool {
         && !s.contains('\0')
 }
 
-fn resolve_hf_snapshot_dir(model: &ModelSpec) -> Option<(PathBuf, Option<&str>)> {
+pub(super) fn resolve_hf_snapshot_dir(model: &ModelSpec) -> Option<(PathBuf, Option<&str>)> {
     let src = model.source.as_deref()?.trim();
     let (repo, quant_opt) = match src.split_once(':') {
         Some((r, q)) => (r.trim(), Some(q.trim()).filter(|s| !s.is_empty())),

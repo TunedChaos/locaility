@@ -205,6 +205,26 @@ fn specialty_role_mapping_and_idle_arm_discovery_populate_facet_scorecards() {
         bench_role_required_modalities("vision-v1"),
         &[Modality::Text, Modality::ImageIn]
     );
+    assert_eq!(
+        bench_role_required_modalities("vision-vqa-v1"),
+        &[Modality::Text, Modality::ImageIn]
+    );
+    assert_eq!(
+        bench_role_to_canonical_facet("code-rust-v1").as_deref(),
+        Some("code/systems/rust")
+    );
+    assert_eq!(
+        bench_role_to_canonical_facet("code-typescript").as_deref(),
+        Some("code/web/typescript")
+    );
+    assert_eq!(
+        bench_role_to_canonical_facet("research-synthesis").as_deref(),
+        Some("research/synthesis/literature")
+    );
+    assert_eq!(
+        bench_role_to_canonical_facet("audio-speech").as_deref(),
+        Some("audio/speech/stt")
+    );
 
     let dir = crate::kit::test_env::unique_temp_dir("locaility-specialty-probe");
     let mut cfg = Config {
@@ -240,9 +260,19 @@ fn specialty_role_mapping_and_idle_arm_discovery_populate_facet_scorecards() {
 
     let (cal_before, total, uncal) = find_uncalibrated_specialty_arms(&cfg, &slots, &dir);
     assert_eq!(cal_before, 0);
-    assert_eq!(total, 6); // tiny-triage skipped for Medium/Large specialties
+    assert_eq!(total, 10); // tiny-triage skipped; text-only usd-coder excludes vision-vqa (11 - 1 = 10)
     assert_eq!(uncal[0].0, "usd-coder");
     assert_eq!(uncal[0].1, "openusd-3d"); // warm + explicit facet affinity prioritized first!
+
+    let mut vlm_cfg = cfg.clone();
+    vlm_cfg
+        .models
+        .get_mut("usd-coder")
+        .unwrap()
+        .modalities
+        .extend(["text".into(), "image_in".into()]);
+    let (_, vlm_total, _) = find_uncalibrated_specialty_arms(&vlm_cfg, &slots, &dir);
+    assert_eq!(vlm_total, 11); // vision-capable model unlocks vision-vqa too
 
     let hw_fp = local_hardware_fingerprint(&cfg, &slots);
     let base_key = ScorecardKey::new("local", &hw_fp, "usd-coder", Tier::Large);
