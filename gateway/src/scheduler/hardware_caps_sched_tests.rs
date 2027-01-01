@@ -1,4 +1,4 @@
-// gateway/src/hardware/hardware_caps_sched_tests.rs
+// gateway/src/scheduler/hardware_caps_sched_tests.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Integration tests for live capability updates in the scheduler, model
 //! selector, and multi-node fail-fast failover (issue #60).

@@ -1,4 +1,4 @@
-// gateway/src/hardware/reserve_gate.rs
+// gateway/src/scheduler/reserve_gate.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! FIFO gate in front of the resource-reserve check (issue #10).
 //!

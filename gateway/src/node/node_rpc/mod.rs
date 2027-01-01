@@ -98,7 +98,7 @@ impl RpcShardManager {
     }
 }
 
-pub(super) fn rpc_cache_dir(state_dir: &Path) -> PathBuf {
+pub(crate) fn rpc_cache_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("cache").join("rpc")
 }
 

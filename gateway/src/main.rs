@@ -62,9 +62,9 @@ pub(crate) use bandit_group::{
     strategy, strategy_history, strategy_hybrid,
 };
 pub(crate) use cli_group::{
-    cli_ask, cli_completions, cli_db, cli_entry, cli_install, cli_install_win, cli_kit, cli_pipe,
-    cli_plan, cli_review, cli_rules, cli_run, cli_run_unload, cli_self_update, cli_top, cli_usage,
-    cli_use, cli_wait, release_notes,
+    cli_ask, cli_completions, cli_db, cli_entry, cli_install, cli_install_win, cli_kit, cli_node,
+    cli_pipe, cli_plan, cli_review, cli_rules, cli_run, cli_run_unload, cli_self_update, cli_top,
+    cli_usage, cli_use, cli_wait, release_notes,
 };
 pub(crate) use config_group::{
     config, config_normalize, planner, planner_sharded, schema, slot_identity, slot_migration,
@@ -76,8 +76,8 @@ pub(crate) use events_group::{
     events, events_admin, events_http, events_io, events_node, events_sched,
 };
 pub(crate) use hardware_group::{
-    device, hardware, hardware_caps, hardware_caps_fleet, hardware_live, hardware_net,
-    hardware_storage, mem_diet, reserve_gate, resources,
+    device, hardware, hardware_caps, hardware_live, hardware_net, hardware_storage, mem_diet,
+    resources,
 };
 pub(crate) use http_group::{
     error, error_slice, http_client, http_security, safe_json, sanitize, secrets,
@@ -90,8 +90,8 @@ pub(crate) use node_group::{
 pub(crate) use proxy_group::{app_guard, app_identity, inflight_cancel, lb, loop_guard, proxy};
 pub(crate) use rules_group::{rules, rules_audit, verify_receipt};
 pub(crate) use scheduler_group::{
-    contention, controller, placement, pools, reaper, sched_admin, sched_load_guard, sched_nodes,
-    scheduler, state,
+    contention, controller, hardware_caps_fleet, placement, pools, reaper, reserve_gate,
+    sched_admin, sched_load_guard, sched_nodes, scheduler, state,
 };
 
 use axum::routing::{get, post};

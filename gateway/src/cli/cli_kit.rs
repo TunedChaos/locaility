@@ -475,7 +475,7 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "coordinator" => crate::lan::cli::cmd_coordinator(&argv[1..], &state_dir),
         "install" => crate::cli_install::cmd_install(&argv[1..], &state_dir, false),
         "update" => crate::cli_install::cmd_install(&argv[1..], &state_dir, true),
-        "node" => crate::node::cli::cmd_node(&argv[1..], &state_dir),
+        "node" => crate::cli_node::cmd_node(&argv[1..], &state_dir),
         "service" => crate::service::cmd_service(&argv[1..], &state_dir),
         "doctor" => crate::doctor::run(&argv[1..], &state_dir),
         "db" => crate::cli_db::cmd_db(&argv[1..], &state_dir),

@@ -9,9 +9,13 @@ pub(crate) mod contention;
 pub(crate) mod controller;
 #[cfg(test)]
 mod cpu_slot_tests;
+pub(crate) mod hardware_caps_fleet;
+#[cfg(test)]
+mod hardware_caps_sched_tests;
 pub(crate) mod placement;
 pub(crate) mod pools;
 pub(crate) mod reaper;
+pub(crate) mod reserve_gate;
 pub(crate) mod sched_admin;
 pub(crate) mod sched_load_guard;
 pub(crate) mod sched_nodes;

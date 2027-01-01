@@ -1,4 +1,4 @@
-// gateway/src/hardware/hardware_caps_fleet.rs
+// gateway/src/scheduler/hardware_caps_fleet.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Scheduler integration and fleet-wide live hardware capability probing
 //! (shared by `scheduler`, `sched_admin`, `node_health`, `node_discovery`,

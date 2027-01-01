@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::clock;
 use crate::finder::estimate::{in_window_hm, SlotBudget};
