@@ -6,8 +6,10 @@
 
 pub mod extract;
 pub mod harvest;
+pub mod registry_tags;
 pub mod taxonomy;
 pub mod taxonomy_seeds;
+pub mod taxonomy_seeds_ext;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +23,7 @@ pub use harvest::{
     effective_model_facets, effective_model_modalities, harvest_from_gguf_meta,
     harvest_from_hf_detail, GgufModelMeta,
 };
+pub use registry_tags::{harvest_from_ollama_entry, harvest_from_openrouter_entry};
 pub use taxonomy::{lookup_seed_facet, resolve_freeform_facet};
 
 /// Maximum segment depth of a canonical hierarchical facet path.

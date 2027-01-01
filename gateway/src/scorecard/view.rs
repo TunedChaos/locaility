@@ -132,7 +132,16 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
 
     let mut rows: Vec<ModelScorecard> = Vec::new();
     let mut stored_modes: BTreeMap<(String, String, String, String), String> = BTreeMap::new();
+    let mut facet_rows_json: Vec<Value> = Vec::new();
+    let mut facet_leaders_json: Vec<Value> = Vec::new();
     if let Ok(conn) = state.usage.conn.lock() {
+        let (f_rows, f_leaders) = super::view_facets::build_facet_leaderboard_slice(
+            Some(&conn),
+            &cfg_clone,
+            &node_fingerprints,
+        );
+        facet_rows_json = f_rows;
+        facet_leaders_json = f_leaders;
         if let Ok(mut stmt) = conn.prepare(
             "SELECT node_id, hardware_fingerprint, model_id, task_tier, execution_mode
              FROM model_scorecards",
@@ -224,6 +233,8 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
         },
         "node_fingerprints": node_fingerprints,
         "rows": rows_json,
+        "facet_rows": facet_rows_json,
+        "facet_leaders": facet_leaders_json,
     })
 }
 

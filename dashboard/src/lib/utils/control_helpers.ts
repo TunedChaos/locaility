@@ -463,3 +463,23 @@ export function latestRecentOutcomeId(
 	const last = recent[recent.length - 1];
 	return typeof last?.id === 'string' && last.id ? last.id : null;
 }
+
+export function computeConfiguredModelsSignature(
+	hostModels: ReadonlyArray<string> | null | undefined,
+	queueModels: Record<string, unknown> | null | undefined,
+	recentOutcomeId: string | null | undefined
+): string {
+	const set = new Set<string>();
+	if (Array.isArray(hostModels)) {
+		for (const m of hostModels) {
+			if (typeof m === 'string' && m.trim()) set.add(m.trim());
+		}
+	}
+	if (queueModels && typeof queueModels === 'object') {
+		for (const m of Object.keys(queueModels)) {
+			if (m.trim()) set.add(m.trim());
+		}
+	}
+	const sorted = [...set].sort().join('|');
+	return `${sorted}::${recentOutcomeId ?? ''}`;
+}

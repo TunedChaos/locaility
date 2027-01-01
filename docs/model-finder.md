@@ -11,6 +11,7 @@ llm-find caps                           # capability catalog and what covers eac
 llm-find need "transcribe meetings"     # resolve a workload, list Hugging Face candidates that fit
 llm-find need code --node worker-a      # rank candidates against a remote worker's slots and free disk
 llm-find need code --explain            # same, with score parts and memory estimates
+llm-find harvest [--apply] [--remote]   # dry-run or backfill local GGUF + registry facets/modalities
 llm-find challengers --role code        # discover external challengers vs installed incumbents + bench history
 llm-find get org/repo --capability code # dry run: files, size, estimate, fitting slot, guards
 llm-find get org/repo --capability code --node worker-a  # remote dry run against worker-a

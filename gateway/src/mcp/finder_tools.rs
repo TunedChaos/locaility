@@ -77,18 +77,22 @@ pub(super) fn definitions() -> Value {
         },
         {
             "name": "locaility_find_manage",
-            "description": "Mirror llm-find local inventory and cleanup commands: inspect finder status, installed models, capability catalog, pending quiet-hours downloads, unused-model prune recommendations, or remove a configured model entry. Mutating actions (prune, remove) default to dry-run (apply=false); ask the user before setting apply=true.",
+            "description": "Mirror llm-find local inventory and cleanup commands: inspect finder status, installed models, capability catalog, pending quiet-hours downloads, local GGUF/registry facet harvesting, unused-model prune recommendations, or remove a configured model entry. Mutating actions (harvest, prune, remove) default to dry-run (apply=false); ask the user before setting apply=true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "installed", "caps", "pending", "prune", "remove"],
+                        "enum": ["status", "installed", "caps", "pending", "harvest", "prune", "remove"],
                         "description": "Operation to perform (default: 'status')."
                     },
                     "name": {
                         "type": "string",
-                        "description": "Configured model name (required for action='remove')."
+                        "description": "Configured model name (required for action='remove'; optional filter for action='harvest')."
+                    },
+                    "remote": {
+                        "type": "boolean",
+                        "description": "For action='harvest': also query allowlisted Hugging Face model-card metadata (default: false)."
                     },
                     "window_days": {
                         "type": "integer",
@@ -235,6 +239,7 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .get("accept_license")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        allow_tty_prompt: false,
     };
     let node = args
         .get("node")
@@ -363,6 +368,22 @@ fn exec_find_manage(args: &Value, state_dir: &Path) -> Value {
             }
             Err(e) => tool_err(e.msg),
         },
+        "harvest" => {
+            let opts = crate::finder::harvest_cmd::HarvestOpts {
+                target_model: args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                apply,
+                remote: args.get("remote").and_then(Value::as_bool).unwrap_or(false),
+            };
+            match crate::finder::harvest_cmd::plan_and_apply_harvest(state_dir, &opts) {
+                Ok(rep) => tool_ok(serde_json::to_string(&rep).unwrap_or_default()),
+                Err(e) => tool_err(e.msg),
+            }
+        }
         "prune" => {
             let cc = parse_models_cleanup_config(&cfg);
             let win = args

@@ -56,6 +56,8 @@ pub struct GetRequest {
     pub allow_unverified_org: bool,
     /// Explicit acknowledgement (`--accept-license`) for restricted/community/non-commercial upstream model terms.
     pub accept_license: bool,
+    /// Allow interactive `[y/N]` terminal prompting when invoked from a human CLI TTY (`false` for HTTP/MCP/JSON).
+    pub allow_tty_prompt: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -560,7 +562,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         &resolved_license,
         req.accept_license,
         crate::licensing::ConsentMethod::CliFlag,
-        false,
+        req.allow_tty_prompt,
     ) {
         return Err(FindError::new(format!("{}: {}", err.code, err.message), 8));
     }

@@ -297,9 +297,11 @@ pub fn scan_string_security(s: &str, field: &str) -> Result<(), String> {
     if contains_private_v4(&lower) || contains_private_v6(&lower) {
         return Err(format!("{field}: private IP address not permitted"));
     }
-    for m in INJECTION_MARKERS {
-        if lower.contains(m) {
-            return Err(format!("{field}: prompt-injection marker '{m}' rejected"));
+    if lower != "tool_calling" {
+        for m in INJECTION_MARKERS {
+            if lower.contains(m) {
+                return Err(format!("{field}: prompt-injection marker '{m}' rejected"));
+            }
         }
     }
     Ok(())
@@ -442,4 +444,73 @@ pub(crate) fn check_allowed_keys(
         }
     }
     Ok(())
+}
+
+pub const ALLOWED_PROFILE_MODALITIES: &[&str] = &[
+    "text",
+    "image_in",
+    "audio_in",
+    "video_in",
+    "image_out",
+    "audio_out",
+    "video_out",
+    "mesh_3d_out",
+    "tool_calling",
+    "gui_grounding",
+    "structured_json",
+    "embeddings",
+    "rerank",
+];
+
+/// Validate optional `facets` array (`1..=16` canonical lowercase `domain/subdomain/specialty` paths).
+pub(crate) fn parse_profile_facets(val: &Value, where_path: &str) -> Result<Vec<String>, String> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("{where_path}: expected array"))?;
+    if arr.is_empty() || arr.len() > 16 {
+        return Err(format!("{where_path}: non-empty array (1..=16) required"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let raw = item
+            .as_str()
+            .ok_or_else(|| format!("{where_path}: entries must be strings"))?;
+        let fp = crate::facets::FacetPath::parse(raw)
+            .ok_or_else(|| format!("{where_path}: invalid facet path '{raw}'"))?;
+        if fp.as_str() != raw || raw.contains("..") {
+            return Err(format!(
+                "{where_path}: facet '{raw}' must be canonical lowercase slug segments"
+            ));
+        }
+        if out.contains(&raw.to_string()) {
+            return Err(format!("{where_path}: duplicate facet '{raw}'"));
+        }
+        out.push(raw.to_string());
+    }
+    Ok(out)
+}
+
+/// Validate optional `modalities` array (`1..=13` unique canonical modality tokens).
+pub(crate) fn parse_profile_modalities(
+    val: &Value,
+    where_path: &str,
+) -> Result<Vec<String>, String> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("{where_path}: expected array"))?;
+    if arr.is_empty() || arr.len() > 13 {
+        return Err(format!("{where_path}: non-empty array (1..=13) required"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .filter(|t| ALLOWED_PROFILE_MODALITIES.contains(t))
+            .ok_or_else(|| format!("{where_path}: modality token not allowlisted"))?;
+        if out.iter().any(|e| e == s) {
+            return Err(format!("{where_path}: duplicate modality '{s}'"));
+        }
+        out.push(s.to_string());
+    }
+    Ok(out)
 }

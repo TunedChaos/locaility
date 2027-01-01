@@ -162,6 +162,10 @@ fn harvests_facets_modalities_and_lora_lineage_from_hf_and_model_spec() {
     };
     let h_disabled = harvest_from_model_spec("qwen4", &spec_no_mmproj);
     assert!(!h_disabled.modalities.contains(&"image_in".to_string()));
+    assert_eq!(
+        h_disabled.quant_quality.as_deref(),
+        Some("unsloth_dynamic_2")
+    );
 
     let spec_vlm = ModelSpec {
         source: Some("unsloth/Qwen3.8-27B-GGUF:Q4_K_M".into()),
@@ -175,4 +179,64 @@ fn harvests_facets_modalities_and_lora_lineage_from_hf_and_model_spec() {
     assert!(h_vlm
         .facets
         .contains(&"spatial-3d/scene/openusd".to_string()));
+}
+
+#[test]
+fn harvests_openrouter_categories_ollama_badges_and_gguf_base_model_lineage() {
+    let or_entry = json!({
+        "id": "google/medgemma-27b-it",
+        "name": "MedGemma 27B Multimodal",
+        "categories": ["health", "science", "marketing/seo"],
+        "architecture": {
+            "modality": "text+image->text",
+            "input_modalities": ["text", "image"],
+            "output_modalities": ["text"]
+        },
+        "supported_parameters": ["tools", "structured_outputs", "reasoning"]
+    });
+    let h_or = harvest_from_openrouter_entry(&or_entry);
+    assert!(h_or.facets.iter().any(|f| f == "research/medical/clinical"));
+    assert!(h_or.facets.iter().any(|f| f == "research/science/domain"));
+    assert!(h_or
+        .facets
+        .iter()
+        .any(|f| f == "writing/commercial/seo-marketing"));
+    assert!(h_or.modalities.iter().any(|m| m == "image_in"));
+    assert!(h_or.modalities.iter().any(|m| m == "tool_calling"));
+    assert!(h_or.modalities.iter().any(|m| m == "structured_json"));
+
+    let ollama_entry = json!({
+        "name": "qwen2.5-coder:7b",
+        "capabilities": ["tools", "insert"],
+        "tags": ["code", "sql"],
+        "details": {
+            "family": "qwen2",
+            "families": ["qwen2"]
+        }
+    });
+    let h_ol = harvest_from_ollama_entry(&ollama_entry);
+    assert!(h_ol.facets.iter().any(|f| f == "code/completion/fim"));
+    assert!(h_ol.facets.iter().any(|f| f == "code/query/sql"));
+    assert!(h_ol.modalities.iter().any(|m| m == "tool_calling"));
+
+    let gguf_meta = GgufModelMeta {
+        general_name: Some("UI-TARS-7B-DPO".into()),
+        quantized_by: Some("Unsloth".into()),
+        base_model_org: Some("Qwen".into()),
+        base_model_name: Some("Qwen2.5-VL-7B-Instruct".into()),
+        has_vision_projector: true,
+        chat_template_supports_tools: true,
+        is_adapter: true,
+        ..GgufModelMeta::default()
+    };
+    let h_gguf = harvest_from_gguf_meta(&gguf_meta);
+    assert!(h_gguf.is_lora);
+    assert_eq!(
+        h_gguf.base_model.as_deref(),
+        Some("Qwen/Qwen2.5-VL-7B-Instruct")
+    );
+    assert!(h_gguf.facets.iter().any(|f| f == "control/gui/desktop"));
+    assert!(h_gguf.modalities.iter().any(|m| m == "gui_grounding"));
+    assert!(h_gguf.modalities.iter().any(|m| m == "image_in"));
+    assert!(h_gguf.modalities.iter().any(|m| m == "tool_calling"));
 }

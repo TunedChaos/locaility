@@ -18,7 +18,9 @@ All 105 transitive Rust gateway crates and all bundled Dashboard runtime librari
 
 ## Scope and third-party exclusions
 
-A Tuned Chaos LLC commercial license covers **only** Tuned Chaos LLC's copyright and patent rights in LocAIlity's own software, rules, and documentation. Because LocAIlity never bundles or redistributes third-party model weights, external inference runtimes (`llama.cpp`, `mlx-lm`, `ollama`), or external user-space coding harnesses (`rules/harnesses.json`), a commercial license from Tuned Chaos LLC does **not** grant, sublicense, waive, or indemnify rights under any third-party model license (such as `CC-BY-NC-4.0`, Mistral Research License, Google Gemma Terms, or Meta Llama / Qwen commercial thresholds) or third-party CLI Terms of Service. Customers remain responsible for selecting models and external tools whose upstream licenses permit their intended commercial deployment (see `ATTRIBUTIONS.md` and `DISCLAIMER.md`).
+A Tuned Chaos LLC commercial license covers **only** Tuned Chaos LLC's copyright and patent rights in LocAIlity's own software, rules, and documentation. Because LocAIlity never bundles or redistributes third-party model weights, external inference runtimes (`llama.cpp`, `mlx-lm`, `ollama`), or external user-space coding harnesses (`rules/harnesses.json`), a commercial license from Tuned Chaos LLC does **not** grant, sublicense, waive, or indemnify rights under any third-party model license (such as `CC-BY-NC-4.0`, Mistral Research License, Google Gemma Terms, or Meta Llama / Qwen commercial thresholds) or third-party CLI Terms of Service. Customers remain responsible for selecting models and external tools whose upstream licenses permit their intended commercial deployment (see [ATTRIBUTIONS.md](ATTRIBUTIONS.md) and [DISCLAIMER.md](DISCLAIMER.md)).
+
+For Tuned Chaos LLC's standard commercial AGPL-exemption terms, third-party exclusion clauses, customer indemnification allocation, and Order Form schedule, see [docs/commercial-license-template.md](docs/commercial-license-template.md).
 
 ## Requesting a commercial license
 

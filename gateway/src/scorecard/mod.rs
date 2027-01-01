@@ -14,6 +14,7 @@ pub mod fingerprint;
 pub mod harness_store;
 pub mod store;
 pub mod view;
+pub mod view_facets;
 
 #[cfg(test)]
 mod tests;

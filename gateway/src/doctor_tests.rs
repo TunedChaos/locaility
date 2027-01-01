@@ -546,3 +546,22 @@ fn hooks_and_mcp_audit_catches_retired_matchers_missing_eager_always_load_and_cu
     std::fs::remove_dir_all(&proj).ok();
     std::fs::remove_dir_all(&state).ok();
 }
+
+#[test]
+fn connect_timeout_uses_fast_loopback_budget_and_full_lan_budget() {
+    let loop_v4: std::net::SocketAddr = "127.0.0.1:29881".parse().unwrap();
+    let loop_v6: std::net::SocketAddr = "[::1]:29881".parse().unwrap();
+    let lan_v4: std::net::SocketAddr = "198.51.100.44:18770".parse().unwrap();
+    assert_eq!(
+        super::connect_timeout_for(&loop_v4),
+        std::time::Duration::from_millis(250)
+    );
+    assert_eq!(
+        super::connect_timeout_for(&loop_v6),
+        std::time::Duration::from_millis(250)
+    );
+    assert_eq!(
+        super::connect_timeout_for(&lan_v4),
+        std::time::Duration::from_secs(2)
+    );
+}
