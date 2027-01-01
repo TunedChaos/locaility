@@ -31,20 +31,37 @@ fn temp_dir(label: &str) -> PathBuf {
 
 #[cfg(target_os = "linux")]
 fn pid_holds_posix_lock(pid: u32, ino: u64) -> bool {
-    let Ok(raw) = std::fs::read_to_string("/proc/locks") else {
-        return false;
-    };
+    use std::io::Read;
+
     let pid_str = pid.to_string();
     let ino_str = ino.to_string();
-    for line in raw.lines() {
-        let toks: Vec<&str> = line.split_whitespace().collect();
-        // Format: "N: POSIX ADVISORY WRITE <pid> <maj>:<min>:<ino> <start> <end>"
-        if toks.len() >= 6
-            && toks[1] == "POSIX"
-            && toks[4] == pid_str
-            && toks[5].rsplit(':').next() == Some(ino_str.as_str())
-        {
-            return true;
+    // Read `/proc/locks` into a 256 KiB buffer so `seq_read` snapshots the kernel
+    // lock list in one syscall instead of 32-byte `read_to_string` growth chunks
+    // that can skip an index when parallel tests release locks between reads.
+    for attempt in 0..4 {
+        if let Ok(mut f) = std::fs::File::open("/proc/locks") {
+            let mut buf = vec![0u8; 256 * 1024];
+            let mut total = 0usize;
+            while total < buf.len() {
+                match f.read(&mut buf[total..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => total += n,
+                }
+            }
+            let raw = String::from_utf8_lossy(&buf[..total]);
+            let found = raw.lines().any(|line| {
+                let toks: Vec<&str> = line.split_whitespace().collect();
+                toks.len() >= 6
+                    && toks[1] == "POSIX"
+                    && toks[4] == pid_str
+                    && toks[5].rsplit(':').next() == Some(ino_str.as_str())
+            });
+            if found {
+                return true;
+            }
+        }
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
     false

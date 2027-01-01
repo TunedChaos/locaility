@@ -169,6 +169,22 @@ pub fn classify_installer_prompt(recent_tail: &str, echo_disabled: bool) -> Inst
         };
     }
 
+    // Explicit multi-line raw-keypress action confirmation menu (e.g. pi.dev/install.sh
+    // which sets `stty -icanon -echo` for single-byte `dd bs=1 count=1` selection).
+    let clean_lower = clean.to_ascii_lowercase();
+    if clean_lower.contains("choose an action:")
+        && (clean_lower.contains("install ")
+            || clean_lower.contains("reinstall ")
+            || clean_lower.contains("migrate "))
+        && lower.contains("do nothing")
+    {
+        return InstallerPromptState::RoutineSafe {
+            prompt_line: "Choose an action: Install (y) / Do nothing (n)".to_string(),
+            suggested_reply: "y".to_string(),
+            reason: "confirm user-approved harness installation action menu".to_string(),
+        };
+    }
+
     // Fail-closed rule: ANY remaining echo-disabled (!ECHO) TTY prompt is treated
     // as a human-only password prompt so AI agents can never inject into hidden prompts.
     if echo_disabled {
@@ -207,6 +223,7 @@ pub fn classify_installer_prompt(recent_tail: &str, echo_disabled: bool) -> Inst
         && [
             "modify path",
             "add to path",
+            "to your path",
             "update your path",
             "shell profile",
             "proceed with installation",
@@ -234,6 +251,20 @@ pub fn classify_installer_prompt(recent_tail: &str, echo_disabled: bool) -> Inst
             prompt_line: trimmed.to_string(),
             suggested_reply: String::new(),
             reason: "skip post-install cloud login; LocAIlity auto-wires local gateway models"
+                .to_string(),
+        };
+    }
+
+    if has_yn
+        && !lower.starts_with("start install")
+        && !lower.starts_with("launch install")
+        && (lower.starts_with("start ") || lower.starts_with("launch "))
+        && lower.contains(" now")
+    {
+        return InstallerPromptState::RoutineSafe {
+            prompt_line: trimmed.to_string(),
+            suggested_reply: "n".to_string(),
+            reason: "skip launching interactive CLI inside installer PTY so installation can finish and auto-wire"
                 .to_string(),
         };
     }

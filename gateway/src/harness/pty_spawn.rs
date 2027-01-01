@@ -21,6 +21,18 @@ pub(super) fn is_fd_echo_disabled(fd: i32) -> bool {
     }
 }
 
+#[cfg(unix)]
+pub(super) fn is_fd_canonical_disabled(fd: i32) -> bool {
+    // SAFETY: zeroed termios populated by tcgetattr on open PTY master fd.
+    let mut term: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: tcgetattr queries terminal attributes on PTY master fd.
+    if unsafe { libc::tcgetattr(fd, &mut term) } == 0 {
+        (term.c_lflag & libc::ICANON) == 0
+    } else {
+        false
+    }
+}
+
 pub(super) struct SpawnedPty {
     pub child: Child,
     pub reader: Box<dyn Read + Send>,

@@ -355,7 +355,7 @@
       "config_path": "~/.codex/config.toml",
       "install_cmd": "npm install -g @openai/codex",
       "install_cmd_windows": "npm install -g @openai/codex",
-      "run_template": "codex exec -c model_provider=\"locaility\" --full-auto -m {model} {prompt}",
+      "run_template": "codex exec -c model_provider=\"locaility\" --approve-for-me -m {model} {prompt}",
       "read_only_template": "codex exec -c model_provider=\"locaility\" -s read-only -m {model} {prompt}",
       "wire_strategy": "toml_codex",
       "mcp_format": "toml_mcp_servers",
@@ -695,7 +695,7 @@
       "install_cmd": "curl -fsSL https://codewhale.net/install.sh | sh",
       "install_cmd_windows": "cargo install codewhale --locked",
       "run_template": "codewhale exec --provider locaility --model {model} --auto {prompt}",
-      "read_only_template": "codewhale exec --provider locaility --model {model} --read-only {prompt}",
+      "read_only_template": "codewhale exec --provider locaility --model {model} --permission-mode plan {prompt}",
       "wire_strategy": "toml_codewhale",
       "mcp_format": "toml_mcp_servers",
       "source_repo": "codewhale-ai/codewhale",
@@ -761,7 +761,7 @@
       ],
       "config_path": "~/.omp/agent/models.yml",
       "install_cmd": "curl -fsSL https://omp.sh/install | sh",
-      "install_cmd_windows": "npm install -g @oh-my-pi/cli",
+      "install_cmd_windows": "npm install -g @oh-my-pi/pi-coding-agent",
       "run_template": "omp --model locaility/{model} -p {prompt}",
       "read_only_template": "omp --model locaility/{model} --plan -p {prompt}",
       "wire_strategy": "yaml_pi_models",
@@ -825,11 +825,12 @@
         "~/.local/bin"
       ],
       "prereqs": [
-        "curl"
+        "curl",
+        "npm"
       ],
       "config_path": "~/.pi/agent/models.yml",
       "install_cmd": "curl -fsSL https://pi.dev/install.sh | sh",
-      "install_cmd_windows": "npm install -g @mariozechner/pi-coding-agent",
+      "install_cmd_windows": "npm install -g @earendil-works/pi-coding-agent",
       "run_template": "pi --model locaility/{model} -p {prompt}",
       "read_only_template": null,
       "wire_strategy": "yaml_pi_models",
@@ -1160,7 +1161,7 @@
         "curl"
       ],
       "config_path": "~/.config/locaility/harnesses/hermes.env",
-      "install_cmd": "curl -fsSL https://hermesagent.com/install.sh | bash",
+      "install_cmd": "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --skip-setup",
       "install_cmd_windows": "uv tool install --force hermes-agent",
       "run_template": "hermes chat -m {model} -q {prompt}",
       "read_only_template": null,
@@ -1423,8 +1424,8 @@
         "uv"
       ],
       "config_path": "~/.config/locaility/harnesses/open-interpreter.env",
-      "install_cmd": "uv tool install --force --python 3.12 open-interpreter",
-      "install_cmd_windows": "uv tool install --force --python 3.12 open-interpreter",
+      "install_cmd": "uv tool install --force --python 3.12 --with \"setuptools<81\" open-interpreter",
+      "install_cmd_windows": "uv tool install --force --python 3.12 --with \"setuptools<81\" open-interpreter",
       "run_template": "interpreter --api_base {gw_base} --api_key locaility --model openai/{model} -y",
       "read_only_template": null,
       "stdin_prompt": true,
@@ -1550,7 +1551,7 @@
       "config_path": "~/.config/octofriend/octofriend.jsonc",
       "install_cmd": "npm install -g octofriend",
       "install_cmd_windows": "npm install -g octofriend",
-      "run_template": "octofriend --model {model} --prompt {prompt}",
+      "run_template": "octofriend prompt --model {model} {prompt}",
       "read_only_template": null,
       "wire_strategy": "jsonc_octofriend",
       "mcp_format": null,
@@ -1668,9 +1669,9 @@
         "uv"
       ],
       "config_path": "~/.config/locaility/harnesses/openhands.env",
-      "install_cmd": "uv tool install --force --python 3.12 openhands",
-      "install_cmd_windows": "uv tool install --force --python 3.12 openhands",
-      "run_template": "openhands --headless -t {prompt}",
+      "install_cmd": "uv tool install --force --python 3.12 --with authlib openhands",
+      "install_cmd_windows": "uv tool install --force --python 3.12 --with authlib openhands",
+      "run_template": "openhands --headless --override-with-envs --always-approve -t {prompt}",
       "read_only_template": null,
       "wire_strategy": "env_profile",
       "mcp_format": null,
@@ -1707,6 +1708,12 @@
         "copyright_owner": "All Hands AI, Inc.",
         "redistribution_policy": "user_fetched_only",
         "license_url": "https://github.com/All-Hands-AI/OpenHands"
+      },
+      "env_vars": {
+        "LLM_API_KEY": "locaility",
+        "LLM_BASE_URL": "{gw_base}",
+        "LLM_MODEL": "openai/{model}",
+        "OPENHANDS_SUPPRESS_BANNER": "1"
       }
     },
     {
@@ -1789,8 +1796,8 @@
         "git"
       ],
       "config_path": "~/.config/locaility/harnesses/swe-agent.env",
-      "install_cmd": "uv tool install --force sweagent",
-      "install_cmd_windows": "uv tool install --force sweagent",
+      "install_cmd": "mkdir -p \"$HOME/.local/share/locaility/src\" && ( [ -d \"$HOME/.local/share/locaility/src/SWE-agent/.git\" ] && git -C \"$HOME/.local/share/locaility/src/SWE-agent\" pull --ff-only || { rm -rf \"$HOME/.local/share/locaility/src/SWE-agent\" && git clone --depth 1 https://github.com/SWE-agent/SWE-agent.git \"$HOME/.local/share/locaility/src/SWE-agent\"; } ) && mkdir -p \"$HOME/.local/share/locaility/src/SWE-agent/trajectories\" && uv tool install --force --python 3.12 --editable \"$HOME/.local/share/locaility/src/SWE-agent\"",
+      "install_cmd_windows": "if not exist \"%LOCALAPPDATA%\\locaility\\src\\SWE-agent\\.git\" (git clone --depth 1 https://github.com/SWE-agent/SWE-agent.git \"%LOCALAPPDATA%\\locaility\\src\\SWE-agent\") else (git -C \"%LOCALAPPDATA%\\locaility\\src\\SWE-agent\" pull --ff-only) && if not exist \"%LOCALAPPDATA%\\locaility\\src\\SWE-agent\\trajectories\" mkdir \"%LOCALAPPDATA%\\locaility\\src\\SWE-agent\\trajectories\" && uv tool install --force --python 3.12 --editable \"%LOCALAPPDATA%\\locaility\\src\\SWE-agent\"",
       "run_template": "sweagent run --agent.model.name openai/{model} --problem_statement.text {prompt}",
       "read_only_template": null,
       "wire_strategy": "env_profile",
@@ -1903,6 +1910,7 @@
         "ante"
       ],
       "extra_dirs": [
+        "~/.ante/bin",
         "~/.local/bin"
       ],
       "prereqs": [
@@ -1911,8 +1919,8 @@
       "config_path": "~/.config/locaility/harnesses/ante.env",
       "install_cmd": "curl -fsSL https://ante.run/install.sh | bash",
       "install_cmd_windows": null,
-      "run_template": "ante run --model {model} {prompt}",
-      "read_only_template": null,
+      "run_template": "ante --model {model} -p {prompt}",
+      "read_only_template": "ante --model {model} --exclude-tools \"Bash,Write,Edit\" -p {prompt}",
       "wire_strategy": "env_profile",
       "mcp_format": null,
       "source_repo": "ante-ai/ante",
@@ -1936,7 +1944,7 @@
       "capabilities": {
         "multi_model": true,
         "non_interactive": true,
-        "read_only_agent": false,
+        "read_only_agent": true,
         "rules": true,
         "skills": false,
         "mcp": false,
@@ -2085,6 +2093,7 @@
         "mimo"
       ],
       "extra_dirs": [
+        "~/.mimocode/bin",
         "~/.local/bin",
         "~/.mimo/bin"
       ],
@@ -2257,7 +2266,7 @@
       "id": "deepseek-harness",
       "name": "DeepSeek Harness",
       "tier": "community",
-      "protocol": "openai",
+      "protocol": "anthropic",
       "recommended": false,
       "legacy": false,
       "footprint": "Node CLI tuned for reasoning + tool-call loops",
@@ -2274,7 +2283,7 @@
       "config_path": "~/.config/locaility/harnesses/deepseek-harness.env",
       "install_cmd": "npm install -g @deepseek-ai/dsh",
       "install_cmd_windows": "npm install -g @deepseek-ai/dsh",
-      "run_template": "dsh run --model {model} {prompt}",
+      "run_template": "dsh --profile headless {prompt}",
       "read_only_template": null,
       "wire_strategy": "env_profile",
       "mcp_format": null,
@@ -2311,6 +2320,10 @@
         "copyright_owner": "DeepSeek",
         "redistribution_policy": "user_fetched_only",
         "license_url": "https://github.com/deepseek-ai/deepseek-harness"
+      },
+      "env_vars": {
+        "DEEPSEEK_BASE_URL": "{gw_root}",
+        "DEEPSEEK_API_KEY": "locaility"
       }
     },
     {
@@ -2323,7 +2336,8 @@
       "footprint": "LangGraph-backed Python coding CLI via uv",
       "fit": "Subagent planning and file-system workspace loops on OpenAI endpoints",
       "binaries": [
-        "deepagents"
+        "dcode",
+        "deepagents-code"
       ],
       "extra_dirs": [
         "~/.local/bin"
@@ -2332,9 +2346,9 @@
         "uv"
       ],
       "config_path": "~/.config/locaility/harnesses/deepagents.env",
-      "install_cmd": "uv tool install --force deepagents-cli",
-      "install_cmd_windows": "uv tool install --force deepagents-cli",
-      "run_template": "deepagents -m openai:{model} {prompt}",
+      "install_cmd": "uv tool install --force deepagents-code",
+      "install_cmd_windows": "uv tool install --force deepagents-code",
+      "run_template": "dcode -M openai:{model} -n {prompt}",
       "read_only_template": null,
       "wire_strategy": "env_profile",
       "mcp_format": null,
@@ -2387,23 +2401,23 @@
       "protocol": "openai",
       "recommended": false,
       "legacy": false,
-      "footprint": "Pure Rust terminal coding agent built via cargo",
+      "footprint": "Pure Rust terminal coding agent",
       "fit": "Tree-sitter code navigation and low-memory Rust execution",
       "binaries": [
         "vtcode"
       ],
       "extra_dirs": [
-        "~/.cargo/bin",
-        "~/.local/bin"
+        "~/.local/bin",
+        "~/.cargo/bin"
       ],
       "prereqs": [
-        "cargo"
+        "curl"
       ],
       "config_path": "~/.config/locaility/harnesses/vtcode.env",
-      "install_cmd": "cargo install vtcode --locked",
+      "install_cmd": "curl -fsSL https://raw.githubusercontent.com/vinhnx/vtcode/main/scripts/install.sh | bash -s -- --without-desktop",
       "install_cmd_windows": "cargo install vtcode --locked",
-      "run_template": "vtcode --model {model} --prompt {prompt}",
-      "read_only_template": null,
+      "run_template": "vtcode --provider openai --api-key-env OPENAI_API_KEY --model {model} exec {prompt}",
+      "read_only_template": "vtcode --provider openai --api-key-env OPENAI_API_KEY --model {model} exec --dry-run {prompt}",
       "wire_strategy": "env_profile",
       "mcp_format": null,
       "source_repo": "vinhnx/vtcode",
@@ -2427,7 +2441,7 @@
       "capabilities": {
         "multi_model": true,
         "non_interactive": true,
-        "read_only_agent": false,
+        "read_only_agent": true,
         "rules": true,
         "skills": false,
         "mcp": true,

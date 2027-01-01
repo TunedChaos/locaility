@@ -9,6 +9,7 @@ mod cli_ext;
 pub mod custom;
 mod docs;
 mod docs_ext;
+pub mod install_timeout;
 mod intel_parse;
 pub mod intel_sync;
 pub mod licensing;
