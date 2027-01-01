@@ -120,6 +120,7 @@ pub async fn proxy(
         &body_json,
         &headers,
     );
+    let prompt_uuid = queue_guard.prompt_uuid().to_string();
 
     let (mut dispatch, _guard, inference_started) = match acquire_dispatch_for_request(
         &state,
@@ -221,6 +222,9 @@ pub async fn proxy(
     in_flight.set_live_req_id(live_req_id);
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
+    if let Ok(hv) = HeaderValue::from_str(&prompt_uuid) {
+        let _ = resp_headers.insert("X-LOCAILITY-Prompt-Id", hv);
+    }
     crate::lb::stamp_lb_headers(
         &mut resp_headers,
         dispatch.route_kind,
@@ -458,7 +462,7 @@ pub async fn proxy(
     // Live view (issue #17): finalize before releasing the slot so the next
     // queued turn cannot race with this request's completion.
     finish_live_request(&state, &dispatch, &payload, live_req_id);
-    in_flight.finish_queue_tracking();
+    in_flight.finish_queue_tracking(status.as_u16() < 400);
     state.scheduler.release(&dispatch.slot_name);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {
@@ -487,6 +491,7 @@ pub(crate) async fn finalize_task_hold_with_cap(
 ) {
     if let Ok(Some(released)) = state.task_holds.finalize_with_cap(task, slot, cap).await {
         state.scheduler.release_task_hold(&released);
+        state.queue_store.mark_interrupted_task_complete(&released);
     }
 }
 

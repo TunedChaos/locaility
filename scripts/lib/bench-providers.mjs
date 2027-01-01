@@ -4,6 +4,8 @@
 // Zero-dependency SSE streaming API clients for local LocAIlity gateway,
 // Google Gemini, OpenAI, and Anthropic direct APIs.
 
+import crypto from 'node:crypto';
+
 export const MODEL_RATES = {
   'gemini-3.1-flash-lite': { in: 0.25, out: 1.5, cached_in: 0.025 },
   'gemini-3.5-flash-lite': { in: 0.3, out: 2.5, cached_in: 0.03 },
@@ -195,8 +197,15 @@ async function callOpenAiCompat({
       : 'https://api.openai.com/v1/chat/completions';
   const headers = { 'Content-Type': 'application/json' };
   if (isLocal) {
+    const taskTag = 'bench-' + taskId;
+    const hash = crypto.createHash('sha256').update('prompt-task:' + taskTag).digest();
+    hash[6] = (hash[6] & 0x0f) | 0x50;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    const h = hash.subarray(0, 16).toString('hex');
+    const promptUuid = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
     headers['X-LOCAILITY-Agent'] = 'bench-cloud';
-    headers['X-LOCAILITY-Task'] = 'bench-' + taskId;
+    headers['X-LOCAILITY-Task'] = taskTag;
+    headers['X-LOCAILITY-Prompt-Id'] = promptUuid;
     headers['X-LOCAILITY-Profile'] = profileHeader || 'off';
     if (taskKind) headers['X-LOCAILITY-Task-Kind'] = taskKind;
   } else if (isOpenRouter) {

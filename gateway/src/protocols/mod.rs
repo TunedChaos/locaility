@@ -307,7 +307,7 @@ pub(crate) async fn run_translated_chat(
         if let Some(id) = live_req_id {
             state.live.remove_slot_if(&dispatch.slot_name, Some(id));
         }
-        in_flight.finish_queue_tracking();
+        in_flight.finish_queue_tracking(false);
         state.scheduler.release(&dispatch.slot_name);
         if let Some(task) = task_id {
             proxy::finalize_task_hold_with_cap(
@@ -559,7 +559,7 @@ pub(crate) async fn run_translated_chat(
     state.usage.append_record(record).await;
     // Live view (issue #17): finalize before releasing the slot.
     proxy::finish_live_request(state, &dispatch, &payload, live_req_id);
-    in_flight.finish_queue_tracking();
+    in_flight.finish_queue_tracking(status.as_u16() < 400);
     state.scheduler.release(&dispatch.slot_name);
     // Task hold (issue #16): count this round; auto-release clears the claim.
     if let Some(task) = task_id {

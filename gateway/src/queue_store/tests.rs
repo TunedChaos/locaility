@@ -274,3 +274,385 @@ fn valkey_backend_auth_lifecycle_and_recovery() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn zero_token_prompt_uuid_deduplicates_retries_and_fix_rounds_across_crashes() {
+    let dir = unique_temp_dir("locaility-queue-uuid-dedup");
+    let cfg = QueueStoreConfig::default();
+
+    // 1. Untracked prompt crashes on attempt 1.
+    let mut r1 = QueuedPromptRecord::new(
+        "req-u1".into(),
+        "qwen3-coder".into(),
+        "/v1/chat/completions".into(),
+        "unknown".into(),
+        None,
+        None,
+        None,
+        "Classify ticket".into(),
+        "user: Classify this support ticket as bug or billing.".into(),
+    );
+    r1.prompt_uuid = completion::derive_prompt_uuid(
+        None,
+        &r1.agent,
+        &r1.endpoint,
+        r1.task_id.as_deref(),
+        r1.step,
+        &r1.prompt_full,
+        &r1.prompt_preview,
+    );
+    let expected_untracked_uuid = r1.prompt_uuid.clone();
+    assert!(crate::slot_identity::is_valid_uuid(
+        &expected_untracked_uuid
+    ));
+
+    // Task-tracked round 1 crashes too.
+    let mut t1 = QueuedPromptRecord::new(
+        "req-t1".into(),
+        "qwen3-4b".into(),
+        "/v1/chat/completions".into(),
+        "bench-cloud".into(),
+        Some("bench-code-json-escape".into()),
+        None,
+        None,
+        "Implement escape_json".into(),
+        "user: Implement escape_json in Rust.".into(),
+    );
+    t1.prompt_uuid = completion::derive_prompt_uuid(
+        None,
+        &t1.agent,
+        &t1.endpoint,
+        t1.task_id.as_deref(),
+        t1.step,
+        &t1.prompt_full,
+        &t1.prompt_preview,
+    );
+    let expected_task_uuid = t1.prompt_uuid.clone();
+
+    {
+        let store = Arc::new(QueueStore::open(&cfg, &dir).unwrap());
+        let g1 = store.enqueue_guarded(r1);
+        let g2 = store.enqueue_guarded(t1);
+        g1.leak_for_crash_test();
+        g2.leak_for_crash_test();
+    }
+
+    // 2. Restart #1 recovers 2 distinct interrupted rows; client retries both and crashes again.
+    {
+        let store = Arc::new(QueueStore::open(&cfg, &dir).unwrap());
+        assert_eq!(store.list_interrupted().len(), 2);
+
+        // Untracked retry (routed to stepped-up model, whitespace variance).
+        let mut r2 = QueuedPromptRecord::new(
+            "req-u2".into(),
+            "qwen3-32b".into(),
+            "/v1/chat/completions".into(),
+            "unknown".into(),
+            None,
+            None,
+            None,
+            "Classify ticket".into(),
+            "user:   Classify this support ticket   as bug or billing. ".into(),
+        );
+        r2.prompt_uuid = completion::derive_prompt_uuid(
+            None,
+            &r2.agent,
+            &r2.endpoint,
+            r2.task_id.as_deref(),
+            r2.step,
+            &r2.prompt_full,
+            &r2.prompt_preview,
+        );
+        assert_eq!(r2.prompt_uuid, expected_untracked_uuid);
+
+        // Task-tracked fix-loop round 2 appends assistant + Verification failed.
+        let mut t2 = QueuedPromptRecord::new(
+            "req-t2".into(),
+            "qwen3-4b".into(),
+            "/v1/chat/completions".into(),
+            "bench-cloud".into(),
+            Some("bench-code-json-escape".into()),
+            None,
+            None,
+            "Verification failed: empty Rust output".into(),
+            "user: Implement escape_json in Rust.\nassistant: // empty\nuser: Verification failed: empty Rust output".into(),
+        );
+        t2.prompt_uuid = completion::derive_prompt_uuid(
+            None,
+            &t2.agent,
+            &t2.endpoint,
+            t2.task_id.as_deref(),
+            t2.step,
+            &t2.prompt_full,
+            &t2.prompt_preview,
+        );
+        assert_eq!(t2.prompt_uuid, expected_task_uuid);
+
+        let gu2 = store.enqueue_guarded(r2);
+        let gt2 = store.enqueue_guarded(t2);
+
+        // While retries are active, both rows report status = InterruptedRetrying (still only 2 rows!).
+        let active_int = store.list_interrupted();
+        assert_eq!(active_int.len(), 2);
+        assert!(active_int
+            .iter()
+            .all(|r| r.status == PromptStatus::InterruptedRetrying && r.retry_count == 1));
+
+        // Untracked retry finishes OK -> becomes InterruptedComplete; task retry crashes again!
+        let mut gu2 = gu2;
+        gu2.finish_with_outcome(true, Some("{\"category\":\"bug\"}"));
+        gt2.leak_for_crash_test();
+    }
+
+    // 3. Restart #2: still exactly 2 rows! Untracked stays InterruptedComplete, crashed retry resets to Interrupted.
+    let final_store = QueueStore::open(&cfg, &dir).unwrap();
+    let rows = final_store.list_interrupted();
+    assert_eq!(rows.len(), 2);
+    let u_row = rows
+        .iter()
+        .find(|r| r.prompt_uuid == expected_untracked_uuid)
+        .unwrap();
+    assert_eq!(u_row.status, PromptStatus::InterruptedComplete);
+    assert_eq!(u_row.retry_count, 1);
+    assert_eq!(u_row.model, "qwen3-32b");
+    assert_eq!(
+        u_row.retry_output.as_deref(),
+        Some("{\"category\":\"bug\"}")
+    );
+
+    let t_row = rows
+        .iter()
+        .find(|r| r.prompt_uuid == expected_task_uuid)
+        .unwrap();
+    assert_eq!(t_row.status, PromptStatus::Interrupted);
+    assert_eq!(t_row.retry_count, 1);
+    assert!(t_row.prompt_preview.contains("Verification failed"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn three_state_lifecycle_locks_dismissal_while_retrying_and_supports_batch_dismiss() {
+    let dir = unique_temp_dir("locaility-queue-3state");
+    let cfg = QueueStoreConfig::default();
+
+    {
+        let store = Arc::new(QueueStore::open(&cfg, &dir).unwrap());
+        for (id, task, prompt) in [
+            ("req-a", "task-a", "user: prompt alpha"),
+            ("req-b", "task-b", "user: prompt beta"),
+            ("req-c", "task-c", "user: prompt gamma"),
+        ] {
+            let mut rec = sample_record(id, "qwen", prompt);
+            rec.task_id = Some(task.to_string());
+            rec.replay_body = Some(
+                json!({"model": "qwen", "messages": [{"role": "user", "content": prompt}]})
+                    .to_string(),
+            );
+            store.enqueue_guarded(rec).leak_for_crash_test();
+        }
+    }
+
+    let store = Arc::new(QueueStore::open(&cfg, &dir).unwrap());
+    // Mark req-c complete via task cycle completion.
+    assert_eq!(store.mark_interrupted_task_complete("task-c"), 1);
+
+    // Claim req-a for forced retry -> becomes InterruptedRetrying.
+    let claimed = store.claim_for_forced_retry("req-a").unwrap();
+    assert!(matches!(claimed, completion::ClaimRetryOutcome::Claimed(_)));
+    assert!(matches!(
+        store.claim_for_forced_retry("req-a").unwrap(),
+        completion::ClaimRetryOutcome::AlreadyRetrying
+    ));
+    assert!(matches!(
+        store.claim_for_forced_retry("req-c").unwrap(),
+        completion::ClaimRetryOutcome::AlreadyComplete
+    ));
+
+    // Single dismiss on retrying row is blocked with CurrentlyRetrying.
+    assert_eq!(
+        store.dismiss_interrupted_checked("req-a").unwrap(),
+        completion::DismissSingleOutcome::CurrentlyRetrying
+    );
+
+    // Batch Dismiss All skips req-a (retrying) and dismisses req-b (incomplete) + req-c (complete).
+    let batch_res = store
+        .dismiss_interrupted_batch(&completion::BulkDismissTarget::All)
+        .unwrap();
+    assert_eq!(batch_res.dismissed_ids.len(), 2);
+    assert_eq!(batch_res.skipped_retrying, 1);
+    assert_eq!(store.list_interrupted().len(), 1);
+    assert_eq!(store.list_interrupted()[0].request_id, "req-a");
+
+    // Failed forced retry reverts req-a back to Interrupted (incomplete).
+    store
+        .finish_interrupted_retry("req-a", false, None)
+        .unwrap();
+    assert_eq!(
+        store.list_interrupted()[0].status,
+        PromptStatus::Interrupted
+    );
+
+    // Retry again and succeed -> InterruptedComplete with retry_output, now dismissable!
+    assert!(matches!(
+        store.claim_for_forced_retry("req-a").unwrap(),
+        completion::ClaimRetryOutcome::Claimed(_)
+    ));
+    store
+        .finish_interrupted_retry("req-a", true, Some("solved alpha"))
+        .unwrap();
+    let snap = store.snapshot_json().1;
+    assert_eq!(snap[0]["retry_state"], json!("complete"));
+    assert_eq!(snap[0]["completed"], json!(true));
+    assert_eq!(snap[0]["retrying"], json!(false));
+    assert_eq!(snap[0]["retry_output"], json!("solved alpha"));
+
+    assert_eq!(
+        store.dismiss_interrupted_checked("req-a").unwrap(),
+        completion::DismissSingleOutcome::Dismissed
+    );
+    assert!(store.list_interrupted().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sqlite_migrates_legacy_14_column_queue_db_additively_at_v1() {
+    let dir = unique_temp_dir("locaility-queue-legacy-v1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join(DB_FILENAME);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
+             INSERT INTO schema_version (id, version) VALUES (1, 1);
+             CREATE TABLE queue_entries (
+               request_id TEXT PRIMARY KEY, model TEXT NOT NULL, endpoint TEXT NOT NULL DEFAULT '',
+               agent TEXT NOT NULL DEFAULT '', task_id TEXT, step INTEGER, steps_declared INTEGER,
+               prompt_preview TEXT NOT NULL DEFAULT '', prompt_full TEXT NOT NULL DEFAULT '',
+               status TEXT NOT NULL, enqueued_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL,
+               slot TEXT, node TEXT
+             );
+             INSERT INTO queue_entries VALUES (
+               'legacy-1', 'qwen', '/v1/chat/completions', 'legacy-agent', NULL, NULL, NULL,
+               'hi', 'user: hi', 'interrupted', 1000, 2000, NULL, NULL
+             );",
+        )
+        .unwrap();
+    }
+
+    let cfg = QueueStoreConfig {
+        interrupted_ttl_s: 0,
+        ..QueueStoreConfig::default()
+    };
+    let store = QueueStore::open(&cfg, &dir).unwrap();
+    let rows = store.list_interrupted();
+    assert_eq!(rows.len(), 1);
+    assert!(crate::slot_identity::is_valid_uuid(&rows[0].prompt_uuid));
+    assert_eq!(rows[0].retry_count, 0);
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let ver: i64 = conn
+        .query_row("SELECT version FROM schema_version WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(ver, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn max_entries_evicts_oldest_interrupted_in_memory_and_oversized_replay_body_drops_to_none() {
+    let cfg = QueueStoreConfig {
+        persist_queued_prompts: false,
+        backend: QueueBackendKind::Memory,
+        max_entries: 2,
+        max_prompt_bytes: 256,
+        interrupted_ttl_s: 0,
+        ..QueueStoreConfig::default()
+    };
+    let store = Arc::new(QueueStore::with_backend(
+        Arc::new(MemoryBackend::new(cfg.clone())),
+        cfg,
+    ));
+
+    let mut big = sample_record("req-1", "qwen", "user: oldest");
+    big.task_id = Some("t-1".into());
+    big.enqueued_at_ms = 1_000;
+    big.updated_at_ms = 1_000;
+    big.replay_body = Some(format!(
+        "{{\"messages\":[{{\"content\":\"{}\"}}]}}",
+        "x".repeat(400)
+    ));
+    assert!(
+        big.bounded(256).replay_body.is_none(),
+        "oversized replay_body must not be sliced mid-JSON"
+    );
+
+    let mut r2 = sample_record("req-2", "qwen", "user: middle");
+    r2.task_id = Some("t-2".into());
+    r2.enqueued_at_ms = 2_000;
+    r2.updated_at_ms = 2_000;
+
+    let mut r3 = sample_record("req-3", "qwen", "user: newest");
+    r3.task_id = Some("t-3".into());
+    r3.enqueued_at_ms = 3_000;
+    r3.updated_at_ms = 3_000;
+
+    store.enqueue_guarded(big).leak_for_crash_test();
+    store.enqueue_guarded(r2).leak_for_crash_test();
+    store.recover_interrupted().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store.enqueue_guarded(r3).leak_for_crash_test();
+    store.recover_interrupted().unwrap();
+
+    let kept: Vec<String> = store
+        .list_interrupted()
+        .into_iter()
+        .map(|r| r.request_id)
+        .collect();
+    assert_eq!(kept, vec!["req-3".to_string(), "req-2".to_string()]);
+}
+
+#[test]
+fn step_distinct_pipeline_prompts_do_not_cross_complete_each_other() {
+    let store = Arc::new(QueueStore::in_memory());
+    let mut step2 = QueuedPromptRecord::new(
+        "req-step2".into(),
+        "qwen".into(),
+        "/v1/chat/completions".into(),
+        "llm-ask".into(),
+        Some("chain-task".into()),
+        Some(2),
+        Some(3),
+        "Critique draft".into(),
+        "user: Critique the draft".into(),
+    );
+    step2.enqueued_at_ms = 1_000;
+    store.enqueue_guarded(step2).leak_for_crash_test();
+    store.recover_interrupted().unwrap();
+
+    let mut step1_retry = QueuedPromptRecord::new(
+        "req-step1-retry".into(),
+        "qwen".into(),
+        "/v1/chat/completions".into(),
+        "llm-ask".into(),
+        Some("chain-task".into()),
+        Some(1),
+        Some(3),
+        "Write draft".into(),
+        "user: Write initial draft".into(),
+    );
+    step1_retry.enqueued_at_ms = 2_000;
+    let mut g1 = store.enqueue_guarded(step1_retry);
+    g1.finish_with_outcome(true, None);
+
+    let rows = store.list_interrupted();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].status,
+        PromptStatus::Interrupted,
+        "completing step 1 must not mark step 2 complete"
+    );
+}

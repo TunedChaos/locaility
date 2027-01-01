@@ -1,15 +1,13 @@
 <!-- dashboard/src/lib/components/live/UpcomingQueuePanel.svelte -->
 <script lang="ts">
 	import { apiPost } from '$lib/api/client';
+	import InterruptedPromptsSection from '$lib/components/live/InterruptedPromptsSection.svelte';
 	import ModeBadges from '$lib/components/shell/ModeBadges.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
-	import type { InterruptedEntry } from '$lib/types/gateway';
 	import {
 		batchQueuedRequestIds,
-		formatPromptSnippet,
 		formatUpcomingHeaderLabel,
-		formatUpcomingMetaLabel,
 		formatUpcomingOptionLabel,
 		formatUpcomingWait,
 		INITIAL_UPCOMING_STATE,
@@ -21,8 +19,6 @@
 	let uiState = $state<UpcomingUiState>({ ...INITIAL_UPCOMING_STATE });
 	let busyAction = $state(false);
 	let statusMsg = $state('');
-	let copiedId = $state<string | null>(null);
-	let copyFailedId = $state<string | null>(null);
 	let statusTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const liveAllowed = $derived(
@@ -32,13 +28,6 @@
 	);
 	const upcoming = $derived(liveAllowed ? (gatewayStore.live?.upcoming ?? []) : []);
 	const interrupted = $derived(liveAllowed ? (gatewayStore.live?.interrupted ?? []) : []);
-	const interruptedRows = $derived(
-		interrupted.map((item) => ({
-			item,
-			meta: formatUpcomingMetaLabel(item),
-			snippet: formatPromptSnippet(item)
-		}))
-	);
 
 	$effect(() => {
 		const ids = upcoming.map((u) => u.request_id);
@@ -136,52 +125,6 @@
 		uiState = { ...uiState, pendingCancelId: null };
 		showStatus(`Cancelled ${cancelledCount}/${reqIds.length} queued batch prompt(s).`);
 		await gatewayStore.refreshCore();
-	}
-
-	async function dismissInterrupted(reqId: string): Promise<void> {
-		if (!reqId || busyAction) return;
-		busyAction = true;
-		const res = await apiPost<{ dismissed?: boolean }>(
-			`/admin/queue/${encodeURIComponent(reqId)}/dismiss`,
-			{}
-		);
-		busyAction = false;
-		showStatus(res.ok ? 'Dismissed interrupted prompt.' : res.message || `Dismiss failed (HTTP ${res.status}).`);
-		await gatewayStore.refreshCore();
-	}
-
-	async function copyInterruptedPrompt(entry: InterruptedEntry): Promise<void> {
-		const text = String(entry.prompt || entry.prompt_preview || '');
-		let ok = false;
-		try {
-			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(text);
-				ok = true;
-			}
-		} catch {
-			ok = false;
-		}
-		if (!ok && typeof document !== 'undefined') {
-			const ta = document.createElement('textarea');
-			ta.value = text;
-			ta.setAttribute('readonly', '');
-			ta.style.position = 'fixed';
-			ta.style.opacity = '0';
-			document.body.appendChild(ta);
-			ta.select();
-			try {
-				ok = document.execCommand('copy');
-			} catch {
-				ok = false;
-			}
-			document.body.removeChild(ta);
-		}
-		copiedId = ok ? entry.request_id : null;
-		copyFailedId = ok ? null : entry.request_id;
-		setTimeout(() => {
-			if (copiedId === entry.request_id) copiedId = null;
-			if (copyFailedId === entry.request_id) copyFailedId = null;
-		}, 1_200);
 	}
 </script>
 
@@ -386,59 +329,12 @@
 				<div class="live-up-empty text-xs text-base-content/55">No queued prompts.</div>
 			{/if}
 
-			{#if interruptedRows.length > 0}
-				<div class="live-interrupted border-t border-base-300/80 pt-2.5">
-					<div class="live-int-title mb-2 text-xs font-semibold text-warning">
-						Interrupted (crash recovered)
-					</div>
-					<ul class="live-int-list m-0 flex list-none flex-col gap-2 p-0">
-						{#each interruptedRows as { item, meta, snippet } (item.request_id)}
-							<li
-								class="live-int-item flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-base-300 bg-base-100/80 px-2.5 py-2"
-							>
-								<div class="live-int-info flex min-w-0 flex-1 flex-col gap-0.5">
-									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-										<span class="live-int-meta font-mono text-[11px] text-base-content/60">
-											{item.model || '?'}{meta ? ` | ${meta}` : ''}
-										</span>
-										<ModeBadges
-											mode={item.execution_mode}
-											runtime={item.runtime}
-											urgency={item.urgency}
-										/>
-									</div>
-									<span class="live-int-preview text-xs break-words text-base-content">
-										{snippet}
-									</span>
-								</div>
-								<div class="live-int-btns flex shrink-0 items-center gap-1.5">
-									<button
-										type="button"
-										data-req-id={item.request_id}
-										class="live-int-copy btn btn-outline btn-xs"
-										onclick={() => copyInterruptedPrompt(item)}
-									>
-										{copiedId === item.request_id
-											? 'Copied'
-											: copyFailedId === item.request_id
-												? 'Copy failed'
-												: 'Copy prompt'}
-									</button>
-									<button
-										type="button"
-										data-req-id={item.request_id}
-										disabled={busyAction}
-										class="live-int-dismiss btn btn-ghost btn-xs text-warning"
-										onclick={() => dismissInterrupted(item.request_id)}
-									>
-										Dismiss
-									</button>
-								</div>
-							</li>
-						{/each}
-					</ul>
-				</div>
-			{/if}
+			<InterruptedPromptsSection
+				{interrupted}
+				{busyAction}
+				onBusyChange={(next) => (busyAction = next)}
+				onStatus={showStatus}
+			/>
 		</div>
 	{/if}
 </div>

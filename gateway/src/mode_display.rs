@@ -189,6 +189,29 @@ pub(crate) fn enrich_queued_prompt_entries(
     }
 }
 
+/// Extract an explicit zero-token prompt UUID or idempotency token from headers.
+pub(crate) fn extract_prompt_id_header(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get("X-LOCAILITY-Prompt-Id")
+        .or_else(|| headers.get("Idempotency-Key"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn is_multipart_binary_upload(headers: &axum::http::HeaderMap, endpoint: &str) -> bool {
+    if !matches!(
+        endpoint.trim(),
+        "/v1/audio/transcriptions" | "/v1/audio/translations"
+    ) {
+        return false;
+    }
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("multipart/form-data"))
+}
+
 /// Record a sanitized, model-resolved prompt into `QueueStore` before acquiring a slot (issue #45).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_queued_prompt(
@@ -211,20 +234,35 @@ pub(crate) fn enqueue_queued_prompt(
     state
         .queue_store
         .record_request_urgency(request_id, &urgency);
-    let rec = crate::queue_store::QueuedPromptRecord::new(
+    let agent = record
+        .agent
+        .clone()
+        .unwrap_or_else(|| "unknown".to_string());
+    let preview = latest.trim().to_string();
+    let prompt_uuid = crate::queue_store::completion::derive_prompt_uuid(
+        extract_prompt_id_header(headers),
+        &agent,
+        endpoint,
+        record.task_id.as_deref(),
+        step,
+        &full,
+        &preview,
+    );
+    let mut rec = crate::queue_store::QueuedPromptRecord::new(
         request_id.to_string(),
         model.to_string(),
         endpoint.to_string(),
-        record
-            .agent
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string()),
+        agent,
         record.task_id.clone(),
         step,
         steps_declared,
-        latest.trim().to_string(),
+        preview,
         full,
     );
+    rec.prompt_uuid = prompt_uuid;
+    if !is_multipart_binary_upload(headers, endpoint) && !serialized.is_empty() {
+        rec.replay_body = Some(serialized);
+    }
     state.queue_store.enqueue_guarded(rec)
 }
 

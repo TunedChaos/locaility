@@ -684,5 +684,6 @@ pub(crate) fn finish_live_request(
 pub(crate) async fn finalize_task_hold(state: &AppState, task: &str, slot: &str) {
     if let Ok(Some(released)) = state.task_holds.finalize(task, slot).await {
         state.scheduler.release_task_hold(&released);
+        state.queue_store.mark_interrupted_task_complete(&released);
     }
 }

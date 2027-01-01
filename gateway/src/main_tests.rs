@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Unit tests for gateway CLI parsing and multi-call argv[0] dispatch.
 
+use std::path::PathBuf;
+
 use super::*;
 
 fn args(v: &[&str]) -> Result<Args, String> {

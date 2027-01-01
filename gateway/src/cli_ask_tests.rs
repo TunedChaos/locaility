@@ -48,3 +48,17 @@ fn resolve_agent_flag_env_then_default() {
     assert_eq!(resolve_agent(None, "llm-ask"), "llm-ask");
     std::env::remove_var("LOCAILITY_AGENT");
 }
+
+#[test]
+fn task_headers_do_not_inject_volatile_pid_nanos_prompt_id() {
+    let h1 = task_headers("ask-100-111", 1, 1);
+    let h2 = task_headers("ask-200-222", 1, 1);
+    // task_headers must NOT emit a volatile X-LOCAILITY-Prompt-Id tied to pid/nanos task_id,
+    // or if present, identical prompts across retries must share the same prompt UUID.
+    let pid1 = h1.iter().find(|(k, _)| *k == "X-LOCAILITY-Prompt-Id");
+    let pid2 = h2.iter().find(|(k, _)| *k == "X-LOCAILITY-Prompt-Id");
+    assert_eq!(
+        pid1, pid2,
+        "task_headers must not emit different X-LOCAILITY-Prompt-Id values per process/nanos"
+    );
+}

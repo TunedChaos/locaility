@@ -331,6 +331,13 @@ export interface UpcomingEntry {
 
 export interface InterruptedEntry {
 	request_id: string;
+	prompt_uuid?: string;
+	retry_count?: number;
+	retry_state?: 'incomplete' | 'retrying' | 'complete';
+	retrying?: boolean;
+	completed?: boolean;
+	replayable?: boolean;
+	retry_output?: string | null;
 	model: string;
 	model_detail?: string | null;
 	slot?: string | null;

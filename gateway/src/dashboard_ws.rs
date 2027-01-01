@@ -122,6 +122,9 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
 /// fixed disabled shape that leaks nothing.
 pub(crate) fn live_payload(state: &AppState, allowed: bool) -> Value {
     if allowed {
+        state
+            .usage
+            .reconcile_interrupted_completions(&state.queue_store);
         let (mut upcoming, mut interrupted) = state.queue_store.snapshot_json();
         let details = {
             let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
