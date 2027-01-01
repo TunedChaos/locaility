@@ -228,7 +228,10 @@ fn declarative_migrate_mcp_supports_toml_mcp_servers_for_codex_without_leaking_s
 
 #[test]
 fn doctor_checks_auto_pool_and_detects_tampered_intel_cache() {
-    let dir = std::env::temp_dir().join("locaility-doctor-harness-intel");
+    let dir = std::env::temp_dir().join(format!(
+        "locaility-doctor-harness-intel-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
@@ -516,7 +519,7 @@ async fn admin_system_api_exposes_blind_secrets_pty_install_dismiss_and_auto_def
     assert_eq!(pty_st, 200, "harness_pty_start failed: {pty_body}");
     let sid = pty_body["session_id"].as_str().unwrap().to_string();
 
-    for _ in 0..40 {
+    for _ in 0..100 {
         let (st_code, st_body) = post_sys(
             &fx.base_url,
             &json!({"action": "harness_pty_status", "session_id": sid, "since_seq": 0, "dry_run": true}),

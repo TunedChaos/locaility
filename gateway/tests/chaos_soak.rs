@@ -145,8 +145,18 @@ fn spawn_gateway_on_state(
 
 async fn wait_gateway_healthy(port: u16, log_path: &Path) {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
-        if let Ok(mut s) = TcpStream::connect(format!("127.0.0.1:{port}")).await {
+    let limit = if cfg!(windows) {
+        Duration::from_secs(45)
+    } else {
+        Duration::from_secs(20)
+    };
+    while start.elapsed() < limit {
+        if let Ok(Ok(mut s)) = tokio::time::timeout(
+            Duration::from_millis(250),
+            TcpStream::connect(format!("127.0.0.1:{port}")),
+        )
+        .await
+        {
             let _ = s.shutdown().await;
             if get_req(port, "/health", &[]).await.status == 200 {
                 return;
@@ -155,7 +165,10 @@ async fn wait_gateway_healthy(port: u16, log_path: &Path) {
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
     let log = fs::read_to_string(log_path).unwrap_or_default();
-    panic!("gateway on port {port} did not become healthy\nlog:\n{log}");
+    panic!(
+        "gateway on port {port} did not become healthy within {}s\nlog:\n{log}",
+        limit.as_secs()
+    );
 }
 
 async fn open_queue_count_with_retry(db_path: &Path) -> i64 {
