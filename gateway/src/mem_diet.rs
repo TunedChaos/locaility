@@ -113,18 +113,24 @@ mod tests {
         let _ = applied;
     }
 
-    #[cfg(unix)]
     #[test]
     fn raise_nofile_soft_limit_lifts_unix_fd_ceiling() {
-        let (soft, hard) = raise_nofile_soft_limit(DEFAULT_NOFILE_SOFT_LIMIT)
-            .expect("expected Unix RLIMIT_NOFILE inspection/update to return (soft, hard)");
-        #[cfg(target_os = "linux")]
-        let expected_min = DEFAULT_NOFILE_SOFT_LIMIT.min(hard);
-        #[cfg(not(target_os = "linux"))]
-        let expected_min = 4_096_u64.min(hard);
-        assert!(
-            soft >= expected_min,
-            "expected soft RLIMIT_NOFILE ({soft}) >= expected ceiling ({expected_min}, hard={hard})"
-        );
+        #[cfg(unix)]
+        {
+            let (soft, hard) = raise_nofile_soft_limit(DEFAULT_NOFILE_SOFT_LIMIT)
+                .expect("expected Unix RLIMIT_NOFILE inspection/update to return (soft, hard)");
+            #[cfg(target_os = "linux")]
+            let expected_min = DEFAULT_NOFILE_SOFT_LIMIT.min(hard);
+            #[cfg(not(target_os = "linux"))]
+            let expected_min = 4_096_u64.min(hard);
+            assert!(
+                soft >= expected_min,
+                "expected soft RLIMIT_NOFILE ({soft}) >= expected ceiling ({expected_min}, hard={hard})"
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(raise_nofile_soft_limit(DEFAULT_NOFILE_SOFT_LIMIT), None);
+        }
     }
 }

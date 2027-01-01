@@ -21,9 +21,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use proc::stop_pid;
-#[cfg(not(test))]
+#[cfg(not(all(test, unix)))]
 use proc::track_child;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use proc::{pid_alive, track_child};
 
 use serde_json::{json, Value};
