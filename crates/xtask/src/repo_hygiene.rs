@@ -17,12 +17,15 @@ fn is_allowlisted_non_rust(rel: &str) -> bool {
 }
 
 pub fn run_check_repo(root: &Path, args: &[String]) -> Result<(), (i32, String)> {
-    let mut strict_rust_only = false;
+    let mut strict_rust_only = true;
     for arg in args {
         match arg.as_str() {
             "--strict-rust-only" => strict_rust_only = true,
+            "--no-strict-rust-only" => strict_rust_only = false,
             "-h" | "--help" => {
-                println!("usage: cargo xtask check-repo [--strict-rust-only]");
+                println!(
+                    "usage: cargo xtask check-repo [--strict-rust-only|--no-strict-rust-only]"
+                );
                 return Ok(());
             }
             other => {
