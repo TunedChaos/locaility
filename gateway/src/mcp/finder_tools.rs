@@ -239,6 +239,7 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .get("accept_license")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        allow_tty_prompt: false,
     };
     let node = args
         .get("node")

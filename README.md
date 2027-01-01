@@ -93,7 +93,7 @@ flowchart LR
 | `scripts/install.ps1` | Deterministic Windows PowerShell installer with `SHA256SUMS` verification and multi-call symlink/hardlink/`.cmd` shims (`-FromSource` builds locally). |
 | `packaging/homebrew/locaility.rb` | Reference Homebrew formula template (each GitHub Release attaches a rendered `locaility.rb` with real `SHA256SUMS` digests via `scripts/render-homebrew-formula.sh`). |
 | `INSTALL.md` | Step-by-step install written so any agent can follow it, with or without shell access. |
-| `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers (and third-party exclusions) and how to request one. |
+| `COMMERCIAL-LICENSE.md` | Dual-licensing overview: what a commercial license from Tuned Chaos LLC covers (and third-party exclusions), link to the standard commercial agreement template (`docs/commercial-license-template.md`), and how to request one. |
 | `ATTRIBUTIONS.md` | Third-party dataset TASL notices (`RyanAlberts/best-of-Agent-Harnesses`), intelligence feeds, 44 external coding harnesses, inference runtimes, and open-weight model family notices. |
 | `DISCLAIMER.md` | Non-distributor boundary, user model/harness license and ToS compliance responsibilities, autonomous execution risk allocation, and warranty disclaimers. |
 | `THIRD_PARTY_NOTICES.md` | Deterministic inventory of compiled Rust crates, bundled SQLite C library, and embedded Dashboard frontend dependencies (`scripts/gen-third-party-notices.mjs --check`). |
@@ -251,6 +251,6 @@ LocAIlity uses two licenses. See `NOTICE` for details.
 
 ## Commercial Licensing and Contributions
 
-LocAIlity is dual-licensed by Tuned Chaos LLC. If your organization cannot meet the AGPL's copyleft or network-use source-disclosure terms, or needs proprietary modifications, OEM embedding, or enterprise support, commercial licenses are available: see `COMMERCIAL-LICENSE.md` and contact support@tunedchaos.com.
+LocAIlity is dual-licensed by Tuned Chaos LLC. If your organization cannot meet the AGPL's copyleft or network-use source-disclosure terms, or needs proprietary modifications, OEM embedding, or enterprise support, commercial licenses are available: see `COMMERCIAL-LICENSE.md` (and `docs/commercial-license-template.md`) and contact support@tunedchaos.com.
 
 External code contributions require a Contributor License Agreement so Tuned Chaos LLC can keep offering both license tracks: see `CONTRIBUTING.md`. The "LocAIlity" name, logos, and branding are governed by the trademark policy in `TRADEMARK.md`.
