@@ -1,6 +1,6 @@
-// scripts/lib/readme-screenshot-fixtures.mjs
+// dashboard/scripts/lib/readme-screenshot-fixtures.mjs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Synthetic RFC 5737 fixture builders for scripts/capture-readme-screenshots.mjs.
+// Synthetic RFC 5737 fixture builders for dashboard/scripts/capture-readme-screenshots.mjs.
 
 export function buildFixtures() {
   const now = Math.floor(Date.now() / 1000);

@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_speed.mjs
+// dashboard/e2e/dashboard_playwright_speed.mjs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Playwright checks for the Speed benchmarks scrollable card on /dashboard/models
 // and the global "Sample data" banner (issue #85).

@@ -118,7 +118,7 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             }
             if cfg.models.is_empty() {
                 println!(
-                    "no models configured; add them to {} (see profiles/)",
+                    "no models configured; add them to {} (see docs/profiles/)",
                     config_path.display()
                 );
             }

@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_placement.mjs
+// dashboard/e2e/dashboard_playwright_placement.mjs
 // Issue #48: GPU/CPU device pills in Slots and Live views plus live hardware
 // capability summary on host and worker Nodes cards with zero horizontal
 // overflow across desktop, tablet, and narrow viewports.

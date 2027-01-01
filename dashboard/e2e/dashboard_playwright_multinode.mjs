@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_multinode.mjs
+// dashboard/e2e/dashboard_playwright_multinode.mjs
 // Issue #51: multi-node dashboard card layout, node attribution, host-scoped
 // telemetry badges, and zero-overflow checks across desktop, tablet, and narrow
 // viewports across Overview, Energy, Nodes & Slots, and Live & Queue routes.

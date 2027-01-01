@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_navigation.mjs
+// dashboard/e2e/dashboard_playwright_navigation.mjs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // End-to-end Playwright verification for 3-tier responsive sticky navigation,
 // mobile slide-over drawer, sticky adaptive Control Panel ?tab= sync & dirty

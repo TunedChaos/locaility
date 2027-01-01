@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_scorecards.mjs
+// dashboard/e2e/dashboard_playwright_scorecards.mjs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // End-to-end Playwright suite for Phase 2A empirical bandit scorecards
 // (/dashboard/models, /dashboard/nodes) and probabilistic router controls

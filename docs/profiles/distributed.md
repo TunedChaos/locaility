@@ -6,7 +6,7 @@ Use this configuration when you want either:
 2. **A Mode A networked cluster** where one coordinator `locaility-gateway` dispatches distinct models or replicas across local GPUs and one or more remote machines running `locaility-node`, or
 3. **Mode B cross-node model sharding** (`slots[].shard_nodes`) where one oversized GGUF model larger than any single machine's VRAM is split across `local` and `1..N` `locaility-node` workers automatically over an authenticated ChaCha20-Poly1305 AEAD tunnel on port `18770` (zero extra firewall ports).
 
-See [docs/distributed.md](../docs/distributed.md) for the full architecture, security model, and verification playbook.
+See [docs/distributed.md](../distributed.md) for the full architecture, security model, and verification playbook.
 
 ## Install and start
 

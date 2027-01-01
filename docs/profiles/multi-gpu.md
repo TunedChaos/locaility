@@ -26,7 +26,7 @@ The planner handles power-of-2, odd, and heterogeneous GPU rigs:
 - Odd / non-power-of-2 GPU counts (such as 3x H100) avoid invalid TP=3 by using `pipeline_parallel_size` for the 1-slot layout, offering `2-mixed` (`[0, 1]` TP=2 plus `[2]` TP=1) for 3 GPUs, and offering 1-GPU-per-slot layouts (`3` slots).
 - Heterogeneous GPUs (differing VRAM) offer per-GPU isolated slots with explicit `gpus: [index]` and per-card VRAM budgets.
 
-GPUs are pinned to slots via `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, and `ROCR_VISIBLE_DEVICES` using `slots[].gpus` (or sequential order when omitted); set `no_gpu_pinning: true` to turn that off. Use `models.*.max_replicas` (> 1) to distribute concurrent load across multiple slots with least-in-flight dispatch, and `models.*.pin` to restrict a model to specific slots or `node:<name>`. For networked multi-machine pools, see [distributed.md](distributed.md) and [docs/distributed.md](../docs/distributed.md).
+GPUs are pinned to slots via `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, and `ROCR_VISIBLE_DEVICES` using `slots[].gpus` (or sequential order when omitted); set `no_gpu_pinning: true` to turn that off. Use `models.*.max_replicas` (> 1) to distribute concurrent load across multiple slots with least-in-flight dispatch, and `models.*.pin` to restrict a model to specific slots or `node:<name>`. For networked multi-machine pools, see [distributed.md](distributed.md) and [docs/distributed.md](../distributed.md).
 
 ## Sample config
 

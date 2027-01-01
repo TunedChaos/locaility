@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_remote_control.mjs
+// dashboard/e2e/dashboard_playwright_remote_control.mjs
 // End-to-end Playwright coverage for Multi-Node Control Panel:
 // - Single-machine hides [data-testid="control-target-device"]
 // - NodeCard "Configure Node" deep-link to /dashboard/control?node=worker-gpu&tab=models

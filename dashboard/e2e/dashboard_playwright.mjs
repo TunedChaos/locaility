@@ -1,4 +1,4 @@
-// tests/dashboard_playwright.mjs
+// dashboard/e2e/dashboard_playwright.mjs
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -692,7 +692,7 @@ async function licensesModalAndOverflowSuite(browser, sink, base, helpers) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.url) {
-    console.error('usage: node tests/dashboard_playwright.mjs --url <open-gateway-url> [--auth-url <auth-gateway-url> --token <token>]');
+    console.error('usage: node dashboard/e2e/dashboard_playwright.mjs --url <open-gateway-url> [--auth-url <auth-gateway-url> --token <token>]');
     process.exit(2);
   }
   const pwPath = resolvePlaywrightModule();

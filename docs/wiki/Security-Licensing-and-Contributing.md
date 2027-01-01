@@ -122,8 +122,8 @@ LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
 
 | Track | Covers | License |
 |---|---|---|
-| Code | `gateway/` (except `gateway/README.md`), `dashboard/`, `bin/`, `scripts/`, `packaging/`, `tests/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/TunedChaos/locaility/blob/main/LICENSE) |
-| Rules and docs | `rules/`, `docs/`, `profiles/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `SECURITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `ATTRIBUTIONS.md`, `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
+| Code | `gateway/` (except `gateway/README.md`), `crates/`, `dashboard/`, `scripts/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/TunedChaos/locaility/blob/main/LICENSE) |
+| Rules and docs | `rules/`, `docs/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `SECURITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `ATTRIBUTIONS.md`, `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
 
 Third-party dataset TASL notices (`RyanAlberts/best-of-Agent-Harnesses`), model-intel feeds, external coding harnesses, and open-weight model family notices live in [ATTRIBUTIONS.md](https://github.com/TunedChaos/locaility/blob/main/ATTRIBUTIONS.md); compiled Rust, SQLite, and frontend dependency notices live in [THIRD_PARTY_NOTICES.md](https://github.com/TunedChaos/locaility/blob/main/THIRD_PARTY_NOTICES.md); and non-distributor boundaries plus warranty disclaimers live in [DISCLAIMER.md](https://github.com/TunedChaos/locaility/blob/main/DISCLAIMER.md) (all accessible offline via `locaility credits` and `GET /admin/licenses`).
 

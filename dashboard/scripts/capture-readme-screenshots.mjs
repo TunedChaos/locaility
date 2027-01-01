@@ -1,4 +1,4 @@
-// scripts/capture-readme-screenshots.mjs
+// dashboard/scripts/capture-readme-screenshots.mjs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Captures sanitized, high-DPI dark-mode dashboard screenshots for README.md.
@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { buildFixtures, sampleSpeedBenchResults } from './lib/readme-screenshot-fixtures.mjs';
 
 const require = createRequire(import.meta.url);
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOME = os.homedir();
 
 function parseArgs(argv) {
