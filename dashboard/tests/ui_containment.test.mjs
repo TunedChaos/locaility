@@ -89,6 +89,21 @@ test('Control Panel exposes unified RouterControlCard (including ewma_alpha, min
 	assert.match(facetCard, /\[overflow-wrap:anywhere\]/);
 	assert.match(facetCard, /\bmin-w-0\b/);
 	assert.match(facetCard, /action:\s*'harvest'/);
+	assert.match(facetCard, /id:\s*'engineering'/);
+	assert.match(facetCard, /id:\s*'game'/);
+	assert.match(facetCard, /id:\s*'security'/);
+	assert.match(facetCard, /id:\s*'office'/);
+
+	const bridgesCardPath = path.join(SRC_ROOT, 'lib/components/control/CompanionBridgesCard.svelte');
+	assert.equal(fs.existsSync(bridgesCardPath), true, 'CompanionBridgesCard.svelte missing');
+	const bridgesCard = fs.readFileSync(bridgesCardPath, 'utf8');
+	assert.match(bridgesCard, /id="ctrl-sys-companion-bridges"/);
+	assert.match(bridgesCard, /\bmin-w-0\b/);
+	assert.match(bridgesCard, /\[overflow-wrap:anywhere\]/);
+	assert.match(bridgesCard, /bridge_wire/);
+	assert.match(bridgesCard, /bridge_remove/);
+	assert.match(bridgesCard, /allow_commercial_addon/);
+	assert.match(sysPanel, /CompanionBridgesCard/);
 });
 
 test('app.css enforces pointer cursor on enabled interactive buttons/links/tabs/options/disclosures while modal backdrops keep cursor-default', () => {

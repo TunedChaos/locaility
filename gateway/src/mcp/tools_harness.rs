@@ -41,13 +41,30 @@ pub fn definitions() -> Value {
                             "install_start",
                             "install_status",
                             "install_input",
-                            "install_cancel"
+                            "install_cancel",
+                            "bridge_list",
+                            "bridge_detect",
+                            "bridge_wire",
+                            "bridge_remove",
+                            "bridge_dismiss"
                         ],
                         "description": "Operation to perform (default: list)."
                     },
                     "harness": {
                         "type": "string",
-                        "description": "Target harness ID for action=install_start."
+                        "description": "Target harness ID for install_start, bridge_wire, or bridge_remove."
+                    },
+                    "bridge": {
+                        "type": "string",
+                        "description": "Companion tool-bridge ID (e.g. blender-mcp, maya-mcp, houdini-mcp, godot-mcp) for bridge_wire, bridge_remove, or bridge_dismiss."
+                    },
+                    "allow_commercial_addon": {
+                        "type": "boolean",
+                        "description": "Explicitly acknowledge manual commercial DCC host listener setup when wiring commercial bridges (default: false)."
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "Preview companion bridge config edits without writing files (default: false)."
                     },
                     "install_prereqs": {
                         "type": "boolean",
@@ -109,7 +126,13 @@ pub fn definitions() -> Value {
 pub fn is_mutating_call(args: &Value) -> bool {
     matches!(
         args.get("action").and_then(Value::as_str).unwrap_or("list"),
-        "install_start" | "install_input" | "install_cancel" | "dismiss_recommendation"
+        "install_start"
+            | "install_input"
+            | "install_cancel"
+            | "dismiss_recommendation"
+            | "bridge_wire"
+            | "bridge_remove"
+            | "bridge_dismiss"
     )
 }
 
@@ -292,6 +315,22 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
                 .ok_or_else(|| "'session_id' is required for install_cancel".to_string())?;
             let snap = global_session_manager().cancel(sid)?;
             serde_json::to_value(snap).map_err(|e| e.to_string())
+        }
+        "bridge_list" | "bridge_detect" | "bridge_wire" | "bridge_remove" | "bridge_dismiss" => {
+            let dry_run = args_owned
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match crate::control::system_bridges::handle_system_bridges_post(
+                &action_owned,
+                &args_owned,
+                &sd,
+                dry_run,
+            ) {
+                Some(Ok((val, _))) => Ok(val),
+                Some(Err(e)) => Err(e),
+                None => Err(format!("unhandled bridge action '{action_owned}'")),
+            }
         }
         other => Err(format!("unknown locaility_harness action '{other}'")),
     })

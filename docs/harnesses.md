@@ -50,9 +50,16 @@ locaility harness test-drive opencode,cecli --model qwen3-coder --mine-commits 1
 locaility harness audit [--project DIR] [--init-bridges] [--dry-run]
 locaility harness verify [--harness ID] [--tier TIER] [--shard K/N] [--sandbox-install --yes] [--json]
 locaility harness skills <list|install|remove> [NAMES|--all] [--yes] [--dry-run]
+locaility harness bridge <list|detect|wire|install|remove|dismiss> [BRIDGE_ID] [--harness ID|--all] [--allow-commercial-addon] [--dry-run] [--json]
 locaility harness mcp <check|install|remove> --advisor [--all] [--yes] [--dry-run]
 ```
 
+- **Companion 3D/DCC, CAD, Game & Specialty Tool-Bridges (`rules/mcp_bridges.json`, `locaility harness bridge`):** Extends joint `(model, harness)` routing across 14 vetted companion bridges (`blender-mcp`, `maya-mcp`, `3dsmax-bridge`, `houdini-mcp`, `freecad-mcp`, `openscad-cli`, `kicad-mcp`, `godot-mcp`, `unity-mcp`, `unreal-mcp`, `ghidra-mcp`, `qgis-mcp`, `kwin-mcp`, and `playwright-mcp`) using a 4-mode adaptive execution ladder:
+  1. `WiredMcp`: live viewport/scene MCP server configured in an eligible MCP-capable harness (`opencode`, `codex`, `cecli`, `goose`, etc.).
+  2. `HeadlessBatchCli`: host DCC/CLI binary detected non-destructively (`blender --background --python`, `mayapy`, `3dsmaxbatch`, `hython`, `openscad`, `freecadcmd`, `kicad-cli`, `godot --headless`) paired automatically with a VLM `render_critic` chain step (`strategy.rs`) when an `image_in` vision model is configured.
+  3. `GuiComputerUse`: host application installed without batch CLI when desktop GUI grounding (`kwin-mcp` / VLM) is available.
+  4. `OfflineAuthoring`: zero penalty when the commercial host app is not installed on the current machine, routing cleanly to the best specialty script/scene authoring model and coding harness.
+  Commercial DCC installations (Autodesk Maya, 3ds Max, SideFX Houdini, Unity, Unreal) are probed strictly read-only without launching binaries or license daemons, and LocAIlity never auto-injects plugins into commercial host directories (`--allow-commercial-addon` acknowledges manual host listener setup before wiring client MCP configs with `.locaility-bak-<stamp>` backups).
 - **Worktree pairing benchmark (`test-drive`):** Holds the local model and `AGENTS.md` constant across 1 to 4 harnesses in temporary detached `git worktree` checkouts cleaned up automatically via an RAII `Drop` guard, measuring `--verify-cmd` pass rate, wall time, diff churn, and walk-away portability score, with optional `--record-priors` feedback into `harness_scorecards`.
 - **Walk-away portability audit (`audit`):** Pure-Rust check of `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.aider.conf.yml`, `.goosehints`, and `.cursor/rules`, flagging `> 32768`-byte truncation hazards and generating atomic backup-first `@AGENTS.md` bridge files under `--init-bridges`.
 

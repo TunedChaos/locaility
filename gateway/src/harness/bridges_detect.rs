@@ -1,6 +1,5 @@
 // gateway/src/harness/bridges_detect.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#![allow(dead_code)]
 //! Non-destructive host DCC/engineering binary detector, MCP config inspector,
 //! and 4-mode execution ladder resolver (`WiredMcp -> HeadlessBatchCli ->
 //! GuiComputerUse -> OfflineAuthoring`).
@@ -16,6 +15,15 @@ use super::bridges::{
     load_bridges, load_dismissed_bridges, BridgeEntry, BridgeExecutionMode, DetectedBridge,
 };
 use super::{HarnessEntry, McpFormat};
+
+/// True when the local host exposes a desktop GUI display server (Wayland, X11,
+/// macOS Aqua, or Windows Desktop) without launching any display subprocess.
+pub fn host_gui_available() -> bool {
+    cfg!(target_os = "macos")
+        || cfg!(windows)
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("DISPLAY").is_some()
+}
 
 /// Resolve the active tier on the 4-mode Companion Bridge execution ladder:
 /// 1. `WiredMcp`: live MCP server configured in at least one active harness.

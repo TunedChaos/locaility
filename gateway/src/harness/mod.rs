@@ -8,6 +8,7 @@ pub mod bridge_advisor;
 pub mod bridges;
 pub mod bridges_detect;
 mod cli;
+mod cli_bridges;
 mod cli_ext;
 pub mod custom;
 mod docs;

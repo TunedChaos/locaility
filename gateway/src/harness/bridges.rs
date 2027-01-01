@@ -1,6 +1,5 @@
 // gateway/src/harness/bridges.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#![allow(dead_code)]
 //! Companion MCP & CLI Tool-Bridge catalog, consent-gated backup-first MCP
 //! wiring/removal across JSON/TOML/YAML harness configs, and dismissal storage.
 

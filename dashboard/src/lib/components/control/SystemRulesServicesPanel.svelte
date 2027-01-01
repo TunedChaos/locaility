@@ -5,6 +5,9 @@
 	import HarnessControlCard, {
 		type HarnessesSnapshot
 	} from '$lib/components/control/HarnessControlCard.svelte';
+	import CompanionBridgesCard, {
+		type CompanionBridgeRow
+	} from '$lib/components/control/CompanionBridgesCard.svelte';
 	import SecretsVaultCard from '$lib/components/control/SecretsVaultCard.svelte';
 	import HooksMcpControlCard, {
 		type HooksMcpAuditReport,
@@ -31,6 +34,7 @@
 		hooks?: PlatformCheckRow[];
 		mcp_clients?: PlatformCheckRow[];
 		hooks_mcp_audit?: HooksMcpAuditReport;
+		companion_bridges?: CompanionBridgeRow[];
 		harnesses?: HarnessesSnapshot;
 		services?: {
 			scope?: string;
@@ -165,6 +169,17 @@
 				hooks={snapshot?.hooks ?? []}
 				mcpClients={snapshot?.mcp_clients ?? []}
 				audit={snapshot?.hooks_mcp_audit ?? null}
+				companionBridgeCount={(snapshot?.companion_bridges ?? []).length}
+				{busy}
+				onRunAction={(title, body, refreshAfter = true) =>
+					void runSystemAction(title, body, refreshAfter)}
+			/>
+
+			<CompanionBridgesCard
+				bridges={snapshot?.companion_bridges ?? []}
+				mcpHarnesses={(snapshot?.harnesses?.catalog ?? [])
+					.filter((h) => h.capabilities?.mcp)
+					.map((h) => ({ id: h.id, name: h.name, installed: h.installed }))}
 				{busy}
 				onRunAction={(title, body, refreshAfter = true) =>
 					void runSystemAction(title, body, refreshAfter)}
