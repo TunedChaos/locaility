@@ -14,7 +14,7 @@ use crate::scorecard::{ScorecardKey, TaskOutcome};
 
 /// True when a benchmark case failed before generating any tokens due to an HTTP,
 /// load, or hardware-capacity refusal rather than a model answer failure.
-pub fn is_pre_inference_transport_error(r: &CaseResult) -> bool {
+fn is_pre_inference_transport_error(r: &CaseResult) -> bool {
     !r.passed && r.error.is_some() && r.completion_tokens == 0
 }
 

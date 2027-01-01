@@ -29,9 +29,7 @@ use crate::scorecard::ScorecardKey;
 use crate::selector::{infer_tier, Tier};
 use crate::state::build_backend_client;
 
-pub use crate::bench::calibrate_record::{
-    is_pre_inference_transport_error, record_bench_cases_with_role, record_facet_only_cases,
-};
+pub use crate::bench::calibrate_record::{record_bench_cases_with_role, record_facet_only_cases};
 
 const CALIBRATE_USAGE: &str =
     "locaility bench calibrate: bootstrap empirical scorecards on local or remote nodes.
@@ -650,3 +648,7 @@ async fn run_calibrate(
 #[cfg(test)]
 #[path = "calibrate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "calibrate_remote_tests.rs"]
+mod remote_tests;
