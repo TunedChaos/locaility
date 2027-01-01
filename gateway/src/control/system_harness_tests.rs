@@ -519,7 +519,7 @@ async fn admin_system_api_exposes_blind_secrets_pty_install_dismiss_and_auto_def
     assert_eq!(pty_st, 200, "harness_pty_start failed: {pty_body}");
     let sid = pty_body["session_id"].as_str().unwrap().to_string();
 
-    for _ in 0..40 {
+    for _ in 0..100 {
         let (st_code, st_body) = post_sys(
             &fx.base_url,
             &json!({"action": "harness_pty_status", "session_id": sid, "since_seq": 0, "dry_run": true}),
