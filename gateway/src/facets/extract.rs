@@ -82,16 +82,18 @@ fn token_looks_like_url_host(haystack_lower: &str, dot_idx: usize) -> bool {
         tok_start -= 1;
     }
     let prefix = &haystack_lower[tok_start..dot_idx];
-    prefix.starts_with("http://")
-        || prefix.starts_with("https://")
-        || prefix.starts_with("www.")
+    prefix.starts_with("http://") || prefix.starts_with("https://") || prefix.starts_with("www.")
 }
 
 const AMBIGUOUS_SHORT_EXTS: &[&str] = &[
     ".ms", ".ma", ".mb", ".s", ".c", ".r", ".h", ".m", ".ly", ".pl", ".nc", ".sp",
 ];
 
-fn token_has_explicit_filename_context(haystack_lower: &str, dot_idx: usize, end_idx: usize) -> bool {
+fn token_has_explicit_filename_context(
+    haystack_lower: &str,
+    dot_idx: usize,
+    end_idx: usize,
+) -> bool {
     let hb = haystack_lower.as_bytes();
     let mut tok_start = dot_idx;
     let mut saw_path_sep = false;
@@ -151,10 +153,7 @@ fn contains_file_extension(haystack_lower: &str, ext: &str, corroborated: bool) 
     false
 }
 
-fn populate_execution_hints(
-    analysis: &mut RequestFacetAnalysis,
-    catalog: &[FacetCatalogEntry],
-) {
+fn populate_execution_hints(analysis: &mut RequestFacetAnalysis, catalog: &[FacetCatalogEntry]) {
     analysis.bridge_hints.clear();
     if let Some(primary_entry) = lookup_catalog_facet(analysis.primary_facet.as_str(), catalog) {
         for b in &primary_entry.execution_needs.companion_bridges {
@@ -446,8 +445,14 @@ pub fn extract_request_facets(
                 Modality::AudioOut => {
                     matches!(analysis.primary_facet.root_domain(), "audio" | "music")
                 }
-                Modality::Mesh3dOut => analysis.primary_facet.as_str().starts_with("spatial-3d/mesh"),
-                Modality::VideoOut => analysis.primary_facet.as_str().starts_with("video/generative"),
+                Modality::Mesh3dOut => analysis
+                    .primary_facet
+                    .as_str()
+                    .starts_with("spatial-3d/mesh"),
+                Modality::VideoOut => analysis
+                    .primary_facet
+                    .as_str()
+                    .starts_with("video/generative"),
                 _ => false,
             };
             if !keep_specific {

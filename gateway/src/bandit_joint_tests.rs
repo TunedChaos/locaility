@@ -697,7 +697,10 @@ fn facet_and_bridge_aware_joint_router_handles_wired_mcp_offline_dcc_and_bridge_
     )
     .unwrap();
     assert!(
-        !plan_oversized.steps.iter().any(|s| s.model == "huge-vlm-72b"),
+        !plan_oversized
+            .steps
+            .iter()
+            .any(|s| s.model == "huge-vlm-72b"),
         "48 GiB VLM must not be scheduled onto a 24 GiB slot in creative chain"
     );
 

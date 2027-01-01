@@ -255,8 +255,14 @@ fn mesh_3d_in_and_action_out_modalities_enforce_hard_gates_and_32_profile_facets
     let text_only = vec![Modality::Text, Modality::ToolCalling];
     assert!(!model_satisfies_modalities(&text_only, &[m3d_in]));
     assert!(!model_satisfies_modalities(&text_only, &[act_out]));
-    assert!(model_satisfies_modalities(&[Modality::Text, m3d_in], &[m3d_in]));
-    assert!(model_satisfies_modalities(&[Modality::Text, act_out], &[act_out]));
+    assert!(model_satisfies_modalities(
+        &[Modality::Text, m3d_in],
+        &[m3d_in]
+    ));
+    assert!(model_satisfies_modalities(
+        &[Modality::Text, act_out],
+        &[act_out]
+    ));
 
     let twenty_facets: Vec<Value> = (0..20)
         .map(|i| json!(format!("spatial-3d/dcc/tool-{i}")))
@@ -267,9 +273,8 @@ fn mesh_3d_in_and_action_out_modalities_enforce_hard_gates_and_32_profile_facets
     assert_eq!(parsed_facets.len(), 20);
 
     let mods_val = json!(["text", "mesh_3d_in", "action_out", "mesh_3d_out"]);
-    let parsed_mods =
-        crate::profiles::sanitize::parse_profile_modalities(&mods_val, "modalities")
-            .expect("mesh_3d_in and action_out allowlisted in profiles");
+    let parsed_mods = crate::profiles::sanitize::parse_profile_modalities(&mods_val, "modalities")
+        .expect("mesh_3d_in and action_out allowlisted in profiles");
     assert_eq!(parsed_mods.len(), 4);
 }
 
@@ -364,95 +369,155 @@ fn universal_catalog_covers_200_plus_facets_3d_dccs_renderers_and_all_macro_doma
 
     // 4. Other 3D DCCs, Rendering Engines & OSL Shaders.
     assert_eq!(
-        extract_prompt_facets("Automate Cinema 4D MoGraph cloners with c4d.BaseObject", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Automate Cinema 4D MoGraph cloners with c4d.BaseObject",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "spatial-3d/dcc/cinema4d"
     );
     assert_eq!(
-        extract_prompt_facets("Write a ZBrush ZScript macro to DynaMesh and ZRemesh subtools", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Write a ZBrush ZScript macro to DynaMesh and ZRemesh subtools",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "spatial-3d/dcc/zbrush"
     );
     assert_eq!(
-        extract_prompt_facets("Export procedural weathering parameters from Substance 3D Designer .sbsar", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Export procedural weathering parameters from Substance 3D Designer .sbsar",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "spatial-3d/dcc/substance"
     );
     assert_eq!(
-        extract_prompt_facets("Configure Arnold AOV beauty and cryptomatte passes with OpenColorIO ACEScg", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Configure Arnold AOV beauty and cryptomatte passes with OpenColorIO ACEScg",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "spatial-3d/render/engines"
     );
     assert_eq!(
-        extract_prompt_facets("Author an Open Shading Language surface shader:\n```osl\nshader thin_film() {}\n```", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Author an Open Shading Language surface shader:\n```osl\nshader thin_film() {}\n```",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "spatial-3d/render/shaders"
     );
 
     // 5. Engineering CAD/BIM/CAE/EDA, Game Engines, VFX, Audio DSP, Science/GIS/Quantum, RE, Office.
     assert_eq!(
-        extract_prompt_facets("Model a planetary gear carrier in Onshape FeatureScript and SolidWorks", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Model a planetary gear carrier in Onshape FeatureScript and SolidWorks",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "engineering/cad/mcad-pro"
     );
     assert_eq!(
-        extract_prompt_facets("Route differential pairs on main_board.kicad_pcb and export Gerbers", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Route differential pairs on main_board.kicad_pcb and export Gerbers",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "engineering/eda/pcb"
     );
     assert_eq!(
-        extract_prompt_facets("Implement a Unity MonoBehaviour character controller with DOTS Physics", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Implement a Unity MonoBehaviour character controller with DOTS Physics",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "code/game/unity"
     );
     assert_eq!(
-        extract_prompt_facets("Expose a UPROPERTY GameplayAbility in Unreal Engine 5 Niagara C++", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Expose a UPROPERTY GameplayAbility in Unreal Engine 5 Niagara C++",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "code/game/unreal"
     );
     assert_eq!(
-        extract_prompt_facets("Build a Nuke BlinkScript lens distortion node for compositing", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Build a Nuke BlinkScript lens distortion node for compositing",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "video/vfx/compositing"
     );
     assert_eq!(
-        extract_prompt_facets("Synthesize a polyphonic synth DSP effect:\n```faust\nprocess = _ : * (0.5);\n```", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Synthesize a polyphonic synth DSP effect:\n```faust\nprocess = _ : * (0.5);\n```",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "audio/dsp/synthesis"
     );
     assert_eq!(
-        extract_prompt_facets("Run a PostGIS ST_Intersects spatial join over GeoJSON parcels in QGIS", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Run a PostGIS ST_Intersects spatial join over GeoJSON parcels in QGIS",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "research/science/gis-earth"
     );
     assert_eq!(
-        extract_prompt_facets("Compile a Bell-state circuit in Qiskit and OpenQASM:\n```qasm\nOPENQASM 3.0;\n```", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Compile a Bell-state circuit in Qiskit and OpenQASM:\n```qasm\nOPENQASM 3.0;\n```",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "research/science/physics-quantum"
     );
     assert_eq!(
-        extract_prompt_facets("Decompile the ELF binary in Ghidra headless and write a YARA detection rule", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Decompile the ELF binary in Ghidra headless and write a YARA detection rule",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "code/security/reverse-engineering"
     );
     assert_eq!(
-        extract_prompt_facets("Populate pivot tables in quarterly_forecast.xlsx using openpyxl OOXML", None, None)
-            .primary_facet
-            .as_str(),
+        extract_prompt_facets(
+            "Populate pivot tables in quarterly_forecast.xlsx using openpyxl OOXML",
+            None,
+            None
+        )
+        .primary_facet
+        .as_str(),
         "office/document/automation"
     );
 }
@@ -523,9 +588,18 @@ fn ambiguous_short_english_words_do_not_false_trigger_dcc_or_language_facets() {
         ..ModelSpec::default()
     };
     let coder_mods = effective_model_modalities("qwen3-coder-32b", &coder_spec);
-    assert!(!coder_mods.contains(&Modality::Mesh3dOut), "text coder acquired mesh_3d_out: {coder_mods:?}");
-    assert!(!coder_mods.contains(&Modality::ImageOut), "text coder acquired image_out: {coder_mods:?}");
-    assert!(!coder_mods.contains(&Modality::VideoOut), "text coder acquired video_out: {coder_mods:?}");
+    assert!(
+        !coder_mods.contains(&Modality::Mesh3dOut),
+        "text coder acquired mesh_3d_out: {coder_mods:?}"
+    );
+    assert!(
+        !coder_mods.contains(&Modality::ImageOut),
+        "text coder acquired image_out: {coder_mods:?}"
+    );
+    assert!(
+        !coder_mods.contains(&Modality::VideoOut),
+        "text coder acquired video_out: {coder_mods:?}"
+    );
 
     let or_coder = super::registry_tags::harvest_from_openrouter_entry(&json!({
         "id": "qwen/qwen3-coder",
@@ -540,7 +614,10 @@ fn ambiguous_short_english_words_do_not_false_trigger_dcc_or_language_facets() {
     // (d) `live_facet_catalog_arc` caches the resolved slice across repeated hot-path calls.
     let c1 = super::catalog::live_facet_catalog_arc();
     let c2 = super::catalog::live_facet_catalog_arc();
-    assert!(std::sync::Arc::ptr_eq(&c1, &c2), "live_facet_catalog_arc must return cached Arc");
+    assert!(
+        std::sync::Arc::ptr_eq(&c1, &c2),
+        "live_facet_catalog_arc must return cached Arc"
+    );
 }
 
 #[test]

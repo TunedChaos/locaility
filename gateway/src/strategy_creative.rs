@@ -10,7 +10,9 @@ use crate::facets::Modality;
 use crate::selector::{self, PickResult, SlotSnapshot, Tier};
 use crate::strategy_history::ModelPerfStats;
 
-use super::{expected_gen_s, model_swap_s, round_1, ExecutionStrategy, PlanRequest, PlanStep, StrategyPlan};
+use super::{
+    expected_gen_s, model_swap_s, round_1, ExecutionStrategy, PlanRequest, PlanStep, StrategyPlan,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_plan_creative_vlm_chain(
@@ -104,9 +106,14 @@ pub(super) fn try_plan_creative_vlm_chain(
         .secondary_facets
         .iter()
         .any(|f| f.as_str() == "spatial-3d/mesh/generation")
-        || ["image to 3d", "text to 3d", "3d mesh generation", "base mesh"]
-            .iter()
-            .any(|k| lower_p.contains(k));
+        || [
+            "image to 3d",
+            "text to 3d",
+            "3d mesh generation",
+            "base mesh",
+        ]
+        .iter()
+        .any(|k| lower_p.contains(k));
 
     let asset_step = if wants_mesh {
         find_modality_slot(Modality::Mesh3dOut, &claimed)

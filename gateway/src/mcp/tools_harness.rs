@@ -318,11 +318,7 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
             let snap = global_session_manager().cancel(sid)?;
             serde_json::to_value(snap).map_err(|e| e.to_string())
         }
-        "bridge_list"
-        | "bridge_detect"
-        | "bridge_wire"
-        | "bridge_install"
-        | "bridge_remove"
+        "bridge_list" | "bridge_detect" | "bridge_wire" | "bridge_install" | "bridge_remove"
         | "bridge_dismiss" => {
             let dry_run = if matches!(
                 action_owned.as_str(),

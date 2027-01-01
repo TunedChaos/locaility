@@ -623,14 +623,12 @@ pub fn seed_priors_from_cached_bundle(
 
             // Also seed per-specialty `facet_scorecards` priors when entries carry a specialty suite or facet!
             for entry in &chosen {
-                let inferred_facet = entry
-                    .facet
-                    .clone()
-                    .or_else(|| {
-                        entry.suite_version.as_deref().and_then(
-                            crate::bench::auto_probe_facets::bench_role_to_canonical_facet,
-                        )
-                    });
+                let inferred_facet = entry.facet.clone().or_else(|| {
+                    entry
+                        .suite_version
+                        .as_deref()
+                        .and_then(crate::bench::auto_probe_facets::bench_role_to_canonical_facet)
+                });
                 if let Some(fp) = inferred_facet
                     .as_deref()
                     .and_then(crate::facets::FacetPath::parse)

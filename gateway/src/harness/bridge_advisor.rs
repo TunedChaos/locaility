@@ -46,9 +46,7 @@ pub fn evaluate_bridge_upgrade_with_probes(
     let mcp_targets: Vec<&HarnessEntry> = harnesses
         .iter()
         .filter(|h| {
-            h.capabilities.mcp
-                && h.mcp_config_path.is_some()
-                && h.effective_mcp_format().is_some()
+            h.capabilities.mcp && h.mcp_config_path.is_some() && h.effective_mcp_format().is_some()
         })
         .collect();
     if mcp_targets.is_empty() {

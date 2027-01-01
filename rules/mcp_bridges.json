@@ -164,7 +164,7 @@
       "facets": ["code/game/unreal"],
       "host_binaries": ["UnrealEditor-Cmd", "UnrealEditor"],
       "search_roots_unix": ["/opt/UnrealEngine"],
-      "search_roots_macos": ["/Users/Shared/Epic Games"],
+      "search_roots_macos": ["/Applications/Epic Games"],
       "search_roots_windows": ["C:\\Program Files\\Epic Games"],
       "batch_cli_hint": "UnrealEditor-Cmd <project.uproject> -run=pythonscript -script=<script.py>",
       "mcp_server_name": "unreal",

@@ -81,7 +81,11 @@ async fn system_api_and_mcp_expose_companion_bridges_and_enforce_commercial_cons
     let bridges = snap["companion_bridges"]
         .as_array()
         .expect("companion_bridges array in GET /admin/control/system");
-    assert!(bridges.len() >= 14, "expected >= 14 bridges, got {}", bridges.len());
+    assert!(
+        bridges.len() >= 14,
+        "expected >= 14 bridges, got {}",
+        bridges.len()
+    );
     for expected in [
         "blender-mcp",
         "maya-mcp",
@@ -110,7 +114,10 @@ async fn system_api_and_mcp_expose_companion_bridges_and_enforce_commercial_cons
         }),
     )
     .await;
-    assert_eq!(st_deny, 400, "commercial bridge must require consent: {deny_body}");
+    assert_eq!(
+        st_deny, 400,
+        "commercial bridge must require consent: {deny_body}"
+    );
 
     // With explicit `allow_commercial_addon: true`, dry_run previews and apply wires + backs up.
     let (st_preview, preview_body) = post_json(
@@ -125,7 +132,10 @@ async fn system_api_and_mcp_expose_companion_bridges_and_enforce_commercial_cons
         }),
     )
     .await;
-    assert_eq!(st_preview, 200, "dry_run bridge_wire failed: {preview_body}");
+    assert_eq!(
+        st_preview, 200,
+        "dry_run bridge_wire failed: {preview_body}"
+    );
     assert_eq!(preview_body["dry_run"], json!(true));
 
     let (st_wire, wire_body) = post_json(
@@ -157,11 +167,21 @@ async fn system_api_and_mcp_expose_companion_bridges_and_enforce_commercial_cons
     assert!(has_bak, "expected timestamped .locaility-bak-* backup file");
 
     // 3. bridge_dismiss and bridge_remove work via Admin API and MCP tool.
-    assert!(!tools_harness::is_mutating_call(&json!({"action": "bridge_list"})));
-    assert!(!tools_harness::is_mutating_call(&json!({"action": "bridge_detect"})));
-    assert!(tools_harness::is_mutating_call(&json!({"action": "bridge_wire"})));
-    assert!(tools_harness::is_mutating_call(&json!({"action": "bridge_remove"})));
-    assert!(tools_harness::is_mutating_call(&json!({"action": "bridge_dismiss"})));
+    assert!(!tools_harness::is_mutating_call(
+        &json!({"action": "bridge_list"})
+    ));
+    assert!(!tools_harness::is_mutating_call(
+        &json!({"action": "bridge_detect"})
+    ));
+    assert!(tools_harness::is_mutating_call(
+        &json!({"action": "bridge_wire"})
+    ));
+    assert!(tools_harness::is_mutating_call(
+        &json!({"action": "bridge_remove"})
+    ));
+    assert!(tools_harness::is_mutating_call(
+        &json!({"action": "bridge_dismiss"})
+    ));
 
     let mcp_det = tools_harness::call(
         "locaility_harness",
@@ -170,7 +190,11 @@ async fn system_api_and_mcp_expose_companion_bridges_and_enforce_commercial_cons
     )
     .await
     .expect("locaility_harness bridge_detect response");
-    assert_ne!(mcp_det["isError"], json!(true), "MCP bridge_detect failed: {mcp_det}");
+    assert_ne!(
+        mcp_det["isError"],
+        json!(true),
+        "MCP bridge_detect failed: {mcp_det}"
+    );
 
     let (st_dis, dis_body) = post_json(
         &fx.base_url,
@@ -233,17 +257,11 @@ fn cli_harness_bridge_completions_and_tui_macro_domains_work_cleanly() {
     .unwrap();
 
     assert_eq!(
-        cmd_harness(
-            &["bridge".into(), "list".into(), "--json".into()],
-            &dir
-        ),
+        cmd_harness(&["bridge".into(), "list".into(), "--json".into()], &dir),
         0
     );
     assert_eq!(
-        cmd_harness(
-            &["bridge".into(), "detect".into(), "--json".into()],
-            &dir
-        ),
+        cmd_harness(&["bridge".into(), "detect".into(), "--json".into()], &dir),
         0
     );
     // Commercial bridge without --allow-commercial-addon exits 2.
@@ -307,18 +325,41 @@ fn cli_harness_bridge_completions_and_tui_macro_domains_work_cleanly() {
         );
     }
 
-    assert_eq!(facets_tui::facet_macro_domain_pill("spatial-3d/dcc/maya"), "3d-dcc");
-    assert_eq!(facets_tui::facet_macro_domain_pill("engineering/cad/parametric"), "engineering");
-    assert_eq!(facets_tui::facet_macro_domain_pill("code/game/unreal"), "game");
-    assert_eq!(facets_tui::facet_macro_domain_pill("code/security/reverse-engineering"), "security-re");
-    assert_eq!(facets_tui::facet_macro_domain_pill("office/document/ooxml"), "office");
-    assert_eq!(facets_tui::facet_macro_domain_pill("research/science/physics-quantum"), "science-data");
+    assert_eq!(
+        facets_tui::facet_macro_domain_pill("spatial-3d/dcc/maya"),
+        "3d-dcc"
+    );
+    assert_eq!(
+        facets_tui::facet_macro_domain_pill("engineering/cad/parametric"),
+        "engineering"
+    );
+    assert_eq!(
+        facets_tui::facet_macro_domain_pill("code/game/unreal"),
+        "game"
+    );
+    assert_eq!(
+        facets_tui::facet_macro_domain_pill("code/security/reverse-engineering"),
+        "security-re"
+    );
+    assert_eq!(
+        facets_tui::facet_macro_domain_pill("office/document/ooxml"),
+        "office"
+    );
+    assert_eq!(
+        facets_tui::facet_macro_domain_pill("research/science/physics-quantum"),
+        "science-data"
+    );
 
     // Review fix #3: PreToolUse `force_ask` gates non-dry-run bridge wire/install/remove in MCP & shell,
     // and MCP `locaility_harness` advertises `bridge_install` and defaults mutating bridge calls to `dry_run: true`.
     let defs_str = tools_harness::definitions().to_string();
-    assert!(defs_str.contains("\"bridge_install\""), "MCP schema missing bridge_install");
-    assert!(tools_harness::is_mutating_call(&json!({"action": "bridge_install"})));
+    assert!(
+        defs_str.contains("\"bridge_install\""),
+        "MCP schema missing bridge_install"
+    );
+    assert!(tools_harness::is_mutating_call(
+        &json!({"action": "bridge_install"})
+    ));
 
     assert!(
         crate::hooks::harness_match::harness_install_approval_needed(

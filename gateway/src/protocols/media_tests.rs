@@ -429,32 +429,35 @@ async fn media_routes_track_active_serving_and_summarize_binary_outputs() {
 }
 
 #[tokio::test]
-async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_forward_glb_and_multipart() {
+async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_forward_glb_and_multipart(
+) {
     let glb_magic: &'static [u8] = b"glTF\x02\x00\x00\x00\x10\x00\x00\x00JSON";
     let mock_app = Router::new()
         .route(
             "/v1/3d/generations",
-            post(move |headers: axum::http::HeaderMap, body: Bytes| async move {
-                let ct = headers
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                if ct.to_ascii_lowercase().starts_with("multipart/form-data") {
-                    let bnd = extract_multipart_boundary(ct).unwrap_or_default();
-                    let fields = inspect_multipart_fields(&body, bnd.as_bytes());
-                    return axum::response::IntoResponse::into_response(axum::Json(json!({
-                        "routed_model": fields.model,
-                        "format": "glb",
-                        "bytes_len": body.len()
-                    })));
-                }
-                let v: Value = serde_json::from_slice(&body).unwrap_or_default();
-                assert_eq!(v.get("model"), Some(&json!("sf3d-mesh")));
-                axum::response::IntoResponse::into_response((
-                    [(axum::http::header::CONTENT_TYPE, "model/gltf-binary")],
-                    Bytes::from_static(glb_magic),
-                ))
-            }),
+            post(
+                move |headers: axum::http::HeaderMap, body: Bytes| async move {
+                    let ct = headers
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if ct.to_ascii_lowercase().starts_with("multipart/form-data") {
+                        let bnd = extract_multipart_boundary(ct).unwrap_or_default();
+                        let fields = inspect_multipart_fields(&body, bnd.as_bytes());
+                        return axum::response::IntoResponse::into_response(axum::Json(json!({
+                            "routed_model": fields.model,
+                            "format": "glb",
+                            "bytes_len": body.len()
+                        })));
+                    }
+                    let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    assert_eq!(v.get("model"), Some(&json!("sf3d-mesh")));
+                    axum::response::IntoResponse::into_response((
+                        [(axum::http::header::CONTENT_TYPE, "model/gltf-binary")],
+                        Bytes::from_static(glb_magic),
+                    ))
+                },
+            ),
         )
         .route(
             "/v1/videos/generations",
@@ -604,10 +607,9 @@ async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_f
         .await
         .unwrap();
     assert!(vid_missing.status().is_client_error());
-    let vid_err_txt = String::from_utf8_lossy(
-        &vid_missing.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .to_string();
+    let vid_err_txt =
+        String::from_utf8_lossy(&vid_missing.into_body().collect().await.unwrap().to_bytes())
+            .to_string();
     assert!(
         vid_err_txt.contains("llm-find need video-generation"),
         "missing video_out error must include actionable llm-find hint: {vid_err_txt}"
@@ -622,8 +624,7 @@ async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_f
                 .header("host", "127.0.0.1")
                 .header("content-type", "application/json")
                 .body(Full::new(Bytes::from(
-                    json!({"model": "qwen3-coder", "prompt": "crate"})
-                        .to_string(),
+                    json!({"model": "qwen3-coder", "prompt": "crate"}).to_string(),
                 )))
                 .unwrap(),
         )

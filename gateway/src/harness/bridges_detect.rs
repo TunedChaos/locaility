@@ -219,9 +219,7 @@ pub fn detect_all_bridges(
             entry.batch_cli_hint.is_some(),
             gui_available,
         );
-        let is_dismissed = dismissed
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(&entry.id));
+        let is_dismissed = dismissed.iter().any(|d| d.eq_ignore_ascii_case(&entry.id));
         out.push(DetectedBridge {
             id: entry.id,
             name: entry.name,

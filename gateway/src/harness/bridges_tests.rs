@@ -225,7 +225,10 @@ fn wiring_and_removing_bridge_preserves_existing_mcp_servers_creates_backups_and
     .unwrap();
     wire_bridge_into_harness(blender, &h_opencode, false, false).unwrap();
     let oc_re: Value = serde_json::from_str(&fs::read_to_string(&opencode_path).unwrap()).unwrap();
-    assert_eq!(oc_re["mcp"]["blender"]["environment"]["BLENDER_PORT"], json!("9877"));
+    assert_eq!(
+        oc_re["mcp"]["blender"]["environment"]["BLENDER_PORT"],
+        json!("9877")
+    );
 
     wire_bridge_into_harness(blender, &h_codex, false, false).unwrap();
     let idem = wire_bridge_into_harness(blender, &h_codex, false, false).unwrap();
@@ -259,7 +262,10 @@ fn commercial_dcc_bridges_enforce_explicit_consent_and_dismissal_memory_persists
     assert!(load_dismissed_bridges(&dir).is_empty());
     let list = dismiss_bridge_recommendation(&dir, Some("blender-mcp"), false).unwrap();
     assert_eq!(list, vec!["blender-mcp".to_string()]);
-    assert_eq!(load_dismissed_bridges(&dir), vec!["blender-mcp".to_string()]);
+    assert_eq!(
+        load_dismissed_bridges(&dir),
+        vec!["blender-mcp".to_string()]
+    );
     let cleared = dismiss_bridge_recommendation(&dir, None, true).unwrap();
     assert!(cleared.is_empty());
 

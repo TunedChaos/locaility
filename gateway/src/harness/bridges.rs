@@ -206,7 +206,8 @@ fn build_json_server_entry(bridge: &BridgeEntry, opencode_style: bool) -> Value 
         }
         let mut obj = json!({"type": "local", "command": arr});
         if !bridge.mcp_env.is_empty() {
-            obj["environment"] = serde_json::to_value(&bridge.mcp_env).unwrap_or_else(|_| json!({}));
+            obj["environment"] =
+                serde_json::to_value(&bridge.mcp_env).unwrap_or_else(|_| json!({}));
         }
         obj
     } else {
@@ -282,7 +283,9 @@ fn upsert_goose_yaml_extension(
 ) -> String {
     let (cleaned, _) = remove_goose_yaml_extension(existing, bridge_id, srv_key);
     let lines: Vec<&str> = cleaned.lines().collect();
-    let Some(ext_idx) = lines.iter().position(|l| l.trim() == "extensions:" && !l.starts_with(' '))
+    let Some(ext_idx) = lines
+        .iter()
+        .position(|l| l.trim() == "extensions:" && !l.starts_with(' '))
     else {
         let entry = format!(
             "extensions:\n  {srv_key}:\n    name: \"{srv_key}\"\n    enabled: true\n    type: stdio\n    cmd: \"{cmd}\"\n    args: [{args_yaml}]\n"
@@ -369,12 +372,10 @@ pub fn wire_bridge_into_harness(
             bridge.id
         ));
     }
-    let raw_cfg = harness.mcp_config_path.as_deref().ok_or_else(|| {
-        format!(
-            "harness '{}' has no mcp_config_path configured",
-            harness.id
-        )
-    })?;
+    let raw_cfg = harness
+        .mcp_config_path
+        .as_deref()
+        .ok_or_else(|| format!("harness '{}' has no mcp_config_path configured", harness.id))?;
     let fmt = harness.effective_mcp_format().ok_or_else(|| {
         format!(
             "harness '{}' does not declare a supported MCP config format",
@@ -563,12 +564,10 @@ pub fn remove_bridge_from_harness(
     harness: &HarnessEntry,
     dry_run: bool,
 ) -> Result<BridgeWireOutcome, String> {
-    let raw_cfg = harness.mcp_config_path.as_deref().ok_or_else(|| {
-        format!(
-            "harness '{}' has no mcp_config_path configured",
-            harness.id
-        )
-    })?;
+    let raw_cfg = harness
+        .mcp_config_path
+        .as_deref()
+        .ok_or_else(|| format!("harness '{}' has no mcp_config_path configured", harness.id))?;
     let fmt = harness.effective_mcp_format().ok_or_else(|| {
         format!(
             "harness '{}' does not declare a supported MCP config format",

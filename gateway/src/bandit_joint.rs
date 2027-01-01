@@ -34,12 +34,12 @@ use crate::usage::price_local_savings;
 
 #[path = "bandit_joint_priors.rs"]
 mod priors;
-#[allow(unused_imports)]
-pub use priors::{decayed_external_weight, fuse_model_external_prior};
 use priors::{
     apply_cold_facet_affinity, best_cloud_recommendation, estimate_model_params_b,
     harness_pairing_prior_01, model_supports_strong_tools, project_model_quality_01,
 };
+#[allow(unused_imports)]
+pub use priors::{decayed_external_weight, fuse_model_external_prior};
 
 #[cfg(test)]
 #[path = "bandit_joint_tests.rs"]
@@ -313,8 +313,7 @@ pub fn rank_joint_arms_for_facet(
                         }
                     }
                 }
-                if (fused.alpha - init_ab.0).abs() > 1e-6 || (fused.beta - init_ab.1).abs() > 1e-6
-                {
+                if (fused.alpha - init_ab.0).abs() > 1e-6 || (fused.beta - init_ab.1).abs() > 1e-6 {
                     fused.is_seeded = true;
                 }
                 fused
