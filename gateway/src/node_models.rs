@@ -142,6 +142,7 @@ fn parse_get_request(
             .get("accept_license")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        allow_tty_prompt: false,
     })
 }
 

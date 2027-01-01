@@ -120,6 +120,10 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         repo.ok_or_else(|| FindError::new("usage: llm-find get <repo> --capability CAP", 2))?;
     let cap = capability.ok_or_else(|| FindError::new("--capability is required", 2))?;
 
+    let allow_tty_prompt = !as_json
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stdout());
+
     let req = GetRequest {
         repo,
         capability: cap,
@@ -140,6 +144,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         revision: revision_arg,
         allow_unverified_org,
         accept_license,
+        allow_tty_prompt,
     };
 
     if node_arg.is_some() && download {

@@ -217,6 +217,7 @@ fn build_get_request(req: &Value, download: bool, schedule: bool) -> Result<GetR
             .get("accept_license")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        allow_tty_prompt: false,
     })
 }
 

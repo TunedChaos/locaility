@@ -138,7 +138,9 @@ plus optional support, SLAs, signed binaries, and SBOMs. All 105 transitive Rust
 permissive (MIT, Apache-2.0, BSD, Zlib, Unicode-3.0) with zero copyleft dependencies, so a
 commercial deployment carries no third-party copyleft obligations beyond LocAIlity's own terms.
 Request terms from `support@tunedchaos.com` with your scope and support needs. Details in
-[COMMERCIAL-LICENSE.md](https://github.com/TunedChaos/locaility/blob/main/COMMERCIAL-LICENSE.md).
+[COMMERCIAL-LICENSE.md](https://github.com/TunedChaos/locaility/blob/main/COMMERCIAL-LICENSE.md) and
+the standard commercial agreement template in
+[docs/commercial-license-template.md](https://github.com/TunedChaos/locaility/blob/main/docs/commercial-license-template.md).
 
 ## Trademark policy
 
