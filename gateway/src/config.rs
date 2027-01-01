@@ -226,6 +226,15 @@ fn default_model_device() -> String {
     "any".to_string()
 }
 
+fn deserialize_f64_or_null<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f64>::deserialize(deserializer)?
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.0))
+}
+
 /// One entry in "models". Extra fields are ignored. `raw` keeps the full
 /// on-disk value so /admin/reload can detect changes via whole-value diff.
 #[derive(Debug, Clone, Deserialize)]
@@ -250,7 +259,7 @@ pub struct ModelSpec {
     #[serde(default)]
     pub api_model: Option<String>,
     /// Estimated total memory; a model only fits a slot at least this large.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_f64_or_null")]
     pub memory_gib: f64,
     #[serde(default)]
     pub size_gib: Option<f64>,
