@@ -731,7 +731,10 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
         ],
         multi_dir.clone(),
     );
-    assert_eq!(multi_rc, 0, "--nodes worker-a,local must size reserve_gate from first local model");
+    assert_eq!(
+        multi_rc, 0,
+        "--nodes worker-a,local must size reserve_gate from first local model"
+    );
     assert_eq!(local_holds_called.load(Ordering::SeqCst), 1);
     let mut fps = std::collections::BTreeMap::new();
     fps.insert("worker-a".into(), "fp_worker_gtx1080".into());
