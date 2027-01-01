@@ -7,7 +7,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::catalog::{live_facet_catalog, FacetCatalogEntry};
+use super::catalog::{live_facet_catalog_arc, FacetCatalogEntry};
 use super::taxonomy::{
     contains_token_phrase, lookup_catalog_facet, resolve_freeform_facet_with_catalog,
 };
@@ -87,10 +87,37 @@ fn token_looks_like_url_host(haystack_lower: &str, dot_idx: usize) -> bool {
         || prefix.starts_with("www.")
 }
 
-fn contains_file_extension(haystack_lower: &str, ext: &str) -> bool {
+const AMBIGUOUS_SHORT_EXTS: &[&str] = &[
+    ".ms", ".ma", ".mb", ".s", ".c", ".r", ".h", ".m", ".ly", ".pl", ".nc", ".sp",
+];
+
+fn token_has_explicit_filename_context(haystack_lower: &str, dot_idx: usize, end_idx: usize) -> bool {
+    let hb = haystack_lower.as_bytes();
+    let mut tok_start = dot_idx;
+    let mut saw_path_sep = false;
+    while tok_start > 0 && !hb[tok_start - 1].is_ascii_whitespace() {
+        let prev = hb[tok_start - 1];
+        if prev == b'/' || prev == b'\\' {
+            saw_path_sep = true;
+        }
+        if matches!(prev, b'`' | b'"' | b'\'' | b'(' | b'[' | b'{') {
+            break;
+        }
+        tok_start -= 1;
+    }
+    if saw_path_sep {
+        return true;
+    }
+    let left_delim = tok_start > 0 && matches!(hb[tok_start - 1], b'`' | b'"' | b'\'');
+    let right_delim = end_idx < hb.len() && matches!(hb[end_idx], b'`' | b'"' | b'\'');
+    left_delim && right_delim
+}
+
+fn contains_file_extension(haystack_lower: &str, ext: &str, corroborated: bool) -> bool {
     if ext.len() < 2 || !ext.starts_with('.') || ext.len() > haystack_lower.len() {
         return false;
     }
+    let is_ambiguous_short = AMBIGUOUS_SHORT_EXTS.contains(&ext);
     let hb = haystack_lower.as_bytes();
     let eb = ext.as_bytes();
     let mut start = 0;
@@ -109,7 +136,10 @@ fn contains_file_extension(haystack_lower: &str, ext: &str) -> bool {
                 && !token_looks_like_url_host(haystack_lower, idx);
             let standalone_long_ext =
                 ext.len() >= 4 && (idx == 0 || !hb[idx - 1].is_ascii_alphanumeric());
-            if has_filename_stem || standalone_long_ext {
+            let short_ctx_ok = !is_ambiguous_short
+                || corroborated
+                || token_has_explicit_filename_context(haystack_lower, idx, end);
+            if (has_filename_stem || standalone_long_ext) && short_ctx_ok {
                 return true;
             }
         }
@@ -209,15 +239,6 @@ pub fn extract_prompt_facets_with_catalog(
             entry_score = entry_score.max(620);
         }
 
-        if lower.contains('.')
-            && entry
-                .file_extensions
-                .iter()
-                .any(|ext| contains_file_extension(&lower, ext))
-        {
-            entry_score = entry_score.max(560);
-        }
-
         let mut matched_len = 0usize;
         let mut hit_count = 0usize;
         for alias in &entry.aliases {
@@ -226,6 +247,16 @@ pub fn extract_prompt_facets_with_catalog(
                 matched_len = matched_len.max(alias.len());
             }
         }
+
+        if lower.contains('.')
+            && entry
+                .file_extensions
+                .iter()
+                .any(|ext| contains_file_extension(&lower, ext, entry_score > 0 || hit_count > 0))
+        {
+            entry_score = entry_score.max(560);
+        }
+
         if hit_count > 0 {
             let depth_bonus = fp.depth() * 40;
             let alias_score = 100 + depth_bonus + matched_len * 8 + hit_count * 15;
@@ -289,7 +320,7 @@ pub fn extract_prompt_facets(
     system: Option<&str>,
     facet_or_task_hint: Option<&str>,
 ) -> RequestFacetAnalysis {
-    let cat = live_facet_catalog();
+    let cat = live_facet_catalog_arc();
     extract_prompt_facets_with_catalog(prompt, system, facet_or_task_hint, &cat)
 }
 
@@ -388,7 +419,7 @@ pub fn extract_request_facets(
     system_text: Option<&str>,
     facet_or_task_hint: Option<&str>,
 ) -> RequestFacetAnalysis {
-    let catalog = live_facet_catalog();
+    let catalog = live_facet_catalog_arc();
     let mut analysis =
         extract_prompt_facets_with_catalog(prompt_text, system_text, facet_or_task_hint, &catalog);
     let mut strict = analysis.strict_modality_gate;

@@ -32,28 +32,48 @@ pub(super) fn try_plan_creative_vlm_chain(
         return None;
     }
 
+    let slot_fits = |spec: &ModelSpec, s: &SlotSnapshot| -> bool {
+        s.node_healthy
+            && s.memory_gib >= spec.memory_gib
+            && match spec.pin.as_ref() {
+                None => true,
+                Some(serde_json::Value::String(p)) => {
+                    let pt = p.trim();
+                    pt.is_empty() || pt.eq_ignore_ascii_case(&s.name)
+                }
+                Some(serde_json::Value::Array(arr)) => {
+                    arr.is_empty()
+                        || arr.iter().any(|v| {
+                            v.as_str()
+                                .is_some_and(|p| p.trim().eq_ignore_ascii_case(&s.name))
+                        })
+                }
+                Some(_) => true,
+            }
+    };
+
     let find_modality_slot = |target_mod: Modality,
-                              exclude_slot: Option<&str>|
+                              claimed_slots: &[&str]|
      -> Option<(String, Tier, Option<&SlotSnapshot>)> {
         cfg.models
             .iter()
             .filter(|(name, spec)| {
                 (!req.require_downloaded || is_downloaded(spec))
                     && crate::facets::effective_model_modalities(name, spec).contains(&target_mod)
+                    && (slots.is_empty() || slots.iter().any(|s| slot_fits(spec, s)))
             })
             .filter_map(|(name, spec)| {
                 let warm = slots.iter().find(|s| {
-                    s.node_healthy
+                    slot_fits(spec, s)
                         && s.ready
                         && !s.is_busy()
                         && s.model.as_deref() == Some(name.as_str())
                 });
                 let empty = slots.iter().find(|s| {
-                    s.node_healthy
+                    slot_fits(spec, s)
                         && !s.is_busy()
                         && s.model.is_none()
-                        && s.memory_gib >= spec.memory_gib
-                        && Some(s.name.as_str()) != exclude_slot
+                        && !claimed_slots.contains(&s.name.as_str())
                 });
                 let chosen = warm.or(empty);
                 if chosen.is_none() && !req.allow_swap {
@@ -64,8 +84,7 @@ pub(super) fn try_plan_creative_vlm_chain(
             .min_by_key(|(name, _, s)| (s.is_none() as u8, name.clone()))
     };
 
-    let (vlm_name, vlm_tier, vlm_slot) =
-        find_modality_slot(Modality::ImageIn, primary.slot.as_deref())?;
+    let mut claimed: Vec<&str> = primary.slot.as_deref().into_iter().collect();
 
     let lower_p = req.prompt.to_ascii_lowercase();
     let wants_tex = facet_info
@@ -90,12 +109,17 @@ pub(super) fn try_plan_creative_vlm_chain(
             .any(|k| lower_p.contains(k));
 
     let asset_step = if wants_mesh {
-        find_modality_slot(Modality::Mesh3dOut, primary.slot.as_deref())
+        find_modality_slot(Modality::Mesh3dOut, &claimed)
     } else if wants_tex {
-        find_modality_slot(Modality::ImageOut, primary.slot.as_deref())
+        find_modality_slot(Modality::ImageOut, &claimed)
     } else {
         None
     };
+    if let Some((_, _, Some(aslot))) = asset_step.as_ref() {
+        claimed.push(aslot.name.as_str());
+    }
+
+    let (vlm_name, vlm_tier, vlm_slot) = find_modality_slot(Modality::ImageIn, &claimed)?;
 
     let author_hint = Some(crate::profiles::plan_hint_for_model(
         cfg,

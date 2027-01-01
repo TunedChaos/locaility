@@ -191,8 +191,9 @@ pub fn select_model_with_bandit(
         if mod_matching.is_empty() {
             if req.strict_modality_gate {
                 let needed: Vec<&str> = eff_modalities.iter().map(|m| m.as_str()).collect();
+                let hint = crate::facets::modality_provisioning_hint(&eff_modalities);
                 return Err(format!(
-                    "no configured model satisfies required modalities [{}]",
+                    "no configured model satisfies required modalities [{}]{hint}",
                     needed.join(", ")
                 ));
             }

@@ -90,8 +90,12 @@ pub fn evaluate_bridge_upgrade_with_probes(
             continue;
         };
 
-        let current_mode =
-            resolve_bridge_mode(false, true, bridge.batch_cli_hint.is_some(), false);
+        let current_mode = resolve_bridge_mode(
+            false,
+            true,
+            bridge.batch_cli_hint.is_some(),
+            super::bridges_detect::host_gui_available(),
+        );
         let target_ids: Vec<String> = mcp_targets.iter().map(|h| h.id.clone()).collect();
         let consent_flag = if bridge.commercial_addon_notice {
             " --allow-commercial-addon"

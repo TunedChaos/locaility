@@ -587,7 +587,7 @@ async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_f
         serde_json::from_slice(&mp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(mp_body["routed_model"], json!("sf3d-mesh"));
 
-    // 3. `/v1/videos/generations` with no `video_out` model fails closed (never leaks to `qwen3-coder` or `sf3d-mesh`).
+    // 3. `/v1/videos/generations` with no `video_out` model fails closed with provisioning hint!
     let vid_missing = client
         .request(
             Request::builder()
@@ -604,6 +604,36 @@ async fn three_d_and_video_generation_routes_enforce_strict_modality_gates_and_f
         .await
         .unwrap();
     assert!(vid_missing.status().is_client_error());
+    let vid_err_txt = String::from_utf8_lossy(
+        &vid_missing.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .to_string();
+    assert!(
+        vid_err_txt.contains("llm-find need video-generation"),
+        "missing video_out error must include actionable llm-find hint: {vid_err_txt}"
+    );
+
+    // 4. Explicitly naming a text-only model (`qwen3-coder`) on `/v1/3d/generations` MUST also fail closed!
+    let explicit_txt = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{gw_base}/v1/3d/generations"))
+                .header("host", "127.0.0.1")
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(
+                    json!({"model": "qwen3-coder", "prompt": "crate"})
+                        .to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        explicit_txt.status().is_client_error(),
+        "explicit text model on /v1/3d/generations must be rejected by modality gate, got {}",
+        explicit_txt.status()
+    );
 
     gw_handle.abort();
     let _ = std::fs::remove_dir_all(&dir);

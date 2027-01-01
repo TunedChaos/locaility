@@ -177,6 +177,61 @@ fn wiring_and_removing_bridge_preserves_existing_mcp_servers_creates_backups_and
         .unwrap()
         .contains("existing-mcp"));
 
+    // Review fixes #2 & #6:
+    // (a) Goose YAML merges into an existing top-level `extensions:` sequence without duplicate
+    // top-level `extensions:` keys and removes cleanly across multiple bridges!
+    let goose_path = dir.join("goose-config.yaml");
+    fs::write(
+        &goose_path,
+        "GOOSE_MODEL: qwen3-coder\nextensions:\n  developer:\n    enabled: true\n    type: builtin\n",
+    )
+    .unwrap();
+    let h_goose = mock_harness("goose", "yaml_goose", &goose_path);
+    wire_bridge_into_harness(blender, &h_goose, false, false).unwrap();
+    wire_bridge_into_harness(godot, &h_goose, false, false).unwrap();
+    assert!(is_bridge_wired_in_harness(blender, &h_goose));
+    assert!(is_bridge_wired_in_harness(godot, &h_goose));
+    let goose_wired = fs::read_to_string(&goose_path).unwrap();
+    let ext_headers = goose_wired
+        .lines()
+        .filter(|l| l.trim() == "extensions:")
+        .count();
+    assert_eq!(
+        ext_headers, 1,
+        "Goose YAML must contain exactly one top-level extensions: mapping, got:\n{goose_wired}"
+    );
+    assert!(goose_wired.contains("developer:"));
+    remove_bridge_from_harness(blender, &h_goose, false).unwrap();
+    assert!(!is_bridge_wired_in_harness(blender, &h_goose));
+    assert!(is_bridge_wired_in_harness(godot, &h_goose));
+    let goose_after_rm = fs::read_to_string(&goose_path).unwrap();
+    assert!(!goose_after_rm.contains("blender-mcp"));
+    assert!(goose_after_rm.contains("developer:"));
+
+    // (b) Re-wiring preserves user-customized `env`/`environment` keys, and idempotent TOML re-wire returns `unchanged` without creating extra backups!
+    fs::write(
+        &opencode_path,
+        serde_json::to_string_pretty(&json!({
+            "mcp": {
+                "blender": {
+                    "type": "local",
+                    "command": ["uvx", "blender-mcp"],
+                    "environment": {"BLENDER_PORT": "9877"}
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    wire_bridge_into_harness(blender, &h_opencode, false, false).unwrap();
+    let oc_re: Value = serde_json::from_str(&fs::read_to_string(&opencode_path).unwrap()).unwrap();
+    assert_eq!(oc_re["mcp"]["blender"]["environment"]["BLENDER_PORT"], json!("9877"));
+
+    wire_bridge_into_harness(blender, &h_codex, false, false).unwrap();
+    let idem = wire_bridge_into_harness(blender, &h_codex, false, false).unwrap();
+    assert_eq!(idem.action, "unchanged");
+    assert!(idem.backup.is_none());
+
     let _ = fs::remove_dir_all(&dir);
 }
 

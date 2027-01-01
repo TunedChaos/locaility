@@ -221,6 +221,130 @@ fn build_json_server_entry(bridge: &BridgeEntry, opencode_style: bool) -> Value 
     }
 }
 
+fn remove_goose_yaml_extension(existing: &str, bridge_id: &str, srv_key: &str) -> (String, bool) {
+    let begin = format!("# BEGIN locaility-bridge {bridge_id}");
+    let end = format!("# END locaility-bridge {bridge_id}");
+    let stripped = super::migrate_scan::strip_marked_block(existing, &begin, &end);
+    let mut changed = stripped != existing;
+
+    let lines: Vec<&str> = stripped.lines().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut in_ext = false;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            in_ext = trimmed == "extensions:";
+            out.push(line);
+            i += 1;
+            continue;
+        }
+        if in_ext && indent == 2 {
+            let matches_map_key = trimmed == format!("{srv_key}:")
+                || trimmed == format!("{bridge_id}:")
+                || trimmed == format!("\"{srv_key}\":");
+            let matches_seq_name = trimmed == format!("- name: \"{srv_key}\"")
+                || trimmed == format!("- name: {srv_key}")
+                || trimmed == format!("- name: \"{bridge_id}\"");
+            if matches_map_key || matches_seq_name {
+                changed = true;
+                i += 1;
+                while i < lines.len() {
+                    let nl = lines[i];
+                    let nt = nl.trim();
+                    let ni = nl.len() - nl.trim_start().len();
+                    if !nt.is_empty() && ni <= 2 {
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        out.push(line);
+        i += 1;
+    }
+    let mut res = out.join("\n");
+    if !res.trim().is_empty() {
+        res.push('\n');
+    }
+    (res, changed)
+}
+
+fn upsert_goose_yaml_extension(
+    existing: &str,
+    bridge_id: &str,
+    srv_key: &str,
+    cmd: &str,
+    args_yaml: &str,
+) -> String {
+    let (cleaned, _) = remove_goose_yaml_extension(existing, bridge_id, srv_key);
+    let lines: Vec<&str> = cleaned.lines().collect();
+    let Some(ext_idx) = lines.iter().position(|l| l.trim() == "extensions:" && !l.starts_with(' '))
+    else {
+        let entry = format!(
+            "extensions:\n  {srv_key}:\n    name: \"{srv_key}\"\n    enabled: true\n    type: stdio\n    cmd: \"{cmd}\"\n    args: [{args_yaml}]\n"
+        );
+        let base = cleaned.trim_end();
+        return if base.is_empty() {
+            entry
+        } else {
+            format!("{base}\n\n{entry}")
+        };
+    };
+
+    let mut end_idx = ext_idx + 1;
+    let mut is_seq = false;
+    while end_idx < lines.len() {
+        let l = lines[end_idx];
+        let t = l.trim();
+        let ind = l.len() - l.trim_start().len();
+        if !t.is_empty() && !t.starts_with('#') {
+            if ind == 0 {
+                break;
+            }
+            if ind == 2 && t.starts_with("- ") {
+                is_seq = true;
+            }
+        }
+        end_idx += 1;
+    }
+
+    let item_lines: Vec<String> = if is_seq {
+        vec![
+            format!("  - name: \"{srv_key}\""),
+            "    enabled: true".to_string(),
+            "    type: stdio".to_string(),
+            format!("    cmd: \"{cmd}\""),
+            format!("    args: [{args_yaml}]"),
+        ]
+    } else {
+        vec![
+            format!("  {srv_key}:"),
+            format!("    name: \"{srv_key}\""),
+            "    enabled: true".to_string(),
+            "    type: stdio".to_string(),
+            format!("    cmd: \"{cmd}\""),
+            format!("    args: [{args_yaml}]"),
+        ]
+    };
+
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + item_lines.len());
+    for l in &lines[..end_idx] {
+        out.push((*l).to_string());
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out.extend(item_lines);
+    for l in &lines[end_idx..] {
+        out.push((*l).to_string());
+    }
+    format!("{}\n", out.join("\n").trim_end())
+}
+
 /// Wire a Companion MCP Bridge into a target harness's MCP config file, creating
 /// a `.locaility-bak-<stamp>` backup first and preserving all user MCP servers.
 pub fn wire_bridge_into_harness(
@@ -281,7 +405,23 @@ pub fn wire_bridge_into_harness(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_else(Map::new);
-            let new_entry = build_json_server_entry(bridge, opencode_style);
+            let mut new_entry = build_json_server_entry(bridge, opencode_style);
+            let env_field = if opencode_style { "environment" } else { "env" };
+            if let Some(prev_env) = servers
+                .get(srv_key)
+                .and_then(|v| v.get(env_field))
+                .and_then(Value::as_object)
+            {
+                let mut merged_env = prev_env.clone();
+                if let Some(bridge_env) = new_entry.get(env_field).and_then(Value::as_object) {
+                    for (k, v) in bridge_env {
+                        merged_env.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                if !merged_env.is_empty() {
+                    new_entry[env_field] = Value::Object(merged_env);
+                }
+            }
             if servers.get(srv_key) == Some(&new_entry) {
                 return Ok(BridgeWireOutcome {
                     bridge_id: bridge.id.clone(),
@@ -340,14 +480,32 @@ pub fn wire_bridge_into_harness(
                     );
                 }
             }
-            if !bridge.mcp_env.is_empty() {
-                let mut env_tbl = toml::Table::new();
-                for (k, v) in &bridge.mcp_env {
-                    env_tbl.insert(k.clone(), toml::Value::String(v.clone()));
-                }
+            let mut env_tbl = servers
+                .get(srv_key)
+                .and_then(toml::Value::as_table)
+                .and_then(|t| t.get("env"))
+                .and_then(toml::Value::as_table)
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in &bridge.mcp_env {
+                env_tbl
+                    .entry(k.clone())
+                    .or_insert_with(|| toml::Value::String(v.clone()));
+            }
+            if !env_tbl.is_empty() {
                 srv.insert("env".into(), toml::Value::Table(env_tbl));
             }
-            servers.insert(srv_key.to_string(), toml::Value::Table(srv));
+            let new_toml_val = toml::Value::Table(srv);
+            if servers.get(srv_key) == Some(&new_toml_val) {
+                return Ok(BridgeWireOutcome {
+                    bridge_id: bridge.id.clone(),
+                    harness_id: harness.id.clone(),
+                    path,
+                    action: "unchanged".to_string(),
+                    backup: None,
+                });
+            }
+            servers.insert(srv_key.to_string(), new_toml_val);
             let content =
                 toml::to_string_pretty(&root).map_err(|e| format!("cannot encode TOML: {e}"))?;
             commit_bridge_file(
@@ -367,9 +525,6 @@ pub fn wire_bridge_into_harness(
             } else {
                 String::new()
             };
-            let begin = format!("# BEGIN locaility-bridge {}", bridge.id);
-            let end = format!("# END locaility-bridge {}", bridge.id);
-            let stripped = super::migrate_scan::strip_marked_block(&existing, &begin, &end);
             let cmd = bridge.mcp_command.as_deref().unwrap_or("");
             let args_yaml = bridge
                 .mcp_args
@@ -377,15 +532,17 @@ pub fn wire_bridge_into_harness(
                 .map(|a| format!("\"{}\"", a.replace('"', "\\\"")))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let block = format!(
-                "{begin}\nextensions:\n  - name: \"{srv_key}\"\n    type: stdio\n    cmd: \"{cmd}\"\n    args: [{args_yaml}]\n{end}\n"
-            );
-            let base = stripped.trim_end();
-            let content = if base.is_empty() {
-                block
-            } else {
-                format!("{base}\n\n{block}")
-            };
+            let content =
+                upsert_goose_yaml_extension(&existing, &bridge.id, srv_key, cmd, &args_yaml);
+            if existed && content == existing {
+                return Ok(BridgeWireOutcome {
+                    bridge_id: bridge.id.clone(),
+                    harness_id: harness.id.clone(),
+                    path,
+                    action: "unchanged".to_string(),
+                    backup: None,
+                });
+            }
             commit_bridge_file(
                 &bridge.id,
                 &harness.id,
@@ -499,10 +656,8 @@ pub fn remove_bridge_from_harness(
         McpFormat::YamlGoose => {
             let existing = fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let begin = format!("# BEGIN locaility-bridge {}", bridge.id);
-            let end = format!("# END locaility-bridge {}", bridge.id);
-            let stripped = super::migrate_scan::strip_marked_block(&existing, &begin, &end);
-            if stripped == existing {
+            let (content, removed) = remove_goose_yaml_extension(&existing, &bridge.id, srv_key);
+            if !removed {
                 return Ok(BridgeWireOutcome {
                     bridge_id: bridge.id.clone(),
                     harness_id: harness.id.clone(),
@@ -511,7 +666,6 @@ pub fn remove_bridge_from_harness(
                     backup: None,
                 });
             }
-            let content = format!("{}\n", stripped.trim_end());
             commit_bridge_file(
                 &bridge.id,
                 &harness.id,

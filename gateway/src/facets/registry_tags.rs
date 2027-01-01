@@ -427,7 +427,9 @@ pub fn harvest_from_ollama_entry(entry: &Value) -> HarvestedModelFacets {
         }
     }
 
-    let mut blob = name.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    let id_low = name.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    super::harvest::harvest_model_id_modalities(&id_low, &mut facets, &mut mods);
+    let mut blob = id_low;
     if let Some(desc) = entry.get("description").and_then(Value::as_str) {
         blob.push(' ');
         blob.push_str(&desc.to_ascii_lowercase());
@@ -547,7 +549,19 @@ pub fn harvest_from_openrouter_entry(entry: &Value) -> HarvestedModelFacets {
         }
     }
 
-    let mut blob = id.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    let has_explicit_arch = entry
+        .get("architecture")
+        .and_then(Value::as_object)
+        .is_some_and(|a| {
+            a.contains_key("modality")
+                || a.contains_key("input_modalities")
+                || a.contains_key("output_modalities")
+        });
+    let id_low = id.to_ascii_lowercase().replace(['/', '_', ':'], " ");
+    if !has_explicit_arch {
+        super::harvest::harvest_model_id_modalities(&id_low, &mut facets, &mut mods);
+    }
+    let mut blob = id_low;
     if let Some(name) = entry.get("name").and_then(Value::as_str) {
         blob.push(' ');
         blob.push_str(&name.to_ascii_lowercase());

@@ -158,6 +158,37 @@ pub fn model_satisfies_modalities(model_modalities: &[Modality], required: &[Mod
     true
 }
 
+/// Actionable `llm-find` provisioning hint when a strict media modality gate has zero eligible models.
+pub fn modality_provisioning_hint(required: &[Modality]) -> &'static str {
+    for m in required {
+        match m {
+            Modality::Mesh3dOut => {
+                return " (hint: run 'llm-find need 3d' or configure a mesh_3d_out model endpoint)"
+            }
+            Modality::VideoOut => {
+                return " (hint: run 'llm-find need video-generation' or configure a video_out model endpoint)"
+            }
+            Modality::ImageOut => {
+                return " (hint: run 'llm-find need image-generation' or configure an sdcpp / image_out model)"
+            }
+            Modality::AudioIn => {
+                return " (hint: run 'llm-find need speech-to-text' or configure a whispercpp / audio_in model)"
+            }
+            Modality::AudioOut => {
+                return " (hint: run 'llm-find need text-to-speech' or configure a piper / audio_out model)"
+            }
+            Modality::Mesh3dIn => {
+                return " (hint: configure a mesh_3d_in point-cloud/3D understanding model)"
+            }
+            Modality::ActionOut => {
+                return " (hint: configure an action_out VLA embodied control model)"
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
 /// Normalized open hierarchical capability path (`1..=4` lowercase slug segments,
 /// e.g. `"code/systems/rust"`, `"spatial-3d/scene/openusd"`, `"business/accounting/gaap"`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

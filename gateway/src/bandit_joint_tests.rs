@@ -671,5 +671,35 @@ fn facet_and_bridge_aware_joint_router_handles_wired_mcp_offline_dcc_and_bridge_
     assert_eq!(prompt.current_mode, BridgeExecutionMode::HeadlessBatchCli);
     assert!(prompt.target_harnesses.contains(&"opencode".to_string()));
 
+    // 4. Review fix #8: Creative multi-role chain enforces slot memory/pin fit (rejecting a 48 GiB VLM
+    // on a 24 GiB slot) and never double-books a single empty slot across asset_gen + render_critic!
+    let mut chain_cfg = cfg.clone();
+    chain_cfg.models.insert(
+        "huge-vlm-72b".to_string(),
+        ModelSpec {
+            tier: Some("large".into()),
+            memory_gib: 48.0,
+            roles: vec!["vision".into()],
+            modalities: vec!["text".into(), "image_in".into()],
+            ..ModelSpec::default()
+        },
+    );
+    let plan_oversized = crate::strategy::select_plan(
+        &chain_cfg,
+        &slots,
+        &|_| true,
+        &crate::strategy::PlanRequest {
+            prompt: "Build a Blender bpy scene and render a Cycles preview".into(),
+            allow_chain: true,
+            allow_swap: true,
+            ..crate::strategy::PlanRequest::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !plan_oversized.steps.iter().any(|s| s.model == "huge-vlm-72b"),
+        "48 GiB VLM must not be scheduled onto a 24 GiB slot in creative chain"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

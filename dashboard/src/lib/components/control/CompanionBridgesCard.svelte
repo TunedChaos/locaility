@@ -121,7 +121,7 @@
 	{#snippet headerActions()}
 		<select
 			aria-label="Target MCP harness"
-			class="select select-bordered select-xs max-w-[12rem] min-w-0 bg-base-100 font-mono text-[11px]"
+			class="select select-bordered select-xs w-auto max-w-full min-w-0 bg-base-100 pr-7 font-mono text-[11px]"
 			bind:value={targetHarness}
 		>
 			<option value="">All installed MCP harnesses</option>

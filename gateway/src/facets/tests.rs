@@ -470,6 +470,77 @@ fn ambiguous_short_english_words_do_not_false_trigger_dcc_or_language_facets() {
         "short words ('max', 'USD', 'go', 'R', 'C') must not misclassify generic text: got {}",
         generic.primary_facet
     );
+
+    // Review fixes #1, #4, #5, #7:
+    // (a) Short 1-2 char extensions inside dotted identifiers/units/domains must NOT misclassify.
+    let dotted = extract_prompt_facets(
+        "Track p99.ms latency and rss.mb memory on self.s via aka.ms and bit.ly",
+        None,
+        None,
+    );
+    assert_eq!(
+        dotted.primary_facet.as_str(),
+        "general",
+        "dotted metrics/fields/domains must not match .ms/.mb/.s/.ly: got {}",
+        dotted.primary_facet
+    );
+    // Real path-qualified or backticked filenames with 2-char extensions DO match!
+    assert_eq!(
+        extract_prompt_facets("Inspect scenes/hero_rig.ma hierarchy", None, None)
+            .primary_facet
+            .as_str(),
+        "spatial-3d/dcc/maya"
+    );
+    assert_eq!(
+        extract_prompt_facets("Execute `batch_export.ms` headless", None, None)
+            .primary_facet
+            .as_str(),
+        "spatial-3d/dcc/3dsmax"
+    );
+
+    // (b) Parametric CAD prompts (OpenSCAD, Build123d, CadQuery, FreeCAD) unify onto `engineering/cad/parametric`.
+    for cad_prompt in [
+        "Write an OpenSCAD helical gear module in gear.scad",
+        "Create a Build123d parametric mounting bracket",
+        "Inspect part.fcstd in FreeCAD",
+    ] {
+        assert_eq!(
+            extract_prompt_facets(cad_prompt, None, None)
+                .primary_facet
+                .as_str(),
+            "engineering/cad/parametric",
+            "parametric CAD prompt '{cad_prompt}' must route to engineering/cad/parametric"
+        );
+    }
+
+    // (c) Pure text coder model mentioning 3D mesh generation / PBR albedo / video generation in `pick`
+    // or OpenRouter `text->text` prose must NOT acquire hard media I/O modalities!
+    let coder_spec = ModelSpec {
+        pick: Some(
+            "Writes Blender scripts for 3D mesh generation, PBR albedo normal map shaders, and video generation pipelines"
+                .to_string(),
+        ),
+        ..ModelSpec::default()
+    };
+    let coder_mods = effective_model_modalities("qwen3-coder-32b", &coder_spec);
+    assert!(!coder_mods.contains(&Modality::Mesh3dOut), "text coder acquired mesh_3d_out: {coder_mods:?}");
+    assert!(!coder_mods.contains(&Modality::ImageOut), "text coder acquired image_out: {coder_mods:?}");
+    assert!(!coder_mods.contains(&Modality::VideoOut), "text coder acquired video_out: {coder_mods:?}");
+
+    let or_coder = super::registry_tags::harvest_from_openrouter_entry(&json!({
+        "id": "qwen/qwen3-coder",
+        "name": "Qwen3 Coder",
+        "description": "Strong coding LLM for 3D mesh generation scripts, PBR texture shaders, and TTS tooling.",
+        "architecture": {"modality": "text->text"}
+    }));
+    assert!(!or_coder.modalities.contains(&"mesh_3d_out".to_string()));
+    assert!(!or_coder.modalities.contains(&"image_out".to_string()));
+    assert!(!or_coder.modalities.contains(&"audio_out".to_string()));
+
+    // (d) `live_facet_catalog_arc` caches the resolved slice across repeated hot-path calls.
+    let c1 = super::catalog::live_facet_catalog_arc();
+    let c2 = super::catalog::live_facet_catalog_arc();
+    assert!(std::sync::Arc::ptr_eq(&c1, &c2), "live_facet_catalog_arc must return cached Arc");
 }
 
 #[test]

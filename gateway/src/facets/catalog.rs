@@ -5,7 +5,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -195,7 +196,41 @@ pub fn load_facet_catalog_with_dropins(dropin_dir: Option<&Path>) -> Vec<FacetCa
     out
 }
 
-pub fn live_facet_catalog() -> Vec<FacetCatalogEntry> {
+struct CachedLiveCatalog {
+    dir: Option<PathBuf>,
+    mtime: Option<SystemTime>,
+    entries: Arc<[FacetCatalogEntry]>,
+}
+
+pub fn live_facet_catalog_arc() -> Arc<[FacetCatalogEntry]> {
+    static CACHE: OnceLock<RwLock<Option<CachedLiveCatalog>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| RwLock::new(None));
     let dir = default_facets_dropin_dir();
-    load_facet_catalog_with_dropins(dir.as_deref())
+    let mtime = dir
+        .as_deref()
+        .and_then(|d| fs::metadata(d).ok())
+        .and_then(|m| m.modified().ok());
+
+    if let Ok(guard) = lock.read() {
+        if let Some(ref cached) = *guard {
+            if cached.dir == dir && cached.mtime == mtime {
+                return Arc::clone(&cached.entries);
+            }
+        }
+    }
+
+    let loaded: Arc<[FacetCatalogEntry]> =
+        Arc::from(load_facet_catalog_with_dropins(dir.as_deref()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some(CachedLiveCatalog {
+            dir,
+            mtime,
+            entries: Arc::clone(&loaded),
+        });
+    }
+    loaded
+}
+
+pub fn live_facet_catalog() -> Vec<FacetCatalogEntry> {
+    live_facet_catalog_arc().to_vec()
 }

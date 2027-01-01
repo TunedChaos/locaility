@@ -413,11 +413,15 @@ pub fn rank_joint_arms_for_facet(
                 Some((bridge, host_installed)) => {
                     let wired =
                         harness.capabilities.mcp && is_bridge_wired_in_harness(bridge, harness);
+                    let m_mods = crate::facets::effective_model_modalities(m_name, spec);
+                    let gui_ok = crate::harness::bridges_detect::host_gui_available()
+                        && (m_mods.contains(&Modality::GuiGrounding)
+                            || m_mods.contains(&Modality::ImageIn));
                     let mode = resolve_bridge_mode(
                         wired,
                         *host_installed,
                         bridge.batch_cli_hint.is_some(),
-                        false,
+                        gui_ok,
                     );
                     match mode {
                         BridgeExecutionMode::WiredMcp => {

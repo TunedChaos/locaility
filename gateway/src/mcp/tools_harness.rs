@@ -45,6 +45,7 @@ pub fn definitions() -> Value {
                             "bridge_list",
                             "bridge_detect",
                             "bridge_wire",
+                            "bridge_install",
                             "bridge_remove",
                             "bridge_dismiss"
                         ],
@@ -131,6 +132,7 @@ pub fn is_mutating_call(args: &Value) -> bool {
             | "install_cancel"
             | "dismiss_recommendation"
             | "bridge_wire"
+            | "bridge_install"
             | "bridge_remove"
             | "bridge_dismiss"
     )
@@ -316,11 +318,23 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
             let snap = global_session_manager().cancel(sid)?;
             serde_json::to_value(snap).map_err(|e| e.to_string())
         }
-        "bridge_list" | "bridge_detect" | "bridge_wire" | "bridge_remove" | "bridge_dismiss" => {
-            let dry_run = args_owned
-                .get("dry_run")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+        "bridge_list"
+        | "bridge_detect"
+        | "bridge_wire"
+        | "bridge_install"
+        | "bridge_remove"
+        | "bridge_dismiss" => {
+            let dry_run = if matches!(
+                action_owned.as_str(),
+                "bridge_wire" | "bridge_install" | "bridge_remove"
+            ) {
+                crate::control::resolve_dry_run(&args_owned)
+            } else {
+                args_owned
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            };
             match crate::control::system_bridges::handle_system_bridges_post(
                 &action_owned,
                 &args_owned,

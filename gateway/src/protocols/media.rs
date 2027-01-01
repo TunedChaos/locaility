@@ -151,6 +151,29 @@ pub async fn handle_audio_transcriptions(
 
 const MAX_MEDIA_JSON_BYTES: usize = 16 * 1024 * 1024;
 
+fn verify_resolved_media_modality(
+    state: &AppState,
+    resolved_model: &str,
+    modality_token: &str,
+) -> Result<(), Response> {
+    let Some(req_mod) = crate::facets::Modality::parse(modality_token) else {
+        return Ok(());
+    };
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(spec) = cfg.models.get(resolved_model) {
+        let model_mods = crate::facets::effective_model_modalities(resolved_model, spec);
+        if !crate::facets::model_satisfies_modalities(&model_mods, &[req_mod]) {
+            let hint = crate::facets::modality_provisioning_hint(&[req_mod]);
+            return Err(GatewayError::invalid_request(format!(
+                "model '{resolved_model}' does not satisfy required modality '{}' for this media endpoint{hint}",
+                req_mod.as_str()
+            ))
+            .into_response());
+        }
+    }
+    Ok(())
+}
+
 async fn handle_json_media_route(
     state: &AppState,
     path: &str,
@@ -200,6 +223,9 @@ async fn handle_json_media_route(
         Ok(t) => t,
         Err(err) => return err.into_response(),
     };
+    if let Err(resp) = verify_resolved_media_modality(state, &target.model, modality_token) {
+        return resp;
+    }
     let model = target.model.clone();
     if requested_model.as_deref() != Some(model.as_str()) || secrets_redacted > 0 {
         if let Some(obj) = body_json.as_object_mut() {
@@ -247,6 +273,9 @@ async fn handle_multipart_media_route(
         Ok(t) => t,
         Err(err) => return err.into_response(),
     };
+    if let Err(resp) = verify_resolved_media_modality(state, &target.model, modality_token) {
+        return resp;
+    }
     let resolved_model = target.model.clone();
     let raw = if meta.model.as_deref().map(str::trim) != Some(resolved_model.as_str()) {
         rewrite_multipart_model_field(&body, boundary.as_bytes(), &resolved_model)

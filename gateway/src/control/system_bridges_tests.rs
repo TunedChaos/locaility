@@ -314,5 +314,48 @@ fn cli_harness_bridge_completions_and_tui_macro_domains_work_cleanly() {
     assert_eq!(facets_tui::facet_macro_domain_pill("office/document/ooxml"), "office");
     assert_eq!(facets_tui::facet_macro_domain_pill("research/science/physics-quantum"), "science-data");
 
+    // Review fix #3: PreToolUse `force_ask` gates non-dry-run bridge wire/install/remove in MCP & shell,
+    // and MCP `locaility_harness` advertises `bridge_install` and defaults mutating bridge calls to `dry_run: true`.
+    let defs_str = tools_harness::definitions().to_string();
+    assert!(defs_str.contains("\"bridge_install\""), "MCP schema missing bridge_install");
+    assert!(tools_harness::is_mutating_call(&json!({"action": "bridge_install"})));
+
+    assert!(
+        crate::hooks::harness_match::harness_install_approval_needed(
+            "locaility_harness",
+            &json!({"action": "bridge_install", "bridge": "blender-mcp", "dry_run": false}),
+            &json!({}),
+        )
+        .is_some(),
+        "MCP bridge_install with dry_run=false must trigger PreToolUse approval"
+    );
+    assert!(
+        crate::hooks::harness_match::harness_install_approval_needed(
+            "locaility_harness",
+            &json!({"action": "bridge_wire", "bridge": "blender-mcp", "dry_run": true}),
+            &json!({}),
+        )
+        .is_none(),
+        "MCP bridge_wire dry_run=true must not prompt"
+    );
+    assert!(
+        crate::hooks::harness_match::harness_install_approval_needed(
+            "Bash",
+            &json!({"command": "locaility harness bridge install blender-mcp --yes"}),
+            &json!({}),
+        )
+        .is_some(),
+        "shell bridge install must trigger PreToolUse approval"
+    );
+    assert!(
+        crate::hooks::harness_match::harness_install_approval_needed(
+            "Bash",
+            &json!({"command": "locaility harness bridge wire blender-mcp --dry-run"}),
+            &json!({}),
+        )
+        .is_none(),
+        "shell bridge wire --dry-run must not prompt"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
