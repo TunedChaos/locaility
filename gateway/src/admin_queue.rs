@@ -20,18 +20,14 @@ mod retry;
 pub use retry::{queue_retry, queue_retry_batch};
 
 const DEFAULT_CANCEL_REASON: &str = "user_cancelled";
+pub(super) const MAX_QUEUE_ADMIN_BODY_BYTES: usize = 256 * 1024;
 
 fn parse_cancel_reason(body: &Bytes) -> Result<String, GatewayError> {
     if body.is_empty() {
         return Ok(DEFAULT_CANCEL_REASON.to_string());
     }
-    let val: Value = serde_json::from_slice(body)
-        .map_err(|_| GatewayError::invalid_request("request body is not valid JSON"))?;
-    if !val.is_object() {
-        return Err(GatewayError::invalid_request(
-            "request body must be a JSON object",
-        ));
-    }
+    let val: Value = crate::safe_json::parse_bounded_json_object(body, MAX_QUEUE_ADMIN_BODY_BYTES)
+        .map_err(GatewayError::invalid_request)?;
     let reason = val
         .get("reason")
         .and_then(Value::as_str)
@@ -42,8 +38,8 @@ fn parse_cancel_reason(body: &Bytes) -> Result<String, GatewayError> {
 }
 
 pub fn parse_batch_dismiss_body(body: &Bytes) -> Result<BulkDismissTarget, GatewayError> {
-    let val: Value = serde_json::from_slice(body)
-        .map_err(|_| GatewayError::invalid_request("request body is not valid JSON"))?;
+    let val: Value = crate::safe_json::parse_bounded_json_object(body, MAX_QUEUE_ADMIN_BODY_BYTES)
+        .map_err(GatewayError::invalid_request)?;
     let Some(obj) = val.as_object() else {
         return Err(GatewayError::invalid_request(
             "request body must be a JSON object",
@@ -260,5 +256,12 @@ mod tests {
             br#"{"all":true,"request_ids":["a"]}"#
         ))
         .is_err());
+    }
+
+    #[test]
+    fn parse_queue_admin_bodies_enforce_bounded_json_limits() {
+        let oversized = format!(r#"{{"all":true,"pad":"{}"}}"#, "x".repeat(300 * 1024));
+        assert!(parse_batch_dismiss_body(&Bytes::from(oversized.clone())).is_err());
+        assert!(parse_cancel_reason(&Bytes::from(oversized)).is_err());
     }
 }

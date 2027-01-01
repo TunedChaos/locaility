@@ -27,8 +27,9 @@ pub enum BatchRetryTarget {
 }
 
 pub fn parse_batch_retry_body(body: &Bytes) -> Result<BatchRetryTarget, GatewayError> {
-    let val: Value = serde_json::from_slice(body)
-        .map_err(|_| GatewayError::invalid_request("request body is not valid JSON"))?;
+    let val: Value =
+        crate::safe_json::parse_bounded_json_object(body, super::MAX_QUEUE_ADMIN_BODY_BYTES)
+            .map_err(GatewayError::invalid_request)?;
     let Some(obj) = val.as_object() else {
         return Err(GatewayError::invalid_request(
             "request body must be a JSON object",
@@ -644,5 +645,14 @@ mod tests {
             extract_reply_text("/v1/audio/transcriptions", &asr_reply).as_deref(),
             Some("transcribed speech")
         );
+    }
+
+    #[test]
+    fn parse_batch_retry_enforces_bounded_json_limits() {
+        let oversized = format!(
+            r#"{{"all_incomplete":true,"pad":"{}"}}"#,
+            "x".repeat(300 * 1024)
+        );
+        assert!(parse_batch_retry_body(&Bytes::from(oversized)).is_err());
     }
 }
