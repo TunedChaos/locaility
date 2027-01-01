@@ -179,15 +179,32 @@ pub(crate) async fn control_post_models(
                 );
             }
             if targets.is_empty() {
+                let (rpc_files, rpc_bytes) = if !state.rpc.has_active_session().await {
+                    crate::node_rpc::prune_rpc_cache(&state.state_dir).unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
                 return scrubbed_reply(
                     &state,
                     StatusCode::OK,
-                    json!({ "ok": true, "applied": true, "removed": [], "report": rep }),
+                    json!({
+                        "ok": true,
+                        "applied": true,
+                        "removed": [],
+                        "rpc_cache_removed_files": rpc_files,
+                        "rpc_cache_reclaimed_bytes": rpc_bytes,
+                        "report": rep
+                    }),
                 );
             }
             if !blocking.is_empty() {
                 return execution_locked_response(&blocking, None);
             }
+            let (rpc_files, rpc_bytes) = if !state.rpc.has_active_session().await {
+                crate::node_rpc::prune_rpc_cache(&state.state_dir).unwrap_or((0, 0))
+            } else {
+                (0, 0)
+            };
             let mut cfg = match read_config_json(&state.config_path) {
                 Ok(v) => v,
                 Err(resp) => return resp,
@@ -211,6 +228,8 @@ pub(crate) async fn control_post_models(
                     "ok": true,
                     "applied": true,
                     "removed": removed_list,
+                    "rpc_cache_removed_files": rpc_files,
+                    "rpc_cache_reclaimed_bytes": rpc_bytes,
                     "report": rep,
                 }),
             )

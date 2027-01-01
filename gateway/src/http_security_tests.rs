@@ -164,6 +164,8 @@ fn mutating_detection() {
     assert!(is_mutating_or_upgrade(&Method::POST, &post));
     let ws = headers(&[("upgrade", "websocket"), ("connection", "Upgrade")]);
     assert!(is_mutating_or_upgrade(&Method::GET, &ws));
+    let rpc = headers(&[("upgrade", "locaility-rpc-v1"), ("connection", "Upgrade")]);
+    assert!(is_mutating_or_upgrade(&Method::GET, &rpc));
 }
 
 #[test]
