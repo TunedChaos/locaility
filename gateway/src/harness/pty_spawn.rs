@@ -230,7 +230,7 @@ pub(super) fn preflight_install_entry(
         .into_iter()
         .find(|e| e.id == harness_id)
         .ok_or_else(|| format!("unknown harness '{harness_id}'"))?;
-    crate::licensing::ensure_harness_consent(
+    crate::harness::licensing::ensure_harness_consent(
         state_dir,
         &entry,
         accept_license,

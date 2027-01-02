@@ -43,7 +43,7 @@ impl Scheduler {
             .slots
             .iter()
             .map(|s| {
-                let eff = crate::hardware_caps::effective_slot_mem(
+                let eff = crate::hardware_caps_fleet::effective_slot_mem(
                     &self.inner.node_caps,
                     &reserves,
                     &st.slots,
@@ -111,7 +111,7 @@ impl Scheduler {
         st.slots
             .iter()
             .map(|s| {
-                let eff = crate::hardware_caps::effective_slot_mem(
+                let eff = crate::hardware_caps_fleet::effective_slot_mem(
                     &self.inner.node_caps,
                     &reserves,
                     &st.slots,
@@ -166,7 +166,7 @@ impl Scheduler {
                 .slots
                 .iter()
                 .filter(|s| {
-                    crate::hardware_caps::fits_model_live(
+                    crate::hardware_caps_fleet::fits_model_live(
                         &cfg,
                         &self.inner.node_caps,
                         &st,
@@ -231,7 +231,7 @@ impl Scheduler {
                         })
                         .or_else(|| {
                             st.slots.iter().find(|s| {
-                                crate::hardware_caps::fits_model_live(
+                                crate::hardware_caps_fleet::fits_model_live(
                                     &cfg,
                                     &self.inner.node_caps,
                                     &st,
@@ -333,7 +333,7 @@ impl Scheduler {
                     .slots
                     .iter()
                     .filter(|s| {
-                        crate::hardware_caps::fits_model_live(cfg, caps, st, s, model)
+                        crate::hardware_caps_fleet::fits_model_live(cfg, caps, st, s, model)
                             && placeable(st, s, &[])
                     })
                     .collect();

@@ -359,7 +359,7 @@ fn cmd_select(argv: &[String], entries: &[HarnessEntry], state_dir: &Path) -> i3
         }
     }
     if !dry_run {
-        if let Err(err) = crate::licensing::ensure_harness_consent(
+        if let Err(err) = crate::harness::licensing::ensure_harness_consent(
             state_dir,
             entry,
             accept_license_flag,

@@ -324,34 +324,6 @@ pub fn hot_lora_swap_s(spec: &ModelSpec) -> f64 {
 
 /// Search `PATH` plus `~/.local/bin` (so systemd user services with minimal
 /// `PATH` still locate user-installed `whisper-server` / `sd-server` binaries).
-pub fn resolve_binary_on_path_or_user_local(bin: &str) -> Option<std::path::PathBuf> {
-    let p = Path::new(bin);
-    if bin.contains(std::path::MAIN_SEPARATOR) || bin.contains('/') {
-        return p.is_file().then(|| p.to_path_buf());
-    }
-    let mut search_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-        .map(|pv| std::env::split_paths(&pv).collect())
-        .unwrap_or_default();
-    let user_local = expand_home("~/.local/bin");
-    if !search_dirs.iter().any(|d| d == &user_local) {
-        search_dirs.push(user_local);
-    }
-    for dir in search_dirs {
-        let cand = dir.join(bin);
-        if cand.is_file() {
-            return Some(cand);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{bin}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
 /// Build `argv` for a managed `stable-diffusion.cpp` HTTP server (`sd-server`),
 /// exposing OpenAI-compatible `POST /v1/images/generations`.
 pub fn sdcpp_argv(

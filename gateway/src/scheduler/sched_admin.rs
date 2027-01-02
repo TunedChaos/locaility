@@ -72,7 +72,7 @@ impl Scheduler {
                             return Ok(st.slots[idx].entry());
                         }
                         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
-                        if !crate::hardware_caps::fits_model_live(
+                        if !crate::hardware_caps_fleet::fits_model_live(
                             &cfg,
                             &self.inner.node_caps,
                             &st,
@@ -167,7 +167,7 @@ impl Scheduler {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .reserves();
-            let eff = crate::hardware_caps::effective_slot_mem(
+            let eff = crate::hardware_caps_fleet::effective_slot_mem(
                 &self.inner.node_caps,
                 &reserves,
                 &st.slots,
@@ -212,7 +212,13 @@ impl Scheduler {
             .iter()
             .enumerate()
             .filter(|(_, slot)| {
-                crate::hardware_caps::fits_model_live(&cfg, &self.inner.node_caps, st, slot, model)
+                crate::hardware_caps_fleet::fits_model_live(
+                    &cfg,
+                    &self.inner.node_caps,
+                    st,
+                    slot,
+                    model,
+                )
             })
             .map(|(idx, _)| idx)
             .collect();

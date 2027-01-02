@@ -156,7 +156,12 @@ pub fn evaluate_hook_formatted(
 }
 
 fn eval_session_start(state_dir: &Path) -> Value {
-    let res = version::update_check(state_dir, None, false);
+    let res = version::update_check_with_hook(
+        state_dir,
+        None,
+        false,
+        Some(crate::harness::intel_sync::maybe_trigger_weekly_intel_background),
+    );
     let status = res
         .get("status")
         .and_then(Value::as_str)

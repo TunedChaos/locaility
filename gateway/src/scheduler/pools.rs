@@ -9,10 +9,8 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::ModelSpec;
 use crate::error::GatewayError;
 use crate::state::AppState;
 
@@ -20,76 +18,9 @@ static WEIGHTED_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // -- configuration ------------------------------------------------------------
 
-/// Routing strategy for a virtual model pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PoolStrategy {
-    #[default]
-    QualityFirst,
-    Fastest,
-    Weighted,
-}
-
-impl PoolStrategy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PoolStrategy::QualityFirst => "quality_first",
-            PoolStrategy::Fastest => "fastest",
-            PoolStrategy::Weighted => "weighted",
-        }
-    }
-}
-
-/// Top-level `pools.<name>` config entry (additive, schema v1).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct PoolConfig {
-    pub models: Vec<String>,
-    pub strategy: PoolStrategy,
-    pub overflow_wait_ms: u64,
-    pub advertise_in_models: bool,
-}
-
-impl Default for PoolConfig {
-    fn default() -> Self {
-        Self {
-            models: Vec::new(),
-            strategy: PoolStrategy::QualityFirst,
-            overflow_wait_ms: 5000,
-            advertise_in_models: true,
-        }
-    }
-}
-
-/// Validate all configured pools at startup and `/admin/reload`.
-pub fn validate_pools(
-    models: &BTreeMap<String, ModelSpec>,
-    pools: &BTreeMap<String, PoolConfig>,
-) -> Result<(), String> {
-    let mut errors = Vec::new();
-    for (name, pool) in pools {
-        if name.trim().is_empty() {
-            errors.push("pool name cannot be empty".to_string());
-            continue;
-        }
-        if models.contains_key(name) {
-            errors.push(format!("pool '{name}' collides with a configured model"));
-        }
-        if pool.models.is_empty() {
-            errors.push(format!("pool '{name}' has an empty models list"));
-        }
-        for member in &pool.models {
-            if !models.contains_key(member) {
-                errors.push(format!("pool '{name}' references unknown model '{member}'"));
-            }
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
-}
+#[cfg(test)]
+pub use locaility_core::shared_types::validate_pools;
+pub use locaility_core::shared_types::{PoolConfig, PoolStrategy};
 
 // -- pure pool member selection -----------------------------------------------
 

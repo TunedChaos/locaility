@@ -478,6 +478,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "locaility-core"
+version = "0.39.2"
+dependencies = [
+ "axum",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "locaility-dashboard"
 version = "0.39.2"
 
@@ -495,6 +512,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "locaility-core",
  "locaility-dashboard",
  "rusqlite",
  "serde",

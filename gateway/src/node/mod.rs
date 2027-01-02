@@ -6,7 +6,6 @@
 #![allow(clippy::module_inception)]
 
 pub(crate) mod node;
-pub(crate) mod node_auth;
 pub(crate) mod node_busy;
 pub(crate) mod node_control;
 pub(crate) mod node_control_ops;
@@ -25,7 +24,6 @@ pub(crate) mod node_rpc;
 #[cfg(test)]
 mod node_rpc_tests;
 pub(crate) mod node_staging;
-pub(crate) mod node_transport;
 pub(crate) mod node_view;
 pub(crate) mod rpc_tunnel;
 pub(crate) mod staging;

@@ -56,7 +56,7 @@ pub(super) fn handle_pty_and_secrets_post(
                         .ok_or_else(|| format!("unknown harness '{hid}'"))?;
                     let prereq_rep = check_prereqs(Some(&entry.id), &entry.prereqs);
                     let req_consent =
-                        crate::licensing::consent::harness_requires_explicit_consent(entry);
+                        crate::harness::licensing::harness_requires_explicit_consent(entry);
                     Ok((
                         json!({
                             "dry_run": true,

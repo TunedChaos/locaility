@@ -125,11 +125,16 @@ impl Scheduler {
         let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.slots.iter().any(|slot| {
-            crate::hardware_caps::fits_model_live(&cfg, &self.inner.node_caps, &st, slot, model)
-                && slot
-                    .held_by
-                    .as_deref()
-                    .is_some_and(|h| !same_or_sibling_task(h, task))
+            crate::hardware_caps_fleet::fits_model_live(
+                &cfg,
+                &self.inner.node_caps,
+                &st,
+                slot,
+                model,
+            ) && slot
+                .held_by
+                .as_deref()
+                .is_some_and(|h| !same_or_sibling_task(h, task))
         })
     }
 

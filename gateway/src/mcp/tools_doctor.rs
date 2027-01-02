@@ -85,7 +85,12 @@ fn call_doctor(args: &Value, state_dir: &Path) -> Value {
             tool_ok(serde_json::to_string(&out).unwrap_or_default())
         }
         "update_check" => {
-            let mut res = crate::version::update_check(state_dir, None, force);
+            let mut res = crate::version::update_check_with_hook(
+                state_dir,
+                None,
+                force,
+                Some(crate::harness::intel_sync::maybe_trigger_weekly_intel_background),
+            );
             crate::setup::enforce::annotate_update_check(state_dir, &mut res);
             tool_ok(serde_json::to_string(&res).unwrap_or_default())
         }

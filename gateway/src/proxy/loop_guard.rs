@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
 use bytes::Bytes;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+pub use locaility_core::shared_types::LoopGuardConfig;
 
 use text::{
     distinct_alnum_words, estimate_delta_tokens, extract_deltas, hash_str, normalize_whitespace,
@@ -28,46 +29,6 @@ const MAX_TAIL_BYTES: usize = 4096;
 const MAX_LINE_BUF_BYTES: usize = 1024;
 const LINE_WINDOW_CAP: usize = 32;
 const PERIODIC_CHECK_STRIDE_TOKENS: u64 = 8;
-
-/// Gateway configuration block (`gateway.loop_guard` in `config.json`).
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct LoopGuardConfig {
-    /// Enable automatic mid-stream loop, reasoning-starvation, and stall detection.
-    pub enabled: bool,
-    /// Minimum generated tokens before repetition checks activate.
-    pub min_tokens_before_check: u64,
-    /// Consecutive periodic block repeats inside reasoning text that trigger abort.
-    pub reasoning_repeat_threshold: usize,
-    /// Consecutive periodic block repeats inside answer content or tool calls that trigger abort.
-    pub content_repeat_threshold: usize,
-    /// Minimum normalized character length of a repeating phrase/block.
-    pub min_pattern_chars: usize,
-    /// Maximum normalized character length inspected for periodic suffix loops.
-    pub max_pattern_chars: usize,
-    /// Fraction of `max_tokens` (`0.5..=0.99`) that reasoning may consume with zero answer tokens.
-    pub reasoning_starvation_ratio: f64,
-    /// Minimum `max_tokens` budget required before reasoning-starvation checks apply.
-    pub reasoning_starvation_min_budget: u32,
-    /// Maximum seconds between tokens once the first token has arrived (`<= 0` disables).
-    pub post_ttft_stall_timeout_s: f64,
-}
-
-impl Default for LoopGuardConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            min_tokens_before_check: 128,
-            reasoning_repeat_threshold: 4,
-            content_repeat_threshold: 6,
-            min_pattern_chars: 24,
-            max_pattern_chars: 512,
-            reasoning_starvation_ratio: 0.85,
-            reasoning_starvation_min_budget: 1024,
-            post_ttft_stall_timeout_s: 120.0,
-        }
-    }
-}
 
 /// True when the caller explicitly passed `X-LOCAILITY-Loop-Guard: off|false|0|none`.
 pub fn loop_guard_bypassed(headers: &HeaderMap) -> bool {

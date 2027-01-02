@@ -567,3 +567,76 @@ pub fn maybe_trigger_weekly_intel_background(state_dir: &Path) {
             let _ = sync_weekly_intel_live(&sd, false, false, false);
         });
 }
+
+#[cfg(test)]
+mod vault_key_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
+    use crate::secrets_store::{
+        resolve_env_or_secret, store_vault_entry_with_provider, KeyringProvider,
+    };
+
+    struct UnavailableKeyring;
+    impl KeyringProvider for UnavailableKeyring {
+        fn tool_name(&self) -> Option<&str> {
+            None
+        }
+        fn is_available(&self) -> bool {
+            false
+        }
+        fn store(&self, _name: &str, _value: &str) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        fn lookup(&self, _name: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn delete(&self, _name: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn intel_sync_resolves_stored_aa_key_from_vault() {
+        let _lock = lock_env();
+        let _unset_aa = EnvGuard::remove("ARTIFICIAL_ANALYSIS_API_KEY");
+        let dir = unique_temp_dir("locaility-secrets-intel");
+        let kr = UnavailableKeyring;
+        store_vault_entry_with_provider(
+            &dir,
+            "ARTIFICIAL_ANALYSIS_API_KEY",
+            "aa_vault_key_777",
+            &kr,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_env_or_secret(&dir, "ARTIFICIAL_ANALYSIS_API_KEY").as_deref(),
+            Some("aa_vault_key_777")
+        );
+        let mut saw_aa_bearer: Option<String> = None;
+        let res =
+            apply_feed_refresh_with_reader(&dir, 1_700_000_000, |url, _max, bearer, _trust| {
+                if url.contains("artificialanalysis.ai") {
+                    saw_aa_bearer = bearer.map(str::to_string);
+                    return Ok(json!({
+                        "data": [{
+                            "slug": "qwen3-coder-30b",
+                            "name": "Qwen3 Coder 30B",
+                            "evaluations": {
+                                "artificial_analysis_coding_index": 82.5,
+                                "artificial_analysis_intelligence_index": 79.0
+                            }
+                        }]
+                    }));
+                }
+                if url.contains("openrouter.ai") {
+                    return Ok(json!({"data": []}));
+                }
+                Err("skip".to_string())
+            });
+        assert!(res.is_ok(), "feed refresh failed: {res:?}");
+        assert_eq!(saw_aa_bearer.as_deref(), Some("aa_vault_key_777"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

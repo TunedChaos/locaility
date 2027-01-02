@@ -117,9 +117,7 @@ pub fn effective_load_memory_gib(model_name: &str, m: &crate::config::ModelSpec)
     None
 }
 
-pub fn which(bin: &str) -> Option<PathBuf> {
-    lora_media::resolve_binary_on_path_or_user_local(bin)
-}
+pub use locaility_core::fs_paths::which;
 
 pub fn port_free(host: &str, port: u16) -> bool {
     TcpListener::bind((host, port)).is_ok()

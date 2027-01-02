@@ -7,11 +7,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-use bytes::Bytes;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
-
 use crate::config::Config;
 use crate::controller::Controller;
 use crate::live::LiveTracker;
@@ -19,14 +14,7 @@ use crate::scheduler::Scheduler;
 use crate::task_holds::TaskHolds;
 use crate::usage::UsageDb;
 
-/// The type of the shared backend HTTP client. Request bodies are fully
-/// buffered; response bodies arrive as `hyper::body::Incoming`.
-pub type BackendClient = Client<HttpConnector, http_body_util::Full<Bytes>>;
-
-/// Build the reusable backend client (spec 3.4).
-pub fn build_backend_client() -> BackendClient {
-    Client::builder(TokioExecutor::new()).build_http()
-}
+pub use locaility_core::http_client::{build_backend_client, BackendClient};
 
 /// Everything a handler needs. Cheap to clone: every field is an Arc or a
 /// Clone wrapper.

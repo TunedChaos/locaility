@@ -11,10 +11,11 @@ mod bandit_group;
 mod bench;
 #[path = "cli/mod.rs"]
 mod cli_group;
-mod clock;
 #[path = "config/mod.rs"]
 mod config_group;
 mod control;
+#[path = "db/mod.rs"]
+mod db_group;
 mod doctor;
 mod energy;
 #[path = "events/mod.rs"]
@@ -22,15 +23,11 @@ mod events_group;
 mod facets;
 mod finder;
 mod gateway_boot;
-#[path = "hardware/mod.rs"]
-mod hardware_group;
 mod harness;
 mod hooks;
 #[path = "http/mod.rs"]
 mod http_group;
-mod kit;
 mod lan;
-mod licensing;
 mod mcp;
 mod monitor;
 #[path = "node/mod.rs"]
@@ -39,19 +36,16 @@ mod profiles;
 mod protocols;
 #[path = "proxy/mod.rs"]
 mod proxy_group;
-mod queue_store;
 #[path = "rules/mod.rs"]
 mod rules_group;
 mod runtime;
 #[path = "scheduler/mod.rs"]
 mod scheduler_group;
 mod scorecard;
-mod secrets_store;
 mod service;
 mod setup;
 mod sharding;
 mod tui;
-mod version;
 
 pub(crate) use admin_group::{
     admin, admin_bench, admin_licenses, admin_node_models, admin_plan, admin_queue, admin_tasks,
@@ -66,28 +60,25 @@ pub(crate) use cli_group::{
     cli_pipe, cli_plan, cli_review, cli_rules, cli_run, cli_run_unload, cli_self_update, cli_top,
     cli_usage, cli_use, cli_wait, release_notes,
 };
-pub(crate) use config_group::{
-    config, config_normalize, planner, planner_sharded, schema, slot_identity, slot_migration,
-};
-#[path = "db/mod.rs"]
-mod db_group;
-pub(crate) use db_group::{db_maint, db_ops, db_pragmas, task_holds, usage, usage_actors};
+pub(crate) use config_group::{planner, planner_sharded, schema};
+pub(crate) use db_group::{db_maint, db_ops, task_holds, usage, usage_actors};
 pub(crate) use events_group::{
     events, events_admin, events_http, events_io, events_node, events_sched,
 };
-pub(crate) use hardware_group::{
-    device, hardware, hardware_caps, hardware_live, hardware_net, hardware_storage, mem_diet,
-    resources,
-};
-pub(crate) use http_group::{
-    error, error_slice, http_client, http_security, safe_json, sanitize, secrets,
+pub(crate) use http_group::http_security;
+pub(crate) use locaility_core::config_group::{config, config_normalize};
+pub(crate) use locaility_core::{
+    app_guard, app_identity, clock, db_pragmas, device, error, error_slice, hardware,
+    hardware_caps, hardware_net, hardware_storage, http_client, kit, licensing, mem_diet,
+    node_auth, node_transport, queue_store, resources, safe_json, sanitize, secrets, secrets_store,
+    slot_identity, slot_migration, version,
 };
 pub(crate) use node_group::{
-    node, node_auth, node_busy, node_control, node_control_ops, node_discovery, node_distributed,
-    node_energy, node_failover, node_handlers, node_health, node_models, node_rpc, node_staging,
-    node_transport, node_view, rpc_tunnel, staging,
+    node, node_busy, node_control, node_control_ops, node_discovery, node_distributed, node_energy,
+    node_failover, node_handlers, node_health, node_models, node_rpc, node_staging, node_view,
+    rpc_tunnel, staging,
 };
-pub(crate) use proxy_group::{app_guard, app_identity, inflight_cancel, lb, loop_guard, proxy};
+pub(crate) use proxy_group::{inflight_cancel, lb, loop_guard, proxy};
 pub(crate) use rules_group::{rules, rules_audit, verify_receipt};
 pub(crate) use scheduler_group::{
     contention, controller, hardware_caps_fleet, placement, pools, reaper, reserve_gate,

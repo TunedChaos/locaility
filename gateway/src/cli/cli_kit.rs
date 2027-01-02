@@ -456,7 +456,12 @@ pub fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "update-check" => {
             let force = argv.iter().any(|a| a == "--force");
             let as_json = argv.iter().any(|a| a == "--json");
-            let mut res = version::update_check(&state_dir, None, force);
+            let mut res = version::update_check_with_hook(
+                &state_dir,
+                None,
+                force,
+                Some(crate::harness::intel_sync::maybe_trigger_weekly_intel_background),
+            );
             crate::setup::enforce::annotate_update_check(&state_dir, &mut res);
             if as_json {
                 println!("{res}");

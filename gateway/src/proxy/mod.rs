@@ -1,14 +1,10 @@
 // gateway/src/proxy/mod.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! OpenAI-compatible inference proxy, streaming forwarding, desktop app
-//! contention guard, and adaptive EWMA load balancing.
+//! OpenAI-compatible inference proxy, streaming forwarding, and adaptive EWMA
+//! load balancing.
 
 #![allow(clippy::module_inception)]
 
-pub(crate) mod app_guard;
-#[cfg(test)]
-mod app_guard_tests;
-pub(crate) mod app_identity;
 pub(crate) mod inflight_cancel;
 pub(crate) mod lb;
 #[cfg(test)]

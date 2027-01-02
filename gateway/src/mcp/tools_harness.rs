@@ -166,7 +166,7 @@ pub async fn call(name: &str, args: &Value, state_dir: &Path) -> Option<Value> {
                     let installed = detected.iter().any(|d| d.id == e.id && d.installed);
                     let prereqs = check_prereqs(Some(&e.id), &e.prereqs);
                     let req_consent =
-                        crate::licensing::consent::harness_requires_explicit_consent(e);
+                        crate::harness::licensing::harness_requires_explicit_consent(e);
                     json!({
                         "id": e.id,
                         "name": e.display_name(),

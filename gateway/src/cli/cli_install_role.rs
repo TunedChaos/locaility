@@ -178,30 +178,8 @@ fn detect_role() -> Option<MachineRole> {
     }
 }
 
-/// Generate 32 cryptographic random bytes formatted as 64 lowercase hex chars.
-/// Fails closed if the OS CSPRNG is unavailable.
-pub fn generate_hex_token_32b() -> Result<String, String> {
-    let mut buf = [0u8; 32];
-    crate::slot_identity::fill_os_csprng(&mut buf)?;
-    let mut out = String::with_capacity(64);
-    for b in buf {
-        out.push_str(&format!("{b:02x}"));
-    }
-    Ok(out)
-}
-
-pub(crate) fn env_value(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let t = line.trim();
-        if t.starts_with('#') {
-            return None;
-        }
-        t.strip_prefix(key)
-            .and_then(|rest| rest.strip_prefix('='))
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-    })
-}
+pub use locaility_core::crypto::generate_hex_token_32b;
+pub(crate) use locaility_core::crypto::env_value;
 
 fn home_dir() -> Result<PathBuf, String> {
     std::env::var_os("HOME")

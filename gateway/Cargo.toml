@@ -13,6 +13,7 @@ name = "locaility-gateway"
 path = "src/main.rs"
 
 [dependencies]
+locaility-core.workspace = true
 locaility-dashboard.workspace = true
 tokio.workspace = true
 axum.workspace = true

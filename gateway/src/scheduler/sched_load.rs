@@ -98,7 +98,7 @@ pub(crate) async fn run_load_with_origin(
                 st.slots[slot_idx].state = SlotState::Empty;
                 let has_failover = is_capacity && {
                     let cfg = inner.cfg.read().unwrap_or_else(|e| e.into_inner());
-                    crate::hardware_caps::has_other_fitting_slot(
+                    crate::hardware_caps_fleet::has_other_fitting_slot(
                         &cfg,
                         &inner.node_caps,
                         &st,

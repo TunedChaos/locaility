@@ -13,7 +13,9 @@ use axum::extract::Path;
 use axum::http::{header, StatusCode};
 use axum::response::Response;
 
-pub use locaility_dashboard::{lookup_asset, ASSETS, FALLBACK_HTML};
+#[cfg(test)]
+pub use locaility_dashboard::ASSETS;
+pub use locaility_dashboard::{lookup_asset, FALLBACK_HTML};
 
 const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const CACHE_NO_STORE: &str = "no-store";

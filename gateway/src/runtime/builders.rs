@@ -8,52 +8,7 @@ use serde_json::Value;
 
 use crate::config::{Config, ModelSpec, SlotConfig};
 
-pub fn expand_home(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            let mut out = PathBuf::from(home);
-            for seg in rest.split(['/', '\\']).filter(|s| !s.is_empty()) {
-                out.push(seg);
-            }
-            #[cfg(windows)]
-            let out = PathBuf::from(
-                out.to_string_lossy()
-                    .replace('/', std::path::MAIN_SEPARATOR_STR),
-            );
-            return out;
-        }
-    } else if raw == "~" {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            let out = PathBuf::from(home);
-            #[cfg(windows)]
-            let out = PathBuf::from(
-                out.to_string_lossy()
-                    .replace('/', std::path::MAIN_SEPARATOR_STR),
-            );
-            return out;
-        }
-    }
-    PathBuf::from(raw)
-}
-
-pub fn hf_hub_dir() -> PathBuf {
-    if let Some(v) = std::env::var_os("HF_HUB_CACHE").filter(|s| !s.is_empty()) {
-        return PathBuf::from(v);
-    }
-    let base = std::env::var_os("HF_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| expand_home("~/.cache/huggingface"));
-    let hub = base.join("hub");
-    // expand_home keeps the forward slashes of "~/.cache/huggingface"; use native
-    // separators on Windows so the printed path matches the Python backup.
-    #[cfg(windows)]
-    let hub = PathBuf::from(
-        hub.to_string_lossy()
-            .replace('/', std::path::MAIN_SEPARATOR_STR),
-    );
-    hub
-}
+pub use locaility_core::fs_paths::{expand_home, hf_hub_dir};
 
 pub fn is_downloaded(model: &ModelSpec) -> bool {
     if model.has_external_url() {

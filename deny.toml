@@ -31,12 +31,9 @@ allow = [
   "Zlib",
 ]
 exceptions = [
-  { allow = ["AGPL-3.0-or-later"], crate = "locaility-cli" },
   { allow = ["AGPL-3.0-or-later"], crate = "locaility-core" },
   { allow = ["AGPL-3.0-or-later"], crate = "locaility-dashboard" },
-  { allow = ["AGPL-3.0-or-later"], crate = "locaility-domain" },
   { allow = ["AGPL-3.0-or-later"], crate = "locaility-gateway" },
-  { allow = ["AGPL-3.0-or-later"], crate = "locaility-server" },
   { allow = ["AGPL-3.0-or-later"], crate = "xtask" },
 ]
 

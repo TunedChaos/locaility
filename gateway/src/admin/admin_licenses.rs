@@ -207,7 +207,7 @@ pub fn build_licenses_report(state_dir: &Path, include_markdown: bool) -> Value 
         if !is_inst && !is_wired {
             continue;
         }
-        let req_consent = crate::licensing::consent::harness_requires_explicit_consent(e);
+        let req_consent = crate::harness::licensing::harness_requires_explicit_consent(e);
         let consent_ok = !req_consent
             || e.licensing.as_ref().is_some_and(|l| {
                 has_consent(state_dir, ConsentSubjectKind::Harness, &e.id, &l.spdx_id)

@@ -6,36 +6,11 @@
 //! models while respecting live slot occupancy so single-slot setups avoid
 //! unloading a warm model just for one small triage check.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::config::ModelSpec;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tier {
-    Small,
-    Medium,
-    Large,
-}
-
-impl Tier {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Tier::Small => "small",
-            Tier::Medium => "medium",
-            Tier::Large => "large",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "small" | "s" | "fast" | "tiny" | "mini" => Some(Tier::Small),
-            "medium" | "m" | "mid" => Some(Tier::Medium),
-            "large" | "l" | "big" | "heavy" => Some(Tier::Large),
-            _ => None,
-        }
-    }
-}
+pub use locaility_core::shared_types::Tier;
 
 #[derive(Clone, Debug)]
 pub struct SlotSnapshot {

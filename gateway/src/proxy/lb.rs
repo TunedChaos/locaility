@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 #[path = "lb_hint.rs"]
@@ -39,76 +39,7 @@ pub const ROUTE_SINGLE_SLOT: &str = "single-slot";
 
 // -- configuration ------------------------------------------------------------
 
-/// Configuration for `gateway.load_balancing` (additive, schema v1).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct LoadBalancingConfig {
-    /// Dispatch mode: "adaptive" (default) or "weighted".
-    pub mode: String,
-    /// Smoothing factor in (0.0, 1.0] for EWMA throughput and latency updates.
-    pub ewma_alpha: f64,
-    /// Minimum observed completions per competing slot before adaptive ETA activates.
-    pub min_samples: u64,
-    /// Enable privacy-safe KV-prefix affinity across warm replicas.
-    pub prefix_affinity: bool,
-    /// Maximum prefix bytes hashed per request when deriving automatic prefix affinity.
-    pub prefix_bytes: usize,
-    /// Time-to-live in seconds for in-memory affinity bindings.
-    pub affinity_ttl_s: u64,
-    /// Maximum number of `(model, prefix_hash)` entries kept in the affinity map.
-    pub affinity_max_entries: usize,
-    /// Maximum extra wait (ms) tolerated to stay on a warm KV-affine replica.
-    pub affinity_max_wait_ms: u64,
-    /// Scale out onto an empty slot only when `best_ready_wait_ms > est_load_ms * factor`.
-    pub scale_out_load_factor: f64,
-    /// Also allow scale-out when queued waiters strictly exceed this depth.
-    pub scale_out_queue_depth: u32,
-}
-
-impl Default for LoadBalancingConfig {
-    fn default() -> Self {
-        Self {
-            mode: "adaptive".to_string(),
-            ewma_alpha: 0.25,
-            min_samples: 3,
-            prefix_affinity: true,
-            prefix_bytes: 2048,
-            affinity_ttl_s: 600,
-            affinity_max_entries: 512,
-            affinity_max_wait_ms: 1500,
-            scale_out_load_factor: 1.0,
-            scale_out_queue_depth: 2,
-        }
-    }
-}
-
-impl LoadBalancingConfig {
-    pub fn is_adaptive(&self) -> bool {
-        self.mode == "adaptive"
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        if self.mode != "adaptive" && self.mode != "weighted" {
-            return Err(format!(
-                "gateway.load_balancing.mode must be 'adaptive' or 'weighted', got '{}'",
-                self.mode
-            ));
-        }
-        if !self.ewma_alpha.is_finite() || self.ewma_alpha <= 0.0 || self.ewma_alpha > 1.0 {
-            return Err(format!(
-                "gateway.load_balancing.ewma_alpha must be in (0.0, 1.0], got {}",
-                self.ewma_alpha
-            ));
-        }
-        if !self.scale_out_load_factor.is_finite() || self.scale_out_load_factor < 0.0 {
-            return Err(format!(
-                "gateway.load_balancing.scale_out_load_factor must be >= 0.0, got {}",
-                self.scale_out_load_factor
-            ));
-        }
-        Ok(())
-    }
-}
+pub use locaility_core::shared_types::LoadBalancingConfig;
 
 // -- stateful LoadBalancer ----------------------------------------------------
 

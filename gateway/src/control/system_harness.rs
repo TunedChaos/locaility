@@ -105,7 +105,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
             let third_party_score = h_intel
                 .as_ref()
                 .and_then(|hi| hi.remote_scores.get(&e.id).copied());
-            let req_consent = crate::licensing::consent::harness_requires_explicit_consent(e);
+            let req_consent = crate::harness::licensing::harness_requires_explicit_consent(e);
             let consent_ok = !req_consent
                 || e.licensing.as_ref().is_some_and(|l| {
                     crate::licensing::has_consent(
@@ -285,7 +285,7 @@ fn exec_harness_select_or_sync(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !dry_run {
-        crate::licensing::ensure_harness_consent(
+        crate::harness::licensing::ensure_harness_consent(
             state_dir,
             entry,
             accept_lic,
@@ -355,7 +355,7 @@ fn exec_harness_install(
         entry.id
     );
 
-    let req_consent = crate::licensing::consent::harness_requires_explicit_consent(entry);
+    let req_consent = crate::harness::licensing::harness_requires_explicit_consent(entry);
     let consent_ok = !req_consent
         || entry.licensing.as_ref().is_some_and(|l| {
             crate::licensing::has_consent(
@@ -406,7 +406,7 @@ fn exec_harness_install(
         .get("accept_license")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    crate::licensing::ensure_harness_consent(
+    crate::harness::licensing::ensure_harness_consent(
         state_dir,
         entry,
         accept_lic,

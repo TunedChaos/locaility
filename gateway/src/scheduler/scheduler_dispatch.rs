@@ -162,7 +162,7 @@ fn target_has_healthy_fit(
     }
     st.slots.iter().any(|slot| {
         slot_matches_target(slot, hint)
-            && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
+            && crate::hardware_caps_fleet::fits_model_live(cfg, caps, st, slot, model)
             && usable_for(slot, task)
             && placeable(st, slot, exclude)
             && !crate::sharding::co_tenancy::blocked_by_co_tenancy(st, slot, task)
@@ -188,7 +188,7 @@ pub(crate) fn pick_slot_targeted(
         .enumerate()
         .filter(|(_, slot)| {
             (!restrict_target || slot_matches_target(slot, hint))
-                && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, model)
+                && crate::hardware_caps_fleet::fits_model_live(cfg, caps, st, slot, model)
                 && usable_for(slot, task)
                 && placeable(st, slot, exclude)
                 && !crate::sharding::co_tenancy::blocked_by_co_tenancy(st, slot, task)
@@ -285,7 +285,7 @@ pub(super) fn deferred_by(
         }
         let head = &queue[0];
         head.arrival < head_arrival
-            && crate::hardware_caps::fits_model_live(cfg, caps, st, slot, other)
+            && crate::hardware_caps_fleet::fits_model_live(cfg, caps, st, slot, other)
             && waiting_for_placement(st, other)
     })
 }
@@ -490,7 +490,7 @@ pub(super) fn try_place_targeted(
             .filter(|(_, s)| {
                 s.state == SlotState::Empty
                     && (!restrict_target || slot_matches_target(s, hint))
-                    && crate::hardware_caps::fits_model_live(cfg, caps, st, s, model)
+                    && crate::hardware_caps_fleet::fits_model_live(cfg, caps, st, s, model)
                     && usable_for(s, task)
                     && placeable(st, s, exclude)
                     && !crate::sharding::co_tenancy::blocked_by_co_tenancy(st, s, task)

@@ -62,24 +62,7 @@ fn default_shard_runtime() -> String {
     "llamacpp".to_string()
 }
 
-pub fn normalize_shard_nodes(raw: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for entry in raw {
-        let t = entry.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let norm = if t.eq_ignore_ascii_case("local") {
-            "local".to_string()
-        } else {
-            t.to_string()
-        };
-        if !out.contains(&norm) {
-            out.push(norm);
-        }
-    }
-    out
-}
+pub use locaility_core::shared_types::normalize_shard_nodes;
 
 fn is_accel_gpu(g: &GpuInfo) -> bool {
     matches!(g.vendor.as_str(), "nvidia" | "amd" | "apple") || g.unified == Some(true)

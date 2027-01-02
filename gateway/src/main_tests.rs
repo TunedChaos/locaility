@@ -168,3 +168,22 @@ fn module_layering_boundaries_hold_for_crate_extraction() {
         );
     }
 }
+
+#[test]
+fn locaility_core_crate_owns_foundational_primitives() {
+    assert_eq!(locaility_core::kit::VERSION, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        locaility_core::crypto::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        locaility_core::config::Config::default().schema_version,
+        locaility_core::schema::CONFIG_SCHEMA_VERSION
+    );
+    let gw_clock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/clock.rs");
+    assert!(
+        !gw_clock.exists(),
+        "clock.rs must live in crates/locaility-core, not {}",
+        gw_clock.display()
+    );
+}
