@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cli_kit::{load_config_json, take_opt_val};
 pub(super) use super::cli_portability::{cmd_audit, cmd_skills};
+use crate::cli_kit::{load_config_json, take_opt_val};
 
 use super::bridge_verify::BridgeVerifyMode;
 use super::prereqs::{check_prereqs, ensure_prereqs_cli};

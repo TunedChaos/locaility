@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::subagent_profiles::{run_subagent_profiles_action, SubagentProfilePlatform};
 use super::{run_platform_action, HookPlatform, HOOKS_USAGE};
 use crate::cli_kit::take_opt_val;
+use crate::hooks::subagent_profiles::{run_subagent_profiles_action, SubagentProfilePlatform};
 use crate::runtime;
 
 pub fn cmd_hooks(argv: &[String], state_dir: &Path) -> i32 {

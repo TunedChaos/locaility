@@ -20,6 +20,7 @@ use crate::version;
 use super::adapters::{encode_pre_tool, format_non_pre_tool, HookFormat, PreToolOutcome};
 use super::guards;
 use super::probe::probe_live_slots;
+#[cfg(test)]
 pub use super::state::record_pick_consultation;
 use super::state::{
     claim_unclaimed_global_pick, load_store, now_unix, save_store, session_id_from,
@@ -579,5 +580,3 @@ pub(crate) fn decide_pre_tool_outcome(
 #[path = "eval_post.rs"]
 mod eval_post;
 pub(crate) use eval_post::eval_post_tool_use;
-use eval_post::eval_stop;
-pub(super) use eval_post::inspect_gateway_stop;

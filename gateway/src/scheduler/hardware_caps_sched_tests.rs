@@ -473,3 +473,115 @@ async fn disk_offload_and_external_url_bypass_slot_memory_while_honoring_pin_and
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn cap_error(
+    need_gib: f64,
+    live_total_gib: f64,
+    reserve_gib: f64,
+    device: &str,
+) -> crate::resources::HardwareCapacityError {
+    crate::resources::HardwareCapacityError {
+        need_gib,
+        live_total_gib,
+        reserve_gib,
+        device: device.to_string(),
+        message: format!(
+            "need {need_gib} GiB, live cap {live_total_gib} GiB minus {reserve_gib} GiB reserve"
+        ),
+    }
+}
+
+#[test]
+fn fits_model_live_honors_device_scoped_capacity_blocks_even_for_disk_offload() {
+    let cfg = Config::from_value(&json!({
+        "runtime": "llamacpp",
+        "slots": [
+            {"name": "local-gpu", "node": "local", "device": "gpu", "memory_gib": 22.0},
+            {"name": "local-cpu", "node": "local", "device": "cpu", "execution_mode": "cpu", "memory_gib": 25.7},
+            {"name": "local-nvme", "node": "local", "device": "nvme", "execution_mode": "nvme", "memory_gib": 0.0}
+        ],
+        "models": {
+            "qwen4": {
+                "source": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS",
+                "allow_disk_offload": true,
+                "memory_gib": 32.5,
+                "pin": "node:local"
+            }
+        }
+    }))
+    .expect("valid config");
+    let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
+    let sched = Scheduler::new(shared_cfg, Controller::Static);
+    let caps = sched.node_capabilities();
+    {
+        let st = sched.inner.state.lock().expect("state lock");
+        assert!(crate::hardware_caps_fleet::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[0],
+            "qwen4"
+        ));
+        assert!(crate::hardware_caps_fleet::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[1],
+            "qwen4"
+        ));
+        assert!(crate::hardware_caps_fleet::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[2],
+            "qwen4"
+        ));
+    }
+
+    caps.record_capacity_failure("local", &cap_error(32.5, 30.2, 4.5, "cpu"));
+    {
+        let st = sched.inner.state.lock().expect("state lock");
+        assert!(crate::hardware_caps_fleet::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[0],
+            "qwen4"
+        ));
+        assert!(
+            !crate::hardware_caps_fleet::fits_model_live(&cfg, &caps, &st, &st.slots[1], "qwen4"),
+            "recorded CPU capacity failure must block local-cpu even when allow_disk_offload is true"
+        );
+        assert!(crate::hardware_caps_fleet::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[2],
+            "qwen4"
+        ));
+        assert!(crate::hardware_caps_fleet::has_other_fitting_slot(
+            &cfg, &caps, &st, "qwen4", 1
+        ));
+    }
+
+    caps.record_capacity_failure("local", &cap_error(0.0, 500.0, 0.0, "nvme"));
+    caps.record_capacity_failure("local", &cap_error(32.5, 22.0, 2.0, "vram"));
+    let st = sched.inner.state.lock().expect("state lock");
+    assert!(!crate::hardware_caps_fleet::fits_model_live(
+        &cfg,
+        &caps,
+        &st,
+        &st.slots[0],
+        "qwen4"
+    ));
+    assert!(!crate::hardware_caps_fleet::fits_model_live(
+        &cfg,
+        &caps,
+        &st,
+        &st.slots[2],
+        "qwen4"
+    ));
+    assert!(!crate::hardware_caps_fleet::has_other_fitting_slot(
+        &cfg, &caps, &st, "qwen4", 1
+    ));
+}

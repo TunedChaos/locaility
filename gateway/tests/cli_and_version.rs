@@ -80,7 +80,6 @@ pub(crate) fn run_git_isolated(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-
 fn write_fake_hardware(dir: &Path) -> PathBuf {
     let gib: u64 = 1024 * 1024 * 1024;
     let hw = dir.join("hw.json");
