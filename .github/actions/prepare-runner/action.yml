@@ -1,10 +1,11 @@
 # .github/actions/prepare-runner/action.yml
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# User-level toolchain bootstrap for unprivileged self-hosted runners.
-# GitHub-hosted jobs skip the install steps. No sudo, apt-get, or Docker.
+# User-level toolchain bootstrap for CI runners.
+# Self-hosted jobs install missing tools without sudo, apt-get, or Docker.
+# cargo-deny is installed as a pinned CLI on every runner that requests it.
 name: Prepare CI runner
-description: Install missing user-level toolchains on self-hosted runners and cap macOS cargo jobs.
+description: Install missing user-level toolchains and a pinned cargo-deny binary, and cap macOS cargo jobs.
 
 inputs:
   need-node:
@@ -29,7 +30,6 @@ runs:
       env:
         NEED_NODE: ${{ inputs.need-node }}
         NEED_JQ: ${{ inputs.need-jq }}
-        NEED_CARGO_DENY: ${{ inputs.need-cargo-deny }}
       run: |
         set -euo pipefail
 
@@ -100,34 +100,56 @@ runs:
           chmod +x "$HOME/.local/bin/jq"
         fi
 
-        if [ "$NEED_CARGO_DENY" = "true" ] && ! command -v cargo-deny >/dev/null 2>&1; then
-          echo "Installing cargo-deny into the runner home directory."
-          deny_ver="0.22.2"
-          deny_target=""
-          deny_sha=""
-          case "${RUNNER_OS}-${RUNNER_ARCH}" in
-            Linux-X64)
-              deny_target="x86_64-unknown-linux-musl"
-              deny_sha="9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
-              ;;
-            macOS-ARM64)
-              deny_target="aarch64-apple-darwin"
-              deny_sha="901e729e66a544985d85762b75d6e109e06a67372c8176a4faf7ef30ec2468cd"
-              ;;
-            *)
-              echo "ERROR: no pinned cargo-deny binary for ${RUNNER_OS}-${RUNNER_ARCH}." >&2
-              exit 1
-              ;;
-          esac
-          tmp="$(mktemp -d)"
-          archive="cargo-deny-${deny_ver}-${deny_target}.tar.gz"
-          curl -fsSL -o "${tmp}/${archive}" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${deny_ver}/${archive}"
-          verify_sha256 "$deny_sha" "${tmp}/${archive}"
-          tar -xzf "${tmp}/${archive}" -C "$tmp"
-          cp "${tmp}/cargo-deny-${deny_ver}-${deny_target}/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
-          chmod +x "$HOME/.cargo/bin/cargo-deny"
-          rm -rf "$tmp"
+    - name: Install pinned cargo-deny CLI
+      if: inputs.need-cargo-deny == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.cargo/bin"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.cargo/bin:$PATH"
+        if command -v cargo-deny >/dev/null 2>&1; then
+          cargo-deny --version
+          exit 0
         fi
+
+        verify_sha256() {
+          local expected="$1"
+          local file="$2"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${expected}  ${file}" | sha256sum -c
+          else
+            echo "${expected}  ${file}" | shasum -a 256 -c
+          fi
+        }
+
+        echo "Installing cargo-deny into the runner home directory."
+        deny_ver="0.22.2"
+        deny_target=""
+        deny_sha=""
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)
+            deny_target="x86_64-unknown-linux-musl"
+            deny_sha="9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+            ;;
+          macOS-ARM64)
+            deny_target="aarch64-apple-darwin"
+            deny_sha="901e729e66a544985d85762b75d6e109e06a67372c8176a4faf7ef30ec2468cd"
+            ;;
+          *)
+            echo "ERROR: no pinned cargo-deny binary for ${RUNNER_OS}-${RUNNER_ARCH}." >&2
+            exit 1
+            ;;
+        esac
+        tmp="$(mktemp -d)"
+        archive="cargo-deny-${deny_ver}-${deny_target}.tar.gz"
+        curl -fsSL -o "${tmp}/${archive}" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${deny_ver}/${archive}"
+        verify_sha256 "$deny_sha" "${tmp}/${archive}"
+        tar -xzf "${tmp}/${archive}" -C "$tmp"
+        cp "${tmp}/cargo-deny-${deny_ver}-${deny_target}/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+        chmod +x "$HOME/.cargo/bin/cargo-deny"
+        rm -rf "$tmp"
+        cargo-deny --version
 
     - name: Install Node.js on self-hosted runners when needed
       if: runner.environment == 'self-hosted' && inputs.need-node == 'true'
