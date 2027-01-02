@@ -24,7 +24,8 @@ use crate::lan::pairing::worker_join::{
     WorkerJoinMdnsGuard,
 };
 use crate::lan::resolver::{
-    active_local_lan_ips, discover_all_candidates, parse_endpoint_socket_addr, pick_nearest_healthy,
+    active_local_lan_ips, discover_candidates_with_mdns, parse_endpoint_socket_addr,
+    CandidateHealth,
 };
 use crate::service::DEFAULT_NODE_PORT;
 
@@ -98,7 +99,7 @@ async fn resolve_join_coordinator_async(
         }
     }
 
-    let candidates = discover_all_candidates(state_dir, &cfg, None, None, None).await;
+    let candidates = discover_candidates_with_mdns(state_dir, &cfg, None, None, None, true).await;
     let chosen = if let Some(raw_t) = target_opt
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "auto")
@@ -109,7 +110,41 @@ async fn resolve_join_coordinator_async(
             .cloned()
     } else {
         let local_ips = active_local_lan_ips();
-        pick_nearest_healthy(&candidates, &local_ips).cloned()
+        candidates
+            .iter()
+            .filter(|c| {
+                !c.is_local && c.protocol_compatible && c.health == CandidateHealth::Healthy
+            })
+            .min_by(|a, b| {
+                b.trusted
+                    .cmp(&a.trusted)
+                    .then_with(|| {
+                        let same_a = a.peer_ip.is_some_and(|ip| {
+                            local_ips.iter().any(|l| match (ip, *l) {
+                                (std::net::IpAddr::V4(x), std::net::IpAddr::V4(y)) => {
+                                    x.octets()[..3] == y.octets()[..3]
+                                }
+                                _ => false,
+                            })
+                        });
+                        let same_b = b.peer_ip.is_some_and(|ip| {
+                            local_ips.iter().any(|l| match (ip, *l) {
+                                (std::net::IpAddr::V4(x), std::net::IpAddr::V4(y)) => {
+                                    x.octets()[..3] == y.octets()[..3]
+                                }
+                                _ => false,
+                            })
+                        });
+                        same_b.cmp(&same_a)
+                    })
+                    .then_with(|| {
+                        a.rtt_ms
+                            .unwrap_or(u64::MAX)
+                            .cmp(&b.rtt_ms.unwrap_or(u64::MAX))
+                    })
+                    .then_with(|| a.id.cmp(&b.id))
+            })
+            .cloned()
     };
 
     let Some(cand) = chosen else {

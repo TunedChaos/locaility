@@ -18,8 +18,9 @@ use crate::lan::client_store::{
     ClientCoordinatorStore, SelectionMode, TrustMode, TrustedCoordinatorPin,
 };
 use crate::lan::resolver::{
-    active_local_lan_ips, discover_all_candidates, extract_url_host_port, is_loopback_url,
-    parse_endpoint_socket_addr, pick_nearest_healthy, CoordinatorCandidate,
+    active_local_lan_ips, discover_all_candidates, discover_candidates_with_mdns,
+    extract_url_host_port, is_loopback_url, parse_endpoint_socket_addr, pick_nearest_healthy,
+    CoordinatorCandidate,
 };
 use crate::lan::transport::probe_lan_identity;
 
@@ -80,12 +81,13 @@ pub fn cmd_list(argv: &[String], state_dir: &Path) -> i32 {
 
     let cfg = Config::load(&state_dir.join("config.json")).unwrap_or_default();
     let store = ClientCoordinatorStore::load_or_default(state_dir);
-    let candidates = run_async(discover_all_candidates(
+    let candidates = run_async(discover_candidates_with_mdns(
         state_dir,
         &cfg,
         domain.as_deref(),
         cfg_file.as_deref(),
         cfg_url.as_deref(),
+        true,
     ));
     let local_ips = active_local_lan_ips();
     let nearest_id = pick_nearest_healthy(&candidates, &local_ips).map(|c| c.id.clone());
@@ -316,12 +318,13 @@ pub fn cmd_select(argv: &[String], state_dir: &Path) -> i32 {
 
     // Check already-trusted pins first, then discovered candidates, then manual URL.
     let cfg = Config::load(&state_dir.join("config.json")).unwrap_or_default();
-    let candidates = run_async(discover_all_candidates(
+    let candidates = run_async(discover_candidates_with_mdns(
         state_dir,
         &cfg,
         domain.as_deref(),
         cfg_file.as_deref(),
         cfg_url.as_deref(),
+        true,
     ));
     let matched_cand = candidates.iter().find(|c| {
         !c.is_local

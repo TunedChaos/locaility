@@ -296,3 +296,61 @@ en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n\
     assert_eq!(mac_parsed[0].v4, vec![[198, 51, 100, 20]]);
     assert_eq!(mac_parsed[0].v6.len(), 1);
 }
+
+#[tokio::test]
+async fn udp_mdns_responder_sends_rfc6762_legacy_unicast_reply_to_ephemeral_querier() {
+    let dir = unique_temp_dir("mdns-unicast-reply");
+    let id = test_identity(&dir, IdentityRole::Coordinator);
+    let spec = ad_spec(&id);
+    let expected_fp = spec.identity.fingerprint();
+    let bus = std::sync::Arc::new(crate::events::EventBus::new());
+    let rx_sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback query listener");
+    let rx_addr = rx_sock.local_addr().unwrap();
+
+    let mut handle =
+        crate::lan::mdns::MdnsAdvertiserHandle::spawn_udp_advertiser_with_query_socket(
+            spec,
+            bus,
+            std::time::Duration::from_secs(60),
+            Some(rx_sock),
+        )
+        .expect("spawn advertiser");
+
+    let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral querier");
+    let query_pkt = DnsPacket {
+        id: 0,
+        is_response: false,
+        questions: vec![DnsQuestion {
+            name: crate::lan::SERVICE_COORDINATOR.to_string(),
+            qtype: TYPE_PTR,
+            qclass: CLASS_IN,
+        }],
+        answers: Vec::new(),
+    };
+    let wire = encode_packet(&query_pkt).unwrap();
+    client
+        .send_to(&wire, rx_addr)
+        .await
+        .expect("send PTR query");
+
+    let mut buf = [0u8; 4096];
+    let (n, _from) = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        client.recv_from(&mut buf),
+    )
+    .await
+    .expect("timed out waiting for RFC 6762 Section 6.7 unicast reply")
+    .expect("recv unicast mDNS reply");
+    let mut cache = CoordinatorDiscoveryCache::new();
+    cache.ingest_packet(&buf[..n], 1_000).unwrap();
+    let found = cache.candidates(1_000);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].fingerprint, expected_fp);
+
+    handle.stop_with_goodbye().await;
+    cleanup(&dir);
+}
