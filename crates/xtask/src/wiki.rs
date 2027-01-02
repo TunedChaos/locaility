@@ -411,6 +411,7 @@ fn run_git_with_auth(remote_url_override: bool, args: &[&str]) -> Result<bool, S
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.is_empty()));
     let mut cmd = Command::new("git");
+    crate::git::sanitize_git_env(&mut cmd);
     if !remote_url_override {
         if let Some(tok) = token {
             let b64 = base64_encode(format!("x-access-token:{tok}").as_bytes());
@@ -480,29 +481,18 @@ fn push_wiki(
             }
         }
 
-        let _ = Command::new("git")
-            .args([
-                "-C",
-                wiki_dir.to_str().unwrap(),
-                "config",
-                "user.name",
-                "github-actions[bot]",
-            ])
-            .output();
-        let _ = Command::new("git")
-            .args([
-                "-C",
-                wiki_dir.to_str().unwrap(),
+        let _ = crate::git::git_output(&wiki_dir, &["config", "user.name", "github-actions[bot]"]);
+        let _ = crate::git::git_output(
+            &wiki_dir,
+            &[
                 "config",
                 "user.email",
                 "41898282+github-actions[bot]@users.noreply.github.com",
-            ])
-            .output();
+            ],
+        );
 
-        let st = Command::new("git")
-            .args(["-C", wiki_dir.to_str().unwrap(), "status", "--porcelain"])
-            .output()
-            .map_err(|e| (1, e.to_string()))?;
+        let st =
+            crate::git::git_output(&wiki_dir, &["status", "--porcelain"]).map_err(|e| (1, e))?;
         if String::from_utf8_lossy(&st.stdout).trim().is_empty() {
             println!("sync-wiki: wiki-sync: up to date (no changes)");
             return Ok(());
@@ -511,23 +501,13 @@ fn push_wiki(
         let short = crate::git::git_stdout(repo_root, &["rev-parse", "--short", "HEAD"])
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "unknown".to_string());
-        let add_out = Command::new("git")
-            .args(["-C", wiki_dir.to_str().unwrap(), "add", "-A"])
-            .output()
+        let add_out = crate::git::git_output(&wiki_dir, &["add", "-A"])
             .map_err(|e| (1, format!("sync-wiki: failed to run git add: {e}")))?;
         if !add_out.status.success() {
             return Err((1, "sync-wiki: git add failed".into()));
         }
-        let commit_out = Command::new("git")
-            .args([
-                "-C",
-                wiki_dir.to_str().unwrap(),
-                "commit",
-                "-q",
-                "-m",
-                &format!("docs(wiki): sync from {short}"),
-            ])
-            .output()
+        let msg = format!("docs(wiki): sync from {short}");
+        let commit_out = crate::git::git_output(&wiki_dir, &["commit", "-q", "-m", &msg])
             .map_err(|e| (1, format!("sync-wiki: failed to run git commit: {e}")))?;
         if !commit_out.status.success() {
             return Err((1, "sync-wiki: git commit failed".into()));

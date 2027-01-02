@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
@@ -30,9 +29,8 @@ fn make_commit(sha: &str, subject: &str, body: &str) -> Commit {
 }
 
 fn git(cwd: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = crate::kit::isolated_git_cmd(cwd)
         .args(args)
-        .current_dir(cwd)
         .output()
         .unwrap();
     assert!(

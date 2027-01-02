@@ -45,6 +45,7 @@ const LOCAILITY_CMDS: &[&str] = &[
 ];
 
 const LLM_USE_CMDS: &[&str] = &[
+    "abort",
     "cancel",
     "down",
     "gateway",
@@ -75,6 +76,7 @@ const LLM_FIND_CMDS: &[&str] = &[
     "pending",
     "prune",
     "remove",
+    "repair-tools",
     "run-pending",
     "status",
 ];
@@ -204,7 +206,7 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "install check remove --platform --project --all --out --dry-run --json" -- "$cur") )
             ;;
         harness)
-            COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss bridge mcp migrate" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list recommend compare prereqs select sync-models run test-drive audit verify skills intel dismiss bridge mcp migrate --verify-bridge --no-verify-bridge --max-verify-rounds" -- "$cur") )
             ;;
         secret)
             COMPREPLY=( $(compgen -W "list set delete backends --stdin --json" -- "$cur") )
@@ -337,7 +339,7 @@ _locaility_dispatch() {{
                     _describe 'hooks action' cmds
                     ;;
                 harness)
-                    cmds=(list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss bridge mcp migrate)
+                    cmds=(list recommend compare prereqs select sync-models run test-drive audit verify skills intel dismiss bridge mcp migrate --verify-bridge --no-verify-bridge --max-verify-rounds)
                     _describe 'harness action' cmds
                     ;;
                 secret)
@@ -452,7 +454,16 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from hooks' -a 'install check remove'\n",
     );
     out.push_str(
-        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit skills intel dismiss bridge mcp migrate'\n",
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -a 'list recommend compare prereqs select sync-models run test-drive audit verify skills intel dismiss bridge mcp migrate'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -l verify-bridge -d 'Force headless companion bridge + VLM critic verification'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -l no-verify-bridge -d 'Bypass companion bridge verification'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from harness' -l max-verify-rounds -r -d 'Max closed-loop bridge repair rounds'\n",
     );
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from secret' -a 'list set delete backends'\n",
@@ -488,6 +499,9 @@ fn render_fish() -> String {
             "complete -c llm-find -n '__fish_use_subcommand' -a '{cmd}'\n"
         ));
     }
+    out.push_str(
+        "complete -c llm-find -n '__fish_seen_subcommand_from get' -l reinstall-venv -d 'Rebuild existing tool virtualenv with --clear'\n",
+    );
     for flag in GATEWAY_FLAGS {
         let name = flag.trim_start_matches('-');
         out.push_str(&format!("complete -c locaility-gateway -l '{name}'\n"));
@@ -539,7 +553,7 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
     }} elseif ($tokens[1].Value -eq 'profile') {{
         @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--require-attestation', '--no-pr')
     }} elseif ($tokens[1].Value -eq 'harness') {{
-        @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'dismiss', 'bridge', 'mcp', 'migrate', '--json', '--dry-run')
+        @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'verify', 'skills', 'intel', 'dismiss', 'bridge', 'mcp', 'migrate', '--verify-bridge', '--no-verify-bridge', '--max-verify-rounds', '--json', '--dry-run')
     }} elseif ($tokens[1].Value -eq 'secret') {{
         @('list', 'set', 'delete', 'backends', '--stdin', '--json')
     }} elseif ($tokens[1].Value -eq 'review-packet') {{

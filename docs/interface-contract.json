@@ -46,6 +46,7 @@
       "storage_pools",
       "tensor_split",
       "threads",
+      "tools",
       "webhooks"
     ],
     "subsystem_blocks": [
@@ -148,6 +149,24 @@
           "hardware_fingerprint",
           "model_id",
           "harness_id",
+          "task_tier",
+          "alpha",
+          "beta",
+          "ewma_latency_ms",
+          "ewma_tok_s",
+          "ewma_wh",
+          "total_runs",
+          "escalations",
+          "last_used_at",
+          "updated_at"
+        ],
+        "joint_arm_scorecards": [
+          "node_id",
+          "hardware_fingerprint",
+          "model_id",
+          "harness_id",
+          "bridge_id",
+          "facet",
           "task_tier",
           "alpha",
           "beta",
@@ -361,6 +380,7 @@
       { "path": "/admin/history", "methods": ["GET"] },
       { "path": "/admin/licenses", "methods": ["GET"] },
       { "path": "/admin/live", "methods": ["GET"] },
+      { "path": "/admin/live/{target}/cancel", "methods": ["POST"] },
       { "path": "/admin/load", "methods": ["POST"] },
       { "path": "/admin/monitor", "methods": ["GET"] },
       { "path": "/admin/nodes", "methods": ["GET"] },
@@ -462,6 +482,7 @@
       "version"
     ],
     "llm_use_commands": [
+      "abort",
       "cancel",
       "down",
       "gateway",
@@ -496,6 +517,7 @@
       "pending",
       "prune",
       "remove",
+      "repair-tools",
       "run-pending",
       "status"
     ],

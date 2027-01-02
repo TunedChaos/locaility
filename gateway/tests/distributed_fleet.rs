@@ -362,6 +362,15 @@ async fn static_and_file_discovery_routing_metadata_and_dead_peer_failover() {
     let disc_cfg = json!({
         "runtime": "llamacpp",
         "backend_port": free_port(),
+        "gateway": {
+            "host": "127.0.0.1",
+            "node_health_interval_s": 0.5,
+            "node_health_timeout_s": 0.5,
+            "node_failure_threshold": 1,
+        },
+        "preferences": {
+            "networked_nodes": "on"
+        },
         "discovery": {
             "mode": "file",
             "file": disc_file,
@@ -399,7 +408,12 @@ async fn static_and_file_discovery_routing_metadata_and_dead_peer_failover() {
     let seeds = disc_body["seeds"].as_array().expect("seeds array");
     assert_eq!(seeds.len(), 2);
     assert!(seeds.iter().all(|s| s["ok"].as_bool() == Some(true)));
-    let nodes_disc = get_req(gw_disc.port, "/admin/nodes", &[]).await.json();
+    let nodes_disc = wait_nodes_state(
+        gw_disc.port,
+        &[("gpu-node", "healthy"), ("cpu-node", "healthy")],
+        Duration::from_secs(10),
+    )
+    .await;
     check_node_metadata(&nodes_disc, "gpu-node", "discovered", &["gpu"], 2.0).unwrap();
     check_node_metadata(&nodes_disc, "cpu-node", "discovered", &["cpu"], 1.0).unwrap();
 }

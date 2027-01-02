@@ -215,6 +215,10 @@ fn build_get_request(req: &Value, download: bool, schedule: bool) -> Result<GetR
         runtime: str_field(req, "runtime"),
         adapter_of: str_field(req, "adapter_of"),
         lora_scale: req.get("lora_scale").and_then(Value::as_f64),
+        reinstall_venv: req
+            .get("reinstall_venv")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 

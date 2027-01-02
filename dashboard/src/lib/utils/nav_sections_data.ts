@@ -331,6 +331,22 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 			keywords: ['gateway', 'tunables', 'idle_timeout_s', 'max_queue', 'hold', 'timeout']
 		},
 		{
+			id: 'ctrl-gw-loop-guard',
+			label: 'Mid-Stream Loop & Stall Watchdog',
+			shortLabel: 'Loop Watchdog',
+			route: '/control',
+			controlTab: 'gateway',
+			keywords: [
+				'loop_guard',
+				'watchdog',
+				'loop',
+				'stall',
+				'post_ttft_stall_timeout_s',
+				'reasoning_starvation_ratio',
+				'repetition'
+			]
+		},
+		{
 			id: 'ctrl-gw-privacy',
 			label: 'Privacy & Cloud ROI Baselines',
 			shortLabel: 'Privacy & ROI',

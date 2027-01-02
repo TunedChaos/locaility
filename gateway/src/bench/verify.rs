@@ -48,6 +48,10 @@ pub enum Verifier {
         height: u32,
         min_bytes: usize,
     },
+    /// glTF 2.0 binary `.glb` or `b64_json` 3D mesh response (`POST /v1/3d/generations`).
+    MediaGlb { min_bytes: usize },
+    /// ISO-BMFF `.mp4` or `b64_json` video clip response (`POST /v1/videos/generations`).
+    MediaMp4 { min_bytes: usize },
 }
 
 /// Drop code-fence lines ("```json", "```", ...) so the answer body can be
@@ -102,6 +106,12 @@ pub fn check(verifier: &Verifier, output: &str) -> (bool, String) {
             *height,
             *min_bytes,
         ),
+        Verifier::MediaGlb { min_bytes } => {
+            crate::bench::media_probe_3d_video::verify_glb_response(text.as_bytes(), *min_bytes)
+        }
+        Verifier::MediaMp4 { min_bytes } => {
+            crate::bench::media_probe_3d_video::verify_mp4_response(text.as_bytes(), *min_bytes)
+        }
     }
 }
 

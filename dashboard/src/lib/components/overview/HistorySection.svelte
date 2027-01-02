@@ -69,7 +69,8 @@
 	const modelRows = $derived(
 		modelsList.map((m) => ({
 			...m,
-			placement: gatewayStore.modelPlacement(m.model)
+			placement: gatewayStore.modelPlacement(m.model),
+			loopAborted: gatewayStore.usage?.loop_aborted_by_model?.[m.model] ?? 0
 		}))
 	);
 	const maxModelRequests = $derived(
@@ -303,7 +304,17 @@
 								{#each modelRows as m (m.model)}
 									<tr>
 										<td>
-											<ModelCell alias={m.model} />
+											<div class="flex min-w-0 flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
+												<ModelCell alias={m.model} />
+												{#if m.loopAborted > 0}
+													<span
+														class="badge badge-xs border-warning/40 bg-warning/15 font-mono text-[10px] whitespace-normal text-warning [overflow-wrap:anywhere]"
+														title="Mid-stream loops or stalls aborted by gateway.loop_guard"
+													>
+														{m.loopAborted} loop
+													</span>
+												{/if}
+											</div>
 										</td>
 										<td>
 											{#if m.placement.nodes.length > 0}

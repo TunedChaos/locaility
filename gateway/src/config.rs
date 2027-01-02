@@ -479,6 +479,8 @@ struct RawConfig {
     #[serde(default)]
     models: Option<Value>,
     #[serde(default)]
+    tools: Value,
+    #[serde(default)]
     defaults: BTreeMap<String, Value>,
     #[serde(default)]
     server_bin: Option<String>,
@@ -582,7 +584,8 @@ impl Config {
         let dashboard = raw.dashboard.unwrap_or_default();
         let discovery = raw.discovery.unwrap_or_default();
         let slots = raw.slots.unwrap_or_default();
-        let models = normalize_models(raw.models.as_ref());
+        let mut models = normalize_models(raw.models.as_ref());
+        crate::config_normalize::synthesize_tool_media_models(&mut models, &raw.tools);
         crate::pools::validate_pools(&models, &raw.pools)?;
         let mut cfg = Self {
             schema_version: crate::schema::CONFIG_SCHEMA_VERSION,

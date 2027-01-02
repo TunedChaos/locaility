@@ -204,6 +204,7 @@ pub fn migrate_usage_db(conn: &Connection) -> Result<i64, String> {
     crate::scorecard::store::migrate(conn)?;
     crate::scorecard::harness_store::migrate(conn)?;
     crate::scorecard::facet_store::migrate(conn)?;
+    crate::scorecard::joint_arm_store::migrate(conn)?;
     conn.execute_batch(crate::bench::store::BENCHMARKS_SCHEMA)
         .map_err(|e| format!("benchmarks migration failed: {e}"))?;
     conn.execute_batch(crate::bench::speed_store::SPEED_BENCHMARKS_SCHEMA)

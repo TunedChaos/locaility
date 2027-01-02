@@ -15,6 +15,8 @@
 //! exposed as pub(crate) helpers so the native protocol adapters in
 //! protocols/ can reuse them unchanged.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -99,6 +101,7 @@ pub async fn proxy(
         raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
     }
     let stream = json_truthy(body_json.get("stream"));
+    let passive_joint = extract_passive_joint(&headers, &body_json);
     let mut record = init_usage_record(&headers, &body_json, &model, &path, stream);
     if record.reason.is_none() {
         record.reason = target.routing_source.map(|s| s.as_str().to_string());
@@ -181,11 +184,31 @@ pub async fn proxy(
     // transport failures clear the slot entry via InFlightGuard.
     let live_prompt = live_enabled(&state).then(|| String::from_utf8_lossy(&raw).into_owned());
     in_flight.begin_live(&state, &dispatch, &model, &task_req, live_prompt, &headers);
+    let (cancel_guard, abort_sig) =
+        state
+            .inflight
+            .register(&request_id, &dispatch, &model, record.task_id.clone());
     // Issue #2: a transport failure from a configured remote node marks the
     // node down and retries the request once on a healthy sibling; the local
     // backend keeps the plain 502 behavior.
-    let (resp, mut dispatch, inference_started, failed_over_slot) =
-        match node_failover::send_with_failover(
+    let send_res = tokio::select! {
+        biased;
+        reason = abort_sig.wait() => {
+            drop(cancel_guard);
+            return crate::inflight_cancel::finalize_buffered_user_cancel(
+                &state,
+                &mut in_flight,
+                &mut record,
+                &dispatch,
+                &request_id,
+                callback_url.as_deref(),
+                inference_started,
+                &reason,
+                None,
+            )
+            .await;
+        }
+        sent = node_failover::send_with_failover(
             &state,
             &dispatch,
             &mut record,
@@ -199,25 +222,29 @@ pub async fn proxy(
             stream,
             inference_started,
             &mut in_flight,
-        )
-        .await
-        {
-            Ok(sent) => sent,
-            Err(err_resp) => {
-                in_flight.disarm_and_clear_live();
-                let node = state.scheduler.slot_node(&dispatch.slot_name);
-                emit_task_outcome(
-                    &state.events,
-                    &state.scheduler,
-                    &record,
-                    Some(&node),
-                    &request_id,
-                    callback_url.as_deref(),
-                    true,
-                );
-                return err_resp;
-            }
-        };
+        ) => sent,
+    };
+    let (resp, mut dispatch, inference_started, failed_over_slot) = match send_res {
+        Ok(sent) => sent,
+        Err(err_resp) => {
+            drop(cancel_guard);
+            in_flight.disarm_and_clear_live();
+            let node = state.scheduler.slot_node(&dispatch.slot_name);
+            emit_task_outcome(
+                &state.events,
+                &state.scheduler,
+                &record,
+                Some(&node),
+                &request_id,
+                callback_url.as_deref(),
+                true,
+            );
+            return err_resp;
+        }
+    };
+    state
+        .inflight
+        .update_dispatch(&request_id, &dispatch, &model);
     let live_req_id = in_flight.live_req_id();
     let status = resp.status();
     let mut resp_headers = build_locaility_headers(Some(resp.headers()), &model, &dispatch);
@@ -257,11 +284,10 @@ pub async fn proxy(
 
     if stream {
         // Streaming: pass the bytes through as they arrive while a line
-        // scanner watches for the usage chunk. Finalization and the slot
-        // release happen inside the wrapper when the stream ends or is
-        // dropped, because the handler returns before the body is consumed.
+        // scanner watches for the usage chunk and the loop/abort watchdogs.
         let _ = resp_headers.insert(CONNECTION, HeaderValue::from_static("close"));
-        let mut source = Box::pin(resp.into_body().into_data_stream());
+        let mut source = Some(Box::pin(resp.into_body().into_data_stream()));
+        let mut held_cancel = Some(cancel_guard);
         let handed_queue = in_flight.handoff_to_stream();
         let mut finalizer = StreamFinalizer::new(
             &state,
@@ -272,89 +298,184 @@ pub async fn proxy(
         )
         .with_task_events(request_id.clone(), callback_url)
         .with_queue_guard(handed_queue)
-        .with_max_rounds(profile_report.max_rounds);
+        .with_max_rounds(profile_report.max_rounds)
+        .with_passive_joint(passive_joint);
+        let eff_max_tokens = body_json
+            .get("max_tokens")
+            .or_else(|| body_json.get("max_completion_tokens"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let loop_cfg = state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .gateway
+            .loop_guard
+            .clone();
+        let mut watchdog = crate::loop_guard::StreamLoopWatchdog::new(
+            loop_cfg,
+            &headers,
+            eff_max_tokens,
+            profile_report.thinking_model,
+        );
         // Live view (issue #17): tap the same lines the usage scanner reads.
         let live = live_enabled(&state).then(|| state.live.clone());
         let mut live_tokens = 0u64;
         let mut buf = BytesMut::new();
+        let mut stall_timer: Option<Pin<Box<tokio::time::Sleep>>> = None;
         // Issue #2: set when a mid-stream failure was handled (node marked
         // down, error event emitted) so later polls close the stream cleanly
         // instead of re-reporting the same transport error.
         let mut stream_failed = false;
-        let out =
-            stream::poll_fn(
-                move |cx: &mut Context<'_>| match source.as_mut().poll_next(cx) {
-                    Poll::Ready(Some(Ok(chunk))) => {
-                        buf.extend_from_slice(&chunk);
-                        while let Some(pos) = buf.iter().position(|&byte| byte == b'\n') {
-                            let line = buf.split_to(pos + 1);
-                            scan_usage_line(&line, &mut finalizer.record, inference_started);
+        let out = stream::poll_fn(move |cx: &mut Context<'_>| {
+            let Some(src) = source.as_mut() else {
+                drop(held_cancel.take());
+                finalizer.finalize();
+                return Poll::Ready(None);
+            };
+            abort_sig.register_waker(cx.waker());
+            if let Some(reason) = abort_sig.reason() {
+                source = None;
+                drop(held_cancel.take());
+                if let Some(tracker) = &live {
+                    tracker.append_output(
+                        &finalizer.slot_name,
+                        &format!("\n[cancelled: {reason}]"),
+                        0,
+                    );
+                }
+                finalizer.mark_user_cancelled(&reason, watchdog.total_estimated_tokens());
+                finalizer.finalize();
+                return Poll::Ready(Some(Ok(crate::loop_guard::openai_user_cancel_sse(&reason))));
+            }
+            match src.as_mut().poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    buf.extend_from_slice(&chunk);
+                    while let Some(pos) = buf.iter().position(|&byte| byte == b'\n') {
+                        let line = buf.split_to(pos + 1);
+                        scan_usage_line(&line, &mut finalizer.record, inference_started);
+                        if let Some(tracker) = &live {
+                            // Token counts ride the usage chunk when the
+                            // backend sends one; fold them in as they land.
+                            tracker.fold_chunk(
+                                &finalizer.slot_name,
+                                &line,
+                                finalizer.record.completion_tokens,
+                                &mut live_tokens,
+                            );
+                        }
+                        if let Some(trip) =
+                            watchdog.inspect_sse_line(&line, finalizer.record.completion_tokens)
+                        {
+                            source = None;
+                            drop(held_cancel.take());
                             if let Some(tracker) = &live {
-                                // Token counts ride the usage chunk when the
-                                // backend sends one; fold them in as they land.
-                                tracker.fold_chunk(
+                                tracker.append_output(
                                     &finalizer.slot_name,
-                                    &line,
-                                    finalizer.record.completion_tokens,
-                                    &mut live_tokens,
+                                    &format!("\n[{}]", trip.message()),
+                                    0,
                                 );
                             }
-                        }
-                        Poll::Ready(Some(Ok(chunk)))
-                    }
-                    Poll::Ready(Some(Err(_err))) => {
-                        // Issue #2: the backend died mid-stream. A slot on a
-                        // configured remote node marks the node down and
-                        // invalidates the slot so a healthy sibling takes
-                        // over; the client already holds the 200 header, so
-                        // emit an SSE error event before closing. The local
-                        // slot keeps the raw error passthrough.
-                        if stream_failed {
-                            return Poll::Ready(None);
-                        }
-                        // A mid-stream drop is a failure regardless of the
-                        // failover outcome: emit task.failed at finalize.
-                        finalizer.mark_failed();
-                        let shard_nodes = state.scheduler.slot_shard_nodes(&finalizer.slot_name);
-                        if !shard_nodes.is_empty() {
-                            stream_failed = true;
+                            finalizer.mark_loop_aborted(trip.total_tokens());
                             finalizer.finalize();
-                            let dropped = crate::sharding::health::mark_failed_sharded_slot(
-                                &state,
-                                &finalizer.slot_name,
-                                &shard_nodes,
-                                "mid-stream shard drop",
-                            );
-                            Poll::Ready(Some(Ok(Bytes::from(
-                                crate::sharding::health::shard_stream_error_event(&dropped, &model),
-                            ))))
-                        } else if node_failover::failover_applies(&state, &finalizer.slot_name) {
-                            stream_failed = true;
-                            finalizer.finalize();
-                            node_failover::mark_failed_slot(
-                                &state,
-                                &finalizer.slot_name,
-                                "mid-stream failure",
-                            );
-                            Poll::Ready(Some(Ok(Bytes::from(node_failover::stream_error_event(
-                                &format!(
-                                    "node '{}' dropped mid-stream while serving '{}'",
-                                    state.scheduler.slot_node(&finalizer.slot_name),
-                                    model
-                                ),
-                            )))))
-                        } else {
-                            finalizer.finalize();
-                            Poll::Ready(Some(Err(_err)))
+                            return Poll::Ready(Some(Ok(
+                                crate::loop_guard::openai_loop_error_sse(&trip),
+                            )));
                         }
                     }
-                    Poll::Ready(None) => {
+                    Poll::Ready(Some(Ok(chunk)))
+                }
+                Poll::Ready(Some(Err(_err))) => {
+                    // Issue #2: the backend died mid-stream. A slot on a
+                    // configured remote node marks the node down and
+                    // invalidates the slot so a healthy sibling takes
+                    // over; the client already holds the 200 header, so
+                    // emit an SSE error event before closing. The local
+                    // slot keeps the raw error passthrough.
+                    drop(held_cancel.take());
+                    if stream_failed {
+                        source = None;
+                        return Poll::Ready(None);
+                    }
+                    // A mid-stream drop is a failure regardless of the
+                    // failover outcome: emit task.failed at finalize.
+                    finalizer.mark_failed();
+                    let shard_nodes = state.scheduler.slot_shard_nodes(&finalizer.slot_name);
+                    if !shard_nodes.is_empty() {
+                        stream_failed = true;
+                        source = None;
                         finalizer.finalize();
-                        Poll::Ready(None)
+                        let dropped = crate::sharding::health::mark_failed_sharded_slot(
+                            &state,
+                            &finalizer.slot_name,
+                            &shard_nodes,
+                            "mid-stream shard drop",
+                        );
+                        Poll::Ready(Some(Ok(Bytes::from(
+                            crate::sharding::health::shard_stream_error_event(&dropped, &model),
+                        ))))
+                    } else if node_failover::failover_applies(&state, &finalizer.slot_name) {
+                        stream_failed = true;
+                        source = None;
+                        finalizer.finalize();
+                        node_failover::mark_failed_slot(
+                            &state,
+                            &finalizer.slot_name,
+                            "mid-stream failure",
+                        );
+                        Poll::Ready(Some(Ok(Bytes::from(node_failover::stream_error_event(
+                            &format!(
+                                "node '{}' dropped mid-stream while serving '{}'",
+                                state.scheduler.slot_node(&finalizer.slot_name),
+                                model
+                            ),
+                        )))))
+                    } else {
+                        source = None;
+                        finalizer.finalize();
+                        Poll::Ready(Some(Err(_err)))
                     }
-                    Poll::Pending => Poll::Pending,
-                },
-            );
+                }
+                Poll::Ready(None) => {
+                    source = None;
+                    drop(held_cancel.take());
+                    finalizer.finalize();
+                    Poll::Ready(None)
+                }
+                Poll::Pending => {
+                    if let Some(deadline) = watchdog.next_stall_deadline() {
+                        match stall_timer.as_mut() {
+                            Some(t) => t.as_mut().reset(deadline),
+                            None => {
+                                stall_timer = Some(Box::pin(tokio::time::sleep_until(deadline)))
+                            }
+                        }
+                        if let Some(t) = stall_timer.as_mut() {
+                            if t.as_mut().poll(cx).is_ready() {
+                                if let Some(trip) = watchdog.check_stall(std::time::Instant::now())
+                                {
+                                    source = None;
+                                    drop(held_cancel.take());
+                                    if let Some(tracker) = &live {
+                                        tracker.append_output(
+                                            &finalizer.slot_name,
+                                            &format!("\n[{}]", trip.message()),
+                                            0,
+                                        );
+                                    }
+                                    finalizer.mark_loop_aborted(trip.total_tokens());
+                                    finalizer.finalize();
+                                    return Poll::Ready(Some(Ok(
+                                        crate::loop_guard::openai_loop_error_sse(&trip),
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    Poll::Pending
+                }
+            }
+        });
         let mut resp = match Response::builder()
             .status(status)
             .body(Body::from_stream(out))
@@ -371,24 +492,42 @@ pub async fn proxy(
     // then release the slot and send the bytes (spec 3.1). Issue #2: a
     // connection that dies mid-response retries once on a healthy sibling;
     // the client holds no bytes of the failed body yet, so a resend is safe.
-    let (payload, collect_failed_slot) = match node_failover::collect_or_failover(
-        &state,
-        resp,
-        &mut dispatch,
-        &mut record,
-        task_req.as_ref(),
-        &mut model,
-        target.pool.as_deref(),
-        Some(&hint),
-        &path,
-        &raw,
-        &headers,
-        inference_started,
-        failed_over_slot.is_none(),
-        &mut in_flight,
-    )
-    .await
-    {
+    let collect_res = tokio::select! {
+        biased;
+        reason = abort_sig.wait() => {
+            drop(cancel_guard);
+            return crate::inflight_cancel::finalize_buffered_user_cancel(
+                &state,
+                &mut in_flight,
+                &mut record,
+                &dispatch,
+                &request_id,
+                callback_url.as_deref(),
+                inference_started,
+                &reason,
+                None,
+            )
+            .await;
+        }
+        res = node_failover::collect_or_failover(
+            &state,
+            resp,
+            &mut dispatch,
+            &mut record,
+            task_req.as_ref(),
+            &mut model,
+            target.pool.as_deref(),
+            Some(&hint),
+            &path,
+            &raw,
+            &headers,
+            inference_started,
+            failed_over_slot.is_none(),
+            &mut in_flight,
+        ) => res,
+    };
+    drop(cancel_guard);
+    let (payload, collect_failed_slot) = match collect_res {
         Ok(result) => result,
         Err(err_resp) => {
             in_flight.disarm_and_clear_live();
@@ -468,7 +607,10 @@ pub async fn proxy(
         callback_url.as_deref(),
         record.status.is_some_and(|s| s >= 400),
     );
-    state.usage.append_record(record).await;
+    state
+        .usage
+        .append_record_with_joint(record, passive_joint)
+        .await;
     // Live view (issue #17): finalize before releasing the slot so the next
     // queued turn cannot race with this request's completion.
     finish_live_request(&state, &dispatch, &payload, live_req_id);
@@ -512,8 +654,9 @@ mod stream_util;
 
 pub(crate) use helpers::{
     acquire_dispatch_excluding, acquire_dispatch_for_request, apply_secret_guard,
-    backend_unreachable, build_locaility_headers, emit_task_outcome, enqueue_queued_prompt,
-    extract_callback_url_validated, extract_task_request, finalize_task_hold, finish_live_request,
+    backend_unreachable, build_locaility_headers, emit_task_cancelled, emit_task_cancelled_fields,
+    emit_task_outcome, enqueue_queued_prompt, extract_callback_url_validated,
+    extract_passive_joint, extract_task_request, finalize_task_hold, finish_live_request,
     init_usage_record, json_truthy, live_enabled, new_request_id, parse_json_body,
     post_backend_raw, resolve_model_and_rewrite, rewrite_api_model, scheduler_counts, stamp_record,
     start_live_tracking,

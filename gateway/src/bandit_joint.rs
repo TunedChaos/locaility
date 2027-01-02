@@ -457,8 +457,22 @@ pub fn rank_joint_arms_for_facet(
                 None => (0.0, 0.0),
             };
 
-            let alpha = (m_emp_a + h_emp_a + w_ext * p_joint_ext).max(MIN_POSTERIOR_PARAM);
-            let beta = (m_emp_b + h_emp_b + w_ext * (1.0 - p_joint_ext)).max(MIN_POSTERIOR_PARAM);
+            let alpha_l3 = (m_emp_a + h_emp_a + w_ext * p_joint_ext).max(MIN_POSTERIOR_PARAM);
+            let beta_l3 =
+                (m_emp_b + h_emp_b + w_ext * (1.0 - p_joint_ext)).max(MIN_POSTERIOR_PARAM);
+            let (alpha, beta, joint_wh, joint_lat) =
+                crate::scorecard::joint_arm_store::fuse_joint_arm_posterior(
+                    sc_snap.as_deref(),
+                    &node,
+                    &hw_fp,
+                    m_name,
+                    &harness.id,
+                    bridge_id.as_deref(),
+                    target_facet.as_ref(),
+                    target_tier,
+                    alpha_l3,
+                    beta_l3,
+                );
             let mean_p = (alpha / (alpha + beta)).clamp(0.0, 1.0);
             let sampled_p = match rng_seed {
                 Some(seed) => {
@@ -472,16 +486,18 @@ pub fn rank_joint_arms_for_facet(
                 }
             };
 
-            let arm_wh = hcard_opt
-                .as_ref()
-                .map(|hc| hc.ewma_wh)
-                .filter(|w| *w > 0.0)
+            let arm_wh = joint_wh
+                .or_else(|| hcard_opt.as_ref().map(|hc| hc.ewma_wh).filter(|w| *w > 0.0))
                 .or_else(|| (base_mcard.ewma_wh > 0.0).then_some(base_mcard.ewma_wh))
                 .or_else(|| {
-                    let est_secs = hcard_opt
-                        .as_ref()
-                        .map(|hc| hc.ewma_latency_ms / 1000.0)
-                        .filter(|s| *s > 0.0)
+                    let est_secs = joint_lat
+                        .map(|ms| ms / 1000.0)
+                        .or_else(|| {
+                            hcard_opt
+                                .as_ref()
+                                .map(|hc| hc.ewma_latency_ms / 1000.0)
+                                .filter(|s| *s > 0.0)
+                        })
                         .unwrap_or(8.0);
                     sc_snap
                         .as_ref()

@@ -4,14 +4,11 @@
 
 use super::*;
 use std::fs;
-use std::process::Command;
 
 use crate::kit::test_env::unique_temp_dir;
 
 fn run_git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = crate::kit::isolated_git_cmd(repo)
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")

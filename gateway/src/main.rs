@@ -88,10 +88,14 @@ mod history_routing;
 mod hooks;
 mod http_client;
 mod http_security;
+mod inflight_cancel;
 mod kit;
 mod lb;
 mod licensing;
 mod live;
+#[cfg(test)]
+mod loop_cancel_e2e_tests;
+mod loop_guard;
 mod mcp;
 mod mem_diet;
 mod mode_display;
@@ -138,6 +142,7 @@ mod runtime;
 mod safe_json;
 mod sanitize;
 mod sched_admin;
+mod sched_load_guard;
 mod sched_nodes;
 mod scheduler;
 mod schema;
@@ -265,6 +270,10 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/resources", get(admin::resources))
         .route("/admin/licenses", get(admin_licenses::get_licenses))
         .route("/admin/live", get(admin::live))
+        .route(
+            "/admin/live/{target}/cancel",
+            post(inflight_cancel::admin_live_cancel),
+        )
         .route("/admin/queue", get(admin::queue))
         .route(
             "/admin/queue/dismiss",
@@ -437,6 +446,9 @@ fn main() {
         "mcp" => std::process::exit(rt.block_on(mcp::run(args_vec, default_state_dir()))),
         "tts_serve" => {
             std::process::exit(rt.block_on(runtime::piper_tts::run_tts_server(args_vec)))
+        }
+        "tool_media_serve" => {
+            std::process::exit(rt.block_on(runtime::tool_media::run_tool_media_server(args_vec)))
         }
         _ => rt.block_on(run_gateway(args_vec)),
     }

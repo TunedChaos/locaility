@@ -15,6 +15,7 @@ mod slot_port;
 #[cfg(test)]
 mod tests;
 pub(crate) mod thrash_guard;
+pub(crate) mod tool_media;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};

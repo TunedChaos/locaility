@@ -21,6 +21,10 @@ use crate::scorecard::harness_store::{record_harness_outcome, HarnessScorecardKe
 use crate::scorecard::store::open_readwrite;
 use crate::selector::{self, BanditContext, PickRequest};
 
+use super::bridge_verify::{
+    run_closed_loop_if_applicable, snapshot_verifiable_files, BridgeVerifyMode,
+    BridgeVerifyRoundReport,
+};
 use super::prereqs::{augmented_user_path, current_home_dir};
 use super::recommend::walk_away_score;
 use super::runner::{build_argv_and_env, static_slot_snapshots};
@@ -41,6 +45,8 @@ pub struct TestDriveOpts {
     pub record_priors: bool,
     pub dry_run: bool,
     pub repo_dir: Option<PathBuf>,
+    pub verify_bridge: BridgeVerifyMode,
+    pub max_verify_rounds: Option<u32>,
 }
 
 impl Default for TestDriveOpts {
@@ -55,6 +61,8 @@ impl Default for TestDriveOpts {
             record_priors: false,
             dry_run: false,
             repo_dir: None,
+            verify_bridge: BridgeVerifyMode::Auto,
+            max_verify_rounds: None,
         }
     }
 }
@@ -71,6 +79,8 @@ pub struct HarnessDriveResult {
     pub lines_deleted: usize,
     pub walk_away_score: u8,
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_verification: Vec<BridgeVerifyRoundReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -124,11 +134,10 @@ impl WorktreeGuard {
             })
             .collect();
         let wt_path = self.root_dir.join(safe_id);
-        let out = Command::new("git")
+        let out = crate::kit::isolated_git_cmd(&self.repo_dir)
             .args(["worktree", "add", "--detach"])
             .arg(&wt_path)
             .arg("HEAD")
-            .current_dir(&self.repo_dir)
             .output()
             .map_err(|e| format!("cannot invoke git worktree add: {e}"))?;
         if !out.status.success() {
@@ -149,16 +158,14 @@ impl WorktreeGuard {
 impl Drop for WorktreeGuard {
     fn drop(&mut self) {
         for wt in self.worktrees.drain(..) {
-            let _ = Command::new("git")
+            let _ = crate::kit::isolated_git_cmd(&self.repo_dir)
                 .args(["worktree", "remove", "--force"])
                 .arg(&wt)
-                .current_dir(&self.repo_dir)
                 .output();
             let _ = fs::remove_dir_all(&wt);
         }
-        let _ = Command::new("git")
+        let _ = crate::kit::isolated_git_cmd(&self.repo_dir)
             .args(["worktree", "prune"])
-            .current_dir(&self.repo_dir)
             .output();
         let _ = fs::remove_dir_all(&self.root_dir);
     }
@@ -192,9 +199,8 @@ fn resolve_prompt(repo_dir: &Path, opts: &TestDriveOpts) -> Result<String, Strin
         return Ok(p.to_string());
     }
     if let Some(n) = opts.mine_commits.filter(|&c| c > 0) {
-        let out = Command::new("git")
+        let out = crate::kit::isolated_git_cmd(repo_dir)
             .args(["log", "-n", &n.to_string(), "--pretty=format:%s"])
-            .current_dir(repo_dir)
             .output()
             .map_err(|e| format!("cannot run git log for --mine-commits: {e}"))?;
         if !out.status.success() {
@@ -248,9 +254,8 @@ fn measure_diff_churn(wt_path: &Path) -> (usize, usize, usize) {
     let mut files = 0usize;
     let mut added = 0usize;
     let mut deleted = 0usize;
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = crate::kit::isolated_git_cmd(wt_path)
         .args(["diff", "--numstat", "HEAD"])
-        .current_dir(wt_path)
         .output()
     {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -264,9 +269,8 @@ fn measure_diff_churn(wt_path: &Path) -> (usize, usize, usize) {
             }
         }
     }
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = crate::kit::isolated_git_cmd(wt_path)
         .args(["status", "--porcelain"])
-        .current_dir(wt_path)
         .output()
     {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -306,9 +310,8 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
         Some(p) => p.clone(),
         None => std::env::current_dir().map_err(|e| format!("cannot read cwd: {e}"))?,
     };
-    let git_chk = Command::new("git")
+    let git_chk = crate::kit::isolated_git_cmd(&repo_dir)
         .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(&repo_dir)
         .output()
         .map_err(|e| format!("cannot execute git: {e}"))?;
     if !git_chk.status.success() {
@@ -351,6 +354,7 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
                 lines_deleted: 0,
                 walk_away_score: walk_away_score(entry),
                 argv,
+                bridge_verification: Vec::new(),
                 error: None,
             });
         }
@@ -377,6 +381,7 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
     let mut results = Vec::with_capacity(chosen_entries.len());
     for entry in &chosen_entries {
         let wt_path = guard.create_for(&entry.id)?;
+        let before_files = snapshot_verifiable_files(&wt_path);
         let (exe, args, env_map) =
             build_argv_and_env(entry, &model, &prompt, false, &raw_cfg, None)?;
         let mut argv = vec![exe.display().to_string()];
@@ -410,14 +415,40 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
             }
             Err(e) => (127, Some(format!("spawn failed: {e}"))),
         };
-        let dur_ms = started.elapsed().as_millis() as u64;
-        let (files_changed, lines_added, lines_deleted) = measure_diff_churn(&wt_path);
+        let mut bridge_verification = Vec::new();
         let verify_passed = match opts.verify_cmd.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(vcmd) => run_verify_command(&wt_path, vcmd, timeout),
-            None => exit_code == 0,
+            None if exit_code == 0 => {
+                let verify_out = run_closed_loop_if_applicable(
+                    state_dir,
+                    &raw_cfg,
+                    &parsed_cfg,
+                    entry,
+                    &model,
+                    &prompt,
+                    &wt_path,
+                    &before_files,
+                    true,
+                    false,
+                    opts.verify_bridge,
+                    opts.max_verify_rounds.unwrap_or(3).clamp(1, 5),
+                    None,
+                );
+                bridge_verification = verify_out.rounds;
+                verify_out.final_passed
+            }
+            None => false,
         };
+        let dur_ms = started.elapsed().as_millis() as u64;
+        let (files_changed, lines_added, lines_deleted) = measure_diff_churn(&wt_path);
 
         if opts.record_priors {
+            let fa = crate::facets::extract::extract_prompt_facets(&prompt, None, None);
+            let used_bridge = bridge_verification
+                .last()
+                .map(|r| r.bridge_id.as_str())
+                .or_else(|| fa.bridge_hints.first().map(String::as_str))
+                .unwrap_or("");
             if let Ok(conn) = open_readwrite(state_dir) {
                 let dev = slots
                     .iter()
@@ -436,6 +467,25 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
                     wh_opt,
                     parsed_cfg.router.ewma_alpha,
                 );
+                if fa.primary_facet.as_str() != "general" {
+                    let _ = crate::scorecard::joint_arm_store::record_joint_arm_lineage_outcome(
+                        &conn,
+                        "local",
+                        &hw_fp,
+                        &model,
+                        &entry.id,
+                        used_bridge,
+                        Some(fa.primary_facet.as_str()),
+                        target_tier,
+                        verify_passed,
+                        !verify_passed,
+                        Some(dur_ms as f64),
+                        None,
+                        wh_opt,
+                        parsed_cfg.router.ewma_alpha,
+                    );
+                }
+                crate::scorecard::cache::invalidate_state_dir(state_dir);
             }
         }
 
@@ -450,6 +500,7 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
             lines_deleted,
             walk_away_score: walk_away_score(entry),
             argv,
+            bridge_verification,
             error: run_err,
         });
     }

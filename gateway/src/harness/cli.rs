@@ -36,9 +36,11 @@ Commands:
                                              save a harness (or hands-off auto mode) and wire it
   sync-models [--harness ID] [--installed] [--dry-run]
                                              refresh gateway models across wired harness configs
-  run [--harness ID|auto] [--model M|auto] [--read-only] [--dry-run] [--json] [--] <PROMPT>
-                                             execute a prompt safely with cross-harness failover
+  run [--harness ID|auto] [--model M|auto] [--read-only] [--verify-bridge|--no-verify-bridge]
+      [--max-verify-rounds N] [--dry-run] [--json] [--] <PROMPT>
+                                             execute a prompt safely with closed-loop verification
   test-drive <id1,id2> [--model M] [--prompt P|--mine-commits N] [--verify-cmd CMD]
+             [--verify-bridge|--no-verify-bridge] [--max-verify-rounds N]
                                              empirical isolated-worktree pairing benchmark
   audit [--project DIR] [--init-bridges] [--dry-run] [--json]
                                              One-AGENTS.md walk-away portability audit

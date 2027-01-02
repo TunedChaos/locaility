@@ -110,12 +110,14 @@ pub fn build_case_request_body(model: &str, case: &BenchCase) -> Value {
 #[derive(Debug, Clone)]
 pub struct StreamSample {
     pub output: String,
+    pub reasoning_chars: usize,
     pub ttft_ms: f64,
     pub elapsed_ms: f64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub timings: Option<Value>,
     pub slot: Option<String>,
+    pub stream_error: Option<(String, String)>,
 }
 
 /// Send one streaming POST `/v1/chat/completions` probe with optional headers
@@ -179,7 +181,14 @@ pub async fn run_raw_stream_probe(
             .unwrap_or(sample.elapsed_ms);
     }
     if sample.completion_tokens == 0 {
-        sample.completion_tokens = estimate_tokens(&sample.output);
+        let total_chars = sample
+            .output
+            .chars()
+            .count()
+            .saturating_add(sample.reasoning_chars);
+        if total_chars > 0 {
+            sample.completion_tokens = ((total_chars as f64) / 4.0).ceil() as u64;
+        }
     }
     Ok(sample)
 }
@@ -253,6 +262,29 @@ pub async fn run_case_with_headers(
         Err(err) => failed(case, model, start, err),
         Ok(sample) => {
             let elapsed_s = sample.elapsed_ms / 1000.0;
+            if let Some((code, msg)) = sample.stream_error {
+                let detail = format!("{code}: {msg}");
+                if code == "loop_aborted" {
+                    let tokens = sample.completion_tokens.max(1);
+                    let tok_s = if elapsed_s > 0.0 {
+                        tokens as f64 / elapsed_s
+                    } else {
+                        0.0
+                    };
+                    return CaseResult {
+                        case_id: case.id.clone(),
+                        model: model.to_string(),
+                        passed: false,
+                        detail,
+                        ttft_ms: sample.ttft_ms,
+                        elapsed_ms: sample.elapsed_ms,
+                        completion_tokens: tokens,
+                        tok_s,
+                        error: None,
+                    };
+                }
+                return failed(case, model, start, detail);
+            }
             let tok_s = if elapsed_s > 0.0 {
                 sample.completion_tokens as f64 / elapsed_s
             } else {
@@ -298,10 +330,12 @@ async fn read_stream(
     let mut stream = resp.into_body().into_data_stream();
     let mut buf = String::new();
     let mut output = String::new();
+    let mut reasoning_chars = 0usize;
     let mut ttft_ms: Option<f64> = None;
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
     let mut timings: Option<Value> = None;
+    let mut stream_error: Option<(String, String)> = None;
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("stream error: {e}"))?;
@@ -312,22 +346,26 @@ async fn read_stream(
                 if payload == "[DONE]" {
                     return Ok(StreamSample {
                         output,
+                        reasoning_chars,
                         ttft_ms: ttft_ms.unwrap_or(0.0),
                         elapsed_ms: 0.0,
                         prompt_tokens,
                         completion_tokens,
                         timings,
                         slot: None,
+                        stream_error,
                     });
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(payload) {
                     fold_payload(
                         &val,
                         &mut output,
+                        &mut reasoning_chars,
                         &mut ttft_ms,
                         &mut prompt_tokens,
                         &mut completion_tokens,
                         &mut timings,
+                        &mut stream_error,
                         start,
                     );
                 }
@@ -340,10 +378,12 @@ async fn read_stream(
                 fold_payload(
                     &val,
                     &mut output,
+                    &mut reasoning_chars,
                     &mut ttft_ms,
                     &mut prompt_tokens,
                     &mut completion_tokens,
                     &mut timings,
+                    &mut stream_error,
                     start,
                 );
             }
@@ -351,30 +391,50 @@ async fn read_stream(
     }
     Ok(StreamSample {
         output,
+        reasoning_chars,
         ttft_ms: ttft_ms.unwrap_or(0.0),
         elapsed_ms: 0.0,
         prompt_tokens,
         completion_tokens,
         timings,
         slot: None,
+        stream_error,
     })
 }
 
 /// Fold one SSE payload into the running sample: content deltas append, the
 /// first non-empty content or reasoning delta stamps TTFT, usage chunks record
 /// prompt/completion counts, and llama.cpp `timings` objects are preserved.
+#[allow(clippy::too_many_arguments)]
 fn fold_payload(
     val: &Value,
     output: &mut String,
+    reasoning_chars: &mut usize,
     ttft_ms: &mut Option<f64>,
     prompt_tokens: &mut u64,
     completion_tokens: &mut u64,
     timings: &mut Option<Value>,
+    stream_error: &mut Option<(String, String)>,
     start: Instant,
 ) {
-    let has_reasoning = delta_reasoning(val).is_some_and(|s| !s.is_empty());
-    if has_reasoning && ttft_ms.is_none() {
-        *ttft_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+    if let Some(err_obj) = val.get("error").and_then(Value::as_object) {
+        let code = err_obj
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("stream_error")
+            .to_string();
+        let msg = err_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("stream aborted")
+            .to_string();
+        *stream_error = Some((code, msg));
+    }
+    if let Some(r_str) = delta_reasoning(val).filter(|s| !s.is_empty()) {
+        *reasoning_chars = reasoning_chars.saturating_add(r_str.chars().count());
+        if ttft_ms.is_none() {
+            *ttft_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+        }
     }
     if let Some(content) = delta_content(val) {
         if !content.is_empty() && ttft_ms.is_none() {

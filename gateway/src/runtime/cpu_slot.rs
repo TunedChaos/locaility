@@ -20,7 +20,8 @@ use super::{
     engines::{
         airllm_argv, is_llamacpp_family, isolated_llamacpp_argv, ktransformers_argv,
         render_isolated_models_ini, resolve_effective_runtime, resolve_storage_pool, RT_AIRLLM,
-        RT_KTRANSFORMERS, RT_MLX, RT_PIPER, RT_SDCPP, RT_SGLANG, RT_VLLM, RT_WHISPERCPP,
+        RT_KTRANSFORMERS, RT_MLX, RT_PIPER, RT_SDCPP, RT_SGLANG, RT_TOOL_VENV, RT_VLLM,
+        RT_WHISPERCPP,
     },
     llamacpp_cpu_env,
     lora_media::{sdcpp_argv, whispercpp_argv},
@@ -28,7 +29,9 @@ use super::{
     piper_tts::piper_bridge_argv,
     render_slot_models_ini, sglang_argv, slot_gpu_env,
     slot_port::{isolated_runtime_health_path, pick_isolated_slot_port},
-    slots_or_default, thrash_guard, vllm_argv, NativeRuntime, RuntimeTarget,
+    slots_or_default, thrash_guard,
+    tool_media::tool_media_bridge_argv,
+    vllm_argv, NativeRuntime, RuntimeTarget,
 };
 use crate::config::{ExecutionMode, SlotConfig};
 use crate::http_client;
@@ -420,6 +423,22 @@ impl NativeRuntime {
                             &gw_exe,
                             &resolved_piper.to_string_lossy(),
                             &self.cfg,
+                            model_name,
+                            model,
+                            port,
+                            storage_dir.as_deref(),
+                        ),
+                        "/health",
+                    )
+                }
+                RT_TOOL_VENV => {
+                    let gw_exe = std::env::current_exe()
+                        .map_err(|e| format!("cannot locate locaility-gateway binary: {e}"))?;
+                    (
+                        tool_media_bridge_argv(
+                            &gw_exe,
+                            &self.cfg,
+                            &self.state_dir,
                             model_name,
                             model,
                             port,

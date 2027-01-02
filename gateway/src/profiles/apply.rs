@@ -83,6 +83,8 @@ pub struct ApplyReport {
     pub header_value: Option<String>,
     /// Per-model fix-round cap override (`Some(n)` when profile defines `max_rounds`).
     pub max_rounds: Option<i64>,
+    /// Whether the matched profile marks this model as a thinking/reasoning model.
+    pub thinking_model: bool,
 }
 
 impl ApplyReport {
@@ -253,6 +255,7 @@ pub fn apply_to_chat_body(body: &mut Value, resolved: &ResolvedProfile) -> Apply
         applied,
         header_value,
         max_rounds: resolved.params.max_rounds.filter(|&n| n > 0),
+        thinking_model: resolved.thinking_model,
     }
 }
 
@@ -274,6 +277,7 @@ pub fn apply_for_state(
             applied: Vec::new(),
             header_value: Some("off".to_string()),
             max_rounds: None,
+            thinking_model: false,
         };
     }
     let task = directives.task.or_else(|| {
