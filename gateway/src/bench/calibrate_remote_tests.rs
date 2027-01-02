@@ -216,28 +216,28 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
 
     // Multi-node `--nodes worker-a,local` with a giant remote model listed before a small local
     // model must size local `reserve_gate` against the first `"local"` work pair (not `worker-a`).
-    let hw_file = dir.join("hw_fixture.json");
+    let multi_dir = unique_temp_dir("locaility-calibrate-multi-node-reserve");
+    let hw_path = multi_dir.join("hardware.json");
+    let gib = crate::hardware::GIB;
     fs::write(
-        &hw_file,
-        serde_json::to_string(&crate::hardware::HardwareInfo {
-            os: "linux".to_string(),
-            ram_total_bytes: 32 * 1024 * 1024 * 1024,
-            ram_available_bytes: 16 * 1024 * 1024 * 1024,
-            gpus: vec![crate::hardware::GpuInfo {
-                vendor: "amd".to_string(),
-                index: 0,
-                name: "RX".to_string(),
-                vram_total_mib: 12288,
-                vram_free_mib: 8192,
-                unified: Some(false),
-            }],
-            gpu_count: 1,
-            ..crate::hardware::HardwareInfo::default()
+        &hw_path,
+        json!({
+            "os": "linux",
+            "arch": "x86_64",
+            "cpu": "Test CPU",
+            "cpu_count": 16,
+            "ram_total_bytes": 32 * gib,
+            "ram_available_bytes": 16 * gib,
+            "disk_free_bytes": 100 * gib,
+            "profile": "llamacpp-single",
+            "gpus": [{"vendor": "amd", "index": 0, "name": "RX", "vram_total_mib": 12288, "vram_free_mib": 8192, "unified": false}],
+            "gpu_count": 1
         })
-        .unwrap(),
+        .to_string(),
     )
     .unwrap();
-    let _hw_guard = crate::kit::test_env::EnvGuard::set("LOCAILITY_HARDWARE_JSON", &hw_file);
+    let _hw_guard =
+        crate::kit::test_env::EnvGuard::set("LOCAILITY_HARDWARE_JSON", hw_path.to_str().unwrap());
     let multi_cfg = json!({
         "runtime": "llamacpp",
         "gateway": {"host": "127.0.0.1", "port": port},
@@ -252,7 +252,6 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
             "local-piper": {"runtime": "piper", "url": format!("http://127.0.0.1:{port}"), "memory_gib": 0.5, "modalities": ["audio_out"]}
         }
     });
-    let multi_dir = unique_temp_dir("locaility-calibrate-multi-node-reserve");
     fs::write(multi_dir.join("config.json"), multi_cfg.to_string()).unwrap();
 
     assert!(
