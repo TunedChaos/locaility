@@ -606,7 +606,8 @@ fn bridge_verify_ignores_gui_only_fallbacks_handles_fcstd_via_open_document_and_
         ),
     );
 
-    let _path_g = EnvGuard::set("PATH", bin_dir.display().to_string());
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let _path_g = EnvGuard::set("PATH", format!("{}:{orig_path}", bin_dir.display()));
 
     // 1. GUI `kicad` (without `kicad-cli`) must NEVER be launched as a batch CLI.
     let rep_kc = run_harness(

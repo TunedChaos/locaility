@@ -468,7 +468,20 @@ fn doctor_and_rpc_discovery_accept_ggml_rpc_server_and_llama_rpc_server() {
         r#"{"schema_version":1,"node":{"allowed_coordinators":["00000000-0000-4000-8000-000000000601"]}}"#,
     )
     .unwrap();
-    let _path = EnvGuard::set("PATH", bin_dir.to_str().unwrap());
+    let filtered_path = std::env::join_paths(std::iter::once(bin_dir.clone()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|d| {
+            !d.join(bin_name).exists()
+                && !d
+                    .join(if cfg!(windows) {
+                        "llama-rpc-server.exe"
+                    } else {
+                        "llama-rpc-server"
+                    })
+                    .exists()
+        }),
+    ))
+    .unwrap();
+    let _path = EnvGuard::set("PATH", filtered_path.to_str().unwrap());
     let _home = EnvGuard::set("HOME", dir.to_str().unwrap());
     let _net = EnvGuard::set("LOCAILITY_NET_SPEED_MBPS", "10000:ethernet");
     let check = crate::planner_sharded::doctor_sharding_check(&dir, &Config::default()).unwrap();

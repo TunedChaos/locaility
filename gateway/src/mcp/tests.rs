@@ -60,6 +60,7 @@ fn handles_initialize_ping_and_tools_list() {
 
 #[test]
 fn handles_run_skip_usage_and_unknown_method() {
+    let _lock = crate::kit::test_env::lock_env();
     let dir = std::env::temp_dir().join("locaility-mcp-test-ops");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
