@@ -2,13 +2,12 @@ LocAIlity
 Copyright 2026 Tuned Chaos LLC
 
 License split:
-- AGPL-3.0-or-later: the code, meaning gateway/ (except gateway/README.md),
-  crates/, dashboard/, scripts/, and .github/. The full license text is in LICENSE.
+- AGPL-3.0-or-later: the code, meaning crates/, dashboard/, scripts/, and
+  .github/. The full license text is in LICENSE.
 - Apache-2.0: the rules and documentation, meaning rules/, docs/,
   README.md, INSTALL.md, STABILITY.md, SECURITY.md, COMMERCIAL-LICENSE.md,
-  CONTRIBUTING.md, TRADEMARK.md, ATTRIBUTIONS.md, DISCLAIMER.md,
-  THIRD_PARTY_NOTICES.md, and gateway/README.md. The full license text is in
-  LICENSE-APACHE.
+  CONTRIBUTING.md, TRADEMARK.md, ATTRIBUTIONS.md, DISCLAIMER.md, and
+  THIRD_PARTY_NOTICES.md. The full license text is in LICENSE-APACHE.
 
 Commercial licensing: Tuned Chaos LLC offers commercial licenses for
 organizations that cannot meet the AGPL's copyleft or network-use source

@@ -34,7 +34,7 @@ them before editing anything.
 
 - Every code file starts on line 1 with a comment containing its complete
   relative path from the repository root, for example:
-  `// gateway/src/hooks/guards.rs`.
+  `// crates/locaility-domain/src/hooks/guards.rs`.
 
 ## Code style and architecture
 

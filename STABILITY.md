@@ -17,7 +17,7 @@ LocAIlity follows Semantic Versioning (`MAJOR.MINOR.PATCH`):
 
 ## 2. Frozen Public Contracts
 
-Six public interfaces are frozen in [`docs/interface-contract.json`](docs/interface-contract.json) and enforced automatically in CI by `cargo xtask check-interface-freeze` ([`crates/xtask/src/interface_freeze.rs`](crates/xtask/src/interface_freeze.rs)), `cargo xtask check-docs-sync` ([`crates/xtask/src/docs_sync.rs`](crates/xtask/src/docs_sync.rs)), and `gateway/tests/interface_freeze.rs`:
+Six public interfaces are frozen in [`docs/interface-contract.json`](docs/interface-contract.json) and enforced automatically in CI by `cargo xtask check-interface-freeze` ([`crates/xtask/src/interface_freeze.rs`](crates/xtask/src/interface_freeze.rs)), `cargo xtask check-docs-sync` ([`crates/xtask/src/docs_sync.rs`](crates/xtask/src/docs_sync.rs)), and `crates/locaility-cli/tests/interface_freeze.rs`:
 
 | Contract | Version Key | Frozen Version | Guaranteed Across `1.x` |
 | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ The following internal or presentation details may change in minor or patch rele
 
 - Human-readable terminal formatting, table alignment, and prose wording (scripts should pass `--json` where provided).
 - Visual layout, CSS styling, and card arrangement of `/dashboard` (the underlying `/admin/*` JSON endpoints remain frozen).
-- Internal Rust module layout under `gateway/src/` (LocAIlity ships a binary and protocol surface, not a stable Rust library crate API).
+- Internal Rust module layout under `crates/*/src/` (LocAIlity ships a binary and protocol surface, not a stable Rust library crate API).
 - Log message formatting on stderr/stdout.
 
 ## 6. Hardware Verification Tiers
@@ -63,7 +63,7 @@ LocAIlity clearly separates what is tested on real physical hardware from what i
 | Tier | Scope | Verification Standard |
 | --- | --- | --- |
 | **Tier 1: Real-hardware verified** | `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `cpu` / `1-hybrid` CPU slots, and `distributed` networked multi-node GPU pooling (`locaility-node` with signed/pinned transport, failover, and LAN staging) | Exercised end-to-end on physical workstations across every release, including live A/B benchmarks ([`docs/benchmarks/results-v0.9.md`](docs/benchmarks/results-v0.9.md)). |
-| **Tier 2: CI-verified** | Prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); Mode B cross-node `llama.cpp` RPC model sharding (`slots[].shard_nodes`, loopback `rpc-server` over ChaCha20-Poly1305 AEAD tunnel, coordinator allowlist, and `< 1s` shard-drop teardown); chaos and soak integration tests (`gateway/tests/chaos_soak.rs`); headless Playwright `/dashboard` verification; clean-room `/bin/sh` walkthrough; NUT/`upower` UPS parser and on-battery unload logic | Built and verified automatically on GitHub Actions runners on every PR and release (live USB HID UPS hardware testing is tracked separately). |
+| **Tier 2: CI-verified** | Prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`); Mode B cross-node `llama.cpp` RPC model sharding (`slots[].shard_nodes`, loopback `rpc-server` over ChaCha20-Poly1305 AEAD tunnel, coordinator allowlist, and `< 1s` shard-drop teardown); chaos and soak integration tests (`crates/locaility-cli/tests/chaos_soak.rs`); headless Playwright `/dashboard` verification; clean-room `/bin/sh` walkthrough; NUT/`upower` UPS parser and on-battery unload logic | Built and verified automatically on GitHub Actions runners on every PR and release (live USB HID UPS hardware testing is tracked separately). |
 | **Tier 3: Experimental / community-verified** | `mlx-apple` (Apple Silicon unified memory with `mlx_lm.server`), `multi-gpu` (single-host multi-GPU vLLM and SGLang tensor/pipeline parallel), and Mode B multi-node `vLLM` + Ray / `SGLang` distributed orchestration (`--allow-experimental-distributed`) | Detection, capacity sizing, GPU pinning, weight preflight, and orchestration are unit-tested and mock-tested in CI; real-hardware validation reports are tracked on GitHub issues `#7` and `#8`. |
 
 ## 7. Related Documents

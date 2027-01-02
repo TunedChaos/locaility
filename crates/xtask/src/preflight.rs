@@ -311,7 +311,11 @@ pub fn run_preflight(root: &Path, args: &[String]) -> Result<(), (i32, String)> 
             .join("release")
             .join(format!("locaility-gateway{ext}"));
         if rec_bin.is_file() {
-            let _ = Command::new(&rec_bin)
+            let mut rec_cmd = Command::new(&rec_bin);
+            for &k in crate::git::GIT_ENV_OVERRIDES {
+                rec_cmd.env_remove(k);
+            }
+            let _ = rec_cmd
                 .args([
                     "hook",
                     "record-verify",

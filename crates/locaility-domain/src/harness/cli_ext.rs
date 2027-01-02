@@ -1,0 +1,476 @@
+// crates/locaility-domain/src/harness/cli_ext.rs
+//! Extended `locaility harness` CLI subcommands: `recommend`, `compare`,
+//! `prereqs`, `run`, `test-drive`, `audit`, `skills`, and `intel`.
+
+use std::path::{Path, PathBuf};
+
+pub(super) use super::cli_portability::{cmd_audit, cmd_skills};
+use crate::cli_kit::{load_config_json, take_opt_val};
+
+use super::bridge_verify::BridgeVerifyMode;
+use super::prereqs::{check_prereqs, ensure_prereqs_cli};
+use super::recommend::{compare_harnesses, recommend_harness, RecommendReq};
+use super::runner::{run_harness, RunHarnessOpts};
+use super::test_drive::{run_test_drive, TestDriveOpts};
+use super::{find_entry, AutonomyTier, HarnessEntry};
+
+pub(super) fn cmd_recommend(argv: &[String], state_dir: &Path) -> i32 {
+    let mut req = RecommendReq::default();
+    let mut as_json = false;
+    let mut i = 1;
+    while i < argv.len() {
+        let (k, inline) = argv[i]
+            .split_once('=')
+            .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
+        match k {
+            "--need" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => req.need = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness recommend: {e}");
+                    return 2;
+                }
+            },
+            "--model" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => req.model_hint = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness recommend: {e}");
+                    return 2;
+                }
+            },
+            "--autonomy" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => {
+                    req.min_autonomy = match v.trim().to_ascii_lowercase().as_str() {
+                        "headless" | "unattended" => Some(AutonomyTier::Headless),
+                        "bounded" => Some(AutonomyTier::Bounded),
+                        "checkpoint" | "checkpoint_gated" => Some(AutonomyTier::CheckpointGated),
+                        "step" | "step_gated" => Some(AutonomyTier::StepGated),
+                        other => {
+                            eprintln!("locaility harness recommend: invalid --autonomy '{other}'");
+                            return 2;
+                        }
+                    };
+                }
+                Err(e) => {
+                    eprintln!("locaility harness recommend: {e}");
+                    return 2;
+                }
+            },
+            "--open-source-only" => req.open_source_only = true,
+            "--require-hooks" => req.require_full_hooks = true,
+            "--low-ram" => {
+                req.profile_hint = Some("cpu".to_string());
+                req.max_vram_gib = Some(0.0);
+            }
+            "--json" => as_json = true,
+            other => {
+                eprintln!("locaility harness recommend: unknown option {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let cfg = load_config_json(state_dir);
+    let rep = recommend_harness(state_dir, &cfg, &req);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+        return 0;
+    }
+    println!("== Harness Recommendation ({})", rep.hardware_summary);
+    if let Some(top) = &rep.recommendation {
+        println!(
+            "  Top Pick:    {} ({}) | score {:.1} | walk-away {}/100 | {}",
+            top.id,
+            if top.installed {
+                "installed"
+            } else {
+                "not installed"
+            },
+            top.score,
+            top.walk_away_score,
+            top.rationale
+        );
+    } else {
+        println!("  No harness matched all requested constraints.");
+    }
+    for alt in &rep.alternatives {
+        println!(
+            "  Alternative: {} ({}) | score {:.1} | walk-away {}/100 | {}",
+            alt.id,
+            if alt.installed {
+                "installed"
+            } else {
+                "not installed"
+            },
+            alt.score,
+            alt.walk_away_score,
+            alt.rationale
+        );
+    }
+    if let Some(pair) = &rep.complementary_auto_pair {
+        println!(
+            "  Auto Pair:   {} (tool-loop) + {} (edit-diff) -> {}",
+            pair.tool_loop_id, pair.edit_diff_id, pair.rationale
+        );
+    }
+    if !rep.avoid.is_empty() {
+        println!("  Graveyard / Avoid:");
+        for g in &rep.avoid {
+            println!("    - {} ({}): {}", g.id, g.status, g.reason);
+        }
+    }
+    0
+}
+
+pub(super) fn cmd_compare(argv: &[String], state_dir: &Path) -> i32 {
+    let mut ids = Vec::new();
+    let mut as_json = false;
+    let mut model_hint: Option<String> = None;
+    let mut i = 1;
+    while i < argv.len() {
+        let a = &argv[i];
+        if a == "--json" {
+            as_json = true;
+        } else if a == "--model" {
+            i += 1;
+            model_hint = argv.get(i).cloned();
+        } else if let Some(rest) = a.strip_prefix("--model=") {
+            model_hint = Some(rest.to_string());
+        } else if a.starts_with('-') {
+            eprintln!("locaility harness compare: unknown option {a}");
+            return 2;
+        } else {
+            for tok in a.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                ids.push(tok.to_string());
+            }
+        }
+        i += 1;
+    }
+    if ids.len() < 2 {
+        eprintln!("usage: locaility harness compare <id1> <id2> [id3] [id4] [--model M] [--json]");
+        return 2;
+    }
+    let rep = compare_harnesses(state_dir, &ids, model_hint.as_deref());
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+        return 0;
+    }
+    println!("== Harness Comparison");
+    for row in &rep.rows {
+        println!(
+            "  {:<14} tier={:?} proto={} edit={} walk_away={}/100 installed={} prereqs_ok={}",
+            row.id,
+            row.tier,
+            row.protocol,
+            row.edit_format,
+            row.walk_away_score,
+            row.installed,
+            row.prereqs_satisfied
+        );
+    }
+    if !rep.axis_leaders.is_empty() {
+        println!("  Leaders: {:?}", rep.axis_leaders);
+    }
+    for g in &rep.graveyard_warnings {
+        println!(
+            "  WARNING [graveyard:{}]: {} - {} (replacement: {})",
+            g.status,
+            g.id,
+            g.reason,
+            g.replacement_id.as_deref().unwrap_or("opencode")
+        );
+    }
+    0
+}
+
+pub(super) fn cmd_prereqs(argv: &[String], entries: &[HarnessEntry], _state_dir: &Path) -> i32 {
+    let mut target_id: Option<String> = None;
+    let mut install_flag = false;
+    let mut dry_run = false;
+    let mut as_json = false;
+    for a in argv.iter().skip(1) {
+        match a.as_str() {
+            "--install" | "--install-prereqs" => install_flag = true,
+            "--dry-run" => dry_run = true,
+            "--json" => as_json = true,
+            s if s.starts_with('-') => {
+                eprintln!("locaility harness prereqs: unknown option {s}");
+                return 2;
+            }
+            s => target_id = Some(s.to_string()),
+        }
+    }
+
+    let (label, reqs): (Option<&str>, Vec<String>) = if let Some(ref id) = target_id {
+        match find_entry(entries, id) {
+            Ok(e) => (Some(e.id.as_str()), e.prereqs.clone()),
+            Err(e) => {
+                eprintln!("locaility: {e}");
+                return 2;
+            }
+        }
+    } else {
+        (
+            None,
+            vec![
+                "curl".into(),
+                "git".into(),
+                "uv".into(),
+                "node".into(),
+                "python3".into(),
+                "pipx".into(),
+                "go".into(),
+                "cargo".into(),
+                "docker".into(),
+            ],
+        )
+    };
+
+    if install_flag {
+        if let Err(e) = ensure_prereqs_cli(label, &reqs, true, dry_run) {
+            eprintln!("locaility harness prereqs: {e}");
+            return 2;
+        }
+    }
+    let rep = check_prereqs(label, &reqs);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+        return 0;
+    }
+    println!(
+        "== Prerequisites{}",
+        label.map(|l| format!(" for '{l}'")).unwrap_or_default()
+    );
+    for st in &rep.statuses {
+        println!(
+            "  {:<10} {:<10} {}",
+            st.id,
+            if st.satisfied { "ok" } else { "missing" },
+            st.binary_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "not detected on PATH or user dirs".to_string())
+        );
+    }
+    0
+}
+
+pub(super) fn cmd_run(argv: &[String], state_dir: &Path) -> i32 {
+    let mut opts = RunHarnessOpts::default();
+    let mut as_json = false;
+    let mut prompt_parts: Vec<String> = Vec::new();
+    let mut after_sep = false;
+    let mut i = 1;
+    while i < argv.len() {
+        if after_sep {
+            prompt_parts.push(argv[i].clone());
+            i += 1;
+            continue;
+        }
+        let (k, inline) = argv[i]
+            .split_once('=')
+            .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
+        match k {
+            "--" => after_sep = true,
+            "--harness" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.harness = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness run: {e}");
+                    return 2;
+                }
+            },
+            "--model" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.model = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness run: {e}");
+                    return 2;
+                }
+            },
+            "--cwd" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.cwd = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("locaility harness run: {e}");
+                    return 2;
+                }
+            },
+            "--task-id" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.task_id = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness run: {e}");
+                    return 2;
+                }
+            },
+            "--read-only" => opts.read_only = true,
+            "--verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOn,
+            "--no-verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOff,
+            "--max-verify-rounds" => match take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                v.parse::<u32>()
+                    .map_err(|_| "invalid --max-verify-rounds".into())
+            }) {
+                Ok(n) => opts.max_verify_rounds = Some(n.clamp(1, 5)),
+                Err(e) => {
+                    eprintln!("locaility harness run: {e}");
+                    return 2;
+                }
+            },
+            "--dry-run" => opts.dry_run = true,
+            "--json" => as_json = true,
+            s if s.starts_with('-') => {
+                eprintln!("locaility harness run: unknown option {s}");
+                return 2;
+            }
+            s => prompt_parts.push(s.to_string()),
+        }
+        i += 1;
+    }
+    opts.prompt = prompt_parts.join(" ");
+    match run_harness(state_dir, &opts) {
+        Ok(rep) => {
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+            } else if rep.dry_run {
+                println!(
+                    "dry-run: harness={} ({}) model={} node={}\n  argv: {:?}",
+                    rep.selected_harness,
+                    rep.harness_mode,
+                    rep.selected_model,
+                    rep.selected_node,
+                    rep.attempts.first().map(|a| &a.argv)
+                );
+            } else {
+                if !rep.stdout.is_empty() {
+                    print!("{}", rep.stdout);
+                }
+                if !rep.stderr.is_empty() {
+                    eprint!("{}", rep.stderr);
+                }
+            }
+            rep.final_exit_code
+        }
+        Err(e) => {
+            eprintln!("locaility harness run: {e}");
+            2
+        }
+    }
+}
+
+pub(super) fn cmd_test_drive(argv: &[String], state_dir: &Path) -> i32 {
+    let mut opts = TestDriveOpts::default();
+    let mut as_json = false;
+    let mut i = 1;
+    while i < argv.len() {
+        let (k, inline) = argv[i]
+            .split_once('=')
+            .map_or((argv[i].as_str(), None), |(a, b)| (a, Some(b)));
+        match k {
+            "--model" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.model = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness test-drive: {e}");
+                    return 2;
+                }
+            },
+            "--prompt" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.prompt = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness test-drive: {e}");
+                    return 2;
+                }
+            },
+            "--mine-commits" => match take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                v.parse::<usize>()
+                    .map_err(|_| "invalid --mine-commits".into())
+            }) {
+                Ok(n) => opts.mine_commits = Some(n),
+                Err(e) => {
+                    eprintln!("locaility harness test-drive: {e}");
+                    return 2;
+                }
+            },
+            "--verify-cmd" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.verify_cmd = Some(v),
+                Err(e) => {
+                    eprintln!("locaility harness test-drive: {e}");
+                    return 2;
+                }
+            },
+            "--timeout-s" => match take_opt_val(argv, &mut i, inline, k)
+                .and_then(|v| v.parse::<u64>().map_err(|_| "invalid --timeout-s".into()))
+            {
+                Ok(n) => opts.timeout_s = n,
+                Err(e) => {
+                    eprintln!("locaility harness test-drive: {e}");
+                    return 2;
+                }
+            },
+            "--repo" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => opts.repo_dir = Some(PathBuf::from(v)),
+                Err(e) => {
+                    eprintln!("locaility harness test-drive: {e}");
+                    return 2;
+                }
+            },
+            "--record-priors" => opts.record_priors = true,
+            "--verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOn,
+            "--no-verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOff,
+            "--max-verify-rounds" => match take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                v.parse::<u32>()
+                    .map_err(|_| "invalid --max-verify-rounds".into())
+            }) {
+                Ok(n) => opts.max_verify_rounds = Some(n.clamp(1, 5)),
+                Err(e) => {
+                    eprintln!("locaility harness test-drive: {e}");
+                    return 2;
+                }
+            },
+            "--dry-run" => opts.dry_run = true,
+            "--json" => as_json = true,
+            s if s.starts_with('-') => {
+                eprintln!("locaility harness test-drive: unknown option {s}");
+                return 2;
+            }
+            s => {
+                for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    opts.harnesses.push(tok.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    match run_test_drive(state_dir, &opts) {
+        Ok(rep) => {
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+            } else {
+                println!(
+                    "== Test-Drive (model: {}, dry_run: {}, winner: {})",
+                    rep.model,
+                    rep.dry_run,
+                    rep.winner.as_deref().unwrap_or("none")
+                );
+                for r in &rep.results {
+                    println!(
+                        "  {:<14} pass={} exit={} time={}ms diff=({} files, +{}, -{}) walk_away={}/100",
+                        r.harness,
+                        r.verify_passed,
+                        r.harness_exit_code,
+                        r.duration_ms,
+                        r.files_changed,
+                        r.lines_added,
+                        r.lines_deleted,
+                        r.walk_away_score
+                    );
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("locaility harness test-drive: {e}");
+            2
+        }
+    }
+}
+
+#[path = "cli_ext_intel.rs"]
+mod cli_ext_intel;
+pub(super) use cli_ext_intel::cmd_intel;
