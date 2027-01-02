@@ -17,13 +17,13 @@ pub(crate) use cli_group::{
 };
 pub(crate) use locaility_core::config_group::{config, config_normalize};
 pub(crate) use locaility_core::{
-    clock, error, error_slice, hardware, hardware_caps, http_client, kit, mem_diet, node_transport,
-    resources, secrets_store, slot_identity, slot_migration, version,
+    clock, db_pragmas, error, error_slice, hardware, hardware_caps, http_client, kit, mem_diet,
+    node_transport, resources, secrets_store, slot_identity, slot_migration, version,
 };
 pub(crate) use locaility_domain::{
     bandit_rightsize, db_ops, doctor, energy, facets, finder, harness, hooks, mode_display,
-    model_display, monitor, planner, planner_sharded, profiles, rules, rules_audit, schema,
-    scorecard, selector, service, setup, strategy, strategy_history, usage, usage_actors,
+    model_display, monitor, optimization, planner, planner_sharded, profiles, rules, rules_audit,
+    schema, scorecard, selector, service, setup, strategy, strategy_history, usage, usage_actors,
     verify_receipt,
 };
 pub(crate) use locaility_server::{

@@ -1,4 +1,4 @@
-// crates/locaility-domain/src/bench/media_probe_3d_video_tests.rs
+// crates/locaility-server/src/bench/media_probe_3d_video_tests.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Unit and integration tests for pure-Rust `.glb` and `.mp4` binary verifiers
 //! and end-to-end `3d-gen` / `video-gen` calibration probes.
@@ -15,8 +15,8 @@ use axum::{Json, Router};
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use super::*;
 use crate::bench::calibrate;
+use crate::bench::media_probe_3d_video::*;
 use crate::bench::stream::run_case_with_headers;
 use crate::bench::suites::load_suites;
 use crate::config::{Config, ModelSpec, SlotConfig};

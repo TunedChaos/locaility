@@ -5,7 +5,6 @@
 //! `__tool-media-serve`.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;

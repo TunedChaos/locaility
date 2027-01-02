@@ -389,7 +389,3 @@ pub fn verify_mp4_response(raw: &[u8], min_bytes: usize) -> (bool, String) {
     }
     verify_mp4_bytes(raw, min_bytes)
 }
-
-#[cfg(test)]
-#[path = "media_probe_3d_video_tests.rs"]
-mod tests;

@@ -148,7 +148,7 @@ pub(crate) fn synthesize_tool_media_models(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
-            runtime: Some(crate::runtime::tool_media::RT_TOOL_VENV.to_string()),
+            runtime: Some("tool_venv".to_string()),
             size_gib: Some(size_gib),
             memory_gib,
             device: "any".to_string(),

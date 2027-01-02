@@ -24,8 +24,7 @@ use crate::node::NodeState;
 use crate::node_busy::RpcStartRequest;
 use crate::rpc_tunnel::server::now_epoch_ms;
 use crate::runtime::{
-    expand_home, llamacpp_cpu_env, llamacpp_gpu_env, pid_alive, port_free, stop_pid, track_child,
-    which,
+    llamacpp_cpu_env, llamacpp_gpu_env, pid_alive, port_free, stop_pid, track_child,
 };
 
 pub use handlers::rpc_routes;
@@ -202,64 +201,7 @@ pub(super) fn read_worker_cfg_val(config_path: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
-pub(crate) const RPC_SERVER_BIN_NAMES: &[&str] =
-    &["rpc-server", "ggml-rpc-server", "llama-rpc-server"];
-
-pub(crate) fn find_rpc_server_on_host(
-    custom_bins: &[Option<&str>],
-    cfg_server_bin: Option<&str>,
-) -> Option<PathBuf> {
-    if let Ok(ovr) = std::env::var("LOCAILITY_RPC_SERVER_BIN") {
-        let t = ovr.trim();
-        if !t.is_empty() {
-            let p = expand_home(t);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    for custom in custom_bins.iter().copied().flatten() {
-        let t = custom.trim();
-        if !t.is_empty() {
-            let p = expand_home(t);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    if let Some(sb) = cfg_server_bin.map(str::trim).filter(|s| !s.is_empty()) {
-        let sb_path = expand_home(sb);
-        if let Some(parent) = sb_path.parent() {
-            for base in RPC_SERVER_BIN_NAMES {
-                let cand = if cfg!(windows) {
-                    parent.join(format!("{base}.exe"))
-                } else {
-                    parent.join(base)
-                };
-                if cand.is_file() {
-                    return Some(cand);
-                }
-            }
-        }
-    }
-    for base in RPC_SERVER_BIN_NAMES {
-        if let Some(found) = which(base) {
-            return Some(found);
-        }
-    }
-    let user_local = expand_home("~/.local/bin");
-    for base in RPC_SERVER_BIN_NAMES {
-        let cand = if cfg!(windows) {
-            user_local.join(format!("{base}.exe"))
-        } else {
-            user_local.join(base)
-        };
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
-}
+pub use locaility_core::fs_paths::{find_rpc_server_on_host, RPC_SERVER_BIN_NAMES};
 
 pub(super) fn resolve_rpc_server_bin(
     state: &NodeState,

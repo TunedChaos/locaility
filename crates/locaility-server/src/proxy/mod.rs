@@ -8,8 +8,6 @@
 pub mod inflight_cancel;
 pub mod lb;
 pub mod live_queue_track;
-#[cfg(test)]
-mod loop_cancel_e2e_tests;
 pub mod loop_guard;
 pub mod proxy;
 pub mod strategy_proxy;

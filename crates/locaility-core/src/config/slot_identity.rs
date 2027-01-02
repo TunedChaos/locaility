@@ -704,9 +704,10 @@ mod tests {
         assert!(is_valid_uuid(&u1));
         assert!(is_valid_uuid(&u2));
         assert_ne!(u1, u2);
-        let t1 = crate::crypto::generate_hex_token_32b().expect("32-byte hex token with empty PATH");
-        let t2 =
-            crate::crypto::generate_hex_token_32b().expect("second 32-byte hex token with empty PATH");
+        let t1 =
+            crate::crypto::generate_hex_token_32b().expect("32-byte hex token with empty PATH");
+        let t2 = crate::crypto::generate_hex_token_32b()
+            .expect("second 32-byte hex token with empty PATH");
         assert_eq!(t1.len(), 64);
         assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(t1, t2);

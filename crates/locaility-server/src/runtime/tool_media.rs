@@ -26,7 +26,7 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use super::builders::{expand_home, hf_hub_dir, resolve_hf_snapshot_dir};
+use super::builders::{expand_home, resolve_hf_snapshot_dir};
 use crate::config::{Config, ModelSpec};
 pub use locaility_domain::engines::engines::RT_TOOL_VENV;
 pub use locaility_domain::engines::is_tool_venv_downloaded;

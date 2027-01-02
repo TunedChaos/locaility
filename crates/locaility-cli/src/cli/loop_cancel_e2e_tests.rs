@@ -1,4 +1,4 @@
-// crates/locaility-server/src/proxy/loop_cancel_e2e_tests.rs
+// crates/locaility-cli/src/cli/loop_cancel_e2e_tests.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! End-to-end gateway tests for:
 //! - Qwen3 thinking-profile clamping (`temperature: 0.0 -> 0.2`, `presence_penalty: 0.3`)
@@ -28,11 +28,11 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
 use crate::config::Config;
-use crate::controller::Controller;
-use crate::scheduler::Scheduler;
-use crate::state::AppState;
-use crate::task_holds::TaskHolds;
 use crate::usage::UsageDb;
+use locaility_domain::task_holds::TaskHolds;
+use locaility_server::controller::Controller;
+use locaility_server::scheduler::Scheduler;
+use locaility_server::state::AppState;
 
 type SeenBodies = Arc<Mutex<Vec<Value>>>;
 
@@ -170,7 +170,7 @@ async fn spawn_test_gateway(
         holds,
         Some(cfg_path),
     );
-    let app = crate::router(app_state);
+    let app = locaility_server::router(app_state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {

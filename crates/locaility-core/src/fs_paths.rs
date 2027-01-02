@@ -87,6 +87,67 @@ pub fn rpc_cache_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("cache").join("rpc")
 }
 
+/// Candidate upstream binary names for llama.cpp's Mode B RPC worker server.
+pub const RPC_SERVER_BIN_NAMES: &[&str] = &["rpc-server", "ggml-rpc-server", "llama-rpc-server"];
+
+/// Locate an installed Mode B RPC server binary across env overrides, custom
+/// paths, `server_bin`'s sibling directory, `PATH`, and `~/.local/bin`.
+pub fn find_rpc_server_on_host(
+    custom_bins: &[Option<&str>],
+    cfg_server_bin: Option<&str>,
+) -> Option<PathBuf> {
+    if let Ok(ovr) = std::env::var("LOCAILITY_RPC_SERVER_BIN") {
+        let t = ovr.trim();
+        if !t.is_empty() {
+            let p = expand_home(t);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    for custom in custom_bins.iter().copied().flatten() {
+        let t = custom.trim();
+        if !t.is_empty() {
+            let p = expand_home(t);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(sb) = cfg_server_bin.map(str::trim).filter(|s| !s.is_empty()) {
+        let sb_path = expand_home(sb);
+        if let Some(parent) = sb_path.parent() {
+            for base in RPC_SERVER_BIN_NAMES {
+                let cand = if cfg!(windows) {
+                    parent.join(format!("{base}.exe"))
+                } else {
+                    parent.join(base)
+                };
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for base in RPC_SERVER_BIN_NAMES {
+        if let Some(found) = which(base) {
+            return Some(found);
+        }
+    }
+    let user_local = expand_home("~/.local/bin");
+    for base in RPC_SERVER_BIN_NAMES {
+        let cand = if cfg!(windows) {
+            user_local.join(format!("{base}.exe"))
+        } else {
+            user_local.join(base)
+        };
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 /// Resolve an on-disk model weight file from a raw JSON model entry (`path`,
 /// `gguf`, `file`, `source`, or Hugging Face Hub snapshot cache).
 pub fn resolve_configured_model_file(entry: &serde_json::Value) -> Option<PathBuf> {

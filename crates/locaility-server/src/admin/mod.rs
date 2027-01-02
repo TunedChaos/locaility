@@ -8,6 +8,8 @@
 pub mod admin;
 pub mod admin_bench;
 pub mod admin_energy;
+#[cfg(test)]
+mod admin_joint_arm_tests;
 pub mod admin_licenses;
 pub mod admin_monitor;
 pub mod admin_node_models;

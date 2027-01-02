@@ -1,4 +1,4 @@
-// crates/locaility-domain/src/scorecard/joint_arm_tests.rs
+// crates/locaility-server/src/admin/admin_joint_arm_tests.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Unit and integration tests for `joint_arm_scorecards`: additive SQLite v4
 //! migration, facet lineage updates, 4-level Empirical-Bayes shrinkage in
@@ -15,16 +15,16 @@ use http_body_util::{BodyExt, Full};
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use super::joint_arm_store::{
-    get_joint_arm_scorecard, record_joint_arm_lineage_outcome, JointArmScorecardKey,
-};
-use super::store::open_readwrite;
 use crate::bandit_joint::rank_joint_arms_for_facet;
 use crate::config::{Config, ModelSpec, SlotConfig};
 use crate::facets::extract::extract_prompt_facets;
 use crate::harness::auto_select::AutoHarnessIntent;
 use crate::kit::test_env::unique_temp_dir;
 use crate::schema::migrate_usage_db;
+use crate::scorecard::joint_arm_store::{
+    get_joint_arm_scorecard, record_joint_arm_lineage_outcome, JointArmScorecardKey,
+};
+use crate::scorecard::store::open_readwrite;
 use crate::selector::{SlotSnapshot, Tier};
 use crate::state::AppState;
 

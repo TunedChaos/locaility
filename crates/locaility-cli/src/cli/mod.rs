@@ -21,4 +21,6 @@ pub(crate) mod cli_top;
 pub(crate) mod cli_usage;
 pub(crate) mod cli_use;
 pub(crate) mod cli_wait;
+#[cfg(test)]
+mod loop_cancel_e2e_tests;
 pub(crate) mod release_notes;

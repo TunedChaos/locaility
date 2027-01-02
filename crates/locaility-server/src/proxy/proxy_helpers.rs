@@ -398,10 +398,7 @@ pub fn init_usage_record(
     }
 }
 
-pub(crate) fn extract_passive_joint(
-    headers: &HeaderMap,
-    body_json: &Value,
-) -> Option<(String, String)> {
+pub fn extract_passive_joint(headers: &HeaderMap, body_json: &Value) -> Option<(String, String)> {
     let explicit_bridge = header_str(headers, "X-LOCAILITY-Bridge");
     let explicit_tag = header_str(headers, "X-LOCAILITY-Facet")
         .or_else(|| header_str(headers, "X-LOCAILITY-Tag"))

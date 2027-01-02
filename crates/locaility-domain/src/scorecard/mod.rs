@@ -17,8 +17,6 @@ pub mod joint_arm_store;
 pub mod store;
 
 #[cfg(test)]
-mod joint_arm_tests;
-#[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};

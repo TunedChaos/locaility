@@ -94,7 +94,9 @@ pub mod node_staging {
 
 #[doc(hidden)]
 pub mod node_rpc {
-    pub use locaility_core::fs_paths::rpc_cache_dir;
+    pub use locaility_core::fs_paths::{
+        find_rpc_server_on_host, rpc_cache_dir, RPC_SERVER_BIN_NAMES,
+    };
 }
 
 #[doc(hidden)]

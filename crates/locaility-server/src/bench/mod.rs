@@ -9,6 +9,8 @@ pub mod calibrate;
 pub mod calibrate_fleet;
 pub mod calibrate_record;
 pub mod ladder;
+#[cfg(test)]
+mod media_probe_3d_video_tests;
 pub mod promote;
 pub mod speed;
 pub mod speed_export;
