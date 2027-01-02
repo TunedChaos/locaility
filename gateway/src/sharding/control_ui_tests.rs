@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::e2e_tests::fake_binaries;
@@ -251,7 +251,7 @@ fn control_state_exposes_coordinator_sharding_plan_and_worker_sharding_security(
             assert_eq!(ap_code, 200, "authorize_sharding apply failed: {ap_body}");
             assert_eq!(ap_body["already_present"], json!(false));
             assert_eq!(ap_body["allowed_coordinators"], json!([coord_uuid]));
-            let saved: Value =
+            let saved: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(remote_state.join("config.json")).unwrap())
                     .unwrap();
             assert_eq!(saved["node"]["allowed_coordinators"], json!([coord_uuid]));

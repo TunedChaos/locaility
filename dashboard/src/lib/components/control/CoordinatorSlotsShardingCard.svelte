@@ -156,8 +156,21 @@
 		commitSlots(effectiveSlots.filter((_, i) => i !== idx));
 	}
 
-	function nodesForSlot(slot: EditableCoordinatorSlot): string[] {
-		return Array.from(new Set([...candidateNodes, ...slot.shard_nodes]));
+	function nodesForSlot(slot: EditableCoordinatorSlot): Array<{
+		name: string;
+		checked: boolean;
+		gibLabel: string;
+	}> {
+		const names = Array.from(new Set([...candidateNodes, ...slot.shard_nodes]));
+		return names.map((name) => {
+			const nodeGib = shardingPlan?.per_node_vram_gib?.[name];
+			return {
+				name,
+				checked: slot.shard_nodes.includes(name),
+				gibLabel:
+					typeof nodeGib === 'number' && nodeGib > 0 ? ` (${nodeGib.toFixed(1)}G)` : ''
+			};
+		});
 	}
 </script>
 
@@ -316,8 +329,8 @@
 									onchange={(e) => updateSlotField(idx, 'node', e.currentTarget.value)}
 									class="select select-bordered select-xs min-w-0 font-mono text-xs"
 								>
-									{#each nodesForSlot(slot) as nOpt (nOpt)}
-										<option value={nOpt}>{nOpt}</option>
+									{#each nodesForSlot(slot) as nOpt (nOpt.name)}
+										<option value={nOpt.name}>{nOpt.name}</option>
 									{/each}
 								</select>
 							{/if}
@@ -417,26 +430,22 @@
 							</div>
 
 							<div class="flex min-w-0 flex-wrap items-center gap-2">
-								{#each nodesForSlot(slot) as nodeName (nodeName)}
-									{@const checked = slot.shard_nodes.includes(nodeName)}
-									{@const nodeGib = shardingPlan?.per_node_vram_gib?.[nodeName]}
+								{#each nodesForSlot(slot) as nodeItem (nodeItem.name)}
 									<label
-										class="inline-flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] {checked
+										class="inline-flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] {nodeItem.checked
 											? 'border-primary/45 bg-primary/12 text-base-content'
 											: 'border-base-300 bg-base-100 text-base-content/70'}"
 									>
 										<input
 											type="checkbox"
 											class="checkbox checkbox-primary checkbox-xs"
-											{checked}
-											disabled={checked && slot.shard_nodes.length <= 2}
+											checked={nodeItem.checked}
+											disabled={nodeItem.checked && slot.shard_nodes.length <= 2}
 											onchange={(e) =>
-												toggleShardNode(idx, nodeName, e.currentTarget.checked)}
+												toggleShardNode(idx, nodeItem.name, e.currentTarget.checked)}
 										/>
 										<span class="min-w-0 [overflow-wrap:anywhere]">
-											{nodeName}{typeof nodeGib === 'number' && nodeGib > 0
-												? ` (${nodeGib.toFixed(1)}G)`
-												: ''}
+											{nodeItem.name}{nodeItem.gibLabel}
 										</span>
 									</label>
 								{/each}

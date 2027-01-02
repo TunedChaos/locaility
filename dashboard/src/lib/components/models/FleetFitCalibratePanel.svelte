@@ -110,6 +110,12 @@
 		return row.tiers.find((t) => t.mode === mode);
 	}
 
+	function shardNodesLabel(cell?: TierFit): string | null {
+		const raw = cell?.preset?.shard_nodes;
+		if (!Array.isArray(raw) || raw.length === 0) return null;
+		return (raw as string[]).join(' + ');
+	}
+
 	function parsePositiveNumber(v: string): number | undefined {
 		const trimmed = v.trim();
 		if (!trimmed) return undefined;
@@ -332,40 +338,36 @@
 									</div>
 								</td>
 								{#each visibleTiers as mode (mode)}
-									{@const cell = tierFor(row, mode)}
-									{@const presetNodes = Array.isArray(cell?.preset?.shard_nodes)
-										? (cell?.preset?.shard_nodes as string[])
-										: null}
 									<td class="min-w-[140px] align-top">
-										{#if cell}
+										{#if tierFor(row, mode)}
 											<div class="flex min-w-0 flex-col gap-0.5">
 												<div class="flex flex-wrap items-center gap-1">
 													<span
-														class="badge badge-xs font-mono {cell.fits
+														class="badge badge-xs font-mono {tierFor(row, mode)?.fits
 															? 'border-success/45 bg-success/15 text-success'
 															: 'border-base-300 bg-base-200 text-base-content/55'}"
 													>
-														{cell.fits ? 'FIT' : 'SKIP'}
+														{tierFor(row, mode)?.fits ? 'FIT' : 'SKIP'}
 													</span>
 													<span class="font-mono text-[11px] text-base-content/80 [overflow-wrap:anywhere]">
-														{cell.recommended_runtime}
+														{tierFor(row, mode)?.recommended_runtime}
 													</span>
 												</div>
 												<div class="font-mono text-[10px] text-base-content/65 tabular-nums">
-													V {cell.vram_need_gib}G | R {cell.ram_need_gib}G
+													V {tierFor(row, mode)?.vram_need_gib}G | R {tierFor(row, mode)?.ram_need_gib}G
 												</div>
-												{#if presetNodes && presetNodes.length > 0}
+												{#if shardNodesLabel(tierFor(row, mode))}
 													<div class="font-mono text-[10px] text-primary [overflow-wrap:anywhere]">
-														nodes: {presetNodes.join(' + ')}
+														nodes: {shardNodesLabel(tierFor(row, mode))}
 													</div>
 												{/if}
-												{#if cell.fits}
+												{#if tierFor(row, mode)?.fits}
 													<div class="font-mono text-[11px] font-medium text-accent tabular-nums">
-														~{cell.est_tok_s} tok/s
+														~{tierFor(row, mode)?.est_tok_s} tok/s
 													</div>
 												{/if}
 												<div class="text-[10px] leading-snug text-base-content/55 [overflow-wrap:anywhere]">
-													{cell.rationale}
+													{tierFor(row, mode)?.rationale}
 												</div>
 											</div>
 										{:else}
