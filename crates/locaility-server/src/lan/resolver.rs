@@ -381,11 +381,6 @@ pub fn active_local_lan_ips() -> Vec<IpAddr> {
 }
 
 fn query_mdns_brief(timeout: Duration) -> Vec<crate::lan::mdns::DiscoveredCoordinator> {
-    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
-        return Vec::new();
-    };
-    let _ = sock.set_read_timeout(Some(timeout));
-    let _ = sock.set_write_timeout(Some(timeout));
     let pkt = DnsPacket {
         id: 0,
         is_response: false,
@@ -400,20 +395,53 @@ fn query_mdns_brief(timeout: Duration) -> Vec<crate::lan::mdns::DiscoveredCoordi
         return Vec::new();
     };
     let group = SocketAddr::from((MDNS_IPV4_GROUP, MDNS_PORT));
-    let _ = sock.send_to(&wire, group);
+    let mut sockets: Vec<UdpSocket> = Vec::new();
+    for iface in select_lan_interfaces(&[]) {
+        for v4 in iface.v4 {
+            if let Ok(s) = UdpSocket::bind((Ipv4Addr::from(v4), 0)) {
+                let _ = s.set_multicast_loop_v4(true);
+                let _ = s.set_nonblocking(true);
+                let _ = s.send_to(&wire, group);
+                sockets.push(s);
+            }
+        }
+    }
+    if sockets.is_empty() {
+        if let Ok(s) = UdpSocket::bind("0.0.0.0:0") {
+            let _ = s.set_multicast_loop_v4(true);
+            let _ = s.set_nonblocking(true);
+            let _ = s.send_to(&wire, group);
+            sockets.push(s);
+        }
+    }
+    if sockets.is_empty() {
+        return Vec::new();
+    }
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let settle = Duration::from_millis(80);
+    let mut got_any = false;
     let mut cache = CoordinatorDiscoveryCache::new();
     let mut buf = [0u8; 4096];
     while Instant::now() < deadline {
-        match sock.recv_from(&mut buf) {
-            Ok((n, _peer)) => {
-                let _ = cache.ingest_packet(&buf[..n], now_ms);
+        let mut progressed = false;
+        for s in &sockets {
+            while let Ok((n, _peer)) = s.recv_from(&mut buf) {
+                if cache.ingest_packet(&buf[..n], now_ms).is_ok() {
+                    got_any = true;
+                }
+                progressed = true;
             }
-            Err(_) => break,
+        }
+        if got_any && started.elapsed() >= settle {
+            break;
+        }
+        if !progressed {
+            std::thread::sleep(Duration::from_millis(8));
         }
     }
     cache.candidates(now_ms)
@@ -427,6 +455,25 @@ pub async fn discover_all_candidates(
     domain_override: Option<&str>,
     it_file_override: Option<&str>,
     it_url_override: Option<&str>,
+) -> Vec<CoordinatorCandidate> {
+    discover_candidates_with_mdns(
+        state_dir,
+        cfg,
+        domain_override,
+        it_file_override,
+        it_url_override,
+        false,
+    )
+    .await
+}
+
+pub async fn discover_candidates_with_mdns(
+    state_dir: &Path,
+    cfg: &Config,
+    domain_override: Option<&str>,
+    it_file_override: Option<&str>,
+    it_url_override: Option<&str>,
+    force_mdns: bool,
 ) -> Vec<CoordinatorCandidate> {
     let store = ClientCoordinatorStore::load_or_default(state_dir);
     let mut by_key: BTreeMap<String, CoordinatorCandidate> = BTreeMap::new();
@@ -507,9 +554,9 @@ pub async fn discover_all_candidates(
         );
     }
 
-    // 3. mDNS brief query when networked_nodes is enabled.
-    if networked_nodes_enabled(state_dir, !cfg.nodes.is_empty()) {
-        for d in query_mdns_brief(Duration::from_millis(200)) {
+    // 3. mDNS brief query when networked_nodes is enabled or explicitly requested.
+    if force_mdns || networked_nodes_enabled(state_dir, !cfg.nodes.is_empty()) {
+        for d in query_mdns_brief(Duration::from_millis(320)) {
             let ip = d
                 .addr_v4
                 .map(|v| IpAddr::V4(Ipv4Addr::from(v)))

@@ -76,7 +76,7 @@ fn coordinator_event_url_for_state(state: &AppState) -> Option<String> {
     None
 }
 
-fn derive_paired_worker_slots_json(
+pub(crate) fn derive_paired_worker_slots_json(
     node_name: &str,
     cap: &NodeCapability,
     reserves: &Reserves,
@@ -420,6 +420,106 @@ pub async fn finalize_live_paired_node(
         }
     }
     (healthy, probe_err)
+}
+
+/// Hydrate reserve-honoring slots for an approved paired worker once its live
+/// `/hardware` endpoint becomes reachable (e.g. when `locaility-node` starts
+/// after `locaility node approve`). No-op if the worker already has slots.
+pub(crate) fn hydrate_paired_slots_from_capability(
+    state_dir: &Path,
+    cfg_lock: &std::sync::Arc<std::sync::RwLock<crate::config::Config>>,
+    scheduler: &crate::scheduler::Scheduler,
+    node_name: &str,
+    cap: &NodeCapability,
+) {
+    let has_cfg_slots = cfg_lock
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .slots
+        .iter()
+        .any(|s| s.node.as_deref() == Some(node_name));
+    if has_cfg_slots {
+        return;
+    }
+    let approved_map = load_approved_nodes(state_dir);
+    let Some(entry) = approved_map.get(node_name) else {
+        return;
+    };
+    if !entry.slots_json.is_empty() {
+        return;
+    }
+    let reserves = cfg_lock
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .reserves();
+    let slots_json = derive_paired_worker_slots_json(node_name, cap, &reserves);
+    if slots_json.is_empty() {
+        return;
+    }
+    let _ = update_approved_node_slots(state_dir, node_name, slots_json.clone());
+    let parsed: Vec<crate::config::SlotConfig> = slots_json
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    if parsed.is_empty() {
+        return;
+    }
+    {
+        let mut cfg = cfg_lock.write().unwrap_or_else(|e| e.into_inner());
+        for sc in &parsed {
+            if !cfg.slots.iter().any(|s| s.name == sc.name) {
+                cfg.slots.push(sc.clone());
+            }
+        }
+    }
+    scheduler.upsert_paired_slots(&parsed);
+}
+
+pub(crate) async fn hydrate_unslotted_paired_nodes(state: &AppState) {
+    let state_dir = state_dir_for_state(state);
+    let approved_map = load_approved_nodes(&state_dir);
+    if approved_map.is_empty() {
+        return;
+    }
+    let (candidates, timeout_s) = {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for (name, entry) in &approved_map {
+            if !entry.slots_json.is_empty() {
+                continue;
+            }
+            let already = cfg
+                .slots
+                .iter()
+                .any(|s| s.node.as_deref() == Some(name.as_str()));
+            if !already {
+                if let Some(ncfg) = cfg.nodes.get(name) {
+                    out.push((name.clone(), ncfg.clone()));
+                }
+            }
+        }
+        (out, cfg.gateway.node_health_timeout_s.max(2.0))
+    };
+    for (name, ncfg) in candidates {
+        if let Ok(ver) = crate::node_health::probe_once(&name, &ncfg, timeout_s).await {
+            if state
+                .node_health
+                .record_probe_ok_with_version(&name, ver.as_deref())
+            {
+                state.scheduler.mark_node_up(&name);
+            }
+        }
+        if let Ok(cap) = probe_remote_hardware(&name, &ncfg, timeout_s).await {
+            hydrate_paired_slots_from_capability(
+                &state_dir,
+                &state.config,
+                &state.scheduler,
+                &name,
+                &cap,
+            );
+            state.scheduler.update_node_capability(&name, cap);
+        }
+    }
 }
 
 pub async fn post_admin_pairing_approve(

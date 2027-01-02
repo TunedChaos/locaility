@@ -451,6 +451,16 @@ impl MdnsAdvertiserHandle {
         bus: Arc<events::EventBus>,
         interval: Duration,
     ) -> Result<Self, String> {
+        let rx_query = bind_mdns_query_listener(&spec.interfaces);
+        Self::spawn_udp_advertiser_with_query_socket(spec, bus, interval, rx_query)
+    }
+
+    pub fn spawn_udp_advertiser_with_query_socket(
+        spec: CoordinatorAdSpec,
+        bus: Arc<events::EventBus>,
+        interval: Duration,
+        rx_query: Option<tokio::net::UdpSocket>,
+    ) -> Result<Self, String> {
         let announcement = build_announcement_packet(&spec)?;
         let goodbye = build_goodbye_packet(&spec)?;
         let tx_v4 = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
@@ -459,7 +469,6 @@ impl MdnsAdvertiserHandle {
         if let Some(ref s6) = tx_v6 {
             let _ = s6.set_multicast_loop_v6(true);
         }
-        let rx_query = bind_mdns_query_listener(&spec.interfaces);
 
         let stop = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(tokio::sync::Notify::new());
@@ -478,9 +487,21 @@ impl MdnsAdvertiserHandle {
                         }
                         send_multicast_all(&tx_v4, tx_v6.as_ref(), &interfaces, &announcement);
                     }
-                    q = recv_mdns_query(rx_query.as_ref(), &mut buf) => {
-                        if q {
+                    peer_opt = recv_mdns_query(rx_query.as_ref(), &mut buf) => {
+                        if let Some(peer) = peer_opt {
                             send_multicast_all(&tx_v4, tx_v6.as_ref(), &interfaces, &announcement);
+                            if peer.port() != MDNS_PORT {
+                                match peer {
+                                    SocketAddr::V4(_) => {
+                                        let _ = tx_v4.send_to(&announcement, peer);
+                                    }
+                                    SocketAddr::V6(_) => {
+                                        if let Some(ref s6) = tx_v6 {
+                                            let _ = s6.send_to(&announcement, peer);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     _ = notify_task.notified() => {
@@ -556,7 +577,7 @@ fn bind_mdns_query_listener(interfaces: &[LanInterface]) -> Option<tokio::net::U
     use socket2::{Domain, Protocol, Socket, Type};
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
     let _ = sock.set_reuse_address(true);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         let fd = std::os::fd::AsRawFd::as_raw_fd(&sock);
         let one: libc::c_int = 1;
@@ -570,8 +591,24 @@ fn bind_mdns_query_listener(interfaces: &[LanInterface]) -> Option<tokio::net::U
             );
         }
     }
-    let addr = SocketAddr::from(([0, 0, 0, 0], MDNS_PORT));
-    sock.bind(&addr.into()).ok()?;
+    #[cfg(target_os = "linux")]
+    let bound_ok = {
+        let mcast_addr = SocketAddr::from((MDNS_IPV4_GROUP, MDNS_PORT));
+        if sock.bind(&mcast_addr.into()).is_ok() {
+            true
+        } else {
+            let any_addr = SocketAddr::from(([0, 0, 0, 0], MDNS_PORT));
+            sock.bind(&any_addr.into()).is_ok()
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let bound_ok = {
+        let any_addr = SocketAddr::from(([0, 0, 0, 0], MDNS_PORT));
+        sock.bind(&any_addr.into()).is_ok()
+    };
+    if !bound_ok {
+        return None;
+    }
     sock.set_nonblocking(true).ok()?;
     let std_sock: UdpSocket = sock.into();
     let group = std::net::Ipv4Addr::from(MDNS_IPV4_GROUP);
@@ -587,28 +624,36 @@ fn bind_mdns_query_listener(interfaces: &[LanInterface]) -> Option<tokio::net::U
         }
     }
     if !joined {
-        let _ = std_sock.join_multicast_v4(&group, &std::net::Ipv4Addr::UNSPECIFIED);
+        let _ = std_sock_join_any(&std_sock, &group);
     }
     tokio::net::UdpSocket::from_std(std_sock).ok()
 }
 
-async fn recv_mdns_query(sock: Option<&tokio::net::UdpSocket>, buf: &mut [u8]) -> bool {
+fn std_sock_join_any(sock: &UdpSocket, group: &std::net::Ipv4Addr) -> std::io::Result<()> {
+    sock.join_multicast_v4(group, &std::net::Ipv4Addr::UNSPECIFIED)
+}
+
+async fn recv_mdns_query(
+    sock: Option<&tokio::net::UdpSocket>,
+    buf: &mut [u8],
+) -> Option<SocketAddr> {
     let Some(s) = sock else {
         return std::future::pending().await;
     };
-    let Ok((n, _)) = s.recv_from(buf).await else {
-        return false;
+    let Ok((n, peer)) = s.recv_from(buf).await else {
+        return None;
     };
     let Ok(pkt) = dns_wire::decode_packet(&buf[..n]) else {
-        return false;
+        return None;
     };
     if pkt.is_response {
-        return false;
+        return None;
     }
     let svc = normalize_fqdn(SERVICE_COORDINATOR);
     pkt.questions
         .iter()
         .any(|q| q.name.eq_ignore_ascii_case(&svc))
+        .then_some(peer)
 }
 
 /// Resolve to `()` when the event bus reports a node-draining event.

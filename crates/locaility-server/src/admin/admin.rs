@@ -230,6 +230,7 @@ pub async fn nodes_discover(State(state): State<AppState>, headers: HeaderMap) -
     match crate::node_discovery::discover_into(&state) {
         Ok(outcome) => {
             let probes = crate::node_discovery::probe_seeds(&state).await;
+            crate::lan::pairing::protocol_http::hydrate_unslotted_paired_nodes(&state).await;
             let state_dir = crate::node_discovery::state_dir_for_state(&state);
             let now_s = u64::try_from(crate::node_transport::now_unix_s().max(0)).unwrap_or(0);
             let pending = crate::lan::pairing::store::list_active_pending(&state_dir, now_s);
