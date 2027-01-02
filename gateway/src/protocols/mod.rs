@@ -8,6 +8,7 @@
 pub mod anthropic;
 pub mod media;
 pub mod responses;
+mod stream_adapter;
 
 use std::time::Instant;
 
@@ -15,9 +16,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::{Bytes, BytesMut};
-use futures_util::{stream, Stream};
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::error::GatewayError;
 use crate::node_failover;
@@ -90,6 +90,28 @@ pub(crate) trait ChunkTranslator: Send {
     fn absorb_usage(&mut self, chunk: &Value, record: &mut UsageRecord) {
         proxy::take_usage(chunk, record);
     }
+
+    /// Emit a protocol-compatible mid-stream SSE error event on loop abort or operator cancel.
+    fn translate_error(
+        &mut self,
+        code: &str,
+        message: &str,
+        do_not_resubmit: bool,
+        out: &mut Vec<u8>,
+    ) {
+        let mut err = json!({
+            "type": if do_not_resubmit { "gateway" } else { "api_error" },
+            "code": code,
+            "message": message,
+        });
+        if do_not_resubmit {
+            err["do_not_resubmit"] = Value::Bool(true);
+        }
+        out.extend_from_slice(&sse_event(
+            Some("error"),
+            &json!({ "type": "error", "error": err }),
+        ));
+    }
 }
 
 /// An adapter's reply translations: `buffered` turns a whole JSON reply into
@@ -141,7 +163,7 @@ pub(crate) async fn run_translated_chat(
     requested_model: &str,
     endpoint: &str,
     stream: bool,
-    mut translator: ReplyTranslator,
+    translator: ReplyTranslator,
 ) -> Response {
     let secrets_redacted = match proxy::apply_secret_guard(state, &mut chat_body) {
         Ok(count) => count,
@@ -227,8 +249,28 @@ pub(crate) async fn run_translated_chat(
     let live_prompt =
         proxy::live_enabled(state).then(|| String::from_utf8_lossy(&raw).into_owned());
     in_flight.begin_live(state, &dispatch, &model, &task_req, live_prompt, headers);
-    let (resp, mut dispatch, inference_started, failed_over_slot) =
-        match node_failover::send_with_failover(
+    let (cancel_guard, abort_sig) =
+        state
+            .inflight
+            .register(&request_id, &dispatch, &model, record.task_id.clone());
+    let send_res = tokio::select! {
+        biased;
+        reason = abort_sig.wait() => {
+            drop(cancel_guard);
+            return crate::inflight_cancel::finalize_buffered_user_cancel(
+                state,
+                &mut in_flight,
+                &mut record,
+                &dispatch,
+                &request_id,
+                callback_url.as_deref(),
+                inference_started,
+                &reason,
+                translator.cancel_response,
+            )
+            .await;
+        }
+        sent = node_failover::send_with_failover(
             state,
             &dispatch,
             &mut record,
@@ -242,15 +284,19 @@ pub(crate) async fn run_translated_chat(
             stream,
             inference_started,
             &mut in_flight,
-        )
-        .await
-        {
-            Ok(sent) => sent,
-            Err(err_resp) => {
-                in_flight.disarm_and_clear_live();
-                return err_resp;
-            }
-        };
+        ) => sent,
+    };
+    let (resp, mut dispatch, inference_started, failed_over_slot) = match send_res {
+        Ok(sent) => sent,
+        Err(err_resp) => {
+            drop(cancel_guard);
+            in_flight.disarm_and_clear_live();
+            return err_resp;
+        }
+    };
+    state
+        .inflight
+        .update_dispatch(&request_id, &dispatch, &model);
     let live_req_id = in_flight.live_req_id();
     let status = resp.status();
     let mut resp_headers = proxy::build_locaility_headers(Some(resp.headers()), &model, &dispatch);
@@ -287,6 +333,7 @@ pub(crate) async fn run_translated_chat(
     // body into a 200-shaped message/response or SSE stream. Buffer the error
     // payload, finalize slot/live/task bookkeeping, and format in native shape.
     if !status.is_success() {
+        drop(cancel_guard);
         let payload = resp
             .into_body()
             .collect()
@@ -327,17 +374,8 @@ pub(crate) async fn run_translated_chat(
     }
 
     if stream {
-        resp_headers.insert(
-            axum::http::header::CONTENT_TYPE,
-            HeaderValue::from_static("text/event-stream; charset=utf-8"),
-        );
-        let _ = resp_headers.insert(
-            axum::http::header::CONNECTION,
-            HeaderValue::from_static("close"),
-        );
-        let mut source = Box::pin(resp.into_body().into_data_stream());
         let handed_queue = in_flight.handoff_to_stream();
-        let mut finalizer = proxy::StreamFinalizer::new(
+        let finalizer = proxy::StreamFinalizer::new(
             state,
             dispatch.slot_name.clone(),
             record,
@@ -348,137 +386,79 @@ pub(crate) async fn run_translated_chat(
         .with_queue_guard(handed_queue)
         .with_max_rounds(profile_report.max_rounds)
         .with_passive_joint(passive_joint);
-        let live = proxy::live_enabled(state).then(|| state.live.clone());
-        // Issue #2: the stream wrapper needs the failover state (scheduler,
-        // node health, config) after the handler returns, so it owns a clone.
-        let failover_state = AppState::clone(state);
-        let mut live_tokens = 0u64;
-        let mut buf = BytesMut::new();
-        let mut finished = false;
-        let out = stream::poll_fn(move |cx| loop {
-            if finished {
-                finalizer.finalize();
-                return std::task::Poll::Ready(None);
-            }
-            match source.as_mut().poll_next(cx) {
-                std::task::Poll::Ready(Some(Ok(chunk))) => {
-                    buf.extend_from_slice(&chunk);
-                    let mut events = Vec::new();
-                    let mut saw_done = false;
-                    while let Some(line) = next_sse_data_line(&mut buf) {
-                        match line {
-                            SseLine::Done => saw_done = true,
-                            SseLine::Data(payload) => {
-                                if let Some(tracker) = &live {
-                                    // Token counts ride the usage chunk when the
-                                    // backend sends one; fold them in as they land.
-                                    tracker.fold_chunk(
-                                        &finalizer.slot_name,
-                                        &payload,
-                                        finalizer.record.completion_tokens,
-                                        &mut live_tokens,
-                                    );
-                                }
-                                if let Ok(obj) = serde_json::from_slice::<Value>(&payload) {
-                                    if finalizer.record.ttft_ms.is_none()
-                                        && proxy::chunk_has_content(&obj)
-                                    {
-                                        finalizer.record.ttft_ms =
-                                            Some(inference_started.elapsed().as_millis() as i64);
-                                    }
-                                    translator
-                                        .streaming
-                                        .absorb_usage(&obj, &mut finalizer.record);
-                                    translator.streaming.translate_chunk(&obj, &mut events);
-                                }
-                            }
-                        }
-                    }
-                    if saw_done {
-                        translator.streaming.translate_done(&mut events);
-                        finalizer.finalize();
-                        finished = true;
-                    }
-                    if !events.is_empty() {
-                        return std::task::Poll::Ready(Some(Ok(Bytes::from(events))));
-                    }
-                }
-                std::task::Poll::Ready(Some(Err(_err))) => {
-                    // Issue #2: the backend died mid-stream. A slot on a
-                    // configured remote node marks the node down and
-                    // invalidates the slot so a healthy sibling takes over;
-                    // the client already holds the 200 header, so emit an SSE
-                    // error event before closing. The local slot keeps the
-                    // raw error passthrough.
-                    if node_failover::failover_applies(&failover_state, &finalizer.slot_name) {
-                        finalizer.mark_failed();
-                        finalizer.finalize();
-                        node_failover::mark_failed_slot(
-                            &failover_state,
-                            &finalizer.slot_name,
-                            "mid-stream failure",
-                        );
-                        finished = true;
-                        return std::task::Poll::Ready(Some(Ok(Bytes::from(
-                            node_failover::stream_error_event(&format!(
-                                "node '{}' dropped mid-stream while serving '{}'",
-                                failover_state.scheduler.slot_node(&finalizer.slot_name),
-                                model
-                            )),
-                        ))));
-                    }
-                    finalizer.mark_failed();
-                    finalizer.finalize();
-                    return std::task::Poll::Ready(Some(Err(_err)));
-                }
-                std::task::Poll::Ready(None) => {
-                    // The backend ended without a "[DONE]" sentinel: still
-                    // close the adapter's stream cleanly and flush usage first.
-                    let mut events = Vec::new();
-                    translator.streaming.translate_done(&mut events);
-                    finalizer.finalize();
-                    finished = true;
-                    if events.is_empty() {
-                        return std::task::Poll::Ready(None);
-                    }
-                    return std::task::Poll::Ready(Some(Ok(Bytes::from(events))));
-                }
-                std::task::Poll::Pending => return std::task::Poll::Pending,
-            }
-        });
-        let mut resp = match Response::builder()
-            .status(status)
-            .body(Body::from_stream(out))
-        {
-            Ok(resp) => resp,
-            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        };
-        *resp.headers_mut() = resp_headers;
-        return resp;
+        let eff_max_tokens = chat_body
+            .get("max_tokens")
+            .or_else(|| chat_body.get("max_completion_tokens"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let loop_cfg = state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .gateway
+            .loop_guard
+            .clone();
+        let watchdog = crate::loop_guard::StreamLoopWatchdog::new(
+            loop_cfg,
+            headers,
+            eff_max_tokens,
+            profile_report.thinking_model,
+        );
+        return stream_adapter::build_translated_stream_response(
+            state,
+            status,
+            resp_headers,
+            resp,
+            translator.streaming,
+            finalizer,
+            watchdog,
+            cancel_guard,
+            abort_sig,
+            inference_started,
+            model,
+        );
     }
 
     // Non-stream: buffer the whole reply, translate it, log usage before the
     // client sees it, release the slot, then send the bytes (spec 3.1). Issue
     // #2: a connection that dies mid-response retries once on a healthy
     // sibling; the client holds no bytes of the failed body yet.
-    let (payload, collect_failed_slot) = match node_failover::collect_or_failover(
-        state,
-        resp,
-        &mut dispatch,
-        &mut record,
-        task_req.as_ref(),
-        &mut model,
-        target.pool.as_deref(),
-        Some(&hint),
-        CHAT_PATH,
-        &raw,
-        headers,
-        inference_started,
-        failed_over_slot.is_none(),
-        &mut in_flight,
-    )
-    .await
-    {
+    let collect_res = tokio::select! {
+        biased;
+        reason = abort_sig.wait() => {
+            drop(cancel_guard);
+            return crate::inflight_cancel::finalize_buffered_user_cancel(
+                state,
+                &mut in_flight,
+                &mut record,
+                &dispatch,
+                &request_id,
+                callback_url.as_deref(),
+                inference_started,
+                &reason,
+                translator.cancel_response,
+            )
+            .await;
+        }
+        res = node_failover::collect_or_failover(
+            state,
+            resp,
+            &mut dispatch,
+            &mut record,
+            task_req.as_ref(),
+            &mut model,
+            target.pool.as_deref(),
+            Some(&hint),
+            CHAT_PATH,
+            &raw,
+            headers,
+            inference_started,
+            failed_over_slot.is_none(),
+            &mut in_flight,
+        ) => res,
+    };
+    drop(cancel_guard);
+    let (payload, collect_failed_slot) = match collect_res {
         Ok(result) => result,
         Err(err_resp) => {
             in_flight.disarm_and_clear_live();

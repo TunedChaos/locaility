@@ -240,8 +240,28 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		path: '/admin/live',
 		auth: 'admin_bearer',
 		summary: 'Inspect active live streams and upcoming queued prompts',
-		description: 'Returns active generation streams per slot (tok/s, elapsed_ms, preview lines when enabled) and upcoming FIFO entries.',
+		description: 'Returns active generation streams per slot (tok/s, elapsed_ms, request_id, stop_reason, preview lines when enabled) and upcoming FIFO entries.',
 		responses: [{ status: 200, label: 'OK', description: 'Live stream and upcoming queue snapshot.', example: { slots: [], upcoming: [] } }]
+	},
+	{
+		id: 'post-admin-live-cancel',
+		group: 'queue_tasks',
+		method: 'POST',
+		path: '/admin/live/{target}/cancel',
+		auth: 'admin_bearer',
+		summary: 'Abort an active in-flight generation by request_id or slot',
+		description: 'Drops the upstream backend connection for an active request_id or slot name/UUID, emitting prompt_cancelled_by_user (do_not_resubmit: true) without marking worker nodes down or penalizing model scorecards.',
+		params: [{ name: 'target', in: 'path', type: 'string', required: true, sampleVal: 'worker-gpu', description: 'Active gateway request_id (req_...) or slot name/UUID.' }],
+		bodyFields: [
+			{ name: 'reason', type: 'string', description: 'Optional operator cancellation reason.' },
+			{ name: 'expected_request_id', type: 'string', description: 'Optional race-guard request_id; returns 409 if the slot moved on to a newer prompt.' }
+		],
+		sampleBody: { reason: 'dashboard_stop' },
+		responses: [
+			{ status: 200, label: 'OK', description: 'Active generation aborted cleanly.', example: { cancelled: true, slot: 'worker-gpu', reason: 'dashboard_stop' } },
+			{ status: 409, label: 'Conflict', description: 'Target slot has already moved on to a newer request_id.' },
+			{ status: 404, label: 'Not Found', description: 'No active in-flight generation matched target.' }
+		]
 	},
 	{
 		id: 'get-admin-queue',

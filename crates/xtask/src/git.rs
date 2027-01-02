@@ -44,13 +44,22 @@ pub const GIT_ENV_OVERRIDES: &[&str] = &[
     "GIT_QUARANTINE_PATH",
 ];
 
-pub fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(root).args(args);
+/// Strip inherited Git repository-override variables (set by `pre-push` / `pre-commit` hooks)
+/// so explicit `-C <dir>` or temp-repo Git commands never target the parent hook repository.
+pub fn sanitize_git_env(cmd: &mut Command) -> &mut Command {
     for &k in GIT_ENV_OVERRIDES {
         cmd.env_remove(k);
     }
-    cmd.output()
+    cmd
+}
+
+pub fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
+    let mut cmd = Command::new("git");
+    sanitize_git_env(&mut cmd);
+    cmd.arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
         .map_err(|e| format!("failed to run git {:?}: {e}", args))
 }
 

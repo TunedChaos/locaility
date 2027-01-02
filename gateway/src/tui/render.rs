@@ -76,7 +76,7 @@ pub fn render_frame(state: &TuiState, data: &TuiData, max_cols: usize) -> String
     }
     push_clipped(
         &mut out,
-        "Keys: [1-3/Tab] tab  [j/k] move  [a] Auto  [h] harvest  [w] wire  [i] install  [d] down  [q] quit",
+        "Keys: [1-3/Tab] tab  [j/k] move  [x] abort  [a] Auto  [h] harvest  [w] wire  [i] install  [d] down  [q] quit",
         cols,
     );
     out

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -81,12 +81,7 @@ fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
 }
 
 fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .output()
-        .ok()?;
+    let out = crate::kit::isolated_git_cmd(cwd).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -155,9 +150,7 @@ fn git_hash_objects(repo_root: &Path, rel_paths: &[String]) -> Option<Vec<String
         .iter()
         .all(|p| !p.contains('\n') && !p.contains('\r'))
     {
-        let mut child = Command::new("git")
-            .arg("-C")
-            .arg(repo_root)
+        let mut child = crate::kit::isolated_git_cmd(repo_root)
             .args(["hash-object", "--stdin-paths"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

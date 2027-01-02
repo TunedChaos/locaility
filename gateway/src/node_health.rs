@@ -495,7 +495,9 @@ pub fn spawn_with_usage(
                     (cfg.clone(), nodes)
                 };
                 if cfg_snap.runtime != "static" {
-                    if let Ok(info) = crate::hardware::detect_info() {
+                    if let Ok(Ok(info)) =
+                        tokio::task::spawn_blocking(crate::hardware::detect_info).await
+                    {
                         let cap = crate::hardware_caps::capability_from_info(info);
                         crate::hardware_caps::log_node_drift(
                             &scheduler.node_capabilities(),
@@ -578,11 +580,15 @@ pub fn spawn_with_usage(
                         }
                     }
                 }
+                // Re-read live config keys before pruning so nodes added concurrently via
+                // /admin/nodes/discover, /admin/reload, or /admin/control/nodes while this
+                // cycle awaited detect_info() or remote probes are never pruned away.
                 let keep: Vec<String> = {
-                    let cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
-                    cfg.nodes
+                    let live_cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
+                    live_cfg
+                        .nodes
                         .keys()
-                        .filter(|n| n.as_str() != "local")
+                        .filter(|name| name.as_str() != "local")
                         .cloned()
                         .collect()
                 };

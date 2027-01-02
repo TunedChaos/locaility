@@ -45,6 +45,7 @@ const LOCAILITY_CMDS: &[&str] = &[
 ];
 
 const LLM_USE_CMDS: &[&str] = &[
+    "abort",
     "cancel",
     "down",
     "gateway",

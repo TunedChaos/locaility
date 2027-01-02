@@ -29,6 +29,7 @@ Press `1`, `2`, `3`, or `Tab` at any time to switch views:
 | --- | --- | --- |
 | `1` / `2` / `3` / `Tab` | Global | Switch between `Slots & Queue`, `Models & ROI`, and `Harnesses & Secrets` |
 | `j` / `k` or `Up` / `Down` | Current tab | Move selection cursor up or down |
+| `x` | `Slots & Queue` | Abort active in-flight generation on the selected slot (`POST /admin/live/{slot}/cancel`) |
 | `a` | `Models` or `Harnesses` | Set **Default Model** or **Default Harness** to `Auto` |
 | `w` | `Harnesses` | Wire (or re-wire) the selected installed harness to the local gateway |
 | `i` or `Enter` | `Harnesses` | Run interactive prerequisite + harness installation in cooked terminal mode, auto-wire on exit `0`, and return to the TUI |

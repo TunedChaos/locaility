@@ -689,3 +689,37 @@ fn retry_reset_backs_up_clears_retries_and_keeps_rows() {
     assert_eq!(rounds2, 1);
     let _ = std::fs::remove_dir_all(&state);
 }
+
+#[tokio::test]
+async fn report_counts_loop_aborted_separately_from_ok_local_requests() {
+    let state = temp_state("loop-aborted");
+    let db = UsageDb::new(&state).unwrap();
+    db.append(UsageRecord {
+        kind: "local".into(),
+        model: Some("qwen3-4b".into()),
+        outcome: Some("ok".into()),
+        prompt_tokens: Some(32),
+        completion_tokens: Some(16),
+        ..Default::default()
+    })
+    .await;
+    for _ in 0..2 {
+        db.append(UsageRecord {
+            kind: "local".into(),
+            model: Some("qwen3-4b".into()),
+            outcome: Some("loop_aborted".into()),
+            reason: Some("repetition_loop".into()),
+            prompt_tokens: Some(32),
+            completion_tokens: Some(180),
+            ..Default::default()
+        })
+        .await;
+    }
+
+    let report = db.report(None, "model").await;
+    assert_eq!(report["local_requests"], 1);
+    assert_eq!(report["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(report["loop_aborted"], 2);
+    assert_eq!(report["loop_aborted_by_model"]["qwen3-4b"], 2);
+    let _ = std::fs::remove_dir_all(&state);
+}

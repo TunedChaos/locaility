@@ -4,6 +4,7 @@
 //! `llm-use tui`, `llm-use top`) with RAII raw-mode terminal restoration,
 //! `ISIG` + panic-hook safety, and `--once` / non-TTY snapshot fallback.
 
+mod actions;
 pub mod facets_tui;
 pub mod render;
 #[cfg(test)]
@@ -28,22 +29,14 @@ use crate::cli_use::{admin_headers, gateway_url};
 use crate::config::Config;
 use crate::harness::auto_select::{resolve_auto_harness_pool, AutoHarnessIntent};
 #[cfg(unix)]
-use crate::harness::intel_sync::load_verified_harness_intel;
-#[cfg(unix)]
-use crate::harness::prereqs::{ensure_prereqs_cli, run_cmd_with_augmented_path};
+use crate::harness::save_auto_selection;
 use crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade;
 use crate::harness::{detect_all, load_catalog, wire};
 #[cfg(unix)]
-use crate::harness::{find_graveyard_match, save_auto_selection};
-#[cfg(unix)]
 use crate::http_client;
-#[cfg(unix)]
-use crate::kit;
 use crate::profiles::model_intel::load_verified_model_intel;
 use crate::secrets_store::list_vault_entries;
 use crate::selector::Tier;
-#[cfg(unix)]
-use crate::version;
 
 const TUI_USAGE: &str =
     "usage: locaility tui [--once] [--interval N] [--tab slots|models|harnesses]
@@ -131,6 +124,7 @@ pub enum TuiAction {
     None,
     Quit,
     Refresh,
+    AbortSelectedSlot(String),
     SetAutoModel,
     HarvestModelFacets,
     SetAutoHarness,
@@ -208,6 +202,30 @@ impl TuiState {
             }
             KeyInput::Char('r') => TuiAction::Refresh,
             KeyInput::Char('d') => TuiAction::UnloadAllSlots,
+            KeyInput::Char('x') | KeyInput::Char('X') if self.tab == TuiTab::Slots => {
+                let slot_opt = data
+                    .top
+                    .slots
+                    .as_ref()
+                    .and_then(|v| v.get("slots"))
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.get(self.cursor));
+                match slot_opt {
+                    Some(s) if s.get("in_flight").and_then(Value::as_i64).unwrap_or(0) > 0 => s
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|n| !n.is_empty())
+                        .map_or(TuiAction::None, |n| {
+                            TuiAction::AbortSelectedSlot(n.to_string())
+                        }),
+                    Some(s) => {
+                        let n = s.get("name").and_then(Value::as_str).unwrap_or("slot");
+                        self.status_msg = Some(format!("Slot '{n}' has no active generation"));
+                        TuiAction::None
+                    }
+                    None => TuiAction::None,
+                }
+            }
             KeyInput::Char('a') => match self.tab {
                 TuiTab::Models => TuiAction::SetAutoModel,
                 TuiTab::Harnesses => TuiAction::SetAutoHarness,
@@ -445,73 +463,6 @@ fn poll_key_input() -> Option<KeyInput> {
     }
 }
 
-#[cfg(unix)]
-fn set_default_model_auto(state_dir: &Path) -> Result<(), String> {
-    let path = state_dir.join("config.json");
-    let mut cfg = load_config_json(state_dir);
-    let obj = cfg
-        .as_object_mut()
-        .ok_or_else(|| "config.json is not an object".to_string())?;
-    obj.insert("default_model".to_string(), json!("auto"));
-    if path.is_file() {
-        let _ = version::backup_config(state_dir);
-    }
-    kit::atomic_write(
-        &path,
-        serde_json::to_string_pretty(&cfg)
-            .unwrap_or_default()
-            .as_bytes(),
-        None,
-    )
-}
-
-#[cfg(unix)]
-fn run_interactive_install_in_cooked_tty(state_dir: &Path, hid: &str) -> String {
-    let Ok(catalog) = load_catalog(state_dir) else {
-        return "failed loading harness catalog".to_string();
-    };
-    let mut all_g = catalog.graveyard;
-    if let Some(hi) = load_verified_harness_intel(state_dir) {
-        all_g.extend(hi.graveyard_updates);
-    }
-    if let Some(g) = find_graveyard_match(&all_g, hid) {
-        return format!(
-            "'{}' is blocked by the harness graveyard ({}): {}",
-            g.id, g.status, g.reason
-        );
-    }
-    let Some(entry) = catalog.harnesses.into_iter().find(|e| e.id == hid) else {
-        return format!("unknown harness '{hid}'");
-    };
-    let Some(cmd) = entry.effective_install_cmd() else {
-        return format!("'{hid}' has no install command");
-    };
-    println!(
-        "== Interactive Harness Install: {} ({})",
-        entry.display_name(),
-        entry.id
-    );
-    if let Err(e) = ensure_prereqs_cli(Some(&entry.id), &entry.prereqs, false, false) {
-        return format!("prerequisite step skipped/failed: {e}");
-    }
-    println!("Running installer: {cmd}\n");
-    let status_msg = match run_cmd_with_augmented_path(cmd) {
-        Ok(()) => {
-            let cfg = load_config_json(state_dir);
-            match wire::sync_harness_config(&entry, &cfg, false) {
-                Ok(res) => format!("installed and wired '{}' ({})", entry.id, res.action),
-                Err(e) => format!("installed '{}'; wire warning: {e}", entry.id),
-            }
-        }
-        Err(e) => format!("install failed for '{}': {e}", entry.id),
-    };
-    print!("\n{status_msg}\nPress Enter to return to locaility tui...");
-    let _ = io::stdout().flush();
-    let mut dummy = String::new();
-    let _ = io::stdin().read_line(&mut dummy);
-    status_msg
-}
-
 pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
     if argv
         .iter()
@@ -623,8 +574,30 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
                             collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
                         last_poll = Instant::now();
                     }
+                    TuiAction::AbortSelectedSlot(slot_name) => {
+                        state.status_msg = Some(
+                            match crate::inflight_cancel::abort_live_target_http(
+                                cfg,
+                                &slot_name,
+                                "tui_abort",
+                            )
+                            .await
+                            {
+                                Ok(res) => format!(
+                                    "Aborted {} on {slot_name}",
+                                    res.get("request_id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("generation")
+                                ),
+                                Err(e) => format!("Abort failed: {e}"),
+                            },
+                        );
+                        data =
+                            collect_local_tui_data(state_dir, poll_snapshot(&base, &headers).await);
+                        last_poll = Instant::now();
+                    }
                     TuiAction::SetAutoModel => {
-                        state.status_msg = Some(match set_default_model_auto(state_dir) {
+                        state.status_msg = Some(match actions::set_default_model_auto(state_dir) {
                             Ok(()) => "Default Model set to Auto".to_string(),
                             Err(e) => format!("Failed setting Auto model: {e}"),
                         });
@@ -668,7 +641,7 @@ pub async fn cmd_tui(argv: &[String], cfg: &Config, state_dir: &Path) -> i32 {
                     }
                     TuiAction::InstallSelectedHarness(hid) => {
                         drop(guard.take());
-                        let msg = run_interactive_install_in_cooked_tty(state_dir, &hid);
+                        let msg = actions::run_interactive_install_in_cooked_tty(state_dir, &hid);
                         guard = TerminalGuard::enter();
                         state.status_msg = Some(msg);
                         data =

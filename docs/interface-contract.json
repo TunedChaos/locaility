@@ -380,6 +380,7 @@
       { "path": "/admin/history", "methods": ["GET"] },
       { "path": "/admin/licenses", "methods": ["GET"] },
       { "path": "/admin/live", "methods": ["GET"] },
+      { "path": "/admin/live/{target}/cancel", "methods": ["POST"] },
       { "path": "/admin/load", "methods": ["POST"] },
       { "path": "/admin/monitor", "methods": ["GET"] },
       { "path": "/admin/nodes", "methods": ["GET"] },
@@ -481,6 +482,7 @@
       "version"
     ],
     "llm_use_commands": [
+      "abort",
       "cancel",
       "down",
       "gateway",

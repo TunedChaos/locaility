@@ -390,6 +390,15 @@ pub(super) fn build_report(
         "SELECT COUNT(*) FROM usage WHERE kind = 'skip'{}",
         where_sql
     );
+    let loop_aborted_sql = format!(
+        "SELECT COUNT(*) FROM usage WHERE kind = 'local' AND outcome = 'loop_aborted'{}",
+        where_sql
+    );
+    let loop_by_model_sql = format!(
+        "SELECT COALESCE(model, 'unknown'), COUNT(*) FROM usage \
+         WHERE kind = 'local' AND outcome = 'loop_aborted'{} GROUP BY 1 ORDER BY 1",
+        where_sql
+    );
     let group_sql = format!(
         "SELECT {}, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), AVG(queue_ms), AVG(latency_ms) \
          FROM usage WHERE kind = 'local' AND (outcome IS NULL OR outcome = 'ok'){} GROUP BY 1 ORDER BY 1",
@@ -406,6 +415,25 @@ pub(super) fn build_report(
             r.get(0)
         })
         .unwrap_or(0);
+    let loop_aborted: i64 = conn
+        .query_row(
+            &loop_aborted_sql,
+            rusqlite::params_from_iter(args.iter()),
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let mut loop_aborted_by_model = serde_json::Map::new();
+    if loop_aborted > 0 {
+        if let Ok(mut stmt) = conn.prepare(&loop_by_model_sql) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(args.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }) {
+                for (m, count) in rows.filter_map(Result::ok) {
+                    loop_aborted_by_model.insert(m, json!(count));
+                }
+            }
+        }
+    }
 
     let groups = match conn.prepare(&group_sql) {
         Ok(mut stmt) => stmt
@@ -513,6 +541,8 @@ pub(super) fn build_report(
         "local_requests": local,
         "skipped": skipped,
         "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
+        "loop_aborted": loop_aborted,
+        "loop_aborted_by_model": loop_aborted_by_model,
         "groups": groups,
     });
     merge_roi(&mut report, &roi, in_rate, out_rate, cloud_spend);
@@ -567,6 +597,8 @@ pub(super) fn empty_report(local: i64, skipped: i64) -> Value {
         "local_requests": local,
         "skipped": skipped,
         "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
+        "loop_aborted": 0,
+        "loop_aborted_by_model": {},
         "groups": [],
     });
     merge_roi(&mut report, &RoiTotals::default(), 0.0, 0.0, None);

@@ -36,12 +36,18 @@ impl Drop for TempRepo {
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .expect("git");
+    let mut cmd = Command::new("git");
+    for k in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+    ] {
+        cmd.env_remove(k);
+    }
+    let out = cmd.arg("-C").arg(dir).args(args).output().expect("git");
     assert!(
         out.status.success(),
         "git {args:?} failed: {}",

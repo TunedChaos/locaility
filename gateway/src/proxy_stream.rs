@@ -43,6 +43,10 @@ pub(crate) struct StreamFinalizer {
     /// cancelled mid-stream): marks outcome as "disconnected" and releases any
     /// active task hold so cancelled clients never strand slots.
     disconnected: bool,
+    /// Set when aborted mid-stream by operator cancellation (`POST /admin/live/{target}/cancel`).
+    user_cancelled: Option<String>,
+    /// Optional non-normal terminal reason (`"loop_aborted"` or `"cancelled"`) stamped onto `LiveTracker`.
+    stop_reason: Option<String>,
     /// Mutable while the stream runs: the translating stream wrapper copies
     /// prompt/completion token counts into it as chunks pass through.
     pub(crate) record: UsageRecord,
@@ -131,6 +135,11 @@ impl InFlightGuard {
     ) -> Option<u64> {
         let prompt = prompt_text?;
         let id = super::start_live_tracking(state, dispatch, model, task_req, &prompt, headers);
+        if let Some(ref req_id) = self.request_id {
+            state
+                .live
+                .attach_gateway_request_id(&dispatch.slot_name, id, req_id);
+        }
         self.live_req_id = Some(id);
         self.live_ctx = Some(LiveTrackingCtx {
             prompt_text: prompt,
@@ -154,14 +163,20 @@ impl InFlightGuard {
         self.slot_name = dispatch.slot_name.clone();
         self.record.slot = Some(dispatch.slot_name.clone());
         self.live_req_id = self.live_ctx.as_ref().map(|ctx| {
-            super::start_live_tracking(
+            let id = super::start_live_tracking(
                 state,
                 dispatch,
                 model,
                 &ctx.task_req,
                 &ctx.prompt_text,
                 &ctx.headers,
-            )
+            );
+            if let Some(ref req_id) = self.request_id {
+                state
+                    .live
+                    .attach_gateway_request_id(&dispatch.slot_name, id, req_id);
+            }
+            id
         });
         self.started = started;
         self.armed = true;
@@ -253,6 +268,8 @@ impl StreamFinalizer {
             callback_url: None,
             failed: false,
             disconnected: false,
+            user_cancelled: None,
+            stop_reason: None,
             record,
             started,
             finalized: false,
@@ -301,38 +318,71 @@ impl StreamFinalizer {
         self.failed = true;
     }
 
+    /// Mark the stream aborted by [`crate::loop_guard::StreamLoopWatchdog`]:
+    /// records `outcome = "loop_aborted"`, populates fallback token estimate if
+    /// no backend usage chunk arrived yet, and flags failure for LB/scorecard feedback.
+    pub(crate) fn mark_loop_aborted(&mut self, estimated_tokens: u64) {
+        self.failed = true;
+        self.stop_reason = Some("loop_aborted".to_string());
+        self.record.outcome = Some("loop_aborted".to_string());
+        if self.record.completion_tokens.unwrap_or(0) <= 0 && estimated_tokens > 0 {
+            self.record.completion_tokens = Some(estimated_tokens as i64);
+        }
+    }
+
+    /// Mark the stream cancelled by an operator (`POST /admin/live/{target}/cancel`):
+    /// records `outcome = "cancelled"`, skips model scorecard/LB error penalties,
+    /// releases active task holds, and emits `task.cancelled`.
+    pub(crate) fn mark_user_cancelled(&mut self, reason: &str, estimated_tokens: u64) {
+        self.failed = false;
+        self.user_cancelled = Some(reason.to_string());
+        self.stop_reason = Some("cancelled".to_string());
+        self.record.outcome = Some("cancelled".to_string());
+        if self.record.completion_tokens.unwrap_or(0) <= 0 && estimated_tokens > 0 {
+            self.record.completion_tokens = Some(estimated_tokens as i64);
+        }
+    }
+
     pub(crate) fn finalize(&mut self) {
         if self.finalized {
             return;
         }
         self.finalized = true;
-        if self.disconnected {
+        let cancel_reason = self.user_cancelled.clone();
+        if self.disconnected && cancel_reason.is_none() {
             self.failed = true;
             self.record.outcome = Some("disconnected".to_string());
         }
         self.record.latency_ms = Some(self.started.elapsed().as_millis() as i64);
-        if let Some(model) = self.record.model.as_deref() {
-            crate::lb::record_usage_feedback(
-                &self.lb,
-                &self.slot_name,
-                model,
-                &self.record,
-                self.failed,
-            );
+        if cancel_reason.is_none() {
+            if let Some(model) = self.record.model.as_deref() {
+                crate::lb::record_usage_feedback(
+                    &self.lb,
+                    &self.slot_name,
+                    model,
+                    &self.record,
+                    self.failed,
+                );
+            }
         }
         self.usage
             .append_record_sync_with_joint(&mut self.record, self.passive_joint.as_ref());
         // Finalize live state BEFORE releasing the slot so a queued turn
         // starting immediately cannot race with this completion.
-        if self.disconnected {
+        if self.disconnected && cancel_reason.is_none() {
             if let Some(id) = self.live_req_id {
                 self.live.remove_slot_if(&self.slot_name, Some(id));
             }
         } else {
-            self.live
-                .finish_request_if(&self.slot_name, self.live_req_id, None);
+            self.live.finish_request_with_stop_reason(
+                &self.slot_name,
+                self.live_req_id,
+                None,
+                self.stop_reason.as_deref(),
+            );
         }
-        let succeeded = !self.failed
+        let succeeded = cancel_reason.is_none()
+            && !self.failed
             && !self.disconnected
             && !self.record.status.is_some_and(|status| status >= 400);
         self.scheduler.clear_running(&self.request_id);
@@ -342,10 +392,10 @@ impl StreamFinalizer {
         self.scheduler.release(&self.slot_name);
         // Task hold (issue #16 / #55): on normal completion count one round and
         // preserve multi-round holds until steps_done or fix_round_cap; on
-        // client disconnect/cancellation release the task's hold so a cancelled
-        // client never strands the slot.
+        // client disconnect or operator cancellation release the task's hold so a
+        // cancelled client never strands the slot.
         if let Some(task) = self.record.task_id.clone() {
-            if self.disconnected {
+            if self.disconnected || cancel_reason.is_some() {
                 let _ = self.task_holds.release_sync(&task);
                 self.scheduler.release_task_hold(&task);
             } else if let Ok(Some(released)) = self.task_holds.finalize_sync_with_cap(
@@ -356,6 +406,17 @@ impl StreamFinalizer {
                 self.scheduler.release_task_hold(&released);
                 self.queue_store.mark_interrupted_task_complete(&released);
             }
+        }
+        if let Some(reason) = cancel_reason {
+            super::emit_task_cancelled_fields(
+                &self.events,
+                &self.scheduler,
+                &self.record,
+                &self.request_id,
+                self.callback_url.as_deref(),
+                &reason,
+            );
+            return;
         }
         // Task lifecycle (issue #34): terminal event + one-shot callback.
         let failed = self.failed || self.record.status.is_some_and(|status| status >= 400);

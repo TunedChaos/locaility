@@ -387,9 +387,7 @@ fn pre_tool_blocks_unwrapped_preflight_bash_false_positive_and_unverified_push_a
     let repo = unique_temp_dir("locaility-verify-formats-repo");
 
     let run_q = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
+        let out = crate::kit::isolated_git_cmd(&repo)
             .args(args)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")

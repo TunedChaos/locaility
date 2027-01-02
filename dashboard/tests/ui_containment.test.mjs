@@ -266,4 +266,23 @@ test('Nodes, Upcoming, Queue, Overview, and Energy cards use container-responsiv
 		/\buse:/,
 		'InterruptedPromptsSection must not use deprecated Svelte use: actions'
 	);
+
+	const liveCol = readSrc('lib/components/live/LiveSlotColumn.svelte');
+	assert.match(liveCol, /data-testid="live-slot-stop"/);
+	assert.match(liveCol, /data-testid="live-slot-stop-confirm-bar"/);
+	assert.match(liveCol, /expected_request_id/);
+	assert.match(liveCol, /loop aborted/);
+	assert.match(liveCol, /\bw-full\b[^"]*\bmin-w-0\b.*\[overflow-wrap:anywhere\]/);
+
+	const gwPanel = readSrc('lib/components/control/GatewaySecurityPanel.svelte');
+	assert.match(gwPanel, /id="ctrl-gw-loop-guard"/);
+	assert.match(gwPanel, /gateway\.loop_guard\.enabled/);
+	assert.match(gwPanel, /gateway\.loop_guard\.min_tokens_before_check/);
+	assert.match(gwPanel, /gateway\.loop_guard\.reasoning_repeat_threshold/);
+	assert.match(gwPanel, /gateway\.loop_guard\.content_repeat_threshold/);
+	assert.match(gwPanel, /gateway\.loop_guard\.reasoning_starvation_ratio/);
+	assert.match(gwPanel, /gateway\.loop_guard\.post_ttft_stall_timeout_s/);
+	assert.match(gwPanel, /\[overflow-wrap:anywhere\]/);
+
+	assert.match(overview, /data-testid="overview-loop-aborts"/);
 });
