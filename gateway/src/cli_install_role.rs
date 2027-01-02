@@ -180,77 +180,14 @@ fn detect_role() -> Option<MachineRole> {
 
 /// Generate 32 cryptographic random bytes formatted as 64 lowercase hex chars.
 /// Fails closed if the OS CSPRNG is unavailable.
-#[cfg(unix)]
 pub fn generate_hex_token_32b() -> Result<String, String> {
-    use std::io::Read;
     let mut buf = [0u8; 32];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|e| format!("cannot open /dev/urandom: {e}"))?;
-    file.read_exact(&mut buf)
-        .map_err(|e| format!("cannot read 32 bytes from /dev/urandom: {e}"))?;
+    crate::slot_identity::fill_os_csprng(&mut buf)?;
     let mut out = String::with_capacity(64);
     for b in buf {
         out.push_str(&format!("{b:02x}"));
     }
     Ok(out)
-}
-
-#[cfg(windows)]
-#[link(name = "advapi32")]
-extern "system" {
-    #[link_name = "SystemFunction036"]
-    fn SystemFunction036(buffer: *mut u8, len: u32) -> u8;
-}
-
-#[cfg(windows)]
-pub fn generate_hex_token_32b() -> Result<String, String> {
-    let mut buf = [0u8; 32];
-    if unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) } != 0 {
-        let mut out = String::with_capacity(64);
-        for b in buf {
-            out.push_str(&format!("{b:02x}"));
-        }
-        return Ok(out);
-    }
-    generate_hex_token_32b_powershell_fallback()
-}
-
-#[cfg(windows)]
-fn generate_hex_token_32b_powershell_fallback() -> Result<String, String> {
-    let script = "$b = New-Object byte[] 32; \
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); \
-        ($b | ForEach-Object { $_.ToString(\"x2\") }) -join \"\"";
-    let candidates = [
-        "powershell.exe",
-        "powershell",
-        "pwsh.exe",
-        "pwsh",
-        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-    ];
-    let mut last_err = String::new();
-    for prog in candidates {
-        match std::process::Command::new(prog)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Ok(text);
-                }
-            }
-            Ok(out) => last_err = format!("status {}", out.status),
-            Err(e) => last_err = e.to_string(),
-        }
-    }
-    Err(format!(
-        "cannot generate random token on Windows: {last_err}"
-    ))
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn generate_hex_token_32b() -> Result<String, String> {
-    Err("no secure random source is available on this platform".to_string())
 }
 
 pub(crate) fn env_value(text: &str, key: &str) -> Option<String> {
