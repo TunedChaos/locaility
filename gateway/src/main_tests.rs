@@ -99,3 +99,72 @@ fn dispatches_multicall_argv0_and_subcommands() {
     );
     assert_eq!(dispatch_mode("pre-push.exe", None), ("pre_push", false));
 }
+
+#[test]
+fn module_layering_boundaries_hold_for_crate_extraction() {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn rs_files(dir: &Path) -> Vec<PathBuf> {
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let entries =
+            fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(rs_files(&path));
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    let assert_clean = |label: &str, dir: PathBuf, needles: &[&str]| {
+        for file in rs_files(&dir) {
+            let body = fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+            for needle in needles {
+                assert!(
+                    !body.contains(needle),
+                    "{label}: {} must not contain `{needle}`",
+                    file.display()
+                );
+            }
+        }
+    };
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest_dir.join("src");
+    let crates_dir = manifest_dir.parent().unwrap_or(manifest_dir);
+
+    for hw_dir in [
+        src.join("hardware"),
+        crates_dir.join("locaility-core/src/hardware"),
+    ] {
+        assert!(
+            !hw_dir.join("reserve_gate.rs").exists(),
+            "reserve_gate.rs belongs in scheduler/, not {}",
+            hw_dir.display()
+        );
+        assert_clean(
+            "hardware must not implement Scheduler",
+            hw_dir,
+            &["impl crate::scheduler::Scheduler", "impl Scheduler"],
+        );
+    }
+
+    for node_dir in [
+        src.join("node"),
+        crates_dir.join("locaility-server/src/node"),
+    ] {
+        assert_clean(
+            "node must not reach into interactive CLI plumbing",
+            node_dir,
+            &["cli_install::prompt_line", "cli_kit::take_opt_val"],
+        );
+    }
+}

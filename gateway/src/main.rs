@@ -4,179 +4,102 @@
 //! model slots, per-model queues, swaps, and usage logging.
 //! See docs/gateway-spec.md for the normative behavior.
 
-mod admin;
-mod admin_bench;
-mod admin_licenses;
-mod admin_node_models;
-mod admin_plan;
-mod admin_queue;
-mod admin_tasks;
-mod app_guard;
-#[cfg(test)]
-mod app_guard_tests;
-mod app_identity;
-mod bandit;
-mod bandit_facets;
-mod bandit_joint;
-mod bandit_priors;
-mod bandit_rightsize;
+#[path = "admin/mod.rs"]
+mod admin_group;
+#[path = "bandit/mod.rs"]
+mod bandit_group;
 mod bench;
-mod cli_ask;
-mod cli_completions;
-mod cli_db;
-mod cli_entry;
-mod cli_install;
-pub(crate) mod cli_install_win;
-mod cli_kit;
-mod cli_pipe;
-mod cli_plan;
-mod cli_review;
-mod cli_rules;
-mod cli_run;
-mod cli_run_unload;
-mod cli_self_update;
-mod cli_top;
-mod cli_usage;
-mod cli_use;
-mod cli_wait;
+#[path = "cli/mod.rs"]
+mod cli_group;
 mod clock;
-mod config;
-mod config_normalize;
-mod contention;
+#[path = "config/mod.rs"]
+mod config_group;
 mod control;
-mod controller;
-#[cfg(test)]
-#[path = "cpu_slot_tests.rs"]
-mod cpu_slot_tests;
-mod dashboard;
-mod dashboard_ws;
-mod db_maint;
-mod db_ops;
-mod db_pragmas;
-mod device;
 mod doctor;
 mod energy;
-mod error;
-mod error_slice;
-mod events;
-mod events_admin;
-mod events_http;
-mod events_io;
-mod events_node;
-mod events_sched;
-#[cfg(test)]
-#[path = "events_tests.rs"]
-mod events_tests;
+#[path = "events/mod.rs"]
+mod events_group;
 mod facets;
 mod finder;
 mod gateway_boot;
-mod hardware;
-mod hardware_caps;
-mod hardware_caps_fleet;
-#[cfg(test)]
-#[path = "hardware_caps_sched_tests.rs"]
-mod hardware_caps_sched_tests;
-#[cfg(test)]
-#[path = "hardware_caps_tests.rs"]
-mod hardware_caps_tests;
-mod hardware_live;
-mod hardware_net;
-mod hardware_storage;
+#[path = "hardware/mod.rs"]
+mod hardware_group;
 mod harness;
-mod history;
-mod history_routing;
 mod hooks;
-mod http_client;
-mod http_security;
-mod inflight_cancel;
+#[path = "http/mod.rs"]
+mod http_group;
 mod kit;
 mod lan;
-mod lb;
 mod licensing;
-mod live;
-#[cfg(test)]
-mod loop_cancel_e2e_tests;
-mod loop_guard;
 mod mcp;
-mod mem_diet;
-mod mode_display;
-mod model_display;
 mod monitor;
-mod node;
-mod node_auth;
-mod node_busy;
-mod node_control;
-mod node_control_ops;
-#[cfg(test)]
-mod node_control_tests;
-mod node_discovery;
-mod node_distributed;
-mod node_energy;
-mod node_failover;
-mod node_handlers;
-mod node_health;
-mod node_models;
-mod node_rpc;
-#[cfg(test)]
-mod node_rpc_tests;
-mod node_staging;
-mod node_transport;
-mod node_view;
-mod openapi;
-mod optimization;
-mod placement;
-mod planner;
-mod planner_sharded;
-mod pools;
+#[path = "node/mod.rs"]
+mod node_group;
 mod profiles;
 mod protocols;
-mod proxy;
+#[path = "proxy/mod.rs"]
+mod proxy_group;
 mod queue_store;
-mod reaper;
-mod release_notes;
-mod reserve_gate;
-mod resources;
-mod rpc_tunnel;
-mod rules;
-mod rules_audit;
+#[path = "rules/mod.rs"]
+mod rules_group;
 mod runtime;
-mod safe_json;
-mod sanitize;
-mod sched_admin;
-mod sched_load_guard;
-mod sched_nodes;
-mod scheduler;
-mod schema;
+#[path = "scheduler/mod.rs"]
+mod scheduler_group;
 mod scorecard;
-mod secrets;
 mod secrets_store;
-mod selector;
 mod service;
 mod setup;
 mod sharding;
-mod slot_identity;
-mod slot_migration;
-mod staging;
-mod state;
-mod strategy;
-mod strategy_history;
-mod strategy_hybrid;
-mod task_holds;
 mod tui;
-mod usage;
-mod usage_actors;
-mod verify_receipt;
 mod version;
 
-use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+pub(crate) use admin_group::{
+    admin, admin_bench, admin_licenses, admin_node_models, admin_plan, admin_queue, admin_tasks,
+    dashboard, dashboard_ws, history, history_routing, live, mode_display, model_display, openapi,
+};
+pub(crate) use bandit_group::{
+    bandit, bandit_facets, bandit_joint, bandit_priors, bandit_rightsize, optimization, selector,
+    strategy, strategy_history, strategy_hybrid,
+};
+pub(crate) use cli_group::{
+    cli_ask, cli_completions, cli_db, cli_entry, cli_install, cli_install_win, cli_kit, cli_node,
+    cli_pipe, cli_plan, cli_review, cli_rules, cli_run, cli_run_unload, cli_self_update, cli_top,
+    cli_usage, cli_use, cli_wait, release_notes,
+};
+pub(crate) use config_group::{
+    config, config_normalize, planner, planner_sharded, schema, slot_identity, slot_migration,
+};
+#[path = "db/mod.rs"]
+mod db_group;
+pub(crate) use db_group::{db_maint, db_ops, db_pragmas, task_holds, usage, usage_actors};
+pub(crate) use events_group::{
+    events, events_admin, events_http, events_io, events_node, events_sched,
+};
+pub(crate) use hardware_group::{
+    device, hardware, hardware_caps, hardware_live, hardware_net, hardware_storage, mem_diet,
+    resources,
+};
+pub(crate) use http_group::{
+    error, error_slice, http_client, http_security, safe_json, sanitize, secrets,
+};
+pub(crate) use node_group::{
+    node, node_auth, node_busy, node_control, node_control_ops, node_discovery, node_distributed,
+    node_energy, node_failover, node_handlers, node_health, node_models, node_rpc, node_staging,
+    node_transport, node_view, rpc_tunnel, staging,
+};
+pub(crate) use proxy_group::{app_guard, app_identity, inflight_cancel, lb, loop_guard, proxy};
+pub(crate) use rules_group::{rules, rules_audit, verify_receipt};
+pub(crate) use scheduler_group::{
+    contention, controller, hardware_caps_fleet, placement, pools, reaper, reserve_gate,
+    sched_admin, sched_load_guard, sched_nodes, scheduler, state,
+};
 
 use axum::routing::{get, post};
 use axum::Router;
 use cli_entry::{default_state_dir, dispatch_mode, gateway_worker_threads};
+pub(crate) use gateway_boot::shutdown_signal;
 #[cfg(test)]
-use gateway_boot::Args;
-use gateway_boot::{parse_args, shutdown_signal, spawn_sighup_reload, USAGE};
+use gateway_boot::{parse_args, Args};
 
 pub fn router(state: state::AppState) -> Router {
     Router::new()
@@ -452,283 +375,10 @@ fn main() {
         "tool_media_serve" => {
             std::process::exit(rt.block_on(runtime::tool_media::run_tool_media_server(args_vec)))
         }
-        _ => rt.block_on(run_gateway(args_vec)),
+        _ => rt.block_on(gateway_boot::run_gateway(args_vec)),
     }
 }
 
-async fn run_gateway(args_vec: Vec<String>) {
-    let args = match parse_args(args_vec.into_iter()) {
-        Ok(a) => a,
-        Err(msg) if msg.is_empty() => {
-            println!("{USAGE}");
-            return;
-        }
-        Err(msg) => {
-            eprintln!("locaility-gateway: {msg}\n{USAGE}");
-            std::process::exit(2);
-        }
-    };
-    let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
-    let config_path = args.config.unwrap_or_else(|| state_dir.join("config.json"));
-    let mut cfg = match config::Config::load(&config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("locaility-gateway: {e}");
-            std::process::exit(2);
-        }
-    };
-    let usage = match usage::UsageDb::new(&state_dir) {
-        Ok(u) => Arc::new(u),
-        Err(e) => {
-            eprintln!("locaility-gateway: {e}");
-            std::process::exit(2);
-        }
-    };
-    // Persistent task holds share the usage database (WAL allows the second
-    // connection). The DDL is idempotent, so existing databases pick the task
-    // tables up without a migration step.
-    let task_holds = match task_holds::TaskHolds::new(
-        &state_dir.join("locaility.db"),
-        cfg.gateway.task_hold_expiry_s,
-        cfg.gateway.task_crash_grace_s,
-        cfg.gateway.task_heartbeat_expiry_s,
-        cfg.gateway.task_queue_grace_s,
-        cfg.gateway.task_fix_round_cap,
-    ) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("locaility-gateway: {e}");
-            std::process::exit(2);
-        }
-    };
-    let host = args.host.unwrap_or_else(|| cfg.gateway.host.clone());
-    // The Host allowlist guard reads the bind host from the config, so a
-    // --host override must be written back before the state is built.
-    cfg.gateway.host = host.clone();
-    let port = args.port.unwrap_or(cfg.gateway.port);
-    let allow_insecure = args.allow_insecure_lan || cfg.gateway.allow_insecure_lan;
-    if let Some(w) = admin::check_config_for_plaintext_token(&config_path) {
-        eprintln!("locaility-gateway: {w}");
-    }
-    if let Some(w) = node_auth::check_nodes_for_plaintext_tokens(&config_path) {
-        eprintln!("locaility-gateway: {w}");
-    }
-    let admin_tok = admin::configured_token(&cfg.gateway.admin_token_env);
-    match admin::validate_gateway_auth(
-        &host,
-        &cfg.gateway.admin_token_env,
-        admin_tok.as_deref(),
-        allow_insecure,
-    ) {
-        Ok(Some(w)) => eprintln!("locaility-gateway: {w}"),
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("locaility-gateway: {e}");
-            std::process::exit(2);
-        }
-    }
-    let cfg = Arc::new(RwLock::new(cfg));
-    let controller =
-        controller::Controller::from_config(cfg.clone(), Some(&config_path), state_dir.clone());
-    let scheduler = scheduler::Scheduler::new(cfg.clone(), controller.clone());
-    // Re-apply holds that survived the restart. Holds whose owner crashed are
-    // kept until the reaper's sweep expires them, so the slot is not handed to
-    // another task in the meantime.
-    match task_holds.restore_sync() {
-        Ok(holds) if !holds.is_empty() => {
-            eprintln!(
-                "locaility-gateway: restored {} task hold(s) from the previous run",
-                holds.len()
-            );
-            scheduler.restore_holds(&holds);
-        }
-        Ok(_) => {}
-        Err(e) => eprintln!("locaility-gateway: task hold restore failed: {e}"),
-    }
-    let queue_store_cfg = match queue_store::QueueStoreConfig::from_file(&config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("locaility-gateway: {e}");
-            std::process::exit(2);
-        }
-    };
-    let queue_store = match queue_store::QueueStore::open(&queue_store_cfg, &state_dir) {
-        Ok(s) => Arc::new(s),
-        Err(e) => {
-            eprintln!("locaility-gateway: {e}");
-            std::process::exit(2);
-        }
-    };
-    let recovered_interrupted = queue_store.list_interrupted().len();
-    if recovered_interrupted > 0 {
-        eprintln!(
-            "locaility-gateway: recovered {recovered_interrupted} interrupted prompt(s) from {}",
-            queue_store.backend_name()
-        );
-    }
-    let app_state = state::AppState::new(
-        cfg.clone(),
-        scheduler.clone(),
-        controller,
-        usage,
-        task_holds.clone(),
-        Some(config_path),
-    )
-    .with_queue_store(queue_store);
-    // Wire the scheduler emission points to the event bus (issue #34). Tests
-    // never attach, so unit-test emissions stay no-ops.
-    scheduler.attach_events(app_state.events.clone());
-    // Seed adaptive load balancer EWMA from SQLite usage history (issue #78).
-    lb::seed_from_usage_db(&app_state);
-    // Seed live local hardware capabilities at startup for real runtimes
-    // (issue #60). Static runtime tests keep configured slot budgets untouched.
-    {
-        let cfg_snap = cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if cfg_snap.runtime != "static" {
-            match hardware::detect_info() {
-                Ok(info) => {
-                    let cap = hardware_caps::capability_from_info(info);
-                    hardware_caps::log_node_drift(&app_state.node_caps, &cfg_snap, "local", &cap);
-                    scheduler.update_node_capability("local", cap);
-                }
-                Err(e) => {
-                    eprintln!("locaility-gateway: warning: startup hardware probe failed: {e}");
-                }
-            }
-        }
-    }
-    // Node discovery (issue #1): merge nodes from the configured source into
-    // the live config before the first request is served. Static mode is a
-    // no-op, so single-machine installs are unchanged. Best-effort: a broken
-    // source is logged and the static config keeps serving.
-    node_discovery::run_startup(&app_state);
-    if !cfg.read().unwrap().nodes.is_empty()
-        && !setup::enforce::networked_nodes_enabled(&state_dir, true)
-    {
-        eprintln!(
-            "locaility-gateway: preferences.networked_nodes is off; not dispatching to {} configured remote node(s)",
-            cfg.read().unwrap().nodes.len()
-        );
-        cfg.write().unwrap().nodes.clear();
-        scheduler.sync_node_meta();
-    }
-    // Probe the configured seeds once so the first requests see current
-    // liveness (issue #1); failures feed the same thresholds as the background
-    // health loop below.
-    let seed_probes = node_discovery::probe_seeds(&app_state).await;
-    if !seed_probes.is_empty() {
-        let healthy = seed_probes.iter().filter(|p| p.ok).count();
-        eprintln!(
-            "locaility-gateway: discovery seeds: {healthy}/{} healthy",
-            seed_probes.len()
-        );
-    }
-    let reaper = reaper::spawn_with_leases(
-        cfg.clone(),
-        scheduler.clone(),
-        task_holds,
-        app_state.placement_leases.clone(),
-    );
-    // Node health monitor (issue #2): probes remote nodes and drives the
-    // scheduler's down-node failover. Aborted with the reaper on shutdown.
-    let node_health_task = node_health::spawn_with_usage(
-        cfg.clone(),
-        scheduler.clone(),
-        app_state.node_health.clone(),
-        Some(app_state.usage.clone()),
-    );
-    // Optional background discovery refresh (issue #1): re-merge the source
-    // on an interval when discovery.refresh_s > 0. Aborted on shutdown.
-    let discovery_refresh = if app_state
-        .config
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .discovery
-        .refresh_s
-        > 0.0
-    {
-        Some(node_discovery::spawn_refresh(app_state.clone()))
-    } else {
-        None
-    };
-    // UsageDb::new already applied the additive history migration.
-    history::spawn_sampler(app_state.clone());
-    monitor::spawn_sampler(app_state.clone());
-    energy::spawn_sampler(app_state.clone());
-    db_maint::spawn_maintenance_loop(app_state.clone());
-    let control_worker = app_state.control.spawn_idle_worker(app_state.clone());
-    // Event bus fan-out (issue #34): webhook dispatcher, optional NDJSON unix
-    // socket, and worker-mode pusher when coordinator_event_url is set.
-    let (webhook_dispatcher, event_socket_path, event_socket_task) =
-        gateway_boot::spawn_event_fanout(&app_state, &state_dir);
-    // Opt-in authenticated encrypted LAN listener and mDNS coordinator
-    // advertisement (issue #168). Off by default on single-machine installs.
-    app_state
-        .lan_runtime
-        .reconcile(&app_state, &state_dir)
-        .await;
-
-    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("locaility-gateway: cannot bind {host}:{port}: {e}");
-            std::process::exit(1);
-        }
-    };
-    eprintln!("locaility-gateway listening on http://{host}:{port}");
-    app_state.events.emit(
-        events::GATEWAY_READY,
-        serde_json::json!({"host": host, "port": port}),
-    );
-    // SIGHUP reloads the config from disk (issue #34); ctrl_c and SIGTERM
-    // still mean shutdown via shutdown_signal below.
-    let sighup_task = spawn_sighup_reload(app_state.clone());
-    // ConnectInfo gives handlers the peer address, which the live-content
-    // access rules need to tell loopback clients from network ones.
-    if let Err(e) = axum::serve(
-        listener,
-        router(app_state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    {
-        eprintln!("locaility-gateway: server error: {e}");
-        std::process::exit(1);
-    }
-    // Node-mode coordination is winding down: announce draining before the
-    // final stopping event so subscribers can tell the two apart (issue #34).
-    let has_nodes = !app_state
-        .config
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .nodes
-        .is_empty();
-    if has_nodes {
-        app_state
-            .events
-            .emit(events::NODE_DRAINING, serde_json::json!({}));
-    }
-    app_state.lan_runtime.shutdown().await;
-    app_state
-        .events
-        .emit(events::GATEWAY_STOPPING, serde_json::json!({}));
-    // Give the webhook dispatcher a brief window to finish in-flight POSTs
-    // before aborting it (issue #34).
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    reaper.abort();
-    control_worker.abort();
-    node_health_task.abort();
-    discovery_refresh.inspect(|h| h.abort());
-    webhook_dispatcher.abort();
-    event_socket_task.inspect(|h| h.abort());
-    event_socket_path.inspect(|p| {
-        let _ = std::fs::remove_file(p);
-    });
-    sighup_task.abort();
-}
-
-#[cfg(test)]
-mod node_energy_tests;
 #[cfg(test)]
 #[path = "main_tests.rs"]
 mod tests;

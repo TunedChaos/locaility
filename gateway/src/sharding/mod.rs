@@ -18,6 +18,8 @@ mod e2e_tests;
 #[cfg(test)]
 mod m3_drop_tests;
 #[cfg(test)]
+mod m3_pool_failover_tests;
+#[cfg(test)]
 mod m3_tests;
 #[cfg(test)]
 mod m4_tests;
