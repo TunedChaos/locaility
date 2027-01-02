@@ -603,19 +603,19 @@ pub fn select_distinct_critic(
         let beats_roi = !would_swap || expected_cost <= c_cloud_review;
         let rationale = if is_warm {
             format!(
-                "distinct {} critic runs warm on idle slot without eviction",
+                "{} critic runs warm on idle slot without eviction",
                 indep.as_str()
             )
         } else if !evicts_primary {
             format!(
-                "distinct {} critic loads on idle secondary {} slot (load {:.1}s)",
+                "{} critic loads on idle secondary {} slot (load {:.1}s)",
                 indep.as_str(),
                 slot_dev,
                 est_load_s
             )
         } else {
             format!(
-                "distinct {} critic swaps in (load {:.1}s)",
+                "{} critic swaps in (load {:.1}s)",
                 indep.as_str(),
                 est_load_s
             )
