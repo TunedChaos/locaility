@@ -24,6 +24,7 @@ use crate::node::cli::crud::{
     add_node_exec, edit_node_exec, list_nodes_json, remove_node_exec, rotate_node_token_exec,
     status_nodes_json, update_nodes_exec, NodeAddReq, NodeEditReq,
 };
+use crate::node::cli::sharding_ssh::authorize_coordinator_sharding_exec;
 use crate::state::AppState;
 
 fn arg_str(args: &Value, key: &str) -> Option<String> {
@@ -82,7 +83,7 @@ fn parse_scope(args: &Value) -> Result<String, String> {
 
 fn requires_host_privilege(action: &str, req: &Value) -> bool {
     match action {
-        "add" | "remove" | "rotate_token" | "update" => true,
+        "add" | "remove" | "rotate_token" | "update" | "authorize_sharding" => true,
         "edit" => ["ssh_target", "url", "allow_plaintext"]
             .iter()
             .any(|k| req.get(*k).is_some_and(|v| !v.is_null())),
@@ -171,10 +172,17 @@ pub async fn handle_nodes(
         .trim();
     if !matches!(
         action,
-        "list" | "status" | "add" | "edit" | "remove" | "rotate_token" | "update"
+        "list"
+            | "status"
+            | "add"
+            | "edit"
+            | "remove"
+            | "rotate_token"
+            | "update"
+            | "authorize_sharding"
     ) {
         return GatewayError::invalid_request(format!(
-            "unknown action '{action}' (expected list, status, add, edit, remove, rotate_token, update)"
+            "unknown action '{action}' (expected list, status, add, edit, remove, rotate_token, update, authorize_sharding)"
         ))
         .into_response();
     }
@@ -192,7 +200,11 @@ pub async fn handle_nodes(
     };
     let name = arg_str(&req, "name");
 
-    if matches!(action, "add" | "edit" | "remove" | "rotate_token") && name.is_none() {
+    if matches!(
+        action,
+        "add" | "edit" | "remove" | "rotate_token" | "authorize_sharding"
+    ) && name.is_none()
+    {
         return GatewayError::invalid_request(format!(
             "action='{action}' requires a non-empty 'name' field"
         ))
@@ -317,6 +329,17 @@ pub async fn handle_nodes(
             let target = name.filter(|n| n != "*" && n != "all");
             match run_blocking_node(move || {
                 update_nodes_exec(&dir, target.as_deref(), from_source, true, dry_run)
+            })
+            .await
+            {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            }
+        }
+        "authorize_sharding" => {
+            let node_name = name.unwrap_or_default();
+            match run_blocking_node(move || {
+                authorize_coordinator_sharding_exec(&dir, &node_name, true, dry_run)
             })
             .await
             {

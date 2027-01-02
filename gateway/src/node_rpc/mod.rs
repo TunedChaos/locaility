@@ -158,6 +158,44 @@ pub fn prune_rpc_cache(state_dir: &Path) -> Result<(usize, u64), String> {
     remove_dir_files(&rpc_cache_dir(state_dir))
 }
 
+pub(crate) async fn worker_sharding_control_summary(state: &NodeState, cfg_json: &Value) -> Value {
+    let allowed = handlers::effective_allowed_coordinators(state);
+    let exp_enabled = state.distributed.is_enabled(&state.config_path);
+    let cfg_server_bin = cfg_json
+        .get("server_bin")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            cfg_json
+                .get("llamacpp")
+                .and_then(|l| l.get("server_bin"))
+                .and_then(Value::as_str)
+        });
+    let resolved_rpc = resolve_rpc_server_bin(state, cfg_server_bin);
+    let protected: Vec<String> = cfg_json
+        .get("node")
+        .and_then(|n| n.get("protected_processes"))
+        .or_else(|| cfg_json.get("protected_processes"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "allowed_coordinators": allowed,
+        "allow_experimental_distributed": exp_enabled,
+        "rpc_server_available": resolved_rpc.is_some(),
+        "rpc_server_bin": resolved_rpc.map(|p| p.to_string_lossy().to_string()),
+        "rpc_cache_bytes": rpc_cache_bytes(&state.state_dir),
+        "active_rpc_shards": state.rpc.active_shard_count().await,
+        "protected_processes": protected,
+    })
+}
+
 pub(super) fn read_worker_cfg_val(config_path: &Path) -> Value {
     std::fs::read_to_string(config_path)
         .ok()

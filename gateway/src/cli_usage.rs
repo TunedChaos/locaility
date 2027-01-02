@@ -379,7 +379,10 @@ pub fn cmd_usage(argv: &[String], db: &UsageDb) -> i32 {
             print_table(&[title, "calls", "prompt", "completion", "seconds"], rows);
         }
     }
-    let mut window = summarize_rows(&db.raw_rows_since(Some(dcut)));
+    let window_rows = db.raw_rows_since(Some(dcut));
+    let (parent_slice, subagent_slice) =
+        crate::usage_actors::summarize_records_actors(&window_rows);
+    let mut window = summarize_rows(&window_rows);
     let cloud = db.cloud_totals_since(Some(dcut));
     window.roi.cloud_requests = cloud.requests;
     window.roi.cloud_tokens_in = cloud.tokens_in;
@@ -397,8 +400,17 @@ pub fn cmd_usage(argv: &[String], db: &UsageDb) -> i32 {
     };
     println!("Local vs non-local (last {days_eff} days):");
     println!(
-        "local calls {}, non-local (skipped) {}, local share {share:.1}%\n",
+        "local calls {}, non-local (skipped) {}, local share {share:.1}%",
         window.local, window.nonlocal
+    );
+    println!(
+        "parent vs subagents: parent {} local / {} skipped ({:.1}%), subagents {} local / {} skipped ({:.1}%)\n",
+        parent_slice.local_requests,
+        parent_slice.skipped,
+        parent_slice.local_ratio() * 100.0,
+        subagent_slice.local_requests,
+        subagent_slice.skipped,
+        subagent_slice.local_ratio() * 100.0,
     );
     let gw = crate::config::GatewayConfig::default();
     let cloud_spend = (cloud.requests > 0).then(|| {

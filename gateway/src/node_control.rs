@@ -292,6 +292,7 @@ pub(crate) async fn control_state(State(state): State<NodeState>, req: Request<B
     scrub_config_secrets(&mut cfg);
     let field_tiers = build_field_tiers(&cfg);
     let locks = compute_worker_locks(&state).await;
+    let sharding = crate::node_rpc::worker_sharding_control_summary(&state, &cfg).await;
     scrubbed_reply(
         &state,
         StatusCode::OK,
@@ -307,6 +308,7 @@ pub(crate) async fn control_state(State(state): State<NodeState>, req: Request<B
             "backups": list_backups(&state.state_dir),
             "allow_downloads": state.allow_downloads,
             "allow_remote_host_priv": state.allow_remote_host_priv,
+            "sharding": sharding,
         }),
     )
 }

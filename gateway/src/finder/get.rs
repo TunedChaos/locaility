@@ -111,6 +111,8 @@ pub struct GetOutcome {
     pub provenance_warning: Option<String>,
     pub resolved_license: Option<crate::licensing::ResolvedModelLicense>,
     pub harness_hints: Option<crate::licensing::ModelHarnessHints>,
+    pub fit_mode: Option<String>,
+    pub fit_slot: Option<String>,
 }
 
 impl GetOutcome {
@@ -167,6 +169,12 @@ impl GetOutcome {
         }
         if let Some(ref lic) = self.resolved_license {
             val["licensing"] = json!(lic);
+        }
+        if let Some(ref fm) = self.fit_mode {
+            val["fit_mode"] = json!(fm);
+        }
+        if let Some(ref fs) = self.fit_slot {
+            val["fit_slot"] = json!(fs);
         }
         if let Some(ref hints) = self.harness_hints {
             val["harness_hints"] = json!(hints);
@@ -497,6 +505,8 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         provenance_warning: provenance_warning.clone(),
         resolved_license: Some(resolved_license.clone()),
         harness_hints: harness_hints.clone(),
+        fit_mode: fitres.as_ref().map(|f| f.fits.clone()),
+        fit_slot: fitres.as_ref().and_then(|f| f.slot.clone()),
     };
 
     if req.schedule && base.blocked.iter().all(|b| b.code == 4 || b.code == 7) {

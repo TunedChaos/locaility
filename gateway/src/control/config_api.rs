@@ -116,6 +116,82 @@ pub async fn get_state(State(state): State<AppState>, headers: HeaderMap) -> Res
     let preferences = build_preferences(&state_dir, &scrubbed_cfg);
     let field_tiers = build_field_tiers(&scrubbed_cfg);
 
+    let sharding_plan = {
+        let cfg_typed = state
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (mbps, kind) = crate::hardware_net::probe_active_lan_link();
+        let link_badge = crate::hardware_net::format_link_speed_badge(mbps, kind.as_deref());
+        let link_warning =
+            crate::hardware_net::classify_sharding_link_warning(mbps, kind.as_deref());
+        let mut per_node_vram: std::collections::BTreeMap<String, f64> =
+            std::collections::BTreeMap::new();
+        let local_vram: f64 = cfg_typed
+            .slots
+            .iter()
+            .filter(|s| {
+                !s.is_sharded()
+                    && s.node.as_deref().unwrap_or("local") == "local"
+                    && !crate::device::explicit_cpu(s)
+                    && !s
+                        .device
+                        .as_deref()
+                        .is_some_and(|d| d.eq_ignore_ascii_case("nvme"))
+            })
+            .map(|s| s.memory_gib)
+            .sum();
+        if local_vram >= 1.0 {
+            per_node_vram.insert("local".to_string(), (local_vram * 100.0).round() / 100.0);
+        }
+        for (n_name, n_cfg) in &cfg_typed.nodes {
+            if n_name == "local" || !n_cfg.enabled {
+                continue;
+            }
+            let w_vram: f64 = cfg_typed
+                .slots
+                .iter()
+                .filter(|s| {
+                    !s.is_sharded()
+                        && s.node.as_deref() == Some(n_name.as_str())
+                        && !crate::device::explicit_cpu(s)
+                        && !s
+                            .device
+                            .as_deref()
+                            .is_some_and(|d| d.eq_ignore_ascii_case("nvme"))
+                })
+                .map(|s| s.memory_gib)
+                .sum();
+            if w_vram >= 1.0 {
+                per_node_vram.insert(n_name.clone(), (w_vram * 100.0).round() / 100.0);
+            }
+        }
+        let mut shard_nodes = Vec::new();
+        if per_node_vram.contains_key("local") {
+            shard_nodes.push("local".to_string());
+        }
+        for k in per_node_vram.keys() {
+            if k != "local" {
+                shard_nodes.push(k.clone());
+            }
+        }
+        let pooled_vram_gib = (shard_nodes.len() >= 2).then(|| {
+            let sum: f64 = per_node_vram.values().sum();
+            (sum * 100.0).round() / 100.0
+        });
+        json!({
+            "coordinator_uuid": cfg_typed.host_uuid(),
+            "link_speed_mbps": mbps,
+            "link_badge": link_badge,
+            "link_warning": link_warning,
+            "pooled_vram_gib": pooled_vram_gib,
+            "shard_nodes": shard_nodes,
+            "per_node_vram_gib": per_node_vram,
+            "rpc_cache_bytes": crate::node_rpc::rpc_cache_bytes(&state_dir),
+        })
+    };
+
     let local_staged: Vec<_> = state
         .control
         .snapshot_staged()
@@ -137,6 +213,7 @@ pub async fn get_state(State(state): State<AppState>, headers: HeaderMap) -> Res
             "setup_features": setup_features,
             "preferences": preferences,
             "field_tiers": field_tiers,
+            "sharding_plan": sharding_plan,
             "locks": locks,
             "staged": local_staged,
             "recent": local_recent,

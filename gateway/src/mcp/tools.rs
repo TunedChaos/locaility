@@ -381,7 +381,11 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
                     .get("cloud_bypass")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+                crate::hooks::eval::record_pick_plan(
+                    state_dir,
+                    bypass,
+                    crate::hooks::eval::extract_planned_steps(&serialized),
+                );
                 tool_ok(serialized.to_string())
             }
             Err(e) => tool_err(e),
@@ -438,7 +442,11 @@ async fn call_pick(args: &Value, state_dir: &Path) -> Value {
                 .get("cloud_bypass")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+            crate::hooks::eval::record_pick_plan(
+                state_dir,
+                bypass,
+                crate::hooks::eval::extract_planned_steps(&serialized),
+            );
             tool_ok(serialized.to_string())
         }
         Err(e) => tool_err(e),
@@ -576,7 +584,15 @@ pub(super) async fn call(
                 agent: args
                     .get("agent")
                     .and_then(Value::as_str)
-                    .map(str::to_string),
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        std::env::var("LOCAILITY_AGENT")
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    }),
                 node: args.get("node").and_then(Value::as_str).map(str::to_string),
                 slot: args.get("slot").and_then(Value::as_str).map(str::to_string),
                 strict_pin: args
@@ -604,9 +620,16 @@ pub(super) async fn call(
                 Ok(d) => d,
                 Err(e) => return Some(tool_err(e)),
             };
+            let env_agent = std::env::var("LOCAILITY_AGENT")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             let agent = args
                 .get("agent")
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(env_agent.as_deref())
                 .unwrap_or("unknown");
             let reason = args
                 .get("reason")

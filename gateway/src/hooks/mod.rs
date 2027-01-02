@@ -12,9 +12,14 @@ pub mod git_hook;
 pub mod guards;
 pub mod harness_match;
 pub mod install;
+pub mod install_specs;
 pub(crate) mod probe;
 pub mod shell_split;
 pub(crate) mod state;
+pub mod subagent;
+pub mod subagent_assign;
+pub mod subagent_overrides;
+pub mod subagent_profiles;
 pub mod verify_gate;
 
 use std::io::{self, IsTerminal, Read};
@@ -30,9 +35,11 @@ const HOOK_USAGE: &str = "usage: locaility hook [<event>] [--state-dir DIR] [--m
 
 Events:
   session-start   daily update check (at most once per day, never auto-updates)
+  subagent-start  inject LocAIlity local-first mandate into spawned subagent session
   pre-invocation  deterministic task tier classification and local model pick hint
-  pre-tool-use    enforce guardrails and local-first delegation policy
+  pre-tool-use    enforce guardrails, subagent policy, and local-first delegation
   post-tool-use   track per-session routing consultation, local-pass usage, and model state
+  subagent-stop   ensure spawned subagent ran LocAIlity or logged a valid skip before finishing
   stop            remind to run llm-use down when idle local models remain loaded
 
 Formats:
@@ -131,11 +138,11 @@ pub fn cmd_hook(argv: &[String], default_state_dir: &Path) -> i32 {
         let Some(event) = event else {
             if let Some(raw) = event_arg.as_deref() {
                 eprintln!(
-                    "locaility hook: unknown event '{raw}' (expected session-start|pre-invocation|pre-tool-use|post-tool-use|stop)"
+                    "locaility hook: unknown event '{raw}' (expected session-start|subagent-start|pre-invocation|pre-tool-use|post-tool-use|subagent-stop|stop)"
                 );
             } else {
                 eprintln!(
-                    "locaility hook: missing event (expected session-start|pre-invocation|pre-tool-use|post-tool-use|stop)"
+                    "locaility hook: missing event (expected session-start|subagent-start|pre-invocation|pre-tool-use|post-tool-use|subagent-stop|stop)"
                 );
             }
             return 2;
@@ -184,6 +191,12 @@ fn read_stdin_json() -> Value {
     serde_json::from_str::<Value>(trimmed).unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
 }
 
+#[cfg(test)]
+#[path = "subagent_tests.rs"]
+mod subagent_tests;
+#[cfg(test)]
+#[path = "subagent_upgrades_tests.rs"]
+mod subagent_upgrades_tests;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

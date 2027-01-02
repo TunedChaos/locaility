@@ -24,7 +24,7 @@
 	let modeFilter = $state('all');
 
 	const tierOptions = ['all', 'large', 'medium', 'small'] as const;
-	const modeOptions = ['all', 'gpu', 'hybrid', 'cpu', 'nvme'] as const;
+	const modeOptions = ['all', 'gpu', 'sharded', 'hybrid', 'cpu', 'nvme'] as const;
 
 	const uniqueNodes = $derived(Array.from(new Set(rows.map((r) => r.node_id))).sort());
 	const showNodeFilter = $derived(uniqueNodes.length > 1);

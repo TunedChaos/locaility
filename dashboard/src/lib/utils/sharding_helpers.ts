@@ -1,4 +1,5 @@
 // dashboard/src/lib/utils/sharding_helpers.ts
+import type { CoordinatorShardingPlan } from '../types/control';
 import type {
 	HealthPayload,
 	NodeActiveShardEntry,
@@ -6,6 +7,176 @@ import type {
 	SlotEntry,
 	WorkerNodeEntry
 } from '../types/gateway';
+
+export interface EditableCoordinatorSlot {
+	name: string;
+	node: string;
+	role: string;
+	device: string;
+	memory_gib: number;
+	max_concurrency: number;
+	keep_warm: boolean;
+	sharded: boolean;
+	shard_nodes: string[];
+	allow_cpu_shards: boolean;
+	extra: Record<string, unknown>;
+}
+
+export function fmtShardBytes(bytes?: number | null): string {
+	if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+	if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+	if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+	if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+	return `${Math.round(bytes)} B`;
+}
+
+export function parseEditableCoordinatorSlots(raw: unknown): EditableCoordinatorSlot[] {
+	if (!Array.isArray(raw)) return [];
+	return raw
+		.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+		.map((obj, idx) => {
+			const {
+				name,
+				node,
+				role,
+				device,
+				memory_gib,
+				max_concurrency,
+				keep_warm,
+				shard_nodes,
+				allow_cpu_shards,
+				...rest
+			} = obj;
+			const parsedShardNodes = Array.isArray(shard_nodes)
+				? Array.from(
+						new Set(
+							shard_nodes
+								.map((n) => (typeof n === 'string' ? n.trim() : ''))
+								.filter(Boolean)
+						)
+					)
+				: [];
+			const sharded = parsedShardNodes.length >= 2;
+			const mem = Number(memory_gib);
+			const conc = Number(max_concurrency);
+			return {
+				name: typeof name === 'string' && name.trim() ? name.trim() : `slot${idx + 1}`,
+				node: typeof node === 'string' && node.trim() ? node.trim() : 'local',
+				role: typeof role === 'string' && role.trim() ? role.trim() : 'general',
+				device: typeof device === 'string' && device.trim() ? device.trim() : 'gpu',
+				memory_gib: Number.isFinite(mem) && mem > 0 ? mem : 8,
+				max_concurrency: Number.isFinite(conc) ? Math.max(1, Math.round(conc)) : 1,
+				keep_warm: Boolean(keep_warm),
+				sharded,
+				shard_nodes: sharded ? parsedShardNodes : [],
+				allow_cpu_shards: Boolean(allow_cpu_shards),
+				extra: rest
+			};
+		});
+}
+
+export function computePooledShardMemoryGib(
+	shardNodes: readonly string[],
+	perNodeVramGib?: Record<string, number> | null,
+	fallbackGib = 16
+): number {
+	if (!perNodeVramGib || shardNodes.length === 0) return fallbackGib;
+	let sum = 0;
+	const seen = new Set<string>();
+	for (const rawNode of shardNodes) {
+		const n = rawNode.trim();
+		if (!n || seen.has(n)) continue;
+		seen.add(n);
+		const v = perNodeVramGib[n];
+		if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+			sum += v;
+		}
+	}
+	return sum > 0 ? Number(sum.toFixed(1)) : fallbackGib;
+}
+
+export function buildPooledShardedSlotDraft(
+	existing: readonly EditableCoordinatorSlot[],
+	plan?: CoordinatorShardingPlan | null,
+	workerNames: readonly string[] = []
+): EditableCoordinatorSlot {
+	const existingNames = new Set(existing.map((s) => s.name.trim()));
+	let candidateName = 'cluster-sharded';
+	let suffix = 2;
+	while (existingNames.has(candidateName)) {
+		candidateName = `cluster-sharded-${suffix}`;
+		suffix += 1;
+	}
+
+	const planNodes = Array.isArray(plan?.shard_nodes)
+		? Array.from(new Set(plan.shard_nodes.map((n) => n.trim()).filter(Boolean)))
+		: [];
+	const fallbackNodes = Array.from(
+		new Set(['local', ...workerNames.map((n) => n.trim()).filter((n) => n && n !== 'local')])
+	);
+	const shardNodes = planNodes.length >= 2 ? planNodes : fallbackNodes;
+	const sharded = shardNodes.length >= 2;
+	const pooled =
+		typeof plan?.pooled_vram_gib === 'number' &&
+		Number.isFinite(plan.pooled_vram_gib) &&
+		plan.pooled_vram_gib > 0
+			? Number(plan.pooled_vram_gib.toFixed(1))
+			: computePooledShardMemoryGib(shardNodes, plan?.per_node_vram_gib, 16);
+
+	return {
+		name: candidateName,
+		node: 'local',
+		role: 'reasoning',
+		device: 'gpu',
+		memory_gib: pooled,
+		max_concurrency: 1,
+		keep_warm: false,
+		sharded,
+		shard_nodes: sharded ? shardNodes : [],
+		allow_cpu_shards: false,
+		extra: {}
+	};
+}
+
+export function serializeCoordinatorSlots(
+	rows: readonly EditableCoordinatorSlot[]
+): Array<Record<string, unknown>> {
+	return rows.map((r) => {
+		const out: Record<string, unknown> = { ...r.extra };
+		delete out.shard_nodes;
+		delete out.allow_cpu_shards;
+		delete out.node;
+
+		out.name = r.name.trim() || 'slot1';
+		out.role = r.role.trim() || 'general';
+		out.device = r.device || 'gpu';
+		out.memory_gib = r.memory_gib;
+		out.max_concurrency = r.max_concurrency;
+		out.keep_warm = r.keep_warm;
+
+		const cleanShardNodes = Array.from(
+			new Set(r.shard_nodes.map((n) => n.trim()).filter(Boolean))
+		);
+		if (r.sharded && cleanShardNodes.length >= 2) {
+			out.shard_nodes = cleanShardNodes;
+			out.allow_cpu_shards = Boolean(r.allow_cpu_shards);
+		} else {
+			out.node = r.node.trim() || 'local';
+		}
+		return out;
+	});
+}
+
+export function isCoordinatorAllowlisted(
+	allowedCoordinators: readonly string[] | null | undefined,
+	coordinatorUuid: string | null | undefined
+): boolean {
+	const cleanUuid = (coordinatorUuid ?? '').trim().toLowerCase();
+	if (!cleanUuid || !Array.isArray(allowedCoordinators)) return false;
+	return allowedCoordinators.some(
+		(entry) => String(entry ?? '').trim().toLowerCase() === cleanUuid
+	);
+}
 
 export interface ShardedSliceView {
 	node: string;

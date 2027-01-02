@@ -7,6 +7,7 @@
 
 pub mod crud;
 pub mod env_file;
+pub mod sharding_ssh;
 pub mod ssh;
 #[cfg(test)]
 mod tests;

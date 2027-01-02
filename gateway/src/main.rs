@@ -163,6 +163,7 @@ mod strategy_hybrid;
 mod task_holds;
 mod tui;
 mod usage;
+mod usage_actors;
 mod verify_receipt;
 mod version;
 

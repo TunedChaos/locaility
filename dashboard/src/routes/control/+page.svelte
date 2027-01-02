@@ -97,7 +97,10 @@
 					controlTab: 'models',
 					keywords: ['slots', 'worker', 'memory_gib', 'concurrency']
 				};
-				return [workerSlotsEntry, ...CONTROL_TAB_SECTIONS.models];
+				return [
+					workerSlotsEntry,
+					...CONTROL_TAB_SECTIONS.models.filter((s) => s.id !== 'ctrl-models-slots-sharding')
+				];
 			}
 			if (activeTab === 'system') {
 				return CONTROL_TAB_SECTIONS.system.filter(

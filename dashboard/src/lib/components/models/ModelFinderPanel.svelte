@@ -18,6 +18,10 @@
 		size_gib: number;
 		est_gib?: number | null;
 		quant?: string | null;
+		fit?: {
+			fits?: string;
+			slot?: string | null;
+		} | null;
 	}
 
 	interface NeedResponse {
@@ -290,7 +294,18 @@
 							<tbody>
 								{#each rows as c (`${cap}-${c.id}-${c.quant ?? ''}`)}
 									<tr>
-										<td class="font-mono text-xs [overflow-wrap:anywhere]">{c.id}</td>
+										<td class="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
+											<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+												<span class="min-w-0 [overflow-wrap:anywhere]">{c.id}</span>
+												{#if c.fit?.fits === 'sharded'}
+													<span
+														class="badge badge-xs h-auto border-primary/45 bg-primary/15 py-0.5 font-mono whitespace-normal text-primary [overflow-wrap:anywhere]"
+													>
+														SHARDED{c.fit?.slot ? ` (${c.fit.slot})` : ''}
+													</span>
+												{/if}
+											</div>
+										</td>
 										<td class="font-mono text-xs">{c.quant || '-'}</td>
 										<td class="text-right font-mono tabular-nums">{(c.size_gib ?? 0).toFixed(1)} GiB</td>
 										<td class="text-right font-mono tabular-nums">{c.est_gib != null ? `${c.est_gib.toFixed(1)} GiB` : '-'}</td>

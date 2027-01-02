@@ -166,7 +166,11 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
                     .get("cloud_bypass")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+                crate::hooks::eval::record_pick_plan(
+                    state_dir,
+                    bypass,
+                    crate::hooks::eval::extract_planned_steps(&val),
+                );
                 tool_ok(val.to_string())
             }
             Err(e) => tool_err(e),
@@ -182,7 +186,11 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
                     .get("cloud_bypass")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                crate::hooks::eval::record_pick_consultation(state_dir, bypass);
+                crate::hooks::eval::record_pick_plan(
+                    state_dir,
+                    bypass,
+                    crate::hooks::eval::extract_planned_steps(&resp),
+                );
                 tool_ok(resp.to_string())
             }
             Ok((s, resp)) => tool_err(format!("HTTP {s}: {resp}")),
@@ -200,8 +208,13 @@ async fn call_plan(args: &Value, state_dir: &Path) -> Value {
     let snaps = collect_slot_snapshots(&cfg, &rt, false).await;
     match compute_placement(&cfg, &snaps, &[], &req) {
         Ok(plan) => {
-            crate::hooks::eval::record_pick_consultation(state_dir, false);
-            tool_ok(serde_json::to_string(&plan).unwrap_or_default())
+            let val = serde_json::to_value(&plan).unwrap_or_default();
+            crate::hooks::eval::record_pick_plan(
+                state_dir,
+                false,
+                crate::hooks::eval::extract_planned_steps(&val),
+            );
+            tool_ok(val.to_string())
         }
         Err(e) => tool_err(e),
     }

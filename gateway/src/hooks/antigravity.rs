@@ -26,22 +26,31 @@ use crate::selector;
 use crate::setup::enforce::{resolve_hooks_policy, EnforcementLevel};
 use crate::version;
 
-use super::adapters::encode_antigravity_pre_tool;
+use super::adapters::{encode_antigravity_pre_tool, HookFormat};
 use super::eval::{
-    decide_pre_tool_outcome, eval_post_tool_use, inspect_gateway_stop, tool_input_from,
-    tool_name_from, ExtraSessionFlags, HookEvent, HookOpts,
+    decide_pre_tool_outcome, eval_post_tool_use, tool_input_from, tool_name_from,
+    ExtraSessionFlags, HookEvent, HookOpts,
 };
 use super::guards;
 use super::probe::probe_live_slots;
+use super::subagent::{
+    gateway_online_for_hook, inspect_gateway_stop, payload_marks_subagent, SUBAGENT_MANDATE_TAG,
+    SUBAGENT_UNUSED_REASON,
+};
+use crate::setup::enforce::SubagentPolicy;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct AgState {
     #[serde(default)]
     last_prompt_hash: Option<String>,
     #[serde(default)]
+    is_subagent: bool,
+    #[serde(default)]
     pick_consulted: bool,
     #[serde(default)]
     local_pass_ran: bool,
+    #[serde(default)]
+    local_run_ran: bool,
     #[serde(default)]
     cloud_bypass: bool,
     #[serde(default)]
@@ -54,6 +63,8 @@ struct AgState {
     dirty_code_lines: usize,
     #[serde(default)]
     reminded_major_change: bool,
+    #[serde(default)]
+    subagent_stop_reminded: bool,
 }
 
 fn conv_id(payload: &Value) -> &str {
@@ -134,11 +145,11 @@ pub fn evaluate_antigravity(
         };
     }
     match event {
-        HookEvent::SessionStart => ag_session_start(state_dir),
+        HookEvent::SessionStart | HookEvent::SubagentStart => ag_session_start(state_dir),
         HookEvent::PreInvocation => ag_pre_invocation(payload, state_dir),
         HookEvent::PreToolUse => ag_pre_tool_use(payload, state_dir, &raw_cfg, opts),
         HookEvent::PostToolUse => ag_post_tool_use(payload, state_dir),
-        HookEvent::Stop => ag_stop(payload, state_dir),
+        HookEvent::SubagentStop | HookEvent::Stop => ag_stop(payload, state_dir, &policy, opts),
     }
 }
 
@@ -174,7 +185,7 @@ fn ag_session_start(state_dir: &Path) -> Value {
     let detail = res.get("message").and_then(Value::as_str).unwrap_or("");
     let h_hint = super::harness_match::session_harness_cmd_hint(state_dir);
     let mut msg = format!(
-        "LocAIlity local-first enforcement active: consult MCP 'locaility_pick' / 'locaility_plan' (or 'llm-use pick <task>') before delegatable code or test edits, delegate first passes via 'locaility_ask' / 'llm-ask' / '{h_hint}', wrap builds/tests/linters in 'llm-use run --errors-only -- <cmd>' (or 'locaility_run'), review with 'locaility review-packet', run 'llm-use down' when done, and ask before any model download."
+        "LocAIlity local-first enforcement active: consult MCP 'locaility_pick' / 'locaility_plan' (or 'llm-use pick <task>') before delegatable code edits or subagent spawns, delegate first passes via 'locaility_ask' / 'llm-ask' / '{h_hint}', ensure any spawned subagent is LocAIlity-capable ('self') and also routes work through LocAIlity, wrap builds/tests/linters in 'llm-use run --errors-only -- <cmd>' (or 'locaility_run'), review with 'locaility review-packet', run 'llm-use down' when done, and ask before any model download."
     );
     if status == "update-available" {
         msg.push_str(&format!(
@@ -332,9 +343,14 @@ fn ag_pre_invocation(payload: &Value, state_dir: &Path) -> Value {
 fn ag_pre_tool_use(payload: &Value, state_dir: &Path, raw_cfg: &Value, opts: &HookOpts) -> Value {
     let artifact = artifact_dir(payload);
     let cid = conv_id(payload);
+    let is_sub_hint = payload_marks_subagent(payload)
+        || artifact
+            .as_deref()
+            .is_some_and(|a| latest_user_request(a, payload).contains(SUBAGENT_MANDATE_TAG));
     let extra = artifact.as_deref().map(|a| {
         let st = load_state(a, cid);
         ExtraSessionFlags {
+            is_subagent: st.is_subagent || is_sub_hint,
             local_pass_ran: st.local_pass_ran,
             pick_consulted: st.pick_consulted,
             cloud_bypass: st.cloud_bypass,
@@ -345,6 +361,7 @@ fn ag_pre_tool_use(payload: &Value, state_dir: &Path, raw_cfg: &Value, opts: &Ho
         }
     });
     let outcome = decide_pre_tool_outcome(
+        HookFormat::Antigravity,
         payload,
         state_dir,
         raw_cfg,
@@ -436,6 +453,13 @@ fn ag_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
     let (tool, input) = guards::unwrap_mcp_call(raw_tool, raw_input);
     let mut state = load_state(&artifact, cid);
     let mut changed = false;
+    if !state.is_subagent
+        && (payload_marks_subagent(payload)
+            || latest_user_request(&artifact, payload).contains(SUBAGENT_MANDATE_TAG))
+    {
+        state.is_subagent = true;
+        changed = true;
+    }
 
     if payload.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
         || input.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
@@ -465,6 +489,10 @@ fn ag_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
             state.local_exec_attempts = state.local_exec_attempts.saturating_add(1);
             changed = true;
         }
+        if cmd.to_ascii_lowercase().contains("llm-use run") {
+            state.local_run_ran = true;
+            changed = true;
+        }
         if let Some(loaded) = loaded_change {
             state.model_loaded = loaded;
             changed = true;
@@ -481,6 +509,9 @@ fn ag_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
         if tool == "locaility_ask" {
             state.model_loaded = true;
         }
+        changed = true;
+    } else if tool == "locaility_run" {
+        state.local_run_ran = true;
         changed = true;
     } else if tool == "locaility_unload" {
         state.model_loaded = false;
@@ -505,7 +536,12 @@ fn ag_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
     json!({})
 }
 
-fn ag_stop(payload: &Value, state_dir: &Path) -> Value {
+fn ag_stop(
+    payload: &Value,
+    state_dir: &Path,
+    policy: &crate::setup::enforce::HooksPolicyConfig,
+    opts: &HookOpts,
+) -> Value {
     if payload.get("terminationReason").and_then(Value::as_str) != Some("NO_TOOL_CALL") {
         return json!({});
     }
@@ -520,6 +556,29 @@ fn ag_stop(payload: &Value, state_dir: &Path) -> Value {
     };
     let cid = conv_id(payload);
     let mut state = load_state(&artifact, cid);
+    let is_sub = state.is_subagent
+        || payload_marks_subagent(payload)
+        || latest_user_request(&artifact, payload).contains(SUBAGENT_MANDATE_TAG);
+    if is_sub
+        && policy.subagent_policy != SubagentPolicy::Off
+        && !state.subagent_stop_reminded
+        && !state.local_pass_ran
+        && !state.local_run_ran
+        && !state.cloud_bypass
+        && gateway_online_for_hook(state_dir, opts)
+    {
+        state.is_subagent = true;
+        state.subagent_stop_reminded = true;
+        save_state(&artifact, cid, &state);
+        if policy.enforcement == EnforcementLevel::Warn {
+            eprintln!("locaility hook [warn:subagent_unused_locaility]: {SUBAGENT_UNUSED_REASON}");
+        } else {
+            return json!({
+                "decision": "continue",
+                "reason": SUBAGENT_UNUSED_REASON,
+            });
+        }
+    }
     if !state.reminded_major_change
         && (state.dirty_code_files.len() >= super::verify_gate::MAJOR_CHANGE_FILES
             || state.dirty_code_lines >= super::verify_gate::MAJOR_CHANGE_LINES)

@@ -381,22 +381,34 @@ pub fn build_split_resource_need(
         },
         ExecutionMode::Cpu => crate::resources::ResourceNeed {
             vram_gib: None,
-            ram_gib: model
-                .ram_need_gib
-                .or_else(|| super::effective_load_memory_gib(model_name, model)),
-            drive_id: None,
-            max_drive_streams: 1,
+            ram_gib: model.ram_need_gib.or_else(|| {
+                if model.allow_disk_offload {
+                    None
+                } else {
+                    super::effective_load_memory_gib(model_name, model)
+                }
+            }),
+            drive_id,
+            max_drive_streams,
             device: "cpu".to_string(),
         },
         ExecutionMode::Hybrid => crate::resources::ResourceNeed {
-            vram_gib: model
-                .vram_need_gib
-                .or_else(|| slot_ref.and_then(|s| s.vram_budget_gib)),
-            ram_gib: model
-                .ram_need_gib
-                .or_else(|| super::effective_load_memory_gib(model_name, model)),
-            drive_id: None,
-            max_drive_streams: 1,
+            vram_gib: model.vram_need_gib.or_else(|| {
+                if model.allow_disk_offload {
+                    None
+                } else {
+                    slot_ref.and_then(|s| s.vram_budget_gib)
+                }
+            }),
+            ram_gib: model.ram_need_gib.or_else(|| {
+                if model.allow_disk_offload {
+                    None
+                } else {
+                    super::effective_load_memory_gib(model_name, model)
+                }
+            }),
+            drive_id,
+            max_drive_streams,
             device: "hybrid".to_string(),
         },
         _ => {
@@ -531,5 +543,64 @@ mod tests {
         assert!(air.contains(&"--compression".to_string()));
         assert!(air.contains(&"4bit".to_string()));
         assert!(air.contains(&"/mnt/nvme/shards".to_string()));
+    }
+
+    #[test]
+    fn build_split_resource_need_honors_allow_disk_offload_and_drive_lane_on_cpu_and_hybrid() {
+        let offload = ModelSpec {
+            source: Some("unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS".into()),
+            allow_disk_offload: true,
+            memory_gib: 32.5,
+            ..ModelSpec::default()
+        };
+        let cpu_need = build_split_resource_need(
+            "qwen4",
+            &offload,
+            None,
+            "cpu",
+            ExecutionMode::Cpu,
+            Some("nvme0n1".into()),
+            2,
+        );
+        assert_eq!(cpu_need.ram_gib, None);
+        assert_eq!(cpu_need.vram_gib, None);
+        assert_eq!(cpu_need.drive_id.as_deref(), Some("nvme0n1"));
+        assert_eq!(cpu_need.max_drive_streams, 2);
+
+        let hyb_slot = SlotConfig {
+            vram_budget_gib: Some(12.0),
+            ..SlotConfig::default()
+        };
+        let hyb_need = build_split_resource_need(
+            "qwen4",
+            &offload,
+            Some(&hyb_slot),
+            "hybrid",
+            ExecutionMode::Hybrid,
+            Some("nvme0n1".into()),
+            1,
+        );
+        assert_eq!(hyb_need.ram_gib, None);
+        assert_eq!(hyb_need.vram_gib, None);
+        assert_eq!(hyb_need.drive_id.as_deref(), Some("nvme0n1"));
+
+        // Non-offload resident models still require full RAM on CPU slots.
+        let resident = ModelSpec {
+            source: Some("org/Qwen3-14B-GGUF:Q4_K_M".into()),
+            allow_disk_offload: false,
+            memory_gib: 11.6,
+            ..ModelSpec::default()
+        };
+        let res_cpu = build_split_resource_need(
+            "qwen3-14b",
+            &resident,
+            None,
+            "cpu",
+            ExecutionMode::Cpu,
+            None,
+            1,
+        );
+        assert_eq!(res_cpu.ram_gib, Some(11.6));
+        assert_eq!(res_cpu.drive_id, None);
     }
 }
