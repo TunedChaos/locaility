@@ -49,8 +49,9 @@ runs:
         }
 
         if [ "$RUNNER_OS" = "macOS" ]; then
-          echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-          echo "Capped cargo parallelism at 4 jobs for the macOS self-hosted runner."
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          echo "RUST_TEST_THREADS=2" >> "$GITHUB_ENV"
+          echo "Capped cargo builds at 2 jobs and Rust tests at 2 threads for the macOS self-hosted runner."
         fi
 
         if ! command -v cc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then

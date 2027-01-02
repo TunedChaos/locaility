@@ -45,6 +45,8 @@ A job uses self-hosted labels only when all of these hold:
 
 Fork pull requests, `pull_request_target`, and any other actor stay on GitHub-hosted runners. GitHub does not fail over from self-hosted to hosted runners, so the workflow picks the runner explicitly. The selector lives in `.github/workflows/select-runners.yml`.
 
+macOS self-hosted jobs set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=2`. Hosted macOS jobs keep the default Cargo and test parallelism.
+
 ## Local compiles and tests
 
 Always wrap compiles, linters, and test runs in `llm-use run --errors-only -- <cmd>` when LocAIlity is installed so active local inference drains and idle local-host model servers unload cleanly before Cargo or Vite runs.
