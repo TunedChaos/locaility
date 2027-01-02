@@ -75,7 +75,7 @@ Releases publish prebuilt archives for Linux (`x86_64`, `aarch64`), macOS (`arm6
 (`x86_64`) alongside `SHA256SUMS` and GitHub SLSA build provenance attestations (`gh attestation
 verify`). The deterministic installers (`scripts/install.sh` and `scripts/install.ps1`) fail closed
 on any checksum mismatch. Building from source remains a first-class path via `--from-source` or
-`cargo build --release --locked` in `gateway/`.
+`cargo build --release --locked` in the repository root.
 
 ### Verified remote profile registry and zero-telemetry contributions
 
@@ -122,8 +122,8 @@ LocAIlity is dual-licensed by Tuned Chaos LLC. The split is enumerated in
 
 | Track | Covers | License |
 |---|---|---|
-| Code | `gateway/` (except `gateway/README.md`), `crates/`, `dashboard/`, `scripts/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/TunedChaos/locaility/blob/main/LICENSE) |
-| Rules and docs | `rules/`, `docs/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `SECURITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `ATTRIBUTIONS.md`, `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, `gateway/README.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
+| Code | `crates/`, `dashboard/`, `scripts/`, `.github/` | AGPL-3.0-or-later, [LICENSE](https://github.com/TunedChaos/locaility/blob/main/LICENSE) |
+| Rules and docs | `rules/`, `docs/`, `README.md`, `INSTALL.md`, `STABILITY.md`, `SECURITY.md`, `COMMERCIAL-LICENSE.md`, `CONTRIBUTING.md`, `TRADEMARK.md`, `ATTRIBUTIONS.md`, `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md` | Apache-2.0, [LICENSE-APACHE](https://github.com/TunedChaos/locaility/blob/main/LICENSE-APACHE) |
 
 Third-party dataset TASL notices (`RyanAlberts/best-of-Agent-Harnesses`), model-intel feeds, external coding harnesses, and open-weight model family notices live in [ATTRIBUTIONS.md](https://github.com/TunedChaos/locaility/blob/main/ATTRIBUTIONS.md); compiled Rust, SQLite, and frontend dependency notices live in [THIRD_PARTY_NOTICES.md](https://github.com/TunedChaos/locaility/blob/main/THIRD_PARTY_NOTICES.md); and non-distributor boundaries plus warranty disclaimers live in [DISCLAIMER.md](https://github.com/TunedChaos/locaility/blob/main/DISCLAIMER.md) (all accessible offline via `locaility credits` and `GET /admin/licenses`).
 

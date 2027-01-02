@@ -2,7 +2,7 @@
 
 This table lists every agent platform registered in `rules/platforms.json` along with its global rule file path, project-level path, format, detection paths, catalog `harness_id` mapping, hygiene metadata, and automated verification status.
 
-All 33 platforms are verified automatically on every CI run by [`gateway/tests/platform_installer.rs`](../gateway/tests/platform_installer.rs), which reads `rules/platforms.json` directly and checks all six guarantees for every platform in an isolated temporary home/project directory:
+All 33 platforms are verified automatically on every CI run by [`crates/locaility-cli/tests/platform_installer.rs`](../crates/locaility-cli/tests/platform_installer.rs), which reads `rules/platforms.json` directly and checks all six guarantees for every platform in an isolated temporary home/project directory:
 
 1. `--dry-run` creates no files, modifies nothing, and creates no backups.
 2. Fresh install creates the exact target path with `BEGIN` / `END` markers (plus `.mdc` front matter for Cursor and the `~/.aider.conf.yml` hint for Aider).
@@ -51,9 +51,9 @@ All 33 platforms are verified automatically on every CI run by [`gateway/tests/p
 
 ## Notes & Issues Found and Fixed During Verification
 
-1. **CRLF line-ending cleanup on uninstall (`gateway/src/rules.rs`):** `remove_block` originally trimmed only LF (`\n\n`) separators before `BEGIN`, leaving an extra blank line on CRLF (`\r\n\r\n`) files. Fixed to strip `\r\n` cleanly when the separator uses CRLF.
-2. **Backup clutter detection for installer backups (`gateway/src/rules_audit.rs`):** `kit::backup_file` creates `<target>.locaility-bak-<stamp>` files, while `scan_backup_files` originally matched only `.bak*` / `~` / `.orig`. Fixed to also flag `.locaility-bak-*` files in `locaility rules audit` (especially inside `auto_load_dir` platforms such as Cline, Roo Code, Continue, Kiro, Factory Droid, and Cursor).
-3. **Role-profile preservation across updates (`gateway/src/cli_install.rs`):** `locaility update` previously rebuilt the `rules` JSON object from scratch. Fixed to preserve existing `platform_roles`, `worker_mode`, `worker_platforms`, and `exclude_platforms` keys across updates.
+1. **CRLF line-ending cleanup on uninstall (`crates/locaility-domain/src/rules/rules.rs`):** `remove_block` originally trimmed only LF (`\n\n`) separators before `BEGIN`, leaving an extra blank line on CRLF (`\r\n\r\n`) files. Fixed to strip `\r\n` cleanly when the separator uses CRLF.
+2. **Backup clutter detection for installer backups (`crates/locaility-domain/src/rules/rules_audit.rs`):** `kit::backup_file` creates `<target>.locaility-bak-<stamp>` files, while `scan_backup_files` originally matched only `.bak*` / `~` / `.orig`. Fixed to also flag `.locaility-bak-*` files in `locaility rules audit` (especially inside `auto_load_dir` platforms such as Cline, Roo Code, Continue, Kiro, Factory Droid, and Cursor).
+3. **Role-profile preservation across updates (`crates/locaility-cli/src/cli/cli_install.rs`):** `locaility update` previously rebuilt the `rules` JSON object from scratch. Fixed to preserve existing `platform_roles`, `worker_mode`, `worker_platforms`, and `exclude_platforms` keys across updates.
 
 ## Running the Suite Locally
 

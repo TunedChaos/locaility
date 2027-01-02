@@ -1,0 +1,26 @@
+# crates/locaility-domain/Cargo.toml
+[package]
+name = "locaility-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Core routing, model profiles, facets, scorecards, Thompson-sampling bandit, energy, monitor, rules, hooks, setup, service, finder, and harness logic for LocAIlity."
+
+[dependencies]
+locaility-core.workspace = true
+tokio.workspace = true
+axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rusqlite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

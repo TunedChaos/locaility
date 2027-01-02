@@ -1,0 +1,10 @@
+# crates/locaility-dashboard/Cargo.toml
+[package]
+name = "locaility-dashboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+license.workspace = true
+authors.workspace = true
+description = "Embedded SvelteKit + DaisyUI + Tailwind static SPA bundle and zero-CDN asset table for LocAIlity."

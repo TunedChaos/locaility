@@ -155,7 +155,7 @@ Ask the user which install method they prefer:
     ```
     (From a local checkout, run `.\scripts\install.ps1`.)
   - Verify SLSA build provenance with `gh attestation verify <archive> --repo TunedChaos/locaility`.
-- **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked` inside a checkout (requires Rust 1.89+ and Node.js 20+ / `npm` so `gateway/build.rs` can compile and embed the SvelteKit `dashboard/` bundle; `node` and `npm` are never needed for prebuilt binary installs or at runtime). If Rust or Node.js is missing during a source build, ASK before installing them.
+- **Build from source:** pass `--from-source` to `scripts/install.sh` (`-FromSource` on Windows) or run `cargo build --release --locked` inside a checkout (requires Rust 1.89+ and Node.js 20+ / `npm` so `crates/locaility-dashboard/build.rs` can compile and embed the SvelteKit `dashboard/` bundle; `node` and `npm` are never needed for prebuilt binary installs or at runtime). If Rust or Node.js is missing during a source build, ASK before installing them.
 
 Make sure `~/.local/bin` (or the chosen `--bin-dir`) is on `PATH` so `locaility`, `llm-use`, `llm-ask`, and `llm-find` resolve directly. You can also generate shell completions with `locaility completions <bash|zsh|fish|powershell>`.
 
@@ -204,7 +204,7 @@ Pass the choice as `--resources dedicated|shared|light` to the install or update
 
 ## 5. Confirm gateway installation flags
 
-If you installed the prebuilt binary in Step 1, `locaility install` configures slots, rules, and links without needing `cargo`, `node`, or `npm`. If building from source inside a checkout, pass `--from-source` so `locaility install --from-source` compiles `dashboard/` and `gateway/` under `nice` with `cargo build --release --locked`. Passing `--gateway python` is retired (last shipped in `v0.7.0`) and exits with code 2.
+If you installed the prebuilt binary in Step 1, `locaility install` configures slots, rules, and links without needing `cargo`, `node`, or `npm`. If building from source inside a checkout, pass `--from-source` so `locaility install --from-source` compiles `dashboard/` and the `crates/` workspace under `nice` with `cargo build --release --locked`. Passing `--gateway python` is retired (last shipped in `v0.7.0`) and exits with code 2.
 
 ## 6. Preview the install
 

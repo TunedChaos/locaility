@@ -478,7 +478,68 @@ dependencies = [
 ]
 
 [[package]]
-name = "locaility-gateway"
+name = "locaility-cli"
+version = "0.48.2"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "locaility-core",
+ "locaility-domain",
+ "locaility-server",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "locaility-core"
+version = "0.48.2"
+dependencies = [
+ "axum",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "locaility-dashboard"
+version = "0.48.2"
+
+[[package]]
+name = "locaility-domain"
+version = "0.48.2"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "locaility-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "locaility-server"
 version = "0.48.2"
 dependencies = [
  "axum",
@@ -491,6 +552,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "locaility-core",
+ "locaility-dashboard",
+ "locaility-domain",
  "rusqlite",
  "serde",
  "serde_json",

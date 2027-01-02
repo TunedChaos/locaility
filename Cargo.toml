@@ -1,8 +1,15 @@
 # Cargo.toml
 [workspace]
 resolver = "2"
-members = ["gateway", "crates/xtask"]
-default-members = ["gateway"]
+members = [
+  "crates/locaility-core",
+  "crates/locaility-domain",
+  "crates/locaility-dashboard",
+  "crates/locaility-server",
+  "crates/locaility-cli",
+  "crates/xtask",
+]
+default-members = ["crates/locaility-cli"]
 
 [workspace.package]
 version = "0.48.2"
@@ -12,6 +19,10 @@ license = "AGPL-3.0-or-later"
 authors = ["FlyingMongoose"]
 
 [workspace.dependencies]
+locaility-core = { path = "crates/locaility-core" }
+locaility-domain = { path = "crates/locaility-domain" }
+locaility-dashboard = { path = "crates/locaility-dashboard" }
+locaility-server = { path = "crates/locaility-server" }
 tokio = { version = "1.54", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "signal", "process"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 hyper = { version = "1", features = ["client", "http1"] }

@@ -33,7 +33,7 @@ Each row records:
 
 ### Served mode (`--mode served`)
 
-Runs against the live gateway, reusing `gateway/src/bench/stream.rs` and the effective serving settings (`models.ini` for llama.cpp, or runtime flags for vLLM, SGLang, and MLX):
+Runs against the live gateway, reusing `crates/locaility-domain/src/bench/stream.rs` and the effective serving settings (`models.ini` for llama.cpp, or runtime flags for vLLM, SGLang, and MLX):
 
 - one untimed 1-token warmup request per model before repetition 0 so cold model loading does not contaminate `pp_tok_s` or `pp_ttft_ms`
 - KV prefix cache busting via `cache_prompt: false` plus a per-repetition nonce
