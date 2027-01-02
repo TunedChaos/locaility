@@ -135,13 +135,14 @@ impl Scheduler {
                 crate::events_sched::emit_slot_loading(&self.inner, &st, &st.slots[idx]);
                 (previous, st.slots[idx].name.clone())
             };
-            let handle = tokio::spawn(run_load(
+            let handle = tokio::spawn(run_load_with_origin(
                 Arc::clone(&self.inner),
                 idx,
                 model.to_string(),
                 spec,
                 previous,
                 slot_name,
+                true,
             ));
             // Once SlotState::Loading is committed, drop admin_lock so distinct
             // slots can load concurrently while wait_idle and idle_reap_due still
@@ -531,6 +532,7 @@ impl Scheduler {
 
 /// Load model into slot; the controller runs outside the lock. Any model
 /// previously held by the slot is unloaded first (a swap, spec 5.5).
+#[cfg(test)]
 pub(crate) async fn run_load(
     inner: Arc<Inner>,
     slot_idx: usize,
@@ -539,6 +541,20 @@ pub(crate) async fn run_load(
     previous: Option<String>,
     slot_name: String,
 ) {
+    run_load_with_origin(inner, slot_idx, model, spec, previous, slot_name, true).await;
+}
+
+pub(crate) async fn run_load_with_origin(
+    inner: Arc<Inner>,
+    slot_idx: usize,
+    model: String,
+    spec: ModelSpec,
+    previous: Option<String>,
+    slot_name: String,
+    is_admin: bool,
+) {
+    let mut load_guard =
+        crate::sched_load_guard::SlotLoadingGuard::new(Arc::clone(&inner), slot_idx);
     let mut error = None;
     let mut outcome = None;
     if let Some(prev) = previous.as_deref() {
@@ -547,10 +563,18 @@ pub(crate) async fn run_load(
             inner.controller.unload(prev, &slot_name).await;
         }
     }
+    if !crate::sched_load_guard::has_active_waiters_or_admin(&inner, &model, is_admin) {
+        return;
+    }
     crate::sharding::co_tenancy::evict_conflicting_idle_slots(&inner, slot_idx).await;
     let load_started = std::time::Instant::now();
-    match inner.controller.load(&model, &spec, &slot_name).await {
-        Ok(loaded) => {
+    match crate::sched_load_guard::load_with_disconnect_watch(
+        &inner, &model, &spec, &slot_name, is_admin,
+    )
+    .await
+    {
+        crate::sched_load_guard::WatchedLoadOutcome::WaitersDisconnected => return,
+        crate::sched_load_guard::WatchedLoadOutcome::Loaded(Ok(loaded)) => {
             inner.lb.record_load_ms(
                 &slot_name,
                 &model,
@@ -558,7 +582,7 @@ pub(crate) async fn run_load(
             );
             outcome = Some(loaded);
         }
-        Err(e) => error = Some(e),
+        crate::sched_load_guard::WatchedLoadOutcome::Loaded(Err(e)) => error = Some(e),
     }
     {
         let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -577,44 +601,15 @@ pub(crate) async fn run_load(
                 crate::events_sched::emit_slot_ready(&inner, &st, &st.slots[slot_idx]);
             }
             (err, _) => {
-                // spec 5.6: state error, then empty; waiters get the
-                // classified error. Hardware capacity is a permanent 413
-                // (Issue #60) that records a per-node block and fails over to
-                // another healthy fitting node when available; anything else
-                // stays a 502.
                 let failed_node = st.slots[slot_idx].node.clone();
-                let is_capacity =
-                    matches!(err, Some(crate::runtime::LoadError::HardwareCapacity(_)));
-                let (detail, gw_error) = match err {
-                    Some(crate::runtime::LoadError::HardwareCapacity(ref cap)) => {
-                        if st.slots[slot_idx].shard_nodes.is_empty() {
-                            inner.node_caps.record_capacity_failure(&failed_node, cap);
-                        }
-                        (
-                            json!({
-                                "error": cap.message.clone(),
-                                "code": "hardware_capacity_exceeded",
-                                "node": failed_node,
-                                "capacity": cap,
-                            }),
-                            GatewayError::hardware_capacity(cap),
-                        )
-                    }
-                    Some(crate::runtime::LoadError::Other(ref msg)) => (
-                        json!({ "error": msg.clone() }),
-                        GatewayError::backend_error(format!(
-                            "backend failed to load model '{}': {}",
-                            model, msg
-                        )),
-                    ),
-                    None => (
-                        json!({ "error": "unknown error" }),
-                        GatewayError::backend_error(format!(
-                            "backend failed to load model '{}': unknown error",
-                            model
-                        )),
-                    ),
-                };
+                let is_sharded = !st.slots[slot_idx].shard_nodes.is_empty();
+                let (is_capacity, detail, gw_error) = crate::sched_load_guard::classify_load_failure(
+                    &inner,
+                    &failed_node,
+                    is_sharded,
+                    &model,
+                    err,
+                );
                 {
                     st.slots[slot_idx].state = SlotState::Error;
                     // Issue #34: report the failure while the model is
@@ -658,6 +653,7 @@ pub(crate) async fn run_load(
             }
         }
     }
+    load_guard.disarm();
     inner.notify.notify_waiters();
 }
 

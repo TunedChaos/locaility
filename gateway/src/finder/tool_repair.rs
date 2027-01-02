@@ -232,6 +232,7 @@ fn plan_repairs_internal(
     Ok(out)
 }
 
+#[cfg(test)]
 pub fn plan_tool_repairs(
     state_dir: &Path,
     filter_tool: Option<&str>,

@@ -497,32 +497,8 @@ async fn run_calibrate(
         eprintln!("locaility: download lock is active; deferring calibration");
         return 4;
     }
-    let first_local_model = work_pairs
-        .iter()
-        .find(|(_, n, _)| n == "local")
-        .map(|(m, _, _)| m.as_str());
-    let touches_local = first_local_model.is_some();
-    if let Some(local_model) =
-        first_local_model.filter(|_| cfg.runtime != "static" || raw_cfg.get("resources").is_some())
-    {
-        let need_gib = cfg
-            .models
-            .get(local_model)
-            .map(|s| s.memory_gib.max(s.size_gib.unwrap_or(0.0)))
-            .filter(|&v| v > 0.0);
-        if let Err(e) = reserve_gate::acquire_for(
-            state_dir,
-            local_model,
-            need_gib,
-            opts.busy_timeout_s.max(1) as f64,
-            "gpu",
-        )
-        .await
-        {
-            eprintln!("locaility: resource reserve gate blocked calibration: {e}");
-            return 4;
-        }
-    }
+    let touches_local = work_pairs.iter().any(|(_, n, _)| n == "local");
+    let check_local_reserve = cfg.runtime != "static" || raw_cfg.get("resources").is_some();
 
     let gateway = cli_use::gateway_url(cfg);
     if !cli_use::gateway_is_up(cfg).await {
@@ -557,7 +533,55 @@ async fn run_calibrate(
             .await;
     let client = build_backend_client();
     let mut summaries = Vec::with_capacity(work_pairs.len());
+    let slots_url = format!("{}/admin/slots", gateway.trim_end_matches('/'));
     for (model, node, strict_pin) in &work_pairs {
+        if node == "local" {
+            let loaded_local = crate::http_client::get_json(&slots_url, &admin_hdrs, 5.0)
+                .await
+                .map(|(_, v)| speed_safety::snapshot_local_loaded_slots(&v))
+                .unwrap_or_default();
+            let already_warm = loaded_local.iter().any(|s| s.model == *model);
+            let stale_gpu: Vec<speed_safety::LoadedSlot> = loaded_local
+                .into_iter()
+                .filter(|s| {
+                    s.model != *model
+                        && !cfg
+                            .slots
+                            .iter()
+                            .any(|sc| sc.name == s.slot && sc.device.as_deref() == Some("cpu"))
+                })
+                .collect();
+            if held && !stale_gpu.is_empty() {
+                let _ = speed_safety::unload_local_slots(&gateway, &admin_hdrs, &stale_gpu).await;
+            }
+            if check_local_reserve && !already_warm {
+                let spec_opt = cfg.models.get(model);
+                let need_gib = spec_opt
+                    .filter(|s| !s.has_external_url())
+                    .map(|s| s.memory_gib.max(s.size_gib.unwrap_or(0.0)))
+                    .filter(|&v| v > 0.0);
+                let dev = if spec_opt.is_some_and(|s| s.device.eq_ignore_ascii_case("cpu")) {
+                    "cpu"
+                } else {
+                    "gpu"
+                };
+                if let Err(e) = reserve_gate::acquire_for(
+                    state_dir,
+                    model,
+                    need_gib,
+                    opts.busy_timeout_s.max(1) as f64,
+                    dev,
+                )
+                .await
+                {
+                    if held {
+                        speed_safety::release_bench_hold(&gateway, &admin_hdrs, &hold_id).await;
+                    }
+                    eprintln!("locaility: resource reserve gate blocked calibration: {e}");
+                    return 4;
+                }
+            }
+        }
         let mut case_hdrs = build_bench_case_headers(
             &admin_hdrs,
             (held && node == "local").then_some(hold_id.as_str()),

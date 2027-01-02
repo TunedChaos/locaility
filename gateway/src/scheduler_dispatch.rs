@@ -566,13 +566,14 @@ pub(super) fn try_place_targeted(
 /// Spawn the load task for a placement decision; the controller runs
 /// outside the state lock inside run_load.
 pub(super) fn begin_load(inner: &Arc<Inner>, start: StartLoad, model: &str) {
-    tokio::spawn(crate::sched_admin::run_load(
+    tokio::spawn(crate::sched_admin::run_load_with_origin(
         Arc::clone(inner),
         start.slot_idx,
         model.to_string(),
         start.spec,
         start.previous,
         start.slot_name,
+        false,
     ));
 }
 

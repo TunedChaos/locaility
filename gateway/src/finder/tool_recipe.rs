@@ -243,6 +243,7 @@ pub fn tool_steps_for_hw(
 }
 
 /// Build the ordered steps for a tool recipe using auto-detected host hardware.
+#[cfg(test)]
 pub fn tool_steps(
     name: &str,
     py: &str,
