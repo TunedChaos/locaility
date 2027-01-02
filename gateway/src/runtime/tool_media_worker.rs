@@ -199,12 +199,15 @@ pub(crate) fn create_atomic_0700_scratch_dir(prefix: &str) -> Result<PathBuf, St
     for _ in 0..16 {
         let nonce = crate::node_transport::generate_nonce();
         let candidate = base.join(format!("locaility-{prefix}-{pid}-{nonce}"));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+            let mut b = fs::DirBuilder::new();
+            b.mode(0o700);
+            b
+        };
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         match builder.create(&candidate) {
             Ok(()) => {
                 let meta = fs::symlink_metadata(&candidate).map_err(|e| {

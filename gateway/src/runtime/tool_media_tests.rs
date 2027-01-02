@@ -3,12 +3,19 @@
 //! Unit and integration tests for `tool_media` (`__tool-media-serve`), auto-projected
 //! `tools.{3d,video-generation}` models, warm worker reuse, and shell/path-traversal safety.
 
+#[cfg(unix)]
 use axum::http::{Request, StatusCode};
+#[cfg(unix)]
 use bytes::Bytes;
+#[cfg(unix)]
 use http_body_util::{BodyExt, Full};
-use serde_json::{json, Value};
+use serde_json::json;
+#[cfg(unix)]
+use serde_json::Value;
+#[cfg(unix)]
 use tokio::net::TcpListener;
 
+#[cfg(unix)]
 use super::*;
 use crate::config::Config;
 

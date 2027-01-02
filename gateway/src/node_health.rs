@@ -578,7 +578,14 @@ pub fn spawn_with_usage(
                         }
                     }
                 }
-                let keep: Vec<String> = nodes.iter().map(|(n, _)| n.clone()).collect();
+                let keep: Vec<String> = {
+                    let cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
+                    cfg.nodes
+                        .keys()
+                        .filter(|n| n.as_str() != "local")
+                        .cloned()
+                        .collect()
+                };
                 health.prune(&keep);
                 scheduler.node_capabilities().prune(&keep);
                 crate::sharding::health::probe_active_worker_rpc_sessions(

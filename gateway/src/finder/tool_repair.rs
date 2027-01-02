@@ -369,6 +369,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn plan_tool_repairs_flags_cuda_venv_on_amd_host_and_skips_hf_download_when_cached() {
         let _lock = crate::kit::test_env::lock_env();
@@ -500,6 +501,32 @@ mod tests {
             "broken import torch must require repair even if pytorch_backend=rocm"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_venv_plan_repairs_cross_platform() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-tool-repair-xplat");
+        let missing_venv = dir.join("tools").join("trellis-image-large");
+        std::fs::write(
+            dir.join("config.json"),
+            json!({
+                "schema_version": 1,
+                "tools": {
+                    "trellis-image-large": {
+                        "capabilities": ["3d"],
+                        "venv": missing_venv.display().to_string(),
+                        "pytorch_backend": "rocm"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let rows = plan_tool_repairs(&dir, None, &amd_linux_hw()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].current_backend, "missing_venv");
+        assert!(rows[0].needs_repair);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

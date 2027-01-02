@@ -714,6 +714,6 @@ pub fn run_closed_loop_if_applicable(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "bridge_verify_tests.rs"]
 mod tests;
