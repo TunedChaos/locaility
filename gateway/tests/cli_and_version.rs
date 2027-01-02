@@ -24,7 +24,7 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn xtask_bin() -> &'static Path {
+pub(crate) fn xtask_bin() -> &'static Path {
     static XTASK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     XTASK.get_or_init(|| {
         let mut path = bin_path();
@@ -54,7 +54,7 @@ pub(crate) fn run_xtask_cmd(cwd: &Path, args: &[&str]) -> std::process::Output {
         .current_dir(cwd)
         .stdin(Stdio::null())
         .output()
-        .expect("run xtask")
+        .expect("run prebuilt xtask binary")
 }
 
 pub(crate) fn run_git_isolated(cwd: &Path, args: &[&str]) -> String {

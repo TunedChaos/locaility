@@ -252,3 +252,18 @@ fn blocks_push_and_pr_until_verified_reblocks_on_post_test_edit_and_allows_docs_
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn git_helpers_ignore_inherited_git_dir_from_hooks() {
+    let _lock = lock_env();
+    let sentinel = unique_temp_dir("locaility-sentinel-git-dir");
+    let _gd = EnvGuard::set("GIT_DIR", sentinel.to_str().unwrap());
+    let repo = init_repo("locaility-isolated-repo");
+    assert!(
+        !sentinel.join("HEAD").exists(),
+        "test git helper leaked into inherited GIT_DIR!"
+    );
+    assert!(repo.join(".git/HEAD").is_file());
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&sentinel);
+}

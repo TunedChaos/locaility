@@ -9,16 +9,15 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-use super::{bin_path, repo_root, run_git_isolated, run_xtask_cmd};
+use super::{bin_path, run_git_isolated, run_xtask_cmd};
 use crate::common::TempDir;
 
 #[test]
 fn check_file_size_enforces_limit_and_ratchet_baseline() {
-    let root = repo_root();
     let run_fs = |cwd: &Path, args: &[&str]| {
-        let mut full_args = vec!["check-file-size"];
-        full_args.extend_from_slice(args);
-        run_xtask_cmd(cwd, &full_args)
+        let mut full = vec!["check-file-size"];
+        full.extend_from_slice(args);
+        run_xtask_cmd(cwd, &full)
     };
 
     let tmp = TempDir::new("file-size-ratchet");
