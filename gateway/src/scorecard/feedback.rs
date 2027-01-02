@@ -81,7 +81,22 @@ fn resolve_slot_node_and_fingerprint(
     (node_id, fp, is_dedicated_media)
 }
 
+/// True when `tag` identifies a read-only cross-model critic or `review-packet`
+/// audit pass rather than a primary authoring pass.
+pub(crate) fn is_critic_audit_tag(tag: Option<&str>) -> bool {
+    let Some(t) = tag.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    t.eq_ignore_ascii_case("review-packet")
+        || t.eq_ignore_ascii_case("review-packet-audit")
+        || t.eq_ignore_ascii_case("critique")
+        || t.eq_ignore_ascii_case("critic")
+}
+
 fn infer_record_tier(cfg: &Config, model: &str, tag: Option<&str>) -> Tier {
+    if is_critic_audit_tag(tag) {
+        return Tier::Large;
+    }
     if let Some(raw_tag) = tag.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(t) = Tier::parse(raw_tag) {
             return t;
@@ -217,12 +232,17 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     let (node_id, fp, is_dedicated_media) =
         resolve_slot_node_and_fingerprint(&cfg, record.slot.as_deref(), Some(model_id));
     let default_media_facet = default_media_facet_for_endpoint(record.endpoint.as_deref());
-    let effective_tag = record
+    let raw_tag = record
         .tag
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or(default_media_facet);
+    let effective_tag = if is_critic_audit_tag(raw_tag) {
+        Some("code/security/audit")
+    } else {
+        raw_tag
+    };
     let skip_base_scorecard = is_dedicated_media || default_media_facet.is_some();
     let tier = infer_record_tier(&cfg, model_id, effective_tag);
     let key = ScorecardKey::new(node_id.clone(), fp, model_id, tier);
@@ -334,15 +354,26 @@ pub fn on_cloud_usage_recorded(
     else {
         return;
     };
-    let prev: Option<(String, Option<String>, Option<String>)> = conn
+    let author_prev: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
+            "SELECT model, slot, tag FROM usage
+             WHERE task_id = ?1 AND kind = 'local' AND model IS NOT NULL
+               AND LOWER(TRIM(COALESCE(tag, ''))) NOT IN ('review-packet', 'review-packet-audit', 'critique', 'critic')
+             ORDER BY id DESC LIMIT 1",
+            params![task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let prev = author_prev.or_else(|| {
+        conn.query_row(
             "SELECT model, slot, tag FROM usage
              WHERE task_id = ?1 AND kind = 'local' AND model IS NOT NULL
              ORDER BY id DESC LIMIT 1",
             params![task_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .ok();
+        .ok()
+    });
     let Some((model_id, slot, tag)) = prev else {
         return;
     };
@@ -369,4 +400,147 @@ pub fn on_cloud_usage_recorded(
         &cfg.router,
     );
     super::cache::invalidate_state_dir(state_dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::test_env::unique_temp_dir;
+    use crate::scorecard::facet_store::{get_facet_scorecard, FacetScorecardKey};
+    use crate::scorecard::store::{get_scorecard, open_readwrite};
+
+    #[test]
+    fn cloud_escalation_penalizes_author_model_not_subsequent_critic_and_calibrates_review_facet() {
+        let dir = unique_temp_dir("feedback-critic-attribution");
+        let cfg_json = serde_json::json!({
+            "runtime": "llamacpp",
+            "slots": [{"name": "gpu0", "device": "gpu", "memory_gib": 24.0}],
+            "models": {
+                "qwen4": {"tier": "large", "memory_gib": 20.0},
+                "qwen-critic": {"tier": "small", "memory_gib": 4.0}
+            }
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&cfg_json).unwrap(),
+        )
+        .unwrap();
+
+        let conn = open_readwrite(&dir).unwrap();
+        conn.execute_batch(&crate::usage::schema()).unwrap();
+
+        let author_rec = UsageRecord {
+            ts: Some("2027-01-01T20:00:00Z".into()),
+            kind: "local".into(),
+            agent: Some("every-code".into()),
+            tag: Some("coding".into()),
+            model: Some("qwen4".into()),
+            slot: Some("gpu0".into()),
+            endpoint: Some("/v1/chat/completions".into()),
+            status: Some(200),
+            outcome: Some("ok".into()),
+            prompt_tokens: Some(1200),
+            completion_tokens: Some(400),
+            latency_ms: Some(4000),
+            task_id: Some("t-audit-1".into()),
+            ..UsageRecord::default()
+        };
+        conn.execute(
+            "INSERT INTO usage (ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, latency_ms, stream, task_id)
+             VALUES (?1, 'local', ?2, ?3, ?4, ?5, '/v1/chat/completions', 200, 'ok', 1200, 400, 4000, 0, ?6)",
+            params![
+                author_rec.ts,
+                author_rec.agent,
+                author_rec.tag,
+                author_rec.model,
+                author_rec.slot,
+                author_rec.task_id
+            ],
+        )
+        .unwrap();
+        on_local_usage_recorded(&conn, &dir, &author_rec);
+
+        let critic_rec = UsageRecord {
+            ts: Some("2027-01-01T20:00:10Z".into()),
+            kind: "local".into(),
+            agent: Some("review-packet".into()),
+            tag: Some("review-packet-audit".into()),
+            model: Some("qwen-critic".into()),
+            slot: Some("gpu0".into()),
+            endpoint: Some("/v1/chat/completions".into()),
+            status: Some(200),
+            outcome: Some("ok".into()),
+            prompt_tokens: Some(800),
+            completion_tokens: Some(200),
+            latency_ms: Some(2000),
+            task_id: Some("t-audit-1".into()),
+            ..UsageRecord::default()
+        };
+        conn.execute(
+            "INSERT INTO usage (ts, kind, agent, tag, model, slot, endpoint, status, outcome, prompt_tokens, completion_tokens, latency_ms, stream, task_id)
+             VALUES (?1, 'local', ?2, ?3, ?4, ?5, '/v1/chat/completions', 200, 'ok', 800, 200, 2000, 0, ?6)",
+            params![
+                critic_rec.ts,
+                critic_rec.agent,
+                critic_rec.tag,
+                critic_rec.model,
+                critic_rec.slot,
+                critic_rec.task_id
+            ],
+        )
+        .unwrap();
+        on_local_usage_recorded(&conn, &dir, &critic_rec);
+
+        let cloud_esc = CloudUsageRecord {
+            ts: Some("2027-01-01T20:01:00Z".into()),
+            agent: Some("antigravity".into()),
+            task_id: Some("t-audit-1".into()),
+            model: Some("gemini-4-carbon".into()),
+            tag: Some("coding".into()),
+            tokens_in: 2000,
+            tokens_out: 600,
+            cached_tokens: 0,
+            reason: Some("logic-bug-after-audit".into()),
+            escalation: true,
+        };
+        on_cloud_usage_recorded(&conn, &dir, &cloud_esc, true);
+
+        let cfg = load_cfg_best_effort(&dir);
+        let (_, fp, _) = resolve_slot_node_and_fingerprint(&cfg, Some("gpu0"), Some("qwen4"));
+        let author_card = get_scorecard(
+            &conn,
+            &ScorecardKey::new("local", &fp, "qwen4", Tier::Large),
+        )
+        .unwrap()
+        .expect("author scorecard exists");
+        let critic_card = get_scorecard(
+            &conn,
+            &ScorecardKey::new("local", &fp, "qwen-critic", Tier::Large),
+        )
+        .unwrap()
+        .expect("critic recorded under Large review tier");
+        assert_eq!(
+            author_card.escalations, 1,
+            "author model must receive escalation attribution"
+        );
+        assert_eq!(
+            critic_card.escalations, 0,
+            "critic model must NOT be blamed for author escalation"
+        );
+        let critic_facet = get_facet_scorecard(
+            &conn,
+            &FacetScorecardKey::new(
+                "local",
+                &fp,
+                "qwen-critic",
+                "code/security/audit",
+                Tier::Large,
+            ),
+        )
+        .unwrap()
+        .expect("critic calibrates review/audit facet lineage");
+        assert_eq!(critic_facet.total_runs, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

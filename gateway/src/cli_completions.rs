@@ -224,6 +224,9 @@ _locaility_complete() {{
         profile)
             COMPREPLY=( $(compgen -W "list show set unset calibrate sync contribute --json --task --posture --policy --apply --dry-run --force --offline --require-attestation --no-pr --out --family --yes" -- "$cur") )
             ;;
+        review-packet)
+            COMPREPLY=( $(compgen -W "--base --out --audit --no-audit --author-model --risk --help" -- "$cur") )
+            ;;
     esac
 }}
 
@@ -353,6 +356,10 @@ _locaility_dispatch() {{
                     cmds=(--once --interval --tab slots models harnesses)
                     _describe 'tui option' cmds
                     ;;
+                review-packet)
+                    cmds=(--base --out --audit --no-audit --author-model --risk --help)
+                    _describe 'review-packet option' cmds
+                    ;;
             esac
             ;;
         llm-use)
@@ -456,6 +463,15 @@ fn render_fish() -> String {
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from energy' -a 'status history'\n",
     );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from review-packet' -l audit -r -a 'auto always off' -d 'Cross-model audit mode'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from review-packet' -l no-audit -d 'Disable cross-model audit'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from review-packet' -l author-model -r -d 'Author model to exclude'\n",
+    );
     for cmd in LLM_USE_CMDS {
         out.push_str(&format!(
             "complete -c llm-use -n '__fish_use_subcommand' -a '{cmd}'\n"
@@ -526,6 +542,8 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
         @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'dismiss', 'bridge', 'mcp', 'migrate', '--json', '--dry-run')
     }} elseif ($tokens[1].Value -eq 'secret') {{
         @('list', 'set', 'delete', 'backends', '--stdin', '--json')
+    }} elseif ($tokens[1].Value -eq 'review-packet') {{
+        @('--base', '--out', '--audit', '--no-audit', '--author-model', '--risk', '--help')
     }} else {{
         @('--help', '--json', '--dry-run')
     }}

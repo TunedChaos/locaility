@@ -418,6 +418,198 @@ pub fn analyze_request_body(
     base
 }
 
+const BLAST_RADIUS_FILES_THRESHOLD: usize = 4;
+const LARGE_DIFF_LINES_THRESHOLD: usize = 180;
+const LARGE_DIFF_MIN_FILES: usize = 2;
+
+/// Structured high-risk signal evaluation shared by up-front strategy planning
+/// and post-edit `locaility review-packet` cross-model audit gating.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AuditRiskAssessment {
+    pub high_risk: bool,
+    pub reasons: Vec<String>,
+    pub code_files_changed: usize,
+    pub added_code_lines: usize,
+}
+
+fn push_unique(vec: &mut Vec<String>, item: &str) {
+    if !vec.iter().any(|x| x == item) {
+        vec.push(item.to_string());
+    }
+}
+
+fn scan_line_risk_reasons(lower_line: &str, reasons: &mut Vec<String>) {
+    if lower_line.contains("todo/fixme") {
+        return;
+    }
+    let words: Vec<&str> = lower_line
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_seg = |targets: &[&str]| words.iter().any(|w| targets.contains(w));
+
+    if has_seg(&["unsafe", "transmute"]) || lower_line.contains("raw pointer") {
+        push_unique(reasons, "unsafe_code");
+    }
+    if has_seg(&[
+        "auth",
+        "authn",
+        "authz",
+        "oauth",
+        "jwt",
+        "hmac",
+        "csrf",
+        "xss",
+        "argon2",
+        "bcrypt",
+        "pbkdf2",
+        "ed25519",
+        "chacha20",
+        "chacha20poly1305",
+        "mtls",
+        "rbac",
+        "privilege",
+        "injection",
+    ]) || contains_any(
+        lower_line,
+        &[
+            "bearer token",
+            "auth token",
+            "jwt_token",
+            "signing_key",
+            "secret_guard",
+            "access control",
+            "sql injection",
+            "command injection",
+            "verify_hmac",
+        ],
+    ) {
+        push_unique(reasons, "security_auth");
+    }
+    if has_seg(&[
+        "mutex",
+        "rwlock",
+        "atomic",
+        "atomicbool",
+        "atomicu64",
+        "atomicusize",
+        "atomici64",
+        "semaphore",
+        "deadlock",
+        "condvar",
+    ]) || contains_any(
+        lower_line,
+        &[
+            "data race",
+            "race condition",
+            "tokio::select",
+            "send + sync",
+        ],
+    ) {
+        push_unique(reasons, "concurrency");
+    }
+}
+
+/// Evaluate whether an up-front task prompt carries high-risk signals warranting
+/// an independent cross-model critic pass in `balanced` mode.
+pub fn assess_prompt_audit_risk(
+    prompt: &str,
+    system: Option<&str>,
+    task_hint: Option<&str>,
+    analysis: &PromptSignalAnalysis,
+) -> AuditRiskAssessment {
+    let mut combined = String::new();
+    if let Some(s) = system {
+        combined.push_str(s);
+        combined.push('\n');
+    }
+    if let Some(h) = task_hint {
+        combined.push_str(h);
+        combined.push('\n');
+    }
+    combined.push_str(prompt);
+    let lower = combined.to_ascii_lowercase();
+
+    let mut reasons = Vec::new();
+    scan_line_risk_reasons(&lower, &mut reasons);
+    if analysis.has_signal("architecture")
+        || contains_any(
+            &lower,
+            &[
+                "schema migration",
+                "database migration",
+                "interface-contract",
+            ],
+        )
+    {
+        push_unique(&mut reasons, "architecture_migration");
+    }
+    AuditRiskAssessment {
+        high_risk: !reasons.is_empty(),
+        reasons,
+        code_files_changed: 0,
+        added_code_lines: 0,
+    }
+}
+
+/// Evaluate whether a post-edit unified Git diff + untracked file list warrants
+/// an author-distinct cross-model audit pass.
+pub fn assess_diff_audit_risk(diff: &str, untracked_files: &[String]) -> AuditRiskAssessment {
+    let mut code_files = std::collections::BTreeSet::new();
+    for rel in untracked_files {
+        if crate::verify_receipt::is_code_affecting_path(rel) {
+            code_files.insert(rel.trim().trim_start_matches("./").to_string());
+        }
+    }
+
+    let mut reasons = Vec::new();
+    let mut in_code_file = false;
+    let mut added_code_lines = 0usize;
+
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            let rel = rest
+                .strip_prefix("b/")
+                .or_else(|| rest.strip_prefix('b').map(|q| q.trim_start_matches('/')))
+                .unwrap_or(rest)
+                .trim();
+            if rel == "/dev/null" || rel.is_empty() {
+                in_code_file = false;
+            } else {
+                in_code_file = crate::verify_receipt::is_code_affecting_path(rel);
+                if in_code_file {
+                    code_files.insert(rel.to_string());
+                }
+            }
+            continue;
+        }
+        if !in_code_file || line.starts_with("+++") {
+            continue;
+        }
+        if let Some(added) = line.strip_prefix('+') {
+            added_code_lines += 1;
+            let lower = added.to_ascii_lowercase();
+            scan_line_risk_reasons(&lower, &mut reasons);
+        }
+    }
+
+    let code_files_changed = code_files.len();
+    if code_files_changed >= BLAST_RADIUS_FILES_THRESHOLD {
+        push_unique(&mut reasons, "multi_file_blast_radius");
+    }
+    if added_code_lines >= LARGE_DIFF_LINES_THRESHOLD && code_files_changed >= LARGE_DIFF_MIN_FILES
+    {
+        push_unique(&mut reasons, "large_code_diff");
+    }
+
+    AuditRiskAssessment {
+        high_risk: !reasons.is_empty(),
+        reasons,
+        code_files_changed,
+        added_code_lines,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +647,84 @@ mod tests {
         );
         assert_eq!(rust_code.inferred_task, "coding");
         assert_eq!(rust_code.inferred_tier, Tier::Large);
+    }
+
+    #[test]
+    fn router_config_audit_defaults_are_backward_compatible() {
+        let cfg = crate::config::RouterConfig::default();
+        assert!(cfg.auto_audit_enabled);
+        assert!((cfg.audit_confidence_threshold - 0.88).abs() < 1e-9);
+        assert!((cfg.critic_diversity_bonus - 0.06).abs() < 1e-9);
+    }
+
+    #[test]
+    fn prompt_audit_risk_flags_unsafe_auth_concurrency_and_ignores_routine_helpers() {
+        let routine_p = "Add a helper function to format ISO timestamps.";
+        let routine_a = analyze_prompt(routine_p, None, Some("coding"), None, None, None);
+        let routine_risk = assess_prompt_audit_risk(routine_p, None, Some("coding"), &routine_a);
+        assert!(!routine_risk.high_risk);
+        assert!(routine_risk.reasons.is_empty());
+
+        let risky_p = "Implement unsafe RwLock JWT HMAC token validator in Rust.";
+        let risky_a = analyze_prompt(risky_p, None, Some("coding"), None, None, None);
+        let risky = assess_prompt_audit_risk(risky_p, None, Some("coding"), &risky_a);
+        assert!(risky.high_risk);
+        assert!(risky.reasons.iter().any(|r| r == "unsafe_code"));
+        assert!(risky.reasons.iter().any(|r| r == "security_auth"));
+        assert!(risky.reasons.iter().any(|r| r == "concurrency"));
+    }
+
+    #[test]
+    fn diff_audit_risk_flags_unsafe_blast_radius_and_ignores_markdown_only_diffs() {
+        let docs_only = "\
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1,2 +1,4 @@
++unsafe RwLock JWT token documentation example
+";
+        let docs_risk = assess_diff_audit_risk(docs_only, &["docs/notes.md".to_string()]);
+        assert!(!docs_risk.high_risk);
+        assert_eq!(docs_risk.code_files_changed, 0);
+        assert_eq!(docs_risk.added_code_lines, 0);
+
+        let unsafe_diff = "\
+diff --git a/gateway/src/auth.rs b/gateway/src/auth.rs
+--- a/gateway/src/auth.rs
++++ b/gateway/src/auth.rs
+@@ -10,2 +10,5 @@
++    unsafe { std::ptr::read_volatile(ptr) };
++    let guard = cache_mutex.lock().unwrap();
++    verify_hmac_signature(jwt_token)?;
+";
+        let r = assess_diff_audit_risk(
+            unsafe_diff,
+            &[
+                "gateway/src/a.rs".to_string(),
+                "gateway/src/b.rs".to_string(),
+                "gateway/src/c.rs".to_string(),
+            ],
+        );
+        assert!(r.high_risk);
+        assert_eq!(r.code_files_changed, 4);
+        assert_eq!(r.added_code_lines, 3);
+        assert!(r.reasons.iter().any(|x| x == "unsafe_code"));
+        assert!(r.reasons.iter().any(|x| x == "concurrency"));
+        assert!(r.reasons.iter().any(|x| x == "security_auth"));
+        assert!(r.reasons.iter().any(|x| x == "multi_file_blast_radius"));
+
+        let mut large_diff = String::from("+++ b/gateway/src/one.rs\n@@ -1,0 +1,100 @@\n");
+        for i in 0..100 {
+            large_diff.push_str(&format!("+let v_{i} = {i};\n"));
+        }
+        large_diff.push_str("+++ b/gateway/src/two.rs\n@@ -1,0 +1,90 @@\n");
+        for i in 0..90 {
+            large_diff.push_str(&format!("+let w_{i} = {i};\n"));
+        }
+        let large_r = assess_diff_audit_risk(&large_diff, &[]);
+        assert!(large_r.high_risk);
+        assert_eq!(large_r.code_files_changed, 2);
+        assert_eq!(large_r.added_code_lines, 190);
+        assert!(large_r.reasons.iter().any(|x| x == "large_code_diff"));
     }
 }

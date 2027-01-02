@@ -61,6 +61,19 @@ pub fn definitions() -> Value {
                         "type": "string",
                         "description": "Git base ref for review_packet (default: 'HEAD')."
                     },
+                    "audit": {
+                        "type": "string",
+                        "enum": ["auto", "always", "off"],
+                        "description": "Cross-model diff audit policy for review_packet (default: 'auto')."
+                    },
+                    "risk": {
+                        "type": "boolean",
+                        "description": "Legacy alias for audit='always' on review_packet."
+                    },
+                    "author_model": {
+                        "type": "string",
+                        "description": "Optional author model name to exclude when selecting a distinct critic on review_packet."
+                    },
                     "role": {
                         "type": "string",
                         "description": "Optional role filter for bench_history."
@@ -179,7 +192,32 @@ fn monitor_payload(args: &Value, state_dir: &Path) -> Value {
 fn review_packet(args: &Value, state_dir: &Path) -> Value {
     let repo_dir = args.get("repo_dir").and_then(Value::as_str).unwrap_or(".");
     let base = args.get("base").and_then(Value::as_str).unwrap_or("HEAD");
-    match crate::cli_review::build_packet(Path::new(repo_dir), base, state_dir, None) {
+    let author_model = args
+        .get("author_model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mode = if let Some(raw) = args.get("audit").and_then(Value::as_str) {
+        match crate::cli_review::audit::AuditMode::parse(raw) {
+            Some(m) => m,
+            None => {
+                return tool_err(format!(
+                    "invalid audit mode '{raw}' (use 'auto', 'always', or 'off')"
+                ));
+            }
+        }
+    } else if args.get("risk").and_then(Value::as_bool) == Some(true) {
+        crate::cli_review::audit::AuditMode::Always
+    } else {
+        crate::cli_review::audit::AuditMode::Auto
+    };
+    match crate::cli_review::build_packet_with_audit(
+        Path::new(repo_dir),
+        base,
+        state_dir,
+        mode,
+        author_model,
+    ) {
         Ok(markdown) => tool_ok(
             serde_json::to_string(&json!({"base": base, "markdown": markdown})).unwrap_or_default(),
         ),

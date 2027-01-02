@@ -339,6 +339,10 @@ pub struct DecisionExplanation {
     pub direct_cloud_cost_usd: Option<f64>,
     pub cloud_bypass: bool,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_critic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critic_independence: Option<String>,
     pub arms: Vec<ArmDecisionRow>,
 }
 
@@ -396,9 +400,23 @@ pub fn explain_decision(
         crate::selector::select_model_with_bandit(cfg, slots, &|_| true, &req, &bctx).ok();
 
     let node_fps = build_node_fingerprints(cfg, slots, None);
+    let needs_media_gate = req
+        .required_modalities
+        .iter()
+        .copied()
+        .any(|m| m.is_hard_media_gate() || m == crate::facets::Modality::GuiGrounding);
+    let arm_matches_modality = |m_name: &str, spec: &ModelSpec| -> bool {
+        if needs_media_gate {
+            let model_mods = crate::facets::effective_model_modalities(m_name, spec);
+            crate::facets::model_satisfies_modalities(&model_mods, &req.required_modalities)
+        } else {
+            crate::strategy::critic::is_text_generation_model(m_name, spec)
+        }
+    };
     let any_meets_tier = cfg
         .models
         .iter()
+        .filter(|(n, m)| arm_matches_modality(n, m))
         .any(|(n, m)| infer_tier(n, m) >= target_tier);
 
     let pick_explain_slot = |m_name: &str, spec: &ModelSpec| -> Option<&SlotSnapshot> {
@@ -461,6 +479,9 @@ pub fn explain_decision(
 
     let mut arms: Vec<ArmDecisionRow> = Vec::new();
     for (m_name, spec) in &cfg.models {
+        if !arm_matches_modality(m_name, spec) {
+            continue;
+        }
         let slot_opt = pick_explain_slot(m_name, spec);
         if !slots.is_empty() && slot_opt.is_none() {
             continue;
@@ -525,6 +546,26 @@ pub fn explain_decision(
             .then_with(|| a.active_compute_gib.total_cmp(&b.active_compute_gib))
     });
 
+    let critic_opt = (!needs_media_gate)
+        .then(|| {
+            crate::strategy::critic::select_distinct_critic(
+                cfg,
+                slots,
+                &|_| true,
+                Some(state_dir),
+                selected_name,
+                pick_res.as_ref().and_then(|p| p.slot.as_deref()),
+                target_tier,
+                analysis.min_context_tokens,
+                false,
+                allow_swap,
+                analysis.input_tokens.max(1024),
+                &std::collections::BTreeMap::new(),
+                optimize,
+            )
+        })
+        .flatten();
+
     DecisionExplanation {
         effective_profile: policy.profile.as_str().to_string(),
         inferred_task: eff_task,
@@ -551,6 +592,10 @@ pub fn explain_decision(
             || "no feasible local candidate".to_string(),
             |p| p.reason.clone(),
         ),
+        recommended_critic: critic_opt.as_ref().map(|c| c.model.clone()),
+        critic_independence: critic_opt
+            .as_ref()
+            .map(|c| c.independence.as_str().to_string()),
         arms,
     }
 }
@@ -620,5 +665,52 @@ mod tests {
             check_tier_qualification(Tier::Small, Tier::Large, Some(&degraded), 0.96, &cfg),
             Err("below_quality_floor")
         );
+    }
+
+    #[test]
+    fn explain_decision_excludes_dedicated_media_runtimes_on_text_tasks() {
+        let dir = crate::kit::test_env::unique_temp_dir("explain-no-media");
+        let mut cfg = Config::default();
+        cfg.models.insert(
+            "piper-lessac".into(),
+            ModelSpec {
+                runtime: Some("piper".into()),
+                tier: Some("small".into()),
+                memory_gib: 0.5,
+                modalities: vec!["audio_out".into()],
+                ..ModelSpec::default()
+            },
+        );
+        cfg.models.insert(
+            "qwen4".into(),
+            ModelSpec {
+                tier: Some("large".into()),
+                memory_gib: 18.0,
+                roles: vec!["code".into(), "review".into()],
+                ..ModelSpec::default()
+            },
+        );
+        let slots = vec![SlotSnapshot {
+            name: "gpu0".into(),
+            memory_gib: 24.0,
+            device: "gpu".into(),
+            node: "local".into(),
+            node_healthy: true,
+            ..SlotSnapshot::default()
+        }];
+        let exp = explain_decision(
+            &cfg,
+            &slots,
+            &dir,
+            "Review this Rust patch",
+            Some("review"),
+            None,
+            None,
+            None,
+            true,
+        );
+        assert_eq!(exp.arms.len(), 1);
+        assert_eq!(exp.arms[0].model, "qwen4");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
