@@ -180,43 +180,14 @@ fn detect_role() -> Option<MachineRole> {
 
 /// Generate 32 cryptographic random bytes formatted as 64 lowercase hex chars.
 /// Fails closed if the OS CSPRNG is unavailable.
-#[cfg(unix)]
 pub fn generate_hex_token_32b() -> Result<String, String> {
-    use std::io::Read;
     let mut buf = [0u8; 32];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|e| format!("cannot open /dev/urandom: {e}"))?;
-    file.read_exact(&mut buf)
-        .map_err(|e| format!("cannot read 32 bytes from /dev/urandom: {e}"))?;
+    crate::slot_identity::fill_os_csprng(&mut buf)?;
     let mut out = String::with_capacity(64);
     for b in buf {
         out.push_str(&format!("{b:02x}"));
     }
     Ok(out)
-}
-
-#[cfg(windows)]
-pub fn generate_hex_token_32b() -> Result<String, String> {
-    let script = "$b = New-Object byte[] 32; \
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); \
-        ($b | ForEach-Object { $_.ToString(\"x2\") }) -join \"\"";
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .map_err(|e| format!("cannot run powershell for random bytes: {e}"))?;
-    if !out.status.success() {
-        return Err("powershell random byte generation failed".to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.len() != 64 || !text.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("powershell returned an unexpected random token".to_string());
-    }
-    Ok(text)
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn generate_hex_token_32b() -> Result<String, String> {
-    Err("no secure random source is available on this platform".to_string())
 }
 
 pub(crate) fn env_value(text: &str, key: &str) -> Option<String> {
