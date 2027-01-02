@@ -71,7 +71,15 @@ fn main() {
             let _ = fs::write(p.join("tensor-0001.rpc"), vec![0xABu8; 4096]);
         }
     }
-    let listener = TcpListener::bind((host.as_str(), port)).expect("bind fake rpc-server");
+    let mut listener = None;
+    for _ in 0..50 {
+        if let Ok(l) = TcpListener::bind((host.as_str(), port)) {
+            listener = Some(l);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let listener = listener.expect("bind fake rpc-server");
     let mut conn_num: u64 = 0;
     // Sequential single-client accept loop matching upstream ggml-rpc.cpp:2944-2953.
     for incoming in listener.incoming() {
