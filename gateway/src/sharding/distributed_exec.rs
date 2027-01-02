@@ -661,9 +661,12 @@ pub async fn probe_active_experimental_sessions(
     let coord_id = cfg.host_uuid();
     for (slot_name, snap) in snapshots {
         for (rname, rcfg) in &snap.remote_workers {
-            if let Err(reason) =
+            let probe_res = if health.is_node_down(rname) {
+                Err(format!("worker '{rname}' is marked down"))
+            } else {
                 probe_one_dist_worker(&coord_id, &snap.session_id, rname, rcfg).await
-            {
+            };
+            if let Err(reason) = probe_res {
                 record_shard_drop(&slot_name, rname, &reason);
                 if health.is_node_down(rname) {
                     scheduler.mark_node_down(rname);
@@ -683,8 +686,14 @@ pub async fn probe_active_experimental_sessions(
                     let rt = NativeRuntime::new(cfg.clone(), snap.state_dir.clone());
                     rt.stop_proc(&format!("server-{slot_name}"));
                     stop_ray_head_if_some(sess.ray_head_pid).await;
-                    stop_remote_dist_workers(&coord_id, &sess.session_id, &sess.remote_workers)
-                        .await;
+                    let surviving: Vec<(String, NodeConfig)> = sess
+                        .remote_workers
+                        .into_iter()
+                        .filter(|(n, _)| n != rname)
+                        .collect();
+                    if !surviving.is_empty() {
+                        stop_remote_dist_workers(&coord_id, &sess.session_id, &surviving).await;
+                    }
                 }
                 scheduler.invalidate_slot(&slot_name);
                 break;
