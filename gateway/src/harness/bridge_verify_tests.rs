@@ -25,6 +25,42 @@ fn write_executable(path: &std::path::Path, content: &str) {
 }
 
 #[cfg(unix)]
+fn register_isolated_opencode(state_dir: &std::path::Path, bin_dir: &std::path::Path, port: u16) {
+    let dropins = state_dir.join("harnesses.d");
+    fs::create_dir_all(&dropins).unwrap();
+    let cfg_json_path = state_dir.join("test_opencode.json");
+    let gw_base = format!("http://127.0.0.1:{port}/v1");
+    fs::write(
+        &cfg_json_path,
+        json!({"provider": {"locaility": {"options": {"baseURL": gw_base}}}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dropins.join("test_opencode.json"),
+        serde_json::to_string_pretty(&json!({
+            "harnesses": [{
+                "id": "opencode",
+                "tier": "recommended",
+                "footprint": "test",
+                "fit": "test",
+                "binaries": ["opencode"],
+                "extra_dirs": [bin_dir.to_str().unwrap()],
+                "config_path": cfg_json_path.to_str().unwrap(),
+                "wire_strategy": "json_opencode",
+                "run_template": "opencode run -m locaility/{model} {prompt}",
+                "capabilities": {
+                    "multi_model": true, "non_interactive": true, "read_only_agent": true,
+                    "rules": true, "skills": true, "mcp": true, "custom_agents": true,
+                    "weak_tool_call_fallback": false
+                }
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
 #[test]
 fn auto_mode_openscad_closed_loop_repairs_compile_and_vlm_defect_and_cleans_scratch_dir() {
     let _lock = lock_env();
@@ -32,11 +68,9 @@ fn auto_mode_openscad_closed_loop_repairs_compile_and_vlm_defect_and_cleans_scra
     let state_dir = dir.join("state");
     let bin_dir = dir.join("bin");
     let cwd = dir.join("workspace");
-    let home_dir = dir.join("home");
     fs::create_dir_all(&state_dir).unwrap();
     fs::create_dir_all(&bin_dir).unwrap();
     fs::create_dir_all(&cwd).unwrap();
-    fs::create_dir_all(home_dir.join(".config/opencode")).unwrap();
 
     // Start mock local VLM gateway `/v1/chat/completions`:
     // First VLM critique reports a visual defect; second VLM critique passes!
@@ -84,20 +118,7 @@ fn auto_mode_openscad_closed_loop_repairs_compile_and_vlm_defect_and_cleans_scra
         (port, handle)
     });
 
-    // Wire fake opencode config pointing to our mock gateway so `resolve_auto_harness_pool` accepts `opencode`.
-    let gw_base = format!("http://127.0.0.1:{port}/v1");
-    fs::write(
-        home_dir.join(".config/opencode/opencode.json"),
-        json!({
-            "provider": {
-                "locaility": {
-                    "options": {"baseURL": gw_base}
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
+    register_isolated_opencode(&state_dir, &bin_dir, port);
 
     fs::write(
         state_dir.join("config.json"),
@@ -186,7 +207,6 @@ fn auto_mode_openscad_closed_loop_repairs_compile_and_vlm_defect_and_cleans_scra
 
     let pwn_file = dir.join("pwn_shell");
     let orig_path = std::env::var("PATH").unwrap_or_default();
-    let _home_g = EnvGuard::set("HOME", &home_dir);
     let _path_g = EnvGuard::set("PATH", format!("{}:{orig_path}", bin_dir.display()));
 
     let rep = run_harness(
@@ -277,18 +297,10 @@ fn kicad_drc_json_violations_trigger_closed_loop_repair() {
     let state_dir = dir.join("state");
     let bin_dir = dir.join("bin");
     let cwd = dir.join("pcb_proj");
-    let home_dir = dir.join("home");
     fs::create_dir_all(&state_dir).unwrap();
     fs::create_dir_all(&bin_dir).unwrap();
     fs::create_dir_all(&cwd).unwrap();
-    fs::create_dir_all(home_dir.join(".config/opencode")).unwrap();
-
-    fs::write(
-        home_dir.join(".config/opencode/opencode.json"),
-        json!({"provider": {"locaility": {"options": {"baseURL": "http://127.0.0.1:18765/v1"}}}})
-            .to_string(),
-    )
-    .unwrap();
+    register_isolated_opencode(&state_dir, &bin_dir, 18765);
     fs::write(
         state_dir.join("config.json"),
         json!({
@@ -335,7 +347,6 @@ fn kicad_drc_json_violations_trigger_closed_loop_repair() {
     );
 
     let orig_path = std::env::var("PATH").unwrap_or_default();
-    let _home_g = EnvGuard::set("HOME", &home_dir);
     let _path_g = EnvGuard::set("PATH", format!("{}:{orig_path}", bin_dir.display()));
 
     let rep = run_harness(
@@ -370,17 +381,9 @@ fn vlm_critic_prefers_multimodal_author_model_and_forwards_task_hold_and_auth_he
     let state_dir = dir.join("state");
     let bin_dir = dir.join("bin");
     let cwd = dir.join("ws");
-    let home_dir = dir.join("home");
     fs::create_dir_all(&state_dir).unwrap();
     fs::create_dir_all(&bin_dir).unwrap();
     fs::create_dir_all(&cwd).unwrap();
-    fs::create_dir_all(home_dir.join(".config/opencode")).unwrap();
-    fs::write(
-        home_dir.join(".config/opencode/opencode.json"),
-        json!({"provider": {"locaility": {"options": {"baseURL": "http://127.0.0.1:18765/v1"}}}})
-            .to_string(),
-    )
-    .unwrap();
 
     let seen_headers = Arc::new(std::sync::Mutex::new((
         String::new(),
@@ -469,8 +472,8 @@ fn vlm_critic_prefers_multimodal_author_model_and_forwards_task_hold_and_auth_he
         "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then shift; out=\"$1\"; fi\n  shift\ndone\nprintf '\\211PNG\\r\\n\\032\\nok' > \"$out\"\nexit 0\n",
     );
 
+    register_isolated_opencode(&state_dir, &bin_dir, port);
     let orig_path = std::env::var("PATH").unwrap_or_default();
-    let _home_g = EnvGuard::set("HOME", &home_dir);
     let _path_g = EnvGuard::set("PATH", format!("{}:{orig_path}", bin_dir.display()));
     let _tok_g = EnvGuard::set("LOCAILITY_TEST_CRITIC_TOKEN", "secret-critic-tok-77");
 
@@ -515,18 +518,11 @@ fn bridge_verify_ignores_gui_only_fallbacks_handles_fcstd_via_open_document_and_
     let state_dir = dir.join("state");
     let bin_dir = dir.join("bin");
     let cwd = dir.join("proj");
-    let home_dir = dir.join("home");
     fs::create_dir_all(&state_dir).unwrap();
     fs::create_dir_all(&bin_dir).unwrap();
     fs::create_dir_all(cwd.join("subgame")).unwrap();
-    fs::create_dir_all(home_dir.join(".config/opencode")).unwrap();
     fs::write(cwd.join("subgame/project.godot"), "[application]\n").unwrap();
-    fs::write(
-        home_dir.join(".config/opencode/opencode.json"),
-        json!({"provider": {"locaility": {"options": {"baseURL": "http://127.0.0.1:18765/v1"}}}})
-            .to_string(),
-    )
-    .unwrap();
+    register_isolated_opencode(&state_dir, &bin_dir, 18765);
     fs::write(
         state_dir.join("config.json"),
         json!({"schema_version": 1, "runtime": "static", "models": {"q": {"url": "http://127.0.0.1:18765", "memory_gib": 4.0}}}).to_string(),
@@ -537,10 +533,50 @@ fn bridge_verify_ignores_gui_only_fallbacks_handles_fcstd_via_open_document_and_
     write_executable(
         &bin_dir.join("kicad"),
         &format!(
-            "#!/bin/sh\ntouch \"{}\"\nexit 0\n",
+            "#!/bin/sh\n: > \"{}\"\nexit 0\n",
             gui_kicad_marker.display()
         ),
     );
+    fs::create_dir_all(state_dir.join("mcp_bridges.d")).unwrap();
+    fs::write(
+        state_dir.join("mcp_bridges.d/test_hermetic.json"),
+        serde_json::to_string_pretty(&json!({
+            "bridges": [
+                {
+                    "id": "kicad-mcp",
+                    "name": "KiCad",
+                    "domain": "eda",
+                    "host_binaries": ["kicad"],
+                    "search_roots_unix": [],
+                    "search_roots_macos": [],
+                    "search_roots_windows": [],
+                    "facets": ["engineering/eda/pcb"]
+                },
+                {
+                    "id": "freecad-mcp",
+                    "name": "FreeCAD",
+                    "domain": "cad",
+                    "host_binaries": ["freecadcmd", "freecad"],
+                    "search_roots_unix": [],
+                    "search_roots_macos": [],
+                    "search_roots_windows": [],
+                    "facets": ["spatial-3d/cad/parametric"]
+                },
+                {
+                    "id": "godot-mcp",
+                    "name": "Godot",
+                    "domain": "game",
+                    "host_binaries": ["godot", "godot4"],
+                    "search_roots_unix": [],
+                    "search_roots_macos": [],
+                    "search_roots_windows": [],
+                    "facets": ["code/game/gdscript"]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let fc_args_log = dir.join("freecadcmd_args.txt");
     write_executable(
         &bin_dir.join("freecadcmd"),
@@ -570,9 +606,7 @@ fn bridge_verify_ignores_gui_only_fallbacks_handles_fcstd_via_open_document_and_
         ),
     );
 
-    // Isolate PATH strictly to bin_dir + /bin:/usr/bin (assuming no kicad-cli, or test exclusively bin_dir).
-    let _home_g = EnvGuard::set("HOME", &home_dir);
-    let _path_g = EnvGuard::set("PATH", format!("{}:/bin", bin_dir.display()));
+    let _path_g = EnvGuard::set("PATH", bin_dir.display().to_string());
 
     // 1. GUI `kicad` (without `kicad-cli`) must NEVER be launched as a batch CLI.
     let rep_kc = run_harness(
