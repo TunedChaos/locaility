@@ -78,6 +78,40 @@ pub fn infer_unconfigured_media_runtime(model_id: &str, facet: &str) -> Option<&
     None
 }
 
+fn default_node_mode_and_runtime(
+    cfg: &Config,
+    node_id: &str,
+    model_id: &str,
+    facet_hint: &str,
+) -> (String, String) {
+    let hw_profile = cfg.profile.as_deref().unwrap_or("");
+    let spec_opt = cfg.models.get(model_id);
+    let explicit_model_dev = spec_opt
+        .map(|s| s.device.trim())
+        .filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("any"));
+    let node_slot_dev = cfg
+        .slots
+        .iter()
+        .filter(|s| s.node.as_deref().unwrap_or("local") == node_id)
+        .map(|s| crate::device::effective_device(s, hw_profile))
+        .find(|dev| spec_opt.is_none_or(|sp| crate::device::model_fits_device(&sp.device, dev)))
+        .or(explicit_model_dev);
+    let (mut cfg_mode, mut cfg_rt) =
+        crate::mode_display::model_mode_and_runtime(cfg, model_id, node_slot_dev);
+    if !cfg.models.contains_key(model_id) {
+        if let Some(inferred_rt) = infer_unconfigured_media_runtime(model_id, facet_hint) {
+            cfg_rt = inferred_rt.to_string();
+        }
+    }
+    if cfg_rt == "piper"
+        && explicit_model_dev.is_none()
+        && spec_opt.is_none_or(|sp| sp.execution_mode == ExecutionMode::Auto)
+    {
+        cfg_mode = "cpu".to_string();
+    }
+    (cfg_mode, cfg_rt)
+}
+
 /// Resolve `(execution_mode, runtime)` for a `FacetScorecard` row, honoring any
 /// explicit `<base_fp>:<mode>[:<runtime>]` suffix before falling back to slot/model config.
 pub fn resolve_card_mode_and_runtime(
@@ -85,24 +119,8 @@ pub fn resolve_card_mode_and_runtime(
     row: &FacetScorecard,
     base_fp_hint: Option<&str>,
 ) -> (String, String) {
-    let hw_profile = cfg.profile.as_deref().unwrap_or("");
-    let node_slot_dev = cfg
-        .slots
-        .iter()
-        .find(|s| s.node.as_deref().unwrap_or("local") == row.key.node_id)
-        .map(|s| crate::device::effective_device(s, hw_profile));
-    let (mut cfg_mode, mut cfg_rt) =
-        crate::mode_display::model_mode_and_runtime(cfg, &row.key.model_id, node_slot_dev);
-    if !cfg.models.contains_key(&row.key.model_id) {
-        if let Some(inferred_rt) =
-            infer_unconfigured_media_runtime(&row.key.model_id, &row.key.facet)
-        {
-            cfg_rt = inferred_rt.to_string();
-            if inferred_rt == "piper" && node_slot_dev.is_none() {
-                cfg_mode = "cpu".to_string();
-            }
-        }
-    }
+    let (cfg_mode, cfg_rt) =
+        default_node_mode_and_runtime(cfg, &row.key.node_id, &row.key.model_id, &row.key.facet);
     if let Some((arm_mode, arm_rt_opt)) =
         parse_arm_suffix(&row.key.hardware_fingerprint, base_fp_hint)
     {
@@ -168,14 +186,12 @@ pub fn coalesce_facet_cards(
             "community_prior".to_string()
         };
         if let Some(bfp) = base_hint {
-            let hw_profile = cfg.profile.as_deref().unwrap_or("");
-            let node_slot_dev = cfg
-                .slots
-                .iter()
-                .find(|s| s.node.as_deref().unwrap_or("local") == card.key.node_id)
-                .map(|s| crate::device::effective_device(s, hw_profile));
-            let (def_mode, def_rt) =
-                crate::mode_display::model_mode_and_runtime(cfg, &card.key.model_id, node_slot_dev);
+            let (def_mode, def_rt) = default_node_mode_and_runtime(
+                cfg,
+                &card.key.node_id,
+                &card.key.model_id,
+                &card.key.facet,
+            );
             if execution_mode == def_mode && runtime == def_rt {
                 card.key = FacetScorecardKey::new(
                     &card.key.node_id,
