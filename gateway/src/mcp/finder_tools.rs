@@ -252,6 +252,10 @@ async fn call_find_get(args: &Value, state_dir: &Path) -> Value {
             .and_then(Value::as_str)
             .map(str::to_string),
         lora_scale: args.get("lora_scale").and_then(Value::as_f64),
+        reinstall_venv: args
+            .get("reinstall_venv")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
     let node = args
         .get("node")

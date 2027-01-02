@@ -19,7 +19,10 @@ use crate::finder::actions::{
 };
 use crate::finder::estimate::parse_params;
 use crate::finder::hf::{fetch_details, load_catalog};
-use crate::finder::tool_recipe::{register_tool, run_tool_steps, tool_steps, RegisterToolArgs};
+use crate::finder::tool_recipe::{
+    classify_pytorch_backend, pip_spec_uses_pytorch, register_tool, run_tool_steps,
+    tool_steps_for_hw, RegisterToolArgs,
+};
 use crate::finder::trust::{
     check_hf_repo_provenance, extract_expected_sha256, resolve_pinned_revision,
     validate_plan_files, ProvenanceStatus,
@@ -62,6 +65,8 @@ pub struct GetRequest {
     pub adapter_of: Option<String>,
     /// Optional positive LoRA adapter scaling weight (`> 0.0`).
     pub lora_scale: Option<f64>,
+    /// Clear any existing tool virtualenv non-interactively (`--reinstall-venv`).
+    pub reinstall_venv: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -185,48 +190,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
 
     let (caps, recipes) = load_catalog(state_dir)?;
     let cap = req.capability.as_str();
-    let synth_spec: Option<Value> = if caps.iter().any(|(k, _)| k == cap) {
-        None
-    } else if cap.contains('/') {
-        crate::facets::resolve_freeform_facet(cap).and_then(|(fp, seed)| {
-            (fp.as_str() != "general").then(|| {
-                let pipe = seed
-                    .as_ref()
-                    .map_or("text-generation", |s| s.hf_pipeline.as_str());
-                let kind_val = if matches!(
-                    pipe,
-                    "text-generation"
-                        | "image-text-to-text"
-                        | "feature-extraction"
-                        | "text-ranking"
-                        | "translation"
-                ) {
-                    "gguf"
-                } else {
-                    "tool"
-                };
-                json!({
-                    "kind": kind_val,
-                    "pipeline": pipe,
-                    "desc": format!("hierarchical facet {}", fp.as_str()),
-                })
-            })
-        })
-    } else {
-        None
-    };
-    let spec = caps
-        .iter()
-        .find(|(k, _)| k == cap)
-        .map(|(_, v)| v)
-        .or(synth_spec.as_ref())
-        .ok_or_else(|| {
-            let known: Vec<&str> = caps.iter().map(|(k, _)| k.as_str()).collect();
-            FindError::new(
-                format!("unknown capability '{cap}'. Known: {}", known.join(", ")),
-                2,
-            )
-        })?;
+    let spec = crate::finder::media_lora::resolve_capability_spec(&caps, cap)?;
     let requested_rt =
         crate::finder::media_lora::normalize_requested_runtime(req.runtime.as_deref())
             .map_err(|e| FindError::new(e, 2))?;
@@ -414,6 +378,8 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         None
     };
 
+    let host_hw = crate::hardware::detect_info().unwrap_or_default();
+    let clear_venv = req.yes || req.reinstall_venv;
     let commands: Vec<String> = if kind == "gguf" {
         vec![hf_cmd_display_rev(
             &req.repo,
@@ -421,10 +387,20 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
             pinned_revision.as_deref(),
         )]
     } else {
-        tool_steps(&name, &python, pip.as_deref(), &req.repo, &files, state_dir)
-            .into_iter()
-            .map(|s| s.display)
-            .collect()
+        tool_steps_for_hw(
+            &name,
+            &python,
+            pip.as_deref(),
+            &req.repo,
+            &files,
+            state_dir,
+            clear_venv,
+            false,
+            &host_hw,
+        )
+        .into_iter()
+        .map(|s| s.display)
+        .collect()
     };
 
     let size_gib = size_bytes as f64 / GIB;
@@ -678,7 +654,17 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         out.profile_matched = matched;
         out.profile_contribute_hint = hint;
     } else {
-        let steps = tool_steps(&name, &python, pip.as_deref(), &req.repo, &files, state_dir);
+        let steps = tool_steps_for_hw(
+            &name,
+            &python,
+            pip.as_deref(),
+            &req.repo,
+            &files,
+            state_dir,
+            clear_venv,
+            false,
+            &host_hw,
+        );
         run_tool_steps(&steps)?;
         verify_files_and_hygiene(
             &repo_slug(&req.repo),
@@ -688,6 +674,10 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
         )?;
         let run_final =
             run_cmd.unwrap_or_else(|| format!("see https://huggingface.co/{}", req.repo));
+        let pytorch_backend = pip
+            .as_deref()
+            .filter(|p| pip_spec_uses_pytorch(p))
+            .map(|_| classify_pytorch_backend(&host_hw));
         register_tool(
             &mut cfg,
             &RegisterToolArgs {
@@ -698,6 +688,7 @@ pub async fn execute_get(req: &GetRequest, state_dir: &Path) -> Result<GetOutcom
                 cap,
                 run: &run_final,
                 date: &date,
+                pytorch_backend,
             },
         )?;
         out.registered = true;

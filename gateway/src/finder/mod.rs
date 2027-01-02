@@ -20,6 +20,7 @@ pub mod prune;
 pub mod prune_scorecard;
 pub mod remote;
 pub mod tool_recipe;
+pub mod tool_repair;
 pub mod trust;
 
 use std::path::PathBuf;
@@ -65,7 +66,8 @@ const USAGE: &str = "llm-find: workload-based model finder and downloader.
   llm-find get <repo> --capability CAP [--node N] [--quant Q] [--name N] [--ctx N] [--slot S]
              [--runtime RT] [--adapter-of BASE] [--lora-scale F]
              [--revision SHA] [--allow-unverified-org] [--agent A] [--download] [--now]
-             [--schedule] [--json] [--max-gb X] [--include GLOB] [--pip PKGS] [--python VER] [--run CMD]
+             [--schedule] [--reinstall-venv] [--json] [--max-gb X] [--include GLOB] [--pip PKGS] [--python VER] [--run CMD]
+  llm-find repair-tools [--tool NAME] [--force] [--dry-run] [--yes] [--json]
   llm-find prune [--days N] [--min-requests N] [--apply] [--yes] [--force] [--json]
   llm-find remove NAME [--yes]                remove an entry llm-find added
   llm-find pending [--json]                   queued downloads
@@ -104,6 +106,7 @@ pub async fn run(argv: Vec<String>, state_dir: PathBuf) -> i32 {
         "need" => commands::cmd_need(&argv[1..], &state_dir).await,
         "challengers" => challengers::cmd_challengers(&argv[1..], &state_dir).await,
         "get" => commands_write::cmd_get(&argv[1..], &state_dir).await,
+        "repair-tools" => tool_repair::cmd_repair_tools(&argv[1..], &state_dir),
         "prune" => prune::cmd_prune(&argv[1..], &state_dir),
         "remove" => commands_write::cmd_remove(&argv[1..], &state_dir).await,
         "pending" => commands_write::cmd_pending(&argv[1..], &state_dir),
