@@ -414,3 +414,129 @@ fn downgrade_drift_caused_by_reserve_preset_explains_reserve_instead_of_hardware
         w.message
     );
 }
+
+#[test]
+fn cpu_capacity_failure_blocks_cpu_slot_without_blocking_gpu_or_nvme() {
+    let store = NodeCapabilities::new();
+    store.record_capacity_failure("local", &cap_error(32.5, 30.2, 4.5, "cpu"));
+    assert!(store.is_node_capacity_blocked("local"));
+    assert!(store.is_blocked_for("local", "cpu", 32.5));
+    assert!(store.is_blocked_for("local", "cpu", 26.0));
+    assert!(!store.is_blocked_for("local", "cpu", 25.0));
+    assert!(!store.is_blocked_for("local", "gpu", 32.5));
+    assert!(!store.is_blocked_for("local", "nvme", 32.5));
+
+    // Recording an independent VRAM block on the same node must preserve both blocks.
+    store.record_capacity_failure("local", &cap_error(20.0, 16.0, 2.0, "vram"));
+    assert!(store.is_blocked_for("local", "cpu", 32.5));
+    assert!(store.is_blocked_for("local", "gpu", 20.0));
+    assert!(!store.is_blocked_for("local", "nvme", 32.5));
+}
+
+#[test]
+fn nvme_zero_need_suitability_failure_blocks_nvme_without_blocking_gpu_or_cpu() {
+    let store = NodeCapabilities::new();
+    store.record_capacity_failure("local", &cap_error(0.0, 500.0, 0.0, "nvme"));
+    assert!(store.is_blocked_for("local", "nvme", 32.5));
+    assert!(!store.is_blocked_for("local", "gpu", 32.5));
+    assert!(!store.is_blocked_for("local", "cpu", 32.5));
+}
+
+#[test]
+fn fits_model_live_honors_device_scoped_capacity_blocks_even_for_disk_offload() {
+    use std::sync::{Arc, RwLock};
+    let cfg = crate::config::Config::from_value(&json!({
+        "runtime": "llamacpp",
+        "slots": [
+            {"name": "local-gpu", "node": "local", "device": "gpu", "memory_gib": 22.0},
+            {"name": "local-cpu", "node": "local", "device": "cpu", "execution_mode": "cpu", "memory_gib": 25.7},
+            {"name": "local-nvme", "node": "local", "device": "nvme", "execution_mode": "nvme", "memory_gib": 0.0}
+        ],
+        "models": {
+            "qwen4": {
+                "source": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS",
+                "allow_disk_offload": true,
+                "memory_gib": 32.5,
+                "pin": "node:local"
+            }
+        }
+    }))
+    .expect("valid config");
+    let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
+    let sched = crate::scheduler::Scheduler::new(shared_cfg, crate::controller::Controller::Static);
+    let caps = sched.node_capabilities();
+    {
+        let st = sched.inner.state.lock().expect("state lock");
+        assert!(crate::hardware_caps::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[0],
+            "qwen4"
+        ));
+        assert!(crate::hardware_caps::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[1],
+            "qwen4"
+        ));
+        assert!(crate::hardware_caps::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[2],
+            "qwen4"
+        ));
+    }
+
+    // Recording a CPU capacity block excludes only local-cpu while allowing failover
+    // to local-gpu and local-nvme (never re-selecting local-cpu in an infinite spin).
+    caps.record_capacity_failure("local", &cap_error(32.5, 30.2, 4.5, "cpu"));
+    {
+        let st = sched.inner.state.lock().expect("state lock");
+        assert!(crate::hardware_caps::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[0],
+            "qwen4"
+        ));
+        assert!(
+            !crate::hardware_caps::fits_model_live(&cfg, &caps, &st, &st.slots[1], "qwen4"),
+            "recorded CPU capacity failure must block local-cpu even when allow_disk_offload is true"
+        );
+        assert!(crate::hardware_caps::fits_model_live(
+            &cfg,
+            &caps,
+            &st,
+            &st.slots[2],
+            "qwen4"
+        ));
+        assert!(crate::hardware_caps::has_other_fitting_slot(
+            &cfg, &caps, &st, "qwen4", 1
+        ));
+    }
+
+    // Once gpu and nvme also record permanent capacity blocks, no fitting slot remains.
+    caps.record_capacity_failure("local", &cap_error(0.0, 500.0, 0.0, "nvme"));
+    caps.record_capacity_failure("local", &cap_error(32.5, 22.0, 2.0, "vram"));
+    let st = sched.inner.state.lock().expect("state lock");
+    assert!(!crate::hardware_caps::fits_model_live(
+        &cfg,
+        &caps,
+        &st,
+        &st.slots[0],
+        "qwen4"
+    ));
+    assert!(!crate::hardware_caps::fits_model_live(
+        &cfg,
+        &caps,
+        &st,
+        &st.slots[2],
+        "qwen4"
+    ));
+    assert!(!crate::hardware_caps::has_other_fitting_slot(
+        &cfg, &caps, &st, "qwen4", 1
+    ));
+}

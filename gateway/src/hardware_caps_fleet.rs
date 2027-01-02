@@ -59,6 +59,28 @@ pub(crate) fn effective_slot_mem(
     )
 }
 
+/// Admission-time capacity check for one slot, returning `Err` when a prior
+/// permanent capacity failure blocks `(slot.node, slot.device)` for `mem`
+/// (even for `allow_disk_offload` models, preventing infinite failover loops),
+/// or `Ok(false)` when `slot` cannot satisfy `mem` on `slot.device`.
+pub(crate) fn slot_fits_admission(
+    cfg: &Config,
+    caps: &NodeCapabilities,
+    reserves: &crate::resources::Reserves,
+    slots: &[crate::scheduler::Slot],
+    slot: &crate::scheduler::Slot,
+    spec: Option<&crate::config::ModelSpec>,
+    mem: f64,
+) -> Result<bool, crate::resources::HardwareCapacityError> {
+    if slot.shard_nodes.is_empty() {
+        if let Some(cap_err) = caps.capacity_block_error(&slot.node, &slot.device, mem) {
+            return Err(cap_err);
+        }
+    }
+    let bypass_mem = spec.is_some_and(|m| m.bypasses_mem_cap(&cfg.runtime));
+    Ok(bypass_mem || effective_slot_mem(caps, reserves, slots, slot) >= mem)
+}
+
 /// Live fit check for one slot: effective live memory fits `model`, the node
 /// has no active permanent capacity block for that requirement, the model's
 /// device target matches, and the model's pin allows the slot.
@@ -71,15 +93,16 @@ pub(crate) fn fits_model_live(
 ) -> bool {
     let spec = cfg.models.get(model);
     let mem = cfg.model_mem(model);
+    let blocked = slot.shard_nodes.is_empty() && caps.is_blocked_for(&slot.node, &slot.device, mem);
+    if blocked {
+        return false;
+    }
     let bypass_mem = spec.is_some_and(|m| m.bypasses_mem_cap(&cfg.runtime));
     let mem_ok = if bypass_mem {
         true
     } else {
         let reserves = cfg.reserves();
-        let eff = effective_slot_mem(caps, &reserves, &st.slots, slot);
-        let blocked =
-            slot.shard_nodes.is_empty() && caps.is_blocked_for(&slot.node, &slot.device, mem);
-        eff >= mem && !blocked
+        effective_slot_mem(caps, &reserves, &st.slots, slot) >= mem
     };
     mem_ok
         && spec.is_none_or(|m| crate::device::model_fits_device(&m.device, &slot.device))
