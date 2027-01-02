@@ -216,11 +216,29 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
 
     // Multi-node `--nodes worker-a,local` with a giant remote model listed before a small local
     // model must size local `reserve_gate` against the first `"local"` work pair (not `worker-a`).
-    let prev_hw = std::env::var_os("LOCAILITY_HARDWARE_JSON");
-    std::env::set_var(
-        "LOCAILITY_HARDWARE_JSON",
-        r#"{"ram_total_gib":32.0,"ram_available_gib":16.0,"gpus":[{"vendor":"amd","name":"RX","vram_total_gib":12.0,"vram_free_gib":8.0,"unified":false}]}"#,
-    );
+    let hw_file = dir.join("hw_fixture.json");
+    fs::write(
+        &hw_file,
+        serde_json::to_string(&crate::hardware::HardwareInfo {
+            os: "linux".to_string(),
+            ram_total_bytes: 32 * 1024 * 1024 * 1024,
+            ram_available_bytes: 16 * 1024 * 1024 * 1024,
+            ram_total_gib: 32.0,
+            gpus: vec![crate::hardware::GpuInfo {
+                vendor: "amd".to_string(),
+                index: 0,
+                name: "RX".to_string(),
+                vram_total_mib: 12288,
+                vram_free_mib: 8192,
+                unified: Some(false),
+            }],
+            gpu_count: 1,
+            ..crate::hardware::HardwareInfo::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let _hw_guard = crate::kit::test_env::EnvGuard::set("LOCAILITY_HARDWARE_JSON", &hw_file);
     let multi_cfg = json!({
         "runtime": "llamacpp",
         "gateway": {"host": "127.0.0.1", "port": port},
@@ -282,10 +300,7 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
     assert!(line.contains("node=worker-a") && line.contains("fp=fp_worker_gtx1080"));
 
     srv.abort();
-    match prev_hw {
-        Some(v) => std::env::set_var("LOCAILITY_HARDWARE_JSON", v),
-        None => std::env::remove_var("LOCAILITY_HARDWARE_JSON"),
-    }
+    drop(_hw_guard);
     let _ = fs::remove_dir_all(&multi_dir);
     let _ = fs::remove_dir_all(&dir);
 }
