@@ -17,6 +17,7 @@ pub mod hf_rank;
 pub mod media_lora;
 pub mod pooled;
 pub mod prune;
+pub mod prune_facets;
 pub mod prune_scorecard;
 pub mod remote;
 pub mod tool_recipe;

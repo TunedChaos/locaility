@@ -200,6 +200,18 @@ pub async fn execute_run(
     if let Some(ref dir) = opts.cwd {
         cmd.current_dir(dir);
     }
+    for k in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_QUARANTINE_PATH",
+    ] {
+        cmd.env_remove(k);
+    }
     cmd.env("LOCAILITY_IN_RUN", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_out))

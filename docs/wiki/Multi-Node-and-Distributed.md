@@ -8,7 +8,7 @@ LocAIlity scales in two independent directions. Pick the one that matches your g
 
 The key insight for Mode A: **weights never cross the network during inference.** Each node loads models onto its own GPUs; only HTTP prompts and streamed tokens travel between the coordinator gateway and the node backend. That is why ordinary LAN or an encrypted overlay link is enough.
 
-Full architecture, security model, and hardware verification playbook: [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md). Copy-paste starter: [profiles/distributed.md](https://github.com/TunedChaos/locaility/blob/main/profiles/distributed.md).
+Full architecture, security model, and hardware verification playbook: [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md). Copy-paste starter: [docs/profiles/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/distributed.md).
 
 ## 1. Same-machine multi-GPU isolation
 
@@ -128,6 +128,6 @@ For one model larger than any single machine's VRAM, LocAIlity sets up and tears
 2. Load a model into the remote slot and send a test request; check `X-LOCAILITY-Slot` points at the remote slot.
 3. On the worker, `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv` to confirm distinct backend PIDs on the GPUs pinned by `slots[].gpus`.
 4. Stop the worker and re-request: expect a fast `503 node_unavailable`, not a hang.
-5. For a repeatable multi-host test (skipped in CI with exit `77` when unconfigured), run `scripts/distributed-network-test.sh --node a=<url> --node b=<url> --model <name>` (optionally with `--drop-node` and `--drop-cmd` to verify live mid-run dropout failover). See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md).
+5. For a repeatable multi-host test (skipped cleanly in CI when unconfigured), run `LOCAILITY_TEST_NODES="a=<url>,b=<url>" LOCAILITY_TEST_MODEL=<name> cargo test --test distributed_fleet distributed_network_multi_host_failover -- --nocapture` (optionally with `LOCAILITY_TEST_DROP_NODE` and `LOCAILITY_TEST_DROP_CMD` to verify live mid-run dropout failover). See [docs/distributed.md](https://github.com/TunedChaos/locaility/blob/main/docs/distributed.md).
 
 Next: [[CLI and MCP Reference|CLI-and-MCP-Reference]] for flag detail, [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]] for sizing, [[Troubleshooting and FAQ|Troubleshooting-and-FAQ]] for handshake and skew failures, and [[Security, Licensing, and Contributing|Security-Licensing-and-Contributing]] for credential handling rules.

@@ -246,13 +246,22 @@ pub fn doctor_sharding_check(state_dir: &Path, cfg: &Config) -> Option<Check> {
         }
     }
 
-    let rpc_bin_ok = std::env::var("LOCAILITY_RPC_SERVER_BIN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .is_some_and(|p| Path::new(p.trim()).is_file())
-        || crate::runtime::which("rpc-server").is_some();
+    let custom_rpc_bin = node_obj
+        .and_then(|n| n.get("rpc_server_bin"))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            raw_cfg
+                .get("rpc_server_bin")
+                .and_then(serde_json::Value::as_str)
+        });
+    let rpc_bin_ok =
+        crate::node_rpc::find_rpc_server_on_host(&[custom_rpc_bin], cfg.server_bin.as_deref())
+            .is_some();
     if worker_has_rpc_cfg && !rpc_bin_ok {
-        warns.push("rpc-server binary not found on PATH".to_string());
+        warns.push(
+            "rpc-server (or ggml-rpc-server / llama-rpc-server) binary not found on PATH"
+                .to_string(),
+        );
     }
 
     let (mbps, kind) = probe_active_lan_link();

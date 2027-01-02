@@ -444,3 +444,63 @@ fn single_node_drift_and_slot_rollup_do_not_double_count_pooled_sharded_slots() 
     assert_eq!(conc, 2);
     assert_eq!(inflight, 1);
 }
+
+#[test]
+fn doctor_and_rpc_discovery_accept_ggml_rpc_server_and_llama_rpc_server() {
+    let _env_lock = lock_env();
+    let dir = unique_temp_dir("m6-ggml-rpc-bin");
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let bin_name = if cfg!(windows) {
+        "ggml-rpc-server.exe"
+    } else {
+        "ggml-rpc-server"
+    };
+    let fake_bin = bin_dir.join(bin_name);
+    std::fs::write(&fake_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"schema_version":1,"node":{"allowed_coordinators":["00000000-0000-4000-8000-000000000601"]}}"#,
+    )
+    .unwrap();
+    let _path = EnvGuard::set("PATH", bin_dir.to_str().unwrap());
+    let _home = EnvGuard::set("HOME", dir.to_str().unwrap());
+    let _net = EnvGuard::set("LOCAILITY_NET_SPEED_MBPS", "10000:ethernet");
+    let check = crate::planner_sharded::doctor_sharding_check(&dir, &Config::default()).unwrap();
+    assert_eq!(
+        check.status, "ok",
+        "doctor must accept ggml-rpc-server on PATH: {:?}",
+        check
+    );
+    assert_eq!(
+        crate::node_rpc::find_rpc_server_on_host(&[], None),
+        Some(fake_bin)
+    );
+
+    // Also verify ~/.local/bin/llama-rpc-server fallback when systemd --user PATH omits ~/.local/bin.
+    std::fs::remove_dir_all(&bin_dir).unwrap();
+    let user_local = dir.join(".local").join("bin");
+    std::fs::create_dir_all(&user_local).unwrap();
+    let alt_name = if cfg!(windows) {
+        "llama-rpc-server.exe"
+    } else {
+        "llama-rpc-server"
+    };
+    let alt_bin = user_local.join(alt_name);
+    std::fs::write(&alt_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&alt_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(
+        crate::node_rpc::find_rpc_server_on_host(&[], None),
+        Some(alt_bin)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

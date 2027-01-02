@@ -24,7 +24,8 @@ locaility credits [--json|--active|--disclaimer|--third-party]  # attributions, 
 locaility detect             # hardware detected and which profile fits
 locaility plan               # slot layouts that fit, with example model sizes
 locaility install --dry-run  # show every change, write nothing
-locaility install            # layout, config, script links, rule files
+locaility install            # layout, config, multi-call links, rule files
+locaility install --bin-only [--bin-dir DIR] [--stage-licenses-from DIR]  # install binary, multi-call links, and license notices only
 locaility install --layout ID --resources shared --iteration-level 2 [--offline]
 locaility update [--offline]  # refresh; reuses the saved rules choices and syncs verified profiles
 locaility update --self [--version X.Y.Z]  # download verified release binary, swap atomically, and refresh links
@@ -41,6 +42,9 @@ locaility db                 # SQLite footprint status, 0600 online backup, incr
 locaility setup              # guided setup (--pending-options, --set ID=VALUE, --ack-options)
 locaility configure          # scope and preference prompts (--show, --json, --set KEY=VALUE, --keep-defaults)
 locaility bench              # challenger benchmarks for one role
+locaility bench ab [--mode local|cloud --model M --max-rounds N] # 12-task deterministic iterate A/B benchmark
+locaility bench cloud [--arm local|cloud|hybrid --provider P --model M --use-profile | --self-test] # multi-provider SSE benchmark & budget guard
+locaility bench charts [--in PATH --out-dir DIR --svg-only] # collision-aware SVG/PNG Pareto and throughput chart renderer
 locaility bench calibrate [--nodes all|N1,N2 --modes gpu,hybrid,cpu,nvme --seed-priors] # bootstrap 4-tier fleet scorecards
 locaility bench challenge [--role all|ROLE --cases N --promote] # smallest-to-largest quick-bench verification ladder
 locaility bench radar [--probe] [--json] # active optimization profile, calibration coverage, pain signals, and Pareto recommendations

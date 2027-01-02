@@ -12,7 +12,8 @@ import {
 	shortFingerprint,
 	facetDomainGroup,
 	facetLeaderSourceBadge,
-	filterFacetLeaderRows
+	filterFacetLeaderRows,
+	filterFacetScorecardRows
 } from '../src/lib/utils/scorecard_helpers.ts';
 
 test('DEFAULT_TRUSTED_HF_ORGS has all 23 orgs and key members', () => {
@@ -238,4 +239,63 @@ test('facetDomainGroup, facetLeaderSourceBadge, and filterFacetLeaderRows classi
 		filterFacetLeaderRows(sample, 'all', 'configured').map((r) => r.facet),
 		['spatial-3d/scene/openusd']
 	);
+});
+
+test('filterFacetScorecardRows filters by node, domain, and collapses ancestor roll-ups in leafOnly mode', () => {
+	const rows = [
+		{
+			node_id: 'local',
+			model_id: 'piper-lessac',
+			facet: 'audio',
+			execution_mode: 'cpu',
+			runtime: 'piper',
+			total_runs: 10
+		},
+		{
+			node_id: 'local',
+			model_id: 'piper-lessac',
+			facet: 'audio/speech',
+			execution_mode: 'cpu',
+			runtime: 'piper',
+			total_runs: 10
+		},
+		{
+			node_id: 'local',
+			model_id: 'piper-lessac',
+			facet: 'audio/speech/tts',
+			execution_mode: 'cpu',
+			runtime: 'piper',
+			total_runs: 10
+		},
+		{
+			node_id: 'worker-3900x',
+			model_id: 'whisper-turbo',
+			facet: 'audio/speech/stt',
+			execution_mode: 'cpu',
+			runtime: 'whispercpp',
+			total_runs: 4
+		},
+		{
+			node_id: 'worker-3900x',
+			model_id: 'sd15-q4',
+			facet: 'art-2d/raster/illustration',
+			execution_mode: 'gpu',
+			runtime: 'sdcpp',
+			total_runs: 4
+		}
+	];
+
+	assert.deepEqual(
+		filterFacetScorecardRows(rows, 'all', 'all', true).map((r) => `${r.node_id}:${r.facet}`),
+		[
+			'local:audio/speech/tts',
+			'worker-3900x:audio/speech/stt',
+			'worker-3900x:art-2d/raster/illustration'
+		]
+	);
+	assert.deepEqual(
+		filterFacetScorecardRows(rows, 'media', 'worker-3900x', true).map((r) => r.facet),
+		['audio/speech/stt']
+	);
+	assert.equal(filterFacetScorecardRows(rows, 'media', 'local', false).length, 3);
 });

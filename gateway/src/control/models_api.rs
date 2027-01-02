@@ -31,9 +31,7 @@ use crate::finder::challengers::{discover_challengers, ChallengerOpts};
 use crate::finder::commands::{need_report, NeedOpts};
 use crate::finder::get::{execute_get_json, GetRequest};
 use crate::finder::hf::{is_model_downloaded, load_catalog, model_caps};
-use crate::finder::prune::{
-    parse_models_cleanup_config, plan_prune, query_model_usage, PruneReport,
-};
+use crate::finder::prune::{plan_prune_from_state_dir, PruneReport};
 use crate::state::AppState;
 
 #[derive(Debug, Default, Deserialize)]
@@ -57,11 +55,7 @@ fn compute_prune_report(
     window_days: Option<u64>,
     min_requests: Option<u64>,
 ) -> PruneReport {
-    let cc = parse_models_cleanup_config(cfg);
-    let win = window_days.unwrap_or(cc.window_days);
-    let now_s = crate::monitor::now_epoch();
-    let usage = query_model_usage(state_dir, win, now_s);
-    plan_prune(cfg, &usage, Some(win), min_requests)
+    plan_prune_from_state_dir(state_dir, cfg, window_days, min_requests)
 }
 
 pub async fn get_models(

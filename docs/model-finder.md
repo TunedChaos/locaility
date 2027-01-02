@@ -114,10 +114,11 @@ By default (`preferences.auto_trial = "off"`), weekly `intel_sync` records fitti
 
 ## Unused-model pruning (`llm-find prune`)
 
-`llm-find prune` reads local request history from `locaility.db` and recommends removing configured models that had fewer than `min_requests` (default `1`) requests in the last `window_days` (default `30`):
+`llm-find prune` reads local request history plus local and remote worker empirical `model_scorecards` and `facet_scorecards` from `locaility.db` and recommends removing configured models that had fewer than `min_requests` (default `1`) requests in the last `window_days` (default `30`) or are empirically dominated:
 
-- Always preserves active models regardless of size, `default_model`, models listed in `models_cleanup.keep_models`, and any model that is the sole provider of a capability or role.
-- When `locaility.db` has no local request history yet, preserves all models safely.
+- Always preserves active models regardless of size, `default_model`, models listed in `models_cleanup.keep_models`, empirical leaders per active task tier or leaf specialty facet (`depth >= 2`, including dedicated media runtimes `piper`, `whispercpp`, and `sdcpp`), and any model that is the sole provider of a capability, role, or media modality.
+- Surfaces dominated or high-escalation second/third challengers first with empirical pass posterior, escalation rate, and average Wh rationale across CLI, MCP (`locaility_find_manage`), `/admin/control/models`, and worker `/control/models`.
+- When `locaility.db` has no local request history or empirical scorecards yet, preserves all models safely.
 - Dry run by default; applying requires `--apply --yes` and backs up `config.json` before removing candidate entries (weight files in the Hugging Face cache are left untouched).
 - Controlled by `models_cleanup.prune_unused` (default `true`, configurable via `locaility install --prune-unused true|false` or `locaility setup --set prune_unused=false`). When `false`, `--apply` refuses unless `--force` is passed.
 

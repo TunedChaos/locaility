@@ -24,6 +24,39 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn xtask_bin() -> &'static Path {
+    static XTASK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    XTASK.get_or_init(|| {
+        let mut path = bin_path();
+        path.set_file_name(format!("xtask{}", std::env::consts::EXE_SUFFIX));
+        let root = repo_root();
+        let out = Command::new("cargo")
+            .args(["build", "--locked", "--package", "xtask", "--manifest-path"])
+            .arg(root.join("Cargo.toml"))
+            .current_dir(&root)
+            .output()
+            .expect("build xtask binary once");
+        assert!(
+            out.status.success(),
+            "cargo build --package xtask failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(path.is_file(), "missing xtask binary at {}", path.display());
+        path
+    })
+}
+
+fn run_xtask_cmd(cwd: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(xtask_bin())
+        .args(args)
+        .env("LOCAILITY_ROOT", cwd)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run xtask")
+}
+
 fn write_fake_hardware(dir: &Path) -> PathBuf {
     let gib: u64 = 1024 * 1024 * 1024;
     let hw = dir.join("hw.json");
@@ -248,17 +281,7 @@ fn install_prebuilt_update_and_rules_check_work_without_python() {
 #[test]
 fn xtask_check_version_and_bump_version_sync_and_history() {
     let root = repo_root();
-    let run_xtask = |cwd: &Path, args: &[&str]| {
-        Command::new("cargo")
-            .args(["run", "--locked", "--package", "xtask", "--manifest-path"])
-            .arg(root.join("Cargo.toml"))
-            .arg("--")
-            .args(args)
-            .env("LOCAILITY_ROOT", cwd)
-            .current_dir(cwd)
-            .output()
-            .expect("run cargo xtask")
-    };
+    let run_xtask = |cwd: &Path, args: &[&str]| run_xtask_cmd(cwd, args);
 
     // Verify repo VERSION matches Cargo.toml and Cargo.lock right now.
     let rc = run_xtask(&root, &["bump-version", "--check"]);
@@ -371,6 +394,30 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
     fs::create_dir_all(&dist).unwrap();
     fs::create_dir_all(&stage).unwrap();
     fs::copy(bin_path(), stage.join("locaility-gateway")).unwrap();
+    fs::write(stage.join("LICENSE"), "AGPL-3.0-or-later test fixture\n").unwrap();
+
+    let script_text = fs::read_to_string(&installer).expect("read install.sh");
+    assert!(
+        script_text.starts_with("#!/bin/sh\n"),
+        "install.sh must use strict POSIX #!/bin/sh shebang"
+    );
+    for (idx, line) in script_text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        assert!(
+            !trimmed.starts_with("local "),
+            "install.sh line {} contains non-POSIX `local`: {line}",
+            idx + 1
+        );
+    }
+    let syntax = Command::new("/bin/sh")
+        .args(["-n"])
+        .arg(&installer)
+        .status()
+        .expect("/bin/sh -n");
+    assert!(syntax.success(), "/bin/sh -n scripts/install.sh failed");
 
     let archive_name = format!("locaility-v{ver}-{target}.tar.gz");
     let archive_path = dist.join(&archive_name);
@@ -379,7 +426,7 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
         .arg(&archive_path)
         .args(["-C"])
         .arg(&stage)
-        .arg("locaility-gateway")
+        .args(["locaility-gateway", "LICENSE"])
         .output()
         .expect("tar archive");
     assert!(tar.status.success(), "tar failed");
@@ -427,6 +474,10 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
     ] {
         assert!(bin_dir.join(link).exists(), "missing launcher {link}");
     }
+    assert_eq!(
+        fs::read_to_string(tmp.path.join(".local/state/locaility/licenses/LICENSE")).unwrap(),
+        "AGPL-3.0-or-later test fixture\n"
+    );
 
     // Installed binary runs without Python on PATH.
     let v_out = Command::new(bin_dir.join("locaility"))
@@ -507,15 +558,9 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
 fn check_file_size_enforces_limit_and_ratchet_baseline() {
     let root = repo_root();
     let run_fs = |cwd: &Path, args: &[&str]| {
-        Command::new("cargo")
-            .args(["run", "--locked", "--package", "xtask", "--manifest-path"])
-            .arg(root.join("Cargo.toml"))
-            .args(["--", "check-file-size"])
-            .args(args)
-            .env("LOCAILITY_ROOT", cwd)
-            .current_dir(cwd)
-            .output()
-            .expect("run cargo xtask check-file-size")
+        let mut full_args = vec!["check-file-size"];
+        full_args.extend_from_slice(args);
+        run_xtask_cmd(cwd, &full_args)
     };
 
     let tmp = TempDir::new("file-size-ratchet");
@@ -574,11 +619,9 @@ fn check_file_size_enforces_limit_and_ratchet_baseline() {
         "// src/big.rs\n".to_string() + &"fn b() {}\n".repeat(12),
     )
     .unwrap();
-    let grow = run_fs(
-        &tmp.path,
-        &["--limit", "10", "--baseline", bl.to_str().unwrap()],
-    );
-    assert_eq!(grow.status.code(), Some(1));
+    let bl_str = bl.to_str().unwrap();
+    let grow = run_fs(&tmp.path, &["--limit", "10", "--baseline", bl_str]);
+    assert_eq!(grow.status.code(), Some(1), "{grow:?}");
     assert!(String::from_utf8_lossy(&grow.stdout).contains("exceeds baseline max 12"));
 
     // Shrinking under limit passes normally, fails --strict-baseline until removed.
@@ -589,16 +632,27 @@ fn check_file_size_enforces_limit_and_ratchet_baseline() {
     .unwrap();
     let strict = run_fs(
         &tmp.path,
-        &[
-            "--limit",
-            "10",
-            "--baseline",
-            bl.to_str().unwrap(),
-            "--strict-baseline",
-        ],
+        &["--limit", "10", "--baseline", bl_str, "--strict-baseline"],
     );
-    assert_eq!(strict.status.code(), Some(1));
+    assert_eq!(strict.status.code(), Some(1), "{strict:?}");
     assert!(String::from_utf8_lossy(&strict.stdout).contains("remove from baseline"));
+
+    // Guard against macOS concurrent `cargo run --package xtask` uplift races (exit 101).
+    let self_src = fs::read_to_string(root.join("gateway/tests/cli_and_version.rs")).unwrap();
+    let banned = ["\"run\"", "\"--locked\"", "\"--package\"", "\"xtask\""].join(", ");
+    assert!(!self_src.contains(&banned), "avoid concurrent cargo run");
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            let p = tmp.path.as_path();
+            s.spawn(move || {
+                let r = run_fs(
+                    p,
+                    &["--limit", "10", "--baseline", bl_str, "--strict-baseline"],
+                );
+                assert_eq!(r.status.code(), Some(1), "{r:?}");
+            });
+        }
+    });
 }
 
 #[test]

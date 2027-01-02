@@ -178,7 +178,7 @@ impl NativeRuntime {
         };
         let Some(resolved_prog) = which(prog) else {
             return Err(format!(
-                "'{prog}' not found on PATH; install the runtime for this profile (see profiles/)"
+                "'{prog}' not found on PATH; install the runtime for this profile (see docs/profiles/)"
             ));
         };
         if !port_free(&self.cfg.host, port) {
