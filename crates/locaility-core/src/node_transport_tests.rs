@@ -444,8 +444,9 @@ fn coordinator_headers_signs_with_fallback_key_env() {
 
 #[test]
 fn validate_node_transport_url_rules() {
-    // https anywhere.
+    // https and authenticated lan:// AEAD anywhere.
     assert!(validate_node_transport_url("https://gpu-a:18770", false).is_ok());
+    assert!(validate_node_transport_url("lan://192.0.2.10:18770", false).is_ok());
     // http on loopback (all forms).
     assert!(validate_node_transport_url("http://127.0.0.1:18770", false).is_ok());
     assert!(validate_node_transport_url("http://localhost:18770", false).is_ok());

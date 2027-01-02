@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 
 use crate::clock;
 use crate::config::{Config, NodeConfig};
-use crate::http_client::http_json_ca;
 use crate::node_auth::verify_worker_identity;
 use crate::node_transport::{coordinator_headers, validate_node_transport_url};
 #[cfg(test)]
@@ -308,11 +307,12 @@ pub async fn probe_once_report(
         &url,
         &[],
     );
-    let (status, body) = http_json_ca(
+    let (status, raw, resp_headers) = crate::http_client::http_raw_ca(
         "GET",
         &url,
         &hdrs,
         Vec::new(),
+        Some("application/json"),
         timeout_s,
         node.ca_cert.as_deref(),
     )
@@ -320,8 +320,13 @@ pub async fn probe_once_report(
     if status != 200 {
         return Err(format!("health endpoint returned HTTP {status}"));
     }
+    let body: Value = serde_json::from_slice(&raw)
+        .map_err(|e| format!("invalid JSON from {url} (HTTP {status}): {e}"))?;
+    let header_id = resp_headers
+        .get("x-locaility-node-id")
+        .and_then(|v| v.to_str().ok());
     let body_id = body.get("node_id").and_then(Value::as_str);
-    verify_worker_identity(node.node_id.as_deref(), None, body_id, name)?;
+    verify_worker_identity(node.node_id.as_deref(), header_id, body_id, name)?;
     Ok(parse_health_report(&body))
 }
 

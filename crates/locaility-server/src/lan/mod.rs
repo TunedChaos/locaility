@@ -4,8 +4,6 @@
 //! foundation, and opt-in mDNS/DNS-SD advertisement (`_locaility._tcp.local.`).
 
 pub const SERVICE_COORDINATOR: &str = "_locaility._tcp.local.";
-//TODO(issue-168-m3): used by worker join mDNS announcement in Milestone 3.
-#[allow(dead_code)]
 pub const SERVICE_WORKER_JOIN: &str = "_locaility-join._tcp.local.";
 pub const DISCOVERY_PROTO_VERSION: &str = "1";
 pub const TRANSPORT_PROTO_AEAD: &str = "lan-aead-v1";
@@ -26,6 +24,7 @@ pub mod identity;
 pub mod it_discovery;
 pub mod mdns;
 pub mod net_ifaces;
+pub mod pairing;
 pub mod resolver;
 pub mod runtime;
 pub mod transport;

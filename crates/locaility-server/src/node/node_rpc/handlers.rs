@@ -38,6 +38,14 @@ use crate::runtime::{pid_alive, stop_pid};
 
 pub(super) fn effective_allowed_coordinators(state: &NodeState) -> Vec<String> {
     let mut out = state.rpc.cli_allowed_coordinators.clone();
+    if let Some(paired) = crate::lan::pairing::store::load_worker_credentials(&state.state_dir) {
+        for item in &paired.allowed_coordinators {
+            let t = item.trim();
+            if !t.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(t)) {
+                out.push(t.to_string());
+            }
+        }
+    }
     let val = read_worker_cfg_val(&state.config_path);
     for arr_opt in [
         val.get("allowed_coordinators").and_then(Value::as_array),

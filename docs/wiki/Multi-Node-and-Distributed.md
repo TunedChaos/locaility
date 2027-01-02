@@ -84,6 +84,13 @@ Clients can discover and pin a remote LAN or cross-VLAN coordinator while keepin
 - **Precedence, nearest-healthy ordering, and `60s` sticky failover:** CLI `--coordinator` -> `LOCAILITY_GATEWAY_URL` -> saved selection (`local`, `manual`, or `auto`) -> `local`. In `auto` mode, trusted healthy candidates sort by `local` -> same `/24` or `/64` subnet -> lowest RTT -> lexicographic `id`. Pre-accept primary failures fail over strictly across trusted `fallback_order` entries with a `60s` sticky failback cooldown; HTTP `410` user cancellations and mid-stream drops never retry.
 - **Surfaces:** `locaility coordinator list|select|forget|print-dns|print-it-config`, `locaility install --coordinator <URL|ID> --coordinator-fingerprint sha256:<64-hex>`, `llm-ask --coordinator <URL|ID>`, loopback `GET/POST /admin/coordinators` (`/dashboard/nodes` `#card-coordinators`), read-only MCP `locaility_coordinator`, and transparent loopback `/v1/*` harness forwarding over `locaility-lan-v1`.
 
+### Approved LAN worker pairing (SAS handshake and `0600` credential sealing)
+
+Workers can request to join a LAN coordinator without SSH or manual token copying while keeping unapproved peers completely excluded from `Config.nodes` and credential material:
+
+- **Worker request (`locaility node join` / `locaility install --role worker`):** generates `<state_dir>/identity/worker.{key,pub}` (`0600`), announces `_locaility-join._tcp.local.` only while active (sending a `TTL=0` goodbye on approve, reject, or expiry), completes a mutual X25519+Ed25519 handshake on `POST /pair/request`, and displays a single-use 6-digit `DDD-DDD` SAS code (`300s` TTL, 3-attempt lockout, per-IP `5/min` and `32` global pending limits).
+- **Admin approval (`locaility node pending|approve|reject`, `/dashboard/nodes` `#card-worker-pairing`):** verifies `--code <DDD-DDD>` (or `--fingerprint sha256:<64-hex>`) and requires `--as <distinct-name>` on case-insensitive name collisions. Approval mints unique per-worker `0600` bearer + HMAC credentials outside `config.json`, delivers them sealed under ChaCha20-Poly1305 AEAD to `0600` `worker_credentials.json` (`require_signed: true`, `allow_plaintext: false`, `allow_downloads: false`, `allow_remote_host_priv: false`, Mode B `allowed_coordinators`), registers `lan://<host>:18770` (`source: "paired"`, static wins on collision), and probes `/health` + `/hardware` (#60) to size reserve-honoring slots without unloading busy workers.
+
 ## 3. Transport security
 
 Layers stack on top of bearer auth:

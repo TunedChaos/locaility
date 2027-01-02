@@ -121,6 +121,33 @@ impl Drop for TicketGuard {
 }
 
 impl Scheduler {
+    /// Append newly approved paired-worker slots without touching, resetting,
+    /// or unloading any existing or busy slots.
+    pub fn upsert_paired_slots(&self, new_slots: &[crate::config::SlotConfig]) {
+        if new_slots.is_empty() {
+            return;
+        }
+        let hardware_profile = crate::hardware::cached_profile();
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut added_any = false;
+        for sc in new_slots {
+            if st.slots.iter().any(|existing| existing.name == sc.name) {
+                continue;
+            }
+            st.slots.push(slot_from_cfg(sc, &hardware_profile, &cfg));
+            added_any = true;
+        }
+        if added_any {
+            crate::sched_nodes::sync_node_meta(&cfg, &mut st);
+        }
+        drop(st);
+        drop(cfg);
+        if added_any {
+            self.inner.notify.notify_waiters();
+        }
+    }
+
     pub fn new(config: Arc<RwLock<Config>>, controller: Controller) -> Self {
         let hardware_profile = crate::hardware::cached_profile();
         let (state, lb_cfg) = {

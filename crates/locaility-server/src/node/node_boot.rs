@@ -57,9 +57,19 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             return 2;
         }
     };
+    let state_dir = args.state_dir.unwrap_or(default_state_dir);
+    let paired_creds = crate::lan::pairing::store::load_worker_credentials(&state_dir);
+    crate::lan::transport::ensure_lan_http_bridge_registered();
+
     let expected_token = std::env::var(&args.token_env)
         .ok()
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            paired_creds
+                .as_ref()
+                .map(|c| c.bearer_token.clone())
+                .filter(|s| !s.is_empty())
+        });
     if let Err(e) = validate_auth_config(
         &args.host,
         expected_token.as_deref(),
@@ -75,7 +85,12 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         .filter(|s| !s.is_empty())
     {
         Some(name) => std::env::var(name).unwrap_or_default(),
-        None => expected_token.clone().unwrap_or_default(),
+        None => paired_creds
+            .as_ref()
+            .map(|c| c.signing_key.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| expected_token.clone())
+            .unwrap_or_default(),
     };
     let has_keys = !signing_key.trim().is_empty();
     if args.require_signed && !has_keys {
@@ -85,14 +100,17 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         );
         return 2;
     }
+    let paired_require_signed = paired_creds
+        .as_ref()
+        .is_some_and(|c| c.require_signed && !args.allow_unsigned);
     let require_signed = args.require_signed
+        || paired_require_signed
         || node_transport::default_require_signed(
             &args.host,
             args.allow_insecure_lan,
             args.allow_unsigned,
             has_keys,
         );
-    let state_dir = args.state_dir.unwrap_or(default_state_dir);
     let config_path = args.config.unwrap_or_else(|| state_dir.join("config.json"));
     let cfg = if config_path.is_file() {
         match Config::load(&config_path) {
@@ -114,7 +132,17 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     let events = Arc::new(EventBus::new());
     let coordinator_url = args
         .coordinator_event_url
-        .or_else(|| cfg.gateway.coordinator_event_url.clone());
+        .or_else(|| cfg.gateway.coordinator_event_url.clone())
+        .or_else(|| {
+            paired_creds
+                .as_ref()
+                .and_then(|c| c.coordinator_event_url.clone())
+        });
+    if let (Some(url), Some(pc)) = (coordinator_url.as_deref(), paired_creds.as_ref()) {
+        if !pc.coordinator_fingerprint.trim().is_empty() {
+            crate::http_client::register_lan_endpoint_fingerprint(url, &pc.coordinator_fingerprint);
+        }
+    }
     if let Some(url) = coordinator_url.as_deref() {
         if let Err(e) = node_transport::validate_node_transport_url(
             url,
@@ -128,7 +156,20 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         args.allow_downloads || crate::node_models::config_allow_downloads(&config_path);
     let allow_remote_host_priv = args.allow_remote_host_priv
         || crate::node_control::config_allow_remote_host_priv(&config_path);
-    let node_id = args.node_id.filter(|s| !s.is_empty());
+    let node_id = args.node_id.filter(|s| !s.is_empty()).or_else(|| {
+        paired_creds
+            .as_ref()
+            .map(|c| c.node_id.clone())
+            .filter(|s| !s.is_empty())
+    });
+    let mut allowed_coordinators = args.allowed_coordinators;
+    if let Some(ref pc) = paired_creds {
+        for cid in &pc.allowed_coordinators {
+            if !cid.trim().is_empty() && !allowed_coordinators.contains(cid) {
+                allowed_coordinators.push(cid.clone());
+            }
+        }
+    }
     let state = NodeState {
         rt: Arc::new(Mutex::new(NativeRuntime::new(cfg, state_dir.clone()))),
         state_dir,
@@ -147,9 +188,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         download_gate: Arc::new(Mutex::new(())),
         slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
-        rpc: Arc::new(crate::node_rpc::RpcShardManager::new(
-            args.allowed_coordinators,
-        )),
+        rpc: Arc::new(crate::node_rpc::RpcShardManager::new(allowed_coordinators)),
         distributed: Arc::new(crate::node_distributed::DistributedWorkerManager::new(
             args.allow_experimental_distributed,
         )),

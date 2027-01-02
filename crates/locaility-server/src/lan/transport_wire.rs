@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use hyper::service::Service;
 use hyper_util::service::TowerToHyperService;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -143,7 +143,9 @@ pub(super) async fn write_http_json(
     stream.flush().await.map_err(|e| format!("flush: {e}"))
 }
 
-pub(super) async fn read_frame(stream: &mut TcpStream) -> Result<Option<Vec<u8>>, String> {
+pub(super) async fn read_frame<S: AsyncRead + Unpin>(
+    stream: &mut S,
+) -> Result<Option<Vec<u8>>, String> {
     let mut len_buf = [0u8; 4];
     match stream.read_exact(&mut len_buf).await {
         Ok(_) => {}
@@ -162,8 +164,8 @@ pub(super) async fn read_frame(stream: &mut TcpStream) -> Result<Option<Vec<u8>>
     Ok(Some(payload))
 }
 
-pub(super) async fn write_frame(
-    stream: &mut TcpStream,
+pub(super) async fn write_frame<S: AsyncWrite + Unpin>(
+    stream: &mut S,
     key: &[u8; 32],
     counter: &[u8; COUNTER_96_LEN],
     plaintext: &[u8],
@@ -193,19 +195,25 @@ pub(super) async fn write_frame(
 }
 
 fn is_safe_forwarded_header(key_lower: &str) -> bool {
+    if key_lower == "x-locaility-internal-peer-ip" {
+        return false;
+    }
     key_lower.starts_with("x-locaility-")
         || matches!(
             key_lower,
-            "accept" | "idempotency-key" | "anthropic-version"
+            "accept" | "authorization" | "content-type" | "idempotency-key" | "anthropic-version"
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn inner_dispatch(
     identity: &NodeIdentity,
+    peer_ip: Option<std::net::IpAddr>,
     method: &str,
     path: &str,
     req_headers: Option<&Value>,
     body: Option<&Value>,
+    raw_body_b64: Option<&str>,
     router: Option<axum::Router>,
 ) -> (u16, BTreeMap<String, String>, Value, Option<String>) {
     let mut resp_hdrs = BTreeMap::new();
@@ -234,7 +242,7 @@ pub(super) async fn inner_dispatch(
             resp_hdrs,
             json!({
                 "status": "ok",
-                "role": "coordinator",
+                "role": identity.role_str(),
                 "id": identity.id(),
                 "fingerprint": identity.fingerprint(),
                 "public_key_b64": identity.public_key_b64(),
@@ -247,22 +255,31 @@ pub(super) async fn inner_dispatch(
     }
     if let Some(app) = router {
         let parsed_method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
-        let payload = body
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::to_vec(v).ok())
-            .unwrap_or_default();
+        let payload = if let Some(b64) = raw_body_b64 {
+            URL_SAFE_NO_PAD.decode(b64).unwrap_or_default()
+        } else {
+            body.filter(|v| !v.is_null())
+                .and_then(|v| serde_json::to_vec(v).ok())
+                .unwrap_or_default()
+        };
         let mut builder = Request::builder()
             .method(parsed_method)
             .uri(path)
             .header("Host", "127.0.0.1");
-        if !payload.is_empty() {
-            builder = builder.header("Content-Type", "application/json");
+        if let Some(ip) = peer_ip {
+            if let Ok(hv) = HeaderValue::from_str(&ip.to_string()) {
+                builder = builder.header("x-locaility-internal-peer-ip", hv);
+            }
         }
+        let mut has_ct = false;
         if let Some(obj) = req_headers.and_then(Value::as_object) {
             for (k, v) in obj {
                 let lower = k.trim().to_ascii_lowercase();
                 if !is_safe_forwarded_header(&lower) {
                     continue;
+                }
+                if lower == "content-type" {
+                    has_ct = true;
                 }
                 if let (Ok(hn), Some(hv_str)) =
                     (HeaderName::from_bytes(lower.as_bytes()), v.as_str())
@@ -272,6 +289,9 @@ pub(super) async fn inner_dispatch(
                     }
                 }
             }
+        }
+        if !payload.is_empty() && !has_ct {
+            builder = builder.header("Content-Type", "application/json");
         }
         if let Ok(req) = builder.body(Body::from(payload)) {
             let svc = TowerToHyperService::new(app);
@@ -425,6 +445,27 @@ pub async fn client_request_encrypted_ex(
     extra_headers: &[(&str, String)],
     body: Option<&Value>,
 ) -> Result<EncryptedRequestOutcome, String> {
+    client_request_encrypted_raw(
+        addr,
+        expected_fingerprint,
+        method,
+        path,
+        extra_headers,
+        body,
+        None,
+    )
+    .await
+}
+
+pub async fn client_request_encrypted_raw(
+    addr: SocketAddr,
+    expected_fingerprint: &str,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, String)],
+    body: Option<&Value>,
+    raw_body: Option<&[u8]>,
+) -> Result<EncryptedRequestOutcome, String> {
     let mut stream = TcpStream::connect(addr)
         .await
         .map_err(|e| format!("{ERR_PRE_ACCEPT} connect {addr}: {e}"))?;
@@ -531,13 +572,17 @@ pub async fn client_request_encrypted_ex(
     for (k, v) in extra_headers {
         hdr_obj.insert((*k).to_string(), Value::String(v.clone()));
     }
-    let req_frame = serde_json::to_vec(&json!({
+    let mut frame_json = json!({
         "method": method,
         "path": path,
         "headers": Value::Object(hdr_obj),
         "body": body.cloned().unwrap_or(Value::Null),
-    }))
-    .map_err(|e| format!("{ERR_PRE_ACCEPT} encode request frame: {e}"))?;
+    });
+    if let Some(raw) = raw_body {
+        frame_json["raw_body_b64"] = Value::String(URL_SAFE_NO_PAD.encode(raw));
+    }
+    let req_frame = serde_json::to_vec(&frame_json)
+        .map_err(|e| format!("{ERR_PRE_ACCEPT} encode request frame: {e}"))?;
     write_frame(&mut stream, &k_c2s, &counter96(1, 0), &req_frame)
         .await
         .map_err(|e| format!("{ERR_POST_SEND} {e}"))?;

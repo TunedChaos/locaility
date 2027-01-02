@@ -16,12 +16,11 @@ use crate::node_transport::{hmac_sha256, sha256_hex};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityRole {
     Coordinator,
-    #[allow(dead_code)]
     Worker,
 }
 
 impl IdentityRole {
-    fn stem(self) -> &'static str {
+    pub fn stem(self) -> &'static str {
         match self {
             IdentityRole::Coordinator => "coordinator",
             IdentityRole::Worker => "worker",
@@ -34,6 +33,7 @@ impl IdentityRole {
 pub struct NodeIdentity {
     secret: [u8; 32],
     public: [u8; 32],
+    role: IdentityRole,
 }
 
 impl Drop for NodeIdentity {
@@ -53,7 +53,7 @@ impl NodeIdentity {
         let pub_path = idir.join(format!("{}.pub", role.stem()));
 
         if key_path.exists() {
-            return Self::load_from_key(&key_path);
+            return Self::load_from_key(&key_path, role);
         }
 
         let mut seed = [0u8; 32];
@@ -84,10 +84,14 @@ impl NodeIdentity {
 
         let secret = seed;
         seed.fill(0);
-        Ok(Self { secret, public })
+        Ok(Self {
+            secret,
+            public,
+            role,
+        })
     }
 
-    fn load_from_key(key_path: &Path) -> Result<Self, String> {
+    fn load_from_key(key_path: &Path, role: IdentityRole) -> Result<Self, String> {
         #[cfg(unix)]
         Self::tighten_0600(key_path);
 
@@ -110,7 +114,11 @@ impl NodeIdentity {
         let public = signing.verifying_key().to_bytes();
         let secret = seed;
         seed.fill(0);
-        Ok(Self { secret, public })
+        Ok(Self {
+            secret,
+            public,
+            role,
+        })
     }
 
     #[cfg(unix)]
@@ -121,6 +129,11 @@ impl NodeIdentity {
                 let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
             }
         }
+    }
+
+    /// Role label (`"coordinator"` or `"worker"`).
+    pub fn role_str(&self) -> &'static str {
+        self.role.stem()
     }
 
     /// `sha256:<64 lowercase hex>` of the raw Ed25519 verifying key bytes.

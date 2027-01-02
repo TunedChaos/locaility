@@ -536,19 +536,19 @@ pub fn validate_node_transport_url(url: &str, allow_plaintext: bool) -> Result<(
         hostport.split_once(':').map(|(h, _)| h).unwrap_or(hostport)
     };
     match scheme.as_str() {
-        "https" => Ok(()),
+        "https" | "lan" => Ok(()),
         "http" => {
             if is_loopback_host(host) || allow_plaintext {
                 Ok(())
             } else {
                 Err(format!(
                     "node url '{url}' uses plaintext http on non-loopback host '{host}'; \
-set allow_plaintext=true to opt in or use an https url"
+set allow_plaintext=true to opt in or use an https or lan url"
                 ))
             }
         }
         other => Err(format!(
-            "node url '{url}' has unsupported scheme '{other}' (expected http or https)"
+            "node url '{url}' has unsupported scheme '{other}' (expected http, https, or lan)"
         )),
     }
 }

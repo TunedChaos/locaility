@@ -19,6 +19,7 @@ mod node_energy_tests;
 pub mod node_failover;
 pub mod node_handlers;
 pub mod node_health;
+pub mod node_lan;
 pub mod node_models;
 pub mod node_rpc;
 #[cfg(test)]

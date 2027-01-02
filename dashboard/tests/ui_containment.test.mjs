@@ -300,4 +300,10 @@ test('Nodes, Upcoming, Queue, Overview, and Energy cards use container-responsiv
 	assert.match(discCard, /gateway\.lan\.enabled/);
 	assert.match(discCard, /gateway\.lan\.advertise/);
 	assert.match(discCard, /\[overflow-wrap:anywhere\]/);
+
+	const pairingCard = readSrc('lib/components/nodes/PendingWorkerPairingCard.svelte');
+	assert.match(pairingCard, /\bw-full\b[^"]*\bmin-w-0\b/);
+	assert.match(pairingCard, /\[overflow-wrap:anywhere\]/);
+	assert.match(pairingCard, /\/admin\/nodes\/pairing/);
+	assert.match(pairingCard, /name_conflict/);
 });

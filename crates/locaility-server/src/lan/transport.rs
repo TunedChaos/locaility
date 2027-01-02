@@ -30,8 +30,8 @@ mod wire;
 #[allow(unused_imports)]
 pub use wire::{
     client_get_encrypted_json, client_request_encrypted_ex, client_request_encrypted_json,
-    probe_lan_identity, EncryptedRequestOutcome, LanIdentityProbe, ERR_KEY_CHANGED, ERR_POST_SEND,
-    ERR_PRE_ACCEPT,
+    client_request_encrypted_raw, probe_lan_identity, EncryptedRequestOutcome, LanIdentityProbe,
+    ERR_KEY_CHANGED, ERR_POST_SEND, ERR_PRE_ACCEPT,
 };
 use wire::{
     counter96, header_value, inner_dispatch, parse_request, read_frame, read_http_head,
@@ -43,6 +43,82 @@ pub(super) const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const FRAME_AAD: &[u8] = b"locaility-lan-v1-frame";
 pub(super) const TRANSCRIPT_DOMAIN: &[u8] = b"locaility-lan-v1\0";
 
+fn lan_http_bridge_runner(
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    payload: Vec<u8>,
+    content_type: Option<String>,
+    timeout_s: f64,
+    expected_fingerprint: String,
+) -> locaility_core::http_client::LanHttpFuture {
+    Box::pin(async move {
+        let rest = url
+            .strip_prefix("lan://")
+            .or_else(|| url.strip_prefix("LAN://"))
+            .unwrap_or(url.as_str());
+        let (authority, path_rest) = match rest.find(['/', '?']) {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, "/"),
+        };
+        let addr = tokio::net::lookup_host(authority)
+            .await
+            .map_err(|e| format!("resolve lan://{authority}: {e}"))?
+            .next()
+            .ok_or_else(|| format!("resolve lan://{authority}: no addresses"))?;
+        let mut hdr_pairs: Vec<(&str, String)> = headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        if let Some(ref ct) = content_type {
+            if !hdr_pairs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            {
+                hdr_pairs.push(("Content-Type", ct.clone()));
+            }
+        }
+        let dur = std::time::Duration::from_secs_f64(timeout_s.max(0.2));
+        let raw_opt = if payload.is_empty()
+            && (method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD"))
+        {
+            None
+        } else {
+            Some(payload.as_slice())
+        };
+        let outcome = tokio::time::timeout(
+            dur,
+            client_request_encrypted_raw(
+                addr,
+                &expected_fingerprint,
+                &method,
+                path_rest,
+                &hdr_pairs,
+                None,
+                raw_opt,
+            ),
+        )
+        .await
+        .map_err(|_| format!("lan request to {url} timed out after {timeout_s:.1}s"))??;
+        let mut hmap = axum::http::HeaderMap::new();
+        for (hk, hv) in &outcome.headers {
+            if let (Ok(hn), Ok(hval)) = (
+                axum::http::HeaderName::from_bytes(hk.as_bytes()),
+                axum::http::HeaderValue::from_str(hv),
+            ) {
+                hmap.insert(hn, hval);
+            }
+        }
+        Ok((outcome.status, outcome.raw_bytes, hmap))
+    })
+}
+
+/// Register the `locaility-lan-v1` encrypted transport handler in `locaility-core`
+/// so `http_json_ca` / `http_raw_ca` transparently execute `lan://` worker requests.
+pub fn ensure_lan_http_bridge_registered() {
+    locaility_core::http_client::register_lan_http_handler(lan_http_bridge_runner);
+}
+
 /// Spawn the LAN listener. Returns the bound socket address and the join
 /// handle for the accept loop task.
 pub async fn spawn_lan_listener(
@@ -52,6 +128,7 @@ pub async fn spawn_lan_listener(
     allowed_cidrs: Vec<String>,
     inner_router: Option<axum::Router>,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+    ensure_lan_http_bridge_registered();
     let bind_addr = format!("{bind_host}:{port}");
     let listener = TcpListener::bind(&bind_addr)
         .await
@@ -128,7 +205,7 @@ async fn handle_connection(
     if method == "GET" && path == "/lan/identity" {
         let mut body = json!({
             "status": "ok",
-            "role": "coordinator",
+            "role": identity.role_str(),
             "id": identity.id(),
             "fingerprint": identity.fingerprint(),
             "public_key_b64": identity.public_key_b64(),
@@ -149,7 +226,8 @@ async fn handle_connection(
         let hello = header_value(&headers, "x-locaility-lan-hello");
         if upgrade_ok {
             if let Some(hello) = hello {
-                return handle_connect_upgrade(stream, &identity, &hello, inner_router).await;
+                return handle_connect_upgrade(stream, peer.ip(), &identity, &hello, inner_router)
+                    .await;
             }
         }
     }
@@ -161,25 +239,22 @@ async fn handle_connection(
     .await
 }
 
-/// Complete the `locaility-lan-v1` upgrade handshake and then serve AEAD frames.
-async fn handle_connect_upgrade(
-    mut stream: TcpStream,
-    identity: &Arc<NodeIdentity>,
+pub(crate) fn compute_lan_upgrade_accept(
+    identity: &NodeIdentity,
     hello: &str,
-    inner_router: Option<axum::Router>,
-) -> Result<(), String> {
+) -> Result<(String, [u8; 32], [u8; 32]), String> {
     let mut parts = hello.split('.');
     let _version = parts.next();
     let c_epk_b64 = parts.next().unwrap_or("");
     let c_nonce_b64 = parts.next().unwrap_or("");
-    let Ok(c_epk_vec) = URL_SAFE_NO_PAD.decode(c_epk_b64) else {
-        return write_upgrade_error(&mut stream).await;
-    };
-    let Ok(c_nonce_vec) = URL_SAFE_NO_PAD.decode(c_nonce_b64) else {
-        return write_upgrade_error(&mut stream).await;
-    };
+    let c_epk_vec = URL_SAFE_NO_PAD
+        .decode(c_epk_b64)
+        .map_err(|_| "malformed client epk".to_string())?;
+    let c_nonce_vec = URL_SAFE_NO_PAD
+        .decode(c_nonce_b64)
+        .map_err(|_| "malformed client nonce".to_string())?;
     if c_epk_vec.len() != 32 || c_nonce_vec.len() != 16 {
-        return write_upgrade_error(&mut stream).await;
+        return Err("invalid client hello field lengths".to_string());
     }
     let mut c_epk = [0u8; 32];
     c_epk.copy_from_slice(&c_epk_vec);
@@ -191,6 +266,7 @@ async fn handle_connect_upgrade(
     getrandom::fill(&mut s_esk_bytes).map_err(|e| format!("getrandom esk: {e}"))?;
     getrandom::fill(&mut s_nonce).map_err(|e| format!("getrandom nonce: {e}"))?;
     let s_esk = StaticSecret::from(s_esk_bytes);
+    s_esk_bytes.fill(0);
     let s_epk = PublicKey::from(&s_esk).to_bytes();
     let server_pk = *identity.public_key_bytes();
 
@@ -215,6 +291,79 @@ async fn handle_connect_upgrade(
         URL_SAFE_NO_PAD.encode(server_pk),
         URL_SAFE_NO_PAD.encode(sig),
     );
+    Ok((accept, k_c2s, k_s2c))
+}
+
+pub(crate) async fn serve_lan_aead_io<S>(
+    stream: &mut S,
+    peer_ip: Option<std::net::IpAddr>,
+    identity: &NodeIdentity,
+    k_c2s: &[u8; 32],
+    k_s2c: &[u8; 32],
+    inner_router: Option<axum::Router>,
+) -> Result<(), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut seq_in: u64 = 0;
+    let mut seq_out: u64 = 0;
+    loop {
+        let Some(payload) = read_frame(stream).await? else {
+            break;
+        };
+        if payload.len() < TAG_LEN {
+            return Err("frame shorter than AEAD tag".to_string());
+        }
+        let split = payload.len() - TAG_LEN;
+        let (ciphertext, tag_bytes) = payload.split_at(split);
+        let mut tag = [0u8; TAG_LEN];
+        tag.copy_from_slice(tag_bytes);
+        let counter = counter96(1, seq_in);
+        let plaintext = open(k_c2s, &counter, FRAME_AAD, ciphertext, &tag)
+            .map_err(|e| format!("open frame: {e}"))?;
+        seq_in += 1;
+        let req: Value =
+            serde_json::from_slice(&plaintext).map_err(|e| format!("parse request frame: {e}"))?;
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
+        let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+        let req_headers = req.get("headers");
+        let body = req.get("body").cloned();
+        let raw_body_b64 = req.get("raw_body_b64").and_then(Value::as_str);
+        let (status, resp_headers, resp_body, raw_b64) = inner_dispatch(
+            identity,
+            peer_ip,
+            method,
+            path,
+            req_headers,
+            body.as_ref(),
+            raw_body_b64,
+            inner_router.clone(),
+        )
+        .await;
+        let mut resp = json!({"status": status, "headers": resp_headers, "body": resp_body});
+        if let Some(b64) = raw_b64 {
+            resp["raw_b64"] = json!(b64);
+        }
+        let resp_bytes =
+            serde_json::to_vec(&resp).map_err(|e| format!("serialize response: {e}"))?;
+        let counter_out = counter96(2, seq_out);
+        write_frame(stream, k_s2c, &counter_out, &resp_bytes).await?;
+        seq_out += 1;
+    }
+    Ok(())
+}
+
+/// Complete the `locaility-lan-v1` upgrade handshake and then serve AEAD frames.
+async fn handle_connect_upgrade(
+    mut stream: TcpStream,
+    peer_ip: std::net::IpAddr,
+    identity: &Arc<NodeIdentity>,
+    hello: &str,
+    inner_router: Option<axum::Router>,
+) -> Result<(), String> {
+    let Ok((accept, k_c2s, k_s2c)) = compute_lan_upgrade_accept(identity, hello) else {
+        return write_upgrade_error(&mut stream).await;
+    };
     let response = format!(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {UPGRADE_LAN_PROTOCOL}\r\nX-Locaility-Lan-Accept: {accept}\r\n\r\n"
     );
@@ -227,49 +376,15 @@ async fn handle_connect_upgrade(
         .await
         .map_err(|e| format!("flush 101: {e}"))?;
 
-    let mut seq_in: u64 = 0;
-    let mut seq_out: u64 = 0;
-    loop {
-        let Some(payload) = read_frame(&mut stream).await? else {
-            break;
-        };
-        if payload.len() < TAG_LEN {
-            return Err("frame shorter than AEAD tag".to_string());
-        }
-        let split = payload.len() - TAG_LEN;
-        let (ciphertext, tag_bytes) = payload.split_at(split);
-        let mut tag = [0u8; TAG_LEN];
-        tag.copy_from_slice(tag_bytes);
-        let counter = counter96(1, seq_in);
-        let plaintext = open(&k_c2s, &counter, FRAME_AAD, ciphertext, &tag)
-            .map_err(|e| format!("open frame: {e}"))?;
-        seq_in += 1;
-        let req: Value =
-            serde_json::from_slice(&plaintext).map_err(|e| format!("parse request frame: {e}"))?;
-        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
-        let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-        let req_headers = req.get("headers");
-        let body = req.get("body").cloned();
-        let (status, resp_headers, resp_body, raw_b64) = inner_dispatch(
-            identity,
-            method,
-            path,
-            req_headers,
-            body.as_ref(),
-            inner_router.clone(),
-        )
-        .await;
-        let mut resp = json!({"status": status, "headers": resp_headers, "body": resp_body});
-        if let Some(b64) = raw_b64 {
-            resp["raw_b64"] = json!(b64);
-        }
-        let resp_bytes =
-            serde_json::to_vec(&resp).map_err(|e| format!("serialize response: {e}"))?;
-        let counter_out = counter96(2, seq_out);
-        write_frame(&mut stream, &k_s2c, &counter_out, &resp_bytes).await?;
-        seq_out += 1;
-    }
-    Ok(())
+    serve_lan_aead_io(
+        &mut stream,
+        Some(peer_ip),
+        identity,
+        &k_c2s,
+        &k_s2c,
+        inner_router,
+    )
+    .await
 }
 
 async fn write_upgrade_error(stream: &mut TcpStream) -> Result<(), String> {

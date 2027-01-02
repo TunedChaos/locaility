@@ -292,6 +292,21 @@ Client workstations and laptops can discover, verify, pin, and route inference t
   - **Read-only MCP (`locaility_coordinator`):** agents can inspect `status` and `list` discovered/trusted coordinators, while mutating actions (`select`, `trust`, `forget`, `advertise`) fail closed so agents cannot alter trust decisions without user consent.
   - **Loopback harness forwarding:** when a local `locaility-gateway` has a remote coordinator selected in `client_coordinator.json`, loopback `/v1/*` requests from existing local coding harnesses (wired to `http://127.0.0.1:18765/v1`) run through the local secret guard first and forward transparently over encrypted `locaility-lan-v1` (with `X-Locaility-Lan-Hop: 1` loop prevention) without requiring external harnesses to speak custom crypto.
 
+### Approved LAN Worker Pairing (SAS Handshake, `0600` Credential Delivery, and Admin Approval)
+
+Workers on the LAN can request to join a coordinator without SSH access or manually copying tokens, while keeping unapproved workers 100% isolated from routing and credentials:
+
+- **Worker join request (`locaility node join` / `locaility install --role worker`):**
+  - Loads or generates the worker's `0600` Ed25519 identity (`<state_dir>/identity/worker.{key,pub}`), temporarily announces `_locaility-join._tcp.local.` (`role=worker-join`, `v=1`, `id`, `fp`, zero secrets) only while active, and always transmits a `TTL=0` goodbye packet when the request is approved, rejected, expired, or cancelled.
+  - Connects over `locaility-lan-v1` to `POST /pair/request`, completing a mutual X25519 ephemeral Diffie-Hellman + Ed25519 signed transcript handshake that binds both long-term identities and derives a single-use 6-digit `DDD-DDD` Short Authentication String (SAS) pairing code displayed on the worker terminal.
+- **Isolated pending queue & anti-abuse limits (`<state_dir>/pairing/pending.json`, mode `0600`):**
+  - Pending requests never enter `Config.nodes` or `Scheduler` slots. Each request expires after `300s`, locks out and invalidates after `3` failed SAS/fingerprint verification attempts, and enforces per-IP (`5` requests/minute) and global (`32` active pending) rate limits.
+  - Case-insensitive name collisions against `"local"`, static, discovered, or existing paired nodes set `name_conflict: true` and require `--as <distinct-name>` on approval.
+- **Admin CLI & Dashboard approval (`locaility node pending|approve|reject`, `/dashboard/nodes`):**
+  - Inspect pending requests via `locaility node pending [--json]` or `/dashboard/nodes` (`Pending Worker Pairing Requests`, `#card-worker-pairing`, backed by loopback `GET /admin/nodes/pairing`, which never echoes the SAS code).
+  - Approve with `locaility node approve <request-id|name> --code <DDD-DDD> [--as <node-name>]` (or `--fingerprint sha256:<64-hex>`) or in `/dashboard/nodes` (`POST /admin/nodes/pairing/{id}/approve`); reject with `locaility node reject <request-id|name> [--reason <text>]` (`POST /admin/nodes/pairing/{id}/reject`).
+  - On approval, the coordinator mints a unique per-worker 32-byte bearer token and distinct 32-byte HMAC signing key in `0600` `<state_dir>/pairing/credentials.json` (never raw secrets in `config.json`), seals the bundle with ChaCha20-Poly1305 AEAD derived from the mutual X25519+Ed25519 transcript for authenticated `POST /pair/poll` delivery to `0600` `<worker_state_dir>/pairing/worker_credentials.json` (`require_signed: true`, `allow_plaintext: false`, `allow_downloads: false`, `allow_remote_host_priv: false`, and Mode B `allowed_coordinators`), registers the worker under `lan://<host>:18770` (`source: "paired"`, static wins on collision), and probes `/health` plus live `/hardware` (#60) to derive reserve-honoring slots without unloading or interrupting busy workers.
+
 ### Step D (optional): tune routing with node fields
 
 Every `nodes.<name>` entry (static or discovered) accepts these routing fields on top of the transport fields in the node authentication section:
@@ -318,8 +333,10 @@ Weights and priorities take effect on `/admin/reload` and after discovery withou
 
   ```json
   {
-    "discovery": { "mode": "file", "added": ["worker-c"], "overridden": [], "total_nodes": 3 },
-    "seeds": [ { "seed": "worker-a", "node": "worker-a", "ok": true, "error": null } ]
+    "discovery": { "mode": "file", "added": ["worker-c"], "paired_added": ["worker-lan"], "overridden": [], "total_nodes": 4 },
+    "seeds": [ { "seed": "worker-a", "node": "worker-a", "ok": true, "error": null } ],
+    "pending_pairing_count": 0,
+    "lan_candidates": []
   }
   ```
 

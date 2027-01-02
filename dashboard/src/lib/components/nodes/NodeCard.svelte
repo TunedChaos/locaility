@@ -368,7 +368,8 @@
 			{/if}
 		{:else if worker}
 			<span
-				class="pill badge badge-sm font-mono text-[11px] {worker.transport === 'https'
+				class="pill badge badge-sm font-mono text-[11px] {worker.transport === 'https' ||
+				worker.transport === 'lan-aead'
 					? 'ready border-success/40 bg-success/15 text-success'
 					: worker.transport === 'http'
 						? 'warn border-warning/45 bg-warning/15 text-warning'
@@ -377,7 +378,9 @@
 				{worker.transport || 'unknown'}
 			</span>
 			{#if worker.ca_verified}
-				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">CA</span>
+				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">
+					{worker.transport === 'lan-aead' ? 'AEAD' : 'CA'}
+				</span>
 			{/if}
 			{#if worker.signed}
 				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">signed</span>
@@ -388,9 +391,11 @@
 				<span class="pill sec badge badge-sm border-accent/40 bg-accent/15 font-mono text-[11px] text-accent">pinned</span>
 			{/if}
 			<span
-				class="pill badge badge-sm font-mono text-[11px] {worker.source === 'discovered'
-					? 'ready border-success/40 bg-success/15 text-success'
-					: 'empty border-base-300 bg-base-200 text-base-content/65'}"
+				class="pill badge badge-sm font-mono text-[11px] {worker.source === 'paired'
+					? 'border-primary/45 bg-primary/15 text-primary'
+					: worker.source === 'discovered'
+						? 'ready border-success/40 bg-success/15 text-success'
+						: 'empty border-base-300 bg-base-200 text-base-content/65'}"
 			>
 				{worker.source || 'static'}
 			</span>

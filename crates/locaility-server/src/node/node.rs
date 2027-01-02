@@ -362,6 +362,40 @@ pub fn test_state_with_control_opts(
     }
 }
 
+/// Apply `0600` `<state_dir>/pairing/worker_credentials.json` onto `NodeState` when present.
+pub fn apply_paired_credentials_from_store(state: &mut NodeState) {
+    let Some(creds) = crate::lan::pairing::store::load_worker_credentials(&state.state_dir) else {
+        return;
+    };
+    if state
+        .expected_token
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+        && !creds.bearer_token.trim().is_empty()
+    {
+        state.expected_token = Some(creds.bearer_token);
+    }
+    if state.signing_key.trim().is_empty() && !creds.signing_key.trim().is_empty() {
+        state.signing_key = creds.signing_key;
+    }
+    if creds.require_signed {
+        state.require_signed = true;
+    }
+    if state.node_id.as_deref().is_none_or(|s| s.trim().is_empty())
+        && !creds.node_id.trim().is_empty()
+    {
+        state.node_id = Some(creds.node_id);
+    }
+    if let Some(ref ev_url) = creds.coordinator_event_url {
+        if !creds.coordinator_fingerprint.trim().is_empty() {
+            crate::http_client::register_lan_endpoint_fingerprint(
+                ev_url,
+                &creds.coordinator_fingerprint,
+            );
+        }
+    }
+}
+
 /// Build the full axum router for `locaility-node` (shared by `run()` and tests).
 pub fn node_router(state: NodeState, bind_host: String) -> Router {
     Router::new()
@@ -405,6 +439,7 @@ pub fn node_router(state: NodeState, bind_host: String) -> Router {
         .route("/down", post(down_all))
         .merge(crate::node_rpc::rpc_routes())
         .merge(crate::node_distributed::distributed_routes())
+        .merge(crate::node_group::node_lan::worker_lan_routes())
         .route("/events", get(crate::events_node::node_events_sse))
         .route("/events/ws", get(crate::events_node::node_events_ws))
         .route("/events/wait", get(crate::events_node::node_events_wait))
@@ -414,6 +449,11 @@ pub fn node_router(state: NodeState, bind_host: String) -> Router {
             crate::http_security::node_guard,
         ))
         .with_state(state)
+}
+
+/// Build the inner axum router for `locaility-node` (dispatched by `/lan/connect`).
+pub(crate) fn node_router_without_lan(state: NodeState, bind_host: String) -> Router {
+    node_router(state, bind_host)
 }
 
 pub fn json_reply(status: StatusCode, body: Value) -> Response {

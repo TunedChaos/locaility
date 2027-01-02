@@ -27,7 +27,9 @@ pub struct DiscoveryOutcome {
     pub mode: String,
     /// Node names added to the config by this run.
     pub added: Vec<String>,
-    /// Discovered names a static config entry overrode on collision.
+    /// Approved paired node names merged into the config (issue #168 M3).
+    pub paired_added: Vec<String>,
+    /// Discovered/paired names a static config entry overrode on collision.
     pub overridden: Vec<String>,
     /// Total nodes in the config after the merge.
     pub total: usize,
@@ -38,10 +40,19 @@ impl DiscoveryOutcome {
         json!({
             "mode": self.mode,
             "added": self.added,
+            "paired_added": self.paired_added,
             "overridden": self.overridden,
             "total_nodes": self.total,
         })
     }
+}
+
+pub fn state_dir_for_state(state: &AppState) -> std::path::PathBuf {
+    state
+        .config_path
+        .as_ref()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(crate::resources::state_dir)
 }
 
 /// Parse a discovery document: {"nodes": {name: NodeConfig}} or a bare
@@ -155,16 +166,16 @@ pub fn merge_nodes(
 /// health monitor, and record which nodes are discovered (for the source
 /// label in /admin/nodes). Seeds are not probed here; see probe_seeds.
 pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
+    let state_dir = state_dir_for_state(state);
+    let approved_paired = crate::lan::pairing::store::load_approved_nodes(&state_dir);
     let nodes_configured = !state
         .config
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .nodes
-        .is_empty();
-    if !crate::setup::enforce::networked_nodes_enabled(
-        &crate::resources::state_dir(),
-        nodes_configured,
-    ) {
+        .is_empty()
+        || !approved_paired.is_empty();
+    if !crate::setup::enforce::networked_nodes_enabled(&state_dir, nodes_configured) {
         return Ok(DiscoveryOutcome::default());
     }
     let discovered = {
@@ -178,14 +189,42 @@ pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
         .discovery
         .mode
         .clone();
-    let (merged, added, overridden) = {
+    let prev_disc = discovered_names(state);
+    let prev_paired = paired_names(state);
+    let static_only: BTreeMap<String, NodeConfig> = {
         let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
-        merge_nodes(&cfg.nodes, discovered)
+        cfg.nodes
+            .iter()
+            .filter(|(k, _)| !prev_disc.contains(*k) && !prev_paired.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     };
+    let (mut merged, added, mut overridden) = merge_nodes(&static_only, discovered);
+    let mut paired_added = Vec::new();
+    let mut paired_slots_to_add = Vec::new();
+    for (pname, pnode) in &approved_paired {
+        if static_only.contains_key(pname) {
+            if !overridden.contains(pname) {
+                overridden.push(pname.clone());
+            }
+            continue;
+        }
+        if merged.contains_key(pname) {
+            continue;
+        }
+        merged.insert(pname.clone(), pnode.to_node_config());
+        paired_added.push(pname.clone());
+        paired_slots_to_add.extend(pnode.parsed_slots());
+    }
     let total = merged.len();
     {
         let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
         cfg.nodes = merged;
+        for sc in &paired_slots_to_add {
+            if !cfg.slots.iter().any(|s| s.name == sc.name) {
+                cfg.slots.push(sc.clone());
+            }
+        }
     }
     {
         let mut names = state
@@ -195,8 +234,22 @@ pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
         names.clear();
         names.extend(added.iter().cloned());
     }
+    {
+        let mut pnames = state.paired_nodes.lock().unwrap_or_else(|e| e.into_inner());
+        pnames.clear();
+        pnames.extend(paired_added.iter().cloned());
+    }
+    if !paired_slots_to_add.is_empty() {
+        state.scheduler.upsert_paired_slots(&paired_slots_to_add);
+    }
     state.scheduler.sync_node_meta();
-    if !added.is_empty() {
+    let newly_joined: Vec<String> = added
+        .iter()
+        .filter(|n| !prev_disc.contains(*n))
+        .chain(paired_added.iter().filter(|n| !prev_paired.contains(*n)))
+        .cloned()
+        .collect();
+    if !newly_joined.is_empty() {
         // Issue #34: new nodes joined the pool (names only, never creds).
         let st = state
             .scheduler
@@ -204,7 +257,7 @@ pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        crate::events_sched::emit_discovered(&state.scheduler.inner, &st, &added);
+        crate::events_sched::emit_discovered(&state.scheduler.inner, &st, &newly_joined);
     }
     let nodes = state
         .config
@@ -216,6 +269,7 @@ pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
     Ok(DiscoveryOutcome {
         mode,
         added,
+        paired_added,
         overridden,
         total,
     })
@@ -371,15 +425,18 @@ pub fn run_startup(state: &AppState) {
         .discovery
         .mode
         .clone();
-    if mode == "static" {
+    let has_paired =
+        !crate::lan::pairing::store::load_approved_nodes(&state_dir_for_state(state)).is_empty();
+    if mode == "static" && !has_paired {
         return;
     }
     match discover_into(state) {
         Ok(outcome) => {
-            if !outcome.added.is_empty() {
+            if !outcome.added.is_empty() || !outcome.paired_added.is_empty() {
                 eprintln!(
-                    "locaility-gateway: discovery (mode {mode}) added node(s): {}",
-                    outcome.added.join(", ")
+                    "locaility-gateway: discovery (mode {mode}) registered {} discovered + {} paired node(s)",
+                    outcome.added.len(),
+                    outcome.paired_added.len()
                 );
             }
         }
@@ -392,6 +449,15 @@ pub fn run_startup(state: &AppState) {
 pub fn discovered_names(state: &AppState) -> BTreeSet<String> {
     state
         .discovered_nodes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// The paired-node set of an app state, for the /admin/nodes `"paired"` source label.
+pub fn paired_names(state: &AppState) -> BTreeSet<String> {
+    state
+        .paired_nodes
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
