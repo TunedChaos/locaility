@@ -497,10 +497,7 @@ pub fn parse_profile_facets(val: &Value, where_path: &str) -> Result<Vec<String>
 }
 
 /// Validate optional `modalities` array (`1..=15` unique canonical modality tokens).
-pub fn parse_profile_modalities(
-    val: &Value,
-    where_path: &str,
-) -> Result<Vec<String>, String> {
+pub fn parse_profile_modalities(val: &Value, where_path: &str) -> Result<Vec<String>, String> {
     let arr = val
         .as_array()
         .ok_or_else(|| format!("{where_path}: expected array"))?;

@@ -69,10 +69,7 @@ pub fn spare_ram_gib(info: &HardwareInfo, reserves: &crate::resources::Reserves)
     (ram_total_gib - reserve).max(0.0)
 }
 
-pub fn quant_examples_for_sharded(
-    slot_memory: f64,
-    context: usize,
-) -> (Vec<QuantExample>, String) {
+pub fn quant_examples_for_sharded(slot_memory: f64, context: usize) -> (Vec<QuantExample>, String) {
     let runtime = "llamacpp";
     let examples = quant_examples(slot_memory, runtime, context, kv_factor(runtime));
     if examples.is_empty() {

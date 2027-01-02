@@ -334,34 +334,106 @@ pub fn facet_affinity_score(target: &FacetPath, model_facets: &[FacetPath]) -> f
 /// Built-in specialty verification roles from `rules/bench_suites.json`:
 /// `(suite_role, canonical_facet_path, target_tier)`.
 pub const SPECIALTY_BENCH_ROLES: &[(&str, &str, locaility_core::shared_types::Tier)] = &[
-    ("openusd-3d", "spatial-3d/scene/openusd", locaility_core::shared_types::Tier::Large),
-    ("gui-control", "control/gui/desktop", locaility_core::shared_types::Tier::Medium),
-    ("vector-2d", "art-2d/vector/svg", locaility_core::shared_types::Tier::Medium),
-    ("analytics", "analytics/data/statistics", locaility_core::shared_types::Tier::Medium),
+    (
+        "openusd-3d",
+        "spatial-3d/scene/openusd",
+        locaility_core::shared_types::Tier::Large,
+    ),
+    (
+        "gui-control",
+        "control/gui/desktop",
+        locaility_core::shared_types::Tier::Medium,
+    ),
+    (
+        "vector-2d",
+        "art-2d/vector/svg",
+        locaility_core::shared_types::Tier::Medium,
+    ),
+    (
+        "analytics",
+        "analytics/data/statistics",
+        locaility_core::shared_types::Tier::Medium,
+    ),
     (
         "accounting",
         "business/accounting/reconciliation",
         locaility_core::shared_types::Tier::Medium,
     ),
-    ("reasoning", "research/math/symbolic", locaility_core::shared_types::Tier::Large),
-    ("code-rust", "code/systems/rust", locaility_core::shared_types::Tier::Large),
-    ("code-typescript", "code/web/typescript", locaility_core::shared_types::Tier::Large),
+    (
+        "reasoning",
+        "research/math/symbolic",
+        locaility_core::shared_types::Tier::Large,
+    ),
+    (
+        "code-rust",
+        "code/systems/rust",
+        locaility_core::shared_types::Tier::Large,
+    ),
+    (
+        "code-typescript",
+        "code/web/typescript",
+        locaility_core::shared_types::Tier::Large,
+    ),
     (
         "research-synthesis",
         "research/synthesis/literature",
         locaility_core::shared_types::Tier::Large,
     ),
-    ("vision-vqa", "vision/understanding/vqa", locaility_core::shared_types::Tier::Medium),
-    ("audio-speech", "audio/speech/postprocess", locaility_core::shared_types::Tier::Medium),
-    ("audio-stt", "audio/speech/stt", locaility_core::shared_types::Tier::Small),
-    ("audio-tts", "audio/speech/tts", locaility_core::shared_types::Tier::Small),
-    ("image-gen", "art-2d/raster/illustration", locaility_core::shared_types::Tier::Medium),
-    ("3d-gen", "spatial-3d/mesh/generation", locaility_core::shared_types::Tier::Medium),
-    ("video-gen", "video/generative/clip", locaility_core::shared_types::Tier::Large),
-    ("dcc-3d", "spatial-3d/dcc", locaility_core::shared_types::Tier::Large),
-    ("shaders-render", "spatial-3d/render/shaders", locaility_core::shared_types::Tier::Large),
-    ("cad-eda", "engineering/cad/parametric", locaility_core::shared_types::Tier::Large),
-    ("game-engines", "code/game", locaility_core::shared_types::Tier::Large),
+    (
+        "vision-vqa",
+        "vision/understanding/vqa",
+        locaility_core::shared_types::Tier::Medium,
+    ),
+    (
+        "audio-speech",
+        "audio/speech/postprocess",
+        locaility_core::shared_types::Tier::Medium,
+    ),
+    (
+        "audio-stt",
+        "audio/speech/stt",
+        locaility_core::shared_types::Tier::Small,
+    ),
+    (
+        "audio-tts",
+        "audio/speech/tts",
+        locaility_core::shared_types::Tier::Small,
+    ),
+    (
+        "image-gen",
+        "art-2d/raster/illustration",
+        locaility_core::shared_types::Tier::Medium,
+    ),
+    (
+        "3d-gen",
+        "spatial-3d/mesh/generation",
+        locaility_core::shared_types::Tier::Medium,
+    ),
+    (
+        "video-gen",
+        "video/generative/clip",
+        locaility_core::shared_types::Tier::Large,
+    ),
+    (
+        "dcc-3d",
+        "spatial-3d/dcc",
+        locaility_core::shared_types::Tier::Large,
+    ),
+    (
+        "shaders-render",
+        "spatial-3d/render/shaders",
+        locaility_core::shared_types::Tier::Large,
+    ),
+    (
+        "cad-eda",
+        "engineering/cad/parametric",
+        locaility_core::shared_types::Tier::Large,
+    ),
+    (
+        "game-engines",
+        "code/game",
+        locaility_core::shared_types::Tier::Large,
+    ),
     (
         "science-gis-quantum",
         "research/science/domain",
@@ -372,7 +444,11 @@ pub const SPECIALTY_BENCH_ROLES: &[(&str, &str, locaility_core::shared_types::Ti
         "code/security/reverse-engineering",
         locaility_core::shared_types::Tier::Large,
     ),
-    ("office-data", "office/document/automation", locaility_core::shared_types::Tier::Medium),
+    (
+        "office-data",
+        "office/document/automation",
+        locaility_core::shared_types::Tier::Medium,
+    ),
 ];
 
 /// Map a benchmark suite or role identifier (`"openusd-3d"`, `"openusd-3d-v1"`,

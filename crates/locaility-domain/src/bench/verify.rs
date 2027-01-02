@@ -384,7 +384,9 @@ pub fn invoke_auto_trial_if_registered(
     state_dir: &std::path::Path,
     candidate: &crate::finder::challengers::ChallengerCandidate,
 ) -> Option<ModelTrialOutcome> {
-    AUTO_TRIAL_RUNNER.get().and_then(|f| f(state_dir, candidate))
+    AUTO_TRIAL_RUNNER
+        .get()
+        .and_then(|f| f(state_dir, candidate))
 }
 
 #[cfg(test)]

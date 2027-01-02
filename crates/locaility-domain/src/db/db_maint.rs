@@ -4,8 +4,8 @@
 //! restart-safe cumulative `Wh` bucket folding, 30-day usage/effort pruning,
 //! and periodic incremental SQLite compaction + glibc heap trimming.
 
-use std::collections::BTreeMap;
 use rusqlite::{params, Connection};
+use std::collections::BTreeMap;
 
 use crate::clock;
 use crate::config::StorageConfig;

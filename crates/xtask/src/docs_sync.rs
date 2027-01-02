@@ -21,7 +21,6 @@ const ROOT_LINK_DOCS: &[&str] = &[
     "DISCLAIMER.md",
     "THIRD_PARTY_NOTICES.md",
     "STABILITY.md",
-    "gateway/README.md",
 ];
 
 fn collect_md_in_dir(dir: &Path, root: &Path, recursive: bool, out: &mut BTreeSet<String>) {

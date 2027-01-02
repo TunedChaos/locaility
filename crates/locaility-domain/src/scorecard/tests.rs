@@ -506,11 +506,11 @@ fn passive_media_usage_records_facet_scorecards_only_and_honors_custom_tag() {
 
 #[test]
 fn worker_health_facet_summaries_round_trip_additively_and_preserve_coordinator_escalations() {
-    use crate::scorecard::parse_health_report;
     use crate::scorecard::facet_store::{
         get_facet_scorecard, merge_remote_worker_facet_summaries, record_facet_lineage_outcome,
         record_retroactive_facet_escalation, FacetScorecardKey,
     };
+    use crate::scorecard::parse_health_report;
     use crate::scorecard::FacetScorecardSummary;
 
     // 1. Legacy worker `/health` JSON without `facet_scorecard_summaries` parses cleanly.

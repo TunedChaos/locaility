@@ -1,0 +1,32 @@
+# crates/locaility-cli/Cargo.toml
+[package]
+name = "locaility-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Unified multi-call CLI, MCP server, interactive TUI, benchmark runner, and daemon entrypoint (locaility-gateway) for LocAIlity."
+
+[[bin]]
+name = "locaility-gateway"
+path = "src/main.rs"
+
+[dependencies]
+locaility-core.workspace = true
+locaility-domain.workspace = true
+locaility-server.workspace = true
+tokio.workspace = true
+axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rusqlite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

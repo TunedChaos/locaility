@@ -37,11 +37,7 @@ pub fn health_version(health: &Value) -> Option<&str> {
     health.get("version").and_then(Value::as_str)
 }
 
-pub fn classify_restart(
-    health: &Value,
-    target_version: &str,
-    dry_run: bool,
-) -> RestartDecision {
+pub fn classify_restart(health: &Value, target_version: &str, dry_run: bool) -> RestartDecision {
     if health_version(health) == Some(target_version) {
         return RestartDecision::UpToDate;
     }

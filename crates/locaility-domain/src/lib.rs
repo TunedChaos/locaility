@@ -42,11 +42,11 @@ pub use rules_group::{rules, rules_audit, verify_receipt};
 // keep clean `crate::*` paths and 99% git rename similarity.
 pub use locaility_core::config_group::{config, config_normalize};
 pub use locaility_core::{
-    app_guard, app_identity, cli_primitives, clock, crypto, db_pragmas, device, error,
-    error_slice, fs_paths, hardware, hardware_caps, hardware_caps_drift, hardware_live,
-    hardware_net, hardware_storage, http_client, kit, licensing, mem_diet, node_auth,
-    node_transport, queue_store, resources, safe_json, sanitize, scrub, secrets, secrets_store,
-    shared_types, slot_identity, slot_migration, version,
+    app_guard, app_identity, cli_primitives, clock, crypto, db_pragmas, device, error, error_slice,
+    fs_paths, hardware, hardware_caps, hardware_caps_drift, hardware_live, hardware_net,
+    hardware_storage, http_client, kit, licensing, mem_diet, node_auth, node_transport,
+    queue_store, resources, safe_json, sanitize, scrub, secrets, secrets_store, shared_types,
+    slot_identity, slot_migration, version,
 };
 
 #[doc(hidden)]

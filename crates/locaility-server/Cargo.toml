@@ -1,0 +1,33 @@
+# crates/locaility-server/Cargo.toml
+[package]
+name = "locaility-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Axum HTTP/WebSocket inference gateway, distributed worker node daemon, multi-slot scheduler, native runtime orchestration, and admin control plane for LocAIlity."
+
+[dependencies]
+locaility-core.workspace = true
+locaility-domain.workspace = true
+locaility-dashboard.workspace = true
+tokio.workspace = true
+axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rusqlite.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+socket2.workspace = true
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

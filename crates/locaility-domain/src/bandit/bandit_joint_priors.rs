@@ -20,10 +20,7 @@ pub fn decayed_external_weight(empirical_runs: u64) -> f64 {
     MAX_EXTERNAL_PRIOR_WEIGHT * (-(empirical_runs as f64) / EXTERNAL_DECAY_TAU).exp()
 }
 
-pub fn project_model_quality_01(
-    entry: &ModelIntelEntry,
-    role_hint: Option<&str>,
-) -> Option<f64> {
+pub fn project_model_quality_01(entry: &ModelIntelEntry, role_hint: Option<&str>) -> Option<f64> {
     let role = role_hint.unwrap_or("code").trim().to_ascii_lowercase();
     let raw = if role.contains("code") || role.contains("build") || role.contains("edit") {
         entry.quality_coding.or(entry.quality_intelligence)

@@ -100,3 +100,26 @@ pub fn resolve_configured_model_file(entry: &serde_json::Value) -> Option<PathBu
     }
     crate::licensing::sidecar::resolve_hf_cached_weight_file(entry)
 }
+
+/// Directory storing pruned rule file backups (`<state_dir>/backups/rules`).
+pub fn rule_backup_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("backups").join("rules")
+}
+
+/// Map `(os, arch)` to the prebuilt release target triple and archive extension.
+pub fn target_triple_for(os: &str, arch: &str) -> Result<(&'static str, &'static str), String> {
+    match (os, arch) {
+        ("linux", "x86_64") => Ok(("x86_64-unknown-linux-gnu", "tar.gz")),
+        ("linux", "aarch64") => Ok(("aarch64-unknown-linux-gnu", "tar.gz")),
+        ("macos", "aarch64") => Ok(("aarch64-apple-darwin", "tar.gz")),
+        ("windows", "x86_64") => Ok(("x86_64-pc-windows-msvc", "zip")),
+        _ => Err(format!(
+            "no prebuilt release binary for {os}/{arch}; build from source with `locaility update --from-source`"
+        )),
+    }
+}
+
+/// Prebuilt release target triple and archive extension for the current host.
+pub fn current_target_triple() -> Result<(&'static str, &'static str), String> {
+    target_triple_for(std::env::consts::OS, std::env::consts::ARCH)
+}

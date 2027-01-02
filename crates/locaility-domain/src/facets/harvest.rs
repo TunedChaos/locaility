@@ -57,11 +57,7 @@ fn add_facet(out: &mut Vec<FacetPath>, fp: FacetPath) {
     }
 }
 
-pub fn harvest_free_text(
-    text_lower: &str,
-    facets: &mut Vec<FacetPath>,
-    mods: &mut Vec<Modality>,
-) {
+pub fn harvest_free_text(text_lower: &str, facets: &mut Vec<FacetPath>, mods: &mut Vec<Modality>) {
     let cat = live_facet_catalog_arc();
     harvest_free_text_with_catalog(text_lower, &cat, facets, mods);
 }

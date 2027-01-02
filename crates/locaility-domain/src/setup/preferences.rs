@@ -307,7 +307,10 @@ pub use preferences_mutate::{
 pub(super) use preferences_mutate::{question_text, write_config};
 
 /// Build the structured UI/API preferences descriptor list for `<state_dir>/config.json`.
-pub fn build_preferences(state_dir: &std::path::Path, cfg: &serde_json::Value) -> Vec<serde_json::Value> {
+pub fn build_preferences(
+    state_dir: &std::path::Path,
+    cfg: &serde_json::Value,
+) -> Vec<serde_json::Value> {
     let answers = load_answers(state_dir);
     PREF_KEYS
         .iter()

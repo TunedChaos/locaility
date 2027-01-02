@@ -11,8 +11,7 @@ use rusqlite::{params, Connection};
 /// locaility-bench* (bench-cloud, bench calibrate, bench speed, bench-ab).
 /// Benchmark rows stay in usage totals and energy, but are left out of the
 /// savings estimate and the retry stats and reported on their own line.
-pub const BENCHMARK_SQL: &str =
-    "(COALESCE(agent, '') IN ('locaility-bench', 'bench-cloud') \
+pub const BENCHMARK_SQL: &str = "(COALESCE(agent, '') IN ('locaility-bench', 'bench-cloud') \
      OR COALESCE(task_id, '') LIKE 'bench-%' \
      OR COALESCE(task_id, '') LIKE 'locaility-bench%')";
 

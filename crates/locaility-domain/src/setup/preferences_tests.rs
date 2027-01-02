@@ -375,10 +375,8 @@ fn require_attestation_exposes_canonical_choices_and_normalizes_aliases() {
     assert_eq!(written, json!("on"));
     assert_eq!(cfg["preferences"]["require_attestation"], json!("on"));
 
-    let built = super::build_preferences(
-        &dir,
-        &json!({"preferences": {"require_attestation": true}}),
-    );
+    let built =
+        super::build_preferences(&dir, &json!({"preferences": {"require_attestation": true}}));
     let item = built
         .iter()
         .find(|p| p["id"] == "require_attestation")

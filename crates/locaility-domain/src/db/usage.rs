@@ -710,7 +710,10 @@ mod roi;
 #[cfg(test)]
 pub use roi::roi_fields;
 use roi::{build_report, empty_report, import_jsonl};
-pub use roi::{price_local_savings, query_cloud_totals, roi_fields_with_cloud_spend, round4, CloudTotals, RoiTotals};
+pub use roi::{
+    price_local_savings, query_cloud_totals, roi_fields_with_cloud_spend, round4, CloudTotals,
+    RoiTotals,
+};
 
 #[path = "usage_interrupted.rs"]
 mod interrupted;
