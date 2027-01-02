@@ -70,52 +70,67 @@ fn const_hex_char(nib: u8) -> char {
     }
 }
 
+/// Fill `buf` with cryptographic random bytes from the OS CSPRNG without
+/// spawning external subprocesses or reading `PATH`.
+pub(crate) fn fill_os_csprng(buf: &mut [u8]) -> Result<(), String> {
+    if buf.is_empty() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut file = std::fs::File::open("/dev/urandom")
+            .map_err(|e| format!("cannot open /dev/urandom: {e}"))?;
+        file.read_exact(buf)
+            .map_err(|e| format!("cannot read {} bytes from /dev/urandom: {e}", buf.len()))
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let len_u32 = u32::try_from(buf.len())
+            .map_err(|_| "CSPRNG buffer length exceeds u32::MAX".to_string())?;
+        // SAFETY: `buf` is a valid mutable slice of `len_u32` bytes, and
+        // `h_algorithm == null` with `BCRYPT_USE_SYSTEM_PREFERRED_RNG` writes
+        // `len_u32` system-preferred CSPRNG bytes into `pb_buffer`.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                len_u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status < 0 {
+            return Err(format!(
+                "BCryptGenRandom failed with NTSTATUS {:#010x}",
+                status as u32
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = buf;
+        Err("no secure random source is available on this platform".to_string())
+    }
+}
+
 /// Generate a fresh cryptographic RFC 4122 version 4 UUID using OS CSPRNG bytes.
 pub fn generate_uuid_v4() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    fill_csprng_16b(&mut bytes)?;
+    fill_os_csprng(&mut bytes)?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Ok(format_128b_hyphenated(bytes))
-}
-
-#[cfg(unix)]
-fn fill_csprng_16b(buf: &mut [u8; 16]) -> Result<(), String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|e| format!("cannot open /dev/urandom: {e}"))?;
-    file.read_exact(buf)
-        .map_err(|e| format!("cannot read 16 bytes from /dev/urandom: {e}"))
-}
-
-#[cfg(windows)]
-fn fill_csprng_16b(buf: &mut [u8; 16]) -> Result<(), String> {
-    let script = "$b = New-Object byte[] 16; \
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); \
-        ($b | ForEach-Object { $_.ToString(\"x2\") }) -join \"\"";
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .map_err(|e| format!("cannot run powershell for random bytes: {e}"))?;
-    if !out.status.success() {
-        return Err("powershell random byte generation failed".to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let hb = text.trim().as_bytes();
-    if hb.len() != 32 {
-        return Err("powershell returned unexpected random byte length".to_string());
-    }
-    for (idx, slot) in buf.iter_mut().enumerate() {
-        let hi = const_hex_nibble(hb[idx * 2]).ok_or("invalid random hex nibble")?;
-        let lo = const_hex_nibble(hb[idx * 2 + 1]).ok_or("invalid random hex nibble")?;
-        *slot = (hi << 4) | lo;
-    }
-    Ok(())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn fill_csprng_16b(_buf: &mut [u8; 16]) -> Result<(), String> {
-    Err("no secure random source is available on this platform".to_string())
 }
 
 fn const_hex_nibble(b: u8) -> Option<u8> {
@@ -678,5 +693,23 @@ mod tests {
             priority_slot_node_cmp("gpu0", "local", "cpu", "cpu0", "worker-a", "cpu"),
             Ordering::Less
         );
+    }
+
+    #[test]
+    fn csprng_uuid_and_hex_token_succeed_with_empty_path() {
+        let _path = crate::kit::test_env::EnvGuard::set("PATH", "");
+        fill_os_csprng(&mut []).expect("empty slice succeeds");
+        let u1 = generate_uuid_v4().expect("uuid v4 with empty PATH");
+        let u2 = generate_uuid_v4().expect("second uuid v4 with empty PATH");
+        assert!(is_valid_uuid(&u1));
+        assert!(is_valid_uuid(&u2));
+        assert_ne!(u1, u2);
+        let t1 = crate::cli_install::role::generate_hex_token_32b()
+            .expect("32-byte hex token with empty PATH");
+        let t2 = crate::cli_install::role::generate_hex_token_32b()
+            .expect("second 32-byte hex token with empty PATH");
+        assert_eq!(t1.len(), 64);
+        assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(t1, t2);
     }
 }

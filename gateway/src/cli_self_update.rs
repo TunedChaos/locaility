@@ -255,7 +255,17 @@ fn extract_gateway_binary(
             _ => {
                 #[cfg(windows)]
                 {
-                    Command::new("powershell")
+                    let ps_bin = std::env::var_os("SystemRoot")
+                        .map(PathBuf::from)
+                        .map(|r| {
+                            r.join("System32")
+                                .join("WindowsPowerShell")
+                                .join("v1.0")
+                                .join("powershell.exe")
+                        })
+                        .filter(|p| p.is_file())
+                        .unwrap_or_else(|| PathBuf::from("powershell"));
+                    Command::new(ps_bin)
                         .args([
                             "-NoProfile",
                             "-Command",
