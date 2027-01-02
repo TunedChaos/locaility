@@ -46,6 +46,7 @@
       "storage_pools",
       "tensor_split",
       "threads",
+      "tools",
       "webhooks"
     ],
     "subsystem_blocks": [
@@ -148,6 +149,24 @@
           "hardware_fingerprint",
           "model_id",
           "harness_id",
+          "task_tier",
+          "alpha",
+          "beta",
+          "ewma_latency_ms",
+          "ewma_tok_s",
+          "ewma_wh",
+          "total_runs",
+          "escalations",
+          "last_used_at",
+          "updated_at"
+        ],
+        "joint_arm_scorecards": [
+          "node_id",
+          "hardware_fingerprint",
+          "model_id",
+          "harness_id",
+          "bridge_id",
+          "facet",
           "task_tier",
           "alpha",
           "beta",
@@ -498,6 +517,7 @@
       "pending",
       "prune",
       "remove",
+      "repair-tools",
       "run-pending",
       "status"
     ],

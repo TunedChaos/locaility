@@ -142,6 +142,7 @@ mod runtime;
 mod safe_json;
 mod sanitize;
 mod sched_admin;
+mod sched_load_guard;
 mod sched_nodes;
 mod scheduler;
 mod schema;
@@ -446,6 +447,9 @@ fn main() {
         "mcp" => std::process::exit(rt.block_on(mcp::run(args_vec, default_state_dir()))),
         "tts_serve" => {
             std::process::exit(rt.block_on(runtime::piper_tts::run_tts_server(args_vec)))
+        }
+        "tool_media_serve" => {
+            std::process::exit(rt.block_on(runtime::tool_media::run_tool_media_server(args_vec)))
         }
         _ => rt.block_on(run_gateway(args_vec)),
     }

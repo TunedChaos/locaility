@@ -404,6 +404,21 @@ pub(crate) fn init_usage_record(
     }
 }
 
+pub(crate) fn extract_passive_joint(
+    headers: &HeaderMap,
+    body_json: &Value,
+) -> Option<(String, String)> {
+    let explicit_bridge = header_str(headers, "X-LOCAILITY-Bridge");
+    let explicit_tag = header_str(headers, "X-LOCAILITY-Facet")
+        .or_else(|| header_str(headers, "X-LOCAILITY-Tag"))
+        .or_else(|| header_str(headers, "X-LOCAILITY-Task-Kind"));
+    crate::scorecard::joint_arm_store::detect_bridge_and_facet_from_payload(
+        explicit_bridge.as_deref(),
+        explicit_tag.as_deref(),
+        body_json,
+    )
+}
+
 /// Acquire a slot for `model` with request-id cancellation tracking (issues
 /// #45, #46). Optional `cancel_fmt` lets native protocol adapters format
 /// `410 Gone` cancellation responses in their wire shape.

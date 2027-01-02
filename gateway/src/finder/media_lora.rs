@@ -626,6 +626,44 @@ pub fn verify_media_artifact(rel: &str, path: &Path) -> Result<(), String> {
     }
 }
 
+/// Resolve a named catalog capability or synthesize a hierarchical facet spec (`domain/sub/leaf`).
+pub fn resolve_capability_spec(caps: &[(String, Value)], cap: &str) -> Result<Value, FindError> {
+    if let Some((_, v)) = caps.iter().find(|(k, _)| k == cap) {
+        return Ok(v.clone());
+    }
+    if cap.contains('/') {
+        if let Some((fp, seed)) = crate::facets::resolve_freeform_facet(cap) {
+            if fp.as_str() != "general" {
+                let pipe = seed
+                    .as_ref()
+                    .map_or("text-generation", |s| s.hf_pipeline.as_str());
+                let kind_val = if matches!(
+                    pipe,
+                    "text-generation"
+                        | "image-text-to-text"
+                        | "feature-extraction"
+                        | "text-ranking"
+                        | "translation"
+                ) {
+                    "gguf"
+                } else {
+                    "tool"
+                };
+                return Ok(json!({
+                    "kind": kind_val,
+                    "pipeline": pipe,
+                    "desc": format!("hierarchical facet {}", fp.as_str()),
+                }));
+            }
+        }
+    }
+    let known: Vec<&str> = caps.iter().map(|(k, _)| k.as_str()).collect();
+    Err(FindError::new(
+        format!("unknown capability '{cap}'. Known: {}", known.join(", ")),
+        2,
+    ))
+}
+
 #[cfg(test)]
 #[path = "media_lora_tests.rs"]
 mod tests;

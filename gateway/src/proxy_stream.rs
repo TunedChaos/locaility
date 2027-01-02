@@ -56,6 +56,7 @@ pub(crate) struct StreamFinalizer {
     queue_guard: Option<crate::queue_store::QueueGuard>,
     /// Optional per-model profile `max_rounds` cap override.
     max_rounds_override: Option<i64>,
+    passive_joint: Option<(String, String)>,
 }
 
 struct LiveTrackingCtx {
@@ -274,7 +275,13 @@ impl StreamFinalizer {
             finalized: false,
             queue_guard: None,
             max_rounds_override: None,
+            passive_joint: None,
         }
+    }
+
+    pub(crate) fn with_passive_joint(mut self, passive_joint: Option<(String, String)>) -> Self {
+        self.passive_joint = passive_joint;
+        self
     }
 
     /// Override the task-hold fix-round cap with the resolved model profile's `max_rounds`.
@@ -358,7 +365,8 @@ impl StreamFinalizer {
                 );
             }
         }
-        self.usage.append_record_sync(&mut self.record);
+        self.usage
+            .append_record_sync_with_joint(&mut self.record, self.passive_joint.as_ref());
         // Finalize live state BEFORE releasing the slot so a queued turn
         // starting immediately cannot race with this completion.
         if self.disconnected && cancel_reason.is_none() {

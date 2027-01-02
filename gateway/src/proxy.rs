@@ -101,6 +101,7 @@ pub async fn proxy(
         raw = Bytes::from(serde_json::to_vec(&body_json).unwrap_or_default());
     }
     let stream = json_truthy(body_json.get("stream"));
+    let passive_joint = extract_passive_joint(&headers, &body_json);
     let mut record = init_usage_record(&headers, &body_json, &model, &path, stream);
     if record.reason.is_none() {
         record.reason = target.routing_source.map(|s| s.as_str().to_string());
@@ -297,7 +298,8 @@ pub async fn proxy(
         )
         .with_task_events(request_id.clone(), callback_url)
         .with_queue_guard(handed_queue)
-        .with_max_rounds(profile_report.max_rounds);
+        .with_max_rounds(profile_report.max_rounds)
+        .with_passive_joint(passive_joint);
         let eff_max_tokens = body_json
             .get("max_tokens")
             .or_else(|| body_json.get("max_completion_tokens"))
@@ -605,7 +607,10 @@ pub async fn proxy(
         callback_url.as_deref(),
         record.status.is_some_and(|s| s >= 400),
     );
-    state.usage.append_record(record).await;
+    state
+        .usage
+        .append_record_with_joint(record, passive_joint)
+        .await;
     // Live view (issue #17): finalize before releasing the slot so the next
     // queued turn cannot race with this request's completion.
     finish_live_request(&state, &dispatch, &payload, live_req_id);
@@ -650,10 +655,11 @@ mod stream_util;
 pub(crate) use helpers::{
     acquire_dispatch_excluding, acquire_dispatch_for_request, apply_secret_guard,
     backend_unreachable, build_locaility_headers, emit_task_cancelled, emit_task_cancelled_fields,
-    emit_task_outcome, enqueue_queued_prompt, extract_callback_url_validated, extract_task_request,
-    finalize_task_hold, finish_live_request, init_usage_record, json_truthy, live_enabled,
-    new_request_id, parse_json_body, post_backend_raw, resolve_model_and_rewrite,
-    rewrite_api_model, scheduler_counts, stamp_record, start_live_tracking,
+    emit_task_outcome, enqueue_queued_prompt, extract_callback_url_validated,
+    extract_passive_joint, extract_task_request, finalize_task_hold, finish_live_request,
+    init_usage_record, json_truthy, live_enabled, new_request_id, parse_json_body,
+    post_backend_raw, resolve_model_and_rewrite, rewrite_api_model, scheduler_counts, stamp_record,
+    start_live_tracking,
 };
 #[cfg(test)]
 use helpers::{backend_url, extract_agent, extract_task};

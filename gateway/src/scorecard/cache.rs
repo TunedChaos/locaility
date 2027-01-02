@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use super::facet_store::{load_all_facet_scorecards, FacetScorecard, FacetScorecardKey};
 use super::fingerprint::match_feasible_arms;
 use super::harness_store::{load_all_harness_scorecards, HarnessScorecard, HarnessScorecardKey};
+use super::joint_arm_store::{
+    load_all_joint_arm_scorecards, JointArmScorecard, JointArmScorecardKey,
+};
 use super::store::{open_readonly, row_to_scorecard, table_exists, LoadScorecardsError};
 use super::{FacetScorecardSummary, ModelScorecard, ScorecardKey, TierScorecardSummary};
 use crate::selector::Tier;
@@ -35,6 +38,7 @@ pub struct CachedScorecards {
     model_cards: BTreeMap<ScorecardKey, ModelScorecard>,
     harness_cards: BTreeMap<HarnessScorecardKey, HarnessScorecard>,
     facet_cards: BTreeMap<FacetScorecardKey, FacetScorecard>,
+    joint_cards: BTreeMap<JointArmScorecardKey, JointArmScorecard>,
     latest_node_watts: BTreeMap<String, f64>,
 }
 
@@ -49,6 +53,10 @@ impl CachedScorecards {
 
     pub fn get_facet(&self, key: &FacetScorecardKey) -> Option<&FacetScorecard> {
         self.facet_cards.get(key)
+    }
+
+    pub fn get_joint_arm(&self, key: &JointArmScorecardKey) -> Option<&JointArmScorecard> {
+        self.joint_cards.get(key)
     }
 
     pub fn facet_cards(&self) -> &BTreeMap<FacetScorecardKey, FacetScorecard> {
@@ -212,11 +220,13 @@ fn load_snapshot_from_conn(conn: &rusqlite::Connection) -> Result<Arc<CachedScor
     let model_cards = load_all_model_scorecards(conn)?;
     let harness_cards = load_all_harness_scorecards(conn)?;
     let facet_cards = load_all_facet_scorecards(conn)?;
+    let joint_cards = load_all_joint_arm_scorecards(conn)?;
     let latest_node_watts = load_latest_node_watts(conn);
     Ok(Arc::new(CachedScorecards {
         model_cards,
         harness_cards,
         facet_cards,
+        joint_cards,
         latest_node_watts,
     }))
 }
