@@ -66,7 +66,7 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+pub fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         let s = path.to_string_lossy();

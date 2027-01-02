@@ -270,9 +270,12 @@ fn git_helpers_ignore_inherited_git_dir_from_hooks() {
     let subdir = repo.join("nested/sub");
     fs::create_dir_all(&subdir).unwrap();
     let _rel_gd = EnvGuard::set("GIT_DIR", ".git");
+    let expected_repo = crate::verify_receipt::strip_windows_verbatim(
+        fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone()),
+    );
     assert_eq!(
         crate::verify_receipt::resolve_git_toplevel(&subdir),
-        Some(fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone())),
+        Some(expected_repo),
         "resolve_git_toplevel on subdir must ignore inherited GIT_DIR=.git"
     );
     let hook_chk =
