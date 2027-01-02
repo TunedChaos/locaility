@@ -11,7 +11,8 @@ use crate::config::{Config, ModelSpec};
 use crate::facets::harvest::harvest_from_model_spec;
 #[cfg(unix)]
 use crate::finder::harvest_cmd::{plan_and_apply_harvest, HarvestOpts};
-use crate::scorecard::facet_store::{list_for_node_fingerprint, FacetScorecard};
+use crate::scorecard::facet_coalesce::coalesce_facet_cards;
+use crate::scorecard::facet_store::{list_for_node_base_fingerprint, FacetScorecard};
 use crate::scorecard::fingerprint::local_hardware_fingerprint;
 use crate::scorecard::store::open_readonly;
 
@@ -71,11 +72,19 @@ pub fn summarize_model_facets(name: &str, spec: &ModelSpec) -> String {
 /// Collect up to 8 top specialty facet leaders from `facet_scorecards` and configured models.
 pub fn collect_tui_facet_leaders(state_dir: &Path, cfg: &Config) -> Vec<TuiFacetLeader> {
     let fp = local_hardware_fingerprint(cfg, &[]);
-    let cards: Vec<FacetScorecard> = open_readonly(state_dir)
+    let raw_cards: Vec<(FacetScorecard, &str)> = open_readonly(state_dir)
         .ok()
         .flatten()
-        .and_then(|conn| list_for_node_fingerprint(&conn, "local", &fp).ok())
-        .unwrap_or_default();
+        .and_then(|conn| list_for_node_base_fingerprint(&conn, "local", &fp).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c, "sqlite"))
+        .collect();
+    let base_fps = BTreeMap::from([("local".to_string(), fp)]);
+    let cards: Vec<FacetScorecard> = coalesce_facet_cards(cfg, raw_cards, &base_fps)
+        .into_iter()
+        .map(|c| c.card)
+        .collect();
 
     let mut grouped: BTreeMap<String, Vec<&FacetScorecard>> = BTreeMap::new();
     for c in &cards {

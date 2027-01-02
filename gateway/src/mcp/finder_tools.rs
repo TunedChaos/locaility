@@ -340,7 +340,7 @@ fn exec_find_manage(args: &Value, state_dir: &Path) -> Value {
         save_config_with_backup,
     };
     use crate::finder::hf::{is_model_downloaded, load_catalog, model_caps};
-    use crate::finder::prune::{parse_models_cleanup_config, plan_prune, query_model_usage};
+    use crate::finder::prune::plan_prune_from_state_dir;
 
     let action = args
         .get("action")
@@ -397,15 +397,9 @@ fn exec_find_manage(args: &Value, state_dir: &Path) -> Value {
             }
         }
         "prune" => {
-            let cc = parse_models_cleanup_config(&cfg);
-            let win = args
-                .get("window_days")
-                .and_then(Value::as_u64)
-                .unwrap_or(cc.window_days);
+            let win = args.get("window_days").and_then(Value::as_u64);
             let min_req = args.get("min_requests").and_then(Value::as_u64);
-            let now_s = crate::monitor::now_epoch();
-            let usage = query_model_usage(state_dir, win, now_s);
-            let report = plan_prune(&cfg, &usage, Some(win), min_req);
+            let report = plan_prune_from_state_dir(state_dir, &cfg, win, min_req);
             let mut removed = Vec::new();
             if apply {
                 if let Some(models_obj) = cfg.get_mut("models").and_then(Value::as_object_mut) {

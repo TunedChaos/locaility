@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::scorecard::{ModelScorecard, ScorecardKey, TierScorecardSummary};
+use crate::scorecard::{FacetScorecardSummary, ModelScorecard, ScorecardKey, TierScorecardSummary};
 use crate::selector::Tier;
 use crate::state::AppState;
 
@@ -122,12 +122,15 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
     let mut node_fingerprints: BTreeMap<String, String> = BTreeMap::new();
     node_fingerprints.insert("local".to_string(), local_fp.clone());
     let mut remote_summaries: BTreeMap<String, Vec<TierScorecardSummary>> = BTreeMap::new();
+    let mut remote_facet_summaries: BTreeMap<String, Vec<FacetScorecardSummary>> = BTreeMap::new();
     for name in &remote_nodes {
         let (fp, summaries) = state.node_health.scorecards_for(name);
-        if let Some(fp) = fp {
+        let (facet_fp, f_summaries) = state.node_health.facet_scorecards_for(name);
+        if let Some(fp) = fp.or(facet_fp) {
             node_fingerprints.insert(name.clone(), fp);
         }
         remote_summaries.insert(name.clone(), summaries);
+        remote_facet_summaries.insert(name.clone(), f_summaries);
     }
 
     let mut rows: Vec<ModelScorecard> = Vec::new();
@@ -135,10 +138,11 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
     let mut facet_rows_json: Vec<Value> = Vec::new();
     let mut facet_leaders_json: Vec<Value> = Vec::new();
     if let Ok(conn) = state.usage.conn.lock() {
-        let (f_rows, f_leaders) = super::view_facets::build_facet_leaderboard_slice(
+        let (f_rows, f_leaders) = super::view_facets::build_facet_leaderboard_slice_with_remote(
             Some(&conn),
             &cfg_clone,
             &node_fingerprints,
+            &remote_facet_summaries,
         );
         facet_rows_json = f_rows;
         facet_leaders_json = f_leaders;
