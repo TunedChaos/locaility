@@ -7,11 +7,23 @@
 //! at least 10 percent higher throughput. With --promote a winning
 //! challenger is written into config.json and the gateway is reloaded.
 
+pub mod ab;
 pub mod auto_probe;
 pub mod auto_probe_facets;
 pub mod calibrate;
 pub mod calibrate_fleet;
 pub mod calibrate_record;
+pub mod charts;
+mod charts_pareto;
+pub mod charts_svg;
+pub mod cloud;
+mod cloud_args;
+mod cloud_energy;
+mod cloud_http;
+mod cloud_profiles;
+mod cloud_providers;
+mod cloud_providers_alt;
+mod cloud_selftest;
 pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
@@ -33,6 +45,7 @@ pub mod submit;
 pub mod submit_scrub;
 pub mod submit_suites;
 mod suites;
+pub mod task_verify;
 pub mod trial;
 mod verify;
 
@@ -65,6 +78,9 @@ const USAGE: &str = "locaility bench: benchmark a challenger model or measure mo
   locaility bench sync-priors [--file PATH] [--force] [--dry-run] [--json]
   locaility bench speed [MODEL...] [--mode raw|served|both] [--repeats N]
                         [--pp N] [--tg N] [--now] [--dry-run] [--json]
+  locaility bench ab [--mode local|cloud] [--model M] [--tasks PATH] [--out PATH]
+  locaility bench cloud (--self-test | --arm local|cloud|hybrid --provider P --model M [options])
+  locaility bench charts [--in PATH] [--out-dir DIR] [--svg-only]
   locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr] [--out PATH]
 
   --role ROLE      bench role: triage, code, writing, or reasoning
@@ -156,6 +172,15 @@ pub fn cmd_bench(argv: Vec<String>, state_dir: PathBuf) -> i32 {
     }
     if argv.first().map(String::as_str) == Some("speed") {
         return speed::cmd_bench_speed(&argv[1..], state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("ab") {
+        return ab::cmd_bench_ab(&argv[1..], state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("cloud") {
+        return cloud::cmd_bench_cloud(&argv[1..], state_dir);
+    }
+    if argv.first().map(String::as_str) == Some("charts") {
+        return charts::cmd_bench_charts(&argv[1..], state_dir);
     }
     if argv.first().map(String::as_str) == Some("submit") {
         return submit::cmd_bench_submit(&argv[1..], state_dir);
@@ -511,6 +536,147 @@ mod tests {
         assert_eq!(help_rc, 0);
         let bad_rc = cmd_bench(args(&["speed", "--nope"]), dir.clone());
         assert_eq!(bad_rc, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bench_ab_cloud_and_charts_subcommands_dispatch_and_run_selftest() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-subcmds");
+        assert_eq!(cmd_bench(args(&["ab", "--help"]), dir.clone()), 0);
+        assert_eq!(cmd_bench(args(&["ab", "--bogus"]), dir.clone()), 2);
+        assert_eq!(cmd_bench(args(&["cloud", "--help"]), dir.clone()), 0);
+        assert_eq!(cmd_bench(args(&["cloud", "--self-test"]), dir.clone()), 0);
+        assert_eq!(cmd_bench(args(&["charts", "--help"]), dir.clone()), 0);
+        assert_eq!(cmd_bench(args(&["charts", "--bogus"]), dir.clone()), 2);
+        let chart_in = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("docs/benchmarks/cloud-comparison-v0.11.json");
+        let chart_out = dir.join("charts");
+        assert_eq!(
+            cmd_bench(
+                args(&[
+                    "charts",
+                    "--in",
+                    chart_in.to_str().unwrap(),
+                    "--out-dir",
+                    chart_out.to_str().unwrap(),
+                    "--svg-only",
+                ]),
+                dir.clone()
+            ),
+            0
+        );
+        assert!(chart_out.join("bench-pareto-cost-quality.svg").is_file());
+        assert!(chart_out.join("bench-routine-vs-hard.svg").is_file());
+        assert!(chart_out.join("bench-latency-throughput.svg").is_file());
+        assert!(chart_out.join("bench-token-thinking.svg").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bench_cloud_out_write_error_and_hybrid_ledger_and_unique_task_tag() {
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-bench-p2-fixes");
+        let selftest_src = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bench/cloud_selftest.rs"),
+        )
+        .unwrap();
+        assert!(
+            !selftest_src.contains("set_var") && !selftest_src.contains("remove_var"),
+            "cloud_selftest.rs must not mutate process-wide env vars during multi-threaded tests"
+        );
+
+        // Unwritable --out parent (regular file instead of directory) must exit 1, not 0.
+        let blocker_file = dir.join("not-a-dir");
+        std::fs::write(&blocker_file, "file").unwrap();
+        let bad_out = blocker_file.join("report.json");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen_task_hdr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_release = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_bg = std::sync::Arc::clone(&seen_task_hdr);
+        let rel_bg = std::sync::Arc::clone(&seen_release);
+        let srv = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..8 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let req_line = req.lines().next().unwrap_or("");
+                if req_line.contains("/admin/energy/sample") {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    continue;
+                }
+                if req_line.contains("/v1/chat/completions") {
+                    for line in req.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("x-locaility-task") {
+                                *seen_bg.lock().unwrap() = v.trim().to_string();
+                            }
+                        }
+                    }
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"## Added\\n- ok\\n\"}}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                    continue;
+                }
+                if req_line.contains("/admin/tasks/") {
+                    *rel_bg.lock().unwrap() = req_line.to_string();
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    break;
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+
+        let rc = cmd_bench(
+            args(&[
+                "cloud",
+                "--arm",
+                "local",
+                "--provider",
+                "local",
+                "--gateway-url",
+                &format!("http://127.0.0.1:{port}"),
+                "--model",
+                "qwen4",
+                "--suite",
+                "routine",
+                "--max-rounds",
+                "1",
+                "--task",
+                "docs-changelog",
+                "--out",
+                bad_out.to_str().unwrap(),
+            ]),
+            dir.clone(),
+        );
+        let _ = srv.join();
+        assert_eq!(rc, 1, "unwritable --out path must fail with exit 1");
+        let task_hdr = seen_task_hdr.lock().unwrap().clone();
+        assert!(
+            task_hdr.starts_with("bench-")
+                && task_hdr.ends_with("-docs-changelog")
+                && task_hdr.len() > "bench--docs-changelog".len() + 6,
+            "expected per-run bench-<run_id>-docs-changelog header (#158), got '{task_hdr}'"
+        );
+        let rel_line = seen_release.lock().unwrap().clone();
+        assert!(
+            rel_line.contains(&format!("/admin/tasks/{task_hdr}/release")),
+            "expected release_local_task to use same per-run tag {task_hdr}, got '{rel_line}'"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

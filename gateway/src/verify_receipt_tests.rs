@@ -13,6 +13,10 @@ fn run_git(repo: &Path, args: &[&str]) {
         .arg("-C")
         .arg(repo)
         .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .output()
         .expect("git command");
     assert!(out.status.success(), "git {:?} failed", args);

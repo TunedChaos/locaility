@@ -143,7 +143,6 @@ fn is_dash_checked_path(rel: &str) -> bool {
             | "gateway/README.md"
     ) || [
         "docs/",
-        "profiles/",
         "rules/",
         "scripts/",
         "dashboard/src/",
@@ -153,7 +152,6 @@ fn is_dash_checked_path(rel: &str) -> bool {
         "gateway/src/",
         "gateway/tests/",
         "crates/",
-        "tests/",
     ]
     .iter()
     .any(|pref| rel.starts_with(pref))

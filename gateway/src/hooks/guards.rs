@@ -412,52 +412,124 @@ fn is_python_shebang(content: &str) -> bool {
     first_line.starts_with("#!") && first_line.to_ascii_lowercase().contains("python")
 }
 
-fn expand_parent(raw: &str) -> PathBuf {
-    let expanded = runtime::expand_home(raw);
-    expanded
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| expanded.clone())
+const FORBIDDEN_RUST_CORE_SCRIPT_EXTS: &[&str] = &[
+    "py", "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "rb", "js", "mjs", "cjs", "ts",
+];
+
+fn has_any_shebang(content: &str) -> bool {
+    content
+        .trim_start_matches(['\u{feff}', ' ', '\t'])
+        .starts_with("#!")
 }
 
-fn in_zero_python_repo(start: &Path) -> bool {
+fn find_repo_language_root(start: &Path) -> Option<(PathBuf, bool)> {
     let mut cur = Some(start);
     while let Some(dir) = cur {
-        if dir.join("crates/xtask/Cargo.toml").exists()
-            || dir.join("scripts/check-no-python.sh").exists()
-        {
-            return true;
+        if dir.join("crates/xtask/Cargo.toml").exists() {
+            return Some((dir.to_path_buf(), true));
+        }
+        if dir.join("scripts/check-no-python.sh").exists() {
+            return Some((dir.to_path_buf(), false));
         }
         cur = dir.parent();
     }
-    false
+    None
 }
 
-/// Deny writing a `*.py` file or a Python shebang script inside a repository
-/// that enforces the zero-Python policy (marked by `scripts/check-no-python.sh`).
-pub fn zero_python_repo_write(tool: &str, input: &Value) -> Option<String> {
+fn payload_workspace_root(payload: &Value) -> Option<PathBuf> {
+    for key in [
+        "cwd",
+        "Cwd",
+        "workspaceRoot",
+        "workspace_root",
+        "working_directory",
+        "rootPath",
+    ] {
+        if let Some(raw) = payload.get(key).and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(runtime::expand_home(trimmed));
+            }
+        }
+    }
+    None
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Deny writing Python files/shebangs in zero-Python repositories, and deny
+/// non-Rust scripts or JS/TS files outside `dashboard/**` and
+/// `scripts/install.{sh,ps1}` in strict Rust-only `xtask` workspaces.
+pub fn zero_python_repo_write(tool: &str, input: &Value, payload: &Value) -> Option<String> {
     if !is_file_edit_tool(tool) {
         return None;
     }
-    let raw_path = edit_file_path(input);
-    let is_py_path = raw_path
-        .map(|p| p.to_ascii_lowercase().ends_with(".py"))
-        .unwrap_or(false);
-    let is_py_shebang = written_content(input)
-        .map(is_python_shebang)
-        .unwrap_or(false);
-    if !is_py_path && !is_py_shebang {
+    let raw_path = edit_file_path(input)?;
+    let expanded_raw = runtime::expand_home(raw_path);
+    let anchored = if expanded_raw.is_absolute() {
+        expanded_raw
+    } else if let Some(ws) = payload_workspace_root(payload) {
+        ws.join(expanded_raw)
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(expanded_raw)
+    } else {
+        expanded_raw
+    };
+    let expanded = normalize_lexical(&anchored);
+    let start_dir = expanded
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(&expanded);
+    let (repo_root, strict_rust_only) = find_repo_language_root(start_dir)?;
+    let repo_root = normalize_lexical(&repo_root);
+
+    let lower_path = expanded.to_string_lossy().to_ascii_lowercase();
+    let is_py_path = lower_path.ends_with(".py");
+    let content_opt = written_content(input);
+    let is_py_shebang = content_opt.is_some_and(is_python_shebang);
+    if is_py_path || is_py_shebang {
+        return Some(
+            "LocAIlity rule: this repository enforces zero Python (cargo xtask check-repo); do not create or edit *.py files or Python shebang scripts."
+                .to_string(),
+        );
+    }
+    if !strict_rust_only {
         return None;
     }
-    let start_dir = raw_path.map(expand_parent)?;
-    if !in_zero_python_repo(&start_dir) {
+    let rel = expanded
+        .strip_prefix(&repo_root)
+        .ok()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    if rel.starts_with("dashboard/")
+        || matches!(rel.as_str(), "scripts/install.sh" | "scripts/install.ps1")
+    {
         return None;
     }
-    Some(
-        "LocAIlity rule: this repository enforces zero Python (scripts/check-no-python.sh); do not create or edit *.py files or Python shebang scripts."
-            .to_string(),
-    )
+    let ext = Path::new(&lower_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if FORBIDDEN_RUST_CORE_SCRIPT_EXTS.contains(&ext) || content_opt.is_some_and(has_any_shebang) {
+        return Some(
+            "LocAIlity rule: this repository enforces strict Rust-only core (cargo xtask check-repo); non-Rust scripts and JS/TS files are allowed only under dashboard/ and scripts/install.{sh,ps1}."
+                .to_string(),
+        );
+    }
+    None
 }
 
 /// True when the tool call is an unapproved model download (shell `llm-find get

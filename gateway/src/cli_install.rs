@@ -40,6 +40,9 @@ pub(crate) fn cmd_install_with_info(
     is_update: bool,
     override_info: Option<hardware::HardwareInfo>,
 ) -> i32 {
+    if let Some(rc) = bin_install::maybe_run_bin_only(argv, state_dir, is_update) {
+        return rc;
+    }
     if is_update {
         if !state_dir.join("config.json").is_file() {
             println!("no existing install found; running install");
@@ -320,7 +323,7 @@ pub(crate) fn cmd_install_with_info(
     let profile = profile_arg.unwrap_or_else(|| info.profile.clone());
     let options = planner::plan_layouts_with_reserves(&info, Some(&profile), context, &reserves);
     if options.is_empty() {
-        println!("no layout fits this machine; see profiles/{profile}.md");
+        println!("no layout fits this machine; see docs/profiles/{profile}.md");
         return 3;
     }
     println!("== Hardware: profile {profile}");

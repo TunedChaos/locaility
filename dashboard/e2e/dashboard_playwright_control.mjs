@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_control.mjs
+// dashboard/e2e/dashboard_playwright_control.mjs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // End-to-end Playwright suite for /dashboard/energy ($/kWh utility rate,
 // range persistence, UPS status) and /dashboard/control (dry-run JSON diff,

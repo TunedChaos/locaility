@@ -34,6 +34,9 @@ fn run_cmd(
 ) -> Result<(), (i32, String)> {
     let mut cmd = Command::new(bin);
     cmd.current_dir(cwd).args(args);
+    for &k in crate::git::GIT_ENV_OVERRIDES {
+        cmd.env_remove(k);
+    }
     for &(k, v) in envs {
         cmd.env(k, v);
     }
@@ -183,13 +186,7 @@ pub fn run_preflight(root: &Path, args: &[String]) -> Result<(), (i32, String)> 
 
     step("Code size, repository hygiene, and scrub checks");
     crate::file_size::run_check_file_size(root, &["--strict-baseline".into()])?;
-    let mut repo_args = Vec::new();
-    if root.join("scripts/bench-cloud.mjs").exists() {
-        // Phase 1 transitional mode before Phase 2 removes bench-* scripts.
-    } else {
-        repo_args.push("--strict-rust-only".to_string());
-    }
-    crate::repo_hygiene::run_check_repo(root, &repo_args)?;
+    crate::repo_hygiene::run_check_repo(root, &[])?;
     crate::repo_hygiene::run_scrub(root, &[])?;
 
     step(

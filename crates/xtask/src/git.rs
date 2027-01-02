@@ -33,12 +33,24 @@ pub fn cmp_semver(a: (u64, u64, u64), b: (u64, u64, u64)) -> Ordering {
         .then_with(|| a.2.cmp(&b.2))
 }
 
+pub const GIT_ENV_OVERRIDES: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+];
+
 pub fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
-    Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).args(args);
+    for &k in GIT_ENV_OVERRIDES {
+        cmd.env_remove(k);
+    }
+    cmd.output()
         .map_err(|e| format!("failed to run git {:?}: {e}", args))
 }
 

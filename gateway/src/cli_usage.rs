@@ -462,8 +462,7 @@ mod tests {
 
     #[test]
     fn skip_and_usage_roundtrip_in_temp_db() {
-        let dir = std::env::temp_dir().join("locaility-rust-usage-test");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-rust-usage-test");
         let db = UsageDb::new(&dir).unwrap();
         assert_eq!(
             cmd_skip(

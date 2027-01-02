@@ -514,26 +514,25 @@ The Rust unit and integration test suites cover:
 - Node discovery, routing metadata, and node-view payloads (`gateway/src/node_discovery.rs`, `gateway/src/node_discovery_tests.rs`, `gateway/src/node_view.rs`, `gateway/src/node_view_tests.rs`, `gateway/src/sched_nodes.rs`, `gateway/src/sched_nodes_tests.rs`): file/env discovery, static-wins collision merging, weighted least-load dispatch, `tag:`/`node:` pin matching, and `spread`/`pack`/`prefer_local` replica placement.
 - Black-box HTTP, WebSocket, security, and standalone CLI suites (`gateway/tests/gateway_http.rs`, `gateway/tests/http_security.rs`, `gateway/tests/events_and_history.rs`, `gateway/tests/cli_and_version.rs`).
 
-### Tier 2: Local & Networked Multi-Host Verification Scripts (Skipped in CI)
+### Tier 2: Local & Networked Multi-Host Integration Suite (`gateway/tests/distributed_fleet.rs`)
 
-Two repeatable shell scripts live under `scripts/` and exit `77` (skipped) whenever their local model or remote node inputs are not configured (so CI skips them cleanly):
+The pure-Rust distributed integration test target (`gateway/tests/distributed_fleet.rs`) runs CI-safe static/file-discovery metadata and dead-peer failover tests automatically on every `cargo test`, and includes two live hardware/LAN tests that skip cleanly whenever their local model or remote node environment variables are unset:
 
-- **Single-machine loopback test (`scripts/distributed-local-test.sh`):** starts two local `locaility-node` processes (`gpu-node` and `cpu-node`) plus an isolated coordinator on spare loopback ports (`18981` to `18986`) and verifies scale-out across both slots, `/admin/nodes` metadata, and optional file discovery (`LOCAILITY_DIST_TEST_DISCOVERY=1`).
-- **Multi-host networked test (`scripts/distributed-network-test.sh`):** connects an isolated temporary coordinator (default port `18991`, overridable via `--port`) to two or more running `locaility-node` instances on separate machines supplied strictly through CLI flags (`--node NAME=URL`) or `LOCAILITY_TEST_NODES` (zero committed config or hardcoded network addresses). It verifies:
+- **Single-machine loopback GGUF test (`distributed_local_loopback_gguf_scaleout`):** set `LOCAILITY_DIST_TEST_MODEL=/path/to/small.gguf` and run `cargo test --test distributed_fleet -- --nocapture` to spawn two local `locaility-node` processes (`gpu-node` and `cpu-node`) plus an isolated coordinator on ephemeral loopback ports and verify live `llama.cpp` scale-out across both slots.
+- **Multi-host networked test (`distributed_network_multi_host_failover`):** set `LOCAILITY_TEST_NODES` to two or more running `locaility-node` instances on separate machines (zero committed config or hardcoded network addresses). It verifies:
   1. All configured remote nodes probe healthy in `GET /admin/nodes`.
   2. Concurrent `/v1/chat/completions` requests are served by more than one distinct node (checked via `X-LOCAILITY-Slot`).
-  3. Mid-run node dropout failover: with `--drop-node NAME --drop-cmd CMD` (and optional `--restore-cmd CMD`), knocks a worker offline mid-run, verifies `/admin/nodes` marks it `down`, confirms traffic fails over to surviving healthy node(s), and optionally verifies recovery. Without `--drop-cmd`, reloads an unreachable canary peer to confirm down-node isolation while healthy nodes continue serving.
+  3. Mid-run node dropout failover: with `LOCAILITY_TEST_DROP_NODE` and `LOCAILITY_TEST_DROP_CMD` (and optional `LOCAILITY_TEST_RESTORE_CMD`), knocks a worker offline mid-run, verifies `/admin/nodes` marks it `down`, confirms traffic fails over to surviving healthy node(s), and optionally verifies recovery. Without `LOCAILITY_TEST_DROP_CMD`, reloads an unreachable canary peer to confirm down-node isolation while healthy nodes continue serving.
 
 ```sh
-# Example against two remote workers over HTTPS (or WireGuard/Tailscale with --allow-plaintext):
+# Example against two remote workers over HTTPS (or WireGuard/Tailscale with LOCAILITY_TEST_ALLOW_PLAINTEXT=1):
 LOCAILITY_NODE_TOKEN="replace-with-cluster-secret" \
-  scripts/distributed-network-test.sh \
-    --node worker-a=https://gpu-a.example.com:18770 \
-    --node worker-b=https://gpu-b.example.com:18770 \
-    --model small \
-    --drop-node worker-a \
-    --drop-cmd "ssh gpu-a.example.com 'systemctl --user stop locaility-node'" \
-    --restore-cmd "ssh gpu-a.example.com 'systemctl --user start locaility-node'"
+LOCAILITY_TEST_NODES="worker-a=https://gpu-a.example.com:18770,worker-b=https://gpu-b.example.com:18770" \
+LOCAILITY_TEST_MODEL=small \
+LOCAILITY_TEST_DROP_NODE=worker-a \
+LOCAILITY_TEST_DROP_CMD="ssh gpu-a.example.com 'systemctl --user stop locaility-node'" \
+LOCAILITY_TEST_RESTORE_CMD="ssh gpu-a.example.com 'systemctl --user start locaility-node'" \
+  cargo test --test distributed_fleet distributed_network_multi_host_failover -- --nocapture
 ```
 
 ### Tier 3: Colleague Real-Hardware Playbook

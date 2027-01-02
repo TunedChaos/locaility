@@ -14,13 +14,13 @@ The planner offers layouts with headroom: one large model, two medium models, th
 
 | Profile | Hardware | Runtime | Slots | Verification |
 |---|---|---|---|---|
-| [llamacpp-single](https://github.com/TunedChaos/locaility/blob/main/profiles/llamacpp-single.md) | one NVIDIA or AMD GPU, 4 GiB or more | llama.cpp (router mode) | 1 per slot | Verified on real hardware |
-| [multi-gpu](https://github.com/TunedChaos/locaility/blob/main/profiles/multi-gpu.md) | two or more NVIDIA or AMD GPUs | vLLM or SGLang | 8 per slot | Experimental / community-verified ([#8](https://github.com/TunedChaos/locaility/issues/8)) |
-| [distributed](https://github.com/TunedChaos/locaility/blob/main/profiles/distributed.md) | networked multi-node / mixed GPUs | coordinator + `locaility-node` | per-slot | Verified on real hardware |
-| [mlx-apple](https://github.com/TunedChaos/locaility/blob/main/profiles/mlx-apple.md) | Apple Silicon | MLX | 1 per slot | Experimental / community-verified ([#7](https://github.com/TunedChaos/locaility/issues/7)) |
-| [cpu](https://github.com/TunedChaos/locaility/blob/main/profiles/cpu.md) | no usable GPU | llama.cpp on CPU | 1 per slot | Verified on real hardware |
+| [llamacpp-single](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/llamacpp-single.md) | one NVIDIA or AMD GPU, 4 GiB or more | llama.cpp (router mode) | 1 per slot | Verified on real hardware |
+| [multi-gpu](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/multi-gpu.md) | two or more NVIDIA or AMD GPUs | vLLM or SGLang | 8 per slot | Experimental / community-verified ([#8](https://github.com/TunedChaos/locaility/issues/8)) |
+| [distributed](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/distributed.md) | networked multi-node / mixed GPUs | coordinator + `locaility-node` | per-slot | Verified on real hardware |
+| [mlx-apple](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/mlx-apple.md) | Apple Silicon | MLX | 1 per slot | Experimental / community-verified ([#7](https://github.com/TunedChaos/locaility/issues/7)) |
+| [cpu](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/cpu.md) | no usable GPU | llama.cpp on CPU | 1 per slot | Verified on real hardware |
 
-The planner also offers opt-in layouts that are not profiles of their own, such as the [hybrid GPU + CPU layout](https://github.com/TunedChaos/locaility/blob/main/profiles/hybrid-gpu-cpu.md) (planner option `1-hybrid`, verified on real hardware): one large GPU slot paired with one small dedicated CPU slot on `llamacpp-single` machines with enough spare RAM, so small tasks run on the CPU slot without evicting the warm GPU model. Beyond `1-hybrid`, LocAIlity supports simultaneous 4-tier execution (`gpu`, `hybrid` GPU+RAM MoE expert offload with `llamacpp`/`ik_llamacpp`/`ktransformers`, `cpu` RAM-resident with `llamacpp`/`ik_llamacpp`/`bitnet`, and `nvme` fast-SSD streaming with `llamacpp` `mmap` or `airllm` guarded by `storage_pools`, per-drive I/O serialization, rotational-HDD refusal, and Linux cgroups v2 + swap-spike thrash protection). Run `llm-find fit` to evaluate all 4 tiers across your fleet. Prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`), plus `energy.ups` NUT/`upower` telemetry (live USB HID UPS check tracked in [#75](https://github.com/TunedChaos/locaility/issues/75)), are verified in CI. See [`profiles/README.md`](https://github.com/TunedChaos/locaility/blob/main/profiles/README.md).
+The planner also offers opt-in layouts that are not profiles of their own, such as the [hybrid GPU + CPU layout](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/hybrid-gpu-cpu.md) (planner option `1-hybrid`, verified on real hardware): one large GPU slot paired with one small dedicated CPU slot on `llamacpp-single` machines with enough spare RAM, so small tasks run on the CPU slot without evicting the warm GPU model. Beyond `1-hybrid`, LocAIlity supports simultaneous 4-tier execution (`gpu`, `hybrid` GPU+RAM MoE expert offload with `llamacpp`/`ik_llamacpp`/`ktransformers`, `cpu` RAM-resident with `llamacpp`/`ik_llamacpp`/`bitnet`, and `nvme` fast-SSD streaming with `llamacpp` `mmap` or `airllm` guarded by `storage_pools`, per-drive I/O serialization, rotational-HDD refusal, and Linux cgroups v2 + swap-spike thrash protection). Run `llm-find fit` to evaluate all 4 tiers across your fleet. Prebuilt release binaries and installers for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`), plus `energy.ups` NUT/`upower` telemetry (live USB HID UPS check tracked in [#75](https://github.com/TunedChaos/locaility/issues/75)), are verified in CI. See [`docs/profiles/README.md`](https://github.com/TunedChaos/locaility/blob/main/docs/profiles/README.md).
 
 ## Slot behavior
 
@@ -64,6 +64,6 @@ The short operational rule: respect the reserves, run heavy jobs niced with capp
 
 ## Canonical references
 
-- [`profiles/`](https://github.com/TunedChaos/locaility/tree/main/profiles): one page per profile with example config entries.
+- [`docs/profiles/`](https://github.com/TunedChaos/locaility/tree/main/docs/profiles): one page per profile with example config entries.
 - [`docs/resources.md`](https://github.com/TunedChaos/locaility/blob/main/docs/resources.md): reserve presets and app-guard behavior.
 - [`docs/gateway-spec.md`](https://github.com/TunedChaos/locaility/blob/main/docs/gateway-spec.md): queue, swap, and idle-unload rules.

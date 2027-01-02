@@ -168,7 +168,7 @@ locaility detect
 Note the profile it picks: `llamacpp-single`, `multi-gpu`, `mlx-apple`, or `cpu`.
 
 Hardware verification status:
-- **Verified on real hardware:** `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker; see `profiles/distributed.md` and `docs/distributed.md`), and `cpu` / `1-hybrid` CPU slots.
+- **Verified on real hardware:** `llamacpp-single` on Linux `x86_64` (AMD ROCm/Vulkan and NVIDIA CUDA GPUs), `distributed` networked GPU pooling (`locaility-node` coordinator + LAN worker; see `docs/profiles/distributed.md` and `docs/distributed.md`), and `cpu` / `1-hybrid` CPU slots.
 - **Verified in CI:** signed prebuilt release binaries and installers on Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x86_64`), plus `energy.ups` NUT/`upower` telemetry via offline mocks (live USB HID UPS verification tracked in `#75`).
 - **Experimental / community-verified:** `mlx-apple` (Apple Silicon MLX, `#7`) and `multi-gpu` (single-host multi-GPU vLLM/SGLang, `#8`). Hardware reports are welcome on those issues.
 
@@ -259,7 +259,7 @@ Pass `--harness ID` to `locaility install` to pick a harness, and `--install-har
 
 ## 8. Install the runtime
 
-Open `profiles/<profile>.md` and follow "Install the runtime". Prefer the user's package manager or an official release. ASK before installing system packages.
+Open `docs/profiles/<profile>.md` and follow "Install the runtime". Prefer the user's package manager or an official release. ASK before installing system packages.
 
 ## 9. Add models (ASK before every download)
 

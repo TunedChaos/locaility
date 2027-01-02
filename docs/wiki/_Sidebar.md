@@ -32,4 +32,4 @@
 - [README](https://github.com/TunedChaos/locaility/blob/main/README.md)
 - [INSTALL.md](https://github.com/TunedChaos/locaility/blob/main/INSTALL.md)
 - [docs/](https://github.com/TunedChaos/locaility/tree/main/docs)
-- [profiles/](https://github.com/TunedChaos/locaility/tree/main/profiles)
+- [docs/profiles/](https://github.com/TunedChaos/locaility/tree/main/docs/profiles)

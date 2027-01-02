@@ -579,6 +579,59 @@ fn antigravity_rejects_python_write_in_zero_python_repo() {
         &opts,
     );
     assert_eq!(py_ws["decision"], "deny");
+
+    // Non-Rust scripts/JS outside dashboard/ and scripts/install.{sh,ps1} are denied in xtask workspace,
+    // including `..` path-traversal bypasses and relative paths resolved via payload `cwd`.
+    for (rel, body) in [
+        ("scripts/extra.sh", "#!/bin/sh\necho hi\n"),
+        (
+            "dashboard/sub/../../scripts/extra.sh",
+            "#!/bin/sh\necho traversal\n",
+        ),
+        ("tools/helper.mjs", "export const x = 1;\n"),
+        ("bin/wrapper", "#!/bin/sh\nexec foo\n"),
+        ("dashboard/bad.py", "print(1)\n"),
+    ] {
+        let res = evaluate_antigravity(
+            Some(HookEvent::PreToolUse),
+            &json!({"toolCall": {"name": "write_file", "args": {"Path": format!("{}/{rel}", ws.display()), "Content": body}}}),
+            &ws,
+            &opts,
+        );
+        assert_eq!(res["decision"], "deny", "expected deny for {rel}: {res}");
+    }
+    let rel_cwd_res = evaluate_antigravity(
+        Some(HookEvent::PreToolUse),
+        &json!({
+            "cwd": ws.display().to_string(),
+            "toolCall": {"name": "write_file", "args": {"Path": "scripts/relative.sh", "Content": "#!/bin/sh\n"}}
+        }),
+        &ws,
+        &opts,
+    );
+    assert_eq!(
+        rel_cwd_res["decision"], "deny",
+        "expected relative path with payload cwd to be denied: {rel_cwd_res}"
+    );
+
+    // Allowlisted dashboard/*, scripts/install.{sh,ps1}, and Rust files remain allowed.
+    for (rel, body) in [
+        ("dashboard/e2e/spec.mjs", "export const ok = true;\n"),
+        ("scripts/install.sh", "#!/bin/sh\necho ok\n"),
+        ("scripts/install.ps1", "#!/usr/bin/env pwsh\n"),
+        (
+            "crates/xtask/src/main.rs",
+            "// crates/xtask/src/main.rs\nfn main() {}\n",
+        ),
+    ] {
+        let res = evaluate_antigravity(
+            Some(HookEvent::PreToolUse),
+            &json!({"toolCall": {"name": "write_file", "args": {"Path": format!("{}/{rel}", ws.display()), "Content": body}}}),
+            &ws,
+            &opts,
+        );
+        assert_eq!(res["decision"], "allow", "expected allow for {rel}: {res}");
+    }
     let _ = std::fs::remove_dir_all(&ws);
 }
 

@@ -17,7 +17,7 @@ All `/admin/usage`, `llm-ask usage`, and `/dashboard` views label dollar figures
 
 ## Benchmark Suite and Methodology
 
-The reproducible 12-task routine benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) (driven by [`scripts/bench-ab.sh`](../scripts/bench-ab.sh)), and the 8-task **Tier 2 Hard** deterministic suite lives in [`docs/benchmarks/ab-tasks-hard.json`](benchmarks/ab-tasks-hard.json) (driven by the zero-Python multi-provider SSE runner [`scripts/bench-cloud.mjs`](../scripts/bench-cloud.mjs) and chart renderer [`scripts/bench-charts.mjs`](../scripts/bench-charts.mjs)). For unified raw and served throughput benchmarking (`locaility bench speed`), see [`docs/bench-speed.md`](bench-speed.md).
+The reproducible 12-task routine benchmark lives in [`docs/benchmarks/ab-tasks.json`](benchmarks/ab-tasks.json) (driven by `locaility bench ab`), and the 8-task **Tier 2 Hard** deterministic suite lives in [`docs/benchmarks/ab-tasks-hard.json`](benchmarks/ab-tasks-hard.json) (driven by the multi-provider SSE runner `locaility bench cloud` and chart renderer `locaility bench charts`). For unified raw and served throughput benchmarking (`locaility bench speed`), see [`docs/bench-speed.md`](bench-speed.md).
 
 ### Task Mix (12 Deterministic Tasks)
 
@@ -40,7 +40,7 @@ In `local` mode (`iterate`), each failing round feeds only the deterministic ver
 
 ```sh
 # Local arm (LocAIlity gateway in iterate mode):
-./scripts/bench-ab.sh \
+locaility bench ab \
   --mode local \
   --gateway-url http://127.0.0.1:18765 \
   --model <your-local-model> \
@@ -49,7 +49,7 @@ In `local` mode (`iterate`), each failing round feeds only the deterministic ver
 
 # Cloud-only arm (any OpenAI-compatible cloud endpoint):
 export OPENAI_API_KEY=...
-./scripts/bench-ab.sh \
+locaility bench ab \
   --mode cloud \
   --cloud-url https://api.openai.com \
   --cloud-model <cloud-model-id> \
@@ -57,7 +57,7 @@ export OPENAI_API_KEY=...
   --out cloud-results.json
 
 # Hybrid local + live cloud escalation arm:
-./scripts/bench-ab.sh \
+locaility bench ab \
   --mode local \
   --model <your-local-model> \
   --cloud-url https://api.openai.com \
@@ -97,7 +97,7 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 ### Aggregate Comparison (Measured Local vs Modeled Cloud-Only Reference)
 
 > [!NOTE]
-> The cloud-only column below is a **modeled reference baseline** pricing the exact same prompt and completion token volume at standard `3.0 USD / 1M` input and `15.0 USD / 1M` output rates, assuming 100% single-pass cloud accuracy and zero cloud retries. No external cloud API was invoked during this offline reference run; run `scripts/bench-ab.sh --mode cloud` with your own API key to record live cloud latency and exact provider token counts.
+> The cloud-only column below is a **modeled reference baseline** pricing the exact same prompt and completion token volume at standard `3.0 USD / 1M` input and `15.0 USD / 1M` output rates, assuming 100% single-pass cloud accuracy and zero cloud retries. No external cloud API was invoked during this offline reference run; run `locaility bench ab --mode cloud` with your own API key to record live cloud latency and exact provider token counts.
 
 | Metric | LocAIlity Local (`iterate`, measured) | Cloud-Only Reference (modeled at 3 / 15 USD per 1M) |
 |---|---:|---:|
@@ -114,11 +114,11 @@ Measured on a single consumer desktop workstation running Linux (`x86_64`):
 
 ### Notes on Retry Churn Under Tighter Token Budgets or Smaller Models
 
-For the `v0.11` (measured on `v0.11.3` and `v0.11.5`, current on `v0.11.6+`) **39-run profile-tuned multi-variant Local vs. Cloud vs. LocAIlity Hybrid comparison and model buyer's guide** (`--use-profile --posture balanced` across 6 local and LAN worker GPU runs on 5 open-weight models, 30 cloud variants on Google Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek, and 3 live Hybrid escalation arms starting at `20/20` for `$0.0019`), see [`docs/benchmarks/cloud-comparison-v0.11.md`](benchmarks/cloud-comparison-v0.11.md), [`docs/benchmarks/cloud-comparison-v0.11.json`](benchmarks/cloud-comparison-v0.11.json), and the compiled SLSA-attested community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks). When UPS wall-power telemetry is active on the serving node, `scripts/bench-cloud.mjs`, `locaility bench`, and `locaility bench speed` automatically record a `1 Hz` pre-run idle tare and per-task wall-power window (`idle_wall_w`, `median_wall_w`, `active_wall_w`, `peak_wall_w`, `wall_wh`, `active_wall_wh`, `joules_per_token`), price `electricity_cost_usd` using `--cost-per-kwh <usd>`, else `energy.cost_per_kwh` from gateway config, else the **`$0.16/kWh` USD reference default** (`cost_per_kwh_source: "default_reference_usd"`), and `scripts/bench-charts.mjs` renders `bench-energy-efficiency.png`. Local runs can be scrubbed to numbers-only v1 schema JSON (retaining physical `W`, `Wh`, and `J/tok` while stripping personal `cost_per_kwh`, `currency`, and UPS serials) and submitted as an opt-in draft PR with `locaility bench submit <REPORT_JSON>` (`--dry-run` previews without writing or sending anything); `TunedChaos/locaility-benchmarks` then derives `est_electricity_cost_usd` in `leaderboard-v1.json` at the same `$0.16/kWh` USD reference baseline (`reference_cost_per_kwh_usd: 0.16`).
+For the `v0.11` (measured on `v0.11.3` and `v0.11.5`, current on `v0.11.6+`) **39-run profile-tuned multi-variant Local vs. Cloud vs. LocAIlity Hybrid comparison and model buyer's guide** (`--use-profile --posture balanced` across 6 local and LAN worker GPU runs on 5 open-weight models, 30 cloud variants on Google Gemini 3 & 4, OpenAI GPT-5, Anthropic Claude 4 & 5, and OpenRouter DeepSeek, and 3 live Hybrid escalation arms starting at `20/20` for `$0.0019`), see [`docs/benchmarks/cloud-comparison-v0.11.md`](benchmarks/cloud-comparison-v0.11.md), [`docs/benchmarks/cloud-comparison-v0.11.json`](benchmarks/cloud-comparison-v0.11.json), and the compiled SLSA-attested community leaderboard at [`TunedChaos/locaility-benchmarks`](https://github.com/TunedChaos/locaility-benchmarks). When UPS wall-power telemetry is active on the serving node, `locaility bench cloud`, `locaility bench`, and `locaility bench speed` automatically record a `1 Hz` pre-run idle tare and per-task wall-power window (`idle_wall_w`, `median_wall_w`, `active_wall_w`, `peak_wall_w`, `wall_wh`, `active_wall_wh`, `joules_per_token`), price `electricity_cost_usd` using `--cost-per-kwh <usd>`, else `energy.cost_per_kwh` from gateway config, else the **`$0.16/kWh` USD reference default** (`cost_per_kwh_source: "default_reference_usd"`), and `locaility bench charts` renders `bench-energy-efficiency.png`. Local runs can be scrubbed to numbers-only v1 schema JSON (retaining physical `W`, `Wh`, and `J/tok` while stripping personal `cost_per_kwh`, `currency`, and UPS serials) and submitted as an opt-in draft PR with `locaility bench submit <REPORT_JSON>` (`--dry-run` previews without writing or sending anything); `TunedChaos/locaility-benchmarks` then derives `est_electricity_cost_usd` in `leaderboard-v1.json` at the same `$0.16/kWh` USD reference baseline (`reference_cost_per_kwh_usd: 0.16`).
 
 For the earlier `v0.10.10` / `v0.11.0` **20-task `4K` unprofiled baseline comparison**, see [`docs/benchmarks/cloud-comparison-v0.10.md`](benchmarks/cloud-comparison-v0.10.md) and the sanitized dataset [`docs/benchmarks/cloud-comparison-v0.10.json`](benchmarks/cloud-comparison-v0.10.json).
 
-For the `v0.10.8` 5-model local sweep combining `locaility bench speed` (`raw` and `served` throughput) with full 12-task `scripts/bench-ab.sh` runs across `qwen4`, `swift-qwen4`, `qwen3-coder`, `qwen`, and `qwen3-0.6b`, see [`docs/benchmarks/results-v0.10.md`](benchmarks/results-v0.10.md) (and the scrubbed throughput export [`docs/benchmarks/speed-v0.10.8.json`](benchmarks/speed-v0.10.8.json)).
+For the `v0.10.8` 5-model local sweep combining `locaility bench speed` (`raw` and `served` throughput) with full 12-task `locaility bench ab` runs across `qwen4`, `swift-qwen4`, `qwen3-coder`, `qwen`, and `qwen3-0.6b`, see [`docs/benchmarks/results-v0.10.md`](benchmarks/results-v0.10.md) (and the scrubbed throughput export [`docs/benchmarks/speed-v0.10.8.json`](benchmarks/speed-v0.10.8.json)).
 
 For the earlier `v0.9.x` multi-tier measurement comparing a large-tier 35B-A3B MoE model on a local 24 GiB GPU (`12 / 12` passed in `56.71 s`, `1` retry round, `12.3%` retry ratio, `$0.0131` excluded retry churn) against a small-tier 0.6B dense model routed over LAN to an 8 GiB worker GPU (`3 / 12` passed, `38` retry rounds, `84.2%` retry ratio, `$0.9846` excluded retry churn), plus two-host adaptive load balancing, KV-prefix affinity, and virtual pool overflow validation, see [`docs/benchmarks/results-v0.9.md`](benchmarks/results-v0.9.md).
 

@@ -78,7 +78,7 @@ The dashboard shows current waiters in the Slots and Queue cards when the list i
 
 ## Device targeting and per-slot idle behavior
 
-Slots and models can target a device class directly (issue #27), which pairs with the hybrid GPU + CPU layout in profiles/hybrid-gpu-cpu.md:
+Slots and models can target a device class directly (issue #27), which pairs with the hybrid GPU + CPU layout in docs/profiles/hybrid-gpu-cpu.md:
 
 ```json
 {

@@ -19,7 +19,7 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
 
   locaility detect [--json]                      show detected hardware and profile
   locaility plan [--json] [--profile P] [--context N]
-  locaility install [options]                    detect, plan, write config, build Rust, write rules
+  locaility install [--bin-only] [options]       detect, plan, write config, link binaries, write rules
   locaility update [options]                     update an existing install, keeping saved choices
   locaility version [--json] [--licenses]        repository and installed versions
   locaility credits [--json|--disclaimer|--third-party]
@@ -41,6 +41,8 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
                                                 scope and preference prompts for settings never answered
   locaility bench INCUMBENT CHALLENGER --role ROLE [--suite PATH] [--promote] [--json]
                                                 hardware challenger benchmark for one role
+  locaility bench ab | cloud | charts | speed | calibrate | challenge | radar | trial | sync-priors
+                                                deterministic A/B, multi-provider SSE, SVG/PNG chart, and fleet benchmarks
   locaility bench submit <REPORT_JSON> [--model MODEL] [--dry-run] [--no-pr]
                                                 scrub and submit a community benchmark run
   locaility profile list|show|set|unset|calibrate|sync|contribute

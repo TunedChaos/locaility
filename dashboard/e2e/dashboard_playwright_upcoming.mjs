@@ -1,4 +1,4 @@
-// tests/dashboard_playwright_upcoming.mjs
+// dashboard/e2e/dashboard_playwright_upcoming.mjs
 // Issues #45 and #46: Upcoming queued prompts dropdown, request_id selection
 // stability, inline-confirmed cancel, crash-recovered interrupted prompts, and
 // zero-overflow checks across desktop and narrow viewports.

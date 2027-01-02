@@ -14,7 +14,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cli_install::link_multicall_rust;
 use crate::config::is_loopback_host;
@@ -23,7 +22,6 @@ use crate::kit;
 use crate::node_staging;
 
 const DEFAULT_REPO: &str = "TunedChaos/locaility";
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 pub struct SelfUpdateOpts {
@@ -36,35 +34,6 @@ pub struct SelfUpdateOpts {
 pub struct SelfUpdateOutcome {
     pub version: String,
     pub dest: PathBuf,
-}
-
-struct TempWorkDir {
-    path: PathBuf,
-}
-
-impl TempWorkDir {
-    fn new() -> Result<Self, String> {
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "locaility-self-update-{}-{seq}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("cannot create staging directory {}: {e}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
-        }
-        Ok(Self { path })
-    }
-}
-
-impl Drop for TempWorkDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
 }
 
 /// Return `(target_triple, archive_extension)` for the current platform.
@@ -433,11 +402,11 @@ pub fn run_self_update(
 
     if opts.dry_run {
         println!("  dry run: would download, verify SHA256SUMS, install binary, and refresh multi-call links");
-        link_multicall_rust(&opts.bin_dir, &dest, true);
+        link_multicall_rust(&opts.bin_dir, &dest, true)?;
         return Ok(SelfUpdateOutcome { version, dest });
     }
 
-    let work = TempWorkDir::new()?;
+    let work = kit::SecureTempDir::new("locaility-self-update")?;
     let sums_path = work.path.join("SHA256SUMS");
     let archive_path = work.path.join(&archive_name);
 
@@ -513,7 +482,7 @@ pub fn run_self_update(
         fs::read(&extracted).map_err(|e| format!("cannot read {}: {e}", extracted.display()))?;
     install_binary_atomic(&dest, &bytes)?;
     println!("  installed {}", dest.display());
-    link_multicall_rust(&opts.bin_dir, &dest, false);
+    link_multicall_rust(&opts.bin_dir, &dest, false)?;
     let _ = sync_extracted_legal_docs(&extracted, state_dir);
 
     Ok(SelfUpdateOutcome { version, dest })
