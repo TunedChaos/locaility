@@ -18,6 +18,7 @@ const LOCAILITY_CMDS: &[&str] = &[
     "bench",
     "completions",
     "configure",
+    "coordinator",
     "credits",
     "db",
     "detect",
@@ -211,6 +212,9 @@ _locaility_complete() {{
         secret)
             COMPREPLY=( $(compgen -W "list set delete backends --stdin --json" -- "$cur") )
             ;;
+        coordinator)
+            COMPREPLY=( $(compgen -W "status identity advertise on off --host --port --name --advertise-host --interface --enable-lan-listener --yes --json" -- "$cur") )
+            ;;
         monitor)
             COMPREPLY=( $(compgen -W "around events status" -- "$cur") )
             ;;
@@ -346,6 +350,10 @@ _locaility_dispatch() {{
                     cmds=(list set delete backends --stdin --json)
                     _describe 'secret action' cmds
                     ;;
+                coordinator)
+                    cmds=(status identity advertise on off --host --port --name --advertise-host --interface --enable-lan-listener --yes --json)
+                    _describe 'coordinator action' cmds
+                    ;;
                 monitor)
                     cmds=(around events status)
                     _describe 'monitor action' cmds
@@ -469,6 +477,9 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from secret' -a 'list set delete backends'\n",
     );
     out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from coordinator' -a 'status identity advertise'\n",
+    );
+    out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from monitor' -a 'around events status'\n",
     );
     out.push_str(
@@ -556,6 +567,8 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
         @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'verify', 'skills', 'intel', 'dismiss', 'bridge', 'mcp', 'migrate', '--verify-bridge', '--no-verify-bridge', '--max-verify-rounds', '--json', '--dry-run')
     }} elseif ($tokens[1].Value -eq 'secret') {{
         @('list', 'set', 'delete', 'backends', '--stdin', '--json')
+    }} elseif ($tokens[1].Value -eq 'coordinator') {{
+        @('status', 'identity', 'advertise', 'on', 'off', '--enable-lan-listener', '--yes', '--json')
     }} elseif ($tokens[1].Value -eq 'review-packet') {{
         @('--base', '--out', '--audit', '--no-audit', '--author-model', '--risk', '--help')
     }} else {{

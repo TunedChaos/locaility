@@ -413,6 +413,65 @@ pub(crate) fn print_fleet_drift(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_post_role_setup(
+    state_dir: &Path,
+    cfg_val: &mut Value,
+    machine_role: MachineRole,
+    advertise_coordinator: bool,
+    enable_lan_listener: bool,
+    yes: bool,
+    is_update: bool,
+    dry_run: bool,
+) -> Result<(), i32> {
+    use std::io::IsTerminal;
+    let setup_obj = cfg_val
+        .as_object_mut()
+        .expect("config root object")
+        .entry("setup")
+        .or_insert_with(|| json!({}));
+    if !setup_obj.is_object() {
+        *setup_obj = json!({});
+    }
+    setup_obj["machine_role"] = json!(machine_role.as_str());
+
+    let interactive = !yes && !dry_run && std::io::stdin().is_terminal();
+    if is_update {
+        if let Err(e) = crate::setup::options::run_post_update_option_prompts(
+            state_dir,
+            cfg_val,
+            interactive,
+            dry_run,
+        ) {
+            eprintln!("locaility: option prompt step failed: {e}");
+            return Err(2);
+        }
+    } else if !dry_run {
+        let _ = crate::setup::options::mark_all_seen(state_dir, cfg_val);
+    }
+
+    if let Err(e) = crate::setup::after_install(state_dir, cfg_val, interactive, dry_run) {
+        eprintln!("locaility: preferences step failed: {e}");
+        return Err(2);
+    }
+
+    if let Err(e) = crate::lan::cli::maybe_configure_install_advertising(
+        state_dir,
+        cfg_val,
+        machine_role == MachineRole::Worker,
+        advertise_coordinator,
+        enable_lan_listener,
+        yes,
+        interactive,
+        is_update,
+        dry_run,
+    ) {
+        eprintln!("locaility: {e}");
+        return Err(2);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -613,6 +613,7 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.gateway.node_failure_threshold = new.gateway.node_failure_threshold;
         cfg.gateway.load_balancing = new.gateway.load_balancing.clone();
         cfg.gateway.loop_guard = new.gateway.loop_guard;
+        cfg.gateway.lan = new.gateway.lan;
         cfg.dashboard = new.dashboard;
         cfg.model_profiles = new.model_profiles;
         cfg.profile_posture = new.profile_posture;
@@ -648,6 +649,11 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         state.scheduler.sync_node_meta();
     }
     state.controller.reset().await;
+    let state_dir = path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(crate::resources::state_dir);
+    state.lan_runtime.reconcile(state, &state_dir).await;
     state.scheduler.wake();
     Ok(result)
 }

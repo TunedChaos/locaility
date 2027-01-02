@@ -79,7 +79,7 @@ pub(crate) fn cmd_install_with_info(
     let mut yes = false;
     let mut reconfigure = false;
     let mut dry_run = false;
-    let mut offline = false;
+    let (mut offline, mut advertise_coordinator, mut enable_lan_listener) = (false, false, false);
     let mut self_update = false;
     let mut self_version: Option<String> = None;
 
@@ -258,6 +258,8 @@ pub(crate) fn cmd_install_with_info(
             "--reconfigure" => reconfigure = true,
             "--dry-run" => dry_run = true,
             "--offline" => offline = true,
+            "--advertise-coordinator" => advertise_coordinator = true,
+            "--enable-lan-listener" => enable_lan_listener = true,
             "--self" => {
                 if !is_update {
                     eprintln!("locaility: --self is only valid with `locaility update`");
@@ -595,38 +597,17 @@ pub(crate) fn cmd_install_with_info(
             return 2;
         }
     }
-    {
-        let setup_obj = cfg_val
-            .as_object_mut()
-            .unwrap()
-            .entry("setup")
-            .or_insert_with(|| json!({}));
-        if !setup_obj.is_object() {
-            *setup_obj = json!({});
-        }
-        setup_obj["machine_role"] = json!(machine_role.as_str());
-    }
-
-    if is_update {
-        let interactive = !yes && !dry_run && io::stdin().is_terminal();
-        if let Err(e) = crate::setup::options::run_post_update_option_prompts(
-            state_dir,
-            &mut cfg_val,
-            interactive,
-            dry_run,
-        ) {
-            eprintln!("locaility: option prompt step failed: {e}");
-            return 2;
-        }
-    } else if !dry_run {
-        let _ = crate::setup::options::mark_all_seen(state_dir, &cfg_val);
-    }
-
-    let prefs_interactive = !yes && !dry_run && io::stdin().is_terminal();
-    if let Err(e) = crate::setup::after_install(state_dir, &mut cfg_val, prefs_interactive, dry_run)
-    {
-        eprintln!("locaility: preferences step failed: {e}");
-        return 2;
+    if let Err(rc) = role::run_post_role_setup(
+        state_dir,
+        &mut cfg_val,
+        machine_role,
+        advertise_coordinator,
+        enable_lan_listener,
+        yes,
+        is_update,
+        dry_run,
+    ) {
+        return rc;
     }
 
     // Setup may have adjusted rules.max_send_backs, so re-read the final

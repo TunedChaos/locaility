@@ -75,6 +75,8 @@ pub struct AppState {
     pub control: Arc<crate::control::ControlCoordinator>,
     /// Active in-flight generation abort registry (`POST /admin/live/{target}/cancel`).
     pub inflight: Arc<crate::inflight_cancel::InFlightRegistry>,
+    /// Opt-in authenticated encrypted LAN listener and mDNS advertiser (issue #168).
+    pub lan_runtime: Arc<crate::lan::runtime::LanRuntimeManager>,
     /// Managed interactive PTY harness installer session manager.
     pub install_sessions: &'static crate::harness::pty_session::InstallSessionManager,
 }
@@ -124,6 +126,7 @@ impl AppState {
             lb,
             control: crate::control::ControlCoordinator::new(),
             inflight: crate::inflight_cancel::InFlightRegistry::new(),
+            lan_runtime: Arc::new(crate::lan::runtime::LanRuntimeManager::new()),
             install_sessions: crate::harness::pty_session::global_session_manager(),
         }
     }

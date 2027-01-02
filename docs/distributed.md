@@ -234,6 +234,41 @@ Merge rules:
 - Malformed entries are rejected with a clear error naming the node; a broken source never takes the gateway down (startup and refresh log the error and keep serving the static config; `POST /admin/nodes/discover` answers `400`).
 - `discovery.mode` left at `"static"` (the default) is a complete no-op, so single-machine installs are untouched.
 
+### Opt-in Coordinator Identity and LAN mDNS Advertisement
+
+Coordinator identity and LAN service advertisement are opt-in. A single-machine or worker-only install opens no LAN listener and sends zero multicast packets unless you explicitly enable it.
+
+- **Coordinator identity (`0600` Ed25519 keypair):** On first initialization (`locaility coordinator identity` or when `gateway.lan.enabled` is turned on), LocAIlity generates an Ed25519 keypair under `<state_dir>/identity/coordinator.key` and `<state_dir>/identity/coordinator.pub` with mode `0600`. The coordinator fingerprint is the SHA-256 digest of the raw 32-byte public key formatted as `sha256:<64-hex>`, paired with a stable 32-hex public ID (`id=<32-hex>`). No secrets or bearer tokens are ever placed in DNS-SD records.
+- **Authenticated encrypted LAN listener (`gateway.lan`):** When enabled, the gateway binds a dedicated LAN listener (`gateway.lan.host`, default `0.0.0.0:18769`) speaking `locaility-lan-v1` (ephemeral X25519 key agreement signed by the coordinator Ed25519 key and encrypted with ChaCha20-Poly1305 AEAD, plus challenge-signed `GET /lan/identity` proof-of-possession). Local `/admin/*` and `/dashboard` routes remain bound strictly to loopback (`gateway.host:gateway.port`, default `127.0.0.1:18765`); any `/admin/*` or `/dashboard` request arriving over the LAN listener is rejected with `403 lan_admin_forbidden`.
+- **DNS-SD / mDNS record (`_locaility._tcp.local.`):** When `gateway.lan.advertise` is `true` (and `preferences.networked_nodes` is `on`), the coordinator announces `_locaility._tcp.local.` (`PTR`, `SRV`, `TXT`, `A`, `AAAA`) on active private/link-local LAN interfaces (`gateway.lan.interfaces`, excluding loopback and virtual bridge/tunnel interfaces such as `lo`, `docker*`, `veth*`, `br-*`, `virbr*`, `utun*`, and `tun*`). Advertised TXT metadata includes `v=1`, `id=<32-hex>`, `fp=sha256:<64-hex>`, `proto=lan-aead-v1`, `api=1`, `ver=<VERSION>`, `role=coordinator`, and `slots=<ready>/<total>`. On graceful shutdown or `node.draining`, the advertiser broadcasts a `TTL=0` goodbye packet so LAN caches evict the record immediately.
+
+```json
+{
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 18765,
+    "lan": {
+      "enabled": true,
+      "host": "0.0.0.0",
+      "port": 18769,
+      "advertise": true,
+      "display_name": "studio-coordinator",
+      "advertise_host": "coordinator.example.local",
+      "interfaces": [],
+      "allowed_cidrs": ["192.0.2.0/24", "2001:db8::/64"]
+    }
+  }
+}
+```
+
+| CLI command | Purpose |
+|---|---|
+| `locaility coordinator status [--json]` | Show coordinator fingerprint, LAN listener bind state, mDNS advertisement status, and active LAN interfaces. |
+| `locaility coordinator identity [--json]` | Display (or initialize) the `0600` Ed25519 coordinator public key ID and `sha256:<64-hex>` fingerprint. |
+| `locaility coordinator advertise <on\|off\|status> [opts]` | Enable, disable, or inspect `_locaility._tcp.local.` mDNS advertisement (`--host`, `--port`, `--name`, `--advertise-host`, `--interface`, `--enable-lan-listener`, `--yes`, `--json`). |
+
+When `gateway.host` is loopback (`127.0.0.1`, `localhost`, or `[::1]`) and `gateway.lan.enabled` is not yet enabled, `locaility coordinator advertise on` stops and asks for confirmation before opening the encrypted LAN listener (`--yes` or `--enable-lan-listener` confirms non-interactively while keeping `/admin/*` and `/dashboard` on loopback).
+
 ### Step D (optional): tune routing with node fields
 
 Every `nodes.<name>` entry (static or discovered) accepts these routing fields on top of the transport fields in the node authentication section:
