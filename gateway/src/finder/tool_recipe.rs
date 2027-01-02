@@ -14,7 +14,7 @@ use crate::finder::{FindError, GIB};
 use crate::hardware::HardwareInfo;
 use crate::runtime;
 
-pub const PYTORCH_ROCM_INDEX_URL: &str = "https://download.pytorch.org/whl/rocm6.3";
+pub const PYTORCH_ROCM_INDEX_URL: &str = "https://download.pytorch.org/whl/rocm7.2";
 pub const PYTORCH_CPU_INDEX_URL: &str = "https://download.pytorch.org/whl/cpu";
 pub const PYPI_SIMPLE_URL: &str = "https://pypi.org/simple";
 
@@ -108,6 +108,31 @@ pub fn tool_steps_for_hw_at_venv(
     skip_hf_download: bool,
     hw: &HardwareInfo,
 ) -> Vec<ToolStep> {
+    tool_steps_for_hw_at_venv_with_uv(
+        venv,
+        py,
+        pip,
+        repo,
+        files,
+        clear_existing,
+        skip_hf_download,
+        hw,
+        runtime::which("uv").is_some(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool_steps_for_hw_at_venv_with_uv(
+    venv: &Path,
+    py: &str,
+    pip: Option<&str>,
+    repo: &str,
+    files: &[String],
+    clear_existing: bool,
+    skip_hf_download: bool,
+    hw: &HardwareInfo,
+    use_uv: bool,
+) -> Vec<ToolStep> {
     let venv_s = venv.display().to_string();
     let py = if py.is_empty() { "python3" } else { py };
     let nice = if runtime::which("nice").is_some() {
@@ -122,11 +147,16 @@ pub fn tool_steps_for_hw_at_venv(
     };
     let pip = pip.filter(|s| !s.is_empty());
     let idx_opt = pip
-        .filter(|p| pip_spec_uses_pytorch(p) && !p.contains("--index-url"))
+        .filter(|p| {
+            pip_spec_uses_pytorch(p)
+                && !p.contains("--index-url")
+                && !p.contains("--index ")
+                && !p.contains("--default-index")
+        })
         .and_then(|_| select_pytorch_index_url(hw));
 
     let mut steps = Vec::new();
-    if runtime::which("uv").is_some() {
+    if use_uv {
         let mut venv_argv = vec!["uv".to_string(), "venv".to_string()];
         let clear_disp = if clear_existing {
             venv_argv.push("--clear".to_string());
@@ -152,11 +182,11 @@ pub fn tool_steps_for_hw_at_venv(
                 vpy.clone(),
             ];
             let idx_disp = if let Some(ref idx_url) = idx_opt {
-                argv.push("--index-url".into());
+                argv.push("--index".into());
                 argv.push(idx_url.clone());
-                argv.push("--extra-index-url".into());
+                argv.push("--default-index".into());
                 argv.push(PYPI_SIMPLE_URL.into());
-                format!("--index-url {idx_url} --extra-index-url {PYPI_SIMPLE_URL} ")
+                format!("--index {idx_url} --default-index {PYPI_SIMPLE_URL} ")
             } else {
                 String::new()
             };
@@ -476,6 +506,87 @@ mod tests {
             steps[1].argv.iter().any(|a| a == PYPI_SIMPLE_URL),
             "PyTorch recipe must keep PyPI simple extra-index-url for pure-Python deps: {:?}",
             steps[1].argv
+        );
+    }
+
+    #[test]
+    fn uv_uses_high_priority_index_flag_while_pip_fallback_uses_index_url() {
+        use crate::hardware::{GpuInfo, HardwareInfo};
+
+        let _lock = crate::kit::test_env::lock_env();
+        let _no_override = crate::kit::test_env::EnvGuard::remove("LOCAILITY_PYTORCH_INDEX_URL");
+        assert_eq!(
+            PYTORCH_ROCM_INDEX_URL,
+            "https://download.pytorch.org/whl/rocm7.2"
+        );
+
+        let amd_linux = HardwareInfo {
+            os: "linux".to_string(),
+            gpus: vec![GpuInfo {
+                vendor: "amd".to_string(),
+                index: 0,
+                name: "Radeon RX 7900 XTX".to_string(),
+                vram_total_mib: 24576,
+                vram_free_mib: 20000,
+                unified: Some(false),
+            }],
+            gpu_count: 1,
+            ..HardwareInfo::default()
+        };
+
+        let venv = Path::new("/tmp/locaility-uv-idx-prec/tools/wan");
+        let uv_steps = tool_steps_for_hw_at_venv_with_uv(
+            venv,
+            "3.11",
+            Some("diffusers torch"),
+            "acme/wan",
+            &[],
+            true,
+            true,
+            &amd_linux,
+            true,
+        );
+        let uv_argv = &uv_steps[1].argv;
+        assert_eq!(uv_argv[0], "uv");
+        assert!(
+            uv_argv
+                .windows(2)
+                .any(|w| w[0] == "--index" && w[1] == PYTORCH_ROCM_INDEX_URL),
+            "uv pip install must pass --index <rocm> so PyTorch index has priority over PyPI: {uv_argv:?}"
+        );
+        assert!(
+            uv_argv
+                .windows(2)
+                .any(|w| w[0] == "--default-index" && w[1] == PYPI_SIMPLE_URL),
+            "uv pip install must pass --default-index https://pypi.org/simple: {uv_argv:?}"
+        );
+        assert!(
+            !uv_argv
+                .iter()
+                .any(|a| a == "--index-url" || a == "--extra-index-url"),
+            "uv pip install must NOT pass --index-url/--extra-index-url (inverts index precedence in uv): {uv_argv:?}"
+        );
+
+        let pip_steps = tool_steps_for_hw_at_venv_with_uv(
+            venv,
+            "python3",
+            Some("diffusers torch"),
+            "acme/wan",
+            &[],
+            true,
+            true,
+            &amd_linux,
+            false,
+        );
+        let pip_argv = &pip_steps[1].argv;
+        assert!(
+            pip_argv
+                .windows(2)
+                .any(|w| w[0] == "--index-url" && w[1] == PYTORCH_ROCM_INDEX_URL)
+                && pip_argv
+                    .windows(2)
+                    .any(|w| w[0] == "--extra-index-url" && w[1] == PYPI_SIMPLE_URL),
+            "pip fallback must retain --index-url + --extra-index-url: {pip_argv:?}"
         );
     }
 }

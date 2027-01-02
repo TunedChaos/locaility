@@ -277,6 +277,19 @@ pub fn cmd_repair_tools(argv: &[String], state_dir: &Path) -> Result<i32, FindEr
                 continue;
             }
             run_tool_steps(&item.steps)?;
+            if item.row.target_backend != "none" {
+                let verified =
+                    probe_installed_pytorch_backend(Path::new(&item.row.venv), &Value::Null);
+                if verified != item.row.target_backend {
+                    return Err(FindError::new(
+                        format!(
+                            "tool '{}' venv rebuilt at {}, but verified PyTorch backend is '{}' instead of expected '{}'",
+                            item.row.name, item.row.venv, verified, item.row.target_backend
+                        ),
+                        3,
+                    ));
+                }
+            }
             if let Some(tool_obj) = cfg
                 .get_mut("tools")
                 .and_then(Value::as_object_mut)
@@ -527,6 +540,92 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].current_backend, "missing_venv");
         assert!(rows[0].needs_repair);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cmd_repair_tools_fails_closed_when_rebuilt_venv_still_mismatches_target_backend() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _lock = crate::kit::test_env::lock_env();
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-tool-repair-verify-fail");
+        let fake_hf = dir.join("hf_hub");
+        let snap = fake_hf
+            .join("models--microsoft--TRELLIS-image-large")
+            .join("snapshots")
+            .join("rev1");
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(snap.join("pipeline.json"), b"{}").unwrap();
+
+        let hw_file = dir.join("hw.json");
+        std::fs::write(&hw_file, serde_json::to_string(&amd_linux_hw()).unwrap()).unwrap();
+
+        let venv_dir = dir.join("tools").join("trellis-image-large");
+        std::fs::create_dir_all(venv_dir.join("bin")).unwrap();
+        let fake_py = venv_dir.join("bin/python");
+        std::fs::write(&fake_py, "#!/bin/sh\necho cuda\n").unwrap();
+        std::fs::set_permissions(&fake_py, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let uv_bin_dir = dir.join("mock-bin");
+        std::fs::create_dir_all(&uv_bin_dir).unwrap();
+        let fake_uv = uv_bin_dir.join("uv");
+        // Simulates a buggy index install that exits 0 while installing a CUDA wheel into the venv.
+        std::fs::write(
+            &fake_uv,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"venv\" ]; then\n  mkdir -p \"{}/bin\"\n  printf '#!/bin/sh\\necho cuda\\n' > \"{}/bin/python\"\n  chmod +x \"{}/bin/python\"\nfi\nexit 0\n",
+                venv_dir.display(),
+                venv_dir.display(),
+                venv_dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cfg = json!({
+            "schema_version": 1,
+            "tools": {
+                "trellis-image-large": {
+                    "capabilities": ["3d"],
+                    "runtime": "python-venv",
+                    "venv": venv_dir.display().to_string(),
+                    "model_repo": "microsoft/TRELLIS-image-large",
+                    "pytorch_backend": "cuda"
+                }
+            }
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+
+        let orig_path = std::env::var_os("PATH").unwrap_or_default();
+        let merged_path = std::env::join_paths(
+            std::iter::once(uv_bin_dir).chain(std::env::split_paths(&orig_path)),
+        )
+        .unwrap();
+        let _path_g = crate::kit::test_env::EnvGuard::set("PATH", merged_path.to_str().unwrap());
+        let _hf_g = crate::kit::test_env::EnvGuard::set("HF_HUB_CACHE", &fake_hf);
+        let _hw_g = crate::kit::test_env::EnvGuard::set("LOCAILITY_HARDWARE_JSON", &hw_file);
+
+        let err = cmd_repair_tools(&["--yes".to_string()], &dir)
+            .expect_err("repair-tools must fail closed when post-install PyTorch backend still mismatches target");
+        assert_eq!(err.code, 3);
+        assert!(
+            err.msg.contains("cuda") && err.msg.contains("rocm"),
+            "expected mismatch details in error, got: {}",
+            err.msg
+        );
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["tools"]["trellis-image-large"]["pytorch_backend"], "cuda",
+            "failed repair must not overwrite pytorch_backend with false rocm stamp"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
