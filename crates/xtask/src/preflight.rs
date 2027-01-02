@@ -34,6 +34,9 @@ fn run_cmd(
 ) -> Result<(), (i32, String)> {
     let mut cmd = Command::new(bin);
     cmd.current_dir(cwd).args(args);
+    for &k in crate::git::GIT_ENV_OVERRIDES {
+        cmd.env_remove(k);
+    }
     for &(k, v) in envs {
         cmd.env(k, v);
     }
