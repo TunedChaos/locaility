@@ -67,6 +67,14 @@ pub fn is_downloaded(model: &ModelSpec) -> bool {
     {
         return super::piper_tts::probe_cached_piper_onnx_path(model).is_some();
     }
+    if model
+        .runtime
+        .as_deref()
+        .and_then(super::engines::canonical_runtime)
+        == Some(super::engines::RT_TOOL_VENV)
+    {
+        return super::tool_media::is_tool_venv_downloaded(model);
+    }
     let Some(src) = model.source.as_deref() else {
         return false;
     };

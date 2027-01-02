@@ -3,7 +3,7 @@
 //! Isolated per-slot backend port selection and non-`SO_REUSEADDR` bind probing
 //! (with BSD/Darwin `sin_len`/`sin6_len` compatibility).
 
-use super::engines::{is_llamacpp_family, RT_PIPER, RT_WHISPERCPP};
+use super::engines::{is_llamacpp_family, RT_PIPER, RT_TOOL_VENV, RT_WHISPERCPP};
 
 /// Compute the port offset from `backend_port` for an isolated slot server.
 /// Offset `0` (`backend_port`) is reserved for the shared GPU router, and
@@ -140,7 +140,7 @@ pub(crate) fn pick_isolated_slot_port(
 pub(crate) fn isolated_runtime_health_path(eff_rt: &str) -> &'static str {
     if is_llamacpp_family(eff_rt) {
         "/models"
-    } else if matches!(eff_rt, RT_WHISPERCPP | RT_PIPER) {
+    } else if matches!(eff_rt, RT_WHISPERCPP | RT_PIPER | RT_TOOL_VENV) {
         "/health"
     } else {
         "/v1/models"

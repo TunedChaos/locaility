@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::builders::{expand_home, vllm_argv};
 pub use super::lora_media::{RT_SDCPP, RT_WHISPERCPP};
 pub use super::piper_tts::RT_PIPER;
+pub use super::tool_media::RT_TOOL_VENV;
 use crate::config::{Config, ExecutionMode, ModelSpec, SlotConfig, StoragePoolConfig};
 
 pub const RT_LLAMACPP: &str = "llamacpp";
@@ -52,6 +53,7 @@ pub fn canonical_runtime(raw: &str) -> Option<&'static str> {
         "sdcpp" | "stablediffusioncpp" | "sdserver" => Some(RT_SDCPP),
         "whispercpp" | "whisper" | "whisperserver" => Some(RT_WHISPERCPP),
         "piper" | "pipercpp" | "pipertts" => Some(RT_PIPER),
+        "toolvenv" | "pythonvenv" | "toolmedia" => Some(RT_TOOL_VENV),
         "static" => Some(RT_STATIC),
         _ => None,
     }
@@ -67,7 +69,7 @@ pub fn is_llamacpp_family(runtime: &str) -> bool {
 pub fn is_dedicated_media_runtime(runtime: Option<&str>) -> bool {
     matches!(
         runtime.and_then(canonical_runtime),
-        Some(RT_WHISPERCPP | RT_SDCPP | RT_PIPER)
+        Some(RT_WHISPERCPP | RT_SDCPP | RT_PIPER | RT_TOOL_VENV)
     )
 }
 

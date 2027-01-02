@@ -438,6 +438,9 @@ fn main() {
         "tts_serve" => {
             std::process::exit(rt.block_on(runtime::piper_tts::run_tts_server(args_vec)))
         }
+        "tool_media_serve" => {
+            std::process::exit(rt.block_on(runtime::tool_media::run_tool_media_server(args_vec)))
+        }
         _ => rt.block_on(run_gateway(args_vec)),
     }
 }
