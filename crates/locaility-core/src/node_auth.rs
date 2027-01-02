@@ -4,12 +4,77 @@
 //! small). Token comparison is constant time throughout; reasons and warnings
 //! never contain token values.
 
+use std::collections::BTreeMap;
+use std::sync::{OnceLock, RwLock};
+
 use serde_json::Value;
 
+static PAIRED_SECRETS: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
+
+fn paired_secret_map() -> &'static RwLock<BTreeMap<String, String>> {
+    PAIRED_SECRETS.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+/// Register a coordinator->worker paired secret in memory so live node checks
+/// and signed transport resolve `LOCAILITY_PAIRED_*` keys immediately without
+/// writing raw secrets to `config.json` or process env.
+pub fn register_paired_secret(key: &str, value: &str) {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || value.trim().is_empty() {
+        return;
+    }
+    let mut map = paired_secret_map()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    map.insert(trimmed.to_string(), value.trim().to_string());
+}
+
+/// Remove a paired secret from memory (used on worker revocation).
+pub fn unregister_paired_secret(key: &str) {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut map = paired_secret_map()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    map.remove(trimmed);
+}
+
+fn resolve_paired_store_secret(trimmed: &str) -> Option<String> {
+    if !trimmed.starts_with("LOCAILITY_PAIRED_") {
+        return None;
+    }
+    {
+        let map = paired_secret_map()
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = map.get(trimmed) {
+            if !v.is_empty() {
+                return Some(v.clone());
+            }
+        }
+    }
+    let cred_path = crate::resources::state_dir()
+        .join("pairing")
+        .join("credentials.json");
+    let text = std::fs::read_to_string(cred_path).ok()?;
+    let parsed: Value = serde_json::from_str(&text).ok()?;
+    parsed
+        .get("secrets")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get(trimmed))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+}
+
 /// Resolve a coordinator node secret variable (`token_env` or `signing_key_env`):
-/// process environment takes precedence; falls back to `~/.config/locaility/remote-node.env`
-/// so newly added or rotated remote nodes work immediately on `/admin/reload`
-/// without restarting `locaility-gateway`. Never logs the resolved value.
+/// process environment takes precedence; falls back to the isolated `0600`
+/// paired credentials store (`LOCAILITY_PAIRED_*`) and then
+/// `~/.config/locaility/remote-node.env` so newly added or rotated remote nodes
+/// work immediately on `/admin/reload` without restarting `locaility-gateway`.
+/// Never logs the resolved value.
 pub fn resolve_node_env(var_name: &str) -> String {
     let trimmed = var_name.trim();
     if trimmed.is_empty() {
@@ -19,6 +84,9 @@ pub fn resolve_node_env(var_name: &str) -> String {
         if !val.trim().is_empty() {
             return val;
         }
+    }
+    if let Some(paired) = resolve_paired_store_secret(trimmed) {
+        return paired;
     }
     let Some(home) = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())

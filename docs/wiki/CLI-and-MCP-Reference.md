@@ -56,7 +56,7 @@ locaility secret             # OS-keyring-first write-only blind secrets store (
 locaility tui                # interactive 3-tab terminal UI across slots, models, harnesses & secrets (--once --interval --tab)
 locaility top                # alias for locaility tui
 locaility coordinator        # coordinator identity, LAN mDNS advertisement, DNS/IT discovery, and client selection (status|identity|advertise|list|select|forget|print-dns|print-it-config)
-locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
+locaility node               # distributed worker lifecycle & LAN SAS pairing (list|status|add|edit|remove|rotate-token|update|join|pending|approve|reject|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review
 locaility monitor            # crash forensics: samples and OOM events (around|events|status)
@@ -181,7 +181,8 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /events`, `/events/ws` | Event stream for slots, queues, tasks, nodes. |
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
 | `GET /admin/resources`, `/admin/monitor`, `GET/POST /admin/energy`, `GET /admin/energy/sample` | Host reserve headroom and app-guard status, crash/OOM forensics samples and events, fleet + per-node power/UPS/surplus telemetry, user `$/kWh` tariff persistence, and `1 Hz` live benchmark power samples. |
-| `POST /admin/nodes/discover`, `/admin/nodes/events` | Trigger node discovery (`static`/`file`/`env`) and ingest HMAC-signed worker lifecycle events. |
+| `POST /admin/nodes/discover`, `/admin/nodes/events` | Trigger node discovery (`static`/`file`/`env` + approved LAN paired workers) and ingest HMAC-signed worker lifecycle events. |
+| `GET /admin/nodes/pairing`, `POST /admin/nodes/pairing/{id}/approve`, `POST /admin/nodes/pairing/{id}/reject` | List pending LAN worker join requests (omitting SAS codes), verify 6-digit SAS code / Ed25519 fingerprint (requiring `as_name` on name collisions) to seal `0600` credentials over ChaCha20-Poly1305 and probe `/hardware`, or reject a pending request. |
 | `GET /admin/coordinators`, `POST /admin/coordinators` | Inspect or update coordinator LAN advertising, discovered mDNS / unicast DNS SRV / IT JSON coordinator candidates, `0600` `client_coordinator.json` selection, TOFU and changed-key safety gates, editable trusted fallback order, forget, and reconnect. |
 | `POST /admin/live/{target}/cancel` | Abort an actively generating request by `request_id` or `slot` name/UUID (`prompt_cancelled_by_user`, `do_not_resubmit: true`, `task.cancelled`, zero scorecard penalty; `409 request_superseded` if `expected_request_id` moved on). |
 | `POST /admin/queue/{request_id}/cancel`, `POST /admin/queue/{request_id}/dismiss`, `POST /admin/queue/dismiss`, `POST /admin/queue/{request_id}/retry`, `POST /admin/queue/retry` | Cancel a queued prompt (`410` to client, `409` if already running), dismiss one or batch non-retrying crash-recovered interrupted entries (`409` while retrying), or force-retry single/batch incomplete crash-recovered prompts asynchronously. |

@@ -140,6 +140,26 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/nodes", get(admin::nodes))
         .route("/admin/nodes/discover", post(admin::nodes_discover))
         .route(
+            "/admin/nodes/pairing",
+            get(lan::pairing::protocol_http::get_admin_pairing),
+        )
+        .route(
+            "/admin/nodes/pairing/{id}/approve",
+            post(lan::pairing::protocol_http::post_admin_pairing_approve),
+        )
+        .route(
+            "/admin/nodes/pairing/{id}/reject",
+            post(lan::pairing::protocol_http::post_admin_pairing_reject),
+        )
+        .route(
+            "/pair/request",
+            post(lan::pairing::protocol_http::post_pair_request),
+        )
+        .route(
+            "/pair/poll",
+            post(lan::pairing::protocol_http::post_pair_poll),
+        )
+        .route(
             "/admin/coordinators",
             get(lan::admin_api::get_coordinators).post(lan::admin_api::post_coordinators),
         )

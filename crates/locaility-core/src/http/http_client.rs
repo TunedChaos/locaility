@@ -1,6 +1,10 @@
 // crates/locaility-core/src/http/http_client.rs
 //! Shared lightweight HTTP/1.1 JSON client built on hyper-util (zero new crates).
 
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use axum::http::header::CONTENT_TYPE;
@@ -11,6 +15,87 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use serde_json::Value;
+
+pub type LanHttpFuture =
+    Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>, axum::http::HeaderMap), String>> + Send>>;
+
+pub type LanHttpHandlerFn = fn(
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    payload: Vec<u8>,
+    content_type: Option<String>,
+    timeout_s: f64,
+    expected_fingerprint: String,
+) -> LanHttpFuture;
+
+static LAN_HTTP_HANDLER: OnceLock<LanHttpHandlerFn> = OnceLock::new();
+static LAN_PINS: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
+
+fn lan_pin_map() -> &'static RwLock<BTreeMap<String, String>> {
+    LAN_PINS.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+fn normalize_lan_authority(url_or_authority: &str) -> String {
+    let trimmed = url_or_authority.trim().to_ascii_lowercase();
+    let rest = trimmed.strip_prefix("lan://").unwrap_or(&trimmed);
+    rest.split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+pub fn register_lan_http_handler(handler: LanHttpHandlerFn) {
+    let _ = LAN_HTTP_HANDLER.set(handler);
+}
+
+pub fn register_lan_endpoint_fingerprint(url_or_authority: &str, fingerprint: &str) {
+    let key = normalize_lan_authority(url_or_authority);
+    if key.is_empty() || fingerprint.trim().is_empty() {
+        return;
+    }
+    let mut map = lan_pin_map().write().unwrap_or_else(|e| e.into_inner());
+    map.insert(key, fingerprint.trim().to_string());
+}
+
+pub fn unregister_lan_endpoint_fingerprint(url_or_authority: &str) {
+    let key = normalize_lan_authority(url_or_authority);
+    if key.is_empty() {
+        return;
+    }
+    let mut map = lan_pin_map().write().unwrap_or_else(|e| e.into_inner());
+    map.remove(&key);
+}
+
+pub fn lookup_lan_endpoint_fingerprint(url: &str) -> String {
+    let key = normalize_lan_authority(url);
+    let map = lan_pin_map().read().unwrap_or_else(|e| e.into_inner());
+    map.get(&key).cloned().unwrap_or_default()
+}
+
+async fn call_lan_transport(
+    method: &str,
+    url: &str,
+    headers: Vec<(String, String)>,
+    payload: Vec<u8>,
+    content_type: Option<&str>,
+    timeout_s: f64,
+) -> Result<(u16, Vec<u8>, axum::http::HeaderMap), String> {
+    let Some(handler) = LAN_HTTP_HANDLER.get().copied() else {
+        return Err("lan:// encrypted transport handler is not registered".to_string());
+    };
+    let expected_fp = lookup_lan_endpoint_fingerprint(url);
+    handler(
+        method.to_string(),
+        url.to_string(),
+        headers,
+        payload,
+        content_type.map(str::to_string),
+        timeout_s,
+        expected_fp,
+    )
+    .await
+}
 
 /// The type of the shared backend HTTP client.
 pub type BackendClient = Client<HttpConnector, Full<Bytes>>;
@@ -58,6 +143,29 @@ pub async fn http_json_bytes_with_headers(
     payload: Vec<u8>,
     timeout_s: f64,
 ) -> Result<(u16, Value, axum::http::HeaderMap), String> {
+    if url.to_ascii_lowercase().starts_with("lan://") {
+        let owned: Vec<(String, String)> = headers
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect();
+        let (status, raw, resp_headers) = call_lan_transport(
+            method,
+            url,
+            owned,
+            payload,
+            Some("application/json"),
+            timeout_s,
+        )
+        .await?;
+        let text = String::from_utf8_lossy(&raw);
+        let parsed = if text.trim().is_empty() {
+            Value::Object(serde_json::Map::new())
+        } else {
+            serde_json::from_str(&text)
+                .map_err(|e| format!("invalid JSON from {url} (HTTP {status}): {e}"))?
+        };
+        return Ok((status, parsed, resp_headers));
+    }
     let parsed_method = Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("invalid method {method}: {e}"))?;
     let payload = Bytes::from(payload);
@@ -159,6 +267,23 @@ pub async fn post_webhook(
     body: &Value,
     timeout_s: f64,
 ) -> Result<u16, String> {
+    if url.to_ascii_lowercase().starts_with("lan://") {
+        let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+        let owned: Vec<(String, String)> = headers
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect();
+        let (status, _, _) = call_lan_transport(
+            "POST",
+            url,
+            owned,
+            payload,
+            Some("application/json"),
+            timeout_s,
+        )
+        .await?;
+        return Ok(status);
+    }
     if url.starts_with("https://") {
         let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
         let url_s = url.to_string();
@@ -424,6 +549,17 @@ pub async fn http_raw_ca(
     timeout_s: f64,
     ca_cert: Option<&str>,
 ) -> Result<(u16, Vec<u8>, axum::http::HeaderMap), String> {
+    if url.to_ascii_lowercase().starts_with("lan://") {
+        return call_lan_transport(
+            method,
+            url,
+            headers.to_vec(),
+            payload,
+            content_type,
+            timeout_s,
+        )
+        .await;
+    }
     if url.starts_with("https://") {
         let mut cfg_lines = vec![
             format!(

@@ -215,6 +215,9 @@ _locaility_complete() {{
         coordinator)
             COMPREPLY=( $(compgen -W "status identity list select forget advertise print-dns print-it-config local auto on off --domain --config-file --config-url --fingerprint --fallback --allow-plaintext --host --port --name --advertise-host --interface --enable-lan-listener --require-pinned --all --yes --json" -- "$cur") )
             ;;
+        node)
+            COMPREPLY=( $(compgen -W "list status add edit remove rotate-token update join pending approve reject service --coordinator --fingerprint --code --as --reason --advertise-host --port --timeout --once --ssh --url --yes --dry-run --json" -- "$cur") )
+            ;;
         monitor)
             COMPREPLY=( $(compgen -W "around events status" -- "$cur") )
             ;;
@@ -354,6 +357,10 @@ _locaility_dispatch() {{
                     cmds=(status identity list select forget advertise print-dns print-it-config local auto on off --domain --config-file --config-url --fingerprint --fallback --allow-plaintext --host --port --name --advertise-host --interface --enable-lan-listener --require-pinned --all --yes --json)
                     _describe 'coordinator action' cmds
                     ;;
+                node)
+                    cmds=(list status add edit remove rotate-token update join pending approve reject service --coordinator --fingerprint --code --as --reason --advertise-host --port --timeout --once --ssh --url --yes --dry-run --json)
+                    _describe 'node action' cmds
+                    ;;
                 monitor)
                     cmds=(around events status)
                     _describe 'monitor action' cmds
@@ -480,6 +487,9 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from coordinator' -a 'status identity list select forget advertise print-dns print-it-config'\n",
     );
     out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from node' -a 'list status add edit remove rotate-token update join pending approve reject service'\n",
+    );
+    out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from monitor' -a 'around events status'\n",
     );
     out.push_str(
@@ -569,6 +579,8 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
         @('list', 'set', 'delete', 'backends', '--stdin', '--json')
     }} elseif ($tokens[1].Value -eq 'coordinator') {{
         @('status', 'identity', 'list', 'select', 'forget', 'advertise', 'print-dns', 'print-it-config', 'local', 'auto', 'on', 'off', '--domain', '--config-file', '--config-url', '--fingerprint', '--fallback', '--allow-plaintext', '--enable-lan-listener', '--yes', '--json')
+    }} elseif ($tokens[1].Value -eq 'node') {{
+        @('list', 'status', 'add', 'edit', 'remove', 'rotate-token', 'update', 'join', 'pending', 'approve', 'reject', 'service', '--coordinator', '--fingerprint', '--code', '--as', '--reason', '--advertise-host', '--port', '--timeout', '--once', '--yes', '--json')
     }} elseif ($tokens[1].Value -eq 'review-packet') {{
         @('--base', '--out', '--audit', '--no-audit', '--author-model', '--risk', '--help')
     }} else {{

@@ -5,6 +5,7 @@
 	import CoordinatorSelectionCard from '$lib/components/nodes/CoordinatorSelectionCard.svelte';
 	import NodeCard from '$lib/components/nodes/NodeCard.svelte';
 	import NodeWizardModal from '$lib/components/nodes/NodeWizardModal.svelte';
+	import PendingWorkerPairingCard from '$lib/components/nodes/PendingWorkerPairingCard.svelte';
 	import ShardedModelsCard from '$lib/components/nodes/ShardedModelsCard.svelte';
 	import SlotsTable from '$lib/components/nodes/SlotsTable.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
@@ -18,9 +19,11 @@
 	interface DiscoverResponse {
 		discovery?: {
 			added?: string[];
+			paired_added?: string[];
 			overridden?: string[];
 		};
 		seeds?: Array<{ seed?: string; ok?: boolean; error?: string | null }>;
+		pending_pairing_count?: number;
 	}
 
 	let discovering = $state(false);
@@ -56,10 +59,14 @@
 			discoverMsg = `discovery failed (${res.message})`;
 		} else {
 			const added = res.data.discovery?.added?.length ?? 0;
+			const paired = res.data.discovery?.paired_added?.length ?? 0;
 			const overridden = res.data.discovery?.overridden?.length ?? 0;
+			const pendingCount = res.data.pending_pairing_count ?? 0;
 			const failedSeeds = (res.data.seeds ?? []).filter((s) => s.ok === false).length;
 			discoverMsg =
 				`added ${added}, overridden ${overridden}` +
+				(paired > 0 ? `, paired ${paired}` : '') +
+				(pendingCount > 0 ? `, ${pendingCount} pending join(s)` : '') +
 				(failedSeeds > 0 ? `, ${failedSeeds} probe(s) failed` : '');
 		}
 		await gatewayStore.refreshCore();
@@ -161,6 +168,8 @@
 			{/if}
 		</div>
 	</CollapsibleCard>
+
+	<PendingWorkerPairingCard />
 
 	<ShardedModelsCard />
 

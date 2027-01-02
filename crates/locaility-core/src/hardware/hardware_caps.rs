@@ -449,11 +449,12 @@ pub async fn probe_remote_hardware(
         &url,
         &[],
     );
-    let (status, body) = crate::http_client::http_json_ca(
+    let (status, raw, resp_headers) = crate::http_client::http_raw_ca(
         "GET",
         &url,
         &hdrs,
         Vec::new(),
+        Some("application/json"),
         timeout_s,
         node.ca_cert.as_deref(),
     )
@@ -461,9 +462,14 @@ pub async fn probe_remote_hardware(
     if status != 200 {
         return Err(format!("hardware endpoint returned HTTP {status}"));
     }
+    let body: Value = serde_json::from_slice(&raw)
+        .map_err(|e| format!("invalid JSON from {url} (HTTP {status}): {e}"))?;
+    let header_id = resp_headers
+        .get("x-locaility-node-id")
+        .and_then(|v| v.to_str().ok());
     crate::node_auth::verify_worker_identity(
         node.node_id.as_deref(),
-        None,
+        header_id,
         body.get("node_id").and_then(Value::as_str),
         name,
     )?;

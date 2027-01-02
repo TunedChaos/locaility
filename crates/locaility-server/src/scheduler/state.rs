@@ -46,6 +46,10 @@ pub struct AppState {
     /// config (issue #1). /admin/nodes labels them with source
     /// "discovered"; the set is rebuilt by every discovery run.
     pub discovered_nodes: Arc<Mutex<BTreeSet<String>>>,
+    /// Node names approved through LAN worker pairing (issue #168 M3).
+    /// /admin/nodes labels them with source `"paired"`; static entries win on
+    /// name collision.
+    pub paired_nodes: Arc<Mutex<BTreeSet<String>>>,
     /// The gateway event bus (issue #34): ring buffer + broadcast channel of
     /// lifecycle events consumed by /events, /events/ws, webhooks, and the
     /// Unix socket stream.
@@ -86,6 +90,7 @@ impl AppState {
                 cfg.nodes.clone(),
             )
         };
+        crate::lan::transport::ensure_lan_http_bridge_registered();
         let node_health = crate::node_health::NodeHealth::new();
         node_health.sync_config(&initial_nodes);
         let node_caps = scheduler.node_capabilities();
@@ -107,6 +112,7 @@ impl AppState {
             node_health: Arc::new(node_health),
             node_caps,
             discovered_nodes: Arc::new(Mutex::new(BTreeSet::new())),
+            paired_nodes: Arc::new(Mutex::new(BTreeSet::new())),
             events: Arc::new(crate::events::EventBus::new()),
             webhooks: Arc::new(crate::events_io::WebhookRegistry::new(static_webhooks)),
             queue_store: Arc::new(crate::queue_store::QueueStore::in_memory()),

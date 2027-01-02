@@ -156,15 +156,100 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		method: 'POST',
 		path: '/admin/nodes/discover',
 		auth: 'admin_bearer',
-		summary: 'Run node discovery and probe configured seeds',
-		description: 'Merges nodes from the configured discovery source (file or env) and runs immediate health probes against discovery.seeds.',
+		summary: 'Run node discovery, merge approved paired workers, and probe seeds',
+		description: 'Merges nodes from the configured discovery source (file or env) plus approved LAN paired workers, runs health probes against discovery.seeds, and reports active pending worker join counts.',
 		sampleBody: {},
 		responses: [
 			{
 				status: 200,
 				label: 'OK',
-				description: 'Discovery merge and seed probe results.',
-				example: { discovery: { mode: 'static', added: [], overridden: [], total_nodes: 1 }, seeds: [] }
+				description: 'Discovery merge, seed probe results, and pending pairing count.',
+				example: {
+					discovery: { mode: 'static', added: [], paired_added: [], overridden: [], total_nodes: 1 },
+					seeds: [],
+					pending_pairing_count: 0,
+					lan_candidates: []
+				}
+			}
+		]
+	},
+	{
+		id: 'get-admin-nodes-pairing',
+		group: 'slots_nodes',
+		method: 'GET',
+		path: '/admin/nodes/pairing',
+		auth: 'admin_bearer',
+		summary: 'List pending LAN worker join requests and approved paired workers',
+		description:
+			'Returns active non-expired worker join requests (proposed name, Ed25519 fingerprint, hardware summary, name-conflict flag, and remaining TTL; never the SAS pairing code or secret keys) plus approved paired workers.',
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Pending join requests and approved paired worker summaries.',
+				example: { pending: [], paired_nodes: [] }
+			}
+		]
+	},
+	{
+		id: 'post-admin-nodes-pairing-id-approve',
+		group: 'slots_nodes',
+		method: 'POST',
+		path: '/admin/nodes/pairing/{id}/approve',
+		auth: 'admin_bearer',
+		summary: 'Verify 6-digit SAS code and approve pending worker join request {id}',
+		description:
+			'Verifies the single-use 6-digit SAS pairing code (`code`) or worker Ed25519 `fingerprint`, enforces distinct names via `as_name` on collisions, seals unique 0600 bearer + HMAC credentials over ChaCha20-Poly1305, and probes `/health` and `/hardware` without unloading busy slots.',
+		params: [
+			{
+				name: 'id',
+				in: 'path',
+				type: 'string',
+				required: true,
+				sampleVal: 'pair_0123456789abcdef',
+				description: 'Pending pairing request ID or proposed worker name.'
+			}
+		],
+		bodyFields: [
+			{ name: 'code', type: 'string', description: '6-digit SAS pairing code (`DDD-DDD`) shown on the worker.' },
+			{ name: 'fingerprint', type: 'string', description: 'Optional pre-pinned worker Ed25519 fingerprint (`sha256:<64-hex>`).' },
+			{ name: 'as_name', type: 'string', description: 'Optional distinct node name override (required on name collisions).' }
+		],
+		sampleBody: { code: '123-456' },
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Approved paired worker summary.',
+				example: { approved: true, node: { name: 'worker-a', source: 'paired' } }
+			}
+		]
+	},
+	{
+		id: 'post-admin-nodes-pairing-id-reject',
+		group: 'slots_nodes',
+		method: 'POST',
+		path: '/admin/nodes/pairing/{id}/reject',
+		auth: 'admin_bearer',
+		summary: 'Reject and invalidate pending worker join request {id}',
+		description: 'Marks pending worker join request {id} rejected with an optional reason and discards ephemeral pairing keys.',
+		params: [
+			{
+				name: 'id',
+				in: 'path',
+				type: 'string',
+				required: true,
+				sampleVal: 'pair_0123456789abcdef',
+				description: 'Pending pairing request ID or proposed worker name.'
+			}
+		],
+		sampleBody: { reason: 'unrecognized host' },
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Rejected request confirmation.',
+				example: { rejected: true, request_id: 'pair_0123456789abcdef' }
 			}
 		]
 	},

@@ -10,6 +10,7 @@ pub(crate) mod cli_install;
 pub(crate) mod cli_install_win;
 pub(crate) mod cli_kit;
 pub(crate) mod cli_node;
+pub(crate) mod cli_node_pairing;
 pub(crate) mod cli_pipe;
 pub(crate) mod cli_plan;
 pub(crate) mod cli_review;

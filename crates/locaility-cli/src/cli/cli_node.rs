@@ -34,6 +34,10 @@ Subcommands:
   remove <NAME> [--purge-remote] [--dry-run] [--yes] [--json]
   rotate-token <NAME> [--dry-run] [--json]      zero-downtime 3-step token rotation over SSH
   update [NAME|--all] [--from-source] [--dry-run] [--json]
+  join [--coordinator <ID|URL|auto>] [...]      submit LAN SAS join request to a coordinator
+  pending [--json]                              list pending worker join requests
+  approve <ID|NAME> [--code DDD-DDD] [--as N]   verify SAS/fingerprint and approve worker
+  reject <ID|NAME> [--reason TEXT] [--json]     reject a pending worker join request
   service <install|remove|restart|status> [...] manage the local locaility-node service";
 
 fn print_out(val: &Value, as_json: bool, summary: impl FnOnce(&Value)) {
@@ -64,6 +68,10 @@ pub fn cmd_node(argv: &[String], state_dir: &Path) -> i32 {
         "remove" | "rm" => cmd_remove(&argv[1..], state_dir),
         "rotate-token" => cmd_rotate(&argv[1..], state_dir),
         "update" => cmd_update(&argv[1..], state_dir),
+        "join" => crate::cli_node_pairing::cmd_join(&argv[1..], state_dir),
+        "pending" => crate::cli_node_pairing::cmd_pending(&argv[1..], state_dir),
+        "approve" => crate::cli_node_pairing::cmd_approve(&argv[1..], state_dir),
+        "reject" => crate::cli_node_pairing::cmd_reject(&argv[1..], state_dir),
         "service" => cmd_node_service(&argv[1..], state_dir),
         other => {
             eprintln!("locaility node: unknown subcommand '{other}'\n{NODE_USAGE}");

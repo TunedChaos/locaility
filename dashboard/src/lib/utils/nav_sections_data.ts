@@ -123,6 +123,13 @@ export const NODES_SECTIONS: readonly SectionEntry[] = [
 		keywords: ['nodes', 'workers', 'fleet', 'topology', 'discover', 'provision']
 	},
 	{
+		id: 'worker-pairing',
+		label: 'Pending Worker Pairing Requests',
+		shortLabel: 'Pairing',
+		route: '/nodes',
+		keywords: ['pairing', 'join', 'approve', 'reject', 'sas', 'worker', 'pending', 'fingerprint']
+	},
+	{
 		id: 'sharded-models',
 		label: 'Cross-Node Sharded Models',
 		shortLabel: 'Sharded Models',

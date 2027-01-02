@@ -17,6 +17,9 @@ use crate::state::AppState;
 /// loopback host, and "http" for everything else (plaintext off-host).
 pub fn classify_transport(url: &str) -> &'static str {
     let lower = url.to_ascii_lowercase();
+    if lower.starts_with("lan://") {
+        return "lan-aead";
+    }
     if lower.starts_with("https://") {
         return "https";
     }
@@ -141,6 +144,7 @@ pub fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         )
     };
     let discovered: BTreeSet<String> = crate::node_discovery::discovered_names(state);
+    let paired: BTreeSet<String> = crate::node_discovery::paired_names(state);
     let slots = state.scheduler.snapshot_slots();
     let admin_auth = crate::admin::token_required(state);
     // IPv6 literals need brackets so the URL stays parseable.
@@ -244,7 +248,9 @@ pub fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
     for entry in &mut entries {
         let name = entry["name"].as_str().unwrap_or_default().to_string();
         entry["role"] = json!("worker");
-        entry["source"] = json!(if discovered.contains(name.as_str()) {
+        entry["source"] = json!(if paired.contains(name.as_str()) {
+            "paired"
+        } else if discovered.contains(name.as_str()) {
             "discovered"
         } else {
             "static"
@@ -313,9 +319,8 @@ pub fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
         entry["models"] = json!(models);
         let transport = classify_transport(entry["url"].as_str().unwrap_or_default());
         entry["transport"] = json!(transport);
-        // https means the certificate is verified, either against the system
-        // trust store or the node's configured private CA bundle.
-        entry["ca_verified"] = json!(transport == "https");
+        // https or pinned lan-aead means transport identity/confidentiality is verified.
+        entry["ca_verified"] = json!(transport == "https" || transport == "lan-aead");
         let node_cfg_slots: Vec<&crate::config::SlotConfig> = cfg_slots
             .iter()
             .filter(|s| s.node.as_deref() == Some(name.as_str()))

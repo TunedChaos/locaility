@@ -357,8 +357,26 @@ pub fn finish_worker_role(
         );
     }
 
-    println!("  coordinator pairing command:");
-    println!("    locaility node add {node_id} --url http://{host}:{port} --prompt-token");
+    println!("  coordinator pairing commands:");
+    println!("    LAN SAS pairing (recommended): locaility node join --name {node_id} --advertise-host {host} --port {port}");
+    println!("    Manual/SSH add               : locaility node add {node_id} --url http://{host}:{port} --prompt-token");
+    if interactive && !dry_run {
+        let ans = super::prompt_line(
+            "Request LAN coordinator pairing now (`locaility node join`)? [y/N]",
+            "n",
+        );
+        if matches!(ans.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            let join_args = vec![
+                "--name".to_string(),
+                node_id.to_string(),
+                "--advertise-host".to_string(),
+                host.to_string(),
+                "--port".to_string(),
+                port.to_string(),
+            ];
+            let _ = crate::cli_node_pairing::cmd_join(&join_args, state_dir);
+        }
+    }
     0
 }
 

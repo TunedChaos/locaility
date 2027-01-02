@@ -12,8 +12,8 @@ mod tui;
 
 pub(crate) use cli_group::{
     cli_ask, cli_completions, cli_db, cli_entry, cli_install, cli_install_win, cli_kit, cli_node,
-    cli_pipe, cli_plan, cli_review, cli_rules, cli_run, cli_run_unload, cli_self_update, cli_top,
-    cli_usage, cli_use, cli_wait, release_notes,
+    cli_node_pairing, cli_pipe, cli_plan, cli_review, cli_rules, cli_run, cli_run_unload,
+    cli_self_update, cli_top, cli_usage, cli_use, cli_wait, release_notes,
 };
 pub(crate) use locaility_core::config_group::{config, config_normalize};
 pub(crate) use locaility_core::{
