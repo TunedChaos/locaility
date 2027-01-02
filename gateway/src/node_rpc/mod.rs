@@ -28,9 +28,9 @@ use crate::runtime::{
     which,
 };
 
-pub(crate) use handlers::rpc_routes;
 #[cfg(test)]
 pub(crate) use handlers::rpc_start;
+pub(crate) use handlers::{authorize_rpc_request, rpc_routes, validate_session_id};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcStartResponse {

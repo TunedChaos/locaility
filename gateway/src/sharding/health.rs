@@ -200,6 +200,7 @@ async fn probe_one_worker_rpc_status(
     let active = body.get("active").and_then(Value::as_bool).unwrap_or(false);
     let alive = body
         .get("pid_alive")
+        .or_else(|| body.get("alive"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let reported_sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
@@ -218,6 +219,7 @@ pub async fn probe_active_worker_rpc_sessions(
     scheduler: &Scheduler,
     health: &NodeHealth,
 ) {
+    super::distributed_exec::probe_active_experimental_sessions(cfg, scheduler, health).await;
     let sessions = super::orchestrator::snapshot_active_shards().await;
     if sessions.is_empty() {
         return;
@@ -225,9 +227,12 @@ pub async fn probe_active_worker_rpc_sessions(
     let coord_id = cfg.host_uuid();
     for (slot_name, session_id, state_dir, workers) in sessions {
         for (rname, rcfg) in &workers {
-            if let Err(reason) =
+            let probe_res = if health.is_node_down(rname) {
+                Err(format!("worker '{rname}' is marked down"))
+            } else {
                 probe_one_worker_rpc_status(&coord_id, &session_id, rname, rcfg).await
-            {
+            };
+            if let Err(reason) = probe_res {
                 record_shard_drop(&slot_name, rname, &reason);
                 if health.is_node_down(rname) {
                     scheduler.mark_node_down(rname);
