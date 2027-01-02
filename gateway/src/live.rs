@@ -66,6 +66,10 @@ pub struct StartMeta<'a> {
 pub struct LiveSlot {
     /// Per-request monotonic id so a finishing request never clears a newer one.
     pub request_id: u64,
+    /// Gateway request id (`req_...`) used by `POST /admin/live/{target}/cancel`.
+    pub gateway_request_id: Option<String>,
+    /// Non-normal terminal reason (`"loop_aborted"` or `"cancelled"`) shown during `DONE_KEEP`.
+    pub stop_reason: Option<String>,
     pub slot: String,
     pub model: String,
     pub task: Option<String>,
@@ -127,6 +131,8 @@ impl LiveSlot {
         let urgency = (!meta.urgency.trim().is_empty()).then(|| meta.urgency.trim().to_string());
         Self {
             request_id,
+            gateway_request_id: None,
+            stop_reason: None,
             slot: slot.to_string(),
             model: meta.model.to_string(),
             task: meta.task,
@@ -204,6 +210,12 @@ impl LiveSlot {
             },
         });
         if let Some(obj) = out.as_object_mut() {
+            if let Some(req_id) = &self.gateway_request_id {
+                obj.insert("request_id".to_string(), json!(req_id));
+            }
+            if let Some(reason) = &self.stop_reason {
+                obj.insert("stop_reason".to_string(), json!(reason));
+            }
             if let Some(rt) = &self.runtime {
                 obj.insert("runtime".to_string(), json!(rt));
             }
@@ -349,11 +361,36 @@ impl LiveTracker {
     /// visible (marked done, with frozen elapsed/rate) for DONE_KEEP so
     /// back-to-back turns update the column in place instead of flashing.
     /// When `request_id` is Some, stale calls for a superseded request are ignored.
+    /// Stamp the gateway request ID (`req_...`) onto an active live slot entry.
+    pub fn attach_gateway_request_id(&self, slot: &str, live_id: u64, gateway_request_id: &str) {
+        if gateway_request_id.trim().is_empty() {
+            return;
+        }
+        let mut slots = self.lock();
+        if let Some(entry) = slots.get_mut(slot) {
+            if entry.request_id == live_id {
+                entry.gateway_request_id = Some(gateway_request_id.to_string());
+            }
+        }
+    }
+
     pub fn finish_request_if(
         &self,
         slot: &str,
         request_id: Option<u64>,
         final_output: Option<String>,
+    ) {
+        self.finish_request_with_stop_reason(slot, request_id, final_output, None);
+    }
+
+    /// Mark a request finished with an optional non-normal terminal `stop_reason`
+    /// (`"loop_aborted"` or `"cancelled"`).
+    pub fn finish_request_with_stop_reason(
+        &self,
+        slot: &str,
+        request_id: Option<u64>,
+        final_output: Option<String>,
+        stop_reason: Option<&str>,
     ) {
         let mut slots = self.lock();
         let Some(entry) = slots.get_mut(slot) else {
@@ -368,6 +405,9 @@ impl LiveTracker {
                 let max_lines = self.max_lines.load(Ordering::Relaxed);
                 entry.output = trim_lines_tail(&entry.output, max_lines);
             }
+        }
+        if let Some(reason) = stop_reason.map(str::trim).filter(|s| !s.is_empty()) {
+            entry.stop_reason = Some(reason.to_string());
         }
         entry.refresh();
         entry.active = false;

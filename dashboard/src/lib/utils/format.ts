@@ -96,6 +96,7 @@ const HOT_RELOAD_PREFIXES = [
 	'router',
 	'gateway.router',
 	'gateway.load_balancing',
+	'gateway.loop_guard',
 	'gateway.allowed_hosts',
 	'gateway.webhook_allowed_hosts'
 ];

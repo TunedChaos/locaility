@@ -612,6 +612,7 @@ pub(crate) async fn reload_from_disk(state: &AppState) -> Result<Value, String> 
         cfg.gateway.node_health_timeout_s = new.gateway.node_health_timeout_s;
         cfg.gateway.node_failure_threshold = new.gateway.node_failure_threshold;
         cfg.gateway.load_balancing = new.gateway.load_balancing.clone();
+        cfg.gateway.loop_guard = new.gateway.loop_guard;
         cfg.dashboard = new.dashboard;
         cfg.model_profiles = new.model_profiles;
         cfg.profile_posture = new.profile_posture;

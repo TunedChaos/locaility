@@ -353,10 +353,15 @@ export interface UsagePayload {
 	escalation_requests?: number;
 	escalation_tokens_in?: number;
 	escalation_tokens_out?: number;
+	loop_aborted?: number;
+	loop_aborted_by_model?: Record<string, number>;
 }
 
 export interface LiveSlotEntry {
 	slot: string;
+	request_id?: string | null;
+	stop_reason?: string | null;
+	active?: boolean;
 	model: string;
 	model_detail?: string | null;
 	node?: string;
