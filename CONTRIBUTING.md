@@ -26,6 +26,25 @@ Thanks for your interest in improving LocAIlity!
 - Update `README.md` and the relevant `docs/` files in the same PR as any behavior or flag change.
 - GitHub Wiki pages live in `docs/wiki/` (Apache-2.0) and auto-sync to the Wiki on pushes to `main`; edit them there and verify with `cargo xtask sync-wiki --dry-run`.
 
+## CI runners
+
+Linux and macOS CI jobs choose a runner at runtime. Windows jobs always use GitHub-hosted runners. Release builds, wiki sync, and the weekly issue reporter also stay on GitHub-hosted runners.
+
+See [docs/ci.md](docs/ci.md) for the same routing rules. Self-hosted routing is off until the matching repository variable is set to `true`:
+
+- `SELF_HOSTED_LINUX` sends trusted Linux jobs to labels `self-hosted`, `Linux`, `X64`, `tc-trusted`.
+- `SELF_HOSTED_MACOS` sends trusted macOS jobs to labels `self-hosted`, `macOS`, `ARM64`, `tc-trusted-macos`.
+
+An unset variable, or any value other than `true`, keeps that OS on the current GitHub-hosted runner. Merging the routing change does not move jobs by itself. Set a variable to `false` or delete it to turn routing off.
+
+A job uses self-hosted labels only when all of these hold:
+
+- `github.repository_owner` is `TunedChaos`.
+- `github.actor` and `github.triggering_actor` are `flyingmongoose`.
+- The event is `push`, `workflow_dispatch`, or `schedule`, or it is `pull_request` whose head repository equals this repository.
+
+Fork pull requests, `pull_request_target`, and any other actor stay on GitHub-hosted runners. GitHub does not fail over from self-hosted to hosted runners, so the workflow picks the runner explicitly. The selector lives in `.github/workflows/select-runners.yml`.
+
 ## Local compiles and tests
 
 Always wrap compiles, linters, and test runs in `llm-use run --errors-only -- <cmd>` when LocAIlity is installed so active local inference drains and idle local-host model servers unload cleanly before Cargo or Vite runs.

@@ -1,0 +1,96 @@
+# .github/workflows/select-runners.yml
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Single source of truth for Linux and macOS CI runner routing.
+# Callers consume the JSON runs-on outputs. Unset repo variables, untrusted
+# actors, fork pull requests, and pull_request_target all stay on GitHub-hosted
+# runners. This job itself always runs on ubuntu-latest.
+name: Select runners
+
+on:
+  workflow_call:
+    outputs:
+      linux:
+        description: JSON runs-on value for Linux CI jobs
+        value: ${{ jobs.pick.outputs.linux }}
+      macos:
+        description: JSON runs-on value for macOS CI jobs
+        value: ${{ jobs.pick.outputs.macos }}
+
+permissions:
+  contents: read
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    outputs:
+      linux: ${{ steps.pick.outputs.linux }}
+      macos: ${{ steps.pick.outputs.macos }}
+    steps:
+      - name: Choose GitHub-hosted or trusted self-hosted labels
+        id: pick
+        shell: bash
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          SELF_HOSTED_LINUX: ${{ vars.SELF_HOSTED_LINUX }}
+          SELF_HOSTED_MACOS: ${{ vars.SELF_HOSTED_MACOS }}
+        run: |
+          set -euo pipefail
+
+          linux='"ubuntu-latest"'
+          macos='"macos-latest"'
+
+          owner_ok=0
+          actor_ok=0
+          event_ok=0
+
+          if [ "$REPO_OWNER" = "TunedChaos" ]; then
+            owner_ok=1
+          fi
+
+          actor_lc="$(printf '%s' "$ACTOR" | tr '[:upper:]' '[:lower:]')"
+          trigger_lc="$(printf '%s' "$TRIGGERING_ACTOR" | tr '[:upper:]' '[:lower:]')"
+          if [ "$actor_lc" = "flyingmongoose" ] && [ "$trigger_lc" = "flyingmongoose" ]; then
+            actor_ok=1
+          fi
+
+          case "$EVENT_NAME" in
+            push|workflow_dispatch|schedule)
+              event_ok=1
+              ;;
+            pull_request)
+              if [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" = "$REPOSITORY" ]; then
+                event_ok=1
+              fi
+              ;;
+            *)
+              event_ok=0
+              ;;
+          esac
+
+          trusted=0
+          if [ "$owner_ok" -eq 1 ] && [ "$actor_ok" -eq 1 ] && [ "$event_ok" -eq 1 ]; then
+            trusted=1
+          fi
+
+          if [ "$trusted" -eq 1 ] && [ "$SELF_HOSTED_LINUX" = "true" ]; then
+            linux='["self-hosted","Linux","X64","tc-trusted"]'
+          fi
+          if [ "$trusted" -eq 1 ] && [ "$SELF_HOSTED_MACOS" = "true" ]; then
+            macos='["self-hosted","macOS","ARM64","tc-trusted-macos"]'
+          fi
+
+          {
+            echo "linux=${linux}"
+            echo "macos=${macos}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "event=${EVENT_NAME} owner_ok=${owner_ok} actor_ok=${actor_ok} event_ok=${event_ok} trusted=${trusted}"
+          echo "SELF_HOSTED_LINUX=${SELF_HOSTED_LINUX:-unset} SELF_HOSTED_MACOS=${SELF_HOSTED_MACOS:-unset}"
+          echo "linux_runs_on=${linux}"
+          echo "macos_runs_on=${macos}"
