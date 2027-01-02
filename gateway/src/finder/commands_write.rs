@@ -15,7 +15,7 @@ use crate::finder::actions::{
 use crate::finder::commands::reject_unknown;
 use crate::finder::get::{self, GetRequest};
 use crate::finder::hf::{fetch_details, load_catalog};
-use crate::finder::tool_recipe::{run_tool_steps, tool_steps};
+use crate::finder::tool_recipe::{run_tool_steps, tool_steps_for_hw};
 use crate::finder::{fmt_gib, FindError, GIB};
 use crate::runtime;
 
@@ -46,6 +46,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
     let mut runtime_arg: Option<String> = None;
     let mut adapter_of_arg: Option<String> = None;
     let mut lora_scale_arg: Option<f64> = None;
+    let mut reinstall_venv = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -125,6 +126,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
             }
             "--allow-unverified-org" => allow_unverified_org = true,
             "--accept-license" => accept_license = true,
+            "--reinstall-venv" => reinstall_venv = true,
             _ if k.starts_with('-') => {
                 return Err(FindError::new(format!("unknown option {k}"), 2))
             }
@@ -166,6 +168,7 @@ pub async fn cmd_get(argv: &[String], state_dir: &Path) -> Result<i32, FindError
         runtime: runtime_arg,
         adapter_of: adapter_of_arg,
         lora_scale: lora_scale_arg,
+        reinstall_venv,
     };
 
     if node_arg.is_some() && download {
@@ -527,6 +530,17 @@ fn run_pending_tool(
             python = rp.to_string();
         }
     }
-    let steps = tool_steps(&name, &python, pip.as_deref(), repo, files, state_dir);
+    let hw = crate::hardware::detect_info().unwrap_or_default();
+    let steps = tool_steps_for_hw(
+        &name,
+        &python,
+        pip.as_deref(),
+        repo,
+        files,
+        state_dir,
+        true,
+        false,
+        &hw,
+    );
     run_tool_steps(&steps)
 }

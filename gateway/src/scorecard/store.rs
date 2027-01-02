@@ -91,6 +91,7 @@ pub fn open_readwrite(state_dir: &Path) -> Result<Connection, String> {
     migrate(&conn)?;
     super::harness_store::migrate(&conn)?;
     super::facet_store::migrate(&conn)?;
+    super::joint_arm_store::migrate(&conn)?;
     Ok(conn)
 }
 

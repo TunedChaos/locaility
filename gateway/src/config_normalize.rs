@@ -88,6 +88,90 @@ pub(crate) fn normalize_models(models: Option<&Value>) -> BTreeMap<String, Model
     out
 }
 
+/// Auto-project `config.json["tools"]` entries for `"3d"` and `"video-generation"`
+/// into `models` (`runtime = "tool_venv"`) without overriding user-defined `models`.
+pub(crate) fn synthesize_tool_media_models(
+    models: &mut BTreeMap<String, ModelSpec>,
+    tools_val: &Value,
+) {
+    let Some(tools_map) = tools_val.as_object() else {
+        return;
+    };
+    for (name, entry) in tools_map {
+        if name.trim().is_empty() || models.contains_key(name) {
+            continue;
+        }
+        let Some(caps) = entry.get("capabilities").and_then(Value::as_array) else {
+            continue;
+        };
+        let is_3d = caps.iter().filter_map(Value::as_str).any(|c| c == "3d");
+        let is_video = !is_3d
+            && caps
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|c| c == "video-generation");
+        if !is_3d && !is_video {
+            continue;
+        }
+        let cap_str = if is_3d { "3d" } else { "video-generation" };
+        let size_gib = entry
+            .get("size_gib")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(if is_3d { 3.5 } else { 4.0 });
+        let memory_gib = entry
+            .get("memory_gib")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(|| {
+                let est = if is_3d {
+                    (size_gib * 1.6).clamp(4.0, 16.0)
+                } else {
+                    (size_gib * 2.0).clamp(6.0, 18.0)
+                };
+                (est * 100.0).round() / 100.0
+            });
+        let mut preset = BTreeMap::new();
+        preset.insert(
+            "tool_capability".to_string(),
+            Value::String(cap_str.to_string()),
+        );
+        for key in ["venv", "run", "pytorch_backend"] {
+            if let Some(v) = entry.get(key).and_then(Value::as_str) {
+                preset.insert(key.to_string(), Value::String(v.to_string()));
+            }
+        }
+        let spec = ModelSpec {
+            source: entry
+                .get("model_repo")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            runtime: Some(crate::runtime::tool_media::RT_TOOL_VENV.to_string()),
+            size_gib: Some(size_gib),
+            memory_gib,
+            device: "any".to_string(),
+            roles: vec![cap_str.to_string()],
+            capabilities: vec![cap_str.to_string()],
+            modalities: vec![if is_3d {
+                "mesh_3d_out".to_string()
+            } else {
+                "video_out".to_string()
+            }],
+            facets: vec![if is_3d {
+                "spatial-3d/mesh/generation".to_string()
+            } else {
+                "video/generative/clip".to_string()
+            }],
+            preset,
+            raw: entry.clone(),
+            ..ModelSpec::default()
+        };
+        models.insert(name.clone(), spec);
+    }
+}
+
 /// Convert a serde_json::Value into T via an intermediate serde round-trip.
 pub(crate) fn serde_value_from<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_value(value.clone()).map_err(|e| e.to_string())

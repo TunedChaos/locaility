@@ -116,6 +116,7 @@ mod tests {
         assert_eq!(
             roles,
             vec![
+                "3d-gen",
                 "accounting",
                 "analytics",
                 "audio-speech",
@@ -138,6 +139,7 @@ mod tests {
                 "systems-security-re",
                 "triage",
                 "vector-2d",
+                "video-gen",
                 "vision-vqa",
                 "writing",
             ]

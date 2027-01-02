@@ -20,6 +20,8 @@ const M_VISION_VQA: &[Modality] = &[Modality::Text, Modality::ImageIn];
 const M_AUDIO_IN_ONLY: &[Modality] = &[Modality::AudioIn];
 const M_AUDIO_OUT_ONLY: &[Modality] = &[Modality::AudioOut];
 const M_IMAGE_OUT_ONLY: &[Modality] = &[Modality::ImageOut];
+const M_MESH_3D_OUT_ONLY: &[Modality] = &[Modality::Mesh3dOut];
+const M_VIDEO_OUT_ONLY: &[Modality] = &[Modality::VideoOut];
 
 /// Built-in specialty verification roles from `rules/bench_suites.json`:
 /// `(suite_role, canonical_facet_path, target_tier)`.
@@ -46,6 +48,8 @@ pub const SPECIALTY_BENCH_ROLES: &[(&str, &str, Tier)] = &[
     ("audio-stt", "audio/speech/stt", Tier::Small),
     ("audio-tts", "audio/speech/tts", Tier::Small),
     ("image-gen", "art-2d/raster/illustration", Tier::Medium),
+    ("3d-gen", "spatial-3d/mesh/generation", Tier::Medium),
+    ("video-gen", "video/generative/clip", Tier::Large),
     ("dcc-3d", "spatial-3d/dcc", Tier::Large),
     ("shaders-render", "spatial-3d/render/shaders", Tier::Large),
     ("cad-eda", "engineering/cad/parametric", Tier::Large),
@@ -90,6 +94,8 @@ pub fn bench_role_to_canonical_facet(role: &str) -> Option<String> {
         "audio-stt" => Some("audio/speech/stt".to_string()),
         "audio-tts" => Some("audio/speech/tts".to_string()),
         "image-gen" => Some("art-2d/raster/illustration".to_string()),
+        "3d-gen" => Some("spatial-3d/mesh/generation".to_string()),
+        "video-gen" => Some("video/generative/clip".to_string()),
         "dcc-3d" => Some("spatial-3d/dcc".to_string()),
         "shaders-render" => Some("spatial-3d/render/shaders".to_string()),
         "cad-eda" => Some("engineering/cad/parametric".to_string()),
@@ -111,6 +117,8 @@ pub fn bench_role_required_modalities(role: &str) -> &'static [Modality] {
         "audio-stt" => M_AUDIO_IN_ONLY,
         "audio-tts" => M_AUDIO_OUT_ONLY,
         "image-gen" => M_IMAGE_OUT_ONLY,
+        "3d-gen" => M_MESH_3D_OUT_ONLY,
+        "video-gen" => M_VIDEO_OUT_ONLY,
         _ => M_TEXT_ONLY,
     }
 }
@@ -122,6 +130,7 @@ pub(crate) fn runtime_matches_specialty_role(runtime: Option<&str>, role: &str) 
         Some("whispercpp") => base == "audio-stt",
         Some("piper") => base == "audio-tts",
         Some("sdcpp") => base == "image-gen",
+        Some("tool_venv") => matches!(base, "3d-gen" | "video-gen"),
         _ => !matches!(base, "audio-stt" | "audio-tts" | "image-gen"),
     }
 }
@@ -200,7 +209,10 @@ pub fn find_uncalibrated_specialty_arms(
                 continue;
             };
             let affinity = facet_affinity_score(&target_fp, &model_facets);
-            let is_dedicated_media = matches!(role, "audio-stt" | "audio-tts" | "image-gen");
+            let is_dedicated_media = matches!(
+                role,
+                "audio-stt" | "audio-tts" | "image-gen" | "3d-gen" | "video-gen"
+            );
             // Skip tiny triage-only models for Medium/Large specialties unless
             // the model explicitly claims affinity in that domain or is a dedicated media model.
             if !is_dedicated_media && m_tier == Tier::Small && tier > Tier::Small && affinity <= 0.0

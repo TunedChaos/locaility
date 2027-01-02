@@ -154,6 +154,10 @@ fn parse_get_request(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         lora_scale: payload.get("lora_scale").and_then(Value::as_f64),
+        reinstall_venv: payload
+            .get("reinstall_venv")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 

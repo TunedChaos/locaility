@@ -13,6 +13,9 @@ pub(crate) fn dispatch_mode(argv0: &str, first_arg: Option<&str>) -> (&'static s
     if first_arg == Some("__tts-serve") {
         return ("tts_serve", true);
     }
+    if first_arg == Some("__tool-media-serve") {
+        return ("tool_media_serve", true);
+    }
     let base = Path::new(argv0)
         .file_name()
         .and_then(|s| s.to_str())

@@ -208,6 +208,15 @@ pub(crate) fn estimate_media_output_units(
 /// Passive hook invoked whenever a `UsageRecord` finishes in `usage.rs`.
 /// Never panics or fails the request log path.
 pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &UsageRecord) {
+    on_local_usage_recorded_with_joint(conn, state_dir, record, None);
+}
+
+pub fn on_local_usage_recorded_with_joint(
+    conn: &Connection,
+    state_dir: &Path,
+    record: &UsageRecord,
+    passive_joint: Option<&(String, String)>,
+) {
     if record.kind == "skip" {
         return;
     }
@@ -262,6 +271,15 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
         estimate_measured_wh(conn, &node_id, record.latency_ms)
     };
     let ok = record.outcome.as_deref().is_none_or(|o| o == "ok");
+    let passive_harness_bridge = passive_joint
+        .filter(|(b, f)| !b.trim().is_empty() && !f.trim().is_empty())
+        .and_then(|(b, f)| {
+            let hid = record
+                .agent
+                .as_deref()
+                .and_then(|a| super::joint_arm_store::resolve_canonical_harness_id(state_dir, a))?;
+            Some((hid, b.as_str(), f.as_str()))
+        });
 
     if !ok {
         if !skip_base_scorecard {
@@ -292,6 +310,24 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
             measured_wh,
             &cfg.router,
         );
+        if let Some((ref hid, bid, fstr)) = passive_harness_bridge {
+            let _ = super::joint_arm_store::record_joint_arm_lineage_outcome(
+                conn,
+                &key.node_id,
+                &key.hardware_fingerprint,
+                &key.model_id,
+                hid,
+                bid,
+                Some(fstr),
+                tier,
+                false,
+                false,
+                latency_ms,
+                tok_s,
+                measured_wh,
+                cfg.router.ewma_alpha,
+            );
+        }
         super::cache::invalidate_state_dir(state_dir);
         return;
     }
@@ -301,6 +337,24 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     if is_retry {
         if !skip_base_scorecard {
             record_petition_or_retry(conn, &key, latency_ms, tok_s, measured_wh, &cfg);
+        }
+        if let Some((ref hid, bid, fstr)) = passive_harness_bridge {
+            let _ = super::joint_arm_store::record_joint_arm_lineage_outcome(
+                conn,
+                &key.node_id,
+                &key.hardware_fingerprint,
+                &key.model_id,
+                hid,
+                bid,
+                Some(fstr),
+                tier,
+                false,
+                false,
+                latency_ms,
+                tok_s,
+                measured_wh,
+                cfg.router.ewma_alpha,
+            );
         }
         super::cache::invalidate_state_dir(state_dir);
         return;
@@ -334,6 +388,24 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
         measured_wh,
         &cfg.router,
     );
+    if let Some((ref hid, bid, fstr)) = passive_harness_bridge {
+        let _ = super::joint_arm_store::record_joint_arm_lineage_outcome(
+            conn,
+            &key.node_id,
+            &key.hardware_fingerprint,
+            &key.model_id,
+            hid,
+            bid,
+            Some(fstr),
+            tier,
+            true,
+            false,
+            latency_ms,
+            tok_s,
+            measured_wh,
+            cfg.router.ewma_alpha,
+        );
+    }
     super::cache::invalidate_state_dir(state_dir);
 }
 
@@ -354,36 +426,38 @@ pub fn on_cloud_usage_recorded(
     else {
         return;
     };
-    let author_prev: Option<(String, Option<String>, Option<String>)> = conn
+    type PrevLocalUsageRow = (String, Option<String>, Option<String>, Option<String>);
+    let author_prev: Option<PrevLocalUsageRow> = conn
         .query_row(
-            "SELECT model, slot, tag FROM usage
+            "SELECT model, slot, tag, agent FROM usage
              WHERE task_id = ?1 AND kind = 'local' AND model IS NOT NULL
                AND LOWER(TRIM(COALESCE(tag, ''))) NOT IN ('review-packet', 'review-packet-audit', 'critique', 'critic')
              ORDER BY id DESC LIMIT 1",
             params![task_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .ok();
     let prev = author_prev.or_else(|| {
         conn.query_row(
-            "SELECT model, slot, tag FROM usage
+            "SELECT model, slot, tag, agent FROM usage
              WHERE task_id = ?1 AND kind = 'local' AND model IS NOT NULL
              ORDER BY id DESC LIMIT 1",
             params![task_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .ok()
     });
-    let Some((model_id, slot, tag)) = prev else {
+    let Some((model_id, slot, tag, prev_agent)) = prev else {
         return;
     };
     if model_id.is_empty() {
         return;
-    }
+    };
     let cfg = load_cfg_best_effort(state_dir);
     let (node_id, fp, is_dedicated_media) =
         resolve_slot_node_and_fingerprint(&cfg, slot.as_deref(), Some(model_id.as_str()));
     let effective_tag = tag.as_deref().or(record.tag.as_deref());
+    let effective_agent = prev_agent.as_deref().or(record.agent.as_deref());
     let tier = infer_record_tier(&cfg, &model_id, effective_tag);
     let key = ScorecardKey::new(node_id, fp, model_id, tier);
     if !is_dedicated_media {
@@ -398,6 +472,18 @@ pub fn on_cloud_usage_recorded(
         tier,
         is_escalation,
         &cfg.router,
+    );
+    let _ = super::joint_arm_store::record_retroactive_joint_escalation(
+        conn,
+        state_dir,
+        &key.node_id,
+        &key.hardware_fingerprint,
+        &key.model_id,
+        effective_agent,
+        effective_tag,
+        tier,
+        is_escalation,
+        cfg.router.ewma_alpha,
     );
     super::cache::invalidate_state_dir(state_dir);
 }

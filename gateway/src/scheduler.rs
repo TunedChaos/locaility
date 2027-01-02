@@ -83,8 +83,7 @@ impl Clone for Scheduler {
 pub type SlotGuard = TicketGuard;
 
 /// Removes a ticket from its queue when the acquire future completes or is
-/// dropped (client disconnect, spec 5.8). Mirrors the reference's
-/// `finally: self._discard(ticket)`.
+/// dropped (client disconnect, spec 5.8).
 pub struct TicketGuard {
     inner: Arc<Inner>,
     model: String,
@@ -110,11 +109,12 @@ impl Drop for TicketGuard {
             if queue.is_empty() {
                 st.queues.remove(&self.model);
                 if before > 0 {
-                    // Issue #34: disconnect or error path emptied the queue.
                     crate::events_sched::emit_queue_drained(&self.inner, &st, &self.model);
                 }
             }
         }
+        drop(st);
+        self.inner.notify.notify_waiters();
     }
 }
 
