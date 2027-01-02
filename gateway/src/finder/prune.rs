@@ -222,6 +222,11 @@ fn model_tags(m: &Value) -> Vec<String> {
             }
         }
     }
+    if out.is_empty() {
+        if let Some(tag) = crate::finder::prune_facets::inferred_media_capability_tag(m) {
+            out.push(tag);
+        }
+    }
     out
 }
 
@@ -238,6 +243,7 @@ fn capability_owners(models: &[(String, Value)]) -> BTreeMap<String, Vec<String>
 /// Build a non-destructive prune plan comparing configured models against
 /// observed local usage. Never recommends removing active models, the default
 /// model, `keep_models`, or sole capability providers.
+#[cfg(test)]
 pub fn plan_prune(
     cfg: &Value,
     usage: &BTreeMap<String, (u64, Option<String>)>,
@@ -250,10 +256,30 @@ pub fn plan_prune(
 /// Scorecard-aware prune planner: protects top empirical performers per active
 /// task tier and surfaces dominated or high-escalation challengers first while
 /// strictly preserving all keep/consent rules.
+#[cfg(test)]
 pub fn plan_prune_with_scorecards(
     cfg: &Value,
     usage: &BTreeMap<String, (u64, Option<String>)>,
     scorecards: &[crate::scorecard::ModelScorecard],
+    window_override: Option<u64>,
+    min_req_override: Option<u64>,
+) -> PruneReport {
+    plan_prune_with_all_scorecards(
+        cfg,
+        usage,
+        scorecards,
+        &[],
+        window_override,
+        min_req_override,
+    )
+}
+
+/// Full scorecard + specialty-facet prune planner.
+pub fn plan_prune_with_all_scorecards(
+    cfg: &Value,
+    usage: &BTreeMap<String, (u64, Option<String>)>,
+    scorecards: &[crate::scorecard::ModelScorecard],
+    facet_scorecards: &[crate::scorecard::facet_store::FacetScorecard],
     window_override: Option<u64>,
     min_req_override: Option<u64>,
 ) -> PruneReport {
@@ -276,12 +302,14 @@ pub fn plan_prune_with_scorecards(
         .map(|(n, m)| (n.clone(), model_tags(m)))
         .collect();
     let parsed_cfg = crate::config::Config::from_value(cfg).ok();
-    let sc_evals = crate::finder::prune_scorecard::evaluate_prune_scorecards_with_specs(
+    let sc_evals = crate::finder::prune_scorecard::evaluate_prune_scorecards_and_facets(
         parsed_cfg.as_ref(),
         &model_roles_list,
         scorecards,
+        facet_scorecards,
     );
-    let has_any_sc = scorecards.iter().any(|c| c.is_seeded || c.total_runs > 0);
+    let has_any_sc = scorecards.iter().any(|c| c.is_seeded || c.total_runs > 0)
+        || facet_scorecards.iter().any(|c| c.total_runs > 0);
     let no_history = usage.is_empty() && !has_any_sc;
 
     let mut kept = Vec::new();
@@ -401,6 +429,31 @@ pub fn plan_prune_with_scorecards(
     }
 }
 
+/// Load usage, tier scorecards, and specialty facet scorecards from `state_dir`
+/// and compute a consistent prune plan across CLI, MCP, gateway admin, and worker APIs.
+pub fn plan_prune_from_state_dir(
+    state_dir: &Path,
+    cfg: &Value,
+    window_override: Option<u64>,
+    min_req_override: Option<u64>,
+) -> PruneReport {
+    let cc = parse_models_cleanup_config(cfg);
+    let window = window_override.unwrap_or(cc.window_days);
+    let usage = query_model_usage(state_dir, window, now_epoch());
+    let scorecards =
+        crate::finder::prune_scorecard::load_local_scorecards_for_prune(state_dir, cfg);
+    let facet_scorecards =
+        crate::finder::prune_facets::load_local_facet_scorecards_for_prune(state_dir, cfg);
+    plan_prune_with_all_scorecards(
+        cfg,
+        &usage,
+        &scorecards,
+        &facet_scorecards,
+        window_override,
+        min_req_override,
+    )
+}
+
 fn remove_models_from_cfg(cfg: &mut Value, names: &[String]) -> usize {
     let mut removed = 0;
     if let Some(Value::Object(models)) = cfg.get_mut("models") {
@@ -495,13 +548,7 @@ pub fn cmd_prune(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
     }
 
     let mut cfg = load_state_config(state_dir);
-    let cc = parse_models_cleanup_config(&cfg);
-    let window = window_override.unwrap_or(cc.window_days);
-    let usage = query_model_usage(state_dir, window, now_epoch());
-    let scorecards =
-        crate::finder::prune_scorecard::load_local_scorecards_for_prune(state_dir, &cfg);
-    let report =
-        plan_prune_with_scorecards(&cfg, &usage, &scorecards, window_override, min_req_override);
+    let report = plan_prune_from_state_dir(state_dir, &cfg, window_override, min_req_override);
 
     if !apply {
         let rpc_dry = crate::finder::pooled::prune_local_rpc_cache(state_dir, false);

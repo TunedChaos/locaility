@@ -240,10 +240,22 @@ pub fn evaluate_prune_scorecards(
 
 /// Evaluate configured `models` against local and remote empirical `scorecards`
 /// using optional `Config` model specs for native-tier and Pareto footprint awareness.
+#[cfg(test)]
 pub fn evaluate_prune_scorecards_with_specs(
     cfg: Option<&Config>,
     models: &[(String, Vec<String>)],
     scorecards: &[ModelScorecard],
+) -> BTreeMap<String, ModelPruneEval> {
+    evaluate_prune_scorecards_and_facets(cfg, models, scorecards, &[])
+}
+
+/// Evaluate configured `models` against both tier `model_scorecards` and leaf
+/// specialty `facet_scorecards`.
+pub fn evaluate_prune_scorecards_and_facets(
+    cfg: Option<&Config>,
+    models: &[(String, Vec<String>)],
+    scorecards: &[ModelScorecard],
+    facet_scorecards: &[crate::scorecard::facet_store::FacetScorecard],
 ) -> BTreeMap<String, ModelPruneEval> {
     let mut out: BTreeMap<String, ModelPruneEval> = BTreeMap::new();
     let mut roles_by_model: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -261,7 +273,30 @@ pub fn evaluate_prune_scorecards_with_specs(
         .iter()
         .filter(|c| configured.contains(c.key.model_id.as_str()) && c.is_valid())
         .collect();
+    let models_with_base_cards: BTreeSet<String> = active_cards
+        .iter()
+        .filter(|c| c.is_seeded || c.total_runs > 0)
+        .map(|c| c.key.model_id.clone())
+        .collect();
+    let models_with_mature_base_tiers: BTreeSet<String> = active_cards
+        .iter()
+        .filter(|c| {
+            mature_for_domination(c)
+                && targets_by_model
+                    .get(&c.key.model_id)
+                    .is_some_and(|ts| ts.contains(&c.key.task_tier))
+        })
+        .map(|c| c.key.model_id.clone())
+        .collect();
     if active_cards.is_empty() {
+        crate::finder::prune_facets::merge_facet_prune_evals(
+            cfg,
+            models,
+            facet_scorecards,
+            &models_with_base_cards,
+            &models_with_mature_base_tiers,
+            &mut out,
+        );
         return out;
     }
 
@@ -404,6 +439,15 @@ pub fn evaluate_prune_scorecards_with_specs(
             }
         }
     }
+
+    crate::finder::prune_facets::merge_facet_prune_evals(
+        cfg,
+        models,
+        facet_scorecards,
+        &models_with_base_cards,
+        &models_with_mature_base_tiers,
+        &mut out,
+    );
 
     out
 }
