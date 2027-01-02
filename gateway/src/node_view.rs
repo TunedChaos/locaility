@@ -67,8 +67,11 @@ pub(crate) fn slot_rollup(
     node_name: &str,
 ) -> (Vec<String>, f64, usize, usize, Vec<String>) {
     let mut names = Vec::new();
-    let mut memory = 0.0;
-    let mut concurrency = 0usize;
+    let mut single_memory = 0.0;
+    let mut has_single = false;
+    let mut sharded_slice_mem = 0.0f64;
+    let mut single_conc = 0usize;
+    let mut sharded_conc = 0usize;
     let mut in_flight = 0usize;
     let mut models = BTreeSet::new();
     for slot in slots {
@@ -78,13 +81,36 @@ pub(crate) fn slot_rollup(
         if let Some(name) = slot["name"].as_str() {
             names.push(name.to_string());
         }
-        memory += slot["memory_gib"].as_f64().unwrap_or(0.0);
-        concurrency += slot["max_concurrency"].as_u64().unwrap_or(0) as usize;
+        let slot_mem = slot["memory_gib"].as_f64().unwrap_or(0.0);
+        let slot_conc = slot["max_concurrency"].as_u64().unwrap_or(0) as usize;
+        if slot["sharded"].as_bool().unwrap_or(false) {
+            let n_shards = slot["shard_nodes"].as_array().map_or(1, |a| a.len().max(1)) as f64;
+            let slice_gib = slot["shard_plan"]["slices"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|s| s["node"].as_str() == Some(node_name))
+                        .and_then(|s| s["allocated_gib"].as_f64())
+                })
+                .unwrap_or(slot_mem / n_shards);
+            sharded_slice_mem = sharded_slice_mem.max(slice_gib);
+            sharded_conc = sharded_conc.max(slot_conc);
+        } else {
+            has_single = true;
+            single_memory += slot_mem;
+            single_conc += slot_conc;
+        }
         in_flight += slot["in_flight"].as_u64().unwrap_or(0) as usize;
         if let Some(model) = slot["model"].as_str() {
             models.insert(model.to_string());
         }
     }
+    let memory = if has_single {
+        single_memory
+    } else {
+        sharded_slice_mem
+    };
+    let concurrency = single_conc.max(sharded_conc);
     (
         names,
         round_1(memory),
@@ -214,6 +240,7 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
     let mut entries = state
         .node_health
         .snapshot(&state.scheduler.health_slot_pairs());
+    crate::sharding::view::attach_active_shards_to_nodes(&slots, &mut host_entry, &mut entries);
     for entry in &mut entries {
         let name = entry["name"].as_str().unwrap_or_default().to_string();
         entry["role"] = json!("worker");

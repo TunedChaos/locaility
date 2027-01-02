@@ -14,6 +14,7 @@
 		shortFingerprint,
 		type TierScorecardSummary
 	} from '$lib/utils/scorecard_helpers';
+	import { formatActiveNodeShardLabel } from '$lib/utils/sharding_helpers';
 	import {
 		dedupeSlots,
 		formatHardwareSummary,
@@ -63,6 +64,9 @@
 	);
 	const driveLeases = $derived(
 		kind === 'host' ? Object.entries(host?.active_drive_leases ?? {}) : []
+	);
+	const activeShards = $derived(
+		(kind === 'host' ? host?.active_shards : worker?.active_shards) ?? []
 	);
 	const tierSlotSummary = $derived.by(() => {
 		const src = kind === 'host' ? host : worker;
@@ -435,6 +439,14 @@
 				class="pill badge badge-sm whitespace-normal [overflow-wrap:anywhere] border-warning/50 bg-warning/15 font-mono text-[11px] font-semibold text-warning"
 			>
 				IO lane {driveId}: {holder}
+			</span>
+		{/each}
+		{#each activeShards as sh (`${sh.slot}:${sh.model}`)}
+			<span
+				data-testid="node-active-shard"
+				class="pill badge badge-sm h-auto max-w-full py-0.5 whitespace-normal [overflow-wrap:anywhere] border-primary/45 bg-primary/15 font-mono text-[11px] text-primary"
+			>
+				{formatActiveNodeShardLabel(sh)}
 			</span>
 		{/each}
 		{#each topTierSummaries as sc (sc.task_tier)}

@@ -9,10 +9,11 @@ import type {
 	UpcomingEntry
 } from '../types/gateway';
 
-export type ExecutionTierId = 'gpu' | 'hybrid' | 'cpu' | 'nvme';
+export type ExecutionTierId = 'gpu' | 'hybrid' | 'cpu' | 'nvme' | 'sharded';
 
 export function normalizeExecutionTier(raw?: string | null): ExecutionTierId {
 	const clean = (raw ?? 'gpu').trim().toLowerCase();
+	if (clean === 'sharded' || clean === 'mode-b' || clean === 'mode_b') return 'sharded';
 	if (clean === 'nvme' || clean === 'nvme-offload' || clean === 'nvme_offload') return 'nvme';
 	if (clean === 'hybrid' || clean === 'gpu-ram-hybrid' || clean === 'gpu_ram_hybrid') {
 		return 'hybrid';
@@ -23,11 +24,17 @@ export function normalizeExecutionTier(raw?: string | null): ExecutionTierId {
 
 export function formatTierBadge(raw?: string | null): {
 	tier: ExecutionTierId;
-	label: 'GPU' | 'HYBRID' | 'CPU' | 'NVMe';
+	label: 'GPU' | 'HYBRID' | 'CPU' | 'NVMe' | 'SHARDED';
 	classes: string;
 } {
 	const tier = normalizeExecutionTier(raw);
 	switch (tier) {
+		case 'sharded':
+			return {
+				tier,
+				label: 'SHARDED',
+				classes: 'dev-sharded border-primary/45 bg-primary/15 text-primary'
+			};
 		case 'hybrid':
 			return {
 				tier,

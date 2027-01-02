@@ -21,6 +21,10 @@ export async function assertSingleMachineHostScopesHidden(page, assert, baseUrl)
     await page.locator('#energy-scope').evaluate((el) => el.hidden === true),
     'single-machine #energy-scope must stay hidden',
   );
+  await page.goto(base + '/nodes', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#slots', { timeout: 15000 });
+  assert((await page.locator('#card-sharded-models').count()) === 0, 'single-machine must hide #card-sharded-models');
+  assert((await page.locator('[data-jump-section="sharded-models"]').count()) === 0, 'single-machine must hide sharded-models section jump');
   await page.goto(base, { waitUntil: 'domcontentloaded' });
 }
 
@@ -39,6 +43,9 @@ function buildFixtures() {
     models: ['alpha'],
     admin_auth: false,
     discovery_mode: 'mdns',
+    active_shards: [
+      { slot: 'cluster-sharded', model: 'omega-70b', runtime: 'sglang', experimental: true, share_pct: 60.0, layer_start: 0, layer_end: 47 },
+    ],
   };
   const gpu = {
     name: 'worker-gpu',
@@ -62,6 +69,9 @@ function buildFixtures() {
     identity_pinned: true,
     ca_verified: true,
     energy: { wall_w: 162.4, ups_state: 'OL', battery_pct: 100 },
+    active_shards: [
+      { slot: 'cluster-sharded', model: 'omega-70b', runtime: 'sglang', experimental: true, share_pct: 40.0, layer_start: 48, layer_end: 79 },
+    ],
   };
   const down = {
     name: 'worker-backup',
@@ -86,7 +96,29 @@ function buildFixtures() {
     ca_verified: false,
   };
   return [
-    ['**/health', { status: 'ok', version: '0.9.5', slots: 4, queued: 1, running: 2, idle_timeout_s: 900, nodes: 2 }],
+    ['**/health', {
+      status: 'ok',
+      version: '0.9.5',
+      slots: 5,
+      queued: 1,
+      running: 2,
+      idle_timeout_s: 900,
+      nodes: 2,
+      sharded_models: [
+        {
+          model: 'omega-70b',
+          slot: 'cluster-sharded',
+          state: 'ready',
+          runtime: 'sglang',
+          experimental: true,
+          total_layers: 80,
+          shards: [
+            { node: 'local', layer_start: 0, layer_end: 47, share_pct: 60.0, state: 'healthy' },
+            { node: 'worker-gpu', layer_start: 48, layer_end: 79, share_pct: 40.0, state: 'healthy' },
+          ],
+        },
+      ],
+    }],
     ['**/admin/nodes', { host, nodes: [gpu, down] }],
     ['**/admin/slots', {
       slots: [
@@ -94,6 +126,31 @@ function buildFixtures() {
         { name: 'slot2', node: 'local', model: null, state: 'empty', in_flight: 0, idle_for_s: 42 },
         { name: 'w1', node: 'worker-gpu', model: 'beta', state: 'ready', in_flight: 1, idle_for_s: 0, ewma_tok_s: 95.0, est_wait_ms: 480, samples: 6 },
         { name: 'w2', node: 'worker-backup', model: null, state: 'empty', in_flight: 0, idle_for_s: 120 },
+        {
+          name: 'cluster-sharded',
+          node: 'local',
+          device: 'gpu',
+          execution_mode: 'sharded',
+          runtime: 'sglang',
+          sharded: true,
+          shard_nodes: ['local', 'worker-gpu'],
+          model: 'omega-70b',
+          state: 'ready',
+          in_flight: 0,
+          idle_for_s: 12,
+          shard_plan: {
+            runtime: 'sglang',
+            experimental: true,
+            total_layers: 80,
+            link_badge: '1GbE',
+            link_speed_mbps: 1000,
+            link_warning: '1GbE link adds ~2.5 ms/token cross-node hop latency; 10GbE+ recommended',
+            slices: [
+              { node: 'local', device: 'gpu', allocated_gib: 24.0, share_pct: 60.0, layer_start: 0, layer_end: 47, cache_enabled: false, state: 'healthy' },
+              { node: 'worker-gpu', device: 'gpu', allocated_gib: 16.0, share_pct: 40.0, layer_start: 48, layer_end: 79, cache_enabled: true, state: 'healthy' },
+            ],
+          },
+        },
       ],
     }],
     ['**/admin/queue', {
@@ -287,6 +344,13 @@ export async function multinodeCards(browser, _sink, url, helpers) {
   const slotsText = await page.locator('#slots').innerText();
   assert(slotsText.includes('142.5 tok/s'), 'slots missing EWMA tok/s pill: ' + slotsText);
   assert(slotsText.includes('wait 320ms'), 'slots missing est_wait_ms pill: ' + slotsText);
+  assert(slotsText.includes('SHARDED'), 'slots missing SHARDED badge: ' + slotsText);
+  assert((await page.locator('#card-sharded-models').count()) === 1, 'missing #card-sharded-models');
+  const shardedText = await page.locator('#card-sharded-models').innerText();
+  for (const bit of ['omega-70b', 'L0-47', 'L48-79', 'cached', 'experimental', '1GbE', '10GbE+ recommended']) {
+    assert(shardedText.includes(bit), 'sharded card missing ' + bit + ': ' + shardedText);
+  }
+  assert((await page.locator('[data-testid="node-active-shard"]').count()) === 2, 'expected 2 node-active-shard badges across host and worker-gpu');
   await assertResponsiveOverflow(page, assertNoOverflow, 'multinode-nodes');
 
   // 4. Clicking worker-gpu "Live feed" navigates to /dashboard/live filtered to worker-gpu + Queue LB/pools.

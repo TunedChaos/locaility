@@ -81,6 +81,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
         .unwrap_or_else(|| crate::scorecard::view::build_scorecards_snapshot(state));
     let mut snap_slots = state.scheduler.snapshot_slots();
     crate::model_display::attach_model_details(&mut snap_slots, &model_details);
+    let sharded_models = crate::sharding::view::build_public_sharded_models(state);
     let locks = crate::control::locks::compute_locks(state).await;
     json!({
         "type": "snapshot",
@@ -92,6 +93,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
             "running": running,
             "idle_timeout_s": idle,
             "nodes": nodes_n,
+            "sharded_models": sharded_models,
         },
         "slots": {"slots": snap_slots, "model_details": &model_details},
         "model_details": &model_details,
