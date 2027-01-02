@@ -57,6 +57,29 @@ fn run_xtask_cmd(cwd: &Path, args: &[&str]) -> std::process::Output {
         .expect("run xtask")
 }
 
+fn run_git_isolated(cwd: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    for k in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+        "GIT_QUARANTINE_PATH",
+    ] {
+        cmd.env_remove(k);
+    }
+    let out = cmd.arg("-C").arg(cwd).args(args).output().expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 fn write_fake_hardware(dir: &Path) -> PathBuf {
     let gib: u64 = 1024 * 1024 * 1024;
     let hw = dir.join("hw.json");
@@ -307,20 +330,7 @@ fn xtask_check_version_and_bump_version_sync_and_history() {
         )
         .unwrap();
     };
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&tmp.path)
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
+    let git = |args: &[&str]| run_git_isolated(&tmp.path, args);
 
     git(&["init"]);
     git(&["config", "user.email", "test@example.com"]);
@@ -565,17 +575,7 @@ fn check_file_size_enforces_limit_and_ratchet_baseline() {
 
     let tmp = TempDir::new("file-size-ratchet");
     let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&tmp.path)
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let _ = run_git_isolated(&tmp.path, args);
     };
 
     git(&["init"]);

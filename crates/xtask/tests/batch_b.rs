@@ -216,33 +216,49 @@ fn sync_wiki_push_hides_token_from_argv_and_propagates_commit_failure() {
     );
 
     // 2. Non-zero `git commit` must fail `sync-wiki --push` rather than pushing stale HEAD.
+    let git_clean = |args: &[&str]| {
+        let mut c = Command::new(real_git);
+        for k in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+        ] {
+            c.env_remove(k);
+        }
+        c.args(args).status().unwrap().success()
+    };
     let bare = tmp.path.join("remote.git");
     let seed = tmp.path.join("seed");
-    assert!(Command::new(real_git)
-        .args(["init", "--bare", "-b", "main", bare.to_str().unwrap()])
-        .status()
-        .unwrap()
-        .success());
-    assert!(Command::new(real_git)
-        .args(["clone", bare.to_str().unwrap(), seed.to_str().unwrap()])
-        .status()
-        .unwrap()
-        .success());
+    assert!(git_clean(&[
+        "init",
+        "--bare",
+        "-b",
+        "main",
+        bare.to_str().unwrap()
+    ]));
+    assert!(git_clean(&[
+        "clone",
+        bare.to_str().unwrap(),
+        seed.to_str().unwrap()
+    ]));
     fs::write(seed.join("Home.md"), "# Home\nInitial.\n").unwrap();
     for args in [
-        &["config", "user.name", "Test"][..],
-        &["config", "user.email", "t@example.invalid"][..],
-        &["add", "-A"][..],
-        &["commit", "-m", "init"][..],
-        &["push", "origin", "HEAD"][..],
+        &["-C", seed.to_str().unwrap(), "config", "user.name", "Test"][..],
+        &[
+            "-C",
+            seed.to_str().unwrap(),
+            "config",
+            "user.email",
+            "t@example.invalid",
+        ][..],
+        &["-C", seed.to_str().unwrap(), "add", "-A"][..],
+        &["-C", seed.to_str().unwrap(), "commit", "-m", "init"][..],
+        &["-C", seed.to_str().unwrap(), "push", "origin", "HEAD"][..],
     ] {
-        assert!(Command::new(real_git)
-            .arg("-C")
-            .arg(&seed)
-            .args(args)
-            .status()
-            .unwrap()
-            .success());
+        assert!(git_clean(args));
     }
 
     let out = Command::new(xtask_bin)

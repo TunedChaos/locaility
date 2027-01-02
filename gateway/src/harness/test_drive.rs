@@ -124,11 +124,10 @@ impl WorktreeGuard {
             })
             .collect();
         let wt_path = self.root_dir.join(safe_id);
-        let out = Command::new("git")
+        let out = crate::kit::isolated_git_cmd(&self.repo_dir)
             .args(["worktree", "add", "--detach"])
             .arg(&wt_path)
             .arg("HEAD")
-            .current_dir(&self.repo_dir)
             .output()
             .map_err(|e| format!("cannot invoke git worktree add: {e}"))?;
         if !out.status.success() {
@@ -149,16 +148,14 @@ impl WorktreeGuard {
 impl Drop for WorktreeGuard {
     fn drop(&mut self) {
         for wt in self.worktrees.drain(..) {
-            let _ = Command::new("git")
+            let _ = crate::kit::isolated_git_cmd(&self.repo_dir)
                 .args(["worktree", "remove", "--force"])
                 .arg(&wt)
-                .current_dir(&self.repo_dir)
                 .output();
             let _ = fs::remove_dir_all(&wt);
         }
-        let _ = Command::new("git")
+        let _ = crate::kit::isolated_git_cmd(&self.repo_dir)
             .args(["worktree", "prune"])
-            .current_dir(&self.repo_dir)
             .output();
         let _ = fs::remove_dir_all(&self.root_dir);
     }
@@ -192,9 +189,8 @@ fn resolve_prompt(repo_dir: &Path, opts: &TestDriveOpts) -> Result<String, Strin
         return Ok(p.to_string());
     }
     if let Some(n) = opts.mine_commits.filter(|&c| c > 0) {
-        let out = Command::new("git")
+        let out = crate::kit::isolated_git_cmd(repo_dir)
             .args(["log", "-n", &n.to_string(), "--pretty=format:%s"])
-            .current_dir(repo_dir)
             .output()
             .map_err(|e| format!("cannot run git log for --mine-commits: {e}"))?;
         if !out.status.success() {
@@ -248,9 +244,8 @@ fn measure_diff_churn(wt_path: &Path) -> (usize, usize, usize) {
     let mut files = 0usize;
     let mut added = 0usize;
     let mut deleted = 0usize;
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = crate::kit::isolated_git_cmd(wt_path)
         .args(["diff", "--numstat", "HEAD"])
-        .current_dir(wt_path)
         .output()
     {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -264,9 +259,8 @@ fn measure_diff_churn(wt_path: &Path) -> (usize, usize, usize) {
             }
         }
     }
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = crate::kit::isolated_git_cmd(wt_path)
         .args(["status", "--porcelain"])
-        .current_dir(wt_path)
         .output()
     {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -306,9 +300,8 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
         Some(p) => p.clone(),
         None => std::env::current_dir().map_err(|e| format!("cannot read cwd: {e}"))?,
     };
-    let git_chk = Command::new("git")
+    let git_chk = crate::kit::isolated_git_cmd(&repo_dir)
         .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(&repo_dir)
         .output()
         .map_err(|e| format!("cannot execute git: {e}"))?;
     if !git_chk.status.success() {

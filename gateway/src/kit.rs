@@ -573,3 +573,25 @@ mod tests {
         assert!(!p1.exists(), "SecureTempDir must remove dir on drop");
     }
 }
+
+/// Build a `git -C <repo>` command stripped of inherited repository-override
+/// environment variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, etc.)
+/// so tests and subprocesses invoked inside a parent `pre-push` or `pre-commit`
+/// hook never mutate or query the outer repository by mistake.
+pub(crate) fn isolated_git_cmd(repo: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    for k in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+        "GIT_QUARANTINE_PATH",
+    ] {
+        cmd.env_remove(k);
+    }
+    cmd.arg("-C").arg(repo);
+    cmd
+}

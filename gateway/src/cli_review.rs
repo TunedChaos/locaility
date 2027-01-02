@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::cli_run::default_log_path;
 use crate::error_slice::extract_errors;
@@ -35,9 +34,7 @@ const REVIEW_USAGE: &str = "locaility review-packet [--base REF] [--out PATH] [-
 
 /// Run a git command with argument lists (never through a shell) inside `repo`.
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = crate::kit::isolated_git_cmd(repo)
         .args(args)
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
@@ -51,9 +48,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
 /// Short sha for a ref that must exist. `rev-parse --verify --quiet` exits
 /// non-zero with empty stdout for unknown refs; only a spawn failure errors.
 fn short_sha(repo: &Path, rev: &str) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = crate::kit::isolated_git_cmd(repo)
         .args([
             "rev-parse",
             "--verify",

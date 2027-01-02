@@ -8,7 +8,6 @@
 use std::fs;
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -214,9 +213,7 @@ fn resolve_target_hook_path(
         Some(p) => p.to_path_buf(),
         None => std::env::current_dir().map_err(|e| format!("cannot read current_dir: {e}"))?,
     };
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&root)
+    let out = crate::kit::isolated_git_cmd(&root)
         .args(["rev-parse", "--git-common-dir"])
         .output()
         .map_err(|e| format!("failed to run git: {e}"))?;
@@ -570,9 +567,7 @@ mod tests {
     use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
 
     fn run_git(repo: &Path, args: &[&str]) {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(repo)
+        let out = crate::kit::isolated_git_cmd(repo)
             .args(args)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")

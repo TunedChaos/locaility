@@ -4,7 +4,6 @@
 //! PR/push tools, and non-blocking major-code-change reminders.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::Value;
 
@@ -154,9 +153,7 @@ fn join_rel(base: &Path, sub: &str) -> PathBuf {
 }
 
 fn remote_origin_url(repo_root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
+    let out = crate::kit::isolated_git_cmd(repo_root)
         .args(["config", "--get", "remote.origin.url"])
         .output()
         .ok()?;

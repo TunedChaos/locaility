@@ -114,6 +114,14 @@ const ADMIN_OPS: &[AdminOpSpec] = &[
         has_body: false,
     },
     AdminOpSpec {
+        path: "/admin/live/{target}/cancel",
+        method: "post",
+        tag: "Queue, Tasks & Placement",
+        summary: "Abort an active in-flight generation by request_id or slot",
+        description: "Drops the upstream backend connection for active `request_id` or `slot` (optional `{\"reason\", \"expected_request_id\"}`), emits `task.cancelled` (`do_not_resubmit: true`) without marking the worker node down or penalizing model scorecards.",
+        has_body: true,
+    },
+    AdminOpSpec {
         path: "/admin/queue",
         method: "get",
         tag: "Queue, Tasks & Placement",

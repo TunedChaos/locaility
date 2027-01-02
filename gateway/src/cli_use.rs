@@ -21,7 +21,8 @@ const USAGE: &str = "llm-use: load, unload, and inspect local models within the 
   llm-use NAME                     same as load
   llm-use unload [NAME]            unload one model, or all models
   llm-use release TASK             end a task's slot hold (frees the slot it claimed)
-  llm-use cancel REQUEST_ID [--reason R]  cancel a queued prompt before it starts running
+  llm-use cancel [--running] ID [--reason R]  cancel a queued prompt (or running slot/request_id with --running)
+  llm-use abort TARGET [--reason R]  abort an actively generating slot or request_id
   llm-use up | down [opts]         start the backend (and gateway if enabled) | release holds, unload everything, stop backends
   llm-use run [opts] -- CMD...     unload models, run CMD niced, save output to log file
   llm-use top [--once] [--interval N] [--tab T]  interactive terminal UI (alias: llm-use tui)
@@ -29,6 +30,7 @@ const USAGE: &str = "llm-use: load, unload, and inspect local models within the 
   llm-use gateway start|stop|status";
 
 const COMMANDS: &[&str] = &[
+    "abort",
     "list",
     "status",
     "pick",
@@ -346,7 +348,10 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             eprintln!("llm-use: unloaded {}", name.unwrap_or("all models"));
             0
         }
-        "cancel" => {
+        "cancel" | "abort" => {
+            let is_abort = cmd == "abort";
+            let include_running = is_abort || argv.iter().any(|a| a == "--running");
+            argv.retain(|a| a != "--running");
             let reason = match take_opt(&mut argv, "--reason") {
                 Ok(r) => r,
                 Err(e) => {
@@ -354,18 +359,24 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     return 2;
                 }
             };
-            let Some(request_id) = argv.get(1).map(String::as_str) else {
-                eprintln!("llm-use: cancel needs a queued request_id");
+            let Some(target_id) = argv.get(1).map(String::as_str) else {
+                let label = if include_running {
+                    "abort needs a slot name or request_id"
+                } else {
+                    "cancel needs a queued request_id"
+                };
+                eprintln!("llm-use: {label}");
                 return 2;
             };
             if !gw {
                 eprintln!("llm-use: gateway is not up; nothing to cancel");
                 return 5;
             }
+            let route = if include_running { "live" } else { "queue" };
             let url = format!(
-                "{}/admin/queue/{}/cancel",
+                "{}/admin/{route}/{}/cancel",
                 gateway_url(&cfg),
-                http_client::url_encode_component(request_id)
+                http_client::url_encode_component(target_id)
             );
             let body = match reason {
                 Some(r) => json!({"reason": r}),
@@ -378,19 +389,42 @@ pub async fn run(mut argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                         .get("reason")
                         .and_then(Value::as_str)
                         .unwrap_or("user_cancelled");
-                    eprintln!(
-                        "llm-use: cancelled queued prompt {request_id} (model: {model}, reason: {r})"
-                    );
+                    if include_running {
+                        let slot_name = res.get("slot").and_then(Value::as_str).unwrap_or("?");
+                        let req_id = res
+                            .get("request_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(target_id);
+                        eprintln!(
+                            "llm-use: aborted running generation {req_id} on {slot_name} (model: {model}, reason: {r})"
+                        );
+                    } else {
+                        eprintln!(
+                            "llm-use: cancelled queued prompt {target_id} (model: {model}, reason: {r})"
+                        );
+                    }
                     0
                 }
-                Ok((409, _)) => {
+                Ok((409, _)) if !include_running => {
                     eprintln!(
-                        "llm-use: prompt {request_id} is already running and cannot be cancelled via queue cancel"
+                        "llm-use: prompt {target_id} is already running (use `llm-use abort {target_id}` to stop active generation)"
                     );
                     1
                 }
+                Ok((409, res)) => {
+                    let msg = res
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("request superseded");
+                    eprintln!("llm-use: {msg}");
+                    1
+                }
                 Ok((404, _)) => {
-                    eprintln!("llm-use: no queued prompt with request_id '{request_id}'");
+                    if include_running {
+                        eprintln!("llm-use: no active generation matching '{target_id}'");
+                    } else {
+                        eprintln!("llm-use: no queued prompt with request_id '{target_id}'");
+                    }
                     2
                 }
                 Ok((code, res)) => {

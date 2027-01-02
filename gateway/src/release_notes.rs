@@ -52,9 +52,7 @@ fn is_word_char(c: char) -> bool {
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = crate::kit::isolated_git_cmd(root)
         .args(args)
         .output()
         .map_err(|e| format!("failed to run git: {e}"))?;

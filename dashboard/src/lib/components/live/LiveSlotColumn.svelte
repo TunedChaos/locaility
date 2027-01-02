@@ -1,8 +1,10 @@
 <!-- dashboard/src/lib/components/live/LiveSlotColumn.svelte -->
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { apiPost } from '$lib/api/client';
 	import ModelCell from '$lib/components/shell/ModelCell.svelte';
 	import NodeBadge from '$lib/components/shell/NodeBadge.svelte';
+	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { LiveSlotEntry } from '$lib/types/gateway';
 	import { formatRuntimeLabel, formatUrgencyBadge } from '$lib/utils/mode_helpers';
 	import {
@@ -24,6 +26,10 @@
 	let promptExpanded = $state(false);
 	let promptPinned = $state(true);
 	let outputPinned = $state(true);
+	let confirmStop = $state(false);
+	let busyStop = $state(false);
+	let stopStatusMsg = $state('');
+	let trackedReqKey = $state('');
 
 	let promptPaneEl: HTMLDivElement | undefined = $state();
 	let outputPaneEl: HTMLDivElement | undefined = $state();
@@ -46,6 +52,23 @@
 	const elapsedLabel = $derived(`${((slot.elapsed_ms ?? 0) / 1000).toFixed(1)}s`);
 	const rateLabel = $derived(
 		isProcessing ? 'processing prompt...' : `${(slot.tok_per_s ?? 0).toFixed(1)} tok/s`
+	);
+	const canStopInFlight = $derived(!slot.done && slot.active !== false);
+	const terminalBadge = $derived(
+		slot.stop_reason === 'loop_aborted'
+			? {
+					label: 'loop aborted',
+					classes: 'border-error/45 bg-error/15 text-error'
+				}
+			: slot.stop_reason === 'cancelled'
+				? {
+						label: 'cancelled',
+						classes: 'border-warning/45 bg-warning/15 text-warning'
+					}
+				: {
+						label: 'done',
+						classes: 'border-success/40 bg-success/15 text-success'
+					}
 	);
 
 	const rawPrompt = $derived(
@@ -124,6 +147,44 @@
 		promptExpanded = !promptExpanded;
 	}
 
+	async function confirmStopGeneration(): Promise<void> {
+		if (busyStop || !canStopInFlight) return;
+		const reqId = slot.request_id?.trim() || null;
+		const target = reqId || slot.slot;
+		if (!target) return;
+		busyStop = true;
+		const body = reqId
+			? { reason: 'dashboard_stop', expected_request_id: reqId }
+			: { reason: 'dashboard_stop' };
+		const res = await apiPost<{ cancelled?: boolean }>(
+			`/admin/live/${encodeURIComponent(target)}/cancel`,
+			body
+		);
+		busyStop = false;
+		confirmStop = false;
+		if (res.ok) {
+			stopStatusMsg = 'Stopped active generation.';
+		} else if (res.status === 409) {
+			stopStatusMsg = 'Slot already moved to a newer prompt.';
+		} else if (res.status === 404) {
+			stopStatusMsg = 'Generation already finished.';
+		} else {
+			stopStatusMsg = res.message || `Stop failed (HTTP ${res.status}).`;
+		}
+		await gatewayStore.refreshCore();
+	}
+
+	$effect(() => {
+		const reqKey = `${slot.slot}:${slot.request_id ?? ''}:${slot.done ? 'done' : 'live'}`;
+		if (reqKey !== trackedReqKey) {
+			trackedReqKey = reqKey;
+			confirmStop = false;
+			if (!slot.done) {
+				stopStatusMsg = '';
+			}
+		}
+	});
+
 	$effect(() => {
 		const next = trimmedPrompt;
 		const pane = promptPaneEl;
@@ -200,12 +261,58 @@
 			{rateLabel}
 		</span>
 		<span
-			class="live-meta live-done badge badge-sm border-success/40 bg-success/15 font-mono text-[11px] text-success"
+			class="live-meta live-done badge badge-sm font-mono text-[11px] {terminalBadge.classes}"
 			hidden={!slot.done}
 		>
-			done
+			{terminalBadge.label}
 		</span>
+		{#if canStopInFlight && !confirmStop}
+			<button
+				type="button"
+				data-testid="live-slot-stop"
+				disabled={busyStop}
+				class="live-stop btn btn-outline btn-error btn-xs ml-auto h-6 min-h-0 px-2 text-xs"
+				onclick={() => (confirmStop = true)}
+			>
+				Stop
+			</button>
+		{/if}
 	</div>
+
+	{#if canStopInFlight && confirmStop}
+		<div
+			data-testid="live-slot-stop-confirm-bar"
+			class="live-stop-confirm flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md border border-error/50 bg-error/15 px-3 py-2 text-xs text-error [overflow-wrap:anywhere]"
+			role="alert"
+		>
+			<span class="min-w-0 [overflow-wrap:anywhere]">
+				Stop active generation on {slot.slot}? The client receives a non-retryable cancellation.
+			</span>
+			<button
+				type="button"
+				data-testid="live-slot-stop-confirm"
+				disabled={busyStop}
+				class="btn btn-error btn-xs"
+				onclick={confirmStopGeneration}
+			>
+				Confirm stop
+			</button>
+			<button
+				type="button"
+				data-testid="live-slot-stop-keep"
+				disabled={busyStop}
+				class="btn btn-ghost btn-xs text-base-content"
+				onclick={() => (confirmStop = false)}
+			>
+				Keep running
+			</button>
+		</div>
+	{/if}
+	{#if stopStatusMsg}
+		<div class="min-w-0 font-mono text-xs text-base-content/70 [overflow-wrap:anywhere]">
+			{stopStatusMsg}
+		</div>
+	{/if}
 
 	<div class="live-panes grid min-w-0 grid-cols-1 gap-2.5 @min-[880px]/slot:grid-cols-2">
 		<div class="live-pane relative flex min-w-0 flex-col">

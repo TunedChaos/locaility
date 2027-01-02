@@ -173,6 +173,32 @@ fn keyboard_state_machine_switches_tabs_moves_cursor_toggles_auto_and_quits() {
     assert_eq!(st.handle_key(KeyInput::Esc, &data), TuiAction::Quit);
     assert_eq!(st.handle_key(KeyInput::Char('q'), &data), TuiAction::Quit);
 
+    // [x] on Slots tab aborts selected slot when in_flight > 0, and reports idle message when 0.
+    let mut busy_data = sample_data(&dir);
+    busy_data.top.slots = Some(serde_json::json!({
+        "slots": [
+            {"name": "worker-gpu", "state": "ready", "model": "qwen3-4b", "in_flight": 1},
+            {"name": "local-gpu", "state": "ready", "model": "qwen4", "in_flight": 0}
+        ]
+    }));
+    let mut st_slots = TuiState::default();
+    assert_eq!(
+        st_slots.handle_key(KeyInput::Char('x'), &busy_data),
+        TuiAction::AbortSelectedSlot("worker-gpu".to_string())
+    );
+    assert_eq!(
+        st_slots.handle_key(KeyInput::Down, &busy_data),
+        TuiAction::None
+    );
+    assert_eq!(
+        st_slots.handle_key(KeyInput::Char('x'), &busy_data),
+        TuiAction::None
+    );
+    assert!(st_slots
+        .status_msg
+        .as_deref()
+        .is_some_and(|m| m.contains("no active generation")));
+
     let _ = fs::remove_dir_all(&dir);
 }
 

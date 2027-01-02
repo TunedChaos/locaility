@@ -245,6 +245,20 @@
 							</div>
 							<div class="l text-[11px] text-base-content/60">cloud escalations</div>
 						</div>
+						<div
+							data-testid="overview-loop-aborts"
+							class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2 [overflow-wrap:anywhere]"
+						>
+							<div
+								class="v font-mono text-xs font-semibold tabular-nums {(usage.loop_aborted ?? 0) >
+								0
+									? 'text-warning'
+									: ''}"
+							>
+								{usage.loop_aborted ?? 0}
+							</div>
+							<div class="l text-[11px] text-base-content/60">loop aborts</div>
+						</div>
 					</div>
 				{/if}
 			</div>

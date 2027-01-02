@@ -233,6 +233,9 @@ pub struct GatewayConfig {
     /// LLM-aware adaptive load balancing and KV-prefix affinity settings (issue #78).
     #[serde(default)]
     pub load_balancing: crate::lb::LoadBalancingConfig,
+    /// Mid-stream repetition and reasoning-starvation loop watchdog (`gateway.loop_guard`).
+    #[serde(default)]
+    pub loop_guard: crate::loop_guard::LoopGuardConfig,
     /// Optional nested `gateway.router` alias normalized into top-level `Config::router`.
     #[serde(default)]
     pub router: Option<serde_json::Value>,
@@ -270,6 +273,7 @@ impl Default for GatewayConfig {
             allowed_hosts: Vec::new(),
             webhook_allowed_hosts: Vec::new(),
             load_balancing: crate::lb::LoadBalancingConfig::default(),
+            loop_guard: crate::loop_guard::LoopGuardConfig::default(),
             router: None,
         }
     }

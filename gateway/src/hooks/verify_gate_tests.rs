@@ -4,7 +4,6 @@
 
 use super::*;
 use std::fs;
-use std::process::Command;
 
 use serde_json::json;
 
@@ -15,9 +14,7 @@ use crate::kit::test_env::{lock_env, unique_temp_dir, EnvGuard};
 use crate::verify_receipt::{record_run_receipt, VerifyTier};
 
 fn run_git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = crate::kit::isolated_git_cmd(repo)
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")

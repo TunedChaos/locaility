@@ -212,8 +212,8 @@ pub(crate) fn emit_task_outcome(
     }
 }
 
-/// Emit `task.cancelled` when a queued prompt is cancelled by the user
-/// (issue #46), firing the one-shot callback when present.
+/// Emit `task.cancelled` when a queued or in-flight prompt is cancelled by the
+/// user (issue #46), firing the one-shot callback when present.
 pub(crate) fn emit_task_cancelled(
     state: &AppState,
     record: &UsageRecord,
@@ -221,10 +221,30 @@ pub(crate) fn emit_task_cancelled(
     callback_url: Option<&str>,
     reason: &str,
 ) {
-    let (free, queued) = scheduler_counts(&state.scheduler);
-    let event = state.events.emit_fields(
+    emit_task_cancelled_fields(
+        &state.events,
+        &state.scheduler,
+        record,
+        request_id,
+        callback_url,
+        reason,
+    );
+}
+
+/// Sync-friendly helper used by both `emit_task_cancelled` and `StreamFinalizer::finalize`.
+pub(crate) fn emit_task_cancelled_fields(
+    events: &std::sync::Arc<events::EventBus>,
+    scheduler: &crate::scheduler::Scheduler,
+    record: &UsageRecord,
+    request_id: &str,
+    callback_url: Option<&str>,
+    reason: &str,
+) {
+    let (free, queued) = scheduler_counts(scheduler);
+    let event = events.emit_fields(
         events::TASK_CANCELLED,
         EventFields::new()
+            .slot(record.slot.clone())
             .model(record.model.clone())
             .task(record.task_id.clone())
             .request(Some(request_id))

@@ -12,7 +12,6 @@ use crate::cli_run::{default_log_path, default_token_env, execute_run, fire_call
 use crate::cli_usage::cmd_skip;
 use crate::cli_use::{admin_headers, collect_slot_snapshots, gateway_is_up, gateway_url};
 use crate::config::Config;
-use crate::error_slice;
 use crate::http_client;
 use crate::runtime::{self, NativeRuntime};
 use crate::selector::{self, PickRequest, Tier};
@@ -20,10 +19,8 @@ use crate::strategy::{self, PlanRequest};
 use crate::strategy_history;
 use crate::usage::UsageDb;
 
-/// Largest tail of a log file that locaility_log_errors reads (2 MiB).
-const LOG_ERRORS_MAX_BYTES: u64 = 2 * 1024 * 1024;
-/// Tail lines included when the log holds no error lines.
-const LOG_ERRORS_TAIL_LINES: usize = 20;
+#[path = "tools_ops.rs"]
+mod ops;
 
 pub(super) fn definitions() -> Value {
     json!([
@@ -108,13 +105,15 @@ pub(super) fn definitions() -> Value {
         },
         {
             "name": "locaility_unload",
-            "description": "Unload one local model or all models (and optionally stop local backends while keeping the gateway running).",
+            "description": "Unload one local model or all models (and optionally abort an active in-flight slot/request_id or stop local backends while keeping the gateway running).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "model": {"type": "string"},
                     "all": {"type": "boolean"},
-                    "down": {"type": "boolean"}
+                    "down": {"type": "boolean"},
+                    "abort": {"type": "string", "description": "Optional active slot name/UUID or request_id (`req_...`) to abort immediately in flight via POST /admin/live/{target}/cancel."},
+                    "reason": {"type": "string", "description": "Optional cancellation reason when `abort` is specified."}
                 }
             }
         },
@@ -516,89 +515,6 @@ async fn call_run(
     }
 }
 
-async fn call_unload(args: &Value, state_dir: &Path) -> Value {
-    let cfg = match Config::load(&state_dir.join("config.json")) {
-        Ok(c) => c,
-        Err(e) => return tool_err(e),
-    };
-    let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
-    let model = args.get("model").and_then(Value::as_str);
-    let stop_backends = args.get("down").and_then(Value::as_bool).unwrap_or(false);
-    let gw = gateway_is_up(&cfg).await;
-    if gw {
-        let body = if stop_backends || model.is_none() {
-            json!({"all": true})
-        } else {
-            json!({"model": model})
-        };
-        let _ = http_client::post_json(
-            &format!("{}/admin/unload", gateway_url(&cfg)),
-            &admin_headers(&cfg),
-            &body,
-            1800.0,
-        )
-        .await;
-    } else {
-        for (s, m) in rt.assignments().await {
-            if stop_backends || model.is_none() || model == Some(m.as_str()) {
-                let _ = rt.unload_slot(Some(&m), &s).await;
-            }
-        }
-    }
-    if stop_backends {
-        rt.down();
-    }
-    tool_ok(
-        json!({"unloaded": model.unwrap_or("all"), "backends_stopped": stop_backends}).to_string(),
-    )
-}
-
-/// Read at most the last `cap` bytes of a file, dropping a possibly truncated
-/// first line so the slicer never starts mid-line.
-fn read_log_tail(path: &Path, cap: u64) -> std::io::Result<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
-    let len = file.seek(SeekFrom::End(0))?;
-    let start = len.saturating_sub(cap);
-    file.seek(SeekFrom::Start(start))?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
-    if start > 0 {
-        if let Some(nl) = buf.iter().position(|b| *b == b'\n') {
-            buf.drain(..=nl);
-        }
-    }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
-/// locaility_log_errors: the error slice of a saved run log (default the log
-/// written by llm-use run) instead of the raw log.
-fn call_log_errors(args: &Value, state_dir: &Path) -> Value {
-    let path = match args.get("path").and_then(Value::as_str) {
-        Some(p) => runtime::expand_home(p),
-        None => default_log_path(state_dir),
-    };
-    let text = match read_log_tail(&path, LOG_ERRORS_MAX_BYTES) {
-        Ok(t) => t,
-        Err(e) => return tool_err(format!("cannot read log {}: {e}", path.display())),
-    };
-    let path_str = path.display().to_string();
-    let errors = error_slice::extract_errors(&text);
-    if errors.is_empty() {
-        let lines: Vec<&str> = text.lines().collect();
-        let from = lines.len().saturating_sub(LOG_ERRORS_TAIL_LINES);
-        let tail: Vec<&str> = lines[from..].to_vec();
-        return tool_ok(
-            json!({"path": path_str, "error_lines": 0, "note": "no error lines found", "tail": tail})
-                .to_string(),
-        );
-    }
-    tool_ok(
-        json!({"path": path_str, "error_lines": errors.len(), "errors": errors.join("\n")})
-            .to_string(),
-    )
-}
-
 /// Dispatch one of the ten core tools. Returns None when `name` belongs to another
 /// module (the finder tools), so the caller can try those before giving up.
 pub(super) async fn call(
@@ -612,7 +528,7 @@ pub(super) async fn call(
         "locaility_list" => call_list(state_dir).await,
         "locaility_pick" => call_pick(args, state_dir).await,
         "locaility_run" => call_run(args, state_dir, progress_tx).await,
-        "locaility_log_errors" => call_log_errors(args, state_dir),
+        "locaility_log_errors" => ops::call_log_errors(args, state_dir),
         "locaility_ask" => {
             if args
                 .get("subtasks")
@@ -682,7 +598,7 @@ pub(super) async fn call(
                 Err(e) => tool_err(e),
             }
         }
-        "locaility_unload" => call_unload(args, state_dir).await,
+        "locaility_unload" => ops::call_unload(args, state_dir).await,
         "locaility_skip" => {
             let db = match UsageDb::new(state_dir) {
                 Ok(d) => d,

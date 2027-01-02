@@ -88,10 +88,14 @@ mod history_routing;
 mod hooks;
 mod http_client;
 mod http_security;
+mod inflight_cancel;
 mod kit;
 mod lb;
 mod licensing;
 mod live;
+#[cfg(test)]
+mod loop_cancel_e2e_tests;
+mod loop_guard;
 mod mcp;
 mod mem_diet;
 mod mode_display;
@@ -265,6 +269,10 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/resources", get(admin::resources))
         .route("/admin/licenses", get(admin_licenses::get_licenses))
         .route("/admin/live", get(admin::live))
+        .route(
+            "/admin/live/{target}/cancel",
+            post(inflight_cancel::admin_live_cancel),
+        )
         .route("/admin/queue", get(admin::queue))
         .route(
             "/admin/queue/dismiss",

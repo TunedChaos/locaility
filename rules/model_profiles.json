@@ -4,1218 +4,189 @@
   "updated": "2027-01-01",
   "description": "Curated per-model inference parameter profiles, guardrail bounds, per-task overrides, posture deltas, cloud pricing (USD per 1M tokens), and quirk hints for LocAIlity.",
   "profiles": {
-    "qwen4*": {
+    "bitnet-2b*": {
       "bounds": {
         "max_tokens_floor_above": 256,
-        "max_tokens_min": 8192
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 3,
-          "max_tokens": 6144
-        },
-        "quality": {
-          "max_rounds": 5,
-          "max_tokens": 16384
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 8192,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 2048,
-          "temperature": 0
-        },
-        "hard": {
-          "max_tokens": 12288,
-          "temperature": 0.2
-        },
-        "review": {
-          "max_tokens": 8192,
-          "temperature": 0.1
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 4,
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "hard_passed": 6,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "qwen3.5-moe",
-      "hardware_brackets": {
-        "gpu-24g": {
-          "median_tg_tok_s": 206.2,
-          "recommended_max_rounds": 4,
-          "samples": 2
-        }
-      },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "Thinking MoE model; 4096 max_tokens truncates complex tasks during reasoning. Enable clamp policy when using harnesses that hardcode max_tokens=4096.",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "native_tools",
-        "recommended_harnesses": [
-          "opencode",
-          "cecli",
-          "aider"
-        ]
-      }
-    },
-    "swift-qwen4*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 8192
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 3,
-          "max_tokens": 6144
-        },
-        "quality": {
-          "max_rounds": 5,
-          "max_tokens": 16384
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 8192,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 2048,
-          "temperature": 0
-        },
-        "hard": {
-          "max_tokens": 12288,
-          "temperature": 0.2
-        },
-        "review": {
-          "max_tokens": 8192,
-          "temperature": 0.1
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 4,
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "hard_passed": 5,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "qwen3.5-moe",
-      "hardware_brackets": {
-        "gpu-24g": {
-          "median_tg_tok_s": 206.2,
-          "recommended_max_rounds": 4,
-          "samples": 2
-        }
-      },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "Fast Q2_K_XL thinking MoE (~188 tok/s overall); give >= 8192 max_tokens on hard tasks to avoid reasoning truncation.",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "native_tools",
-        "recommended_harnesses": [
-          "opencode",
-          "cecli",
-          "aider"
-        ]
-      }
-    },
-    "qwen3.5-35b*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 8192
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 3,
-          "max_tokens": 6144
-        },
-        "quality": {
-          "max_rounds": 5,
-          "max_tokens": 16384
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 8192,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 2048,
-          "temperature": 0
-        },
-        "hard": {
-          "max_tokens": 12288,
-          "temperature": 0.2
-        },
-        "review": {
-          "max_tokens": 8192,
-          "temperature": 0.1
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 4,
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "hard_passed": 6,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "qwen3.5-moe",
-      "hardware_brackets": {
-        "gpu-24g": {
-          "median_tg_tok_s": 206.2,
-          "recommended_max_rounds": 4,
-          "samples": 2
-        }
-      },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "Qwen 3.5 35B-A3B thinking MoE; needs >= 8192 max_tokens for hard reasoning tasks.",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "native_tools",
-        "recommended_harnesses": [
-          "opencode",
-          "cecli",
-          "aider"
-        ]
-      }
-    },
-    "qwen3-coder*": {
-      "by_posture": {
-        "eco": {
-          "max_rounds": 3,
-          "max_tokens": 3072
-        },
-        "quality": {
-          "max_rounds": 5,
-          "max_tokens": 8192
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 6144,
-          "temperature": 0.1
-        },
-        "extract": {
-          "max_tokens": 1536,
-          "temperature": 0
-        },
-        "hard": {
-          "max_tokens": 8192,
-          "temperature": 0.1
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0
-        }
-      },
-      "defaults": {
-        "max_rounds": 4,
-        "max_tokens": 4096,
-        "temperature": 0.1,
-        "top_p": 0.9
-      },
-      "evidence": {
-        "hard_passed": 3,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 11,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "qwen3-coder",
-      "hardware_brackets": {
-        "gpu-24g": {
-          "median_tg_tok_s": 204.6,
-          "recommended_max_rounds": 4,
-          "samples": 1
-        }
-      },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "fast_non_thinking_coder"
-      ],
-      "thinking_model": false,
-      "notes": "Non-thinking fast MoE coder (107ms median TTFT, 0% thinking overhead); strong for routine edits and fast first passes.",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "native_tools",
-        "recommended_harnesses": [
-          "opencode",
-          "cecli",
-          "aider"
-        ]
-      }
-    },
-    "qwen": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 8192
+        "max_tokens_min": 1024
       },
       "by_posture": {
         "eco": {
           "max_rounds": 2,
-          "max_tokens": 6144
-        },
-        "quality": {
-          "max_rounds": 3,
-          "max_tokens": 12288
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_rounds": 2,
-          "max_tokens": 12288
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "hard_passed": 7,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "qwen3.5-dense-27b",
-      "hardware_brackets": {
-        "gpu-24g": {
-          "median_tg_tok_s": 45.2,
-          "recommended_max_rounds": 2,
-          "samples": 1
-        }
-      },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "slow_dense_retry_churn",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "Dense 27B thinking model (~44 tok/s); cap fix rounds at 2 to prevent multi-minute retry churn before escalating.",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "native_tools",
-        "recommended_harnesses": [
-          "opencode",
-          "cecli",
-          "aider"
-        ]
-      }
-    },
-    "qwen3.5-27b*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 8192
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 2,
-          "max_tokens": 6144
-        },
-        "quality": {
-          "max_rounds": 3,
-          "max_tokens": 12288
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_rounds": 2,
-          "max_tokens": 12288
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 8192,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "hard_passed": 7,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "qwen3.5-dense-27b",
-      "hardware_brackets": {
-        "gpu-24g": {
-          "median_tg_tok_s": 45.2,
-          "recommended_max_rounds": 2,
-          "samples": 1
-        }
-      },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "slow_dense_retry_churn",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "Dense 27B thinking model; cap retries at 2 on single-GPU setups to limit wall time.",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "native_tools",
-        "recommended_harnesses": [
-          "opencode",
-          "cecli",
-          "aider"
-        ]
-      }
-    },
-    "qwen-small*": {
-      "by_task": {
-        "extract": {
-          "max_tokens": 1024,
-          "temperature": 0
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0
-        }
-      },
-      "defaults": {
-        "max_rounds": 3,
-        "max_tokens": 2048,
-        "temperature": 0.1
-      },
-      "evidence": {
-        "measured_date": "2026-12-29",
-        "suite_version": "catalog-v1"
-      },
-      "family": "qwen3.5-small",
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "small_triage_worker"
-      ],
-      "thinking_model": false,
-      "notes": "Small worker model; best for triage, extraction, and short edits.",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aichat"
-        ]
-      }
-    },
-    "qwen3-0.6b*": {
-      "avoid_tasks": [
-        "code",
-        "hard"
-      ],
-      "by_task": {
-        "extract": {
-          "max_tokens": 1024,
-          "temperature": 0
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 2048,
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 0,
-        "hard_total": 8,
-        "measured_date": "2026-12-29",
-        "routine_passed": 2,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "qwen3.5-small",
-      "hardware_brackets": {
-        "gpu-24g": {
-          "median_tg_tok_s": 524.8,
-          "recommended_max_rounds": 2,
-          "samples": 1
-        },
-        "gpu-8g": {
-          "median_tg_tok_s": 205.1,
-          "recommended_max_rounds": 2,
-          "samples": 1
-        }
-      },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "small_triage_worker",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "Ultra-small LAN worker model; reserve for fast triage, classification, and review JSON rather than Rust/hard coding (scored 2/20 on local slot1, 1/20 on LAN worker-gpu in v0.11).",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aichat"
-        ]
-      }
-    },
-    "deepseek-r1*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 8192
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 2,
-          "max_tokens": 8192
+          "max_tokens": 2048
         },
         "quality": {
           "max_rounds": 4,
-          "max_tokens": 16384
+          "max_tokens": 6144
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 4096,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 4096,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0.1
         }
       },
       "defaults": {
         "max_rounds": 3,
-        "max_tokens": 12288,
-        "temperature": 0.2
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
       },
       "evidence": {
-        "measured_date": "2026-12-28",
+        "measured_date": "2026-12-30",
         "suite_version": "catalog-v1"
       },
-      "family": "deepseek-r1",
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
+      "execution_hints": {
+        "active_params_b": 2.4,
+        "architecture": "ternary",
+        "preferred_cpu_quants": [
+          "I2_S",
+          "TQ1_0",
+          "TQ2_0",
+          "IQ2_XXS"
+        ],
+        "recommended_modes": [
+          "cpu"
+        ],
+        "total_params_b": 2.4
+      },
+      "facets": [
+        "triage",
+        "writing/synthesis/summarization",
+        "code"
       ],
-      "thinking_model": true,
-      "notes": "Reasoning-heavy model; requires large max_tokens headroom for chain-of-thought.",
+      "family": "bitnet-b1.58",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
       "licensing": {
         "attribution_required": true,
         "commercial_use": "allowed",
         "license_id": "mit",
         "redistribution": "with_notice"
       },
+      "modalities": [
+        "text",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "ternary_1bit_cpu",
+        "cpu_simd_friendly"
+      ],
+      "thinking_model": false
+    },
+    "bitnet-b1.58*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 1024
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 2048
+        },
+        "quality": {
+          "max_rounds": 4,
+          "max_tokens": 6144
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 4096,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 4096,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-30",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 2.4,
+        "architecture": "ternary",
+        "preferred_cpu_quants": [
+          "I2_S",
+          "TQ1_0",
+          "TQ2_0",
+          "IQ2_XXS"
+        ],
+        "recommended_modes": [
+          "cpu"
+        ],
+        "total_params_b": 2.4
+      },
+      "facets": [
+        "triage",
+        "writing/synthesis/summarization",
+        "code"
+      ],
+      "family": "bitnet-b1.58",
       "harness_hints": {
-        "preferred_edit_format": "native_tools",
+        "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
-          "opencode",
           "cecli",
           "aider"
         ]
-      }
-    },
-    "deepseek/deepseek-v4.1-flash-1214*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 12288
       },
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "reasoning_effort": "low"
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 12288,
-        "reasoning_effort": "medium",
-        "temperature": 0
-      },
-      "evidence": {
-        "hard_passed": 7,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "deepseek-v4.1-flash",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.018,
-        "input_usd_per_1m": 0.02,
-        "output_usd_per_1m": 0.1
-      },
-      "provider": "openrouter",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "Fastest cloud model tested (269 tok/s median, $0.02/$0.10 per 1M); spends ~92% output on reasoning so 4K caps truncate hard tasks (14/20 -> 16/20 at $0.0068 with profile).",
+      "kind": "local",
       "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "deepseek/deepseek-v4.1-flash-1017*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 12288
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "mit",
+        "redistribution": "with_notice"
       },
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "reasoning_effort": "low"
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 12288,
-        "reasoning_effort": "medium",
-        "temperature": 0
-      },
-      "evidence": {
-        "hard_passed": 6,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.10",
-        "truncated_at_4k": true
-      },
-      "family": "deepseek-v4.1-flash",
-      "kind": "cloud",
+      "modalities": [
+        "text",
+        "structured_json"
+      ],
       "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.0111,
-        "input_usd_per_1m": 0.04,
-        "output_usd_per_1m": 0.3
-      },
-      "provider": "openrouter",
       "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
+        "ternary_1bit_cpu",
+        "cpu_simd_friendly"
       ],
-      "thinking_model": true,
-      "notes": "Pareto-frontier OpenRouter checkpoint ($0.04/$0.30 per 1M, 238 tok/s): lifting cap via profile raised pass rate from 15/20 (4K) to 18/20 (90%, H=6/8) for $0.0225.",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "deepseek/deepseek-v4.1-flash*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 12288
-      },
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "reasoning_effort": "low"
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 12288,
-        "reasoning_effort": "medium",
-        "temperature": 0
-      },
-      "evidence": {
-        "hard_passed": 4,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.10",
-        "truncated_at_4k": true
-      },
-      "family": "deepseek-v4.1-flash",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.018,
-        "input_usd_per_1m": 0.05,
-        "output_usd_per_1m": 0.24
-      },
-      "provider": "openrouter",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "notes": "OpenRouter DeepSeek V4.1 Flash ($0.05/$0.24 per 1M); reasoning-heavy so 4K caps stall at 12/20 while profile headroom lifts to 16/20 (R=12/12, H=4/8) for $0.0142.",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-3.8-flash*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_tokens": 12288,
-          "reasoning_effort": "low"
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "reasoning_effort": "minimal"
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 8192,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "google-gemini-3.8-flash",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.0825,
-        "input_usd_per_1m": 0.825,
-        "output_usd_per_1m": 4.125
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k"
-      ],
-      "thinking_model": true,
-      "notes": "LOW thinking cut benchmark spend 73% ($0.201 -> $0.054), ran 3.5x faster, and raised pass rate from 13/20 to 20/20 under 4K cap; only use MEDIUM with >= 16K max_tokens.",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-3.7-flash*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_tokens": 12288,
-          "reasoning_effort": "low"
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "reasoning_effort": "minimal"
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 8192,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "google-gemini-3.8-flash",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.075,
-        "input_usd_per_1m": 0.75,
-        "output_usd_per_1m": 3.75
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k"
-      ],
-      "thinking_model": true,
-      "notes": "Prefer LOW thinking unless max_tokens >= 16384.",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-3.6-flash*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "by_task": {
-        "hard": {
-          "max_tokens": 12288,
-          "reasoning_effort": "low"
-        },
-        "triage": {
-          "max_tokens": 2048,
-          "reasoning_effort": "minimal"
-        }
-      },
-      "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 8192,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 7,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "google-gemini-3.8-flash",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.075,
-        "input_usd_per_1m": 0.75,
-        "output_usd_per_1m": 3.75
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k"
-      ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-4-hydrogen*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "defaults": {
-        "max_tokens": 8192,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "google-gemini-4",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.075,
-        "input_usd_per_1m": 1.5,
-        "output_usd_per_1m": 7.5
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k"
-      ],
-      "thinking_model": true,
-      "notes": "LOW effort scored 20/20 at $0.213 vs 14/20 at $0.306 under 4K cap with MEDIUM.",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-4-neon*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "google-gemini-4",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.15,
-        "input_usd_per_1m": 3,
-        "output_usd_per_1m": 15
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k"
-      ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-4-carbon*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 5,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "google-gemini-4",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.2,
-        "input_usd_per_1m": 4,
-        "output_usd_per_1m": 20
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k",
-        "high_cost_flagship"
-      ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-4-argon*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "measured_date": "2026-12-28",
-        "suite_version": "catalog-v1"
-      },
-      "family": "google-gemini-4",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.2,
-        "input_usd_per_1m": 4,
-        "output_usd_per_1m": 20
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k",
-        "high_cost_flagship"
-      ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gemini-3.1-pro*": {
-      "avoid_tasks": [
-        "security_audit"
-      ],
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "medium"
-        }
-      },
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "low",
-        "temperature": 0.2
-      },
-      "evidence": {
-        "hard_passed": 7,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": true
-      },
-      "family": "google-gemini-3.1-pro",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.2,
-        "input_usd_per_1m": 2,
-        "output_usd_per_1m": 12
-      },
-      "provider": "gemini",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "prefer_low_thinking_under_16k",
-        "false_refusal_security_audit"
-      ],
-      "thinking_model": true,
-      "notes": "Observed false-refusals on defensive security audit tasks; prefer another model for security_audit.",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": false
     },
     "claude-haiku*": {
       "by_posture": {
@@ -1248,8 +219,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": true
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.01,
@@ -1257,417 +254,7 @@
         "output_usd_per_1m": 0.5
       },
       "provider": "anthropic",
-      "thinking_model": false,
-      "notes": "Fast, economical Anthropic tier for routine escalation and review.",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "claude-sonnet*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "high"
-        }
-      },
-      "defaults": {
-        "max_tokens": 8192,
-        "reasoning_effort": "medium"
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "anthropic-claude-5",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.1,
-        "input_usd_per_1m": 2,
-        "output_usd_per_1m": 10
-      },
-      "provider": "anthropic",
-      "thinking_model": true,
-      "notes": "Strong hybrid escalation target (scored 20/20 at $0.165 in v0.10.10 benchmark).",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "claude-opus*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "high"
-        }
-      },
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "medium"
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "anthropic-claude-5",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.2,
-        "input_usd_per_1m": 4,
-        "output_usd_per_1m": 20
-      },
-      "provider": "anthropic",
-      "quirks": [
-        "high_cost_flagship"
-      ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gpt-5.6-luna*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 12288,
-          "reasoning_effort": "high"
-        }
-      },
-      "defaults": {
-        "max_tokens": 8192,
-        "reasoning_effort": "medium"
-      },
-      "evidence": {
-        "hard_passed": 7,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "openai-gpt-5",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.02,
-        "input_usd_per_1m": 0.2,
-        "output_usd_per_1m": 1.2
-      },
-      "provider": "openai",
-      "thinking_model": true,
-      "notes": "Economical OpenAI coding model (scored 19/20 at $0.014 in v0.10.10 benchmark).",
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gpt-5.6-terra*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "high"
-        }
-      },
-      "defaults": {
-        "max_tokens": 8192,
-        "reasoning_effort": "medium"
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "openai-gpt-5",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.2,
-        "input_usd_per_1m": 2,
-        "output_usd_per_1m": 12
-      },
-      "provider": "openai",
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gpt-5.6-sol*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 8192,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "high"
-        }
-      },
-      "defaults": {
-        "max_tokens": 12288,
-        "reasoning_effort": "medium"
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "openai-gpt-5",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.55,
-        "input_usd_per_1m": 5.5,
-        "output_usd_per_1m": 33
-      },
-      "provider": "openai",
-      "quirks": [
-        "high_cost_flagship"
-      ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gpt-5.4*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "high"
-        }
-      },
-      "defaults": {
-        "max_tokens": 8192,
-        "reasoning_effort": "medium"
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "openai-gpt-5",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.25,
-        "input_usd_per_1m": 2.5,
-        "output_usd_per_1m": 15
-      },
-      "provider": "openai",
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "gpt-5.3-codex*": {
-      "by_posture": {
-        "eco": {
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
-          "max_tokens": 16384,
-          "reasoning_effort": "high"
-        }
-      },
-      "defaults": {
-        "max_tokens": 8192,
-        "reasoning_effort": "medium"
-      },
-      "evidence": {
-        "hard_passed": 8,
-        "hard_total": 8,
-        "measured_date": "2026-12-28",
-        "routine_passed": 12,
-        "routine_total": 12,
-        "suite_version": "ab-v0.11",
-        "truncated_at_4k": false
-      },
-      "family": "openai-gpt-5",
-      "kind": "cloud",
-      "policy": "fill_missing",
-      "pricing": {
-        "cached_input_usd_per_1m": 0.175,
-        "input_usd_per_1m": 1.75,
-        "output_usd_per_1m": 14
-      },
-      "provider": "openai",
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
-    },
-    "llama-3*": {
-      "by_posture": {
-        "eco": {
-          "max_rounds": 3,
-          "max_tokens": 3072
-        },
-        "quality": {
-          "max_rounds": 5,
-          "max_tokens": 8192
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 6144,
-          "temperature": 0.1
-        },
-        "extract": {
-          "max_tokens": 1536,
-          "temperature": 0
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0
-        }
-      },
-      "defaults": {
-        "max_rounds": 4,
-        "max_tokens": 4096,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "measured_date": "2026-12-28",
-        "suite_version": "catalog-v1"
-      },
-      "family": "llama-3",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "threshold_or_conditions",
-        "license_id": "llama3",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aider",
-          "opencode"
-        ]
-      }
-    },
-    "gemma-3*": {
-      "by_posture": {
-        "eco": {
-          "max_rounds": 3,
-          "max_tokens": 3072
-        },
-        "quality": {
-          "max_rounds": 5,
-          "max_tokens": 8192
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 6144,
-          "temperature": 0.1
-        },
-        "extract": {
-          "max_tokens": 1536,
-          "temperature": 0
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0
-        }
-      },
-      "defaults": {
-        "max_rounds": 4,
-        "max_tokens": 4096,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "measured_date": "2026-12-28",
-        "suite_version": "catalog-v1"
-      },
-      "family": "gemma-3",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "threshold_or_conditions",
-        "license_id": "gemma",
-        "redistribution": "with_notice"
-      },
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aider",
-          "opencode"
-        ]
-      }
+      "thinking_model": false
     },
     "claude-haiku-4*": {
       "by_posture": {
@@ -1700,8 +287,32 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "business/accounting/reconciliation",
+        "spatial-3d/scene/openusd"
+      ],
       "family": "anthropic-claude-4",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.1,
@@ -1709,13 +320,7 @@
         "output_usd_per_1m": 5
       },
       "provider": "anthropic",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": false
     },
     "claude-haiku-5*": {
       "by_posture": {
@@ -1748,8 +353,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": true
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.01,
@@ -1760,13 +391,71 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": false,
+      "thinking_model": false
+    },
+    "claude-opus*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
       "licensing": {
         "attribution_required": false,
         "commercial_use": "proprietary_api",
         "license_id": "proprietary-api",
         "redistribution": "prohibited"
-      }
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "anthropic",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
     },
     "claude-opus-4*": {
       "by_posture": {
@@ -1792,8 +481,32 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "business/accounting/reconciliation",
+        "spatial-3d/scene/openusd"
+      ],
       "family": "anthropic-claude-4",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.5,
@@ -1804,13 +517,7 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "claude-opus-5*": {
       "by_posture": {
@@ -1836,8 +543,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.2,
@@ -1849,13 +582,7 @@
         "strict_line_length_drift",
         "high_cost_flagship"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "claude-opus-5-5*": {
       "by_posture": {
@@ -1881,8 +608,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.2,
@@ -1893,13 +646,7 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "claude-opus-5.5*": {
       "by_posture": {
@@ -1925,8 +672,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.2,
@@ -1937,13 +710,68 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true,
+      "thinking_model": true
+    },
+    "claude-sonnet*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "anthropic-claude-5",
+      "kind": "cloud",
       "licensing": {
         "attribution_required": false,
         "commercial_use": "proprietary_api",
         "license_id": "proprietary-api",
         "redistribution": "prohibited"
-      }
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.1,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 10
+      },
+      "provider": "anthropic",
+      "thinking_model": true
     },
     "claude-sonnet-4*": {
       "by_posture": {
@@ -1975,8 +803,32 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "business/accounting/reconciliation",
+        "spatial-3d/scene/openusd"
+      ],
       "family": "anthropic-claude-4",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.3,
@@ -1987,13 +839,7 @@
       "quirks": [
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "claude-sonnet-5*": {
       "by_posture": {
@@ -2019,8 +865,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.1,
@@ -2028,13 +900,7 @@
         "output_usd_per_1m": 10
       },
       "provider": "anthropic",
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "claude-sonnet-5-5*": {
       "by_posture": {
@@ -2060,8 +926,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.1,
@@ -2069,13 +961,7 @@
         "output_usd_per_1m": 10
       },
       "provider": "anthropic",
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "claude-sonnet-5.5*": {
       "by_posture": {
@@ -2101,8 +987,34 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/security/audit",
+        "writing",
+        "research/synthesis/literature",
+        "control/gui/desktop",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "anthropic-claude-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.1,
@@ -2110,13 +1022,68 @@
         "output_usd_per_1m": 10
       },
       "provider": "anthropic",
-      "thinking_model": true,
+      "thinking_model": true
+    },
+    "deepseek-r1*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192,
+        "temperature_min": 0.2
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 8192
+        },
+        "quality": {
+          "max_rounds": 4,
+          "max_tokens": 16384
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 12288,
+        "presence_penalty": 0.3,
+        "temperature": 0.2
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "facets": [
+        "research/synthesis/literature",
+        "research/math/symbolic",
+        "code",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "deepseek-r1",
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
       "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "mit",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
     },
     "deepseek-reasoner*": {
       "bounds": {
@@ -2149,8 +1116,28 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/formal/proof",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/finance/quant"
+      ],
       "family": "deepseek-v4-pro",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.2,
@@ -2161,13 +1148,7 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "deepseek-v4-flash*": {
       "bounds": {
@@ -2209,8 +1190,27 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": true
       },
+      "facets": [
+        "code",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "triage",
+        "writing"
+      ],
       "family": "deepseek-v4.1-flash",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.018,
@@ -2222,13 +1222,7 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "deepseek-v4-pro*": {
       "bounds": {
@@ -2261,8 +1255,28 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/formal/proof",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/finance/quant"
+      ],
       "family": "deepseek-v4-pro",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.2,
@@ -2273,13 +1287,7 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "deepseek-v4.1-flash*": {
       "bounds": {
@@ -2321,8 +1329,27 @@
         "suite_version": "ab-v0.10",
         "truncated_at_4k": true
       },
+      "facets": [
+        "code",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "triage",
+        "writing"
+      ],
       "family": "deepseek-v4.1-flash",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.018,
@@ -2334,13 +1361,7 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "deepseek/deepseek-r1-0528*": {
       "bounds": {
@@ -2373,8 +1394,28 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/formal/proof",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/finance/quant"
+      ],
       "family": "deepseek-v4-pro",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.35,
@@ -2386,13 +1427,7 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "deepseek/deepseek-v4-flash*": {
       "bounds": {
@@ -2434,8 +1469,27 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": true
       },
+      "facets": [
+        "code",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "triage",
+        "writing"
+      ],
       "family": "deepseek-v4.1-flash",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.018,
@@ -2447,13 +1501,7 @@
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "deepseek/deepseek-v4-pro*": {
       "bounds": {
@@ -2486,8 +1534,28 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/formal/proof",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/finance/quant"
+      ],
       "family": "deepseek-v4-pro",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.2,
@@ -2498,13 +1566,229 @@
       "quirks": [
         "truncates_at_4k_thinking"
       ],
-      "thinking_model": true,
+      "thinking_model": true
+    },
+    "deepseek/deepseek-v4.1-flash*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 4,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.10",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "code",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "triage",
+        "writing"
+      ],
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
       "licensing": {
         "attribution_required": false,
         "commercial_use": "proprietary_api",
         "license_id": "proprietary-api",
         "redistribution": "prohibited"
-      }
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.018,
+        "input_usd_per_1m": 0.05,
+        "output_usd_per_1m": 0.24
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "deepseek/deepseek-v4.1-flash-1017*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 6,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.10",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "code",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "triage",
+        "writing"
+      ],
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.0111,
+        "input_usd_per_1m": 0.04,
+        "output_usd_per_1m": 0.3
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "deepseek/deepseek-v4.1-flash-1214*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 12288
+      },
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "low"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 12288,
+        "reasoning_effort": "medium",
+        "temperature": 0
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "code",
+        "research/math/symbolic",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "triage",
+        "writing"
+      ],
+      "family": "deepseek-v4.1-flash",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.018,
+        "input_usd_per_1m": 0.02,
+        "output_usd_per_1m": 0.1
+      },
+      "provider": "openrouter",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
     },
     "devstral*": {
       "by_posture": {
@@ -2541,16 +1825,14 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "code",
+        "writing",
+        "triage",
+        "writing/translation/localization",
+        "code/query/sql"
+      ],
       "family": "mistral-nemo",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
       "harness_hints": {
         "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
@@ -2558,7 +1840,21 @@
           "aider",
           "opencode"
         ]
-      }
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
     },
     "gemini-3.1-flash-lite*": {
       "by_posture": {
@@ -2596,8 +1892,31 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "vision/understanding/vqa",
+        "vision/document/ocr-vqa",
+        "triage",
+        "code",
+        "writing",
+        "analytics/data/statistics"
+      ],
       "family": "google-gemini-3.8-flash",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.025,
@@ -2609,13 +1928,75 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true,
+      "thinking_model": true
+    },
+    "gemini-3.1-pro*": {
+      "avoid_tasks": [
+        "security_audit"
+      ],
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "vision/understanding/vqa",
+        "video/understanding/vqa",
+        "audio/speech/stt",
+        "code",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd"
+      ],
+      "family": "google-gemini-3.1-pro",
+      "kind": "cloud",
       "licensing": {
         "attribution_required": false,
         "commercial_use": "proprietary_api",
         "license_id": "proprietary-api",
         "redistribution": "prohibited"
-      }
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 12
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k",
+        "false_refusal_security_audit"
+      ],
+      "thinking_model": true
     },
     "gemini-3.5-flash-lite*": {
       "by_posture": {
@@ -2653,8 +2034,31 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "vision/understanding/vqa",
+        "vision/document/ocr-vqa",
+        "triage",
+        "code",
+        "writing",
+        "analytics/data/statistics"
+      ],
       "family": "google-gemini-3.8-flash",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.03,
@@ -2666,13 +2070,362 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true,
+      "thinking_model": true
+    },
+    "gemini-3.6-flash*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "vision/understanding/vqa",
+        "vision/document/ocr-vqa",
+        "triage",
+        "code",
+        "writing",
+        "analytics/data/statistics"
+      ],
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
       "licensing": {
         "attribution_required": false,
         "commercial_use": "proprietary_api",
         "license_id": "proprietary-api",
         "redistribution": "prohibited"
-      }
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.075,
+        "input_usd_per_1m": 0.75,
+        "output_usd_per_1m": 3.75
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemini-3.7-flash*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "vision/understanding/vqa",
+        "vision/document/ocr-vqa",
+        "triage",
+        "code",
+        "writing",
+        "analytics/data/statistics"
+      ],
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.075,
+        "input_usd_per_1m": 0.75,
+        "output_usd_per_1m": 3.75
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemini-3.8-flash*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_tokens": 12288,
+          "reasoning_effort": "low"
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "reasoning_effort": "minimal"
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "vision/understanding/vqa",
+        "vision/document/ocr-vqa",
+        "triage",
+        "code",
+        "writing",
+        "analytics/data/statistics"
+      ],
+      "family": "google-gemini-3.8-flash",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.0825,
+        "input_usd_per_1m": 0.825,
+        "output_usd_per_1m": 4.125
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemini-4-argon*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "vision/understanding/vqa",
+        "video/understanding/vqa",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k",
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
+    },
+    "gemini-4-carbon*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 5,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "vision/understanding/vqa",
+        "video/understanding/vqa",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 4,
+        "output_usd_per_1m": 20
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k",
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
     },
     "gemini-4-helium*": {
       "by_posture": {
@@ -2699,8 +2452,36 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": true
       },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "vision/understanding/vqa",
+        "video/understanding/vqa",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "google-gemini-4",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.075,
@@ -2712,13 +2493,209 @@
         "truncates_at_4k_thinking",
         "prefer_low_thinking_under_16k"
       ],
-      "thinking_model": true,
+      "thinking_model": true
+    },
+    "gemini-4-hydrogen*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "vision/understanding/vqa",
+        "video/understanding/vqa",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "google-gemini-4",
+      "kind": "cloud",
       "licensing": {
         "attribution_required": false,
         "commercial_use": "proprietary_api",
         "license_id": "proprietary-api",
         "redistribution": "prohibited"
-      }
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.075,
+        "input_usd_per_1m": 1.5,
+        "output_usd_per_1m": 7.5
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemini-4-neon*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "medium"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "low",
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "multimodal/omni/any-to-any",
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "vision/understanding/vqa",
+        "video/understanding/vqa",
+        "control/gui/browser",
+        "spatial-3d/scene/openusd",
+        "research/synthesis/literature",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "google-gemini-4",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "video_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.15,
+        "input_usd_per_1m": 3,
+        "output_usd_per_1m": 15
+      },
+      "provider": "gemini",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "prefer_low_thinking_under_16k"
+      ],
+      "thinking_model": true
+    },
+    "gemma-3*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "facets": [
+        "writing",
+        "vision/understanding/vqa",
+        "triage",
+        "writing/translation/localization",
+        "code"
+      ],
+      "family": "gemma-3",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "gemma",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
     },
     "gemma3*": {
       "by_posture": {
@@ -2755,16 +2732,14 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "writing",
+        "vision/understanding/vqa",
+        "triage",
+        "writing/translation/localization",
+        "code"
+      ],
       "family": "gemma-3",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "threshold_or_conditions",
-        "license_id": "gemma",
-        "redistribution": "with_notice"
-      },
       "harness_hints": {
         "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
@@ -2772,7 +2747,141 @@
           "aider",
           "opencode"
         ]
-      }
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "gemma",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "gpt-5.3-codex*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.175,
+        "input_usd_per_1m": 1.75,
+        "output_usd_per_1m": 14
+      },
+      "provider": "openai",
+      "thinking_model": true
+    },
+    "gpt-5.4*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.25,
+        "input_usd_per_1m": 2.5,
+        "output_usd_per_1m": 15
+      },
+      "provider": "openai",
+      "thinking_model": true
     },
     "gpt-5.4-mini*": {
       "by_posture": {
@@ -2804,8 +2913,33 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "openai-gpt-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.075,
@@ -2816,13 +2950,7 @@
       "quirks": [
         "high_reasoning_token_ratio"
       ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "gpt-5.4-nano*": {
       "by_posture": {
@@ -2848,8 +2976,33 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "openai-gpt-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.02,
@@ -2857,13 +3010,7 @@
         "output_usd_per_1m": 1.25
       },
       "provider": "openai",
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": false,
-        "commercial_use": "proprietary_api",
-        "license_id": "proprietary-api",
-        "redistribution": "prohibited"
-      }
+      "thinking_model": true
     },
     "gpt-5.5*": {
       "by_posture": {
@@ -2889,8 +3036,33 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": false
       },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "openai-gpt-5",
       "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
       "policy": "fill_missing",
       "pricing": {
         "cached_input_usd_per_1m": 0.5,
@@ -2901,13 +3073,255 @@
       "quirks": [
         "high_cost_flagship"
       ],
-      "thinking_model": true,
+      "thinking_model": true
+    },
+    "gpt-5.6-luna*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 12288,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "openai-gpt-5",
+      "kind": "cloud",
       "licensing": {
         "attribution_required": false,
         "commercial_use": "proprietary_api",
         "license_id": "proprietary-api",
         "redistribution": "prohibited"
-      }
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.02,
+        "input_usd_per_1m": 0.2,
+        "output_usd_per_1m": 1.2
+      },
+      "provider": "openai",
+      "thinking_model": true
+    },
+    "gpt-5.6-sol*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 8192,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 12288,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.55,
+        "input_usd_per_1m": 5.5,
+        "output_usd_per_1m": 33
+      },
+      "provider": "openai",
+      "quirks": [
+        "high_cost_flagship"
+      ],
+      "thinking_model": true
+    },
+    "gpt-5.6-terra*": {
+      "by_posture": {
+        "eco": {
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_tokens": 16384,
+          "reasoning_effort": "high"
+        }
+      },
+      "defaults": {
+        "max_tokens": 8192,
+        "reasoning_effort": "medium"
+      },
+      "evidence": {
+        "hard_passed": 8,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/web/typescript",
+        "code/backend/python",
+        "vision/understanding/vqa",
+        "writing",
+        "research/synthesis/literature",
+        "spatial-3d/scene/openusd",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "openai-gpt-5",
+      "kind": "cloud",
+      "licensing": {
+        "attribution_required": false,
+        "commercial_use": "proprietary_api",
+        "license_id": "proprietary-api",
+        "redistribution": "prohibited"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "audio_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "pricing": {
+        "cached_input_usd_per_1m": 0.2,
+        "input_usd_per_1m": 2,
+        "output_usd_per_1m": 12
+      },
+      "provider": "openai",
+      "thinking_model": true
+    },
+    "llama-3*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-28",
+        "suite_version": "catalog-v1"
+      },
+      "facets": [
+        "writing",
+        "code",
+        "triage",
+        "analytics/bi/metrics"
+      ],
+      "family": "llama-3",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider",
+          "opencode"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
     },
     "llama3*": {
       "by_posture": {
@@ -2944,16 +3358,13 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "writing",
+        "code",
+        "triage",
+        "analytics/bi/metrics"
+      ],
       "family": "llama-3",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "threshold_or_conditions",
-        "license_id": "llama3",
-        "redistribution": "with_notice"
-      },
       "harness_hints": {
         "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
@@ -2961,7 +3372,113 @@
           "aider",
           "opencode"
         ]
-      }
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "llama3-8b-1.58*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 1024
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 2048
+        },
+        "quality": {
+          "max_rounds": 4,
+          "max_tokens": 6144
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 4096,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 4096,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0.1
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2026-12-30",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 2.4,
+        "architecture": "ternary",
+        "preferred_cpu_quants": [
+          "I2_S",
+          "TQ1_0",
+          "TQ2_0",
+          "IQ2_XXS"
+        ],
+        "recommended_modes": [
+          "cpu"
+        ],
+        "total_params_b": 2.4
+      },
+      "facets": [
+        "triage",
+        "writing/synthesis/summarization",
+        "code"
+      ],
+      "family": "bitnet-b1.58",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "ternary_1bit_cpu",
+        "cpu_simd_friendly"
+      ],
+      "thinking_model": false
     },
     "meta-llama-3*": {
       "by_posture": {
@@ -2998,16 +3515,13 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "writing",
+        "code",
+        "triage",
+        "analytics/bi/metrics"
+      ],
       "family": "llama-3",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "threshold_or_conditions",
-        "license_id": "llama3",
-        "redistribution": "with_notice"
-      },
       "harness_hints": {
         "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
@@ -3015,7 +3529,21 @@
           "aider",
           "opencode"
         ]
-      }
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "threshold_or_conditions",
+        "license_id": "llama3",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
     },
     "mistral-nemo*": {
       "by_posture": {
@@ -3052,16 +3580,14 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "code",
+        "writing",
+        "triage",
+        "writing/translation/localization",
+        "code/query/sql"
+      ],
       "family": "mistral-nemo",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
       "harness_hints": {
         "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
@@ -3069,7 +3595,21 @@
           "aider",
           "opencode"
         ]
-      }
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
     },
     "mistral-small*": {
       "by_posture": {
@@ -3106,16 +3646,14 @@
         "measured_date": "2026-12-28",
         "suite_version": "catalog-v1"
       },
+      "facets": [
+        "code",
+        "writing",
+        "triage",
+        "writing/translation/localization",
+        "code/query/sql"
+      ],
       "family": "mistral-nemo",
-      "kind": "local",
-      "policy": "fill_missing",
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
       "harness_hints": {
         "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
@@ -3123,7 +3661,427 @@
           "aider",
           "opencode"
         ]
-      }
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "thinking_model": false
+    },
+    "qwen": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192,
+        "temperature_min": 0.2
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 12288
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 12288
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "vision/understanding/vqa",
+        "control/gui/desktop",
+        "research/synthesis/literature",
+        "code",
+        "writing",
+        "spatial-3d/scene/openusd",
+        "business/accounting/reconciliation"
+      ],
+      "family": "qwen3.5-dense-27b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 45.2,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "slow_dense_retry_churn",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "qwen-small*": {
+      "by_task": {
+        "extract": {
+          "max_tokens": 1024,
+          "temperature": 0
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 3,
+        "max_tokens": 2048,
+        "temperature": 0.1
+      },
+      "evidence": {
+        "measured_date": "2026-12-29",
+        "suite_version": "catalog-v1"
+      },
+      "facets": [
+        "triage",
+        "writing",
+        "writing/synthesis/summarization",
+        "control/gui/desktop",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3.5-small",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aichat"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "small_triage_worker"
+      ],
+      "thinking_model": false
+    },
+    "qwen3-0.6b*": {
+      "avoid_tasks": [
+        "code",
+        "hard"
+      ],
+      "bounds": {
+        "temperature_min": 0.2
+      },
+      "by_task": {
+        "extract": {
+          "max_tokens": 1024,
+          "temperature": 0.2
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 2048,
+        "presence_penalty": 0.3,
+        "temperature": 0.2
+      },
+      "evidence": {
+        "hard_passed": 0,
+        "hard_total": 8,
+        "measured_date": "2026-12-29",
+        "routine_passed": 2,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "triage",
+        "writing",
+        "writing/synthesis/summarization",
+        "control/gui/desktop",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3.5-small",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 524.8,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        },
+        "gpu-8g": {
+          "median_tg_tok_s": 205.1,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aichat"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "small_triage_worker",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "qwen3-1.7b*": {
+      "avoid_tasks": [
+        "hard"
+      ],
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 3072,
+        "temperature_min": 0.2
+      },
+      "by_task": {
+        "extract": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        },
+        "triage": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 3072,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2027-01-01",
+        "suite_version": "catalog-v1"
+      },
+      "facets": [
+        "triage",
+        "writing",
+        "writing/synthesis/summarization",
+        "control/gui/desktop",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3.5-small",
+      "harness_hints": {
+        "preferred_edit_format": "edit_diff",
+        "recommended_harnesses": [
+          "cecli",
+          "aichat"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "small_triage_worker",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "qwen3-14b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 4096,
+        "temperature_min": 0.2
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 1,
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        },
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "triage": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 6144,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 1,
+        "hard_total": 8,
+        "measured_date": "2027-01-01",
+        "routine_passed": 9,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "execution_hints": {
+        "active_params_b": 14.77,
+        "architecture": "dense",
+        "preferred_cpu_quants": [
+          "Q4_K_M",
+          "IQ4_NL",
+          "Q5_K_M"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "hybrid",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 14.77
+      },
+      "facets": [
+        "writing",
+        "writing/synthesis/summarization",
+        "code",
+        "research/synthesis/literature",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3-14b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 82.6,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true
     },
     "qwen3-4b*": {
       "avoid_tasks": [
@@ -3131,7 +4089,8 @@
       ],
       "bounds": {
         "max_tokens_floor_above": 256,
-        "max_tokens_min": 4096
+        "max_tokens_min": 4096,
+        "temperature_min": 0.2
       },
       "by_posture": {
         "eco": {
@@ -3148,33 +4107,34 @@
         "code": {
           "max_rounds": 2,
           "max_tokens": 6144,
-          "temperature": 0.1
+          "temperature": 0.2
         },
         "extract": {
           "max_tokens": 1536,
           "reasoning_effort": "low",
-          "temperature": 0
+          "temperature": 0.2
         },
         "hard": {
           "max_rounds": 2,
           "max_tokens": 8192,
-          "temperature": 0.1
+          "temperature": 0.2
         },
         "review": {
           "max_rounds": 2,
           "max_tokens": 4096,
-          "temperature": 0.1
+          "temperature": 0.2
         },
         "triage": {
           "max_tokens": 1536,
           "reasoning_effort": "low",
-          "temperature": 0
+          "temperature": 0.2
         }
       },
       "defaults": {
         "max_rounds": 2,
         "max_tokens": 4096,
-        "temperature": 0.1,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
         "top_p": 0.95
       },
       "evidence": {
@@ -3252,7 +4212,7 @@
         "tool_calling",
         "structured_json"
       ],
-      "policy": "fill_missing",
+      "policy": "clamp",
       "quirks": [
         "small_triage_worker",
         "truncates_at_4k_thinking",
@@ -3260,8 +4220,543 @@
         "cpu_simd_friendly",
         "nvme_layer_streamable"
       ],
-      "thinking_model": true,
-      "notes": "Compact 4B thinking model (~207 tok/s on gpu-24g, 73 tok/s on gpu-8g, 18 tok/s on cpu/nvme); spends ~95% output on reasoning so 2K caps truncate code tasks."
+      "thinking_model": true
+    },
+    "qwen3-8b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 4096,
+        "temperature_min": 0.2
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 1,
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        },
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "triage": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 4096,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2027-01-01",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 8.19,
+        "architecture": "dense",
+        "preferred_cpu_quants": [
+          "Q4_K_M",
+          "IQ4_NL",
+          "Q5_K_M"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "hybrid",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 8.19
+      },
+      "facets": [
+        "writing",
+        "writing/synthesis/summarization",
+        "code",
+        "research/synthesis/literature",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3-14b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 82.6,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true
+    },
+    "qwen3-coder*": {
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 3072
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 6144,
+          "temperature": 0.1
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "temperature": 0
+        },
+        "hard": {
+          "max_tokens": 8192,
+          "temperature": 0.1
+        },
+        "triage": {
+          "max_tokens": 1024,
+          "temperature": 0
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 4096,
+        "temperature": 0.1,
+        "top_p": 0.9
+      },
+      "evidence": {
+        "hard_passed": 3,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 11,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": false
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/systems/cpp",
+        "code/web/typescript",
+        "code/web/svelte",
+        "code/backend/python",
+        "code/backend/go",
+        "code/query/sql",
+        "code/infra/devops",
+        "code/game",
+        "spatial-3d/dcc",
+        "spatial-3d/render/shaders",
+        "spatial-3d/scene/openusd",
+        "engineering/cad/parametric",
+        "art-2d/vector/svg"
+      ],
+      "family": "qwen3-coder",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 204.6,
+          "recommended_max_rounds": 4,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "fast_non_thinking_coder"
+      ],
+      "thinking_model": false
+    },
+    "qwen3.5-14b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 4096,
+        "temperature_min": 0.2
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 1,
+          "max_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 8192
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        },
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_rounds": 2,
+          "max_tokens": 6144,
+          "temperature": 0.2
+        },
+        "triage": {
+          "max_tokens": 1536,
+          "reasoning_effort": "low",
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 6144,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "measured_date": "2027-01-01",
+        "suite_version": "catalog-v1"
+      },
+      "execution_hints": {
+        "active_params_b": 14.77,
+        "architecture": "dense",
+        "preferred_cpu_quants": [
+          "Q4_K_M",
+          "IQ4_NL",
+          "Q5_K_M"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "hybrid",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 14.77
+      },
+      "facets": [
+        "writing",
+        "writing/synthesis/summarization",
+        "code",
+        "research/synthesis/literature",
+        "analytics/data/statistics"
+      ],
+      "family": "qwen3-14b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 82.6,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true
+    },
+    "qwen3.5-27b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192,
+        "temperature_min": 0.2
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 2,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 3,
+          "max_tokens": 12288
+        }
+      },
+      "by_task": {
+        "hard": {
+          "max_rounds": 2,
+          "max_tokens": 12288
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 2,
+        "max_tokens": 8192,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 7,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "facets": [
+        "vision/understanding/vqa",
+        "control/gui/desktop",
+        "research/synthesis/literature",
+        "code",
+        "writing",
+        "spatial-3d/scene/openusd",
+        "business/accounting/reconciliation"
+      ],
+      "family": "qwen3.5-dense-27b",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 45.2,
+          "recommended_max_rounds": 2,
+          "samples": 1
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "gui_grounding",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "slow_dense_retry_churn",
+        "high_reasoning_token_ratio"
+      ],
+      "thinking_model": true
+    },
+    "qwen3.5-35b*": {
+      "bounds": {
+        "max_tokens_floor_above": 256,
+        "max_tokens_min": 8192,
+        "temperature_min": 0.2
+      },
+      "by_posture": {
+        "eco": {
+          "max_rounds": 3,
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 16384
+        }
+      },
+      "by_task": {
+        "code": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0.2
+        },
+        "hard": {
+          "max_tokens": 12288,
+          "temperature": 0.2
+        },
+        "review": {
+          "max_tokens": 8192,
+          "temperature": 0.2
+        },
+        "triage": {
+          "max_tokens": 2048,
+          "temperature": 0.2
+        }
+      },
+      "defaults": {
+        "max_rounds": 4,
+        "max_tokens": 8192,
+        "presence_penalty": 0.3,
+        "temperature": 0.2,
+        "top_p": 0.95
+      },
+      "evidence": {
+        "hard_passed": 6,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
+      },
+      "execution_hints": {
+        "active_params_b": 3,
+        "architecture": "moe",
+        "moe_expert_tensor_pattern": ".ffn_.*_exps.",
+        "preferred_cpu_quants": [
+          "IQ4_NL",
+          "Q4_K_M",
+          "UD-IQ4_XS"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "hybrid",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 35
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/app/mobile",
+        "code/web/typescript",
+        "research/synthesis/literature",
+        "writing",
+        "writing/synthesis/summarization",
+        "spatial-3d/dcc",
+        "spatial-3d/render/shaders",
+        "spatial-3d/scene/openusd",
+        "engineering/cad/parametric",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
+      "family": "qwen3.5-moe",
+      "hardware_brackets": {
+        "gpu-24g": {
+          "median_tg_tok_s": 206.2,
+          "recommended_max_rounds": 4,
+          "samples": 2
+        }
+      },
+      "harness_hints": {
+        "preferred_edit_format": "native_tools",
+        "recommended_harnesses": [
+          "opencode",
+          "cecli",
+          "aider"
+        ]
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "moe_cpu_expert_friendly",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true
     },
     "qwen3.5-4b*": {
       "by_task": {
@@ -3283,31 +4778,44 @@
         "measured_date": "2026-12-29",
         "suite_version": "catalog-v1"
       },
-      "family": "qwen3.5-small",
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "small_triage_worker"
+      "facets": [
+        "triage",
+        "writing",
+        "writing/synthesis/summarization",
+        "control/gui/desktop",
+        "analytics/data/statistics"
       ],
-      "thinking_model": false,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
+      "family": "qwen3.5-small",
       "harness_hints": {
         "preferred_edit_format": "edit_diff",
         "recommended_harnesses": [
           "cecli",
           "aichat"
         ]
-      }
+      },
+      "kind": "local",
+      "licensing": {
+        "attribution_required": true,
+        "commercial_use": "allowed",
+        "license_id": "apache-2.0",
+        "redistribution": "with_notice"
+      },
+      "modalities": [
+        "text",
+        "tool_calling",
+        "structured_json"
+      ],
+      "policy": "fill_missing",
+      "quirks": [
+        "small_triage_worker"
+      ],
+      "thinking_model": false
     },
     "qwen3.5-a3b*": {
       "bounds": {
         "max_tokens_floor_above": 256,
-        "max_tokens_min": 8192
+        "max_tokens_min": 8192,
+        "temperature_min": 0.2
       },
       "by_posture": {
         "eco": {
@@ -3326,7 +4834,7 @@
         },
         "extract": {
           "max_tokens": 2048,
-          "temperature": 0
+          "temperature": 0.2
         },
         "hard": {
           "max_tokens": 12288,
@@ -3334,16 +4842,17 @@
         },
         "review": {
           "max_tokens": 8192,
-          "temperature": 0.1
+          "temperature": 0.2
         },
         "triage": {
           "max_tokens": 2048,
-          "temperature": 0.1
+          "temperature": 0.2
         }
       },
       "defaults": {
         "max_rounds": 4,
         "max_tokens": 8192,
+        "presence_penalty": 0.3,
         "temperature": 0.2,
         "top_p": 0.95
       },
@@ -3356,6 +4865,38 @@
         "suite_version": "ab-v0.11",
         "truncated_at_4k": true
       },
+      "execution_hints": {
+        "active_params_b": 3,
+        "architecture": "moe",
+        "moe_expert_tensor_pattern": ".ffn_.*_exps.",
+        "preferred_cpu_quants": [
+          "IQ4_NL",
+          "Q4_K_M",
+          "UD-IQ4_XS"
+        ],
+        "recommended_modes": [
+          "gpu",
+          "hybrid",
+          "cpu",
+          "nvme"
+        ],
+        "total_params_b": 35
+      },
+      "facets": [
+        "code",
+        "code/systems/rust",
+        "code/app/mobile",
+        "code/web/typescript",
+        "research/synthesis/literature",
+        "writing",
+        "writing/synthesis/summarization",
+        "spatial-3d/dcc",
+        "spatial-3d/render/shaders",
+        "spatial-3d/scene/openusd",
+        "engineering/cad/parametric",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
+      ],
       "family": "qwen3.5-moe",
       "hardware_brackets": {
         "gpu-24g": {
@@ -3364,19 +4905,6 @@
           "samples": 2
         }
       },
-      "kind": "local",
-      "policy": "fill_missing",
-      "quirks": [
-        "truncates_at_4k_thinking",
-        "high_reasoning_token_ratio"
-      ],
-      "thinking_model": true,
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "apache-2.0",
-        "redistribution": "with_notice"
-      },
       "harness_hints": {
         "preferred_edit_format": "native_tools",
         "recommended_harnesses": [
@@ -3384,322 +4912,91 @@
           "cecli",
           "aider"
         ]
-      }
-    },
-    "bitnet-b1.58*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 1024
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 2,
-          "max_tokens": 2048
-        },
-        "quality": {
-          "max_rounds": 4,
-          "max_tokens": 6144
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 4096,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 2048,
-          "temperature": 0
-        },
-        "hard": {
-          "max_tokens": 6144,
-          "temperature": 0.2
-        },
-        "review": {
-          "max_tokens": 4096,
-          "temperature": 0.1
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 3,
-        "max_tokens": 4096,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "measured_date": "2026-12-30",
-        "suite_version": "catalog-v1"
-      },
-      "execution_hints": {
-        "active_params_b": 2.4,
-        "architecture": "ternary",
-        "preferred_cpu_quants": [
-          "I2_S",
-          "TQ1_0",
-          "TQ2_0",
-          "IQ2_XXS"
-        ],
-        "recommended_modes": [
-          "cpu"
-        ],
-        "total_params_b": 2.4
-      },
-      "family": "bitnet-b1.58",
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aider"
-        ]
       },
       "kind": "local",
       "licensing": {
         "attribution_required": true,
         "commercial_use": "allowed",
-        "license_id": "mit",
+        "license_id": "apache-2.0",
         "redistribution": "with_notice"
       },
-      "policy": "fill_missing",
-      "quirks": [
-        "ternary_1bit_cpu",
-        "cpu_simd_friendly"
+      "modalities": [
+        "text",
+        "image_in",
+        "tool_calling",
+        "structured_json"
       ],
-      "thinking_model": false
+      "policy": "clamp",
+      "quirks": [
+        "truncates_at_4k_thinking",
+        "high_reasoning_token_ratio",
+        "moe_cpu_expert_friendly",
+        "nvme_layer_streamable"
+      ],
+      "thinking_model": true
     },
-    "bitnet-2b*": {
+    "qwen4*": {
       "bounds": {
         "max_tokens_floor_above": 256,
-        "max_tokens_min": 1024
+        "max_tokens_min": 8192,
+        "temperature_min": 0.2
       },
       "by_posture": {
         "eco": {
-          "max_rounds": 2,
-          "max_tokens": 2048
-        },
-        "quality": {
-          "max_rounds": 4,
-          "max_tokens": 6144
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 4096,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 2048,
-          "temperature": 0
-        },
-        "hard": {
-          "max_tokens": 6144,
-          "temperature": 0.2
-        },
-        "review": {
-          "max_tokens": 4096,
-          "temperature": 0.1
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 3,
-        "max_tokens": 4096,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "measured_date": "2026-12-30",
-        "suite_version": "catalog-v1"
-      },
-      "execution_hints": {
-        "active_params_b": 2.4,
-        "architecture": "ternary",
-        "preferred_cpu_quants": [
-          "I2_S",
-          "TQ1_0",
-          "TQ2_0",
-          "IQ2_XXS"
-        ],
-        "recommended_modes": [
-          "cpu"
-        ],
-        "total_params_b": 2.4
-      },
-      "family": "bitnet-b1.58",
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aider"
-        ]
-      },
-      "kind": "local",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "allowed",
-        "license_id": "mit",
-        "redistribution": "with_notice"
-      },
-      "policy": "fill_missing",
-      "quirks": [
-        "ternary_1bit_cpu",
-        "cpu_simd_friendly"
-      ],
-      "thinking_model": false
-    },
-    "llama3-8b-1.58*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 1024
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 2,
-          "max_tokens": 2048
-        },
-        "quality": {
-          "max_rounds": 4,
-          "max_tokens": 6144
-        }
-      },
-      "by_task": {
-        "code": {
-          "max_tokens": 4096,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 2048,
-          "temperature": 0
-        },
-        "hard": {
-          "max_tokens": 6144,
-          "temperature": 0.2
-        },
-        "review": {
-          "max_tokens": 4096,
-          "temperature": 0.1
-        },
-        "triage": {
-          "max_tokens": 1024,
-          "temperature": 0.1
-        }
-      },
-      "defaults": {
-        "max_rounds": 3,
-        "max_tokens": 4096,
-        "temperature": 0.2,
-        "top_p": 0.95
-      },
-      "evidence": {
-        "measured_date": "2026-12-30",
-        "suite_version": "catalog-v1"
-      },
-      "execution_hints": {
-        "active_params_b": 2.4,
-        "architecture": "ternary",
-        "preferred_cpu_quants": [
-          "I2_S",
-          "TQ1_0",
-          "TQ2_0",
-          "IQ2_XXS"
-        ],
-        "recommended_modes": [
-          "cpu"
-        ],
-        "total_params_b": 2.4
-      },
-      "family": "bitnet-b1.58",
-      "harness_hints": {
-        "preferred_edit_format": "edit_diff",
-        "recommended_harnesses": [
-          "cecli",
-          "aider"
-        ]
-      },
-      "kind": "local",
-      "licensing": {
-        "attribution_required": true,
-        "commercial_use": "threshold_or_conditions",
-        "license_id": "llama3",
-        "redistribution": "with_notice"
-      },
-      "policy": "fill_missing",
-      "quirks": [
-        "ternary_1bit_cpu",
-        "cpu_simd_friendly"
-      ],
-      "thinking_model": false
-    },
-    "qwen3-14b*": {
-      "bounds": {
-        "max_tokens_floor_above": 256,
-        "max_tokens_min": 4096
-      },
-      "by_posture": {
-        "eco": {
-          "max_rounds": 1,
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
-        },
-        "quality": {
           "max_rounds": 3,
-          "max_tokens": 8192
+          "max_tokens": 6144
+        },
+        "quality": {
+          "max_rounds": 5,
+          "max_tokens": 16384
         }
       },
       "by_task": {
         "code": {
-          "max_rounds": 2,
-          "max_tokens": 6144,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 1536,
-          "reasoning_effort": "low",
-          "temperature": 0
-        },
-        "hard": {
-          "max_rounds": 2,
           "max_tokens": 8192,
           "temperature": 0.2
         },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0.2
+        },
+        "hard": {
+          "max_tokens": 12288,
+          "temperature": 0.2
+        },
         "review": {
-          "max_rounds": 2,
-          "max_tokens": 6144,
-          "temperature": 0.1
+          "max_tokens": 8192,
+          "temperature": 0.2
         },
         "triage": {
-          "max_tokens": 1536,
-          "reasoning_effort": "low",
-          "temperature": 0.1
+          "max_tokens": 2048,
+          "temperature": 0.2
         }
       },
       "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 6144,
+        "max_rounds": 4,
+        "max_tokens": 8192,
+        "presence_penalty": 0.3,
         "temperature": 0.2,
         "top_p": 0.95
       },
       "evidence": {
-        "hard_passed": 1,
+        "hard_passed": 6,
         "hard_total": 8,
-        "measured_date": "2027-01-01",
-        "routine_passed": 9,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
         "routine_total": 12,
         "suite_version": "ab-v0.11",
         "truncated_at_4k": true
       },
       "execution_hints": {
-        "active_params_b": 14.77,
-        "architecture": "dense",
+        "active_params_b": 3,
+        "architecture": "moe",
+        "moe_expert_tensor_pattern": ".ffn_.*_exps.",
         "preferred_cpu_quants": [
-          "Q4_K_M",
           "IQ4_NL",
-          "Q5_K_M"
+          "Q4_K_M",
+          "UD-IQ4_XS"
         ],
         "recommended_modes": [
           "gpu",
@@ -3707,21 +5004,29 @@
           "cpu",
           "nvme"
         ],
-        "total_params_b": 14.77
+        "total_params_b": 35
       },
       "facets": [
+        "code",
+        "code/systems/rust",
+        "code/app/mobile",
+        "code/web/typescript",
+        "research/synthesis/literature",
         "writing",
         "writing/synthesis/summarization",
-        "code",
-        "research/synthesis/literature",
-        "analytics/data/statistics"
+        "spatial-3d/dcc",
+        "spatial-3d/render/shaders",
+        "spatial-3d/scene/openusd",
+        "engineering/cad/parametric",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
       ],
-      "family": "qwen3-14b",
+      "family": "qwen3.5-moe",
       "hardware_brackets": {
         "gpu-24g": {
-          "median_tg_tok_s": 82.6,
-          "recommended_max_rounds": 2,
-          "samples": 1
+          "median_tg_tok_s": 206.2,
+          "recommended_max_rounds": 4,
+          "samples": 2
         }
       },
       "harness_hints": {
@@ -3741,78 +5046,81 @@
       },
       "modalities": [
         "text",
+        "image_in",
         "tool_calling",
         "structured_json"
       ],
-      "policy": "fill_missing",
+      "policy": "clamp",
       "quirks": [
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio",
+        "moe_cpu_expert_friendly",
         "nvme_layer_streamable"
       ],
-      "thinking_model": true,
-      "notes": "Mid-tier 14B dense thinking model (~83 tok/s on gpu-24g, 9/12 routine on ab-v0.11); give >= 6144 max_tokens for code and review tasks."
+      "thinking_model": true
     },
-    "qwen3.5-14b*": {
+    "swift-qwen4*": {
       "bounds": {
         "max_tokens_floor_above": 256,
-        "max_tokens_min": 4096
+        "max_tokens_min": 8192,
+        "temperature_min": 0.2
       },
       "by_posture": {
         "eco": {
-          "max_rounds": 1,
-          "max_tokens": 4096,
-          "reasoning_effort": "low"
+          "max_rounds": 3,
+          "max_tokens": 6144
         },
         "quality": {
-          "max_rounds": 3,
-          "max_tokens": 8192
+          "max_rounds": 5,
+          "max_tokens": 16384
         }
       },
       "by_task": {
         "code": {
-          "max_rounds": 2,
-          "max_tokens": 6144,
-          "temperature": 0.2
-        },
-        "extract": {
-          "max_tokens": 1536,
-          "reasoning_effort": "low",
-          "temperature": 0
-        },
-        "hard": {
-          "max_rounds": 2,
           "max_tokens": 8192,
           "temperature": 0.2
         },
+        "extract": {
+          "max_tokens": 2048,
+          "temperature": 0.2
+        },
+        "hard": {
+          "max_tokens": 12288,
+          "temperature": 0.2
+        },
         "review": {
-          "max_rounds": 2,
-          "max_tokens": 6144,
-          "temperature": 0.1
+          "max_tokens": 8192,
+          "temperature": 0.2
         },
         "triage": {
-          "max_tokens": 1536,
-          "reasoning_effort": "low",
-          "temperature": 0.1
+          "max_tokens": 2048,
+          "temperature": 0.2
         }
       },
       "defaults": {
-        "max_rounds": 2,
-        "max_tokens": 6144,
+        "max_rounds": 4,
+        "max_tokens": 8192,
+        "presence_penalty": 0.3,
         "temperature": 0.2,
         "top_p": 0.95
       },
       "evidence": {
-        "measured_date": "2027-01-01",
-        "suite_version": "catalog-v1"
+        "hard_passed": 5,
+        "hard_total": 8,
+        "measured_date": "2026-12-28",
+        "routine_passed": 12,
+        "routine_total": 12,
+        "suite_version": "ab-v0.11",
+        "truncated_at_4k": true
       },
       "execution_hints": {
-        "active_params_b": 14.77,
-        "architecture": "dense",
+        "active_params_b": 3,
+        "architecture": "moe",
+        "moe_expert_tensor_pattern": ".ffn_.*_exps.",
         "preferred_cpu_quants": [
-          "Q4_K_M",
           "IQ4_NL",
-          "Q5_K_M"
+          "Q4_K_M",
+          "UD-IQ4_XS"
         ],
         "recommended_modes": [
           "gpu",
@@ -3820,21 +5128,29 @@
           "cpu",
           "nvme"
         ],
-        "total_params_b": 14.77
+        "total_params_b": 35
       },
       "facets": [
+        "code",
+        "code/systems/rust",
+        "code/app/mobile",
+        "code/web/typescript",
+        "research/synthesis/literature",
         "writing",
         "writing/synthesis/summarization",
-        "code",
-        "research/synthesis/literature",
-        "analytics/data/statistics"
+        "spatial-3d/dcc",
+        "spatial-3d/render/shaders",
+        "spatial-3d/scene/openusd",
+        "engineering/cad/parametric",
+        "analytics/data/statistics",
+        "business/accounting/reconciliation"
       ],
-      "family": "qwen3-14b",
+      "family": "qwen3.5-moe",
       "hardware_brackets": {
         "gpu-24g": {
-          "median_tg_tok_s": 82.6,
-          "recommended_max_rounds": 2,
-          "samples": 1
+          "median_tg_tok_s": 206.2,
+          "recommended_max_rounds": 4,
+          "samples": 2
         }
       },
       "harness_hints": {
@@ -3854,13 +5170,15 @@
       },
       "modalities": [
         "text",
+        "image_in",
         "tool_calling",
         "structured_json"
       ],
-      "policy": "fill_missing",
+      "policy": "clamp",
       "quirks": [
         "truncates_at_4k_thinking",
         "high_reasoning_token_ratio",
+        "moe_cpu_expert_friendly",
         "nvme_layer_streamable"
       ],
       "thinking_model": true

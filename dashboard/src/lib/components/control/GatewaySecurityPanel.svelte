@@ -30,6 +30,27 @@
 		{ path: 'rules.max_send_backs', label: 'Max Cloud Send-Backs', fallback: 3, min: 0, hint: '0 disables cloud send-backs' }
 	];
 
+	const LOOP_GUARD_NUMBERS: ReadonlyArray<{
+		path: string;
+		label: string;
+		fallback: number;
+		min: number;
+		max?: number;
+		step: string;
+		integer: boolean;
+		hint: string;
+	}> = [
+		{ path: 'gateway.loop_guard.min_tokens_before_check', label: 'Min Tokens Before Check', fallback: 128, min: 16, step: '1', integer: true, hint: 'Warm-up tokens before scan' },
+		{ path: 'gateway.loop_guard.reasoning_repeat_threshold', label: 'Reasoning Repeat Threshold', fallback: 4, min: 2, step: '1', integer: true, hint: 'Repeated think cycles to abort' },
+		{ path: 'gateway.loop_guard.content_repeat_threshold', label: 'Answer/Tool Repeat Threshold', fallback: 6, min: 3, step: '1', integer: true, hint: 'Repeated answer or tool cycles' },
+		{ path: 'gateway.loop_guard.reasoning_starvation_ratio', label: 'Reasoning Starvation Ratio', fallback: 0.85, min: 0.5, max: 0.99, step: '0.05', integer: false, hint: 'Max think share when 0 answer' },
+		{ path: 'gateway.loop_guard.post_ttft_stall_timeout_s', label: 'Post-TTFT Stall Timeout (s)', fallback: 120, min: 0, step: '5', integer: false, hint: '0 disables inter-token stall abort' }
+	];
+
+	const loopGuardEnabled = $derived(
+		Boolean(controlStore.getEffective('gateway.loop_guard.enabled', true))
+	);
+
 	const secretGuard = $derived(controlStore.getEffective<string>('gateway.secret_guard', 'redact'));
 	const sanitizeThoughts = $derived(
 		Boolean(controlStore.getEffective('gateway.sanitize_thought_signatures', true))
@@ -119,6 +140,50 @@
 					<span class="font-mono text-[11px] text-base-content/55">{field.path} ({field.hint})</span>
 				</label>
 			{/each}
+		</div>
+	</CollapsibleCard>
+
+	<CollapsibleCard id="ctrl-gw-loop-guard" title="Mid-Stream Loop &amp; Stall Watchdog">
+		<div class="flex min-w-0 flex-col gap-3">
+			<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<div class="flex min-w-0 flex-col gap-0.5 [overflow-wrap:anywhere]">
+					<div class="flex flex-wrap items-center gap-1.5">
+						<span class="font-medium text-base-content/85">Enable Mid-Stream Loop &amp; Stall Watchdog</span>
+						<FieldTierBadge path="gateway.loop_guard.enabled" />
+					</div>
+					<span class="text-[11px] text-base-content/55">
+						Aborts periodic reasoning/answer/tool-call loops, zero-answer think starvation, and post-TTFT stalls (<span class="font-mono text-base-content/75">X-LOCAILITY-Loop-Guard: off</span> bypasses per request).
+					</span>
+				</div>
+				<input
+					type="checkbox"
+					data-testid="ctrl-loop-guard-enabled"
+					class="toggle toggle-primary toggle-xs shrink-0"
+					checked={loopGuardEnabled}
+					onchange={(e) => controlStore.setPatch('gateway.loop_guard.enabled', e.currentTarget.checked, true)}
+				/>
+			</div>
+
+			<div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+				{#each LOOP_GUARD_NUMBERS as field (field.path)}
+					<label class="flex min-w-0 flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5 [overflow-wrap:anywhere]">
+						<span class="flex flex-wrap items-center justify-between gap-1">
+							<span class="font-medium text-base-content/85">{field.label}</span>
+							<FieldTierBadge path={field.path} />
+						</span>
+						<input
+							type="number"
+							min={field.min}
+							max={field.max}
+							step={field.step}
+							value={controlStore.getEffective<number>(field.path, field.fallback)}
+							oninput={(e) => setNumeric(field.path, e.currentTarget.value, field.fallback, field.integer)}
+							class="input input-bordered input-xs font-mono text-xs tabular-nums"
+						/>
+						<span class="font-mono text-[11px] text-base-content/55">{field.path} ({field.hint})</span>
+					</label>
+				{/each}
+			</div>
 		</div>
 	</CollapsibleCard>
 

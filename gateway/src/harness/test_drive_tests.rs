@@ -14,7 +14,6 @@ use crate::scorecard::store::open_readwrite;
 use crate::selector::Tier;
 #[cfg(unix)]
 use serde_json::json;
-use std::process::Command;
 
 #[cfg(unix)]
 fn touch_script(path: &Path, body: &str) {
@@ -30,9 +29,8 @@ fn touch_script(path: &Path, body: &str) {
 fn init_temp_git_repo(repo_dir: &Path) {
     std::fs::create_dir_all(repo_dir).unwrap();
     let run = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = crate::kit::isolated_git_cmd(repo_dir)
             .args(args)
-            .current_dir(repo_dir)
             .output()
             .unwrap();
         assert!(
@@ -167,9 +165,8 @@ fn test_drive_isolates_worktrees_holds_model_constant_records_priors_and_cleans_
         std::fs::read_to_string(repo_dir.join("answer.txt")).unwrap(),
         "wrong\n"
     );
-    let wt_out = Command::new("git")
+    let wt_out = crate::kit::isolated_git_cmd(&repo_dir)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(&repo_dir)
         .output()
         .unwrap();
     let wt_txt = String::from_utf8_lossy(&wt_out.stdout);
