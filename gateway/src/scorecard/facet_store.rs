@@ -542,6 +542,9 @@ pub fn merge_remote_worker_facet_summaries(
         } else {
             existing.as_ref().map_or(0.0, |c| c.ewma_wh)
         };
+        let last_used = existing
+            .and_then(|c| c.last_used_at)
+            .or_else(|| (total_runs > 0).then(|| now.clone()));
         conn.execute(
             "INSERT INTO facet_scorecards (
                node_id, hardware_fingerprint, model_id, facet, task_tier,
@@ -571,7 +574,7 @@ pub fn merge_remote_worker_facet_summaries(
                 wh,
                 total_runs as i64,
                 escalations as i64,
-                existing.and_then(|c| c.last_used_at),
+                last_used,
                 now,
             ],
         )
