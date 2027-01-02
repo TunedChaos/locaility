@@ -18,13 +18,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  select-runners:
+    uses: ./.github/workflows/select-runners.yml
 
   version:
-    runs-on: ubuntu-latest
+    needs: select-runners
+    runs-on: ${{ fromJSON(needs.select-runners.outputs.linux) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/prepare-runner
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -86,15 +90,22 @@ jobs:
       - name: Homebrew formula generator self-test
         shell: bash
         run: ./target/debug/xtask render-homebrew-formula --check
+      - if: always()
+        uses: ./.github/actions/cleanup-runner
 
   rust:
-    runs-on: ${{ matrix.os }}
+    needs: select-runners
+    runs-on: ${{ fromJSON(matrix.os == 'windows-latest' && '"windows-latest"' || (matrix.os == 'macos-latest' && needs.select-runners.outputs.macos || needs.select-runners.outputs.linux)) }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+        with:
+          need-node: "true"
+          need-cargo-deny: ${{ matrix.os == 'ubuntu-latest' && 'true' || 'false' }}
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -122,12 +133,8 @@ jobs:
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: cargo-deny supply-chain check
         if: runner.os == 'Linux'
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: Cargo.toml
-          arguments: --locked
-          command: check
-          command-arguments: advisories licenses sources
+        shell: bash
+        run: cargo deny --locked check advisories licenses sources
       - name: Third-party notices and catalog licensing parity check
         if: runner.os == 'Linux'
         shell: bash
@@ -251,12 +258,19 @@ jobs:
       - name: Dashboard Playwright verification
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           PW_DIR="$(mktemp -d)"
           trap 'rm -rf "$PW_DIR"' EXIT
           npm install --no-save --prefix "$PW_DIR" playwright
-          "$PW_DIR/node_modules/.bin/playwright" install --with-deps chromium
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            # Self-hosted runners have no sudo, so skip Playwright's apt-get helper.
+            "$PW_DIR/node_modules/.bin/playwright" install chromium
+          else
+            "$PW_DIR/node_modules/.bin/playwright" install --with-deps chromium
+          fi
           PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright" \
             cargo xtask playwright --bin "$(pwd)/target/release/locaility-gateway"
       - name: Deterministic installer verification (Windows)
@@ -298,3 +312,5 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
           }
+      - if: always()
+        uses: ./.github/actions/cleanup-runner

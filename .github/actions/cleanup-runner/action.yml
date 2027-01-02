@@ -1,0 +1,25 @@
+# .github/actions/cleanup-runner/action.yml
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Bound leftover build artifacts on persistent self-hosted runners.
+name: Clean CI runner
+description: Remove bulky workspace artifacts and cap the Cargo registry cache on self-hosted runners.
+
+runs:
+  using: composite
+  steps:
+    - name: Remove bulky self-hosted build artifacts
+      if: always() && runner.environment == 'self-hosted'
+      shell: bash
+      run: |
+        set -euo pipefail
+        rm -rf target dashboard/node_modules dashboard/build dashboard/.svelte-kit
+        registry="${CARGO_HOME:-$HOME/.cargo}/registry"
+        if [ -d "$registry" ]; then
+          size_kib="$(du -sk "$registry" | awk '{print $1}')"
+          # 3 GiB bound: drop unpacked crate sources and download cache, keep the index.
+          if [ "${size_kib:-0}" -gt 3145728 ]; then
+            echo "Cargo registry cache is ${size_kib} KiB; pruning download and source caches."
+            rm -rf "${registry}/cache" "${registry}/src"
+          fi
+        fi

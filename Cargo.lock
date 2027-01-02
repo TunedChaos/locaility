@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "locaility-cli"
-version = "0.51.1"
+version = "0.51.2"
 dependencies = [
  "axum",
  "bytes",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "locaility-core"
-version = "0.51.1"
+version = "0.51.2"
 dependencies = [
  "axum",
  "bytes",
@@ -517,11 +517,11 @@ dependencies = [
 
 [[package]]
 name = "locaility-dashboard"
-version = "0.51.1"
+version = "0.51.2"
 
 [[package]]
 name = "locaility-domain"
-version = "0.51.1"
+version = "0.51.2"
 dependencies = [
  "axum",
  "bytes",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "locaility-server"
-version = "0.51.1"
+version = "0.51.2"
 dependencies = [
  "axum",
  "base64",
@@ -1192,7 +1192,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.51.1"
+version = "0.51.2"
 dependencies = [
  "serde_json",
 ]

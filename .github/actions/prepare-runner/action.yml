@@ -1,0 +1,159 @@
+# .github/actions/prepare-runner/action.yml
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# User-level toolchain bootstrap for CI runners.
+# Self-hosted jobs install missing tools without sudo, apt-get, or Docker.
+# cargo-deny is installed as a pinned CLI on every runner that requests it.
+name: Prepare CI runner
+description: Install missing user-level toolchains and a pinned cargo-deny binary, and cap macOS cargo jobs.
+
+inputs:
+  need-node:
+    description: Install Node.js 22 when the runner does not already provide node and npm
+    required: false
+    default: "false"
+  need-jq:
+    description: Install jq into the runner home directory when it is missing
+    required: false
+    default: "false"
+  need-cargo-deny:
+    description: Install a pinned cargo-deny binary when it is missing
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Bootstrap self-hosted toolchains
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      env:
+        NEED_NODE: ${{ inputs.need-node }}
+        NEED_JQ: ${{ inputs.need-jq }}
+      run: |
+        set -euo pipefail
+
+        mkdir -p "$HOME/.local/bin" "$HOME/.cargo/bin"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+        verify_sha256() {
+          local expected="$1"
+          local file="$2"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${expected}  ${file}" | sha256sum -c
+          else
+            echo "${expected}  ${file}" | shasum -a 256 -c
+          fi
+        }
+
+        if [ "$RUNNER_OS" = "macOS" ]; then
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          echo "RUST_TEST_THREADS=2" >> "$GITHUB_ENV"
+          echo "Capped cargo builds at 2 jobs and Rust tests at 2 threads for the macOS self-hosted runner."
+        fi
+
+        if ! command -v cc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+          echo "ERROR: self-hosted runner is missing a C compiler (cc or clang)." >&2
+          exit 1
+        fi
+
+        if ! command -v rustup >/dev/null 2>&1; then
+          echo "Installing rustup into the runner home directory."
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+        fi
+        rustup --version
+
+        if [ "$NEED_NODE" = "true" ]; then
+          if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+            echo "Node.js is missing; the setup-node step will install it."
+          else
+            node -v
+            npm -v
+          fi
+        fi
+
+        if [ "$NEED_JQ" = "true" ] && ! command -v jq >/dev/null 2>&1; then
+          echo "Installing jq into the runner home directory."
+          jq_asset=""
+          jq_sha=""
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-X64)
+              jq_asset="jq-linux-amd64"
+              jq_sha="020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d"
+              ;;
+            Linux-ARM64)
+              jq_asset="jq-linux-arm64"
+              jq_sha="6bc62f25981328edd3cfcfe6fe51b073f2d7e7710d7ef7fcdac28d4e384fc3d4"
+              ;;
+            macOS-ARM64)
+              jq_asset="jq-macos-arm64"
+              jq_sha="a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603"
+              ;;
+            *)
+              echo "ERROR: no pinned jq binary for ${RUNNER_OS}-${RUNNER_ARCH}." >&2
+              exit 1
+              ;;
+          esac
+          curl -fsSL -o "$HOME/.local/bin/jq" "https://github.com/jqlang/jq/releases/download/jq-1.8.1/${jq_asset}"
+          verify_sha256 "$jq_sha" "$HOME/.local/bin/jq"
+          chmod +x "$HOME/.local/bin/jq"
+        fi
+
+    - name: Install pinned cargo-deny CLI
+      if: inputs.need-cargo-deny == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.cargo/bin"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.cargo/bin:$PATH"
+        if command -v cargo-deny >/dev/null 2>&1; then
+          cargo-deny --version
+          exit 0
+        fi
+
+        verify_sha256() {
+          local expected="$1"
+          local file="$2"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${expected}  ${file}" | sha256sum -c
+          else
+            echo "${expected}  ${file}" | shasum -a 256 -c
+          fi
+        }
+
+        echo "Installing cargo-deny into the runner home directory."
+        deny_ver="0.22.2"
+        deny_target=""
+        deny_sha=""
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)
+            deny_target="x86_64-unknown-linux-musl"
+            deny_sha="9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+            ;;
+          macOS-ARM64)
+            deny_target="aarch64-apple-darwin"
+            deny_sha="901e729e66a544985d85762b75d6e109e06a67372c8176a4faf7ef30ec2468cd"
+            ;;
+          *)
+            echo "ERROR: no pinned cargo-deny binary for ${RUNNER_OS}-${RUNNER_ARCH}." >&2
+            exit 1
+            ;;
+        esac
+        tmp="$(mktemp -d)"
+        archive="cargo-deny-${deny_ver}-${deny_target}.tar.gz"
+        curl -fsSL -o "${tmp}/${archive}" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${deny_ver}/${archive}"
+        verify_sha256 "$deny_sha" "${tmp}/${archive}"
+        tar -xzf "${tmp}/${archive}" -C "$tmp"
+        cp "${tmp}/cargo-deny-${deny_ver}-${deny_target}/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+        chmod +x "$HOME/.cargo/bin/cargo-deny"
+        rm -rf "$tmp"
+        cargo-deny --version
+
+    - name: Install Node.js on self-hosted runners when needed
+      if: runner.environment == 'self-hosted' && inputs.need-node == 'true'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: "22"
